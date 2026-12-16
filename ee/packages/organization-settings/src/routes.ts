@@ -24,6 +24,10 @@ export const aliases = new Map([
 ])
 
 export const hosted = new Set(["billing/stripe/checking", "cloud-coding/github/callback", "onboarding", "onboarding/tools", "onboarding/people"])
+const billingReturns = [
+  "members", "billing", "ai-gateway", "auth-security", "sso", "scim", "org-settings", "brand-appearance",
+  "analytics", "analytics/workflow-runs", "audit-logs", "desktop-policies", "desktop-policies/[desktopPolicyId]",
+]
 const computerKeys = new Set(["device", "availability", "instancePage", "stale"])
 const publicKeys = new Set("tab view step setup new remove team teamId memberId ownerId editTeam provider marketplaceId component import start connectorInstanceId connectorAccountId connection mode from connectionId quickAdd plan checkout addPeople returnTo older page computer days kind sort direction deleted policyId".split(" "))
 
@@ -67,7 +71,9 @@ function safeSearch(source: URLSearchParams, suffix: string) {
     const values = source.getAll(key)
     if (values.length > 1 && !["quickAdd", "remove", "connectorInstanceId", "connectorAccountId", "team"].includes(key)) continue
     for (const value of values.slice(0, key === "team" ? 2 : 1)) {
-      if (key === "returnTo" ? !/^\/dashboard\/(members|billing|ai-gateway)$/.test(value) : !/^[\w.:@~-]{1,256}$/.test(value)) continue
+      if (key === "returnTo") {
+        if (suffix !== "billing" || !value.startsWith("/dashboard/") || !matchPath(value.slice(11), billingReturns)) continue
+      } else if (!/^[\w.:@~-]{1,256}$/.test(value)) continue
       if (drilldown && !/^[\w-]{1,64}$/.test(value)) continue
       if (key === "instancePage" && !/^[1-9]\d{0,2}$/.test(value)) continue
       if (key === "stale" && value !== "include") continue

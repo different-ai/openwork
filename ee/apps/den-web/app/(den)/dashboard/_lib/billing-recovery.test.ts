@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { QueryClient } from "@tanstack/react-query";
 import { forgetBilling, readBillingSummary, readInvoicePage } from "./billing-reads";
 import { installDashboardHost, type DashboardHost } from "../../_lib/dashboard-host";
-import { billingInvitation, billingProviderAddress, billingReturnPath, clearBillingInvitation, saveBillingInvitation, watchBillingReturn } from "./billing-recovery";
+import { confirmedPlanReturn, rememberPlanReturn, billingInvitation, billingProviderAddress, billingReturnPath, clearBillingInvitation, saveBillingInvitation, watchBillingReturn } from "./billing-recovery";
 
 function visit(scopeKey: string): DashboardHost {
   return {
@@ -126,4 +126,49 @@ test("the desktop checkout return comes from the current host only", () => {
   const leave = installDashboardHost({ ...visit("desktop"), desktop: true });
   assert.equal(billingReturnPath("/dashboard/members"), "desktop");
   leave();
+});
+
+test("only a confirmed plan checkout offers the originating settings page in the same visit", () => {
+  const invitationVisit = {};
+  const target = "/dashboard/org-settings";
+  const location = () => new URL("https://dashboard.example.test/dashboard/billing?plan=team&returnTo=%2Fdashboard%2Forg-settings");
+  const host = { ...visit("before"), invitationVisit, location };
+  const activePlan: { tier: "team"; source: "stripe" } = { tier: "team", source: "stripe" };
+  const confirmed = () => confirmedPlanReturn(activePlan, true);
+  const before = installDashboardHost(host);
+  assert.equal(confirmed(), null);
+  rememberPlanReturn(null, "free", target);
+  assert.equal(confirmed(), null);
+  rememberPlanReturn("team", "team", target);
+  assert.equal(confirmed(), null);
+  rememberPlanReturn("team", "free", "https://example.test");
+  assert.equal(confirmed(), null);
+  rememberPlanReturn("team", "free", target);
+  assert.equal(confirmedPlanReturn(null, true), null);
+  assert.equal(confirmedPlanReturn(activePlan, false), null);
+  assert.equal(confirmedPlanReturn({ tier: "free", source: "default" }, false), null);
+  assert.equal(confirmedPlanReturn({ tier: "enterprise", source: "stripe" }, true), null);
+  assert.equal(confirmedPlanReturn({ tier: "team", source: "manual" }, true), null);
+  before();
+  const rotated = installDashboardHost({ ...host, scopeKey: "after" });
+  assert.equal(confirmed(), target);
+  rotated();
+  for (const change of [
+    { invitationVisit: {} },
+    { organizationId: "another" },
+    { location: () => new URL(location().href + "&checkout=canceled") },
+    { location: () => new URL(location().href + "&addPeople=1") },
+    { location: () => new URL("https://dashboard.example.test/dashboard/billing") },
+  ]) {
+    const leave = installDashboardHost({ ...host, ...change });
+    assert.equal(confirmed(), null);
+    leave();
+  }
+  const finish = installDashboardHost(host);
+  saveBillingInvitation({ email: "member@example.test", role: "member", teamId: "team" });
+  assert.equal(confirmed(), null);
+  clearBillingInvitation();
+  rememberPlanReturn(null, "team", target);
+  assert.equal(confirmed(), null);
+  finish();
 });

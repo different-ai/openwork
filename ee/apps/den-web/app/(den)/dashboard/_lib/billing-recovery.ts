@@ -1,4 +1,4 @@
-import { BILLING_RETURN_DESKTOP, parseBillingReturnTo } from "@openwork/types/den/billing-plans";
+import { BILLING_RETURN_DESKTOP, parseBillingReturnTo, type BillingPlanSummary, type PlanCheckoutTier } from "@openwork/types/den/billing-plans";
 import { dashboardHost } from "../../_lib/dashboard-host";
 import { getRequestOrgScope } from "../../_lib/org-scope";
 
@@ -24,6 +24,30 @@ export function billingInvitation() {
 export function clearBillingInvitation() {
   const visit = invitationKey();
   if (visit) invitations.delete(visit);
+}
+
+type PlanReturn = { organizationId: string; tier: PlanCheckoutTier; path: string };
+const planReturns = new WeakMap<object, PlanReturn>();
+
+export function rememberPlanReturn(tier: PlanCheckoutTier | null, previous: BillingPlanSummary["tier"] | undefined, requested: string | null) {
+  const host = dashboardHost();
+  if (!host) return;
+  const key = host.invitationVisit ?? host;
+  planReturns.delete(key);
+  const path = parseBillingReturnTo(requested);
+  if (!tier || !previous || tier === previous || !path || path === BILLING_RETURN_DESKTOP || billingInvitation()) return;
+  planReturns.set(key, { tier, path, organizationId: host.organizationId });
+}
+
+export function confirmedPlanReturn(plan: Pick<BillingPlanSummary, "tier" | "source"> | null, seatsActive: boolean) {
+  const host = dashboardHost();
+  if (!host || !seatsActive || plan?.source !== "stripe" || billingInvitation()) return null;
+  const saved = planReturns.get(host.invitationVisit ?? host);
+  if (!saved || saved.organizationId !== host.organizationId || saved.tier !== plan.tier || getRequestOrgScope() !== host.organizationId) return null;
+  const { pathname, searchParams } = host.location();
+  if (pathname !== "/dashboard/billing" || searchParams.has("addPeople") || searchParams.get("checkout") === "canceled") return null;
+  if (searchParams.get("plan") !== saved.tier || searchParams.get("returnTo") !== saved.path) return null;
+  return saved.path;
 }
 
 export function billingReturnPath(requested: string | null) {

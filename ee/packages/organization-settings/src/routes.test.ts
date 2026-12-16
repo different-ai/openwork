@@ -156,3 +156,20 @@ test("Both Computers views retain their filters without putting search text in h
   assert.equal(canonical(new URL("plugins?device=dev_1&availability=online", base), access.context), "/dashboard/plugins")
   assert.deepEqual(privateFields(new URL("plugins?search=private", base)), {})
 })
+
+test("Billing preserves the originating administration page for plan upgrades", () => {
+  const access = fixture(["organization.update"])
+  assert.ok(access)
+  const billing = (returnTo: string) => {
+    const url = new URL("billing?plan=enterprise", base)
+    url.searchParams.set("returnTo", returnTo)
+    return canonical(url, access.context)
+  }
+  for (const page of ["members", "billing", "ai-gateway", "auth-security", "sso", "scim", "org-settings", "brand-appearance", "analytics", "analytics/workflow-runs", "audit-logs", "desktop-policies", "desktop-policies/new", "desktop-policies/pol_1"]) {
+    const path = "/dashboard/" + page
+    assert.equal(billing(path), "/dashboard/billing?plan=enterprise&returnTo=" + encodeURIComponent(path))
+  }
+  for (const path of ["//example.test/dashboard/members", "/dashboard/billing?session_id=value", "/dashboard/desktop-policies/..", "/dashboard/onboarding", "/dashboard/desktop-policies/pol_1#section", "/dashboard/analytics?orgId=other"]) {
+    assert.equal(billing(path), "/dashboard/billing?plan=enterprise")
+  }
+})

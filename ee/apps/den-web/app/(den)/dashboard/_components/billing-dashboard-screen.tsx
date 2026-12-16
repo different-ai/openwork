@@ -2,7 +2,7 @@
 
 import { useQueryClient } from "@tanstack/react-query";
 import { forgetBilling, readBillingSummary } from "../_lib/billing-reads";
-import { billingInvitation, billingProviderAddress, billingReturnPath, watchBillingReturn } from "../_lib/billing-recovery";
+import { billingInvitation, billingProviderAddress, billingReturnPath, confirmedPlanReturn, rememberPlanReturn, watchBillingReturn } from "../_lib/billing-recovery";
 import { dashboardLocation, isAppDashboard, openDashboardUrl, replaceDashboardLocation } from "../../_lib/dashboard-host";
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
@@ -22,6 +22,7 @@ import {
   BILLING_RETURN_DESKTOP,
   billingNotConfiguredMessage,
   changePlan,
+  checkoutReturnLabel,
   isBillingNotConfiguredError,
   parseBillingPlans,
   parseBillingReturnTo,
@@ -293,12 +294,13 @@ export function BillingDashboardScreen() {
     }
   }
 
-  function openPayment(url: string) {
+  function openPayment(url: string, plan: PlanCheckoutTier | null = null) {
     if (!active.current || currentOrgIdRef.current !== activeOrgId) return;
     const destination = billingProviderAddress(url);
     if (!destination) throw new Error("Could not verify the payment page address.");
     openDashboardUrl(destination);
     if (!isAppDashboard()) return;
+    rememberPlanReturn(plan, stripeBilling?.plan?.tier, requestedReturnTo);
     forgetBilling(queryClient);
     setAwaitingPayment(true);
     paymentReturn.current?.abort();
@@ -409,7 +411,7 @@ export function BillingDashboardScreen() {
       await runReauthableAction("plan-checkout", async () => {
         setStripeActionBusy("plan-checkout");
         const { url } = await startCheckout({ type: "plan", plan, addPeople, returnTo: billingReturnPath(requestedReturnTo) });
-        openPayment(url);
+        openPayment(url, plan);
       });
     } catch (error) {
       if (isBillingNotConfiguredError(error)) setPlanNotSold((current) => [...current, plan]);
@@ -438,12 +440,17 @@ export function BillingDashboardScreen() {
         forgetBilling(queryClient);
         const result = await changePlan(preview);
         setSwitchPlan(null);
-        if (isAppDashboard()) await refreshOrgData();
+        if (isAppDashboard()) {
+          if (!active.current || currentOrgIdRef.current !== activeOrgId) return;
+          rememberPlanReturn(!result.pendingPayment && result.plan === plan ? plan : null, stripeBilling?.plan?.tier, requestedReturnTo);
+          await refreshOrgData();
+          if (!active.current || currentOrgIdRef.current !== activeOrgId) return;
+        }
         if (result.pendingPayment) {
           setStripeError(`Stripe needs another payment step before ${planName(plan)} starts. Open Manage plan to finish it.`);
         } else if (result.plan !== plan) {
           setStripeError(`Your current plan is ${planName(result.plan)}. Refresh Billing to check the switch to ${planName(plan)} before trying again.`);
-        } else if (requestedReturnTo) {
+        } else if (requestedReturnTo && !isAppDashboard()) {
           router.push(requestedReturnTo);
           return;
         }
@@ -512,6 +519,7 @@ export function BillingDashboardScreen() {
     : null;
 
   const seatsActive = seatBilling?.hasActiveSubscription === true;
+  const returnTo = confirmedPlanReturn(planSummary, seatsActive);
   const freeSeatCount = seatBilling?.freeSeatCount ?? 0;
   const billableSeatCount = seatBilling?.billableSeatCount ?? 0;
   const seatUnitAmount = seatBilling?.unitAmount ?? 0;
@@ -574,6 +582,17 @@ export function BillingDashboardScreen() {
           className="mb-6"
           message="Your invitation is saved as a draft. Return to Members to review and send it."
           action={<DenButton variant="secondary" size="sm" onClick={goToMembers}>Return to invitation</DenButton>}
+        />
+      ) : null}
+
+      {returnTo && planActiveLabel ? (
+        <DenNotice
+          tone="info"
+          className="mb-6"
+          message={planActiveLabel}
+          action={<DenButton variant="secondary" size="sm" data-testid="billing-return-to-settings" onClick={() => router.push(returnTo)}>
+            {checkoutReturnLabel({ returnTo, kind: "plan" })}
+          </DenButton>}
         />
       ) : null}
 
