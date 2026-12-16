@@ -26,7 +26,7 @@ async function eventually(t, label, read) {
   assert.fail(`Timed out waiting for ${label}`)
 }
 
-test("Cloud queue and steer retain identity, scope, Computer selection and order through a workerd restart", { timeout: 180_000 }, async t => {
+test("Cloud queue and steer retain identity, scope, Computer selection and order through a workerd restart", { timeout: 480_000 }, async t => {
   const root = await mkdtemp(join(process.env.OPENWORK_TEST_TMPDIR || tmpdir(), "ow-queue-integration-"))
   const { den, denUrl, orgId, owner, host, close } = await startLocalCloud({ root, web: false, managedSandbox: true })
   const stream = new AbortController()
@@ -37,7 +37,7 @@ test("Cloud queue and steer retain identity, scope, Computer selection and order
   const outsider = await den.newMember(owner, orgId, "Queue proof member")
   const request = den.as(owner, orgId)
   const outsiderRequest = den.as(outsider, orgId)
-  expect(await request("POST", `/v1/members/${outsider.userId}/openwork-web`, { enabled: true }), 200)
+  expect(await request("POST", `/v1/members/${outsider.memberId}/openwork-web`, { enabled: true }), 200)
 
   async function openChat() {
     const sessionId = id("ses")

@@ -14,7 +14,8 @@ export function queueAdmission(entries, payload, delivery) {
     })
   }
   const chunks = Math.ceil(encoded.byteLength / chunkSize)
-  const receipt = delivery === "steer" ? { steered: true } : { queued: true, position: entries.length + 1 }
+  const position = entries.filter(entry => !entry.dispatchAttempted && !entry.pending.held).length + 1
+  const receipt = delivery === "steer" ? { steered: true } : { queued: true, position }
   return { encoded, projection, pending: { delivery, bytes, chunks, textChunks: Math.ceil(projection.byteLength / chunkSize), files: payload.visibleFiles }, receipt }
 }
 
@@ -82,4 +83,54 @@ export function createQueueEvents() {
       return () => listeners.delete(listener)
     },
   }
+}
+
+export async function reconcileQueuedTurns({ runs, sessionId, state, interrupted, message, outcome, snapshot }) {
+  const stale = interrupted && !state.executing
+  await runs.reconcileAll(sessionId, async (run, entry) => {
+    if (entry.pending && !entry.dispatchAttempted) return null
+    if (state.inbox.some(item => item.id === run.messageId)) return null
+    const promoted = await message(run.messageId)
+    if (!stale && state.waiting) return promoted ? "waiting" : null
+    if (!stale && state.running) return promoted ? "running" : null
+    if (promoted) {
+      return await outcome(run.messageId) ?? { status: "cancelled", reason: stale ? "cell_restarted" : "interrupted" }
+    }
+    const active = await runs.active(sessionId)
+    if (active?.messageId === run.messageId) {
+      if (stale) return { status: "cancelled", reason: "cell_restarted" }
+      const latest = await snapshot()
+      if (!latest.running && !latest.waiting && !latest.inbox.length) await runs.recoverIdle(sessionId, run.messageId)
+    }
+    return null
+  })
+}
+
+export async function drainQueuedTurns({ sessionId, runs, bindings, snapshot, reconcile, resume, submit, publish }) {
+  if (!await runs.isDraining(sessionId) || await runs.clearDrainIfIdle(sessionId)) return
+  const state = await snapshot()
+  await reconcile(state)
+  if (state.running || state.waiting) return
+  if (state.inbox.length) {
+    const active = await runs.active(sessionId)
+    const item = state.inbox.find(item => item.id === active?.messageId && item.type === "user")
+    if (item) await resume(item)
+    return
+  }
+  const binding = await bindings.get(sessionId)
+  for (const entry of await runs.queue(sessionId)) {
+    if (entry.pending.held) continue
+    const { run } = entry
+    if (run.bindingRevision !== binding.revision) {
+      const held = await runs.hold(sessionId, run.messageId)
+      if (held) publish(inboxEvent("enqueued", run, inboxItem(held)))
+      continue
+    }
+    const payload = await runs.readPending(sessionId, run.messageId)
+    if (!payload) return
+    const accepted = await submit(run.messageId, payload)
+    if (accepted || (await runs.get(sessionId, run.messageId))?.status === "unknown") return
+    publish(inboxEvent("cancelled", run))
+  }
+  await runs.clearDrainIfIdle(sessionId)
 }

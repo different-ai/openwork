@@ -5,6 +5,7 @@ import { chatChangePlugin, createLiveReplies } from "./changes.mjs"
 import { createConversationStore } from "./conversations.mjs"
 import { durableContextPlugin } from "./durable-context.mjs"
 import { loadModelCatalog, modelOptions, nativeModel } from "./model.mjs"
+import { scheduleDrain } from "./queue-alarm.mjs"
 import { createRunStore } from "./runs.mjs"
 import { skillPlugin } from "./skills.mjs"
 import { computerPlugin } from "./tools.mjs"
@@ -93,7 +94,7 @@ export class DurableChat {
       if (stored === undefined) await storage.put(ownerKey, resolved)
       const bindings = createBindingStore(this.ctx, this.env, resolved)
       const conversations = createConversationStore(storage, resolved)
-      const runs = createRunStore(storage, resolved)
+      const runs = createRunStore(storage, resolved, scheduleDrain)
       const live = createLiveReplies()
       const catalog = await hostCatalog(storage, this.env, resolved)
       const plugins = [computerPlugin(bindings, runs)]

@@ -80,7 +80,10 @@ async function serve(request, response) {
   if (body.stream !== true || !Array.isArray(body.messages)) return error(response, 400, "Expected streaming chat messages")
 
   const { delta, chunks, cadence, finish, pause, refusal } = completion(body)
-  if (refusal) return error(response, 400, "Deterministic model refusal")
+  if (refusal) {
+    await delay(2500)
+    return error(response, 400, "Deterministic model refusal")
+  }
   const frame = (part, reason) => `data: ${JSON.stringify({
     id: `chatcmpl-local-${body.messages.length}`,
     object: "chat.completion.chunk",

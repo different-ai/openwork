@@ -1,4 +1,5 @@
 import { putOriginals, removeOriginals } from "./attachments.mjs"
+import { drainPrefix } from "./queue-alarm.mjs"
 import { clearQueuedPayload, queueAdmission, queueOrder, readQueuedPayload, readQueuedText, saveQueuedPayload } from "./turn-queue.mjs"
 
 const ownerPattern = /^[a-zA-Z0-9_-]{1,128}:[a-zA-Z0-9_-]{1,128}$/
@@ -7,7 +8,6 @@ const messagePattern = /^msg_[a-zA-Z0-9_-]{1,236}$/
 const unsettledStatuses = ["queued", "running", "waiting", "unknown"]
 const settled = ["completed", "failed", "cancelled"]
 const maxUnsettled = 50
-const drainPrefix = "cloud-chat:drain:"
 const encoder = new TextEncoder()
 
 function validateId(pattern, id) {
@@ -47,7 +47,7 @@ async function hashRequest(key, prompt, files, agent, promptContext, modelId, de
   return hashPayload([key, prompt, fileHashes, agent ?? null, ...model])
 }
 
-export function createRunStore(storage, owner) {
+export function createRunStore(storage, owner, scheduleDrain) {
   validateId(ownerPattern, owner)
   const [organizationId, userId] = owner.split(":")
   const prefix = sessionId => {
@@ -107,6 +107,7 @@ export function createRunStore(storage, owner) {
         await saveQueuedPayload(tx, `${key}:text`, queued.projection)
         await putOriginals(tx, sessionId, messageId, originals)
         await tx.put(drainPrefix + sessionId, true)
+        await scheduleDrain?.(tx)
       }
       await tx.put(sequenceKey, sequence)
       await tx.put(key, { hash, order, run, dispatchAttempted: false, ...(queued ? { pending: queued.pending, receipt } : {}) })

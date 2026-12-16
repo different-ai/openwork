@@ -1,5 +1,5 @@
 import { createQueueAlarm } from "./queue-alarm.mjs"
-import { createQueueEvents, inboxEvent, inboxItem } from "./turn-queue.mjs"
+import { createQueueEvents, drainQueuedTurns, inboxEvent, inboxItem, reconcileQueuedTurns } from "./turn-queue.mjs"
 import { prepareNativeFiles, readNativeAttachment, writeOriginals } from "./attachments.mjs"
 import { callbackHeaders } from "./den-callback.mjs"
 import { DurableChat, isChatOwner } from "./durable-chat.mjs"
@@ -314,69 +314,38 @@ export class ChatCell {
     const stale = interrupted && !state.executing
     if (!stale && !await runs.isDraining(sessionId)) return this.#reconcileLegacy(cell, sessionId, state, current)
     const path = `/api/session/${sessionId}`
-    await runs.reconcileAll(sessionId, async (run, entry) => {
-      if (entry.pending && !entry.dispatchAttempted) return null
-      const matching = state.inbox.find(item => item.id === run.messageId)
-      if (matching) return null
-      const message = await nativeData(host, `${path}/message/${run.messageId}`, "record", true)
-      if (!stale && state.waiting) return message ? "waiting" : null
-      if (!stale && state.running) return message ? "running" : null
-      if (message) {
-        return await transcriptOutcome(host, path, run.messageId, true) ?? { status: "cancelled", reason: stale ? "cell_restarted" : "interrupted" }
-      }
-      const active = await runs.active(sessionId)
-      if (active?.messageId === run.messageId) {
-        if (stale) return { status: "cancelled", reason: "cell_restarted" }
-        const latest = await this.#nativeState(host, sessionId)
-        if (!latest.running && !latest.waiting && !latest.inbox.length) await runs.recoverIdle(sessionId, run.messageId)
-      }
-      return null
+    await reconcileQueuedTurns({
+      runs, sessionId, state, interrupted,
+      message: id => nativeData(host, `${path}/message/${id}`, "record", true),
+      outcome: id => transcriptOutcome(host, path, id, true),
+      snapshot: () => this.#nativeState(host, sessionId),
     })
-    if (stale) {
-      await this.#chat.clearInterrupted(sessionId)
-    }
+    if (stale) await this.#chat.clearInterrupted(sessionId)
   }
 
   async #drainSession(sessionId, cell) {
     cell ??= await this.#chat.reopen()
     if (!cell) return
-    return this.#chat.serialize(sessionId, async () => {
-      const { host, bindings, runs } = cell
-      if (!await runs.isDraining(sessionId) || await runs.clearDrainIfIdle(sessionId)) return
-      const path = `/api/session/${sessionId}`
-      const state = await this.#nativeState(host, sessionId)
-      await this.#reconcile(cell, sessionId, state)
-      if (state.running || state.waiting) return
-      if (state.inbox.length) {
-        const active = await runs.active(sessionId)
-        const item = state.inbox.find(item => item.id === active?.messageId && item.type === "user")
-        if (item) {
-          const response = await host.fetch(nativeRequest(`${path}/prompt`, "POST", "", {
-            id: item.id, text: item.payload.text, delivery: item.delivery,
-          }))
-          await response.body?.cancel()
-        }
-        return
-      }
-      const binding = await bindings.get(sessionId)
-      for (const entry of await runs.queue(sessionId)) {
-        if (entry.pending.held) continue
-        const { run } = entry
-        if (run.bindingRevision !== binding.revision) {
-          const held = await runs.hold(sessionId, run.messageId)
-          if (held) this.#inboxEvents.publish(inboxEvent("enqueued", run, inboxItem(held)))
-          continue
-        }
-        const session = await nativeData(host, path, "record", true)
-        const payload = session ? await runs.readPending(sessionId, run.messageId) : null
-        if (!session || !payload) return
-        const response = await this.#dispatch(cell, session, run.messageId, payload)
+    const { host, bindings, runs } = cell
+    const path = `/api/session/${sessionId}`
+    return this.#chat.serialize(sessionId, () => drainQueuedTurns({
+      sessionId, bindings, runs,
+      snapshot: () => this.#nativeState(host, sessionId),
+      reconcile: state => this.#reconcile(cell, sessionId, state),
+      publish: event => this.#inboxEvents.publish(event),
+      resume: async item => {
+        const response = await host.fetch(nativeRequest(`${path}/prompt`, "POST", "", {
+          id: item.id, text: item.payload.text, delivery: item.delivery,
+        }))
         await response.body?.cancel()
-        if (response.ok || (await runs.get(sessionId, run.messageId))?.status === "unknown") return
-        this.#inboxEvents.publish(inboxEvent("cancelled", run))
-      }
-      await runs.clearDrainIfIdle(sessionId)
-    })
+      },
+      submit: async (id, payload) => {
+        const session = await nativeData(host, path, "record")
+        const response = await this.#dispatch(cell, session, id, payload)
+        await response.body?.cancel()
+        return response.ok
+      },
+    }))
   }
 
   async #changeBinding(cell, sessionId, selection) {
@@ -462,7 +431,6 @@ export class ChatCell {
       originalBytes: attachments.originals?.reduce((sum, file) => sum + file.data.length, 0),
     }
     if (busy) {
-      await this.#queueAlarm.arm()
       const admitted = await runs.admit({ ...turn, binding, pendingPayload: payload, originals: attachments.originals })
       const entry = (await runs.queue(sessionId)).find(({ run }) => run.messageId === id)
       if (entry) this.#inboxEvents.publish(inboxEvent("enqueued", entry.run, inboxItem({ ...entry, text })))
@@ -799,7 +767,6 @@ export class ChatCell {
     if (queueDue) {
       const first = await cell.runs.drainSessions()
       if (first.length) {
-        await this.#queueAlarm.arm()
         let page = first
         while (page.length) {
           for (const sessionId of page) await this.#drainSession(sessionId, cell).catch(() => {})

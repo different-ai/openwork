@@ -26,7 +26,7 @@ test("the real cell continues a queued turn after restart without resending the 
   const session = `/api/session/${sessionId}`
   const sendPath = `${session}/prompt`
   async function request(path, status, body, method = body ? "POST" : "GET", member = false) {
-    const response = await fetch(host.url + path, { method, signal: AbortSignal.timeout(5000), headers: {
+    const response = await fetch(host.url + path, { method, signal: AbortSignal.timeout(15_000), headers: {
       authorization: "Bearer fixture-queue-token", "x-openwork-chat-owner": "org_fixture:usr_fixture", "content-type": "application/json",
       ...(member ? { "x-openwork-chat-surface": "member" } : {}),
     }, body: body ? JSON.stringify(body) : undefined }).catch(cause => { throw new Error(`${method} ${path} did not respond`, { cause }) })
@@ -63,4 +63,15 @@ test("the real cell continues a queued turn after restart without resending the 
   assert.deepEqual(runs.map(run => [run.messageId, run.status]), [
     [dropped.id, "cancelled"], [third.id, "completed"], [second.id, "completed"], ["msg_first", "cancelled"],
   ])
+  await request(sendPath, 200, { id: "msg_tool", text: "Queue proof tool boundary" })
+  await until(async () => (await request("/api/session/active", 200)).data[sessionId]?.type === "running")
+  assert.deepEqual(await request(sendPath, 202, { id: "msg_steer", text: "steer marker: Cell correction", delivery: "steer" }), {
+    steered: true, messageId: "msg_steer",
+  })
+  await until(async () => (await request(`/runs/${sessionId}`, 200)).runs.some(run => run.messageId === "msg_steer" && run.status === "completed"))
+  const final = (await request(`${session}/message?limit=100&order=asc`, 200)).data
+  assert.ok(final.some(item => item.content?.some(part => part.type === "text" && part.text?.includes("Saw steer: Cell correction"))))
+  const fromTool = final.slice(final.findIndex(item => item.id === "msg_tool"))
+  assert.equal(fromTool.filter(item => item.type === "idle").length, 1)
+
 })
