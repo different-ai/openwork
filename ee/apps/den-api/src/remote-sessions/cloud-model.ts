@@ -99,7 +99,12 @@ export function createCloudChatModelProxy({ modelId, access, fetchGateway }: {
       })
       const contentType = response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase()
       if (!response.ok || !response.body || (contentType !== "application/json" && contentType !== "text/event-stream")) {
-        await response.body?.cancel()
+        await response.body?.cancel().catch(() => {})
+        if (response.status === 400 || response.status === 413 || response.status === 422) {
+          return modelError(response.status, "cloud_model_request_rejected", response.status === 413
+            ? "The request is too large for this model. Try a shorter message or fewer attachments."
+            : "The model rejected this request. Try a new chat or choose a different model.")
+        }
         return gatewayFailure(response.status === 429 ? 429 : 502)
       }
       return new Response(response.body, { headers: { "Content-Type": contentType, "Cache-Control": "no-store" } })
