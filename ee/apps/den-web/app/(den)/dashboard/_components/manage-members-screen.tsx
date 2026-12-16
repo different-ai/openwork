@@ -1,5 +1,6 @@
 "use client";
 
+import { memberPage } from "./member-page";
 import { billingInvitation, clearBillingInvitation, saveBillingInvitation } from "../_lib/billing-recovery";
 import { dashboardLocation, isAppDashboard, replaceDashboardLocation } from "../../_lib/dashboard-host";
 import { Dialog } from "@base-ui/react/dialog";
@@ -135,7 +136,8 @@ export function ManageMembersScreen({ section }: { section: MembersSection }) {
   const memberRoleLane = "flex w-36 @2xl:w-44";
   const memberJoinedLane = "hidden w-28 @2xl:block";
   const memberWebLane = "flex w-8 @3xl:w-28";
-  const visibleMembers = (orgContext?.members ?? []).filter((member) => `${member.user.name} ${member.user.email}`.toLocaleLowerCase().includes(memberFilter.trim().toLocaleLowerCase()));
+  const [pageIndex, setPageIndex] = useState(0);
+  const { rows: visibleMembers, page, pages } = memberPage(orgContext?.members ?? [], memberFilter, pageIndex, isAppDashboard());
   const visibleTeams = (orgContext?.teams ?? []).filter((team) => team.name.toLocaleLowerCase().includes(teamFilter.trim().toLocaleLowerCase()));
   const [pageError, setPageError] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
@@ -703,7 +705,7 @@ export function ManageMembersScreen({ section }: { section: MembersSection }) {
       {shownTab === "members" ? (
         <div>
           <MemberListToolbar
-            collection="members" value={memberFilter} onChange={setMemberFilter}
+            collection="members" value={memberFilter} onChange={value => { setMemberFilter(value); setPageIndex(0); }}
           />
 
           {installLinkShareUrl ? (
@@ -951,6 +953,13 @@ export function ManageMembersScreen({ section }: { section: MembersSection }) {
               );
             })}
           </RowList>
+          {pages > 1 ? (
+            <nav aria-label="Member pages" className="flex items-center justify-end gap-3 py-3">
+              <DenButton variant="secondary" size="sm" disabled={page === 0} onClick={() => setPageIndex(page - 1)}>Previous</DenButton>
+              <span aria-live="polite" className="text-[13px]">Page {page + 1} of {pages}</span>
+              <DenButton variant="secondary" size="sm" disabled={page + 1 >= pages} onClick={() => setPageIndex(page + 1)}>Next</DenButton>
+            </nav>
+          ) : null}
         </div>
       ) : null}
 
