@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { Switch } from "@/components/ui/switch"
 import { usePrivateValueAction, usePrivateValueChat } from "./private-value-chat"
+import { PrivateValueReceiptList } from "./private-value-receipts"
 import { revealHidden } from "./private-value-why"
 
 export function PrivateValueKeysPill({ sessionId }: { sessionId: string }) {
@@ -14,11 +15,13 @@ export function PrivateValueKeysPill({ sessionId }: { sessionId: string }) {
   const id = useId()
   if (!data?.enabled || (!data.keys.length && !data.receipts.length && !data.handsOff.on)) return null
   const on = data.handsOff.available && data.handsOff.on
-  return <Popover>
+  return <Popover key={sessionId}>
     <PopoverTrigger data-testid="session-private-value-pill" render={<Button type="button" variant="ghost" size="xs" className="rounded-full bg-muted text-dls-secondary" />}>
-      <KeyRound aria-hidden="true" />{on ? "Hands-off" : data.keys.length === 0 ? "Keys" : `${data.keys.length} ${data.keys.length === 1 ? "key" : "keys"}`}
+      <KeyRound aria-hidden="true" />{data.keys.length ? `${data.keys.length} ${data.keys.length === 1 ? "key" : "keys"}` : "Keys"}{on && " · Hands-off"}
     </PopoverTrigger>
-    <PopoverContent side="top" align="start" sideOffset={8} aria-label="Keys in this chat" data-testid="session-private-value-keys" className="w-84 gap-0 rounded-2xl px-3 py-0">
+    <PopoverContent side="top" align="start" sideOffset={8} aria-label="Keys in this chat" data-testid="session-private-value-keys" className="max-h-[min(70vh,var(--available-height))] w-84 max-w-[calc(100vw-2rem)] gap-0 overflow-y-auto rounded-2xl px-3 py-0">
+      <h3 className="pt-3 text-sm font-medium">Private inputs</h3>
+      {data.keys.length > 0 && <p className="pt-2 text-xs text-dls-secondary">Available in this chat</p>}
       {data.keys.length > 0 && <ul className="divide-y divide-dls-border border-b border-dls-border">
         {data.keys.map((key) => <li key={key.id} data-testid="session-private-value-key" className="flex items-center gap-2 py-2">
           <div className="min-w-0 flex-1 text-xs leading-4.5 wrap-anywhere text-dls-secondary">
@@ -40,6 +43,10 @@ export function PrivateValueKeysPill({ sessionId }: { sessionId: string }) {
         </div>
         {update.isError && <p role="alert" className="text-xs text-red-11">That wasn't saved.</p>}
       </div>
+      {data.receipts.length > 0 && <section className="space-y-2 border-t border-dls-border py-3">
+        <h4 className="text-xs font-medium">Recent activity</h4>
+        <PrivateValueReceiptList sessionId={sessionId} receipts={data.receipts.toSorted((a, b) => b.at - a.at)} />
+      </section>}
     </PopoverContent>
   </Popover>
 }

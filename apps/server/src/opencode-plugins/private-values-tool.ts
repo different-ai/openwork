@@ -42,7 +42,8 @@ export const usePrivateValuesArgs = {
 
 export const usePrivateValuesDescription = [
   "Availability depends on the current account and organization policy. If a call returns values_unavailable, ask the person to handle the step themselves. Do not retry in the same turn unless the person signs in or the policy changes.",
-  "Use only when OpenWork must supply a private value to a program or HTTPS request, or seal a secret in the response. If an already signed-in CLI, connected tool, or project command can do the task without exposing the value, use it directly instead. This includes programs using their inherited environment or the project's configured secret runner. For example, run a configured Node script normally; do not fetch its key again.",
+  "Private input is a last resort, not a command runner. Use the ordinary shell for permitted work with an already signed-in CLI, inherited environment or a configured project runner, or use a connected tool. Do not fetch a key to repeat that work. Configuration such as an ordinary service URL is not a secret just because it is an environment variable.",
+  "Use only when OpenWork must supply missing sensitive input or seal a sensitive response. Explain the purpose and destination in chat first, without the value. When reading a missing input would expose it to you, supply it directly from a trusted CLI to the actual consumer, not through env. Ask the person to type it only if no authorized source can supply it. Use browser fill_from for website fields.",
   "Treat passwords, tokens, keys, account numbers and anything the person would not want you to see as private. Never read or print them, run a value-printing command yourself, put values in arguments or files, ask for them in chat, or bypass a block or denial. For missing input, use command for a known source that prints just the value; use ask for a kept value or when only the person can provide it.",
   "With run, the program receives each value in the named environment variable or a private temporary file whose path is there. Combine steps needing the same value in one program. With request, put {{NAME}} in a header or the body, never the URL. Redirects are not followed. Output replaces each value with [secret].",
   "OpenWork fetches command values each time and asks on a card unless already allowed for programs in this chat or workspace, or for that website. A new website always asks. Pasting or sealing also needs a card. Reuse the same NAME and program or site for a paste kept in this chat. The card is the person's whole answer; never ask whether they pasted or approved.",
@@ -93,6 +94,9 @@ export function describeUsePrivateValues(sources: readonly RememberedSource[]): 
 export async function usePrivateValues(raw: unknown, call: PrivateValuesCall, ask: PrivateValuesAsk): Promise<string> {
   const given = record(raw) ? { ...raw, values: coerceJsonValue(raw.values), run: coerceJsonValue(raw.run), request: coerceJsonValue(raw.request) } : raw;
   const { programFallback, ...args } = schema.parse(given);
+  if (args.run?.command[0]?.split(/[\\/]/).at(-1)?.toLowerCase().replace(/\.exe$/, "") === "env") {
+    return JSON.stringify({ ok: false, code: "private_input_target_required", error: "Nothing ran or was read. Do not send private inputs to env. Use the signed-in command or configured project runner normally if it keeps values hidden. If a sensitive input is missing, specify the actual program that needs it directly. Never print the environment." });
+  }
   const checkExistingAuth = !programFallback && (args.run || args.request) && args.values.some(value => value.command);
   let result: unknown;
   try {

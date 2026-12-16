@@ -156,6 +156,13 @@ test("the private-values source command still limits arguments to 512 characters
   assert.equal(usePrivateValuesArgs.values.safeParse(source(513)).success, false);
 });
 
+test("private input needs an actual consumer, not an environment dump or wrapper", async () => {
+  for (const command of [["env"], ["/usr/bin/env", "node", "test.mjs"]]) {
+    const result = await usePrivateValues({ values: [{ name: "EXAMPLE", command: ["vault-cli", "read", "example"] }], run: { command }, programFallback: "missing_input" }, { sessionId: "chat" }, async () => assert.fail("No approval or source lookup expected"));
+    assert.equal(JSON.parse(result).code, "private_input_target_required");
+  }
+});
+
 test("program lookups check before asking and only a specific fallback reaches normal approval", async () => {
   const input = { values: [{ name: "DEPLOY_TOKEN", command: ["/bin/sh", "-c", "vault-cli read deploy"] }], run: { command: ["node", "proof.mjs"] } };
   const requests: unknown[] = [];

@@ -670,6 +670,22 @@ test("Enter chooses the suggested action and Escape dismisses, without stealing 
   } finally { Reflect.deleteProperty(window, "__OPENWORK_ELECTRON__") }
 })
 
+test("private input offers only one use and clears the field without keeping it", async () => {
+  const container = await render(card({}, [{ field: "$CODE", ask: "Verification code" }]))
+  const { answers, press } = answersFrom(container)
+  try {
+    expect(button(container, "title")?.textContent).toBe("Verification code")
+    expect(button(container, "site")?.textContent).toContain("deploy.sh --stage example")
+    expect(button(container, "more")).toBeNull()
+    expect(button(container, "allow")?.disabled).toBe(true)
+    const input = pasteFields(container)[0]
+    await paste(input, "example-code")
+    await press("allow")
+    expect(input?.value).toBe("")
+    expect(answers).toEqual([{ sessionId: "chat_1", id: "decision-1", answer: "allow", values: ["example-code"], keep: [false] }])
+  } finally { Reflect.deleteProperty(window, "__OPENWORK_ELECTRON__") }
+})
+
 test("every required paste (including an unlock key) gates all choices, and the answer controls keeping", async () => {
   const container = await render(card({}, [LOCKED, ASKED, KEY]))
   const { answers, press } = answersFrom(container)

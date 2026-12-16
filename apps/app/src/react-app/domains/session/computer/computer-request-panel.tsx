@@ -304,12 +304,15 @@ function ValuesRequest({ sessionId, request, site, use, fills }: { sessionId: st
   const running = fills.filter((fill, index) => fill.command !== undefined && !typed[index]).length
   const keyed = fills.some((fill, index) => fill.unlock !== undefined && needed[index] === true)
   const pastingField = fills.some((fill, index) => fill.unlock === undefined && typed[index] === true)
+  const manualInput = decision && where && canPaste && !hidden && !sealed.length && !decision.notice && !keyed && fills.length > 0
+    && fills.every((fill, index) => fill.ask !== undefined && !fill.kept && typed[index])
+    && decision.offers.some(offer => offer.scope === "once" && offer.available)
   function pasteControl(fill: PrivateValueFill, index: number) {
     if (!where || !typed[index]) return null
     const label = fill.ask === undefined ? `Paste the value for ${shown[index]?.field}` : `Paste ${fill.ask}`
     return <SecretField id={`${formId}-${index}`} label={visiblePrivateValueText(label)} labelHidden placeholder={fill.unlock ? "Paste the key here" : "Paste it here"} multiline={fill.field === "textarea"}
       disabled={busy !== null} testId="session-computer-credential-paste" className="min-w-0 max-w-full bg-dls-surface [&_input]:min-w-0" handleRef={(handle) => { handles.current[index] = handle }}
-      onValueChange={(has) => setFilled(at(index, has))} onSubmit={decision ? undefined : () => void answer("allow")} />
+      onValueChange={(has) => setFilled(at(index, has))} onSubmit={decision && !manualInput ? undefined : () => void answer("allow")} />
   }
 
   function switchControl(fill: PrivateValueFill, index: number) {
@@ -320,6 +323,32 @@ function ValuesRequest({ sessionId, request, site, use, fills }: { sessionId: st
       }
       setSwitched(at(index, switched[index] !== true)); setFilled(at(index, false))
     }}>{fill.ask !== undefined ? (typed[index] ? "Use the one you kept" : "Paste a different one") : (typed[index] ? "Run the command instead" : "Paste it instead")}</Button></div>
+  }
+
+  if (manualInput) {
+    return <section data-testid="session-computer-request" data-reason="credential" data-credential="values" aria-labelledby={`${formId}-title`} className="space-y-3 border-b border-dls-border px-4 py-3" onKeyDown={event => {
+      if (event.key !== "Escape" || event.defaultPrevented || event.nativeEvent.isComposing) return
+      event.preventDefault()
+      event.stopPropagation()
+      void answer("dismiss")
+    }}>
+      <div className="space-y-1 wrap-anywhere">
+        <h3 id={`${formId}-title`} data-testid="session-computer-credential-title" className="text-sm font-medium">{one ? shown[0]?.source.parts : "Private inputs"}</h3>
+        <p dir="ltr" data-testid="session-computer-credential-site" className="max-h-24 overflow-auto text-xs text-dls-secondary">{use?.kind === "run" ? "Run once: " : use ? "Send once: " : "Fill once on "}{where.parts}</p>
+      </div>
+      {fills.map((fill, index) => <div key={index} className="space-y-1 text-xs wrap-anywhere">
+        {!one && <label htmlFor={`${formId}-${index}`}>{shown[index]?.source.parts}</label>}
+        {use && <p className="text-dls-secondary">{shown[index]?.field}</p>}
+        {pasteControl(fill, index)}
+      </div>)}
+      {decision.lock && <p className="text-xs text-dls-secondary">{revealHidden(decision.lock).parts}</p>}
+      {error && <p role="alert" className="text-xs text-red-11">{error}</p>}
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        <span className="mr-auto flex items-center gap-1.5 text-xs text-dls-secondary"><Lock className="size-3.5" aria-hidden="true" />Hidden from the agent</span>
+        <Button type="button" size="sm" variant="ghost" disabled={busy !== null} data-testid="session-computer-credential-dismiss" onClick={() => void answer("dismiss")}>Cancel</Button>
+        <Button type="button" size="sm" disabled={!ready || busy !== null} data-testid="session-computer-credential-allow" onClick={() => void answer("allow")}>{use?.kind === "run" ? "Run once" : use ? "Send once" : "Continue"}</Button>
+      </div>
+    </section>
   }
 
   if (decision) {
