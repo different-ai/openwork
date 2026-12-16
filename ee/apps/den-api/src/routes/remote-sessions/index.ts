@@ -108,7 +108,8 @@ const commonResponses = {
   503: jsonResponse("The computer or cloud workspace that runs the task can't be reached right now; retry.", remoteSessionErrorSchema),
 }
 
-function httpStatus(payload: Record<string, unknown>): 200 | 400 | 404 | 409 | 503 {
+function httpStatus(payload: Record<string, unknown>, cloudDelivery = false): 200 | 202 | 400 | 404 | 409 | 503 {
+  if (cloudDelivery && cloudChatDeliveryReceiptSchema.safeParse(payload).success) return 202
   const code = payload.error
   if (typeof code !== "string") return 200
   if (code === "invalid_capability_arguments") return 400
@@ -192,8 +193,7 @@ export function registerRemoteSessionRoutes<T extends { Variables: Partial<Organ
     }, cloudOnly ? cloudDeps : options.deps)
     const payload = result.structuredContent ?? {}
     if (cloudOnly && payload.error === OPENWORK_WEB_ACCESS_REQUIRED_CODE) return { payload, status: 403 as const }
-    const status = httpStatus(payload)
-    if (cloudOnly && action === "send" && cloudChatDeliveryReceiptSchema.safeParse(payload).success) return { payload, status: 202 as const }
+    const status = httpStatus(payload, cloudOnly && action === "send")
     if (cloudOnly && status === 200 && (action === "send" || action === "answer" || action === "stop") && "sessionId" in body) {
       const id = cloudChatSchema.shape.sessionId.safeParse(body.sessionId)
       if (id.success) signalCloudChatChanged({ organizationId, userId }, id.data)
