@@ -172,9 +172,12 @@ function isRevision(value) {
   return value === null || (typeof value === "string" && value.length > 0 && value.length <= 240)
 }
 
-async function jsonBody(request, fields, limit = maxBodyBytes) {
+async function jsonBody(request, fields, limit = maxBodyBytes, allowEmpty = false) {
   const reader = request.body?.getReader()
-  if (!reader) throw invalidBody()
+  if (!reader) {
+    if (allowEmpty) return {}
+    throw invalidBody()
+  }
   let bytes = 0
   let text = ""
   const decoder = new TextDecoder("utf-8", { fatal: true })
@@ -189,7 +192,9 @@ async function jsonBody(request, fields, limit = maxBodyBytes) {
       }
       text += decoder.decode(value, { stream: true })
     }
-    const body = JSON.parse(text + decoder.decode())
+    text += decoder.decode()
+    if (allowEmpty && bytes === 0) return {}
+    const body = JSON.parse(text)
     if (!body || typeof body !== "object" || Array.isArray(body) || Object.keys(body).some(key => !fields.includes(key))) throw invalidBody()
     return body
   } catch (cause) {
@@ -569,10 +574,10 @@ export class ChatCell {
   }
 
   async #interrupt(cell, sessionId, request, forward) {
-    const parsed = cloudChatInterruptRequestSchema.safeParse(request.body ? await jsonBody(request, ["withdrawInboxIds"], 16_384) : {})
+    const parsed = cloudChatInterruptRequestSchema.safeParse(await jsonBody(request, ["withdrawInboxIds"], 16_384, true))
     if (!parsed.success) throw invalidBody()
     const ids = parsed.data.withdrawInboxIds
-    if (ids?.length && await cell.delegation.rootOf(sessionId) !== sessionId) return notFound()
+    if (ids !== undefined && await cell.delegation.rootOf(sessionId) !== sessionId) return notFound()
     return this.#chat.serialize(sessionId, async () => {
       const response = await interruptDelegation(cell, sessionId, forward, nativeData, nativeRequest)
       if (!response.ok || ids === undefined) return publicNativeResponse(response)

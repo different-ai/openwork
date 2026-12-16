@@ -29,7 +29,7 @@ test("the real cell steers in place and drains its queue after restart, Stop and
     const response = await fetch(host.url + path, { method, signal: AbortSignal.timeout(15_000), headers: {
       authorization: "Bearer fixture-queue-token", "x-openwork-chat-owner": "org_fixture:usr_fixture", "content-type": "application/json",
       ...(member ? { "x-openwork-chat-surface": "member" } : {}),
-    }, body: body ? JSON.stringify(body) : undefined }).catch(cause => { throw new Error(`${method} ${path} did not respond`, { cause }) })
+    }, body: typeof body === "string" ? body : body ? JSON.stringify(body) : undefined }).catch(cause => { throw new Error(`${method} ${path} did not respond`, { cause }) })
     const text = await response.text()
     assert.equal(response.status, status, `${method} ${path}: ${text}`)
     return text ? JSON.parse(text) : undefined
@@ -80,7 +80,7 @@ test("the real cell steers in place and drains its queue after restart, Stop and
   await request(sendPath, 200, { id: "msg_stop", text: "slow 20: Stop this turn" })
   await until(async () => (await request("/api/session/active", 200)).data[sessionId]?.type === "running")
   await request(sendPath, 202, { id: "msg_after_stop", text: "After Stop", delivery: "queue" })
-  await request(`${session}/interrupt`, 200, {}, "POST", true)
+  await request(`${session}/interrupt`, 200, "", "POST", true)
   await finish("msg_stop", "cancelled")
   await finish("msg_after_stop", "completed")
 
