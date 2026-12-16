@@ -11,6 +11,8 @@ import { assistantProse, button, editor, eventually, menuItem, routePattern, wit
 
 const stop = new AbortController()
 for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => stop.abort(new Error(`Interrupted by ${signal}`)))
+process.stdout.on('error', error => stop.abort(error))
+process.stderr.on('error', error => stop.abort(error))
 const print = line => process.stdout.write(`${line}\n`)
 const steps = [
   ['01', 'normal route shows Cloud without a Web VM'], ['02', 'first reply streams in a normal session'],
