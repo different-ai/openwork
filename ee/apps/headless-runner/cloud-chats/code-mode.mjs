@@ -172,7 +172,7 @@ export function codeModeTool({ wasm, registry, storage, approval, resolveContext
       const { rootID, rootAgent } = await resolveContext({ sessionID, agent, signal, origin: "code" })
       const mode = await approval(rootID)
       if (mode !== "ask" && mode !== "auto") throw new Error("Could not verify the chat’s approval settings.")
-      if (mode === "ask" && (code.length > 2_000 || /[\p{Cf}\p{Cs}\p{Cc}]/u.test(code.replace(/[\n\t]/g, "")))) {
+      if (mode === "ask" && (code.length > 2_000 || /[\p{Default_Ignorable_Code_Point}\p{Cf}\p{Cs}\p{Cc}]/u.test(code.replace(/[\n\t]/g, "")))) {
         throw new Error("The full script can’t be shown for approval. Use a shorter script with visible characters.")
       }
       signal.throwIfAborted()

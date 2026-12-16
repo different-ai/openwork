@@ -147,7 +147,9 @@ test("Ask shows the entire script and a persisted start marker refuses all repla
   const tool = codeModeTool(options)
   const code = `return await tools.write({path:"/shared/one"});`
   await assert.rejects(tool.execute({ code: " ".repeat(2_001) + code }, native), /full script/)
-  await assert.rejects(tool.execute({ code: code + "\u202E" }, native), /visible characters/)
+  for (const invisible of ["\u202E", "\uFE0F"]) {
+    await assert.rejects(tool.execute({ code: code + invisible }, native), /visible characters/)
+  }
   assert.deepEqual(approvals, [])
   await tool.execute({ code }, native)
   assert.equal(approvals[0].metadata.description, code)
