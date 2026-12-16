@@ -1,12 +1,13 @@
 import { posix } from "node:path";
 import { z } from "zod";
+import { backgroundShellCommand } from "@openwork/sandbox";
 import { computerActionSchema, computerFolderSchema } from "@openwork/types/den/computers";
 import { computerToolSchemas, type SandboxToolName } from "../sandbox-tool-host.js";
 
 const path = z.string().min(1);
 const count = z.number().int().min(0).optional();
 const native = {
-  shell: z.strictObject({ command: z.string(), workdir: path.optional(), timeout: count, background: z.boolean().optional() }),
+  shell: z.strictObject({ command: z.string().min(1), workdir: path.optional(), timeout: count, background: z.boolean().optional() }),
   read: z.strictObject({ path, offset: count, limit: count }),
   write: z.strictObject({ path, content: z.string() }),
   edit: z.strictObject({ path, oldString: z.string(), newString: z.string(), replaceAll: z.boolean().optional() }),
@@ -22,8 +23,7 @@ export function translateComputerInput(tool: SandboxToolName, value: unknown, fo
   switch (tool) {
     case "shell": {
       const { command, workdir, timeout, background } = native.shell.parse(value);
-      if (background) throw new Error("Long-running background commands can't run on another computer yet. Run it in the foreground.");
-      return computerToolSchemas.shell.parse({ command, cwd: guestPath(workdir ?? folder, folder), timeoutMs: Math.min(timeout || 120_000, 120_000) });
+      return computerToolSchemas.shell.parse({ command: background ? backgroundShellCommand(command) : command, cwd: guestPath(workdir ?? folder, folder), timeoutMs: Math.min(timeout || 120_000, 120_000) });
     }
     case "read": {
       const args = native.read.parse(value);
