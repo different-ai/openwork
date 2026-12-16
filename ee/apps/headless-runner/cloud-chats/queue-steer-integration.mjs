@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { randomUUID } from "node:crypto"
-import { mkdtemp } from "node:fs/promises"
+import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test from "node:test"
@@ -28,12 +28,15 @@ async function eventually(t, label, read) {
 
 test("Cloud queue and steer retain identity, scope, Computer selection and order through a workerd restart", { timeout: 480_000 }, async t => {
   const root = await mkdtemp(join(process.env.OPENWORK_TEST_TMPDIR || tmpdir(), "ow-queue-integration-"))
-  const { den, denUrl, orgId, owner, host, close } = await startLocalCloud({ root, web: false, managedSandbox: true })
+  let close
   const stream = new AbortController()
   t.after(async () => {
     stream.abort()
-    await close()
+    try { await close?.() } finally { await rm(root, { recursive: true, force: true }) }
   })
+  const cloud = await startLocalCloud({ root, web: false, managedSandbox: true })
+  const { den, denUrl, orgId, owner, host } = cloud
+  close = cloud.close
   const outsider = await den.newMember(owner, orgId, "Queue proof member")
   const request = den.as(owner, orgId)
   const outsiderRequest = den.as(outsider, orgId)
