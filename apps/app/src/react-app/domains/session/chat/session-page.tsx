@@ -2063,8 +2063,6 @@ export function SessionPage(props: SessionPageProps) {
           newTaskDisabled={props.sidebar.newTaskDisabled}
           onSelectWorkspace={props.sidebar.onSelectWorkspace}
           onOpenSession={openSessionTab}
-          onOpenRemoteTask={props.onOpenRemoteTask}
-          activeRemoteSessionId={props.historySessionId}
           onPrefetchSession={props.sidebar.onPrefetchSession}
           onCreateTaskInWorkspace={props.sidebar.onCreateTaskInWorkspace}
           draftScope={props.newTaskComposer?.draftScope}

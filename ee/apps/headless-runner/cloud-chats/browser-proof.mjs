@@ -20,7 +20,7 @@ const usage = `Usage: node ee/apps/headless-runner/cloud-chats/browser-proof.mjs
                            Use a launcher configured with local inference, not a managed model.
   --files                  With --native-composer, attach two generated .txt files (one per turn),
                            check that local Qwen reads them, and verify both downloads after reload.
-  CLOUD_CHAT_DESKTOP_URL   Loopback dev-app-web URL for Desktop renderer ↔ Web.
+  CLOUD_CHAT_DESKTOP_URL   Loopback dev-app-web URL selects the native composer handoff.
                            Omit or use the launcher's /cloud-chats URL for Web ↔ Web.
   CLOUD_CHAT_PROOF_AUTH    Absolute path to the local launcher's 0600 signin.json
   CLOUD_CHAT_PROOF_OUT     Directory for evidence (a fresh run subdirectory is created)
@@ -423,11 +423,11 @@ async function streamAcrossReload(sender, peer, sessionId, output, hasDraft) {
 
 async function run() {
   if (process.argv.includes('--help')) return console.log(usage)
-  const nativeComposer = process.argv.includes('--native-composer')
-  const files = process.argv.includes('--files')
-  if (files && !nativeComposer) throw new Error('--files requires --native-composer')
   const configuredFirstUrl = process.env.CLOUD_CHAT_DESKTOP_URL
     ? localUrl(process.env.CLOUD_CHAT_DESKTOP_URL, 'CLOUD_CHAT_DESKTOP_URL') : null
+  const nativeComposer = process.argv.includes('--native-composer') || Boolean(configuredFirstUrl && !/^\/cloud-chats\/?$/.test(configuredFirstUrl.pathname))
+  const files = process.argv.includes('--files')
+  if (files && !nativeComposer) throw new Error('--files requires --native-composer')
   if (nativeComposer && (!configuredFirstUrl || /^\/cloud-chats\/?$/.test(configuredFirstUrl.pathname))) {
     throw new Error('--native-composer requires CLOUD_CHAT_DESKTOP_URL for a separate Desktop renderer')
   }
@@ -440,7 +440,7 @@ async function run() {
   if (firstUrl.search || firstUrl.hash) throw new Error('Pass a clean Desktop URL or /cloud-chats URL without query or fragment')
   if (twoWeb && firstUrl.origin !== config.web.origin) throw new Error('For Web ↔ Web, use the launcher’s /cloud-chats URL')
   if (!twoWeb && firstUrl.origin === config.web.origin) throw new Error('Desktop renderer requires a separate dev-app-web origin')
-  const mode = files ? 'native-composer-files' : nativeComposer ? 'native-composer-handoff' : twoWeb ? 'web-web' : 'desktop-renderer-web'
+  const mode = files ? 'native-composer-files' : nativeComposer ? 'native-composer-handoff' : 'web-web'
   if (!process.env.CLOUD_CHAT_PROOF_OUT) throw new Error('CLOUD_CHAT_PROOF_OUT is required')
   const outputBase = resolve(process.env.CLOUD_CHAT_PROOF_OUT)
   await mkdir(outputBase, { recursive: true, mode: 0o700 })
