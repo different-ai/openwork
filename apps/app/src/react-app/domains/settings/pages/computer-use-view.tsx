@@ -511,7 +511,7 @@ export function PrivateValues() {
   }
 
   if (!state?.enabled) return null;
-  const { ask, organization, switches, secrets, terminal, activity } = state;
+  const { ask, organization, switches, secrets, activity } = state;
   const locked: Record<PrivateValueSwitch, boolean> = {
     commands: organization.commands === "blocked",
     paste: organization.paste === "blocked",
@@ -529,7 +529,6 @@ export function PrivateValues() {
     organization.runs === "blocked" ? "Your organization blocks giving private values to programs."
       : organization.runs === "limited" ? "Your organization limits the programs private values can be given to." : null,
   ].filter((note): note is string => note !== null);
-  const keptOut = terminal.programs.length + terminal.commands.length;
   return (
     <LayoutSection id="private-values">
       <Group title="Private values">
@@ -572,42 +571,6 @@ export function PrivateValues() {
           )) : <Row className="items-center"><LayoutSectionItemDescription>Nothing yet. A secret appears here after you allow it for a chat or always.</LayoutSectionItemDescription></Row>}
         </Group>
       </div>
-      {keptOut ? (
-        <Group
-          title="Kept out of the agent's terminal"
-          count={`${keptOut} ${keptOut === 1 ? "entry" : "entries"}`}
-          footnote={terminal.kept
-            ? <>The agent named these as sources of private values, so its own terminal refuses them and it uses the card instead. <span data-testid="settings-private-values-terminal-set">Set by your organization{terminal.setBy ? ` (${terminal.setBy})` : ""}.</span></>
-            : "The agent named these as sources of private values. Your organization lets the agent run them in its own terminal, so none is refused now."}
-        >
-          {terminal.programs.map((entry) => (
-            <Row key={entry.id} className="items-center" data-testid="settings-private-values-terminal" data-kind="program">
-              <RowText>
-                <LayoutSectionItemTitle className="break-all"><span dir="ltr" className="font-mono">{entry.program}</span></LayoutSectionItemTitle>
-                <LayoutSectionItemDescription className="text-xs">
-                  {entry.general
-                    ? "Not refused. An earlier version recorded this general-purpose program whole. Only an exact command it is named with from now on is refused."
-                    : "Every use of this program is refused."}
-                </LayoutSectionItemDescription>
-              </RowText>
-              {entry.removable
-                ? <Button size="sm" variant="outline" className="ml-auto shrink-0" disabled={changing !== null} aria-busy={changing === entry.id} data-testid="settings-private-values-terminal-remove" aria-label={`Let the agent run ${entry.program} in its terminal again`} onClick={() => void change(entry.id, "Couldn't remove it.", () => desktopBridge.computerRemovePrivateValue("source", entry.id))}>Remove</Button>
-                : <span className="ml-auto shrink-0"><OrganizationSet /></span>}
-            </Row>
-          ))}
-          {terminal.commands.map((entry) => (
-            <Row key={entry.id} className="items-center" data-testid="settings-private-values-terminal" data-kind="command">
-              <RowText>
-                <LayoutSectionItemTitle className="break-all"><span dir="ltr" className="font-mono">{entry.command}</span></LayoutSectionItemTitle>
-                <LayoutSectionItemDescription className="text-xs">Only this command, with these arguments, is refused. Other uses of the program are not.</LayoutSectionItemDescription>
-              </RowText>
-              {entry.removable
-                ? <Button size="sm" variant="outline" className="ml-auto shrink-0" disabled={changing !== null} aria-busy={changing === entry.id} data-testid="settings-private-values-terminal-remove" aria-label={`Let the agent run ${entry.command} in its terminal again`} onClick={() => void change(entry.id, "Couldn't remove it.", () => desktopBridge.computerRemovePrivateValue("source", entry.id))}>Remove</Button>
-                : <span className="ml-auto shrink-0"><OrganizationSet /></span>}
-            </Row>
-          ))}
-        </Group>
-      ) : null}
       <div data-testid="settings-private-values-activity">
         <Group title="Activity">
           {activity.length ? [...activity].sort((a, b) => b.at - a.at).map((entry) => <PrivateValueActivityRow key={entry.id} entry={entry} />)

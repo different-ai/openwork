@@ -13,7 +13,9 @@ export function PrivateValueKeysPill({ sessionId }: { sessionId: string }) {
   const update = usePrivateValueAction(sessionId, (change: { key: string } | { handsOff: boolean }) => "key" in change
     ? desktopBridge.computerStopPrivateValueKey(sessionId, change.key) : desktopBridge.computerSetPrivateValueHandsOff(sessionId, change.handsOff))
   const id = useId()
-  if (!data?.enabled || (!data.keys.length && !data.receipts.length && !data.handsOff.on)) return null
+  if (!data?.enabled) return null
+  const actionable = data.receipts.some(receipt => !receipt.done && (receipt.offer === "request_access" || receipt.offer === "ask_next_time"))
+  if (!data.keys.length && !actionable && !data.handsOff.on) return null
   const on = data.handsOff.available && data.handsOff.on
   return <Popover key={sessionId}>
     <PopoverTrigger data-testid="session-private-value-pill" render={<Button type="button" variant="ghost" size="xs" className="rounded-full bg-muted text-dls-secondary" />}>

@@ -5,7 +5,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { createPrivateValues, createPrivateValueSourceStore, createPrivateValueSwitchStore, privateValueCommandLines, privateValueProgramName, privateValueReport } from "./private-values.mjs";
+import { createPrivateValues, createPrivateValueSwitchStore, privateValueCommandLines, privateValueProgramName, privateValueReport } from "./private-values.mjs";
 
 const SITE = "https://app.example";
 const BW = { field: "password", command: ["/opt/homebrew/bin/bw", "get", "password", "example.com"] };
@@ -68,34 +68,8 @@ test("anything but a confirmed yes with its rules is off: nothing is asked and n
     assert.deepEqual(await approve([BW]), { approved: false, values: [], keep: [] });
     assert.deepEqual(state.asked, []);
     assert.deepEqual(await values.list(), { enabled: false, switches: { commands: true, paste: true, keep: true }, organization: { fills: null, commands: null, runs: null, paste: null }, always: [], kept: [], remembered: [],
-      terminal: { kept: false, programs: [], commands: [] }, recent: [], ask: { dial: "per_chat", max: "every_time" }, secrets: [], activity: [] });
+      recent: [], ask: { dial: "per_chat", max: "every_time" }, secrets: [], activity: [] });
   }
-});
-
-test("every program named as a source is kept out of the agent's own terminal only while the organization's block is confirmed", async () => {
-  const blocked = host({ rules: [rule("private_value_terminal", "deny")] });
-  assert.deepEqual(await blocked.values.terminal(), { blocked: true, source: "Everyone", programs: [] });
-  await blocked.approve([BW, { field: "token", command: ["C:\\Tools\\vault-cli.exe", "read", "prod"] }]);
-  assert.deepEqual(await blocked.values.terminal(), { blocked: true, source: "Everyone", programs: ["bw", "vault-cli"] });
-  const declined = host({ rules: [rule("private_value_terminal", "deny", "*", "Finance")], answer: { approved: false, values: [], keep: [] } });
-  await declined.approve([OP]);
-  assert.deepEqual(await declined.values.terminal(), { blocked: true, source: "Finance", programs: ["op"] });
-  assert.deepEqual(await host({ rules: [rule("private_value_terminal", "allow")] }).values.terminal(), { blocked: false });
-  assert.deepEqual(await host({ rules: [] }).values.terminal(), { blocked: false });
-  assert.deepEqual(await host({ enabled: false, rules: [rule("private_value_terminal", "deny")] }).values.terminal(), { blocked: false });
-  const offline = host({ rules: [rule("private_value_terminal", "deny")] });
-  offline.state.policy = new Error("offline");
-  assert.deepEqual(await offline.values.terminal(), { blocked: false });
-});
-
-test("the programs named as sources outlive a restart, by file name only", async () => {
-  const dir = await mkdtemp(path.join(os.tmpdir(), "pv-sources-"));
-  const file = path.join(dir, "sources.json");
-  await createPrivateValueSourceStore({ file }).add({ programs: ["bw", "vault-cli", "bw"] });
-  assert.deepEqual(await createPrivateValueSourceStore({ file }).list(), { programs: ["bw", "vault-cli"], commands: [] });
-  assert.equal(privateValueProgramName("/opt/homebrew/bin/bw"), "bw");
-  assert.equal(privateValueProgramName("C:\\Tools\\vault-cli.EXE"), "vault-cli");
-  await rm(dir, { recursive: true, force: true });
 });
 
 test("a rollout that turns off stops fills without waiting for a desktop cache", async () => {

@@ -138,13 +138,16 @@ test("the composer pill lists keys, stops the selected one, and changes hands-of
   expect(id("pill")?.textContent).toBe("1 key · Hands-off")
 })
 
-test("one-time history is only in the key and does not count as active access", async () => {
-  await mount({ ...base, keys: [], receipts: [base.receipts[2]!] })
-  expect(id("pill")?.textContent).toBe("Keys")
-  expect(document.body.textContent).not.toContain("DEPLOY_TOKEN")
+test("one-time approvals and declines leave no composer controls", async () => {
+  await mount({ ...base, keys: [], receipts: [base.receipts[2]!, base.receipts[4]!] })
+  expect(id("pill")).toBeNull()
+  expect(id("receipts")).toBeNull()
+})
+
+test("a pending access request remains reachable without a key", async () => {
+  await mount({ ...base, keys: [], receipts: [base.receipts[3]!] })
   await click(id("pill"))
-  expect(id("keys")?.textContent).toContain("You allowed once")
-  expect(id("key")).toBeNull()
+  expect(id("receipt-action")).not.toBeNull()
 })
 
 test("a locked hands-off switch stays visible, off, and disabled, with the reason", async () => {

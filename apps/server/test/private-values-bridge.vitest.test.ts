@@ -36,7 +36,7 @@ test("the older engine's plugin, through the app's own bridge: off, on, then hel
   });
 
   const hooks = await legacy.OpenWorkPrivateValues();
-  assert.deepEqual(Object.keys(hooks).sort(), ["experimental.chat.messages.transform", "experimental.chat.system.transform", "tool", "tool.execute.after", "tool.execute.before"]);
+  assert.deepEqual(Object.keys(hooks).sort(), ["experimental.chat.messages.transform", "experimental.chat.system.transform", "tool", "tool.execute.after"]);
   const conversation = () => ({
     messages: [{
       info: { id: "msg_1", role: "assistant" },
@@ -126,21 +126,6 @@ test("the newer engine's plugin reaches the app only through the relay its serve
   await assert.rejects(send(), { message: UNCHECKED });
 });
 
-test("the newer engine's bridge passes the terminal question to the app and nothing else", async () => {
-  const asked: unknown[] = [];
-  const relay = await createV2PrivateValuesBridge({ redact: async () => ({ held: false }), terminal: async (body) => { asked.push(body); return { ok: true, blocked: true, source: "Everyone" }; } });
-  onTestFinished(() => relay.close());
-  const post = (token: string, path: string) => fetch(new URL(path, relay.url), {
-    method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify({ check: true }),
-  });
-  assert.equal((await post("not-the-token", "/terminal")).status, 401);
-  assert.equal((await post(relay.token, "/other")).status, 404);
-  const answered = await post(relay.token, "/terminal");
-  assert.equal(answered.status, 200);
-  assert.deepEqual(await answered.json(), { ok: true, blocked: true, source: "Everyone" });
-  assert.deepEqual(asked, [{ check: true }]);
-});
-
 test("the private-values run schema allows long arguments within a 16384-character command", () => {
   const program = "synthetic-program";
   const maxArgLength = 16384 - program.length - 1;
@@ -208,7 +193,6 @@ test("both engines restore private value use after sign-in without re-registerin
     getWindow: async () => { throw new Error("The app window takes no part in this."); },
     privateValuesOn: async () => enabled,
     privateValueSources: async () => [{ label: "Deploy token", command: read }],
-    terminalBlock: async () => ({ blocked: enabled, source: "Everyone", programs: ["vault-cli"] }),
     privateValueUse: (request: unknown, options: { signal?: AbortSignal }) => use.request(request, options),
   });
   await desktop.start();
@@ -222,18 +206,17 @@ test("both engines restore private value use after sign-in without re-registerin
   });
 
   type Added = { name: string; description: string; execute(input: unknown, call: { signal: AbortSignal; sessionID: string }): Promise<{ content: { type: "text"; text: string }[] }> };
-  type Before = { tool: string; input: unknown; status: "error" };
   const newer = async (canRegister = true) => {
     const added: Added[] = [];
-    const hooks = new Map<string, (event: Before) => Promise<void>>();
+    const hooks = new Set<string>();
     const registration = { dispose: async () => {} };
     const context: PrivateValuesContext = {
       options: { url: relay.url, token: relay.token },
       location: { directory },
       session: { hook: async () => registration },
       tool: {
-        hook: async (name: string, callback: (event: Before) => Promise<void>) => {
-          hooks.set(name, callback);
+        hook: async (name) => {
+          hooks.add(name);
           return registration;
         },
         transform: canRegister ? async (callback) => {
@@ -243,13 +226,11 @@ test("both engines restore private value use after sign-in without re-registerin
       },
     };
     await privateValuesV2.setup(context);
-    const before = hooks.get("execute.before");
-    assert.ok(before);
-    return { added, before: (command: string) => before({ tool: "shell", input: { command }, status: "error" }) };
+    assert.equal(hooks.has("execute.before"), false);
+    return { added };
   };
 
   const input = { values: [{ name: "DEPLOY_TOKEN", command: read }], run: { command: [process.execPath, "-e", "process.stdout.write('token ' + process.env.DEPLOY_TOKEN)"] } };
-  const command = read.join(" ");
   const beforeLogout = await newer();
   assert.equal(beforeLogout.added[0]?.name, "use_private_values");
   const description = beforeLogout.added[0].description;
@@ -258,8 +239,6 @@ test("both engines restore private value use after sign-in without re-registerin
   assert.match(description, /inherited environment/);
   assert.match(description, /only when OpenWork must supply/i);
   assert.match(description, /Optional sources for this tool only: .*vault-cli/);
-  await beforeLogout.before("deploy status");
-  await assert.rejects(beforeLogout.before(command), /use_private_values/);
   assert.equal(approved.length, 0);
 
   enabled = false;
@@ -270,20 +249,15 @@ test("both engines restore private value use after sign-in without re-registerin
   assert.equal(tool.name, "use_private_values");
   const useLegacy = () => older.tool.use_private_values.execute(input, { sessionID: "ses_older", directory });
   const useV2 = async () => (await tool.execute(input, { sessionID: "ses_newer", signal: new AbortController().signal })).content[0]?.text ?? "{}";
-  const bash = () => older["tool.execute.before"]({ tool: "bash" }, { args: { command } });
-  await bash();
-  await v2.before(command);
+  assert.equal("tool.execute.before" in older, false);
   assert.equal(JSON.parse(await useLegacy()).code, "values_unavailable");
   assert.equal(JSON.parse(await useV2()).code, "values_unavailable");
   assert.equal(approved.length, 0);
   assert.equal(sourceRuns, 0);
 
   enabled = true;
-  await assert.rejects(bash(), /use_private_values/);
-  await assert.rejects(v2.before(command), /use_private_values/);
   const unregistered = await newer(false);
   assert.deepEqual(unregistered.added, []);
-  await assert.rejects(unregistered.before(command), (error: Error) => error.message.includes("Nothing was run") && !error.message.includes("use_private_values"));
   for (const run of [useLegacy, useV2]) {
     const result = await run();
     const answer = JSON.parse(result);
@@ -294,8 +268,6 @@ test("both engines restore private value use after sign-in without re-registerin
   assert.equal(sourceRuns, 2);
 
   enabled = false;
-  await bash();
-  await v2.before(command);
   assert.equal(JSON.parse(await useLegacy()).code, "values_unavailable");
   assert.equal(JSON.parse(await useV2()).code, "values_unavailable");
   assert.equal(approved.length, 2);
