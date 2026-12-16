@@ -69,7 +69,7 @@ form.addEventListener('submit', async event => {
     localStorage.setItem('openwork.den.activeOrgId', orgId);
     localStorage.setItem('openwork.den.activeOrgSlug', organization.activeOrgSlug);
     localStorage.setItem('openwork.den.activeOrgName', 'Local Cloud Chats');
-    location.replace(${JSON.stringify(chatPath)});
+    location.replace(new URLSearchParams(location.search).get('normalRoute') === '1' ? '/session' : ${JSON.stringify(chatPath)});
   } catch {
     status.textContent = 'Could not sign in. Use the receipt for this run and check that the launcher is still running.';
   } finally {
