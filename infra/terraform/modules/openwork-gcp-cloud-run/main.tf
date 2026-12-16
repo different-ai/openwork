@@ -80,6 +80,10 @@ locals {
   # Cloud Run reserves PORT and sets it from the container port.
   environment_list = { for k, v in local.environment : k => v if v != "" && k != "PORT" }
 
+  # The Den API and the configuration job also get what the configuration
+  # reads from the environment; den-web and the migration job don't.
+  api_environment_list = merge(local.environment_list, local.config_environment)
+
   # Keys must be known at plan time (they name Secret Manager secrets), so
   # optional ones are selected by whether their input is set.
   secret_keys = toset(concat(
@@ -113,6 +117,7 @@ locals {
     { for k in local.secret_keys : k => { secret = google_secret_manager_secret.app[k].secret_id, version = google_secret_manager_secret_version.app[k].version } },
     { for k, id in var.extra_secrets : k => { secret = id, version = "latest" } },
   )
+  api_secret_refs = merge(local.secret_refs, local.config_secret_refs)
 
   service_account_email = var.service_account_email != "" ? var.service_account_email : google_service_account.run[0].email
 }

@@ -190,7 +190,7 @@ resource "google_cloud_run_v2_service" "api" {
       }
 
       dynamic "env" {
-        for_each = local.environment_list
+        for_each = local.api_environment_list
         content {
           name  = env.key
           value = env.value
@@ -199,7 +199,7 @@ resource "google_cloud_run_v2_service" "api" {
 
 
       dynamic "env" {
-        for_each = local.secret_refs
+        for_each = local.api_secret_refs
         content {
           name = env.key
           value_source {
@@ -242,7 +242,7 @@ resource "google_cloud_run_v2_service" "api" {
     }
   }
 
-  depends_on = [google_cloud_run_v2_job.migrate]
+  depends_on = [google_cloud_run_v2_job.migrate, google_secret_manager_secret_iam_member.config]
 }
 
 # Den web --------------------------------------------------------------------

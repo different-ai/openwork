@@ -63,6 +63,10 @@ const mcpConnectorsAndArtifacts = {
   DEN_APP_MCP_SERVERS_ENABLED: z.string().optional(),
   DEN_GENERATED_ARTIFACT_VIEWS_ENABLED: z.string().optional(),
   DEN_CONFIG_BLOB_SECRET_ENV_ALLOWLIST: z.string().optional(),
+  DEN_SSO_OPERATOR_VERIFIED_DOMAINS: z.string().optional(),
+  DEN_BOOTSTRAP_OIDC_ISSUER: z.string().url().optional(),
+  DEN_BOOTSTRAP_OIDC_CLIENT_ID: z.string().min(1).optional(),
+  DEN_BOOTSTRAP_OIDC_SUBJECT: z.string().min(1).optional(),
   GITHUB_CONNECTOR_APP_ID: z.string().optional(),
   GITHUB_CONNECTOR_APP_CLIENT_ID: z.string().optional(),
   GITHUB_CONNECTOR_APP_CLIENT_SECRET: z.string().optional(),
@@ -385,6 +389,10 @@ export const EnvSchema = z.object({
   ...compatibilityAndBuild,
   ...internalTuning,
 }).superRefine((value, ctx) => {
+  const pins = [value.DEN_BOOTSTRAP_OIDC_ISSUER, value.DEN_BOOTSTRAP_OIDC_CLIENT_ID, value.DEN_BOOTSTRAP_OIDC_SUBJECT]
+  if (pins.some(Boolean) && !pins.every(Boolean)) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Configure bootstrap OIDC issuer, client ID and subject together", path: ["DEN_BOOTSTRAP_OIDC_ISSUER"] })
+  }
   if (!value.BETTER_AUTH_URL && !value.DEN_BASE_URL) {
     ctx.addIssue({
       code: z.ZodIssueCode.custom,
