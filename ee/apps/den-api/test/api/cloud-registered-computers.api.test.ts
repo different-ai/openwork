@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { randomBytes, randomUUID } from "node:crypto"
 import { after, test } from "node:test"
 import { eq } from "@openwork-ee/den-db/drizzle"
-import { ComputerCommandTable, MemberTable, RemoteDeviceTable } from "@openwork-ee/den-db/schema"
+import { AuditEventTable, ComputerCommandTable, MemberTable, RemoteDeviceTable } from "@openwork-ee/den-db/schema"
 import { normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import {
   CLOUD_CHAT_SOURCE_ID, COMPUTER_SHELL_RUNNER_CAPABILITY, computerCommandClaimResponseSchema,
@@ -13,7 +13,10 @@ import { cloudChatComputersSchema } from "@openwork/types/den/remote-sessions"
 import { bootDen, field, summary, text, type Call, type Json, type Member, type Method } from "./harness.js"
 
 const serviceToken = randomBytes(32).toString("hex")
-const den = await bootDen({ http: true, env: { DEN_DEPLOYMENT: "cloud", OPENWORK_CHAT_DEN_TOKEN: serviceToken } })
+const den = await bootDen({ http: true, env: {
+  DEN_DEPLOYMENT: "cloud", OPENWORK_CHAT_DEN_TOKEN: serviceToken,
+  DEN_AUDIT_CAPTURE_ENABLED: "true", DEN_AUDIT_SELF_HOSTED_ENABLED: "true",
+} })
 after(() => den.close())
 const { db } = await import("../../src/db.js")
 
@@ -77,6 +80,27 @@ const other = await desktop(admin, "Fixture Admin Desk")
 const report = async (...grants: ComputerAccessReport["grants"]) => ok(await target.request("PUT", runnerAccess, { choice: "allow", grants }))
 const visibleAccess = async () => computerRunnerAccessResponseSchema.parse(ok(await target.request("GET", runnerAccess)))
 const grantPath = `/v1/computers/${target.id}/sources/${CLOUD_CHAT_SOURCE_ID}`
+
+test("runner access waits for required audit intent before reading or replacing grants", async () => {
+  const { client } = await import("../../src/db.js")
+  if (!("getConnection" in client)) throw new Error("Runner audit fixture requires MySQL")
+  const before = await visibleAccess()
+  await client.query(`CREATE TRIGGER reject_runner_intent BEFORE INSERT ON audit_event FOR EACH ROW
+    BEGIN IF NEW.action IN ('computer.access.read.requested', 'computer.access.report.requested')
+      THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'fixture intent unavailable'; END IF; END`)
+  try {
+    ok(await target.request("GET", runnerAccess), 503)
+    ok(await target.request("PUT", runnerAccess, { choice: "allow", grants: [cloudGrant] }), 503)
+  } finally {
+    await client.query("DROP TRIGGER reject_runner_intent")
+  }
+  assert.deepEqual(await visibleAccess(), before)
+  const events = await db.$primary.select({ action: AuditEventTable.action, operation: AuditEventTable.operation_id })
+    .from(AuditEventTable).where(eq(AuditEventTable.org_id, orgId))
+  const served = events.filter(row => row.action === "computer.access.read.served")
+  assert.equal(served.length, 2)
+  for (const row of served) assert.ok(events.some(event => event.operation === row.operation && event.action === "computer.access.read.requested"))
+})
 
 const unusedFolder = `/shared/${"0".repeat(64)}`
 
