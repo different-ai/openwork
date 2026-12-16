@@ -56,6 +56,7 @@ import { authorizeOrganizationSsoCallback, failOrganizationSsoTestIntent } from 
 import { getRequestSession, readSignedSessionCookieToken, requestHasOrganizationBoundSession, revokeBearerSession, type AuthContextVariables } from "../../session.js"
 import { resolveEmailTransport } from "@openwork/email"
 import { emailConfig } from "../../utils/email/send-email.js"
+import { withoutRecoveryEmail } from "../../member-password-recovery.js"
 import { checkRateLimit } from "../../utils/rate-limit.js"
 import { AUTH_RATE_LIMIT_POLICIES, authRateLimitedResponse, checkAuthRateLimit } from "../../auth-rate-limits.js"
 import { betterAuthRequest, requestClientIpKey, resolveRequestClientIp } from "../../request-client-ip.js"
@@ -850,6 +851,13 @@ async function handleAuthRequest(c: Context) {
     : null
   if (initialAdminBootstrapGrant && !initialAdminBootstrapAuthorization) {
     return initialAdminBootstrapSignupRejectedResponse()
+  }
+
+  if (authRequest.method === "POST" && normalizedPath(authRequest) === "/api/auth/request-password-reset" && withoutRecoveryEmail()) {
+    return Response.json({
+      code: "PASSWORD_RESET_EMAIL_UNAVAILABLE",
+      message: "This installation doesn't send email. Contact your workspace administrator for help resetting your password.",
+    }, { status: 409 })
   }
 
   const cannotSendVerification = env.requireEmailVerification && verificationEmailUnavailable()

@@ -33,6 +33,7 @@ export { default as gmailThreadRead } from "@openwork/features/flags/gmail-threa
 export { default as managedDeployments } from "@openwork/features/flags/managed-deployments"
 export { default as managedOpencodeConfig } from "@openwork/features/flags/managed-opencode-config"
 export { default as mediaUnderstanding } from "@openwork/features/flags/media-understanding"
+export { default as memberPasswordRecovery } from "@openwork/features/flags/member-password-recovery"
 export { default as notify } from "@openwork/features/flags/notify"
 export { default as officeVisualReview } from "@openwork/features/flags/office-visual-review"
 export { default as onboardingImprovement } from "@openwork/features/flags/onboarding-improvement"
