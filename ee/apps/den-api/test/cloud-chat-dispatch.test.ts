@@ -11,7 +11,7 @@ import { incomingFolderGrant } from "../../../../apps/server/src/computers/shari
 import { registeredSandbox, sandboxDirectory } from "../src/computers/chat-sandboxes.js"
 import { createCloudChatDispatch, managedWorkspace } from "../src/computers/cloud-chat-dispatch.js"
 import { cloudChatSource } from "../src/computers/cloud-chat-source.js"
-import { ManagedSandboxFailure, type ManagedSandbox } from "../src/computers/managed-sandbox.js"
+import { MANAGED_FILE_OPEN_LIMIT, ManagedSandboxFailure, type ManagedSandbox } from "../src/computers/managed-sandbox.js"
 import type { CloudActor } from "../src/remote-sessions/cloud-actor.js"
 
 const actor: CloudActor = {
@@ -95,6 +95,30 @@ test("sandbox listing does not wake; selected workspace alone receives files and
   revoked = true
   await assert.rejects(dispatch.dispatchChatComputer(actor, request))
   assert.equal(writes, 1)
+})
+
+test("a missing or oversized preview is distinct from an offline sandbox", async () => {
+  const provider = createFakeProvider()
+  const record = provider.fake.seed({ idempotencyKey: "preview", state: "running" })
+  const handle = await provider.get({ providerId: provider.id, ref: { sandboxId: record.id } })
+  assert.ok(handle)
+  let online = true
+  const directory = sandboxDirectory(async () => [{
+    label: "Preview", identity: record.id, root, online, acquire: async () => ({ provider, handle }),
+  }])
+  const [{ id }] = await directory.entries(actor)
+  const open = () => directory.readFile(actor, id, "/shared/sample.mp4", new AbortController().signal)
+  await assert.rejects(open(), { code: "file_not_found", status: 409 })
+  const files = provider.blocks?.files
+  assert.ok(files)
+  files.stat = async () => ({ size: MANAGED_FILE_OPEN_LIMIT + 1, kind: "file" })
+  await assert.rejects(open(), { code: "file_too_large" })
+  assert.equal(provider.fake.count("files.read"), 0)
+  files.stat = async () => ({ size: MANAGED_FILE_OPEN_LIMIT, kind: "file" })
+  files.read = async () => new Uint8Array(MANAGED_FILE_OPEN_LIMIT + 1)
+  await assert.rejects(open(), { code: "file_too_large" })
+  online = false
+  await assert.rejects(open(), { code: "computer_offline" })
 })
 
 test("a provider ID cannot claim another sandbox; the provider must attest the registration before wake", async () => {

@@ -44,6 +44,10 @@ Attach files with the plus menu, paste or drop. Files stay in the draft until se
 
 Cloud offers Build and read-only Plan. The model picker uses the member's gateway catalog. A follow-up restores the last explicit selection from run history. If that model is no longer available, choose another one. The picker does not import local provider keys, local commands or device-only agents. Only one turn runs at a time. The inbox keeps queued messages in order across windows and restarts. Remove a message from the inbox to keep it from running. Stop interrupts the current turn; messages still in the inbox continue unless you remove them. Steer adds input at the next model step. If the turn ends first, or the instruction needs a different model or agent mode, it goes ahead of ordinary queued messages.
 
+If the provider denies access, Cloud stops on the first refusal. Choose **Change model** to continue in the same chat. Check which steps already finished before asking the next model to continue.
+
+![Cloud chat offers Change model after an access refusal](./model-access.png)
+
 The Web sidebar is a flat private history. Search matches loaded titles; use **Search older chats** to load another page. There is no workspace or group to configure. A Computer is an optional, independently authorized tool target, not the owner of the chat.
 
 ![A private Web chat reopened in a second browser, with searchable history and the same composer](./flat-history.png)
@@ -158,7 +162,7 @@ Files open view-only: there is no **Edit** button, no file list and nothing is s
 | Registered Desktop sandbox | Office files, images, PDF and text | 12 MB per file. Text previews use the 128 KB read tool | Original file up to 12 MB |
 | Local test bridge | UTF-8 text only | 128 KB | A copy of the text |
 
-Office files, images and PDFs render in the browser from the file's bytes, with the same previews local chats use. A file over the limit is refused with "This file is too large to open here. Files up to 12 MB can be opened." Older Desktop runners need an update to return files.
+Office files, images and PDFs render in the browser from the file's bytes, with the same previews local chats use. If a file is missing, check whether the task finished writing it to the selected Computer. A file over the limit is refused with "This file is too large to open here. Files up to 12 MB can be opened." Older Desktop runners need an update to return files.
 
 For Desktop, Den sends a read request for the selected private `/shared` workspace through the existing runner queue. The claiming runner reads the file inside the guest and returns the bytes separately from tool output. Den passes them to the waiting request through a single-use transfer that expires after 60 seconds. Den checks the grant and chat selection again before returning the file. File contents stay out of the command table and transcript.
 

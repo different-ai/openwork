@@ -5,7 +5,10 @@ import type { SandboxHandle, SandboxProvider } from "@openwork/sandbox"
 import { createSandboxToolHost, SandboxToolError } from "@openwork/sandbox/tool-host"
 import type { ComputerToolCall } from "@openwork/types/den/computers"
 import type { CloudActor } from "../remote-sessions/cloud-actor.js"
-import { MANAGED_FILE_OPEN_LIMIT, MANAGED_FOLDER, ManagedSandboxFailure, sandboxExecutionResult, type SandboxExecutionResult } from "./managed-sandbox.js"
+import {
+  MANAGED_FILE_OPEN_LIMIT, MANAGED_FOLDER, ManagedSandboxFailure, missingSandboxFile,
+  sandboxExecutionResult, sandboxFileTooLarge, type SandboxExecutionResult,
+} from "./managed-sandbox.js"
 
 export type ChatSandbox = {
   deviceId?: string
@@ -73,11 +76,13 @@ export function sandboxDirectory(...sources: SandboxDirectory[]) {
       const files = provider.blocks?.files
       const absolute = root + path.slice(7)
       const opts = { timeoutMs: 30_000 }
-      const stat = await files?.stat(handle, absolute, opts)
-      if (!files || stat?.kind !== "file" || stat.size > MANAGED_FILE_OPEN_LIMIT) throw unavailable()
+      if (!files) throw unavailable()
+      const stat = await files.stat(handle, absolute, opts)
+      if (stat?.kind !== "file") throw missingSandboxFile()
+      if (stat.size > MANAGED_FILE_OPEN_LIMIT) throw sandboxFileTooLarge(MANAGED_FILE_OPEN_LIMIT)
       signal.throwIfAborted()
       const bytes = await files.read(handle, absolute, opts)
-      if (bytes.byteLength > MANAGED_FILE_OPEN_LIMIT) throw unavailable()
+      if (bytes.byteLength > MANAGED_FILE_OPEN_LIMIT) throw sandboxFileTooLarge(MANAGED_FILE_OPEN_LIMIT)
       return new Uint8Array(bytes)
     },
   }
