@@ -3,6 +3,7 @@ import { toggleWorkbenchArchive } from "@/react-app/domains/session/chat/workben
 import { cloudMcpModelContext } from "@/react-app/domains/connections/cloud-mcp-model-context";
 import { freeAutoSwitchedOff, modelForNewTask, openComposerModelPickerEvent } from "@/app/lib/inference-access";
 import { useAutoAccess, useObservedAutoAccessSnapshot } from "@/react-app/domains/cloud/auto-access-ui";
+import { UnassignedDraftContext } from "../domains/session/chat/unassigned-draft";
 import { moveNewSessionDraft } from "@/react-app/domains/session/chat/move-new-session-draft";
 import { newSessionDraftSlot, newSessionDraftOwnerKey, openNewSessionDraft } from "@/react-app/domains/session/chat/new-session-destination";
 import { canSeedConnectedAppDraft, connectedAppStarter, hasOrganizationStarterPrompts, isConnectedAppReturnCurrent, isReadyStarterConnection, readyConnectedAppStarters } from "@/react-app/domains/session/chat/connected-app-starters";
@@ -17,6 +18,7 @@ import {
   startTransition,
   useCallback,
   useEffect,
+  useContext,
   useMemo,
   useOptimistic,
   useReducer,
@@ -541,6 +543,7 @@ export function SessionRoute() {
     && denAuth.verifiedIdentity.organizationId === denSettings.activeOrgId
     ? JSON.stringify([denSettings.baseUrl, denSettings.apiBaseUrl, denAuth.verifiedIdentity.principalId, denAuth.verifiedIdentity.organizationId])
     : null;
+  const pendingDraftKey = useContext(UnassignedDraftContext);
   const sessionDraftScope = resolveSessionDraftScope({
     hasCloudCredential: Boolean(denSettings.authToken?.trim()),
     verifiedIdentity: denAuth.verifiedIdentity,
@@ -2788,7 +2791,7 @@ export function SessionRoute() {
       workspaceId: selectedWorkspaceId || null,
       destination: { workspaceId: selectedWorkspaceId, groupId: new URLSearchParams(location.search).get("draftGroup") || undefined },
       draftSessionId: newSessionDraftSlot({ workspaceId: selectedWorkspaceId, groupId: new URLSearchParams(location.search).get("draftGroup") || undefined }),
-      draftOwnerKey: newSessionDraftOwnerKey(sessionDraftScope, { workspaceId: selectedWorkspaceId, groupId: new URLSearchParams(location.search).get("draftGroup") || undefined }),
+      draftOwnerKey: newSessionDraftOwnerKey(sessionDraftScope ?? (!selectedWorkspaceId ? pendingDraftKey : null), { workspaceId: selectedWorkspaceId, groupId: new URLSearchParams(location.search).get("draftGroup") || undefined }),
       workspaceOptions: workspaces.map((workspace) => ({ id: workspace.id, label: workspace.displayNameResolved })),
       onChangeDestination: (source, destination, state) => {
         moveNewSessionDraft(sessionDraftScope, source, destination, state);
@@ -2896,6 +2899,7 @@ export function SessionRoute() {
     selectedWorkspaceEndpoint,
     selectedWorkspaceId,
     selectedWorkspaceRoot,
+    pendingDraftKey,
     sessionDraftScope,
     sessionProviderAuthStore,
     setNewTaskAgent,
