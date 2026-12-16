@@ -184,6 +184,10 @@ export function createRunStore(storage, owner) {
     })
   }
 
+  function isDraining(sessionId) {
+    return storage.get(drainPrefix + sessionId)
+  }
+
   async function clearDrainIfIdle(sessionId) {
     return storage.transaction(async tx => {
       const entries = await tx.list({ prefix: `${prefix(sessionId)}unsettled:`, limit: maxUnsettled })
@@ -269,5 +273,5 @@ export function createRunStore(storage, owner) {
     })
   }
 
-  return { admit, assign, get, list, unsettled, active, queue, readPending, hold, clearDrainIfIdle, drainSessions, reconcileAll, transition, beginDispatch, recoverIdle }
+  return { admit, assign, get, list, unsettled, active, queue, readPending, hold, isDraining, clearDrainIfIdle, drainSessions, reconcileAll, transition, beginDispatch, recoverIdle }
 }

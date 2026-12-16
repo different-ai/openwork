@@ -132,7 +132,7 @@ async function nativeData(host, path, shape, missing = false) {
   return data
 }
 
-async function transcriptOutcome(host, path, messageId) {
+async function transcriptOutcome(host, path, messageId, withSteer = false) {
   const seen = new Set()
   let query = "?limit=100&order=desc"
   let outcome
@@ -145,7 +145,7 @@ async function transcriptOutcome(host, path, messageId) {
     const { data, cursor } = await response.json()
     if (!Array.isArray(data)) throw new Error("Invalid Cloud chat transcript.")
     for (const message of data) {
-      if (message.type === "user" && message.id === messageId) return outcome
+      if (message.type === "user" && (message.id === messageId || !withSteer)) return message.id === messageId ? outcome : undefined
       if (message.type === "idle") {
         if (outcome !== undefined) return undefined
         if (message.outcome === "succeeded") outcome = "completed"
@@ -283,15 +283,36 @@ export class ChatCell {
     return { inbox, executing, running, waiting: permissions.length > 0 || forms.length > 0 }
   }
 
+  async #busy(cell, sessionId, state) {
+    return state.running || state.waiting || state.inbox.length > 0 || Boolean(await cell.runs.active(sessionId)) ||
+      (await cell.runs.queue(sessionId)).some(entry => !entry.pending.held)
+  }
+
+  async #reconcileLegacy({ host, runs }, sessionId, state, run) {
+    const { inbox, running, waiting } = state
+    const status = waiting ? "waiting" : running ? "running" : inbox.some(item => item.id === run.messageId) ? "queued"
+      : (await transcriptOutcome(host, `/api/session/${sessionId}`, run.messageId)) ?? "unknown"
+    if (status === "unknown" && !inbox.length) {
+      const message = await nativeData(host, `/api/session/${sessionId}/message/${run.messageId}`, "record", true)
+      if (!message) {
+        const latest = await this.#nativeState(host, sessionId)
+        if (!latest.running && !latest.waiting && !latest.inbox.length) return runs.recoverIdle(sessionId, run.messageId)
+      }
+    }
+    return status === run.status ? run : runs.transition(sessionId, run.messageId, status)
+  }
+
   async #reconcile(cell, sessionId, state) {
     const { host, runs } = cell
     const interrupted = await this.#chat.interrupted(sessionId)
-    if (!await runs.active(sessionId)) {
+    const current = await runs.active(sessionId)
+    if (!current) {
       if (interrupted) await this.#chat.clearInterrupted(sessionId)
       return
     }
     state ??= await this.#nativeState(host, sessionId)
     const stale = interrupted && !state.executing
+    if (!stale && !await runs.isDraining(sessionId)) return this.#reconcileLegacy(cell, sessionId, state, current)
     const path = `/api/session/${sessionId}`
     await runs.reconcileAll(sessionId, async (run, entry) => {
       if (entry.pending && !entry.dispatchAttempted) return null
@@ -301,7 +322,7 @@ export class ChatCell {
       if (!stale && state.waiting) return message ? "waiting" : null
       if (!stale && state.running) return message ? "running" : null
       if (message) {
-        return await transcriptOutcome(host, path, run.messageId) ?? { status: "cancelled", reason: stale ? "cell_restarted" : "interrupted" }
+        return await transcriptOutcome(host, path, run.messageId, true) ?? { status: "cancelled", reason: stale ? "cell_restarted" : "interrupted" }
       }
       const active = await runs.active(sessionId)
       if (active?.messageId === run.messageId) {
@@ -321,7 +342,7 @@ export class ChatCell {
     if (!cell) return
     return this.#chat.serialize(sessionId, async () => {
       const { host, bindings, runs } = cell
-      if (await runs.clearDrainIfIdle(sessionId)) return
+      if (!await runs.isDraining(sessionId) || await runs.clearDrainIfIdle(sessionId)) return
       const path = `/api/session/${sessionId}`
       const state = await this.#nativeState(host, sessionId)
       await this.#reconcile(cell, sessionId, state)
@@ -361,7 +382,7 @@ export class ChatCell {
   async #changeBinding(cell, sessionId, selection) {
     const state = await this.#nativeState(cell.host, sessionId)
     await this.#reconcile(cell, sessionId, state)
-    if (state.running || state.waiting || state.inbox.length || await cell.runs.active(sessionId) || (await cell.runs.queue(sessionId)).some(entry => !entry.pending.held)) {
+    if (await this.#busy(cell, sessionId, state)) {
       return error(409, "computer_busy", "Wait for the current and queued turns to finish before changing computers.")
     }
     return Response.json(await cell.bindings.set(sessionId, selection))
@@ -374,7 +395,7 @@ export class ChatCell {
     if (session.model?.id === model.id && session.model.providerID === model.providerID) return new Response(null, { status: 204 })
     const state = await this.#nativeState(cell.host, sessionId)
     await this.#reconcile(cell, sessionId, state)
-    if (state.running || state.waiting || state.inbox.length || await cell.runs.active(sessionId)) {
+    if (await this.#busy(cell, sessionId, state)) {
       return error(409, "cloud_run_busy", "Wait for the current turn to finish before changing models.")
     }
     await this.#chat.ensureModels(cell)
@@ -415,8 +436,7 @@ export class ChatCell {
     }
 
     await this.#reconcile(cell, sessionId, state)
-    const busy = state.running || state.waiting || state.inbox.length || await runs.active(sessionId) ||
-      (await runs.queue(sessionId)).some(entry => !entry.pending.held)
+    const busy = await this.#busy(cell, sessionId, state)
     if (busy && delivery === undefined) {
       return error(409, "cloud_run_busy", "Wait for the current turn to finish before sending another message.")
     }
@@ -447,7 +467,7 @@ export class ChatCell {
       if (delivery === "steer" && (state.running || state.waiting) &&
         payload.agent === (session.agent ?? "build") &&
         (!model || (session.model?.id === model.id && session.model?.providerID === model.providerID))) {
-        const response = await this.#dispatch(cell, session, id, payload, true)
+        const response = await this.#dispatch(cell, session, id, payload, { steer: true })
         await response.body?.cancel()
         if (!response.ok) {
           if ((await runs.get(sessionId, id))?.status === "failed") this.#inboxEvents.publish(inboxEvent("cancelled", admitted.run))
@@ -458,33 +478,38 @@ export class ChatCell {
       }
       return Response.json(admitted.receipt, { status: 202 })
     }
-    if (id !== undefined) {
-      const admitted = await runs.admit({ ...turn, binding })
-      if (admitted.duplicate) return outcomeUnknown()
-      try {
+    const metadata = await this.#turnMetadata(cell, payload)
+    return this.#dispatch(cell, session, id, payload, {
+      metadata,
+      admit: id === undefined ? undefined : async () => {
+        const admitted = await runs.admit({ ...turn, binding })
+        if (admitted.duplicate) return false
         await writeOriginals(this.ctx.storage, sessionId, id, attachments.originals)
-      } catch {
-        await runs.transition(sessionId, id, "failed")
-        return unavailable()
-      }
-    }
-    return this.#dispatch(cell, session, id, payload)
+        return true
+      },
+    })
   }
 
-  async #dispatch(cell, session, id, { text, agent, model, context, inline, manifest }, steer = false) {
-    const { catalog, host, runs, owner } = cell
+  async #turnMetadata(cell, { context, manifest }) {
+    const { catalog, owner } = cell
+    await this.#chat.ensureModels(cell)
+    const cloudContext = catalog ? await currentCloudContext(this.env, owner) : undefined
+    return context || cloudContext || manifest ? {
+      openworkPromptContext: context || undefined, openworkServerContext: cloudContext || undefined, openworkStoredFiles: manifest,
+    } : undefined
+  }
+
+  async #dispatch(cell, session, id, payload, options = {}) {
+    const { host, runs } = cell
+    const { text, agent, model, inline } = payload
+    const { steer, admit } = options
     const sessionId = session.id
     const path = `/api/session/${sessionId}`
-    let metadata
+    let metadata = options.metadata
     const forward = () => host.fetch(nativeRequest(`${path}/prompt`, "POST", "", {
       id, text, files: inline, metadata, ...(steer ? { delivery: "steer" } : {}),
     }))
     const configure = async () => {
-      await this.#chat.ensureModels(cell)
-      const cloudContext = catalog ? await currentCloudContext(this.env, owner) : undefined
-      metadata = context || cloudContext || manifest ? {
-        openworkPromptContext: context || undefined, openworkServerContext: cloudContext || undefined, openworkStoredFiles: manifest,
-      } : undefined
       if (steer) return true
       if (agent !== undefined && (session.agent ?? "build") !== agent) {
         const response = await host.fetch(nativeRequest(`${path}/agent`, "POST", "", { agent }))
@@ -509,6 +534,11 @@ export class ChatCell {
       return publicNativeResponse(response)
     }
     try {
+      if (admit) {
+        if (!await admit()) return outcomeUnknown()
+      } else {
+        metadata = await this.#turnMetadata(cell, payload)
+      }
       if (!await configure()) {
         await runs.transition(sessionId, id, "failed")
         return unavailable()
@@ -572,7 +602,7 @@ export class ChatCell {
   async #idle(cell, sessionId) {
     const state = await this.#nativeState(cell.host, sessionId)
     await this.#reconcile(cell, sessionId, state)
-    return !state.running && !state.waiting && !state.inbox.length && !await cell.runs.active(sessionId)
+    return !await this.#busy(cell, sessionId, state)
   }
 
   async #member(cell, route, request, url) {
