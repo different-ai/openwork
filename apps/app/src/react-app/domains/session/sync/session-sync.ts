@@ -71,7 +71,6 @@ import {
 } from "./session-transcript-deltas";
 import { startSyncStreamLifecycle, type SyncStreamPhase } from "./sync-stream-lifecycle";
 import { refreshDurableInbox } from "./durable-inbox";
-import { isCloudEngineBaseUrl } from "@/react-app/kernel/cloud-engine";
 import {
   BACKGROUND_SHELL_FINISHED_EVENT,
   BACKGROUND_SHELL_STARTED_EVENT,
