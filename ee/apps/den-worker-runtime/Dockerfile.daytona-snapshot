@@ -48,6 +48,12 @@ COPY packages/workbook/ packages/workbook/
 COPY packages/opencode-plugin/ packages/opencode-plugin/
 COPY packages/remote-sessions/ packages/remote-sessions/
 COPY ee/packages/telemetry-contracts/ ee/packages/telemetry-contracts/
+COPY ee/packages/organization-settings/ ee/packages/organization-settings/
+COPY ee/apps/den-web/ ee/apps/den-web/
+COPY ee/packages/gateway-catalog/ ee/packages/gateway-catalog/
+COPY ee/packages/den-sso/ ee/packages/den-sso/
+COPY ee/packages/utils/ ee/packages/utils/
+COPY packages/features/ packages/features/
 
 # python3/make/g++ above: better-sqlite3 v13 has no install script, but pnpm's
 # implicit node-gyp build for packages with a binding.gyp still compiles it

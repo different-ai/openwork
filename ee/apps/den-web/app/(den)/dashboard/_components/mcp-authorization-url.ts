@@ -1,3 +1,5 @@
+import { isAppDashboard, openDashboardUrl } from "../../_lib/dashboard-host"
+
 function isLoopbackHostname(hostname: string): boolean {
   const normalized = hostname.toLowerCase().replace(/^\[|\]$/g, "")
   if (normalized === "localhost" || normalized.endsWith(".localhost") || normalized === "::1") return true
@@ -248,7 +250,8 @@ export function showMcpAuthorizationFailure(
 export function openMcpAuthorizationTab(input: {
   connectionId: string
   connectionName: string
-}): Window {
+}): Window | null {
+  if (isAppDashboard()) return null
   const tabName = `openwork-mcp-authorization-${crypto.randomUUID()}`
   const tab = window.open(mcpAuthorizationTabUrl(input), tabName)
   if (!tab) {
@@ -256,4 +259,25 @@ export function openMcpAuthorizationTab(input: {
   }
   tab.opener = null
   return tab
+}
+
+export function navigateMcpAuthorization(tab: Window | null, rawUrl: string) {
+  const url = safeMcpAuthorizationUrl(rawUrl)
+  if (isAppDashboard()) openDashboardUrl(url)
+  else if (tab) tab.location.href = url
+}
+
+export function watchMcpAuthorization(check: () => Promise<void>, intervalMs: number) {
+  let checking = false
+  const run = () => {
+    if (checking) return
+    checking = true
+    void check().finally(() => { checking = false })
+  }
+  const interval = setInterval(run, intervalMs)
+  if (isAppDashboard()) window.addEventListener("focus", run)
+  return () => {
+    clearInterval(interval)
+    if (isAppDashboard()) window.removeEventListener("focus", run)
+  }
 }

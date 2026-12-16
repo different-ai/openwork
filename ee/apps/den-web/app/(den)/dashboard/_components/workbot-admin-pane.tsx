@@ -1,5 +1,6 @@
 "use client";
 
+import { dashboardLocation } from "../../_lib/dashboard-host";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useRef, type ReactNode } from "react";
 import { ServiceReadinessNotice } from "../../_components/service-readiness-notice";
@@ -39,12 +40,12 @@ export function WorkbotAdminPane({ legacy }: { legacy: ReactNode }) {
 
   useEffect(() => {
     const panel = panelRef.current;
-    if (!showEveryone || !panel || window.location.hash !== `#${AGENT_HEALTH_ANCHOR}`) return;
+    if (!showEveryone || !panel || dashboardLocation().hash !== `#${AGENT_HEALTH_ANCHOR}`) return;
 
     const scrollToHealth = () => {
       const health = panel.querySelector(`#${AGENT_HEALTH_ANCHOR}`);
       if (!health) return false;
-      if (window.location.hash === `#${AGENT_HEALTH_ANCHOR}`) health.scrollIntoView({ block: "start" });
+      if (dashboardLocation().hash === `#${AGENT_HEALTH_ANCHOR}`) health.scrollIntoView({ block: "start" });
       return true;
     };
     if (scrollToHealth()) return;

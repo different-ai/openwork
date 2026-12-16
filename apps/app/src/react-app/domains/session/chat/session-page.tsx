@@ -2328,6 +2328,7 @@ export function SessionPage(props: SessionPageProps) {
                     </div>
                   ) : showWorkspaceSetupEmptyState ? (
                     <SessionEmptyHero
+                      key={props.newTaskComposer?.draftOwnerKey}
                       onLibraryStart={props.onLibraryStart}
                       connectedAppSuggestions={props.connectedAppSuggestions}
                       providerCount={providerCount}

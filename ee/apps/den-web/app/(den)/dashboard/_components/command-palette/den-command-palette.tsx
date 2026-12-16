@@ -1,5 +1,6 @@
 "use client";
 
+import { dashboardHost, isAppDashboard } from "../../../_lib/dashboard-host";
 import { desktopPolicyScreenRemoved } from "../../_lib/desktop-policy-screen-rollout";
 import { workbotSettingsInTeams } from "../../_lib/workbot-settings-rollout";
 
@@ -75,8 +76,12 @@ function visibleDataEntries(entries: PaletteEntry[], query: string): PaletteEntr
   return entries.filter((entry) => matchesQuery(entry, query)).slice(0, 6);
 }
 
+const visitRecents = new WeakMap<object, string[]>();
+
 function readRecentIds(): string[] {
   try {
+    const host = dashboardHost();
+    if (host) return visitRecents.get(host) ?? [];
     const parsed: unknown = JSON.parse(localStorage.getItem(RECENTS_STORAGE_KEY) ?? "[]");
     return Array.isArray(parsed)
       ? parsed.filter((value): value is string => typeof value === "string").slice(0, RECENTS_LIMIT)
@@ -166,6 +171,9 @@ export function DenCommandPalette({ open, onOpenChange, interceptNavigation }: D
       orgMode: runtimeConfig.orgMode,
       runtimeConfigLoaded,
 
+      managedDeployments: orgFeatureEnabled(orgContext, "managedDeployments"),
+      cloudCoding: orgFeatureEnabled(orgContext, "cloudCoding"),
+      personalAgents: orgFeatureEnabled(orgContext, "personalAgents"),
       desktopPolicyScreenRemoved: desktopPolicyScreenRemoved(orgContext),
       workbotSettingsInTeams: workbotSettingsInTeams(orgContext),
       capabilitiesView: orgFeatureEnabled(orgContext, "deploymentCapabilitiesView"),
@@ -181,7 +189,7 @@ export function DenCommandPalette({ open, onOpenChange, interceptNavigation }: D
       myBot: myAgentAvailable(orgContext),
       connectedApps,
     });
-    const pages: PaletteEntry[] = flattenNavigationForSearch([...sections, personal])
+    const pages: PaletteEntry[] = flattenNavigationForSearch(isAppDashboard() ? sections.filter(section => section.label !== "Work") : [...sections, personal])
       .filter((entry) => entry.href !== "#")
       .map((entry) => ({ ...entry, hint: entry.section }));
     const href = computerSettingsRoute(orgContext, access);
@@ -268,7 +276,9 @@ export function DenCommandPalette({ open, onOpenChange, interceptNavigation }: D
     const nextRecentIds = [entry.id, ...recentIds.filter((id) => id !== entry.id)].slice(0, RECENTS_LIMIT);
     setRecentIds(nextRecentIds);
     try {
-      localStorage.setItem(RECENTS_STORAGE_KEY, JSON.stringify(nextRecentIds));
+      const host = dashboardHost();
+      if (host) visitRecents.set(host, nextRecentIds);
+      else localStorage.setItem(RECENTS_STORAGE_KEY, JSON.stringify(nextRecentIds));
     } catch {
     }
     onOpenChange(false);

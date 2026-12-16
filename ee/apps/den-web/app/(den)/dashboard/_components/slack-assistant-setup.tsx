@@ -1,4 +1,5 @@
 "use client";
+import { dashboardLocation, openDashboardAuthorization } from "../../_lib/dashboard-host";
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -80,7 +81,7 @@ export function SlackAssistantSetup({ connection }: { connection: ExternalMcpCon
   const query = useSlackAssistantSetupQuery(connection.id, isSlack);
   const loaded = Boolean(query.data);
   useEffect(() => {
-    if (!loaded || window.location.hash !== `#${SLACK_ASSISTANT_SECTION_ID}`) return;
+    if (!loaded || dashboardLocation().hash !== `#${SLACK_ASSISTANT_SECTION_ID}`) return;
     document.getElementById(SLACK_ASSISTANT_SECTION_ID)?.scrollIntoView({ block: "start" });
   }, [loaded]);
   async function request(url: string, init: RequestInit) {
@@ -136,7 +137,7 @@ export function SlackAssistantSetup({ connection }: { connection: ExternalMcpCon
         const result = z
           .object({ url: z.string().url() })
           .parse(await request(`${path}/install`, { method: "POST", headers }));
-        window.location.assign(result.url);
+        openDashboardAuthorization(result.url, query.refetch);
       });
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not start Slack installation.");

@@ -418,6 +418,8 @@ export default {
   "status.providers_connected_many": "Подключено {count} провайдеров",
   "status.providers_connected_other": "Подключено {count} провайдеров",
   "status.ready_for_tasks": "Готов к новым задачам",
+  "status.organization_setting": "Настройки организации",
+  "status.organization_settings": "Настройки организации",
   "status.settings": "Настройки",
   "system.reload_body_agents": "OpenCode загружает агентов при запуске. Перезагрузите движок, чтобы обновленные агенты стали доступны.",
   "system.reload_body_commands": "OpenCode загружает команды при запуске. Перезагрузите движок, чтобы обновленные команды стали доступны.",

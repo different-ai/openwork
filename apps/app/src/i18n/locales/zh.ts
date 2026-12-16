@@ -706,6 +706,8 @@ export default {
   "status.limited_mode": "受限模式",
   "status.providers_connected": "{count}个提供商已连接",
   "status.ready_for_tasks": "可接受新任务",
+  "status.organization_setting": "组织设置",
+  "status.organization_settings": "组织设置",
   "status.settings": "设置",
   "system.reload_body_agents": "OpenCode在启动时加载Agent。重新加载引擎以使更新的Agent可用。",
   "system.reload_body_commands": "OpenCode在启动时加载命令。重新加载引擎以使更新的命令可用。",

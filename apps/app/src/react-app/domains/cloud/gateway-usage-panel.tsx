@@ -21,7 +21,7 @@ import { useGatewayUsage } from "./use-gateway-usage";
 import { GatewayMemberUsageSections, UsageSettingsSection, useGatewayMemberUsage } from "./gateway-member-usage-section";
 import { gatewayApprovalKey, useGatewayApprovalDismissals } from "./gateway-usage-approval-store";
 import { UsageLimitCard, UsageLimitLocked, UsageLimitRetry, useUsageLimitViewer } from "./usage-limit-card";
-import { denDashboardUrl } from "@/app/lib/den-dashboard-links";
+import { useOpenOrganizationPage } from "@/react-app/infra/organization-navigation";
 import { openAlternativeModelPicker } from "@/app/lib/inference-access";
 import { usePlatform } from "@/react-app/kernel/platform";
 
@@ -95,7 +95,7 @@ export function GatewayUsageNotice({ state, status, stale, providerName = null, 
   onRetry?: () => void;
 }) {
   const navigate = useNavigate();
-  const platform = usePlatform();
+  const manage = useOpenOrganizationPage(usePlatform().openLink);
   const usage = useGatewayUsage(true);
   const [asking, setAsking] = useState(false);
   const viewer = useUsageLimitViewer();
@@ -149,7 +149,7 @@ export function GatewayUsageNotice({ state, status, stale, providerName = null, 
       title={`You’ve used ${gatewayPeriodPossessives[bucket.timeframe]} ${formatGatewayMoney(bucket.allowanceMicroUsd)}${forProvider}`}
       reset={staleNote ?? <><GatewayResetTime value={bucket.resetAt} />{switchNote}</>}
       actions={<>
-        {viewer.canBuy ? <Button size="sm" onClick={() => platform.openLink(denDashboardUrl(viewer.denBaseUrl, "gatewayLimits"))}>Raise budget</Button>
+        {viewer.canBuy ? <Button size="sm" onClick={() => manage(viewer.denBaseUrl, "gatewayLimits")}>Raise budget</Button>
           : askable && amount ? <Button size="sm" disabled={stale} onClick={() => { usage.reset.reset(); setAsking(true); }}>Ask for {amount} more</Button>
             : <UsageLimitLocked label="Ask an admin for more" reason="An admin can raise your budget" />}
         {sessionId ? <Button size="sm" variant="ghost" onClick={() => openAlternativeModelPicker(sessionId)}>Use another model</Button> : null}

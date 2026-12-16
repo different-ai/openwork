@@ -2440,6 +2440,8 @@ export default {
   "status.reloading_config": "Ricarica della configurazione di OpenCode",
   "status.running": "In esecuzione",
   "status.send_feedback": "Invia feedback",
+  "status.organization_setting": "Impostazioni dell’organizzazione",
+  "status.organization_settings": "Impostazioni dell’organizzazione",
   "status.settings": "Impostazioni",
   "system.reload_body_agents": "OpenCode carica gli agenti all'avvio. Ricarica il motore per rendere disponibili gli agenti aggiornati.",
   "system.reload_body_commands": "OpenCode carica i comandi all'avvio. Ricarica il motore per rendere disponibili i comandi aggiornati.",

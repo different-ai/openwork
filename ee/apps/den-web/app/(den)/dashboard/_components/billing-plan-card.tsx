@@ -16,7 +16,6 @@ import {
   isPlanCheckoutTier,
   peopleLabel,
   PLAN_MAX_ADD_PEOPLE,
-  quotePlan,
   type BillingPlans,
   type BillingPlanSummary,
   type PlanCheckoutTier,
@@ -44,13 +43,12 @@ function PlanOffer({
   onStart: () => void;
 }) {
   const offer = plans[plan];
-  const quote = quotePlan({ plan, people });
   return (
     <div className="flex flex-wrap items-center justify-between gap-3 py-3" data-testid={`billing-plan-offer-${plan}`}>
       <div className="grid gap-1">
         <p className="text-[14px] font-medium text-gray-950">{planName(plan)}</p>
         <p className="text-[13px] text-gray-500" data-testid={`billing-plan-quote-${plan}`}>
-          {quote.people} {quote.people === 1 ? "person" : "people"} × {formatMoneyMinor(quote.unitAmount, offer.currency)} = {formatMoneyMinor(quote.monthlyTotal, offer.currency)} per {offer.interval}
+          {people} {people === 1 ? "person" : "people"} × {formatMoneyMinor(offer.unitAmount, offer.currency)} = {formatMoneyMinor(people * offer.unitAmount, offer.currency)} per {offer.interval}
         </p>
       </div>
       <DenButton

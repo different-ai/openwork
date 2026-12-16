@@ -40,6 +40,7 @@ export { default as opencodeV2Only } from "@openwork/features/flags/opencode-v2-
 export { default as orgGraph } from "@openwork/features/flags/org-graph"
 export { default as orgSecrets } from "@openwork/features/flags/org-secrets"
 export { default as orgSettingsNavigation } from "@openwork/features/flags/org-settings-navigation"
+export { default as organizationSetting } from "@openwork/features/flags/organization-setting"
 export { default as parentSideChats } from "@openwork/features/flags/parent-side-chats"
 export { default as personalAgents } from "@openwork/features/flags/personal-agents"
 export { default as pluginAgents } from "@openwork/features/flags/plugin-agents"

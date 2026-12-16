@@ -4,7 +4,12 @@ import { memberPage } from "./member-page"
 
 test("Members bounds cached renders, searches every page and clamps after removal", () => {
   const rows = Array.from({ length: 1000 }, (_, i) => ({ user: { name: "Person " + i, email: i + "@example.test" } }))
-  assert.equal(memberPage(rows, "", 0).rows.length, 50)
+  const first = memberPage(rows, "", 0)
+  assert.equal(first.rows.length, 50)
+  assert.equal(first.pages, 20)
+  const directory = Array.from({ length: first.pages }, (_, page) => memberPage(rows, "", page).rows).flat()
+  assert.equal(directory.length, 1000)
+  assert.deepEqual(directory, rows)
   assert.equal(memberPage(rows, "999@", 0).rows[0], rows[999])
   assert.equal(memberPage(rows, "", 19).rows.at(-1), rows[999])
   assert.equal(memberPage(rows.slice(0, 950), "", 19).page, 18)

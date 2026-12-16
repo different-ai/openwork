@@ -1,3 +1,4 @@
+import { t } from "@/i18n";
 import { isDesktopRuntime } from "@/app/lib/runtime-env";
 import type { PlatformCapabilities } from "@/app/lib/platform-capabilities";
 import type { DesktopAppRestrictionChecker } from "@/app/cloud/desktop-app-restrictions";
@@ -43,6 +44,7 @@ export function buildCommandPaletteSettingsItems(input: {
   developerMode: boolean;
   capabilities: Pick<PlatformCapabilities, "autoUpdate">;
   checkRestriction?: DesktopAppRestrictionChecker;
+  onOpenOrganization?: () => void;
   onOpenSettings: (route: string) => void;
   onOpenExtensions: (section?: string) => void;
 }): PaletteItem[] {
@@ -70,6 +72,14 @@ export function buildCommandPaletteSettingsItems(input: {
       input.onOpenSettings(`/settings/${tab}`);
     },
   }));
+
+  if (input.onOpenOrganization) tabItems.push({
+    id: "organization-settings",
+    title: t("status.organization_settings"),
+    group: "settings",
+    keywords: ["team", "members", "license", "billing", "organization"],
+    action: input.onOpenOrganization,
+  });
 
   const libraryItems = LIBRARY_SECTIONS.map((section): PaletteItem => ({
     id: `settings:extensions/${section.slug}`,
