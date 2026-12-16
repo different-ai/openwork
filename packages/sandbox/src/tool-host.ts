@@ -1,5 +1,7 @@
 import type { SandboxHandle, SandboxProvider } from "./index.js";
 import { z } from "zod";
+import { directoryCommand } from "./tool-directory.js";
+import { searchCommand } from "./tool-search.js";
 
 export const SANDBOX_TOOL_NAMES: readonly ["shell", "read", "write", "edit", "glob", "grep"] = ["shell", "read", "write", "edit", "glob", "grep"];
 export type SandboxToolName = typeof SANDBOX_TOOL_NAMES[number];
@@ -28,27 +30,26 @@ function validateFilePath(value: { path?: string; filePath?: string }, context: 
   if (value.path && value.filePath && value.path !== value.filePath) context.addIssue({ code: "custom", message: "path and filePath must agree." });
 }
 
+const resultLimit = z.number().int().min(1).max(2000).optional();
+const searchFields = { path: path.optional(), pattern: text.min(1), limit: resultLimit };
+const DEFAULT_SEARCH_LIMIT = 100;
+
 export const sandboxToolSchemas = {
   shell: z.object({ command: text.min(1), cwd: path.optional(), timeoutMs: timeout }).strict(),
-  read: z.object({ ...filePath, offset: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER).optional(), limit: z.number().int().min(1).max(2000).optional() }).strict().superRefine(validateFilePath),
+  read: z.object({ ...filePath, offset: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER).optional(), limit: resultLimit }).strict().superRefine(validateFilePath),
   write: z.object({ ...filePath, content: text }).strict().superRefine(validateFilePath),
   edit: z.object({ ...filePath, oldString: text.min(1), newString: text, replaceAll: z.boolean().optional() }).strict().superRefine(validateFilePath),
-  glob: z.object({ path: path.optional(), pattern: text.min(1) }).strict(),
-  grep: z.object({ path: path.optional(), pattern: text.min(1), literal: z.boolean().optional(), include: z.string().max(1024).optional() }).strict(),
+  glob: z.object({ ...searchFields, hidden: z.boolean().optional() }).strict(),
+  grep: z.object({ ...searchFields, literal: z.boolean().optional(), include: z.string().max(1024).optional(), caseSensitive: z.boolean().optional() }).strict(),
 };
-const resultLimit = z.number().int().min(1).max(2000).optional();
-export const computerToolSchemas = {
-  ...sandboxToolSchemas,
-  glob: sandboxToolSchemas.glob.extend({ hidden: z.boolean().optional(), limit: resultLimit }),
-  grep: sandboxToolSchemas.grep.extend({ caseSensitive: z.boolean().optional(), limit: resultLimit }),
-};
+export const computerToolSchemas = sandboxToolSchemas;
 export const sandboxToolDescriptions: Record<SandboxToolName, string> = {
-  shell: "Run a POSIX sh command in the local Linux sandbox, never the host. cwd must be an absolute guest path. Output is bounded; timeout does not prove a process was killed.",
-  read: "Read a UTF-8 guest file (maximum 128 KB), with 1-based line offset and limit. Paths are absolute inside the sandbox, not host paths.",
-  write: "Write UTF-8 content to an absolute guest path in the sandbox. Does not create parent directories or write host files.",
-  edit: "Exactly replace oldString in a UTF-8 guest file. Rejects ambiguous matches unless replaceAll is true. Not atomic against changes by other guest processes.",
-  glob: "Find guest files below path (default /) using Linux find -path glob syntax, relative to that root. Includes hidden files; output is bounded. Requires guest find and head.",
-  grep: "Search UTF-8 guest files below path (default /) with Linux grep basic regular expressions, or literal text. include is a find -name basename glob. Requires guest find, grep and head; output is bounded.",
+  shell: "Run a POSIX sh command inside the Linux sandbox, never the host. cwd is an absolute guest path and defaults to the sandbox working directory. Output is bounded; timeout does not prove a process was killed.",
+  read: "Read a UTF-8 guest file (maximum 128 KB) or list a guest directory, with 1-based offset and limit. Use an absolute guest path in path or filePath.",
+  write: "Write UTF-8 content to an absolute guest path in path or filePath. Does not create parent directories or write host files.",
+  edit: "Exactly replace oldString in a UTF-8 guest file at path or filePath. Rejects ambiguous matches unless replaceAll is true. Not atomic against changes by other guest processes.",
+  glob: "Find guest files matching a relative glob below path (default: sandbox working directory). Set hidden to include hidden files. Returns up to limit matches (default 100).",
+  grep: "Search UTF-8 guest files below path (default: sandbox working directory). Uses extended regular expressions unless literal is true. Set caseSensitive to false to ignore case; include is a basename glob. Returns up to limit matches (default 100).",
 };
 export type SandboxToolCall = { sessionID: string; signal: AbortSignal; id?: string; messageID?: string; agent?: string };
 export type SandboxToolResult = { content: { type: "text"; text: string }[]; metadata: { sandbox: true; truncated: boolean; exitCode?: number } };
@@ -56,17 +57,21 @@ export type SandboxToolHostDependencies = {
   provider: SandboxProvider;
   acquire(): Promise<SandboxHandle>;
   cwd: string;
-  computerTools?: boolean;
 };
 
 export class SandboxToolError extends Error {}
 
-function quote(value: string): string { return `'${value.replace(/'/g, `'"'"'`)}'`; }
-function bounded(output: string, exitCode?: number): SandboxToolResult {
+function bounded(output: string, exitCode?: number, hasMoreMatches = false): SandboxToolResult {
   const bytes = encoder.encode(output);
-  const truncated = bytes.byteLength > SANDBOX_OUTPUT_BYTES;
-  const value = truncated ? new TextDecoder().decode(bytes.subarray(0, SANDBOX_OUTPUT_BYTES - 64)) + "\n[Sandbox output truncated]" : output;
-  return { content: [{ type: "text", text: value }], metadata: { sandbox: true, truncated, ...(exitCode === undefined ? {} : { exitCode }) } };
+  const exceedsByteLimit = bytes.byteLength > SANDBOX_OUTPUT_BYTES;
+  const value = exceedsByteLimit ? new TextDecoder().decode(bytes.subarray(0, SANDBOX_OUTPUT_BYTES - 64)) + "\n[Sandbox output truncated]" : output;
+  return { content: [{ type: "text", text: value }], metadata: { sandbox: true, truncated: exceedsByteLimit || hasMoreMatches, ...(exitCode === undefined ? {} : { exitCode }) } };
+}
+function boundedSearch(output: string, exitCode: number, limit: number): SandboxToolResult {
+  const lines = output.split("\n");
+  if (lines.at(-1) === "") lines.pop();
+  if (lines.length <= limit) return bounded(output, exitCode);
+  return bounded(`${lines.slice(0, limit).join("\n")}\n[Search output truncated: more than ${limit} matches]`, exitCode, true);
 }
 function selectedPath(input: { path?: string; filePath?: string }): string {
   const value = input.path ?? input.filePath;
@@ -75,8 +80,7 @@ function selectedPath(input: { path?: string; filePath?: string }): string {
 }
 
 export function createSandboxToolHost(dependencies: SandboxToolHostDependencies) {
-  const { provider, computerTools } = dependencies;
-  const schemas = computerTools ? computerToolSchemas : sandboxToolSchemas;
+  const { provider } = dependencies;
   const cwd = sandboxGuestPath(dependencies.cwd);
   return {
     async execute(toolName: string, input: unknown, call: SandboxToolCall = { sessionID: "", signal: new AbortController().signal }): Promise<SandboxToolResult> {
@@ -84,7 +88,7 @@ export function createSandboxToolHost(dependencies: SandboxToolHostDependencies)
       call.signal.throwIfAborted();
       const serialized = JSON.stringify(input);
       if (!serialized || encoder.encode(serialized).byteLength > MAX_INPUT_BYTES) throw new Error("Sandbox tool input is too large.");
-      const parsed = schemas[name].parse(input);
+      const parsed = sandboxToolSchemas[name].parse(input);
       const run = provider.blocks?.run;
       const files = provider.blocks?.files;
       const needsRun = name === "shell" || name === "glob" || name === "grep";
@@ -99,18 +103,14 @@ export function createSandboxToolHost(dependencies: SandboxToolHostDependencies)
       };
       const read = async (guestPath: string, stat: Awaited<ReturnType<typeof statPath>>) => {
         if (!files) throw new Error("Sandbox files unavailable.");
-        if (computerTools && !stat) throw new SandboxToolError("That path does not exist on this computer.");
-        if (computerTools && stat?.kind === "directory") throw new SandboxToolError("That path is a directory, not a file.");
-        if (!stat || stat.kind !== "file") throw new Error("Guest path is not a file.");
+        if (!stat) throw new SandboxToolError("That path does not exist on this computer.");
+        if (stat.kind !== "file") throw new SandboxToolError("That path is a directory, not a file.");
         if (stat.size > MAX_FILE_BYTES) throw new SandboxToolError("Guest file exceeds the 128 KB read/edit limit.");
         const bytes = await files.read(handle, guestPath, opts);
         if (bytes.byteLength > MAX_FILE_BYTES) throw new SandboxToolError("Guest file exceeds the 128 KB read/edit limit.");
         if (bytes.includes(0)) throw new SandboxToolError("Guest file is binary; only UTF-8 text is supported.");
         try { return decoder.decode(bytes); }
-        catch (error) {
-          if (computerTools) throw new SandboxToolError("Guest file is not valid UTF-8 text.");
-          throw error;
-        }
+        catch { throw new SandboxToolError("Guest file is not valid UTF-8 text."); }
       };
       const write = async (guestPath: string, content: string) => {
         if (!files) throw new Error("Sandbox files unavailable.");
@@ -129,14 +129,9 @@ export function createSandboxToolHost(dependencies: SandboxToolHostDependencies)
         const args = sandboxToolSchemas.read.parse(parsed);
         const guestPath = selectedPath(args);
         const stat = await statPath(guestPath);
-        if (computerTools && stat?.kind === "directory") {
+        if (stat?.kind === "directory") {
           if (!run) throw new SandboxToolError("This computer cannot list directories.");
-          const start = args.offset ?? 1;
-          const limit = args.limit ?? 2000;
-          const target = quote(guestPath);
-          const command = `cd -P ${target} || exit 2
-[ "$(pwd -P)" = ${target} ] || exit 2
-LC_ALL=C ls -1Ab . | awk -v start=${start} -v limit=${limit} 'NR >= start { print; if (++count == limit) exit }' | head -c ${SANDBOX_OUTPUT_BYTES + 1}`;
+          const command = directoryCommand(guestPath, args.offset ?? 1, args.limit ?? 2000);
           const completed = await run(handle, { command, shell: "sh", cwd: "/", ...opts });
           if (completed.exitCode !== 0 || completed.stderr) throw new SandboxToolError("Could not list that directory on this computer.");
           call.signal.throwIfAborted();
@@ -164,37 +159,22 @@ LC_ALL=C ls -1Ab . | awk -v start=${start} -v limit=${limit} 'NR >= start { prin
         result = bounded(`Replaced ${matches} occurrence${matches === 1 ? "" : "s"} in the guest file.`);
       } else {
         if (!run) throw new Error("Sandbox run unavailable.");
-        let command: string;
+        const args = name === "glob" ? sandboxToolSchemas.glob.parse(parsed) : sandboxToolSchemas.grep.parse(parsed);
         if (name === "glob") {
-          const args = computerToolSchemas.glob.parse(parsed);
-          const root = args.path ?? "/";
           if (args.pattern.startsWith("/") || args.pattern.split("/").some(part => part === ".." || part === ".") || /[\u0000-\u001f\u007f]/u.test(args.pattern)) throw new SandboxToolError("Use a relative guest glob without dot segments or control characters.");
-          if (computerTools) {
-            const prefix = root === "/" ? "" : root.replace(/[?*\[\]\\]/g, "\\$&");
-            const pattern = args.pattern.startsWith("**/")
-              ? `\\( -path ${quote(`${prefix}/${args.pattern}`)} -o -path ${quote(`${prefix}/${args.pattern.slice(3)}`)} \\)`
-              : `-path ${quote(`${prefix}/${args.pattern}`)}`;
-            const hidden = args.hidden ? "" : "-mindepth 1 -name '.*' -prune -o ";
-            command = `test -d ${quote(root)} || exit 2\nfind ${quote(root)} ${hidden}-type f ${pattern} -print | head -n ${args.limit || 100} | head -c ${SANDBOX_OUTPUT_BYTES + 1}`;
-          } else command = `test -d ${quote(root)} || exit 2\nfind ${quote(root)} -type f -path ${quote(`${root === "/" ? "" : root}/${args.pattern}`)} -print | head -c ${SANDBOX_OUTPUT_BYTES + 1}`;
         } else {
-          const args = computerToolSchemas.grep.parse(parsed);
-          const root = args.path ?? "/";
-          if (/[\u0000\r\n]/u.test(args.pattern) || (args.include && /[\u0000\r\n/]/u.test(args.include))) throw new SandboxToolError("grep expects a single-line pattern and a basename include glob.");
-          const flag = args.literal ? "-F" : "";
-          if (computerTools) {
-            const options = `${args.literal ? "-F" : "-E"}${args.caseSensitive === false ? " -i" : ""}`;
-            const include = args.include ? ` -name ${quote(args.include)}` : "";
-            command = `test -d ${quote(root)} || exit 3\ngrep ${options} -e ${quote(args.pattern)} /dev/null\nstatus=$?\n[ "$status" -le 1 ] || exit 4\nfind ${quote(root)} -type f${include} -exec grep ${options} -nH -e ${quote(args.pattern)} '{}' + | head -n ${args.limit || 100} | head -c ${SANDBOX_OUTPUT_BYTES + 1}`;
-          } else command = `test -d ${quote(root)} || exit 2\ngrep ${flag} -e ${quote(args.pattern)} /dev/null\nstatus=$?\n[ "$status" -le 1 ] || exit "$status"\nfind ${quote(root)} -type f${args.include ? ` -name ${quote(args.include)}` : ""} -exec grep ${flag} -nH -e ${quote(args.pattern)} '{}' + | head -c ${SANDBOX_OUTPUT_BYTES + 1}`;
+          const include = "include" in args ? args.include : undefined;
+          if (/[\u0000\r\n]/u.test(args.pattern) || (include && /[\u0000\r\n/]/u.test(include))) throw new SandboxToolError("grep expects a single-line pattern and a basename include glob.");
         }
+        const limit = args.limit ?? DEFAULT_SEARCH_LIMIT;
+        const command = searchCommand(name, { ...args, path: args.path ?? cwd, limit });
         const completed = await run(handle, { command, shell: "sh", cwd: "/", ...opts });
-        if (computerTools && (completed.exitCode !== 0 || completed.stderr)) {
+        if (completed.exitCode !== 0 || completed.stderr) {
           if (name === "grep" && completed.exitCode === 4) throw new SandboxToolError("Could not use that grep pattern. Check the regular expression or set literal to true.");
-          if (completed.exitCode === (name === "grep" ? 3 : 2)) throw new SandboxToolError("Search path is not a directory on this computer.");
+          if (completed.exitCode === 2) throw new SandboxToolError("Search path is not a directory on this computer.");
           throw new SandboxToolError("Could not complete the search on this computer.");
         }
-        result = bounded(`${completed.stdout}${completed.stderr ? `\n[stderr]\n${completed.stderr}` : ""}`, completed.exitCode);
+        result = boundedSearch(completed.stdout, completed.exitCode, limit);
       }
       call.signal.throwIfAborted();
       return result;

@@ -52,7 +52,7 @@ Desktop and Cloud share the OpenWork identity and working rules in `packages/typ
 
 `DurableChat` in `ee/apps/headless-runner/cloud-chats/durable-chat.mjs` owns the OpenCode host lifecycle, serializes changes per session and reopens the same stores after a restart. The HTTP adapter does not own the conversation. Each message has an admission receipt and a separate dispatch marker. If a receipt survives without any native evidence, the server checks for pending questions, permissions, suspended work, inbox entries and transcript messages before releasing the chat. It never automatically resends a turn with an uncertain outcome.
 
-Library discovery and reads recheck access, including the manifest of the selected version for supporting files. A tool search or read needs one-time approval. Reconnecting the client keeps an outstanding decision; if workerd restarts during a tool call, the SDK can interrupt the action and expire the old approval. The model receives the interruption, not a successful result. A new request needs a new decision.
+Library discovery and reads recheck access, including the manifest of the selected version for supporting files. Connector search and read prompts follow the [chat approval mode](#approvals); neither mode bypasses access checks. Reconnecting the client keeps an outstanding decision; if workerd restarts during a tool call, the SDK can interrupt the action and expire the old approval. The model receives the interruption, not a successful result. A new request that requires approval needs a new decision.
 
 ![Run in Cloud in the Desktop composer with no Computer selected](./cloud-chats.png)
 
@@ -62,7 +62,7 @@ Library discovery and reads recheck access, including the manifest of the select
 
 A private conversation has its own durable ID, creator, native session ID and a reserved, empty project field. Each turn records who requested it, the selected Computer, folder reference, selection revision, time and status. **Run history** shows the most recent 100 turns. Changing the selection affects the next turn only. Wait for active and queued turns to finish before changing computers. If the selection changes automatically before a queued message starts, the inbox holds the message instead of using a different computer. Remove the held message and send it again from your draft to use the current selection. Retrying an accepted message ID does not start a second run; different input conflicts. An interrupted turn is not replayed after a restart. This is not a shared project or a sync of local files.
 
-Open the Computer picker in the top bar before sending. On a new chat, choose **Start a session on a computer** to send a text task to an online, registered computer that allows remote sessions. It uses that computer's active workspace and default model. This starts a separate session, not a Cloud chat. To keep the conversation in Cloud, choose a shared folder instead. In an existing Cloud chat, the picker changes only the next turn's shared-folder target. **Run history** shows which computer handled each turn. Offline and unavailable rows cannot run tasks.
+Open the Computer picker in the top bar before sending. On a new chat, choose **Start a session on a computer** to send a text task to an online, registered computer that allows remote sessions. It uses that computer's active workspace and default model. This starts a separate session, not a Cloud chat. To keep the conversation in Cloud, select a Computer as a tool target instead. In an existing Cloud chat, the picker changes only the next turn's tool target. **Run history** shows which computer handled each turn. Offline and unavailable rows cannot run tasks.
 
 Native remote sessions run the conversation on a remote target. A Cloud chat stays in workerd and delegates only approved tool calls. Signing in to a VM or seeing it in the device list does not grant access to its files or make it a Cloud chat target. **No computer** does not fall back to **This device**.
 
@@ -72,19 +72,35 @@ Choose your existing Cloud workspace to use its files. Listing it leaves it asle
 
 For a private Linux VM, choose **Add a computer → Register sandbox**. Enter the Daytona ID or Freestyle slug, then copy the displayed `openwork-cloud-chat` value into the VM's labels (Daytona) or metadata (Freestyle). Allow access, save the working folder and select the verified VM in the picker. The deployment needs access to the provider account via its Daytona configuration or `CLOUD_CHAT_FREESTYLE_API_KEY`. Other providers are inventory only. The working folder maps to `/shared`; commands have access to the entire VM and its network.
 
-On the Computer you want to use, open **Settings → Devices**, turn on **Computer sharing**, add a folder and explicitly allow **Cloud chats**. Workbot access does not count. The grant is tied to the signed-in account, organization, server and runner. The directory exposes an opaque reference to the approved folder set. The first folder is addressed as `/shared`. Den dispatches through the existing Computer queue and checks the grant again at pickup. The incoming runner enforces the local settings and sandbox. A missing grant, changed folder, offline target, rejection or unknown outcome never redirects work elsewhere.
+On the Computer you want to use, open **Settings → Devices**, turn on **Computer sharing** and explicitly allow **Cloud chats**. Workbot access does not count. Den checks the grant again at pickup; the incoming runner enforces local settings and sandbox permissions. A missing grant, offline target, rejection or unknown outcome never redirects work elsewhere.
 
-**Laptop** and **Studio** in the local launcher are separate microsandboxes on one host, not physical devices. Each gets a separate editable test folder. The model can read, write, edit, glob, grep and run shell commands there.
+**Laptop** and **Studio** in the local launcher are separate microsandboxes on one host, not physical devices. Each gets a separate editable test folder.
 
-![Two approved reads of the same path on different computers. The header shows the second computer.](./registered-computers.png)
+![Reads of the same path on two different Computers. The header shows the second Computer.](./registered-computers.png)
+
+### Sandbox execution contract
+
+Desktop records Cloud folder consent for the verified account, organization and runner. If a different account changes the folder list or access modes, or an older opt-in lacks a matching folder list, review the folders under Devices and turn Cloud chats back on. A sandbox-only opt-in needs no personal folders.
+
+Local sandbox sessions, routed Computer calls and Cloud sandbox-backed Computer calls use the same implementation of `read`, `write`, `edit`, `glob`, `grep` and `shell`. That implementation handles UTF-8 file reads and paged directory listings, exact edits, search matching and limits, and POSIX `sh` with bounded output. Cloud file tools accept `path` or `filePath`; an omitted shell `cwd` or search `path` defaults to `/shared` before validation and approval. A completed tool call does not imply a successful command: check the shell exit code, stderr and whether output was truncated. Cloud receipts retain the bounded output (including stderr when present), exit code and truncation flag for the same call ID; a duplicate does not redispatch. Known refusals and tool failures are reported separately from an unconfirmed outcome, without forwarding raw runner diagnostics.
+
+On an updated, verified Desktop, `/shared` is always the private writable Cloud workspace for the signed-in account and organization on that Computer. Optional personal folders are separate mounts at their own paths, with their configured read-only or editable access. Tools can address an approved folder by its absolute path. Changing the grants or their order can make a selection stale. Reselect the Computer before trying again. Neither updating Desktop nor reselecting moves existing files: files written in an old first-folder binding stay in that folder, and files in the private workspace stay there. An older Desktop that still advertises the first approved folder as its root retains that mapping until it updates.
+
+The shared implementation does not make the environments identical:
+
+* **Mounts and paths:** Local sandbox sessions keep their own workspace and mount rules. On registered provider VMs (and legacy Desktop bindings), `/shared` can be a tool-path alias, not a real guest path. Shell command text is not translated; use paths relative to the command's working directory. Cloud Desktop output can redact shared host paths. [File previews](#open-a-file-from-the-chat) have separate access and size limits.
+* **Network and image:** The local Desktop session sandbox and the managed sandbox in the local launcher have no outbound network. A verified incoming Cloud workspace on Desktop has outbound networking without a destination allowlist; provider guests use the provider's network and permission policy. Installed commands vary by image. Do not assume Git, curl, Node, Python or office tools are present, or that network access installs them.
+* **Execution and consent:** Sandbox tools are not an unrestricted host shell. Cloud directly supports only the tools and policies exposed for the chat, including read-only Plan. Direct shell drafts are not supported, and reverting the chat does not revert files. Verify the Computer selection and approval mode in a fork before using tools there. Cancellation, relay or provider timeouts, and lost replies can leave an outcome unknown even when a command already changed files. Cloud does not automatically resubmit such a call. Check the target before retrying.
 
 The Web sidebar uses the Desktop search dialog, navigation controls, account menu and conversation rows. The row menu and right-click menu share actions. Pins and unread marks are local to this device and account; copying a chat link does not grant another person access. Cloud chats have no workspace or group menu. A cold open uses the Desktop conversation loader after 150 ms; a verified warm transcript stays visible during refresh.
 
 ![Cloud chat sidebar and session actions](./sidebar-actions.png)
 
-A chat with a Computer starts in **Auto**. Reads, edits, ordinary commands, connector searches and authorized connector reads run without asking. Connector writes still require one-time approval. On personal desktops, Cloud chats run in a sandbox with outbound network access, private storage and optional shared folders. There is no destination allowlist. Cloud workspaces and registered VMs use the selected sandbox's own permissions and network. A command that looks risky still pauses first: bulk deletes, discarding uncommitted work, pushing or publishing, administrator rights, sending data to another machine, running a downloaded script, broad permission changes, stopping programs and writing to a device. The pause says why it stopped and shows the whole command. The check is a pattern match on the command text, so it is a safety net and the sandbox is the boundary.
+### Approvals
 
-The shield in the composer switches the chat to **Ask before actions**, which pauses before every read, edit and command. The choice belongs to the chat, survives restarts and does not change the Computer selection or its revision.
+**Auto** is the default. Ordinary Computer actions, connector searches and authorized connector reads do not prompt at the chat layer. Eligible connector writes still require one-time approval, and script evaluation can prompt independently. A command that looks risky also pauses in Auto: bulk deletes, discarding uncommitted work, pushing or publishing, administrator rights, sending data to another machine, running a downloaded script, broad permission changes, stopping programs and writing to a device. The pause says why it stopped and shows the whole command. The check matches patterns in the command text; it is a safety net, not the sandbox boundary.
+
+The shield in the composer switches the chat to **Ask before actions**, which pauses before Computer tool calls, connector searches and connector reads. The choice belongs to the chat, survives restarts and does not change the Computer selection or its revision.
 
 ![Auto and Ask before actions in the composer](./approval-modes.png)
 
@@ -169,7 +185,17 @@ At the printed renderer address, visit `/signin`. Use **Paste sign-in code** wit
 
 ## Verification
 
-From `apps/server`, set `NODE_PATH` to the isolated SDK's `node_modules`, `WORKERD_BIN` to `$NODE_PATH/@cloudflare/workerd-darwin-arm64/bin/workerd`, and `DEN_API_TEST_MYSQL_URL` to your local test MySQL origin. Leave model overrides unset for the deterministic integration test.
+From the repo root, with root and evals dependencies installed, run the shared-tool regression on a microsandbox-capable Apple silicon Mac with a cached pinned guest image. The other commands exercise the existing Desktop grant/runner and Den dispatch paths without requiring a live guest:
+
+```sh
+MICROSANDBOX_LIVE=1 pnpm --dir evals test:pr sandbox-tool-parity.live.vitest.test.ts
+pnpm --dir evals test:pr cloud-chat-sharing-scope.vitest.test.ts incoming-runner.vitest.test.ts
+pnpm --dir ee/apps/den-api exec node --conditions=development --import tsx --test test/cloud-chat-dispatch.test.ts
+```
+
+The live test is in `apps/server/test/sandbox-tool-parity.live.vitest.test.ts`. These checks do not establish end-to-end parity across provider images, older Desktop versions or production deployments.
+
+For the worker and integration checks, from `apps/server`, set `NODE_PATH` to the isolated SDK's `node_modules`, `WORKERD_BIN` to `$NODE_PATH/@cloudflare/workerd-darwin-arm64/bin/workerd`, and `DEN_API_TEST_MYSQL_URL` to your local test MySQL origin. Leave model overrides unset for the deterministic integration test.
 
 ```sh
 C=../../ee/apps/headless-runner/cloud-chats
@@ -192,7 +218,7 @@ On a sandbox-capable Apple silicon Mac, use the local prerequisites above, inclu
 node --conditions=development --import tsx ../../ee/apps/headless-runner/cloud-chats/bench-open.mjs --computers
 ```
 
-The proof starts a disposable local profile and two read-only test runners, each with a different synthetic marker in `/shared/notes.txt`. It selects **Test notebook** in the Web top bar before the first turn, sends `Read /shared/notes.txt`, checks that the approval names the target and path, and clicks **Allow once**. It repeats on **Test workstation** in the same chat and checks for the second marker. A passing run prints `BENCH_COMPUTERS new chat, follow-up, switch and reload passed` after verifying both markers and the last selection survive reload. A picker row, an approval card or a missing sandbox is not proof that a read ran.
+The proof starts a disposable local profile and two read-only test runners, each with a different synthetic marker in `/shared/notes.txt`. It reads the first marker on **Test notebook** in Auto without a prompt. In the same chat it switches to **Test workstation** and **Ask before actions**, checks that the read approval names the target and path, and clicks **Allow once** to get the second marker. A passing run prints `BENCH_COMPUTERS new chat, follow-up, switch and reload passed` after verifying both markers and the last selection survive reload. A picker row or an approval card is not proof that a read ran.
 
 This verifies Cloud chat reads through dedicated local test runners, not a live account, the Desktop sharing switch, or native remote sessions. The [Cua parity World](../../../worlds/lib/cua/README.md#compare-desktop-and-cloud-chats) is a separate Desktop and Web comparison.
 
@@ -276,7 +302,6 @@ The guest is a microsandbox with no host folder mounted and no outbound network.
 
 * A provider factory for the hosted sandbox service, with the image described in [Guest image](#guest-image).
 * An object storage implementation of `put`, `get` and `delete`. The S3 store in `ee/apps/headless-runner/src/blobs.ts` has this shape.
-* The sandbox tool host importable by Den. It lives in `apps/server/src/sandbox-tool-host.ts` today and is injected by the local launcher.
 * One owner per workspace when Den runs more than one instance. The queue that orders calls is in process memory.
 * A startup call to `configureManagedSandbox` behind deployment configuration, and removal of guests and stored files when a member leaves.
 * One stored object per file, or a cache of the unpacked archive, if opening a file from a large workspace is too slow. Today each open downloads the whole archive.
@@ -286,6 +311,6 @@ The guest is a microsandbox with no host folder mounted and no outbound network.
 
 The [private fleet](../../../ee/apps/headless-runner/cloud-chats/fleet/README.md) uses an isolated R2 prefix and a loopback relay to Den. The configured alias is the initial model. Managed inference uses the member's current gateway grant for Chat Completions, Responses, Anthropic Messages or Google GenerateContent. The worker never receives provider credentials. Stored model identifiers can reopen history when the catalog is unavailable; they do not authorize inference.
 
-External MCP reads require a current grant, matching schema, a read-only non-destructive tool, and applicable Den permissions. Eligible member Google accounts also support bounded Calendar and recent Gmail summaries. A chat approval is not a Connect write grant. Connector writes, arbitrary native account operations and Microsoft 365 reads are not enabled here. Local tests substitute provider responses.
+External MCP reads require a current grant, matching schema, a read-only non-destructive tool and applicable Den permissions. Discovery filters by grants and supported schemas and shows up to ten results. Eligible external MCP writes also require a current Connect write grant and one-time chat approval; neither substitutes for the other. Native account reads are limited to bounded Calendar and recent Gmail summaries for eligible Google accounts. Arbitrary native account operations and Microsoft 365 reads are not enabled here. Local tests substitute provider responses.
 
 Run the fleet preflight and connector continuity check before rolling this build. Use the same script name, class and storage prefix for updates. Disable `cloudChats` to hide Desktop entry points and refuse new Cloud chat requests without deleting history. Existing local chats and unmarked remote tasks are unchanged.

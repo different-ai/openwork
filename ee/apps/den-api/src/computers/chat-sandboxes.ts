@@ -5,7 +5,7 @@ import type { SandboxHandle, SandboxProvider } from "@openwork/sandbox"
 import { createSandboxToolHost, SandboxToolError } from "@openwork/sandbox/tool-host"
 import type { ComputerToolCall } from "@openwork/types/den/computers"
 import type { CloudActor } from "../remote-sessions/cloud-actor.js"
-import { MANAGED_FILE_OPEN_LIMIT, ManagedSandboxFailure } from "./managed-sandbox.js"
+import { MANAGED_FILE_OPEN_LIMIT, MANAGED_FOLDER, ManagedSandboxFailure, sandboxExecutionResult, type SandboxExecutionResult } from "./managed-sandbox.js"
 
 export type ChatSandbox = {
   deviceId?: string
@@ -28,35 +28,42 @@ export function sandboxDirectory(...sources: SandboxDirectory[]) {
     return targets.map(target => {
       const key = JSON.stringify([actor.organizationId, actor.userId, actor.memberId, target.identity, target.root])
       const id = `sandbox_${createHash("sha256").update(key).digest("hex")}${target.deviceId ? `_${target.deviceId}` : ""}`
-      return { target, entry: { id, kind: "cloud_sandbox" as const, label: target.label, online: target.online, startsWhenNeeded: target.startsWhenNeeded, folder: "/shared" } }
+      return { target, entry: { id, kind: "cloud_sandbox" as const, label: target.label, online: target.online, startsWhenNeeded: target.startsWhenNeeded, folder: MANAGED_FOLDER } }
     })
   }
   async function acquire(actor: CloudActor, id: string, signal: AbortSignal) {
-    signal.throwIfAborted()
-    const find = async () => (await list(actor, id)).find(item => item.entry.id === id)?.target
-    const target = await find()
-    if (!target?.online) throw unavailable()
-    signal.throwIfAborted()
-    const connection = await target.acquire(signal)
-    if (!(await find())?.online || connection.handle.state !== "running") throw unavailable()
-    signal.throwIfAborted()
-    return { ...connection, root: target.root }
+    try {
+      signal.throwIfAborted()
+      const find = async () => (await list(actor, id)).find(item => item.entry.id === id)?.target
+      const target = await find()
+      if (!target?.online) throw unavailable()
+      signal.throwIfAborted()
+      const connection = await target.acquire(signal)
+      if (!(await find())?.online || connection.handle.state !== "running") throw unavailable()
+      signal.throwIfAborted()
+      return { ...connection, root: target.root }
+    } catch {
+      if (signal.aborted) throw new ManagedSandboxFailure(409, "computer_canceled", "The Computer call was canceled before it ran.")
+      throw unavailable()
+    }
   }
   return {
     async entries(actor: CloudActor) { return (await list(actor)).map(({ entry }) => entry) },
-    async execute(actor: CloudActor, id: string, call: ComputerToolCall, signal: AbortSignal) {
+    async execute(actor: CloudActor, id: string, call: ComputerToolCall, signal: AbortSignal): Promise<SandboxExecutionResult> {
       const { provider, handle, root } = await acquire(actor, id, signal)
-      const host = createSandboxToolHost({ provider, acquire: async () => handle, cwd: root, computerTools: true })
-      const input = call.tool === "shell" ? { ...call.input, cwd: root + call.input.cwd.slice(7) }
-        : { ...call.input, path: root + call.input.path.slice(7) }
       try {
+        const host = createSandboxToolHost({ provider, acquire: async () => handle, cwd: root })
+        const input = call.tool === "shell" ? { ...call.input, cwd: root + call.input.cwd.slice(MANAGED_FOLDER.length) }
+          : { ...call.input, path: root + call.input.path.slice(MANAGED_FOLDER.length) }
         const result = await host.execute(call.tool, input, { sessionID: "", signal })
         const text = result.content.map(part => part.text).join("\n")
-        const output = call.tool === "read" || call.tool === "shell" ? text : text.replaceAll(root, "/shared")
-        const code = result.metadata.exitCode
-        return { output: code ? `Exited with code ${code}.\n${output}` : output, truncated: result.metadata.truncated }
+        const prefix = `${root}/`
+        const output = call.tool === "glob" || call.tool === "grep"
+          ? text.split("\n").map(line => line.startsWith(prefix) ? MANAGED_FOLDER + line.slice(root.length) : line).join("\n")
+          : text
+        return sandboxExecutionResult(call.tool, output, result.metadata)
       } catch (error) {
-        if (error instanceof SandboxToolError) throw new ManagedSandboxFailure(409, "sandbox_tool_failed", error.message)
+        if (error instanceof SandboxToolError) throw new ManagedSandboxFailure(409, "tool_failed", error.message.slice(0, 300))
         throw new ManagedSandboxFailure(409, "outcome_unknown", "The sandbox did not confirm the result.")
       }
     },

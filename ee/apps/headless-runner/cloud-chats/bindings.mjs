@@ -29,6 +29,16 @@ function unknownOutcome() {
   return fail(409, "The Computer did not confirm this call. It may have run and will not be sent again.", "computer_outcome_unknown")
 }
 
+function executionResult(result) {
+  if (typeof result?.output !== "string" || (result.truncated !== undefined && typeof result.truncated !== "boolean")
+    || (result.exitCode !== undefined && !Number.isSafeInteger(result.exitCode))) throw unknownOutcome()
+  return {
+    output: result.output,
+    truncated: result.truncated === true,
+    ...(result.exitCode === undefined ? {} : { exitCode: result.exitCode }),
+  }
+}
+
 async function fingerprint(computerId, revision, call) {
   const text = JSON.stringify([computerId, revision, call], (_, value) =>
     value && typeof value === "object" && !Array.isArray(value)
@@ -191,7 +201,7 @@ export function createBindingStore(ctx, env, owner) {
     return { binding: await get(sessionId), adopted: false }
   }
 
-  async function run(sessionId, revision, call, signal, callId, keep = true) {
+  async function execute(sessionId, revision, call, signal, callId, keep) {
     if (!isId(sessionId) || !isRevision(revision) || !isId(callId) || !call || typeof call !== "object") {
       throw fail(400, "A valid chat ID, binding revision, and Computer call ID are required.")
     }
@@ -218,7 +228,7 @@ export function createBindingStore(ctx, env, owner) {
       })
       if (receipt) {
         if (receipt.hash !== hash) throw fail(409, "This Computer call ID belongs to another request.", "computer_call_conflict")
-        if (receipt.state === "done") return receipt.output
+        if (receipt.state === "done") return executionResult(receipt)
         if (receipt.state === "failed") throw fail(receipt.status, receipt.message, receipt.code)
         throw unknownOutcome()
       }
@@ -237,12 +247,9 @@ export function createBindingStore(ctx, env, owner) {
         }
         throw error
       }
-      if (typeof result?.output !== "string" || (result.truncated !== undefined && typeof result.truncated !== "boolean")) {
-        throw unknownOutcome()
-      }
-      if (!keep) return { output: result.output, truncated: result.truncated === true }
-      await storage.put(key, { hash, state: "done", output: result.output })
-      return result.output
+      const completed = executionResult(result)
+      if (keep) await storage.put(key, { hash, state: "done", ...completed })
+      return completed
     } finally {
       const remaining = running.get(sessionId) - 1
       if (remaining === 0) running.delete(sessionId)
@@ -262,7 +269,12 @@ export function createBindingStore(ctx, env, owner) {
     return mode
   }
 
-  const look = (sessionId, revision, call, signal) => run(sessionId, revision, call, signal, `look-${crypto.randomUUID()}`, false)
+  const runResult = (sessionId, revision, call, signal, callId) => execute(sessionId, revision, call, signal, callId, true)
+  const run = async (...args) => (await runResult(...args)).output
+  const look = async (sessionId, revision, call, signal) => {
+    const { output, truncated } = await execute(sessionId, revision, call, signal, `look-${crypto.randomUUID()}`, false)
+    return { output, truncated }
+  }
 
-  return { list: () => list(), get, set, target, run, look, approval, setApproval }
+  return { list: () => list(), get, set, target, run, runResult, look, approval, setApproval }
 }

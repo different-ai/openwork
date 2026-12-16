@@ -4,7 +4,7 @@ import { bodyLimit } from "hono/body-limit"
 import { attributeAuditRequest, auditServiceAttribution } from "../../audit/request-capture.js"
 import { describeRoute } from "hono-openapi"
 import { z } from "zod"
-import { cloudChatComputerCallSchema, dispatchChatComputer, listChatComputers } from "../../computers/cloud-chat-dispatch.js"
+import { ChatComputerFailure, cloudChatComputerCallSchema, dispatchChatComputer, listChatComputers } from "../../computers/cloud-chat-dispatch.js"
 import { ManagedSandboxFailure } from "../../computers/managed-sandbox.js"
 import { authorizeCloudActor, type CloudActor } from "../../remote-sessions/cloud-actor.js"
 import { cloudChatCatalog } from "../../remote-sessions/cloud-catalog.js"
@@ -106,7 +106,9 @@ export function registerCloudServices<T extends Env>(app: Hono<T>) {
     } catch (error) {
       const failure = computerFailureSchema.safeParse(error)
       if (!failure.success || failure.data.code === "computer_outcome_unknown" || failure.data.code === "outcome_unknown") return unknownOutcome()
-      const message = error instanceof ManagedSandboxFailure ? error.message : "The selected Computer could not complete this call."
+      const message = error instanceof ChatComputerFailure || error instanceof ManagedSandboxFailure
+        ? error.message
+        : "The selected Computer could not complete this call."
       return json({ error: failure.data.code, message }, failure.data.status)
     }
   })

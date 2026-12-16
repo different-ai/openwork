@@ -365,6 +365,15 @@ export class ChatCell {
     }))
   }
 
+  async #initializeForkBinding(bindings, sessionId, approval = "ask") {
+    const binding = await bindings.get(sessionId)
+    if (binding.revision !== null) return
+    // A fork copies chat history, not consent to use a Computer. A persisted
+    // No Computer selection prevents an unbound fork from adopting a managed one.
+    await bindings.setApproval(sessionId, approval)
+    await bindings.set(sessionId, { computerId: null, revision: null })
+  }
+
   async #changeBinding(cell, sessionId, selection) {
     const state = await this.#nativeState(cell, sessionId)
     await this.#reconcile(cell, sessionId, state)
@@ -395,6 +404,9 @@ export class ChatCell {
     if (session?.id !== sessionId || session.parentID != null) return notFound()
     const existing = id === undefined ? null : await runs.get(sessionId, id)
     const accepted = () => delivery === undefined || !existing ? alreadyPresent() : Response.json({ data: { id, sessionID: sessionId } })
+    // The native fork is visible before its HTTP response. If a send wins
+    // that race, or the fork handler was interrupted, start with Ask and no target.
+    if (session.fork) await this.#initializeForkBinding(bindings, sessionId)
     const conversation = await conversations.ensure(sessionId)
     const turn = { conversation, messageId: id, prompt: text, files, agent, promptContext, modelId, delivery }
     let steerUnconfirmed = false
@@ -640,7 +652,7 @@ export class ChatCell {
   }
 
   async #member(cell, route, request, url) {
-    const { host, catalog, conversations } = cell
+    const { host, bindings, catalog, conversations } = cell
     const { kind, sessionId } = route
     if (kind === "event") return this.#events(cell, request)
     if (kind === "permissionList") return publicNativeResponse(await rootPermissionResponse(cell, nativeData))
@@ -681,10 +693,14 @@ export class ChatCell {
         return publicNativeResponse(await forward({ messageID: body.messageID, files: false }))
       }
       if (body.before !== undefined && (typeof body.before !== "string" || !messagePattern.test(body.before))) throw invalidBody()
+      if (session.fork) await this.#initializeForkBinding(bindings, sessionId)
+      const approval = await bindings.approval(sessionId)
       const response = await forward(body.before === undefined ? {} : { before: body.before })
       if (response.ok) {
         const { data } = await response.clone().json()
-        if (!sessionPattern.test(data?.id ?? "") || data.parentID != null) return unavailable()
+        if (!sessionPattern.test(data?.id ?? "") || data.id === sessionId || data.parentID != null ||
+          data.fork?.sessionID !== sessionId) return unavailable()
+        await this.#chat.serialize(data.id, () => this.#initializeForkBinding(bindings, data.id, approval))
         await conversations.ensure(data.id)
       }
       return publicNativeResponse(response, catalog ? "session" : undefined)
@@ -723,6 +739,9 @@ export class ChatCell {
       if (["binding", "sharedFile", "sharedFileTarget", "file", "runs", "live"].includes(kind)) {
         const session = await nativeData(host, `/api/session/${sessionId}`, "record", true)
         if (session?.id !== sessionId || session.parentID != null) return notFound()
+        if (kind === "binding" && session.fork) {
+          await this.#chat.serialize(sessionId, () => this.#initializeForkBinding(bindings, sessionId))
+        }
       }
       if (kind === "live") {
         return Response.json(await cell.live.read(sessionId, cursor, request.signal), { headers: { "cache-control": "no-store" } })

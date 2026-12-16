@@ -7,7 +7,7 @@ import type { ComputerSharingSettings } from "@openwork/types/computer-sharing";
 import type { ComputerToolCall } from "@openwork/types/den/computers";
 import { loadSandboxImageSdk, prepareSandboxGuestImage } from "../packaged-sandbox-assets.js";
 import { runtimeDbPath, runtimeStorageDir } from "../runtime-db.js";
-import { cloudWorkspace } from "./sharing-settings.js";
+import { cloudWorkspace, conflictsWithCloudWorkspace } from "./sharing-settings.js";
 import { protectedMountPaths, resolveSandboxMounts, sandboxMountFingerprint } from "../sandbox-mounts.js";
 import { checkSandboxPlatform, sandboxFailure, type SandboxStepId } from "../sandbox-preparation.js";
 import { createSandboxToolHost } from "../sandbox-tool-host.js";
@@ -60,7 +60,7 @@ export function createIncomingSandbox(config: ServerConfig, deps: {
         throw new IncomingSandboxUnavailable("The shared folders changed; choose them again in Settings > Devices.");
       }
       if (workspaceKey) {
-        if (!/^[a-f0-9]{64}$/.test(workspaceKey) || mounts.some(({ guestPath }) => guestPath === cloudWorkspace || guestPath.startsWith(`${cloudWorkspace}/`))) {
+        if (!/^[a-f0-9]{64}$/.test(workspaceKey) || mounts.some(({ guestPath }) => conflictsWithCloudWorkspace(guestPath))) {
           throw new IncomingSandboxUnavailable("The sandbox workspace conflicts with a shared folder.");
         }
         const storage = runtimeStorageDir(config);
@@ -68,7 +68,7 @@ export function createIncomingSandbox(config: ServerConfig, deps: {
         const hostPath = join(await realpath(storage), `cloud-workspace-${workspaceKey}`);
         await mkdir(hostPath, { recursive: true, mode: 0o700 });
         if (await realpath(hostPath) !== hostPath) throw new IncomingSandboxUnavailable("The sandbox workspace changed.");
-        mounts.push({ hostPath, guestPath: cloudWorkspace, access: "rw" });
+        mounts.unshift({ hostPath, guestPath: cloudWorkspace, access: "rw" });
       }
       signal.throwIfAborted();
       const fingerprint = sandboxMountFingerprint(mounts);
@@ -135,7 +135,7 @@ export function createIncomingSandbox(config: ServerConfig, deps: {
           const current = await acquire(folders, session, workspaceKey);
           if (!await deps.admit()) throw new IncomingSandboxUnavailable("This computer isn't allowed to start its sandbox.");
           session.throwIfAborted();
-          const host = createSandboxToolHost({ provider: current.provider, acquire: async () => current.handle, cwd: folders[0]?.path ?? cloudWorkspace, computerTools: true });
+          const host = createSandboxToolHost({ provider: current.provider, acquire: async () => current.handle, cwd: workspaceKey ? cloudWorkspace : folders[0].path });
           dispatched = true;
           return await host.execute(call.tool, call.input, { sessionID: "", signal: session });
         } finally {

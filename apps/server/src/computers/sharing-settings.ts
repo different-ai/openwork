@@ -9,6 +9,16 @@ import { createWorkspaceKvStore } from "../workspace-kv-store.js";
 
 const install = "__install__";
 export const cloudWorkspace = "/shared";
+export const conflictsWithCloudWorkspace = (path: string) => insideSharedFolder(path, [cloudWorkspace]);
+
+export function incomingFolderGrant(folders: ComputerSharingSettings["folders"], cloudChat: boolean) {
+  if (cloudChat && folders.some(({ path }) => conflictsWithCloudWorkspace(path))) return null;
+  const shared = folders.map(({ path }) => path);
+  const writable = folders.filter(({ access }) => access === "edit").map(({ path }) => path);
+  return cloudChat
+    ? { folders: [cloudWorkspace, ...shared], writableFolders: [cloudWorkspace, ...writable] }
+    : { folders: shared, writableFolders: writable };
+}
 const store = createWorkspaceKvStore({
   tableName: "runtime_computer_sharing", valueColumn: "settings_json",
   parse: (json): ComputerSharingSettings => computerSharingSettingsSchema.parse(JSON.parse(json)), serialize: (value) => JSON.stringify(value),
@@ -45,11 +55,15 @@ const cloudChatOptInKey = (scope: string) => `cloud-chats:${scope}`;
 
 export async function readComputerSharingSettings(config: ServerConfig, cloudChatScope?: string) {
   const settings = withoutCloudChats(await store.get(config, install) ?? DEFAULT_COMPUTER_SHARING_SETTINGS);
-  if (cloudChatScope && settings.sources.length < 16 && (await store.get(config, cloudChatOptInKey(cloudChatScope)))?.enabled) {
+  const consent = cloudChatScope && settings.sources.length < 16 ? await store.get(config, cloudChatOptInKey(cloudChatScope)) : null;
+  if (consent?.enabled && consent.folders.length === settings.folders.length &&
+    consent.folders.every(({ path, access }, i) => path === settings.folders[i].path && access === settings.folders[i].access)) {
     settings.sources.push({ kind: "computer", id: CLOUD_CHAT_SOURCE_ID });
   }
   return settings;
 }
 export const saveComputerSharingSettings = (config: ServerConfig, settings: ComputerSharingSettings) => store.set(config, install, withoutCloudChats(settings));
-export const saveCloudChatOptIn = (config: ServerConfig, scope: string, enabled: boolean) =>
-  store.set(config, cloudChatOptInKey(scope), { ...DEFAULT_COMPUTER_SHARING_SETTINGS, enabled });
+export const saveCloudChatOptIn = (config: ServerConfig, scope: string, settings: ComputerSharingSettings) => {
+  const enabled = settings.sources.some(isCloudChatSource);
+  return store.set(config, cloudChatOptInKey(scope), { ...DEFAULT_COMPUTER_SHARING_SETTINGS, enabled, folders: enabled ? settings.folders : [] });
+};

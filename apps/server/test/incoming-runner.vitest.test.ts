@@ -4,8 +4,9 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test, vi } from "vitest";
 import { createFakeProvider } from "@openwork/sandbox/testing";
+import type { MicrosandboxMount } from "@openwork/sandbox-microsandbox";
 import type { ComputerSharingSettings } from "@openwork/types/computer-sharing";
-import { CLOUD_CHAT_SOURCE_ID, type ComputerCommandAssignment, type ComputerToolCall } from "@openwork/types/den/computers";
+import { CLOUD_CHAT_SOURCE_ID, computerCommandAssignmentSchema, type ComputerCommandAssignment, type ComputerToolCall } from "@openwork/types/den/computers";
 import { createIncomingRunner, runIncomingAssignment } from "../src/computers/incoming-runner.js";
 import { createIncomingSandbox, IncomingSandboxUnavailable } from "../src/computers/incoming-sandbox.js";
 import { computersFixture } from "./fixtures/computers.js";
@@ -74,16 +75,83 @@ test("Cloud chats requires its exact local sharing opt-in, independently of othe
   const assignment: ComputerCommandAssignment = {
     ...initial, source: { ...initial.source, id: CLOUD_CHAT_SOURCE_ID, kind: "cloud_sandbox", provider: "other", label: "Cloud chats" },
   };
-  const optedIn: ComputerSharingSettings = { ...allow, sources: [{ kind: "computer", id: CLOUD_CHAT_SOURCE_ID }] };
+  const optedIn = { ...allow, sources: [{ kind: "computer", id: CLOUD_CHAT_SOURCE_ID }] } satisfies ComputerSharingSettings;
+  const verified = { ...optedIn, workspaceKey: "a".repeat(64) };
   const workbot: ComputerSharingSettings = { ...allow, sources: [{ kind: "workbot" }] };
   const disguised: ComputerCommandAssignment = { ...assignment, source: { ...assignment.source, provider: "workbot" } };
   const run = vi.fn<ReturnType<typeof createIncomingSandbox>["run"]>().mockResolvedValue({ content: [{ type: "text", text: "ok" }], metadata: { sandbox: true, truncated: false } });
-  for (const [request, settings] of [[assignment, allow], [assignment, workbot], [disguised, workbot], [disguised, optedIn], [initial, optedIn]] as const) {
+  for (const [request, settings] of [[assignment, allow], [assignment, workbot], [assignment, optedIn], [disguised, verified], [initial, verified]] as const) {
     expect(await runIncomingAssignment(request, settings, { run }, direct())).toMatchObject({ status: "refused", code: "source_not_allowed" });
   }
+  expect(await runIncomingAssignment(assignment, verified, { run }, direct())).toMatchObject({ status: "refused", code: "folder_not_shared" });
   expect(run).not.toHaveBeenCalled();
-  expect(await runIncomingAssignment(assignment, optedIn, { run }, direct())).toMatchObject({ status: "done", output: "ok" });
-  expect(run).toHaveBeenCalledExactlyOnceWith(shell, optedIn.folders, expect.any(AbortSignal));
+});
+
+test("Cloud assignments require the private root first and preserve the exact approved folders and modes", async () => {
+  const settings = { ...allow, workspaceKey: "a".repeat(64), sources: [...allow.sources, { kind: "computer", id: CLOUD_CHAT_SOURCE_ID } as const] };
+  const call = { tool: "shell", input: { cwd: "/shared", command: "pwd" } } satisfies ComputerToolCall;
+  const draft = incomingAssignment(call, settings);
+  const source = { ...draft.source, id: CLOUD_CHAT_SOURCE_ID, kind: "cloud_sandbox", provider: "other" } as const;
+  const scope = { surface: "sandbox", folders: ["/shared", "/drafts", "/notes"], writableFolders: ["/shared", "/drafts"] } satisfies ComputerCommandAssignment["scope"];
+  const assignment = { ...draft, source, scope };
+  const run = vi.fn<ReturnType<typeof createIncomingSandbox>["run"]>().mockResolvedValue({ content: [{ type: "text", text: "ok" }], metadata: { sandbox: true, truncated: false } });
+  for (const folders of [["/drafts", "/shared", "/notes"], ["/shared", "/notes", "/drafts"], ["/shared", "/drafts"], [...scope.folders, "/other"]]) {
+    expect(await runIncomingAssignment({ ...assignment, scope: { ...scope, folders } }, settings, { run }, direct())).toMatchObject({ status: "refused", code: "folder_not_shared" });
+  }
+  for (const writableFolders of [["/drafts"], ["/drafts", "/shared"], [...scope.writableFolders, "/notes"]]) {
+    expect(await runIncomingAssignment({ ...assignment, scope: { ...scope, writableFolders } }, settings, { run }, direct())).toMatchObject({ status: "refused", code: "folder_read_only" });
+  }
+  for (const path of ["/shared", "/shared/reference"]) {
+    expect(await runIncomingAssignment(assignment, { ...settings, folders: [{ path, access: "read" }] }, { run }, direct())).toMatchObject({ status: "refused", code: "folder_not_shared" });
+  }
+  const write = (path: string) => ({ ...incomingAssignment({ tool: "write", input: { path, content: "draft" } }, settings), source, scope });
+  expect(await runIncomingAssignment(write("/notes/file"), settings, { run }, direct())).toMatchObject({ status: "refused", code: "folder_read_only" });
+  expect(await runIncomingAssignment(write("/unshared/file"), settings, { run }, direct())).toMatchObject({ status: "refused", code: "folder_not_shared" });
+  expect(run).not.toHaveBeenCalled();
+
+  expect(await runIncomingAssignment({ ...assignment, call: undefined, action: { type: "shell", command: "pwd" } }, settings, { run }, direct())).toMatchObject({ status: "done" });
+  expect(run).toHaveBeenLastCalledWith(call, settings.folders, expect.any(AbortSignal), settings.workspaceKey);
+  for (const path of ["/shared/draft", "/drafts/draft"]) {
+    const request = write(path);
+    expect(await runIncomingAssignment(request, settings, { run }, direct())).toMatchObject({ status: "done" });
+    expect(run).toHaveBeenLastCalledWith(request.call, settings.folders, expect.any(AbortSignal), settings.workspaceKey);
+  }
+  expect(await runIncomingAssignment(incomingAssignment(shell, settings), settings, { run }, direct())).toMatchObject({ status: "done" });
+  expect(run).toHaveBeenLastCalledWith(shell, settings.folders, expect.any(AbortSignal));
+
+  const approved = Array.from({ length: 32 }, (_, index) => ({ path: `/folder-${index}`, access: "edit" as const }));
+  const paths = ["/shared", ...approved.map(({ path }) => path)];
+  const maxAssignment = computerCommandAssignmentSchema.parse({ ...assignment, scope: { ...scope, folders: paths, writableFolders: paths } });
+  expect(await runIncomingAssignment(maxAssignment, { ...settings, folders: approved }, { run }, direct())).toMatchObject({ status: "done" });
+  expect(run).toHaveBeenLastCalledWith(call, approved, expect.any(AbortSignal), settings.workspaceKey);
+});
+
+test("adding and reordering Cloud mounts keeps the same private workspace directory after a sandbox restart", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "incoming-cloud-mounts-")));
+  const config = computersFixture(root);
+  const rw = join(root, "drafts");
+  const ro = join(root, "notes");
+  const extra = [{ path: ro, access: "read" }, { path: rw, access: "edit" }] satisfies ComputerSharingSettings["folders"];
+  const factory = vi.fn(async (_mounts: readonly MicrosandboxMount[]) =>
+    createFakeProvider({ onRun: ({ cwd }) => ({ stdout: cwd ?? "", stderr: "", exitCode: 0 }) }));
+  const sandbox = createIncomingSandbox(config, { admit: async () => true, provider: factory });
+  const call = { tool: "shell", input: { cwd: "/shared", command: "pwd" } } satisfies ComputerToolCall;
+  const key = "a".repeat(64);
+  try {
+    await Promise.all([mkdir(rw), mkdir(ro)]);
+    expect((await sandbox.run(call, [], direct(), key)).content[0]?.text).toBe("/shared");
+    const workspace = factory.mock.calls[0][0][0];
+    expect(workspace).toEqual({ hostPath: expect.stringContaining(`cloud-workspace-${key}`), guestPath: "/shared", access: "rw" });
+    expect((await sandbox.run(call, extra, direct(), key)).content[0]?.text).toBe("/shared");
+    const readOnly = { hostPath: ro, guestPath: ro, access: "ro" };
+    const editable = { hostPath: rw, guestPath: rw, access: "rw" };
+    expect(factory).toHaveBeenNthCalledWith(2, [workspace, readOnly, editable]);
+    await sandbox.stop();
+    expect((await sandbox.run(call, [...extra].reverse(), direct(), key)).content[0]?.text).toBe("/shared");
+    expect(factory).toHaveBeenNthCalledWith(3, [workspace, editable, readOnly]);
+    await sandbox.run({ tool: "shell", input: { cwd: rw, command: "pwd" } }, extra, direct());
+    expect(factory).toHaveBeenNthCalledWith(4, [readOnly, editable]);
+  } finally { await sandbox.close(); await rm(root, { recursive: true, force: true }); }
 });
 
 test("legacy shell, file-system read-only errors, preflight failures and UTF-8 output caps", async () => {

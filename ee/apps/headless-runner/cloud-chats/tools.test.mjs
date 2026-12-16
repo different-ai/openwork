@@ -23,7 +23,7 @@ const hook = registerHooks({ resolve(specifier, context, nextResolve) {
 const { computerPlugin } = await import("./tools.mjs").finally(() => hook.deregister())
 const context = { sessionID: "ses_unit", agent: "build", messageID: "msg_unit", id: "call_unit", signal: new AbortController().signal }
 
-async function setup({ approve, label = "Desk: /shared machine", approval = "ask", target, assigned = [] } = {}) {
+async function setup({ approve, label = "Desk: /shared machine", approval = "ask", target, assigned = [], runResult } = {}) {
   const tools = new Map(), approvals = [], runs = []
   let evaluate, inject
   const bound = { computerId: "cmp_unit", revision: "rev_unit", label }
@@ -32,6 +32,7 @@ async function setup({ approve, label = "Desk: /shared machine", approval = "ask
     async target() { return target ?? { binding: bound, adopted: false } },
     async approval() { return approval },
     async run(_root, _revision, call) { runs.push(call); return "done" },
+    ...(runResult ? { runResult } : {}),
   }
   await computerPlugin(bindings, { async assign(sessionId, binding) { assigned.push([sessionId, binding]) } }, createDelegation(bindings)).setup({
     event: { async *subscribe() {} },
@@ -74,6 +75,81 @@ test("all six Computer tools send the exact approved action and every argument",
     })
     assert.deepEqual(runs.at(-1), { tool, input })
   }
+})
+
+test("default and aliased paths are the canonical paths approved and dispatched", async () => {
+  const { tools, approvals, runs } = await setup()
+  const path = "/shared/notes.txt"
+  const cases = [
+    ["shell", { command: "pwd" }, { command: "pwd", cwd: "/shared" }],
+    ["glob", { pattern: "*.txt", limit: 1 }, { pattern: "*.txt", path: "/shared", limit: 1 }],
+    ["grep", { pattern: "x" }, { pattern: "x", path: "/shared" }],
+    ["read", { filePath: path, offset: 2 }, { path, offset: 2 }],
+    ["write", { path, filePath: path, content: "new" }, { path, content: "new" }],
+    ["edit", { filePath: path, oldString: "x", newString: "y" }, { path, oldString: "x", newString: "y" }],
+  ]
+  for (const [tool, args, input] of cases) {
+    const native = tools.get(tool)
+    assert.equal(native.input.type, "object")
+    assert.equal(native.input.additionalProperties, false)
+    const pathKey = tool === "shell" ? "cwd" : "path"
+    assert.ok(!native.input.required?.includes(pathKey))
+    if (args.filePath) assert.equal(native.input.properties.filePath.type, "string")
+    assert.deepEqual(await native.execute(args, context), { content: [{ type: "text", text: "done" }] })
+    const { metadata, resources } = approvals.at(-1)
+    assert.equal(metadata.path, input[pathKey])
+    assert.deepEqual(resources, [tool === "shell" ? input.command : input.path])
+    assert.deepEqual(JSON.parse(metadata.description.slice("Computer action: ".length)).call, { tool, input })
+    assert.deepEqual(runs.at(-1), { tool, input })
+  }
+})
+
+test("invalid convenience inputs never reach approval or execution", async () => {
+  const { tools, approvals, runs } = await setup()
+  const path = "/shared/notes.txt"
+  const tooBig = "😀".repeat(16_000)
+  const cases = [
+    ["shell", { command: "pwd", cwd: "" }],
+    ["glob", { pattern: "*", path: null }],
+    ["grep", { pattern: "x", path: "../shared" }],
+    ["read", { path, filePath: "/shared/other.txt" }],
+    ["read", { path, filePath: "" }],
+    ["read", { filePath: "/shared/../notes.txt" }],
+    ["read", { filePath: "notes.txt" }],
+    ["write", { content: "x" }],
+    ["write", { filePath: path, content: "x", extra: true }],
+    ["edit", { filePath: path, oldString: tooBig, newString: tooBig }],
+  ]
+  for (const [tool, input] of cases) {
+    await assert.rejects(tools.get(tool).execute(input, context), /Invalid computer tool arguments/)
+  }
+  assert.deepEqual(approvals, [])
+  assert.deepEqual(runs, [])
+})
+
+test("native results preserve Den's text, typed truncation and optional exit code", async () => {
+  const output = "Exited with code 7.\nstderr"
+  const calls = []
+  const { tools, runs } = await setup({
+    async runResult(...args) {
+      calls.push(args)
+      return args[2].tool === "shell" ? { output, truncated: true, exitCode: 7 } : { output: "note", truncated: false }
+    },
+  })
+  assert.deepEqual(await tools.get("shell").execute({ command: "exit 7" }, context), {
+    content: [{ type: "text", text: output }], metadata: { sandbox: true, truncated: true, exitCode: 7 },
+  })
+  const [rootID, revision, call, signal, id] = calls[0]
+  assert.equal(rootID, context.sessionID)
+  assert.equal(revision, "rev_unit")
+  assert.deepEqual(call, { tool: "shell", input: { command: "exit 7", cwd: "/shared" } })
+  assert.equal(signal, context.signal)
+  assert.match(id, /^[a-f0-9]{64}$/)
+  assert.deepEqual(await tools.get("read").execute({ filePath: "/shared/notes.txt" }, context), {
+    content: [{ type: "text", text: "note" }], metadata: { sandbox: true, truncated: false },
+  })
+  assert.equal(calls.length, 2)
+  assert.deepEqual(runs, [])
 })
 
 test("clipped requests never reach permission assertion or execution", async () => {

@@ -101,6 +101,62 @@ test("relay forwards only exact chat callbacks and injects its own credentials",
   assert.deepEqual(calls, callbacks.map(([method, path]) => [method, `${origin}${prefix}${path}`]))
 })
 
+test("relay allows the full Computer dispatch window without extending other callbacks or retrying", { timeout: 5_000 }, async t => {
+  // AbortSignal.timeout uses internal timers that the test clock cannot advance.
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  t.mock.method(AbortSignal, "timeout", ms => {
+    const controller = new AbortController()
+    setTimeout(() => controller.abort(new DOMException("Timed out", "TimeoutError")), ms)
+    return controller.signal
+  })
+  const calls = []
+  let started = Promise.withResolvers()
+  const relay = callbackRelay({ origin: denOrigin(den.serviceDetails.url), org, token: env.OPENWORK_CHAT_DEN_TOKEN, request: async (url, init) => {
+    const path = new URL(url).pathname
+    calls.push(path)
+    if (init.body) await new Response(init.body).text()
+    const aborted = Promise.withResolvers()
+    init.signal.addEventListener("abort", () => aborted.reject(init.signal.reason), { once: true })
+    const result = Promise.withResolvers()
+    setTimeout(() => result.resolve(new Response("{}", { headers: { "content-type": "application/json" } })), 275_000)
+    started.resolve(init.signal)
+    return Promise.race([result.promise, aborted.promise])
+  } })
+  relay.listen(0, "127.0.0.1")
+  await once(relay, "listening")
+  t.after(() => {
+    relay.close()
+    relay.closeAllConnections()
+  })
+  const prefix = "/v1/internal/cloud-chats"
+  const address = `http://127.0.0.1:${relay.address().port}${prefix}`
+  const headers = { "x-openwork-chat-owner": owner, "x-openwork-chat-relay": "1" }
+  const execute = { method: "POST", headers, body: "{}" }
+
+  const completed = fetch(`${address}/execute`, execute)
+  await started.promise
+  t.mock.timers.tick(275_000)
+  const response = await completed
+  assert.equal(response.status, 200)
+  assert.deepEqual(await response.json(), {})
+
+  started = Promise.withResolvers()
+  const catalog = fetch(`${address}/catalog`, { headers })
+  await started.promise
+  t.mock.timers.tick(180_000)
+  assert.equal((await catalog).status, 503)
+
+  started = Promise.withResolvers()
+  const controller = new AbortController()
+  const canceled = fetch(`${address}/execute`, { ...execute, signal: controller.signal })
+  const signal = await started.promise
+  const disconnected = once(signal, "abort")
+  controller.abort()
+  await assert.rejects(canceled, { name: "AbortError" })
+  await disconnected
+  assert.deepEqual(calls, ["/execute", "/catalog", "/execute"].map(path => prefix + path))
+})
+
 test("relay flushes native model SSE before completion and aborts upstream on disconnect", { timeout: 5_000 }, async t => {
   const event = "data: first\n\n"
   const { promise: aborted, resolve: signalAborted } = Promise.withResolvers()

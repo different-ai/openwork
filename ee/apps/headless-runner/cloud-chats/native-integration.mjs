@@ -255,20 +255,42 @@ describe("native OpenCode V2 through Den Cloud chats", { concurrency: false, tim
     t.diagnostic(`Send to first text delta: ${Math.round(firstDelta.at - sentAt)} ms; first completion: ${Math.round(firstCompletion.at - sentAt)} ms`)
   })
 
-  test("5. Forking returns a new native session with both assistant replies", testOptions, async t => {
+  test("5. Forks copy history and Ask, but never grant a Computer selection", testOptions, async t => {
     const start = performance.now()
+    const computerPath = id => `${chats}/${id}/computer`
+    const binding = async id => requireStatus(await sender("GET", computerPath(id)), 200, "read Computer binding")
+    const select = async (computerId, revision, approval) => requireStatus(
+      await sender("PUT", computerPath(sessionId), { computerId, revision, approval }), 200, "select Computer and approval mode")
+    const none = await select(null, null, "ask")
     const { data: fork } = await nativeJson(cloud, cloud.owner, "POST", `${session}/fork`, {})
     assert.match(fork.id, /^ses_[a-zA-Z0-9]+$/)
     assert.notEqual(fork.id, sessionId)
     forkId = fork.id
     const replies = async id => (await messages(`/api/session/${id}`))
       .filter(message => message.type === "assistant").map(messageText)
+    const forkBinding = await binding(forkId)
+    assert.equal(forkBinding.approval, "ask")
+    assert.equal(forkBinding.computerId, null)
+    assert.ok(forkBinding.revision, "No Computer must be explicit, not eligible for automatic selection")
+    assert.notEqual(forkBinding.revision, none.revision)
+    assert.deepEqual(await binding(sessionId), none)
     assert.deepEqual(await replies(forkId), [streamReply, secondReply])
+
+    const laptop = await select("laptop", none.revision, "ask")
+    assert.equal(laptop.computerId, "laptop")
     const { data: earlier } = await nativeJson(cloud, cloud.owner, "POST", `${session}/fork`, { before: secondId })
     assert.match(earlier.id, /^ses_[a-zA-Z0-9]+$/)
     assert.notEqual(earlier.id, sessionId)
     assert.notEqual(earlier.id, forkId)
+    const earlierBinding = await binding(earlier.id)
+    assert.equal(earlierBinding.approval, "ask")
+    assert.equal(earlierBinding.computerId, null)
+    assert.ok(earlierBinding.revision)
+    assert.notEqual(earlierBinding.revision, laptop.revision)
+    assert.deepEqual(await binding(sessionId), laptop)
+    assert.deepEqual(await binding(forkId), forkBinding)
     assert.deepEqual(await replies(earlier.id), [streamReply])
+    assert.deepEqual(await replies(sessionId), [streamReply, secondReply])
     elapsed(t, "Fork all replies and fork before the second turn", start)
   })
 

@@ -50,6 +50,7 @@ export function ComputerSharingSection({ scope, devices, organizationId, thisDev
   const allowedCount = [...allowed].filter(key => !revoked.has(key) && (key === cloudChatsKey ? cloudChatsEnabled
     : !candidates || key === "workbot" || candidates.some(device => `computer:${device.id}` === key))).length
   const folders = settings?.folders ?? []
+  const folderScope = cloudChatsEnabled && allowed.has(cloudChatsKey) ? scopeKey : undefined
   const cloudOnly = cloudChatsEnabled && Boolean(scopeKey) && allowed.has(cloudChatsKey) && !revoked.has(cloudChatsKey) && !folders.length
   const note = locked ? t("settings.devices.sharing_locked")
     : state?.sync !== "synced" || state.organizationAllows === null ? t("settings.devices.sharing_waiting")
@@ -81,7 +82,7 @@ export function ComputerSharingSection({ scope, devices, organizationId, thisDev
       update(current => {
         if (!current.enabled || current.folders.some(folder => folder.path === path)) return null
         return { ...current, folders: [...current.folders, { path, access: "read" }] }
-      })
+      }, folderScope)
     } catch {
       setFolderError(t("settings.devices.sharing_picker_failed"))
     } finally {
@@ -90,7 +91,7 @@ export function ComputerSharingSection({ scope, devices, organizationId, thisDev
   }
   const changeFolder = (path: string, access: SharingFolder["access"] | null) => change(current => ({
     ...current, folders: current.folders.flatMap(folder => folder.path !== path ? [folder] : access ? [{ path, access }] : []),
-  }))
+  }), folderScope)
   const errorText = folderError || (error instanceof OpenworkServerError && error.status === 400 ? error.message : "")
     || (error ? t("settings.devices.sharing_save_failed") : "")
   const inlineError = errorText ? <p role="alert" className="text-sm text-destructive">{errorText}</p> : null

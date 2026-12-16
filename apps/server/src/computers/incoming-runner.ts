@@ -10,7 +10,7 @@ import { SandboxToolError } from "../sandbox-tool-host.js";
 import { IncomingSandboxUnavailable, type createIncomingSandbox } from "./incoming-sandbox.js";
 import { createRunnerDen, RunnerDenError } from "./runner-den.js";
 import type { RunnerCredential } from "./runner-credential.js";
-import { cloudWorkspace } from "./sharing-settings.js";
+import { incomingFolderGrant } from "./sharing-settings.js";
 
 export const RUNNER_FEATURE_RECHECK_MS = 300_000;
 export const RUNNER_CAPABILITY_RECHECK_MS = 30_000;
@@ -23,8 +23,8 @@ function failed(code: string, message: string): ComputerCommandCompleteRequest {
 function refused(code: ComputerRefusalCode): ComputerCommandCompleteRequest {
   return { status: "refused", code, layer: refusal(code, { label: "This computer" }).layer };
 }
-function samePaths(left: string[], right: string[]) {
-  return left.length === right.length && left.every(path => right.includes(path));
+function samePaths(left: string[], right: string[], ordered: boolean) {
+  return left.length === right.length && left.every((path, index) => ordered ? path === right[index] : right.includes(path));
 }
 function assignmentCall(assignment: ComputerCommandAssignment) {
   if (assignment.call) return assignment.call;
@@ -37,21 +37,19 @@ type RunnerSettings = ComputerSharingSettings & { workspaceKey?: string };
 export async function runIncomingAssignment(assignment: ComputerCommandAssignment, settings: RunnerSettings, sandbox: Pick<ReturnType<typeof createIncomingSandbox>, "run">, signal: AbortSignal): Promise<ComputerCommandCompleteRequest> {
   if (!settings.enabled) return refused("computer_not_allowed");
   const source = assignment.source;
-  const sourceAllowed = source.id === CLOUD_CHAT_SOURCE_ID
-    ? source.kind === "cloud_sandbox" && source.provider === "other"
+  const cloudChat = source.id === CLOUD_CHAT_SOURCE_ID;
+  const workspaceKey = cloudChat ? settings.workspaceKey : undefined;
+  const sourceAllowed = cloudChat
+    ? Boolean(workspaceKey) && source.kind === "cloud_sandbox" && source.provider === "other"
       && settings.sources.some(entry => entry.kind === "computer" && entry.id === CLOUD_CHAT_SOURCE_ID)
     : settings.sources.some(entry => entry.kind === "workbot" ? source.provider === "workbot" : entry.id === source.id);
   if (!sourceAllowed) return refused("source_not_allowed");
   const { folders, writableFolders = [] } = assignment.scope;
-  const shared = settings.folders.map(folder => folder.path);
-  const editable = settings.folders.filter(folder => folder.access === "edit").map(folder => folder.path);
-  const workspaceKey = source.id === CLOUD_CHAT_SOURCE_ID ? settings.workspaceKey : undefined;
-  if (workspaceKey && !shared.length) {
-    shared.push(cloudWorkspace);
-    editable.push(cloudWorkspace);
-  }
-  if (!folders.length || !samePaths(folders, shared)) return refused("folder_not_shared");
-  if (!samePaths(writableFolders, editable)) return refused("folder_read_only");
+  const grant = incomingFolderGrant(settings.folders, cloudChat);
+  if (!grant || !folders.length) return refused("folder_not_shared");
+  const { folders: shared, writableFolders: editable } = grant;
+  if (!samePaths(folders, shared, cloudChat)) return refused("folder_not_shared");
+  if (!samePaths(writableFolders, editable, cloudChat)) return refused("folder_read_only");
   const call = assignmentCall(assignment);
   if (!call) return failed("unsupported_request", "This computer can't run that request. Nothing ran.");
   const action = computerActionForToolCall(call);

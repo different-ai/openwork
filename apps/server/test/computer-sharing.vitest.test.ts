@@ -5,7 +5,7 @@ import { expect, test, vi } from "vitest";
 import { computerSharingStateSchema, DEFAULT_COMPUTER_SHARING_SETTINGS } from "@openwork/types/computer-sharing";
 import { RUNNER_ACCESS_CAPABILITY_RECHECK_MS } from "../src/computers/incoming-runner.js";
 import { createComputerSharing } from "../src/computers/sharing.js";
-import { readComputerSharingSettings, validateComputerSharingSettings } from "../src/computers/sharing-settings.js";
+import { incomingFolderGrant, readComputerSharingSettings, validateComputerSharingSettings } from "../src/computers/sharing-settings.js";
 import { getRunnerCredential } from "../src/computers/runner-credential.js";
 import { registerComputerSharingRoutes } from "../src/routes/computer-sharing.js";
 import type { Route } from "../src/routes/registry.js";
@@ -45,6 +45,17 @@ test("validates existing canonical directories, rejects aliases of protected pat
     expect((await issues.updateSettings(body(alias))).settings).toEqual(body(path));
     expect(await readComputerSharingSettings({ ...config })).toEqual(body(path));
   } finally { await issues.close(); await rm(root, { recursive: true, force: true }); }
+});
+
+test("reserves /shared and its descendants for verified Cloud chats without removing a legacy folder", () => {
+  for (const path of ["/shared", "/shared/reference"]) {
+    const folders = [{ path, access: "read" }] as const;
+    expect(incomingFolderGrant([...folders], true)).toBeNull();
+    expect(incomingFolderGrant([...folders], false)).toEqual({ folders: [path], writableFolders: [] });
+  }
+  expect(incomingFolderGrant([{ path: "/shared-reference", access: "read" }], true)).toEqual({
+    folders: ["/shared", "/shared-reference"], writableFolders: ["/shared"],
+  });
 });
 
 test("reports exact grants, rechecks a capability refusal slowly until the credential changes, and exposes policy, Den access, and feature-off states", async () => {

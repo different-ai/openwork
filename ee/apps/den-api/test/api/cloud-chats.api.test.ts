@@ -10,6 +10,7 @@ const cellSession = "/api/session"
 const cellChat = `${cellSession}/${chat.sessionId}`
 const cellBinding = `/binding/${chat.sessionId}`
 const cellToken = "test-chat-cell-token"
+const serviceToken = "test-chat-den-token"
 const model = { providerID: "openwork", id: "local-test" }
 const selection = { computerId: "laptop", revision: null }
 const unbound = { computerId: null, revision: null, label: null, folder: null }
@@ -138,6 +139,7 @@ const den = await bootDen({ env: {
   DEN_DEPLOYMENT: "cloud",
   OPENWORK_CHAT_CELL_URL: cell.url,
   OPENWORK_CHAT_CELL_TOKEN: cellToken,
+  OPENWORK_CHAT_DEN_TOKEN: serviceToken,
   OPENWORK_CHAT_MODEL_ID: model.id,
 } })
 after(() => den.close())
@@ -441,6 +443,52 @@ test("the member engine forwards a scoped atomic inbox withdrawal, and Den prese
   })
   expectStatus(rejected, 409)
   assert.equal(field(rejected.body, "error"), "cloud_steer_rejected")
+})
+
+test("internal Computer execution forwards only trusted failure messages and preserves unknown outcomes", async t => {
+  const { chatSandboxes } = await import("../../src/computers/chat-sandboxes.js")
+  const { ManagedSandboxFailure } = await import("../../src/computers/managed-sandbox.js")
+  const execute = (filePath: string) => den.app.request("/v1/internal/cloud-chats/execute", {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${serviceToken}`,
+      "content-type": "application/json",
+      "x-openwork-chat-owner": ownerKey,
+    },
+    body: JSON.stringify({
+      sessionId: chat.sessionId, computerId: `sandbox_${"a".repeat(64)}`, folder: "/shared", revision: "test", callId: "read-fixture",
+      call: { tool: "read", input: { path: filePath } },
+    }),
+  })
+
+  let failure: unknown = new ManagedSandboxFailure(409, "computer_offline", "The sandbox isn’t ready. Select it again when it’s available.")
+  const run = t.mock.method(chatSandboxes, "execute", async () => { throw failure })
+  const notShared = await execute("/outside/notes.txt")
+  assert.equal(notShared.status, 403)
+  assert.deepEqual(await notShared.json(), { error: "folder_not_shared", message: "Use a path inside /shared." })
+  assert.equal(run.mock.callCount(), 0)
+
+  const managed = await execute("/shared/notes.txt")
+  assert.equal(managed.status, 409)
+  assert.deepEqual(await managed.json(), { error: "computer_offline", message: "The sandbox isn’t ready. Select it again when it’s available." })
+
+  failure = Object.assign(new Error("Private provider path: /fixture/private"), { status: 409, code: "tool_failed" })
+  const redacted = await execute("/shared/notes.txt")
+  assert.equal(redacted.status, 409)
+  assert.deepEqual(await redacted.json(), { error: "tool_failed", message: "The selected Computer could not complete this call." })
+
+  for (const error of [
+    new Error("Private provider path: /fixture/private"),
+    new ManagedSandboxFailure(409, "outcome_unknown", "The sandbox did not confirm the result."),
+    new ManagedSandboxFailure(409, "computer_outcome_unknown", "The sandbox did not confirm the result."),
+  ]) {
+    failure = error
+    const uncertain = await execute("/shared/notes.txt")
+    assert.equal(uncertain.status, 409)
+    assert.deepEqual(await uncertain.json(), {
+      error: "outcome_unknown", message: "This call may have run. Check the selected Computer before trying again.",
+    })
+  }
 })
 
 test("turning off Cloud chats hides the chat and its picker without deleting native state", async () => {
