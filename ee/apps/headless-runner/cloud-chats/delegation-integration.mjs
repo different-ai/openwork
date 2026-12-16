@@ -24,12 +24,13 @@ test("native Cloud delegation shares the parent sandbox and keeps child access p
   assert.ok(!process.env.OPENWORK_CHAT_MODEL_URL?.trim() && !process.env.OPENWORK_CHAT_MODEL_ID?.trim())
   const root = await realpath(await mkdtemp(join(process.env.OPENWORK_TEST_TMPDIR || tmpdir(), "ow-cloud-delegation-")))
   const { den, orgId, owner, host, close, denUrl } = await startLocalCloud({ root, web: false, managedSandbox: true })
-  t.after(() => close())
+  const stream = new AbortController()
+  t.after(async () => { stream.abort(); await close() })
   const request = den.as(owner, orgId)
   const chat = managedChats(t)(request, "Delegation proof")
   await chat.create()
   const id = chat.sessionId
-  const binding = await chat.select(null)
+  let binding = await chat.binding()
   const get = async path => requireStatus(await request("GET", path), 200, path).data
   const children = parent => get(`${engine}/session?parentID=${parent}&limit=100`)
   const history = sessionID => get(`${session(sessionID)}/message?limit=100`)
@@ -55,6 +56,9 @@ test("native Cloud delegation shares the parent sandbox and keeps child access p
     return notices.length === 2 && notices
   })
   assert.ok(finished.every(message => message.metadata.state === "completed"))
+  binding = await chat.binding()
+  assert.equal(binding.computerId, "managed")
+  assert.ok(binding.revision)
   for (const marker of ["left", "right"]) {
     assert.deepEqual(requireStatus(await chat.file(`${marker}.txt`, binding.revision), 200, "read delegated file"), {
       path: `/shared/${marker}.txt`, content: marker,
@@ -103,8 +107,6 @@ test("native Cloud delegation shares the parent sandbox and keeps child access p
   await idle("Plan turn settled")
 
   await approvalMode("ask")
-  const stream = new AbortController()
-  t.after(() => stream.abort())
   const events = []
   const response = await fetch(`${denUrl}${engine}/event`, { headers: {
     authorization: `Bearer ${owner.token}`, "x-openwork-org-id": orgId, accept: "text/event-stream",
