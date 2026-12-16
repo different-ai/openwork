@@ -1,5 +1,6 @@
 /** @jsxImportSource react */
 
+import { UnassignedDraftContext, useUnassignedDraftKey } from "../domains/session/chat/unassigned-draft";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Navigate, Route, Routes, useLocation, useNavigate } from "react-router";
 
@@ -93,6 +94,7 @@ const subscribeToDenBootstrap = (onStoreChange: () => void) => {
 
 function DenSigninGate({ children }: DenSigninGateProps) {
   const denAuth = useDenAuth();
+  const draftKey = useUnassignedDraftKey(readDenSettings(), denAuth.user?.id);
   const location = useLocation();
   const navigate = useNavigate();
   const locationRef = useRef(location);
@@ -225,7 +227,7 @@ function DenSigninGate({ children }: DenSigninGateProps) {
           </div>
         </div>
       ) : null}
-      {children}
+      <UnassignedDraftContext.Provider value={draftKey}>{children}</UnassignedDraftContext.Provider>
     </>
   );
 }

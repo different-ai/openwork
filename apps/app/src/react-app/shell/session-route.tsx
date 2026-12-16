@@ -3,11 +3,13 @@ import { toggleWorkbenchArchive } from "@/react-app/domains/session/chat/workben
 import { cloudMcpModelContext } from "@/react-app/domains/connections/cloud-mcp-model-context";
 import { freeAutoSwitchedOff, modelForNewTask, openComposerModelPickerEvent } from "@/app/lib/inference-access";
 import { useAutoAccess, useObservedAutoAccessSnapshot } from "@/react-app/domains/cloud/auto-access-ui";
+import { UnassignedDraftContext } from "../domains/session/chat/unassigned-draft";
+import { moveNewSessionDraft } from "@/react-app/domains/session/chat/move-new-session-draft";
 import { newSessionDraftSlot, newSessionDraftOwnerKey, openNewSessionDraft } from "@/react-app/domains/session/chat/new-session-destination";
 import { canSeedConnectedAppDraft, connectedAppStarter, hasOrganizationStarterPrompts, isConnectedAppReturnCurrent, isReadyStarterConnection, readyConnectedAppStarters } from "@/react-app/domains/session/chat/connected-app-starters";
 import type { OrgMcpConnectionReady } from "@/react-app/domains/connections/use-org-mcp-connections";
 import { sideChatCreationDisabledReason } from "@/react-app/domains/session/chat/side-chat-creation";
-import { getSessionDraft, clearSessionDraft } from "@/react-app/domains/session/sync/draft-store";
+import { getSessionDraft } from "@/react-app/domains/session/sync/draft-store";
 import { canCloseSideChatPane, closeSideChatPane, sidePaneOpenOptions } from "@/react-app/domains/session/chat/close-side-chat-pane";
 import { acknowledgePendingSession, beginPendingConversation, bindPendingConversationWorkspace, createPendingConversation, ensurePendingConversationGroup, pendingConversationAutoSendPayload, pendingConversationForRoute, publishPendingSideChat, usePendingConversationStore, withPendingSessionPublication, type PendingConversation } from "@/react-app/domains/session/chat/pending-conversation-store";
 import { PendingConversationView } from "@/react-app/domains/session/chat/pending-conversation";
@@ -16,6 +18,7 @@ import {
   startTransition,
   useCallback,
   useEffect,
+  useContext,
   useMemo,
   useOptimistic,
   useReducer,
@@ -171,7 +174,6 @@ import {
   type NewTaskComposerContext,
   type NewTaskComposerHandoff,
 } from "@/react-app/domains/session/chat/new-task-composer";
-import { usePendingComputerStore } from "@/react-app/domains/session/surface/composer/pending-computer-store";
 import { applyPendingSessionComputer } from "@/react-app/domains/session/surface/composer/use-session-computer";
 import { applyCloudDraftComputer } from "@/react-app/domains/session/chat/cloud-draft-computer";
 import { isCloudEngineBaseUrl } from "@/react-app/kernel/cloud-engine";
@@ -541,6 +543,7 @@ export function SessionRoute() {
     && denAuth.verifiedIdentity.organizationId === denSettings.activeOrgId
     ? JSON.stringify([denSettings.baseUrl, denSettings.apiBaseUrl, denAuth.verifiedIdentity.principalId, denAuth.verifiedIdentity.organizationId])
     : null;
+  const pendingDraftKey = useContext(UnassignedDraftContext);
   const sessionDraftScope = resolveSessionDraftScope({
     hasCloudCredential: Boolean(denSettings.authToken?.trim()),
     verifiedIdentity: denAuth.verifiedIdentity,
@@ -2788,30 +2791,10 @@ export function SessionRoute() {
       workspaceId: selectedWorkspaceId || null,
       destination: { workspaceId: selectedWorkspaceId, groupId: new URLSearchParams(location.search).get("draftGroup") || undefined },
       draftSessionId: newSessionDraftSlot({ workspaceId: selectedWorkspaceId, groupId: new URLSearchParams(location.search).get("draftGroup") || undefined }),
-      draftOwnerKey: newSessionDraftOwnerKey(sessionDraftScope, { workspaceId: selectedWorkspaceId, groupId: new URLSearchParams(location.search).get("draftGroup") || undefined }),
+      draftOwnerKey: newSessionDraftOwnerKey(sessionDraftScope ?? (!selectedWorkspaceId ? pendingDraftKey : null), { workspaceId: selectedWorkspaceId, groupId: new URLSearchParams(location.search).get("draftGroup") || undefined }),
       workspaceOptions: workspaces.map((workspace) => ({ id: workspace.id, label: workspace.displayNameResolved })),
       onChangeDestination: (source, destination, state) => {
-        const sourceKey = newSessionDraftOwnerKey(sessionDraftScope, source);
-        const targetKey = newSessionDraftOwnerKey(sessionDraftScope, destination);
-        if (!targetKey) throw new Error("Workspace is unavailable. Try again.");
-        const computers = usePendingComputerStore.getState();
-        const computer = computers.choices[sourceKey];
-        const existing = useComposerStateStore.getState().sessions[targetKey];
-        const occupied = existing?.draft || existing?.attachments.length || getSessionDraft(sessionDraftScope, destination.workspaceId, newSessionDraftSlot(destination))?.text || computers.choices[targetKey];
-        if (occupied && (state.draft || state.attachments.length || computer)) {
-          throw new Error("Destination already has a draft. Open or discard it first.");
-        }
-        if (!occupied) {
-          const saved = saveSessionDraft(sessionDraftScope, destination.workspaceId, newSessionDraftSlot(destination), { text: persistableComposerDraftText(state.draft), mode: "prompt" });
-          if (saved.status === "conflict") throw new Error("Destination draft changed. Try again.");
-          useComposerStateStore.setState((current) => ({ sessions: { ...current.sessions, [targetKey]: state } }));
-        }
-        clearSessionDraft(sessionDraftScope, source.workspaceId, newSessionDraftSlot(source));
-        useComposerStateStore.getState().clearSession(sourceKey);
-        if (computer) {
-          computers.choose(targetKey, computer);
-          computers.clear(sourceKey);
-        }
+        moveNewSessionDraft(sessionDraftScope, source, destination, state);
         if (destination.parent) {
           const workbench = useWorkbenchStore.getState();
           const tab = { workspaceId: destination.workspaceId, sessionId: newSessionDraftSlot(destination), title: "Draft", draftDestination: destination };
@@ -2916,6 +2899,7 @@ export function SessionRoute() {
     selectedWorkspaceEndpoint,
     selectedWorkspaceId,
     selectedWorkspaceRoot,
+    pendingDraftKey,
     sessionDraftScope,
     sessionProviderAuthStore,
     setNewTaskAgent,

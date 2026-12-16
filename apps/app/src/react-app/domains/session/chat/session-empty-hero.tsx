@@ -86,6 +86,7 @@ export function SessionEmptyHero(props: SessionEmptyHeroProps) {
     props.composer?.draftOwnerKey ? useComposerStateStore.getState().sessions[props.composer.draftOwnerKey]?.draft : undefined
   ) ?? persistedDraft.snapshot?.text ?? "");
   const promptRef = useRef(prompt);
+  const restoreFocus = useRef(!props.composer?.workspaceId && Boolean(prompt));
   const sendInFlightRef = useRef(false);
   const [sendInFlight, setSendInFlight] = useState(false);
   const [composing, setComposing] = useState(false);
@@ -95,6 +96,12 @@ export function SessionEmptyHero(props: SessionEmptyHeroProps) {
   const hideIntroduction = hideEmptyHeroIntroduction(isMobile, composing, prompt, sendInFlight || Boolean(props.busy));
 
   useEffect(() => {
+    const frame = restoreFocus.current ? requestAnimationFrame(() => {
+      const editor = composerDockRef.current?.querySelector<HTMLElement>('[data-composer-editor][contenteditable="true"]');
+      if (!editor || (document.activeElement !== document.body && document.activeElement !== editor)) return;
+      editor.focus({ preventScroll: true });
+      document.getSelection()?.collapse(editor, editor.childNodes.length);
+    }) : undefined;
     const leaveComposer = (event: Event) => {
       if (event.target instanceof Node && !composerDockRef.current?.contains(event.target)) {
         setComposing(false);
@@ -103,6 +110,7 @@ export function SessionEmptyHero(props: SessionEmptyHeroProps) {
     document.addEventListener("pointerdown", leaveComposer);
     document.addEventListener("focusin", leaveComposer);
     return () => {
+      if (frame !== undefined) cancelAnimationFrame(frame);
       document.removeEventListener("pointerdown", leaveComposer);
       document.removeEventListener("focusin", leaveComposer);
     };
