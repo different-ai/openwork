@@ -110,7 +110,7 @@ database = { instance_class = "db.t4g.micro" }
 ```
 
 Micro retains its low-memory risk. API/web defaults and managed installer size
-pins are unchanged. See the [Small / trial table](/self-host/deploy-to-your-cloud/overview#small--trial-sizing)
+pins are unchanged. See the [Small / trial table](/self-host/deploy-to-your-cloud/overview#small-%2F-trial-sizing)
 for the cross-cloud baseline; it is not a user-capacity guarantee.
 
 The first upgrade from a per-task migration module requires maintenance: freeze independent deployers and retries, scale the **old** API to zero, disable replacement/autoscaling and manual legacy launches, wait for all old tasks and DB sessions/in-flight DDL to terminate, and fence legacy DDL credentials where feasible. Only then apply the new module with the target replica count. Reducing to one task alone is not an exclusion barrier. Do not restore a legacy migration-capable task definition during rollback. This orders deployments; it does not add the application-level migration lock, dirty marker or schema compatibility protocol.
