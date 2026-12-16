@@ -8,8 +8,9 @@ export default function OrganizationVerificationDialog({ pending }: { pending: O
       <DialogTitle>Confirm your identity</DialogTitle>
       <DenReauthNotice
         organizationSettings
-        title="Verify in your browser"
-        description="After verification, OpenWork will retry this change once."
+        ssoSlug={pending.ssoSlug}
+        title={pending.ssoSlug ? "Sign in with SSO" : "Verify in your browser"}
+        description={pending.ssoSlug ? "After signing in, review your SSO settings and save again." : "After verification, OpenWork will retry this change once."}
         onVerified={pending.verify}
         onCancel={pending.cancel}
       />

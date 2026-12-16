@@ -10,6 +10,7 @@
     "./styles.css": "./src/styles.css"
   },
   "dependencies": {
+    "@openwork-ee/den-web": "workspace:*",
     "@openwork/types": "workspace:*",
     "@tanstack/react-query": "^5.96.2",
     "@tanstack/react-router": "1.171.0",
@@ -19,6 +20,7 @@
   },
   "devDependencies": {
     "@types/react": "19.2.14",
-    "@types/react-dom": "19.2.3"
+    "@types/react-dom": "19.2.3",
+    "tailwindcss": "^4.3.3"
   }
 }

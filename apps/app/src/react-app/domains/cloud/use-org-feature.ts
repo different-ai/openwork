@@ -1,7 +1,7 @@
 import { hashKey, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query"
 
 import { createElement, lazy, Suspense, useCallback, useMemo, useSyncExternalStore } from "react"
-import { getOrganizationFeatureContext, isDenSessionSnapshotCurrent, readDenSettings, type DenClient, type DenOrganizationContext } from "@/app/lib/den"
+import { createDenClient, getOrganizationFeatureContext, isDenSessionSnapshotCurrent, readDenSettings, type DenClient, type DenOrganizationContext } from "@/app/lib/den"
 import { denSessionUpdatedEvent, denSettingsChangedEvent } from "@/app/lib/den-session-events"
 import { readOrgSelectionPending } from "@/app/lib/den-sign-in-intent"
 import { useDenAuth } from "@/react-app/kernel/den-auth-context"
@@ -43,6 +43,21 @@ export async function readVerifiedMemberOrgFeature(queryClient: QueryClient, mem
   return features[name] === true
 }
 
+async function readCurrentFeatures(client: DenClient, organizationId: string) {
+  const settings = readDenSettings()
+  if (!settings.authToken || settings.activeOrgId !== organizationId) return client.getOrgFeatures(organizationId)
+  const read = (snapshot: typeof settings) => createDenClient({ ...snapshot, token: snapshot.authToken }).getOrgFeatures(organizationId)
+  try {
+    const features = await read(settings)
+    if (isDenSessionSnapshotCurrent(settings)) return features
+  } catch (error) {
+    if (isDenSessionSnapshotCurrent(settings)) throw error
+  }
+  const current = readDenSettings()
+  if (current.activeOrgId !== organizationId || !current.authToken) throw new DOMException("Organization changed", "AbortError")
+  return read(current)
+}
+
 function useOrgFeaturesQuery(options: OrgFeatureOptions) {
   const context = useAutomationsDenContext()
   useOrgFeatureInvalidation(ORG_FEATURES_QUERY_PREFIX)
@@ -52,7 +67,7 @@ function useOrgFeaturesQuery(options: OrgFeatureOptions) {
     queryKey: orgFeaturesQueryKey(context.organizationId, options.memberScope),
     queryFn: () => {
       if (!context.client || !context.organizationId) throw new Error("Organization is not ready")
-      return context.client.getOrgFeatures(context.organizationId)
+      return readCurrentFeatures(context.client, context.organizationId)
     },
     enabled: allowed,
     structuralSharing: false,
@@ -127,13 +142,14 @@ export function useOrganizationSession(options: { active?: boolean } = {}) {
   const candidate = allowed && query.isSuccess && query.data.organizationSetting
     ? getOrganizationFeatureContext(query.data, settings) : null
   const context = candidate && candidate.currentMember.userId === principalId ? candidate : null
+  const organizationSlug = context?.organization.slug
   const accessKey = useMemo(() => context && organizationAccessKey(context), [context])
   const refresh = useCallback(async () => { if (allowed) await query.refetch({ cancelRefetch: false }) }, [allowed, query.refetch])
   const scope = useMemo(() => {
     if (!client || !accessKey || !organizationId || !principalId) return null
     const key = orgFeaturesQueryKey(organizationId)
     return createOrganizationScope({
-      client, settings, organizationId, accessKey,
+      client, settings, organizationId, organizationSlug, accessKey,
       current: () => {
         const state = queryClient.getQueryState<Record<string, boolean>>(key)
         const source = state?.status === "success" && state.data?.organizationSetting
@@ -145,7 +161,7 @@ export function useOrganizationSession(options: { active?: boolean } = {}) {
         void refresh()
       },
     })
-  }, [accessKey, client, organizationId, principalId, queryClient, auth.refresh, refresh, settings.baseUrl, settings.apiBaseUrl, settings.authToken])
+  }, [accessKey, client, organizationId, organizationSlug, principalId, queryClient, auth.refresh, refresh, settings.baseUrl, settings.apiBaseUrl, settings.authToken])
   const pending = useSyncExternalStore(scope?.subscribe ?? noSubscription, scope?.getVerification ?? noVerification, noVerification)
   const session = useMemo<OrganizationSession | null>(() => {
     if (!scope || !context || !auth.user || !client) {

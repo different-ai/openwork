@@ -29,7 +29,7 @@ import {
   type DenOrgMember,
   permissionLockReason,
 } from "../../_lib/den-org";
-import { type OrgLimitError, type OrgPaymentRequiredError, getOrgLimitError, getOrgPaymentRequiredError } from "../../_lib/den-flow";
+import { type OrgLimitError, type OrgPaymentRequiredError, formatMoneyMinor, getOrgLimitError, getOrgPaymentRequiredError } from "../../_lib/den-flow";
 import { buildDenFeedbackUrl } from "../../_lib/feedback";
 import { OrgLimitDialog } from "../../_components/org-limit-dialog";
 import { desktopPolicyScreenRemoved } from "../_lib/desktop-policy-screen-rollout";
@@ -285,7 +285,7 @@ export function ManageMembersScreen({ section }: { section: MembersSection }) {
   }
 
   async function handleCopyInstallLink() {
-    const url = installPageUrl();
+    const url = isAppDashboard() ? new URL("/install", dashboardLocation()).href : installPageUrl();
     setPageError(null);
     setInstallLinkShareUrl(null);
     setInstallLinkShareCopied(false);
@@ -356,6 +356,7 @@ export function ManageMembersScreen({ section }: { section: MembersSection }) {
     );
   }
 
+  const quote = seatBillingDialogError?.quote;
   const canReviewBilling = isAppDashboard() && access.canViewBilling && canStartSeatCheckout;
   const eligibleTeams = orgContext.teams.filter((team) => !team.managedByScim && (!team.grantsOrganizationAdmin || access.canManageAdminTeams));
   const emailDelivery = inviteEmailAvailability(orgContext.deploymentCapabilities);
@@ -388,7 +389,8 @@ export function ManageMembersScreen({ section }: { section: MembersSection }) {
             setFormError(null);
             try {
               if (inviteTeamId && (!inviteTeamPicker || !eligibleTeams.some((team) => team.id === inviteTeamId))) {
-                throw new Error("That team is no longer available. Choose a team again.");
+                setInviteTeamId("");
+                throw new Error("That team is no longer available. Review the invitation and try again.");
               }
               if (canChooseInviteRole && !inviteRoles.some((item) => item.value === inviteRole && !item.disabled)) {
                 throw new Error("That role is no longer available. Choose a role again.");
@@ -402,8 +404,14 @@ export function ManageMembersScreen({ section }: { section: MembersSection }) {
                 });
               clearBillingInvitation();
               if (chosen && state.setId) {
-                if (!invited.memberId) throw new Error(`${inviteEmail} was invited as a Member. Give them ${chosen.label} from their row once they show in the list.`);
-                await setMemberRole.mutateAsync({ memberId: invited.memberId, permissionSetId: state.setId });
+                const assigned = invited.memberId && await setMemberRole
+                  .mutateAsync({ memberId: invited.memberId, permissionSetId: state.setId })
+                  .then(() => true, () => false);
+                if (!assigned) {
+                  setPageError(`The invitation for ${inviteEmail} was saved. Check their role in Members and assign ${chosen.label} there.`);
+                  if (!invited.emailNotSent) resetInviteForm();
+                  return;
+                }
               }
               if (invited.emailNotSent) return;
               resetInviteForm();
@@ -660,7 +668,7 @@ export function ManageMembersScreen({ section }: { section: MembersSection }) {
         open={Boolean(seatBillingDialogError)}
         eyebrow="Free plan limit"
         title="Upgrade to the Team plan"
-        message={`The Free plan is limited to ${seatBillingDialogError?.freeSeatCount ?? 5} users, counting pending invitations. Upgrade to the Team plan to invite more people. Team is $10 per user per month.`}
+        message={`The Free plan is limited to ${seatBillingDialogError?.freeSeatCount ?? 5} users, counting pending invitations. Upgrade to the Team plan to invite more people.${quote?.available ? ` Team is ${formatMoneyMinor(quote.unitAmount, quote.currency)} per user per ${quote.interval}.` : ""}`}
         detail={canStartSeatCheckout ? null : permissionLockReason("billing.manage")}
         closeLabel="Not now"
         actionLabel={canReviewBilling ? "Review plans" : "Upgrade to Team"}

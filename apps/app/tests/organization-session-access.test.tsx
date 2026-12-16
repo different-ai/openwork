@@ -116,6 +116,8 @@ test("rotating the session aborts outstanding work and blocks late responses", a
   await expect(pending).rejects.toMatchObject({ name: "AbortError" })
   expect(signal?.aborted).toBe(true)
   expect(session.isCurrent()).toBe(false)
+  expect(current.session?.isCurrent()).toBe(true)
+  expect(current.session?.invitationVisit).not.toBe(session.invitationVisit)
   const calls = transport.mock.calls.length
   await expect(session.fetch("/v1/plugins")).rejects.toThrow()
   expect(transport).toHaveBeenCalledTimes(calls)
@@ -178,4 +180,88 @@ test("checkout keeps the same draft owner across remounts and plan changes only"
   await act(async () => current.refresh())
   await settle()
   expect(current.session?.invitationVisit).not.toBe(original?.invitationVisit)
+})
+
+test("an unauthorized full organization read immediately rechecks access", async () => {
+  const transport = spyOn(globalThis, "fetch").mockImplementation(async () => Response.json(projection(true)))
+  await mount()
+  const original = current.session
+  if (!original) throw new Error("Missing scoped session")
+  transport.mockImplementation(async () => Response.json({ error: "forbidden" }, { status: 403 }))
+  await act(async () => {
+    await expect(original.readOrganization("full")).rejects.toThrow()
+  })
+  await settle()
+  expect(current.session).toBeNull()
+  expect(original.isCurrent()).toBe(false)
+  expect(transport).toHaveBeenCalledTimes(3)
+})
+
+test("SSO verification keeps a rejected policy change pending until an explicit second save", async () => {
+  const attempts: string[] = []
+  let signInPath = "//outside.example.test"
+  spyOn(globalThis, "fetch").mockImplementation(async (request, init) => {
+    if (String(request).includes("/v1/org?view=settings")) return Response.json(projection(true))
+    const bearer = new Headers(init?.headers).get("authorization") ?? ""
+    attempts.push(bearer)
+    if (bearer === "Bearer sso-session") return Response.json({ saved: true })
+    return Response.json({ error: "sso_session_required", signInPath }, { status: 409 })
+  })
+  const { createOrganizationScope, organizationAccessKey } = await import("../src/react-app/infra/organization-session")
+  const settings = readDenSettings()
+  const client = createDenClient({ ...settings, token: settings.authToken })
+  const context = await client.readOrganization({ organizationId, representation: "settings" })
+  const session = createOrganizationScope({
+    settings, client, organizationId, organizationSlug: context.organization.slug,
+    accessKey: organizationAccessKey(context), current: () => true, denied: () => {},
+  })
+  const save = () => session.fetch("/v1/org", { method: "PATCH", body: JSON.stringify({ requireSso: true }) })
+  expect((await save()).status).toBe(409)
+  expect(session.getVerification()).toBeNull()
+  signInPath = "/sso/another"
+  expect((await save()).status).toBe(409)
+  expect(session.getVerification()).toBeNull()
+  signInPath = "/sso/sample"
+  const rejected = save()
+  await settle()
+  const pending = session.getVerification()
+  if (!pending) throw new Error("Missing SSO verification")
+  expect(pending.ssoSlug).toBe("sample")
+  const verified = createDenClient({ ...readDenSettings(), token: "sso-session" })
+  const commit = mock(() => {})
+  await pending.verify(verified, commit)
+  expect((await rejected).status).toBe(409)
+  expect(attempts).toEqual(["Bearer app-session", "Bearer app-session", "Bearer app-session"])
+  expect(commit).not.toHaveBeenCalled()
+  expect((await save()).ok).toBe(true)
+  expect(attempts.at(-1)).toBe("Bearer sso-session")
+  expect(commit).toHaveBeenCalledTimes(1)
+})
+
+test("Electron cancels outstanding uploads through the main transfer bridge", async () => {
+  const transport = spyOn(globalThis, "fetch").mockImplementation(async () => Response.json(projection(true)))
+  const settings = readDenSettings()
+  const client = createDenClient({ ...settings, token: settings.authToken })
+  const previous = Reflect.get(window, "__OPENWORK_ELECTRON__")
+  const transfer = Promise.withResolvers<Response>()
+  const commands: string[] = []
+  const controller = new AbortController()
+  Reflect.set(window, "__OPENWORK_ELECTRON__", {
+    invokeDesktop: async (command: string) => {
+      commands.push(command)
+      if (command === "__fetch") return transfer.promise
+    },
+  })
+  try {
+    const response = client.requestOrganization(organizationId, "/v1/config-blobs/import", { method: "POST", body: "test", signal: controller.signal })
+    await settle()
+    controller.abort()
+    transfer.resolve(new Response(null, { status: 204 }))
+    await expect(response).rejects.toMatchObject({ name: "AbortError" })
+    expect(commands).toEqual(["__fetch", "__cancelTransfer"])
+    expect(transport).not.toHaveBeenCalled()
+  } finally {
+    if (previous) Reflect.set(window, "__OPENWORK_ELECTRON__", previous)
+    else Reflect.deleteProperty(window, "__OPENWORK_ELECTRON__")
+  }
 })

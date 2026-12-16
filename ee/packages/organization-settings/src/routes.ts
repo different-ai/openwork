@@ -24,7 +24,7 @@ export const aliases = new Map([
 ])
 
 export const hosted = new Set(["billing/stripe/checking", "cloud-coding/github/callback", "onboarding", "onboarding/tools", "onboarding/people"])
-const publicKeys = new Set("tab view step setup new remove team teamId memberId ownerId editTeam provider marketplaceId component import start connectorInstanceId connectorAccountId mode from connectionId quickAdd plan checkout addPeople returnTo older page computer days kind sort direction deleted policyId".split(" "))
+const publicKeys = new Set("tab view step setup new remove team teamId memberId ownerId editTeam provider marketplaceId component import start connectorInstanceId connectorAccountId connection mode from connectionId quickAdd plan checkout addPeople returnTo older page computer days kind sort direction deleted policyId".split(" "))
 
 export function matchPath(suffix: string, patterns: Iterable<string>) {
   const parts = suffix.split("/")
@@ -40,6 +40,20 @@ export function matchPath(suffix: string, patterns: Iterable<string>) {
     })) return { pattern, params }
   }
   return null
+}
+
+// User-entered filters and setup fields live only in the scoped visit.
+export function privateFields(url: URL) {
+  const setup = url.pathname.startsWith("/dashboard/mcp-connections/new/")
+  const result: Record<string, string> = {}
+  const name = url.searchParams.get("name")
+  if ((setup || url.pathname === "/dashboard/plugins") && name && name.length <= 512) result.name = name
+  const raw = url.searchParams.get("url")
+  if (setup && raw && raw.length <= 4096 && URL.canParse(raw)) {
+    const target = new URL(raw)
+    if (["https:", "http:"].includes(target.protocol) && !target.username && !target.password) result.url = raw
+  }
+  return result
 }
 
 function safeSearch(source: URLSearchParams) {
@@ -58,6 +72,10 @@ function safeSearch(source: URLSearchParams) {
 }
 
 export function canonical(url: URL, context: DenOrgContext) {
+  for (const hint of ["organizationId", "orgId", "org"]) {
+    const values = url.searchParams.getAll(hint)
+    if (values.some(id => id !== context.organization.id)) return null
+  }
   let suffix = url.pathname.replace(/^\/dashboard\/?/, "").replace(/\/$/, "")
   let search = safeSearch(url.searchParams)
   const hash = /^#[\w-]{1,96}$/.test(url.hash) ? url.hash : ""

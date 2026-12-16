@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { QueryClient } from "@tanstack/react-query";
+import { forgetBilling, readBillingSummary, readInvoicePage } from "./billing-reads";
 import { installDashboardHost, type DashboardHost } from "../../_lib/dashboard-host";
-import { billingInvitation, clearBillingInvitation, saveBillingInvitation, watchBillingReturn } from "./billing-recovery";
+import { billingInvitation, billingProviderAddress, billingReturnPath, clearBillingInvitation, saveBillingInvitation, watchBillingReturn } from "./billing-recovery";
 
 function visit(scopeKey: string): DashboardHost {
   return {
@@ -59,5 +61,69 @@ test("only one focus inside the initiating visit checks the payment status", () 
   const leave = installDashboardHost(visit("rotated"));
   focus();
   assert.equal(checks, 1);
+  leave();
+});
+
+test("billing shares equivalent mounts within one scope and refreshes after an action", async () => {
+  const client = new QueryClient();
+  let calls = 0;
+  const load = async () => ({ people: ++calls });
+  const read = () => readBillingSummary(client, "mount", load);
+  const close = installDashboardHost(visit("one"));
+  assert.deepEqual(await Promise.all([read(), read()]), [{ people: 1 }, { people: 1 }]);
+  assert.deepEqual(await read(), { people: 1 });
+  assert.deepEqual(await readBillingSummary(client, "refresh", load), { people: 2 });
+  forgetBilling(client);
+  assert.deepEqual(await read(), { people: 3 });
+  close();
+  const leave = installDashboardHost(visit("another"));
+  assert.deepEqual(await read(), { people: 4 });
+  leave();
+  client.clear();
+});
+
+test("invoices share a single pending request without storing provider links", async () => {
+  const client = new QueryClient();
+  const close = installDashboardHost(visit("invoices"));
+  let calls = 0;
+  const load = async () => ({ invoices: [], nextCursor: String(++calls) });
+  const first = readInvoicePage(client, null, load);
+  assert.equal(readInvoicePage(client, null, load), first);
+  const next = readInvoicePage(client, "next", load);
+  assert.notEqual(next, first);
+  const other = readInvoicePage(new QueryClient(), null, load);
+  assert.notEqual(other, first);
+  await Promise.all([first, next, other]);
+  await readInvoicePage(client, null, load);
+  assert.equal(calls, 4);
+  assert.equal(client.getQueryCache().getAll().length, 0);
+  await assert.rejects(readInvoicePage(client, null, async () => { throw new Error("Unavailable"); }));
+  await readInvoicePage(client, null, load);
+  assert.equal(calls, 5);
+  close();
+});
+
+test("hosted billing links stay with the provider and local checkout stays local", () => {
+  const close = installDashboardHost(visit("billing"));
+  const portal = "https://billing.stripe.com/session";
+  assert.equal(billingProviderAddress(portal), portal);
+  const local = "http://127.0.0.1:4321/checkout";
+  for (const invalid of [null, "bad", "https://stripe.com.example.org", "http://billing.stripe.com", "https://example.org@stripe.com", local]) {
+    assert.equal(billingProviderAddress(invalid), null);
+  }
+  close();
+  const leave = installDashboardHost({ ...visit("local"), location: () => new URL("http://localhost:8080/dashboard/billing") });
+  assert.equal(billingProviderAddress(local), local);
+  leave();
+});
+
+test("the desktop checkout return comes from the current host only", () => {
+  const close = installDashboardHost(visit("web"));
+  assert.equal(billingReturnPath("/dashboard/members"), "/dashboard/members");
+  assert.equal(billingReturnPath("desktop"), "/dashboard/billing");
+  assert.equal(billingReturnPath("https://example.org"), "/dashboard/billing");
+  close();
+  const leave = installDashboardHost({ ...visit("desktop"), desktop: true });
+  assert.equal(billingReturnPath("/dashboard/members"), "desktop");
   leave();
 });

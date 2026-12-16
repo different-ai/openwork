@@ -138,7 +138,7 @@ export function OrgDashboardProvider({
   fixed,
 }: {
   children: React.ReactNode;
-  fixed?: { context: DenOrgContext; organization: DenOrgSummary; refresh: () => Promise<void> };
+  fixed?: { context: DenOrgContext; organization: DenOrgSummary; refresh: () => Promise<void>; previewName: (name: string | null) => void };
 }) {
   const router = useRouter();
   const queryClient = useQueryClient();
@@ -779,21 +779,27 @@ export function OrgDashboardProvider({
       body.brandAccentColor = input.brandAccentColor;
     }
 
-    await runMutation("update-organization-settings", async () => {
-      ensureActiveOrganizationSelected();
-      const { response, payload } = await requestJson(
-        "/v1/org",
-        {
-          method: "PATCH",
-          body: JSON.stringify(body),
-        },
-        12000,
-      );
+    const preview = fixed && body.name && body.name !== orgContext?.organization.name;
+    if (preview) fixed?.previewName(body.name ?? null);
+    try {
+      await runMutation("update-organization-settings", async () => {
+        ensureActiveOrganizationSelected();
+        const { response, payload } = await requestJson(
+          "/v1/org",
+          {
+            method: "PATCH",
+            body: JSON.stringify(body),
+          },
+          12000,
+        );
 
-      if (!response.ok) {
-        throw getRequestError(payload, response, `Failed to update organization (${response.status}).`);
-      }
-    });
+        if (!response.ok) {
+          throw getRequestError(payload, response, `Failed to update organization (${response.status}).`);
+        }
+      });
+    } finally {
+      if (preview) fixed?.previewName(null);
+    }
 
     if (shouldPublishOrgSettingsCompletion && pathnameRef.current === ORG_SETTINGS_PATH) {
       publishOrgSettingsCompletion();

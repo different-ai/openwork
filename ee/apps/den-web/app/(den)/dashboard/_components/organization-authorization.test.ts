@@ -32,3 +32,45 @@ test("hosted authorization opens only a verified provider URL and waits for a sc
     close()
   }
 })
+
+test("provider returns reconcile once only in the same visit and destination", async () => {
+  const { openDashboardAuthorization, openDashboardPopup } = await import("../../_lib/dashboard-host")
+  const target = new EventTarget()
+  const previous = Reflect.get(globalThis, "window")
+  Reflect.set(globalThis, "window", target)
+  let page = "/dashboard/cloud-coding"
+  const urls: string[] = []
+  const close = installDashboardHost({
+    organizationId: "current", scopeKey: "visit",
+    location: () => new URL(page, "https://den.example.test"),
+    navigate: href => urls.push(href),
+    request: async () => assert.fail("return is initiated by the app"),
+  })
+  const url = "https://provider.example.test/auth"
+  let checks = 0
+  const reload = async () => { checks += 1 }
+  const focus = () => target.dispatchEvent(new Event("focus"))
+  try {
+    assert.throws(() => openDashboardAuthorization("javascript:void(0)", reload))
+    assert.throws(() => openDashboardAuthorization("https://user:password@provider.example.test", reload))
+    openDashboardPopup(url)
+    openDashboardAuthorization(url, reload)
+    assert.deepEqual(urls, [url, url])
+    assert.equal(checks, 0)
+    focus()
+    focus()
+    assert.equal(checks, 1)
+    openDashboardAuthorization(url, reload)
+    page = "/dashboard/plugins"
+    focus()
+    assert.equal(checks, 1)
+    openDashboardAuthorization(url, reload)
+    close()
+    focus()
+    assert.equal(checks, 1)
+  } finally {
+    close()
+    if (previous === undefined) Reflect.deleteProperty(globalThis, "window")
+    else Reflect.set(globalThis, "window", previous)
+  }
+})

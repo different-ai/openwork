@@ -22,6 +22,7 @@ function DesktopReauth() {
   const [link, setLink] = useState("");
   const [sent, setSent] = useState(false);
   const returnUrl = identity?.get("returnUrl") || null;
+  const ssoSlug = identity?.get("ssoSlug") || null;
   const [copied, setCopied] = useState(false);
   useEffect(() => {
     if (!userId) return;
@@ -96,7 +97,7 @@ function DesktopReauth() {
           <DenButton variant="secondary" onClick={() => void navigator.clipboard.writeText(link).then(() => setCopied(true)).catch(() => setCopied(false))}>{copied ? "Copied" : "Copy verification link"}</DenButton>
         </> : <p>Complete the security check to return to OpenWork.</p>}
     </div>
-    <ReauthDialog open={valid && !loadingSession && Boolean(email) && !cancelled && !link && !sent} user={user} orgContext={null} organizationId={organizationId} onCancel={() => setCancelled(true)} onVerified={verified}
+    <ReauthDialog ssoSlug={ssoSlug} open={valid && !loadingSession && Boolean(email) && !cancelled && !link && !sent} user={user} orgContext={null} organizationId={organizationId} onCancel={() => setCancelled(true)} onVerified={verified}
       title="Confirm your identity" description="After verification, return to OpenWork to continue." />
   </div>;
 }

@@ -1,5 +1,6 @@
 import { hashKey } from "@tanstack/react-query"
 import {
+  DenApiError,
   isDenSessionSnapshotCurrent,
   type DenClient,
   type DenOrganizationContext,
@@ -24,7 +25,8 @@ export type OrganizationSession = {
 }
 
 export type OrganizationVerification = {
-  verify: (client: DenClient) => Promise<void>
+  ssoSlug?: string
+  verify: (client: DenClient, commitSession?: () => void) => Promise<void>
   cancel: () => void
 }
 
@@ -50,6 +52,7 @@ export function createOrganizationScope(input: {
   settings: DenSettings
   client: DenClient
   organizationId: string
+  organizationSlug?: string
   accessKey: string
   current: () => boolean
   denied: (status: number) => void
@@ -59,6 +62,7 @@ export function createOrganizationScope(input: {
   let controller = new AbortController()
   let verification: OrganizationVerification | null = null
   let verifiedClient: DenClient | null = null
+  let commitSsoSession: (() => void) | undefined
   const listeners = new Set<() => void>()
   const notify = () => { for (const changed of listeners) changed() }
   const isCurrent = () => !controller.signal.aborted && !readOrgSelectionPending().pending
@@ -75,7 +79,13 @@ export function createOrganizationScope(input: {
 
   async function readContext(source: DenClient, representation: "settings" | "full", signal: AbortSignal) {
     check(signal)
-    const context = await source.readOrganization({ organizationId, representation, signal })
+    const context = await source.readOrganization({ organizationId, representation, signal }).catch(error => {
+      check(signal)
+      if (error instanceof DenApiError && (error.status === 401 || error.status === 403 || error.code === "invalid_organization")) {
+        input.denied(error.status)
+      }
+      throw error
+    })
     check(signal)
     if (organizationAccessKey(context) !== accessKey) {
       input.denied(403)
@@ -84,7 +94,7 @@ export function createOrganizationScope(input: {
     return context
   }
 
-  function verify(signal: AbortSignal, location: string) {
+  function verify(signal: AbortSignal, location: string, ssoSlug?: string) {
     if (verification || location !== window.location.href) return Promise.resolve(null)
     return new Promise<DenClient | null>(resolve => {
       const timer = setTimeout(cancel, 5 * 60_000)
@@ -100,12 +110,13 @@ export function createOrganizationScope(input: {
       }
       function cancel() { finish(null) }
       verification = {
-        cancel,
-        verify: async nextClient => {
+        cancel, ssoSlug,
+        verify: async (nextClient, commitSession) => {
           check(signal)
           if (location !== window.location.href) return cancel()
           await readContext(nextClient, "settings", signal)
-          if (location !== window.location.href) return cancel()
+          if (location !== window.location.href || verification?.cancel !== cancel) return cancel()
+          if (ssoSlug) commitSsoSession = commitSession
           finish(nextClient)
         },
       }
@@ -134,6 +145,29 @@ export function createOrganizationScope(input: {
       response = await send(nextClient)
       check(signal)
     }
+    if (path === "/v1/org" && init?.method?.toUpperCase() === "PATCH") {
+      if (response.status === 409) {
+        const failure: unknown = await response.clone().json().catch(() => null)
+        check(signal)
+        if (failure && typeof failure === "object" && "error" in failure && failure.error === "sso_session_required") {
+          const slug = input.organizationSlug
+          if (!slug || !("signInPath" in failure) || failure.signInPath !== "/sso/" + encodeURIComponent(slug)) {
+            return Response.json({ error: "invalid_sso", message: "The sign-in address did not match your organization." }, { status: 409 })
+          }
+          const approved = await verify(signal, location, slug)
+          check(signal)
+          if (approved && location === window.location.href) verifiedClient = approved
+          return Response.json({
+            error: "sso_confirmation",
+            message: approved ? "Signed in with SSO. Review your settings and save again." : "Sign-in was cancelled. Your settings did not change.",
+          }, { status: 409 })
+        }
+      }
+      if (response.ok && commitSsoSession) {
+        commitSsoSession()
+        commitSsoSession = undefined
+      }
+    }
     if (response.status === 401 || response.status === 403) input.denied(response.status)
     return response
   }
@@ -154,6 +188,7 @@ export function createOrganizationScope(input: {
           controller.abort()
           verification?.cancel()
           verifiedClient = null
+          commitSsoSession = undefined
         }
       }
     },

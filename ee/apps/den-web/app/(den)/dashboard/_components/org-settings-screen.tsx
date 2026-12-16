@@ -23,6 +23,7 @@ import { DenTextarea } from "../../_components/ui/textarea";
 import { DenNotice } from "../../_components/ui/notice";
 import { ComputerRulesSection } from "../_features/computers/computer-rules-section";
 import { SandboxLinkSection } from "../_features/computers/sandbox-link-section";
+import { useWorkbotDraft } from "./workbot-draft-guard";
 import { useOrgDashboard } from "../_providers/org-dashboard-provider";
 import { EnterprisePlanNotice } from "./enterprise-plan-notice";
 import { OrgWebOriginsSection } from "./org-web-origins-section";
@@ -424,6 +425,8 @@ export function OrgSettingsScreen() {
     return new Date(orgContext.organization.createdAt).toLocaleDateString();
   }, [orgContext?.organization.createdAt]);
 
+  useWorkbotDraft(Boolean(dirty && canManageSettings), handleSaveSettings, discardChanges);
+
   if (orgBusy && !orgContext) {
     return (
       <div className={DASHBOARD_PAGE_CLASS}>
@@ -466,20 +469,20 @@ export function OrgSettingsScreen() {
     setDomainEditModeEnabled(nextValue && !currentAllowedDomains?.length);
   }
 
-  async function handleSaveSettings(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault();
+  async function handleSaveSettings(event?: React.FormEvent<HTMLFormElement>) {
+    event?.preventDefault();
     setPageError(null);
     clearOrgSettingsCompletion();
 
     if (!canManageSettings) {
       setPageError("You don't have permission to change settings.");
-      return;
+      return false;
     }
 
-    if (mutationBusy === "update-organization-settings" || !dirty) return;
+    if (mutationBusy === "update-organization-settings" || !dirty) return false;
     if (domainRestrictionsEnabled && !hasDraftDomains) {
       setPageError("Enter at least one email domain, or turn off domain restrictions.");
-      return;
+      return false;
     }
     try {
       await updateOrganizationSettings({
@@ -500,12 +503,14 @@ export function OrgSettingsScreen() {
           : {}),
       });
       setDomainEditModeEnabled(false);
+      return true;
     } catch (error) {
       setPageError(
         error instanceof Error
           ? error.message
           : "Could not update workspace settings.",
       );
+      return false;
     }
   }
 

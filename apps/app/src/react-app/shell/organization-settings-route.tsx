@@ -3,6 +3,7 @@ import { useLocation, useNavigate, useHref } from "react-router"
 import { useQuery } from "@tanstack/react-query"
 import { Button } from "@/components/ui/button"
 import { Sheet, SheetContent, SheetTitle, SheetTrigger } from "@/components/ui/sheet"
+import { isDesktopRuntime } from "@/app/lib/runtime-env"
 import { markFeatureUsed } from "@/app/lib/den"
 import { t } from "@/i18n"
 import { usePlatform } from "../kernel/platform"
@@ -15,7 +16,7 @@ import { useCommandPaletteShortcut } from "./use-shell-shortcuts"
 const loadWorkspace = () => import("@openwork-ee/organization-settings/workspace")
 const Workspace = lazy(async () => ({ default: (await loadWorkspace()).Workspace }))
 
-type Visit = { id: string; identity: object; draft: object; durable: boolean; focus: Element | null }
+type Visit = { start: string; index: number; id: string; identity: object; draft: object; durable: boolean; focus: Element | null }
 let visit: Visit | null = null
 
 function currentVisit(state: unknown) {
@@ -53,7 +54,8 @@ export function OrganizationSurface({ children, durable = false }: { children?: 
         const path = destination ? "/dashboard/" + destination : access.home
         if (!access.allowed(path)) return
         markFeatureUsed("organizationSetting")
-        visit = { id: crypto.randomUUID(), identity: session.invitationVisit, draft: {}, durable, focus: document.activeElement }
+        const start = location.pathname + location.search + location.hash
+        visit = { start, index: window.history.state?.idx, id: crypto.randomUUID(), identity: session.invitationVisit, draft: {}, durable, focus: document.activeElement }
         navigate(organizationRoot + path.slice(10), { state: { organizationVisit: visit.id, depth: 1 } })
       },
       warm: () => {
@@ -66,7 +68,7 @@ export function OrganizationSurface({ children, durable = false }: { children?: 
       },
       cancel,
     }
-  }, [access, durable, navigate, restricted, session])
+  }, [access, durable, location, navigate, restricted, session])
   const active = organizationPath(location.pathname)
   const { commandPaletteOpen, setCommandPaletteOpen } = useCommandPaletteShortcut(active)
   const [drawer, setDrawer] = useState(false)
@@ -79,7 +81,13 @@ export function OrganizationSurface({ children, durable = false }: { children?: 
   const title = t("status.organization_settings")
   const leave = () => {
     if (known) {
-      navigate(-known.depth)
+      // Chromium can evict the initiating entry during a long visit.
+      if (known.depth < window.history.length && known.index + known.depth === window.history.state?.idx) {
+        navigate(-known.depth)
+      } else {
+        const safe = /^\/(?![\\/])/.test(known.start)
+        navigate(safe ? known.start : "/session", { replace: true })
+      }
       requestAnimationFrame(() => {
         const target = known.focus
         if (target instanceof HTMLElement && target.isConnected) target.focus()
@@ -105,7 +113,7 @@ export function OrganizationSurface({ children, durable = false }: { children?: 
       </main> : <Suspense fallback={pending}>
         {path === "/dashboard" || path === "/dashboard/" || !location.pathname.startsWith(organizationRoot)
           ? <div ref={node => { if (node) go(path === "/dashboard" || path === "/dashboard/" ? access.home : path, true) }} />
-          : <Workspace key={session.scopeKey} invitationVisit={known?.draft} session={session} access={access} path={path} entry={location.key} title={title}
+          : <Workspace desktop={isDesktopRuntime()} key={session.scopeKey} invitationVisit={known?.draft} session={session} access={access} path={path} entry={location.key} title={title}
             href={href} navigate={go} external={url => platform.openLink(url)} close={leave} refresh={refresh}
             traverse={n => navigate(n)} palette={commandPaletteOpen} setPalette={setCommandPaletteOpen}
             drawer={(rail, icon) => <Sheet open={drawer} onOpenChange={setDrawer}>

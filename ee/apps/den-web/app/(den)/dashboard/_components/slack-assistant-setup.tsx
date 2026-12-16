@@ -1,5 +1,5 @@
 "use client";
-import { dashboardLocation, openDashboardUrl } from "../../_lib/dashboard-host";
+import { dashboardLocation, openDashboardAuthorization } from "../../_lib/dashboard-host";
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -137,7 +137,7 @@ export function SlackAssistantSetup({ connection }: { connection: ExternalMcpCon
         const result = z
           .object({ url: z.string().url() })
           .parse(await request(`${path}/install`, { method: "POST", headers }));
-        openDashboardUrl(result.url);
+        openDashboardAuthorization(result.url, query.refetch);
       });
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not start Slack installation.");

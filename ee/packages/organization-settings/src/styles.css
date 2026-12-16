@@ -1,5 +1,5 @@
-@import "../../../../apps/app/node_modules/tailwindcss/theme.css" layer(theme);
-@import "../../../../apps/app/node_modules/tailwindcss/utilities.css" layer(utilities) source(none);
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/utilities.css" layer(utilities) source(none);
 
 @source "../../../apps/den-web/app/(den)/dashboard";
 @source "../../../apps/den-web/app/(den)/_components";

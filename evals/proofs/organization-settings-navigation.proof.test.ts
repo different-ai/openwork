@@ -55,7 +55,9 @@ test("an owner edits their organization in OpenWork and finds the change in Den"
     await owner.see(field, { ...wait, editable: true });
     await owner.type(field, renamed, { replace: true });
     await owner.click({ role: "button", label: "Save changes" });
-    await owner.notSee({ testId: "org-settings-save-bar" }, wait);
+    await probe.eventually(async () => (await app.dom('[data-testid="org-settings-save-bar"]')).elements.length, {
+      within: 30_000, label: "The server confirms the save", until: n => n === 0,
+    });
     const current = await app.url();
     const ok = current.includes("/settings/organization/org-settings");
     evidence.recordAssertionEvidence("General stays open", "In-app General page: " + ok, ok);
@@ -74,11 +76,21 @@ test("an owner edits their organization in OpenWork and finds the change in Den"
   });
 
   await step("the owner checks membership and returns to the unsent message", async () => {
+    await world.watchMembers();
     await owner.click({ role: "link", label: "Members" });
     await owner.see({ text: "Studio Teammate" }, wait);
+    const marks = await probe.eventually(world.membersPaint, {
+      within: 10_000, label: "Members heading and seeded directory are painted",
+      until: value => value?.headingMs != null && value?.directoryMs != null,
+    });
+    const painted = marks?.headingMs != null && marks?.directoryMs != null;
+    evidence.recordAssertionEvidence("Members painted after click", JSON.stringify(marks), painted);
+    expect(painted).toBe(true);
     await owner.click({ role: "button", label: "Back to OpenWork" });
     await owner.see("composer", { ...wait, editable: true });
-    const restored = (await app.composer()).draftText;
+    const restored = await probe.eventually(async () => (await app.composer()).draftText, {
+      within: 15_000, label: "The previous workspace and its draft are restored", until: text => text === draft,
+    });
     evidence.recordAssertionEvidence("The original draft is intact", restored, restored === draft);
     await owner.screenshot();
     expect(restored).toBe(draft);

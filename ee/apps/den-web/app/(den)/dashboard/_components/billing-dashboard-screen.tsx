@@ -1,6 +1,8 @@
 "use client";
 
-import { billingInvitation, watchBillingReturn } from "../_lib/billing-recovery";
+import { useQueryClient } from "@tanstack/react-query";
+import { forgetBilling, readBillingSummary } from "../_lib/billing-reads";
+import { billingInvitation, billingProviderAddress, billingReturnPath, watchBillingReturn } from "../_lib/billing-recovery";
 import { dashboardLocation, isAppDashboard, openDashboardUrl, replaceDashboardLocation } from "../../_lib/dashboard-host";
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
@@ -192,6 +194,7 @@ function BillingStat({ label, value }: { label: string; value: string }) {
 }
 
 export function BillingDashboardScreen() {
+  const queryClient = useQueryClient();
   const router = useRouter();
   const { runtimeConfig, runtimeConfigLoaded, sessionHydrated, user } = useDenFlow();
   const { activeOrg, orgContext, runReauthableAction, refreshOrgData } = useOrgDashboard();
@@ -212,6 +215,7 @@ export function BillingDashboardScreen() {
   const currentOrgIdRef = useRef(activeOrgId);
   const billingRequestIdRef = useRef(0);
   const actionPending = useRef(false);
+  const active = useRef(false);
   const paymentReturn = useRef<AbortController | null>(null);
   const [awaitingPayment, setAwaitingPayment] = useState(false);
   const checkingPayment = useRef(false);
@@ -232,7 +236,7 @@ export function BillingDashboardScreen() {
     canOpenPortal ? null : `Payment details and cancelling are locked. ${permissionLockReason("billing_portal.use")}`,
   ].filter((line): line is string => line !== null).join(" ");
 
-  async function refreshStripeBilling(quiet = false) {
+  async function refreshStripeBilling(quiet = false, reason: "mount" | "refresh" = "refresh") {
     const expectedOrgId = activeOrgId;
     if (!expectedOrgId) return null;
     const requestId = billingRequestIdRef.current + 1;
@@ -240,14 +244,17 @@ export function BillingDashboardScreen() {
     setStripeBusy(true);
     if (!quiet) setStripeError(null);
     try {
-      const { response, payload } = await requestJson(
-        isAppDashboard() ? "/v1/billing?includePortalUrl=false" : "/v1/billing",
-        { method: "GET", headers: { [ORG_SCOPE_HEADER]: expectedOrgId } },
-        12000,
-      );
-      if (!response.ok) throw new Error(getErrorMessage(payload, `Billing lookup failed (${response.status}).`));
-      const parsed = parseStripeBilling(payload);
-      if (!parsed) throw new Error("Billing response was incomplete.");
+      const parsed = await readBillingSummary(queryClient, reason, async (signal) => {
+        const { response, payload } = await requestJson(
+          isAppDashboard() ? "/v1/billing?includePortalUrl=false" : "/v1/billing",
+          { method: "GET", signal, headers: { [ORG_SCOPE_HEADER]: expectedOrgId } },
+          12000,
+        );
+        if (!response.ok) throw new Error(getErrorMessage(payload, `Billing lookup failed (${response.status}).`));
+        const value = parseStripeBilling(payload);
+        if (!value) throw new Error("Billing response was incomplete.");
+        return value;
+      });
       if (currentOrgIdRef.current !== expectedOrgId || billingRequestIdRef.current !== requestId) return null;
       setStripeBillingValue(parsed);
       setStripeBillingOrgId(expectedOrgId);
@@ -264,8 +271,12 @@ export function BillingDashboardScreen() {
 
   useEffect(() => {
     if (!sessionHydrated || !user) return;
-    void refreshStripeBilling(false);
-    return () => { paymentReturn.current?.abort(); };
+    active.current = true;
+    void refreshStripeBilling(false, "mount");
+    return () => {
+      active.current = false;
+      paymentReturn.current?.abort();
+    };
   }, [sessionHydrated, user?.id, activeOrgId]);
 
   async function checkPayment() {
@@ -283,8 +294,12 @@ export function BillingDashboardScreen() {
   }
 
   function openPayment(url: string) {
-    openDashboardUrl(url);
+    if (!active.current || currentOrgIdRef.current !== activeOrgId) return;
+    const destination = billingProviderAddress(url);
+    if (!destination) throw new Error("Could not verify the payment page address.");
+    openDashboardUrl(destination);
     if (!isAppDashboard()) return;
+    forgetBilling(queryClient);
     setAwaitingPayment(true);
     paymentReturn.current?.abort();
     paymentReturn.current = watchBillingReturn(window, () => void checkPayment());
@@ -393,7 +408,7 @@ export function BillingDashboardScreen() {
     try {
       await runReauthableAction("plan-checkout", async () => {
         setStripeActionBusy("plan-checkout");
-        const { url } = await startCheckout({ type: "plan", plan, addPeople, returnTo: requestedReturnTo ?? "/dashboard/billing" });
+        const { url } = await startCheckout({ type: "plan", plan, addPeople, returnTo: billingReturnPath(requestedReturnTo) });
         openPayment(url);
       });
     } catch (error) {
@@ -420,6 +435,7 @@ export function BillingDashboardScreen() {
     try {
       await runReauthableAction("plan-switch", async () => {
         setStripeActionBusy("plan-switch");
+        forgetBilling(queryClient);
         const result = await changePlan(preview);
         setSwitchPlan(null);
         if (isAppDashboard()) await refreshOrgData();
@@ -980,7 +996,7 @@ export function BillingDashboardScreen() {
               action={
                 <DenButton
                  
-                  disabled={!canManageBillingSettings || seatBilling?.configured === false}
+                  disabled={!canManageBillingSettings || awaitingPayment || seatBilling?.configured === false}
                   loading={stripeActionBusy === "seat-checkout"}
                   onClick={startSeatCheckout}
                 >

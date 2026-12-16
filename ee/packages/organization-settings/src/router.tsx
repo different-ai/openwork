@@ -1,30 +1,52 @@
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, RouterProvider } from "@tanstack/react-router"
-import { createContext, use, useCallback, useContext, useMemo, useState, type ReactNode } from "react"
+import { createContext, useCallback, useContext, useState, useSyncExternalStore, type ReactNode } from "react"
 import OrganizationLink from "./navigation"
 import { pagePatterns, pages } from "./pages"
 import { type Destination } from "./routes"
 import { loadPluginImportDraft } from "../../../apps/den-web/app/(den)/dashboard/_components/plugin-import-draft"
 
-const Active = createContext<Destination | null>(null)
+type Result = { content: ReactNode } | { error: unknown } | null
+const Active = createContext<ReturnType<typeof preparePage> | null>(null)
 
-function Loaded({ content }: { content: Promise<ReactNode> }) {
-  return use(content)
+// Import the screen at activation, in parallel with any directory read. Only the
+// active match mounts the screen or runs its hooks. Keep the frame synchronous.
+export function preparePage(active: Destination) {
+  let result: Result = null
+  const listeners = new Set<() => void>()
+  function publish(value: Result) {
+    result = value
+    for (const listener of listeners) listener()
+  }
+  if (active.page === "plugins/new" && active.input.search.import === "1" && !loadPluginImportDraft()) {
+    publish({ content: <p role="alert">Import preview expired. <OrganizationLink href="/dashboard/plugins/import">Preview the plugin again</OrganizationLink></p> })
+  } else {
+    void pages[active.page](active.input).then(content => publish({ content }), error => publish({ error }))
+  }
+  return {
+    active,
+    read: () => result,
+    subscribe: (listener: () => void) => {
+      listeners.add(listener)
+      return () => { listeners.delete(listener) }
+    },
+  }
 }
 
-const pending = new WeakMap<Destination, Promise<ReactNode>>()
+function Loaded({ screen }: { screen: ReturnType<typeof preparePage> }) {
+  const next = useSyncExternalStore(screen.subscribe, screen.read)
+  // A query-only replacement (for example consuming editTeam) must not
+  // unmount the editor. A new pathname always gets a distinct Loaded key.
+  const [last, setLast] = useState(next)
+  if (next && next !== last) setLast(next)
+  const result = next ?? last
+  if (!result) return <div role="status" aria-label="Loading page" className="mx-6 my-8 h-24 rounded bg-muted" />
+  if ("error" in result) throw result.error
+  return result.content
+}
 
 function PageBody({ pattern }: { pattern: string }) {
-  const active = useContext(Active)
-  const content = useMemo(() => {
-    if (active?.page !== pattern) return null
-    if (pattern === "plugins/new" && active.input.search.import === "1" && !loadPluginImportDraft()) {
-      return Promise.resolve(<p role="alert">Import preview expired. <OrganizationLink href="/dashboard/plugins/import">Preview the plugin again</OrganizationLink></p>)
-    }
-    const result = pending.get(active) ?? pages[active.page](active.input)
-    pending.set(active, result)
-    return result
-  }, [active, pattern])
-  return content ? <Loaded content={content} /> : null
+  const screen = useContext(Active)
+  return screen?.active.page === pattern ? <Loaded key={screen.active.url.pathname} screen={screen} /> : null
 }
 
 function createSettingsRouter(initial: string) {
@@ -45,14 +67,14 @@ function createSettingsRouter(initial: string) {
   })
 }
 
-export function SettingsRouter({ active }: { active: Destination }) {
-  const pathname = active.url.pathname
+export function SettingsRouter({ screen }: { screen: ReturnType<typeof preparePage> }) {
+  const pathname = screen.active.url.pathname
   const [router] = useState(() => createSettingsRouter(pathname))
   const project = useCallback((node: HTMLDivElement | null) => {
     if (node && router.history.location.pathname !== pathname) router.history.replace(pathname)
   }, [pathname, router])
   return <div ref={project} className="min-w-0">
-    <Active.Provider value={active}>
+    <Active.Provider value={screen}>
       <RouterProvider router={router} />
     </Active.Provider>
   </div>

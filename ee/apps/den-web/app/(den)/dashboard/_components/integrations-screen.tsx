@@ -1,6 +1,6 @@
 "use client";
 
-import { openDashboardUrl } from "../../_lib/dashboard-host";
+import { openDashboardAuthorization, openDashboardUrl } from "../../_lib/dashboard-host";
 import Link from "next/link";
 import { useState } from "react";
 import { Cable, Check, GitBranch, Loader2, Plus, Settings, Trash2 } from "lucide-react";
@@ -22,7 +22,7 @@ import { useOrgDashboard } from "../_providers/org-dashboard-provider";
 
 export function IntegrationsPanel() {
   const { orgSlug } = useOrgDashboard();
-  const { data: connections = [], isLoading, error } = useIntegrations();
+  const { data: connections = [], isLoading, error, refetch } = useIntegrations();
   const disconnect = useDisconnectIntegration();
   const startGithubInstall = useStartGithubInstall();
   const [dialogProvider, setDialogProvider] = useState<IntegrationProvider | null>(null);
@@ -37,7 +37,7 @@ export function IntegrationsPanel() {
       const result = await startGithubInstall.mutateAsync({
         returnPath: getGithubIntegrationRoute(orgSlug),
       });
-      openDashboardUrl(result.redirectUrl);
+      openDashboardAuthorization(result.redirectUrl, refetch);
     } catch {
       return;
     }

@@ -4,6 +4,7 @@ export type DashboardHost = {
   organizationId: string
   scopeKey: string
   invitationVisit?: object
+  desktop?: boolean
   location: () => URL
   navigate: (href: string, replace: boolean) => void
   request: (path: string, init: RequestInit, timeoutMs?: number) => Promise<Response>
@@ -11,13 +12,17 @@ export type DashboardHost = {
 
 let active: DashboardHost | undefined
 let installed = false
+let providerReturn: AbortController | undefined
 
 export function installDashboardHost(host: DashboardHost) {
+  providerReturn?.abort()
   installed = true
   active = host
   setRequestOrgScope(host.organizationId)
   return () => {
     if (active !== host) return
+    providerReturn?.abort()
+    providerReturn = undefined
     active = undefined
     setRequestOrgScope(null)
   }
@@ -47,4 +52,27 @@ export function replaceDashboardLocation(url: URL) {
   const host = dashboardHost()
   if (host) host.navigate(url.pathname + url.search + url.hash, true)
   else window.history.replaceState(window.history.state, "", url)
+}
+
+export function openDashboardPopup(href: string) {
+  if (isAppDashboard()) openDashboardUrl(href)
+  else window.open(href, "_blank", "noopener,noreferrer")
+}
+
+export function openDashboardAuthorization(href: string, reconcile: () => Promise<unknown>) {
+  const host = dashboardHost()
+  if (!host) return openDashboardUrl(href)
+  const page = host.location()
+  const url = new URL(href, page)
+  if (url.username || url.password || (url.protocol !== "https:" && url.origin !== page.origin)) {
+    throw new Error("The provider returned an invalid sign-in address.")
+  }
+  providerReturn?.abort()
+  const controller = new AbortController()
+  providerReturn = controller
+  window.addEventListener("focus", () => {
+    controller.abort()
+    if (active === host && host.location().href === page.href) void reconcile().catch(() => undefined)
+  }, { once: true, signal: controller.signal })
+  host.navigate(url.href, false)
 }

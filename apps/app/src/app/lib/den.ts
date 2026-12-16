@@ -3248,6 +3248,7 @@ export function createDenClient(options: {
         : pathname.startsWith("/v1/audit/") || pathname === "/v1/inference-providers/usage" ? 15_000 : DEFAULT_DEN_TIMEOUT_MS);
       const request = {
         method, headers, body: init.body, signal: init.signal, redirect: "error",
+        ...(isDesktopRuntime() ? { cancellable: true } : {}),
         cache: pathname === "/v1/app-version" ? "default" : "no-store",
         credentials: pathname === "/v1/app-version" || pathname === "/health" ? "omit" : "include",
       } satisfies RequestInit;

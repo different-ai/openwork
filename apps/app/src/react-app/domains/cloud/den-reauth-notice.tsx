@@ -7,10 +7,11 @@ import { Input } from "@/components/ui/input";
 import { useDenAuth } from "./den-auth-provider";
 import { tryOpenBrowserAuthUrl } from "./open-browser-auth";
 
-export function DenReauthNotice({ organizationSettings = false, onVerified, onCancel, title = "Confirm your identity to share artifacts", description = "Verify in your browser, then return here. Your selected artifacts and teammate’s email will be kept." }: {
+export function DenReauthNotice({ organizationSettings = false, ssoSlug, onVerified, onCancel, title = "Confirm your identity to share artifacts", description = "Verify in your browser, then return here. Your selected artifacts and teammate’s email will be kept." }: {
   onVerified: (client: ReturnType<typeof createDenClient>, commitSession: () => void, token: string) => Promise<void>;
   onCancel: () => void;
   organizationSettings?: boolean;
+  ssoSlug?: string;
   title?: string;
   description?: string;
 }) {
@@ -32,6 +33,7 @@ export function DenReauthNotice({ organizationSettings = false, onVerified, onCa
   url.searchParams.set("nonce", nonce);
   const identity = new URLSearchParams({ userId: user?.id ?? "" });
   if (settings.activeOrgId) identity.set("orgId", settings.activeOrgId);
+  if (ssoSlug) identity.set("ssoSlug", ssoSlug);
   if (web) identity.set("returnUrl", new URL("/signin", window.location.origin).href);
   url.hash = identity.toString();
 
@@ -76,7 +78,7 @@ export function DenReauthNotice({ organizationSettings = false, onVerified, onCa
       if (verifiedUser.id !== user.id) throw new Error(`Sign in as ${user.email} to continue.`);
       ensureCurrent();
       await completeRef.current(client, () => {
-        if (isCurrentSession()) writeDenSettings({ ...settings, authToken: exchange.token }, { persistBootstrap: false });
+        if (isCurrentSession()) writeDenSettings({ ...readDenSettings(), authToken: exchange.token }, { persistBootstrap: false });
       }, exchange.token);
     } catch (cause) {
       if (active.current) setError(cause instanceof Error ? cause.message : "Could not confirm your identity. Try again.");
