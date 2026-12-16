@@ -1,62 +1,59 @@
-# Manage a Den team from Git
+# Roll out a team connector from Git
 
-Infrastructure provisioning brings Den up. This example reconciles a setting **inside** an existing Den organization: rename a team without changing its ID. It uses [apply.mjs](apply.mjs) and the `teams` section of [organization.json](organization.json), so no model provider, connector, or identity provider is needed.
+Give Operations a private Runbooks connector. Members sign in with company SSO, choose a LiteLLM model and ask it to look up a runbook. Everyone else should be unable to use that connector.
 
-## Before you start
+**What happens on merge?** GitHub Actions creates or updates the Operations team and connector in an existing self-hosted Den. An admin sets up sign-in, model access and membership separately. This example uses the Config API, not the older `organization.json` and `apply.mjs` script in this directory.
 
-- Use a disposable organization on a [self-hosted Den](../../packages/docs/start-here/self-host.mdx) with the keyed teams API (v0.18.43+), Node.js 24+, and `jq`. Run the commands from this directory in the same shell.
-- Set `DEN_API_URL` to the Den **API** origin (HTTPS for remote Den). Have your secret manager or CI inject `DEN_API_KEY` with an [organization API key](../../packages/docs/cloud/api-keys.mdx) for that test organization. The issuing member needs `teams.view` and `teams.manage`. Keep keys out of Git and logs; turn off shell tracing.
-- For the first run, make sure neither the `platform` key nor either example team name is in use. The script won't adopt an existing team by name. Use one writer per managed resource and don't use this workflow for SCIM-managed teams.
+## 1. Define the rollout in one file
 
-## Review, apply, and verify
+In a private deployment repository, copy [pilot.config.json](pilot.config.json) to `openwork/pilot.config.json`. Replace `https://runbooks.example.com/mcp` with your read-only MCP endpoint. Start in a test organization without an existing Operations team or Runbooks connection.
 
-Extract just the example team. Inspect the resulting manifest before running `apply.mjs`: it writes directly, with no dry-run or approval step. `memberIds: []` is intentional for this new test team. On an existing team, the write replaces membership, so review the full list even when only changing the name.
+The file names the team `operations` and gives it access to Runbooks:
 
-```sh
-work=$(mktemp -d)
-manifest="$work/organization.json"
-jq '{version, teams: {platform: .teams.platform}}' organization.json > "$manifest"
-cat "$manifest"
-```
-
-Apply the baseline and read the team back by key. The first apply should print `created teams/platform`.
-
-```sh
-read_team() {
-  node --input-type=module <<'JS'
-const url = new URL('/v1/teams/by-key/platform', process.env.DEN_API_URL);
-const response = await fetch(url, {
-  headers: { 'x-api-key': process.env.DEN_API_KEY }, redirect: 'error',
-});
-if (!response.ok) throw new Error(`Team read failed: HTTP ${response.status}`);
-console.log(JSON.stringify((await response.json()).team));
-JS
+```json
+"access": {
+  "orgWide": false,
+  "teams": [{ "$ref": "members.teams/operations" }],
+  "members": []
 }
-
-node apply.mjs "$manifest" && before=$(read_team | jq -er '.id')
 ```
 
-Change only `teams.platform.name`, keeping the key `platform`. Review the diff. In a Git workflow, keep the team-only manifest in version control and have CI apply the reviewed revision after merge, with overlapping applies disabled.
+Keep the keys stable across edits. `members: []` means no direct user grants on the connector. It does not empty the team.
 
-```sh
-renamed="$work/renamed.json"
-jq '.teams.platform.name = "Platform Engineering"' "$manifest" > "$renamed"
-diff -u "$manifest" "$renamed" || test "$?" -eq 1  # 1 means the files differ.
+## 2. Set up sign-in and permissions
+
+| Who | What to do |
+| --- | --- |
+| Identity admin | Configure [organization SSO](../../packages/docs/cloud/sso-oidc.mdx). Verify the domain and test sign-in before requiring it. |
+| Gateway admin | Add [LiteLLM with company SSO](../../packages/docs/ai-gateway/litellm-company-sso.mdx) if the private alpha is enabled. Register its callback separately from organization sign-in. Test the model with a pilot user. This version of the Config API cannot create or update LiteLLM providers. |
+| Team admin | After the first apply, add the pilot user to Operations and grant the team access to the approved model in AI Gateway. The file creates a non-admin team, not its roster. |
+
+## 3. Keep credentials out of Git
+
+Use a read-only credential at the Runbooks server. Have your secret manager inject it into Den API as `OPENWORK_IMPORT_RUNBOOKS_KEY`. Add that exact name to `DEN_CONFIG_BLOB_SECRET_ENV_ALLOWLIST` on Den API. The file contains only a [reference](../../packages/docs/self-host/export-import-configuration.mdx#secrets):
+
+```json
+{ "$secret": "connectors.mcp/runbooks/apiKey", "env": "OPENWORK_IMPORT_RUNBOOKS_KEY" }
 ```
 
-Run this block twice. Each apply should print `updated teams/platform`, and each read-back should show `true`: same ID, new name, and unchanged empty membership. The second apply still issues a PUT; repeatable identity does not mean zero writes.
+In GitHub, create an environment named `openwork-pilot` restricted to the protected `main` branch. Set `DEN_API_URL` to the HTTPS API origin and `RUNBOOKS_URL` to the approved endpoint as environment variables in GitHub's **Variables** section. Store `OPENWORK_CONFIG_TOKEN` as an environment secret. Use a [config token](../../packages/docs/self-host/export-import-configuration.mdx#config-tokens) with `config:submit` and `config:apply`, restricted to `members.teams` and `connectors.mcp`. Its owner needs view and manage permissions for both areas.
 
-```sh
-node apply.mjs "$renamed" && read_team | jq -e --arg id "$before" '
-  .id == $id and .externalKey == "platform" and
-  .name == "Platform Engineering" and .memberIds == []
-'
-```
+## 4. Review the change in GitHub
 
-## Undo and go further
+Copy [pilot.workflow.yml](pilot.workflow.yml) to `.github/workflows/openwork-pilot.yml` in that repository. Use a trusted runner that can reach Den for the deploy job. Require PR review for both files and the `check` job before merging. The check reads JSON without deployment secrets. It checks the team and audience, not the live Den plan.
 
-For this rename, reapply the baseline (`node apply.mjs "$manifest"`) or revert the Git change and apply the reverted revision. Read the team by key again and confirm the original name and ID. Omitting an entry does **not** delete it, so reverting a commit that introduced a resource won't remove it. Deletion is a separate, explicit operation; recreating a deleted key yields a new ID. A multi-resource apply isn't atomic: if it stops partway through, inspect what changed before retrying. Reapplying Git doesn't recover prior secrets or undo effects outside the managed configuration.
+Review the endpoint, team grants and secret reference together. Anyone with access to this shared connector can use its upstream permissions. Confirm the server itself limits the key to read-only operations.
 
-- **Apply the full sample:** Review [required inputs and permissions](../../packages/docs/self-host/declarative-configuration.mdx) for the legacy custom model provider, MCP connections, desktop policy and marketplace metadata. Keep only placeholders in Git. The script expands `${VAR}` strings from the job environment before writing and fails if a variable is missing.
-- **Configure LiteLLM with company SSO (private alpha):** This script does not recreate a Gateway OIDC provider or rotate its client secret. Once enabled for your organization, use the [LiteLLM provider API](../../packages/docs/ai-gateway/litellm-company-sso.mdx#api) and [check sign-in](../../packages/docs/ai-gateway/litellm-company-sso.mdx#check-your-setup). Changing the client secret signs members out.
-- **Review a server-generated plan:** Use the separate [export/import workflow](../../packages/docs/self-host/export-import-configuration.mdx) for planning and approval. It uses a different file format.
+## 5. Apply after merge
+
+A push to `main` that changes the JSON submits a [merge-mode change request](../../packages/docs/self-host/export-import-configuration.mdx#change-requests) titled with the Git commit. The workflow waits for analysis, rejects blocked plans, skips and deletes, then approves that exact plan by hash and waits for `applied`.
+
+If Den requires another approver, the job stops. Finish review in **Settings > Config**. On a timeout or failure, inspect the request ID and report before retrying: earlier items may already have changed.
+
+## 6. Verify as two people
+
+1. In **Settings > Config**, match the request to the commit. Check the team and connector results, then complete the team admin step above.
+2. As a regular Operations member, sign in, select the approved model and ask: **Use Runbooks to find the first step of the staging recovery procedure.** Check the tool call and answer against the source.
+3. As a regular non-member with the same model access and no other connector grants, repeat the request. The model should still answer ordinary questions but should not be able to call Runbooks.
+
+To reverse a settings change, revert the file through another PR and verify again. Merge mode does not delete omitted resources. To withdraw access immediately, disable the connector in Den and reconcile the file before the next deployment.
