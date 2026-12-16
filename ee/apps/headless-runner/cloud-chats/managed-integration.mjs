@@ -116,6 +116,12 @@ test("the managed Cloud sandbox starts on demand and its files outlive the guest
   t.diagnostic("e) A shell command wrote /shared/x.txt by absolute path; the read tool saw it, and it survived another guest replacement.")
 
   requireStatus(await first.file("/etc/passwd", selected.revision), 403, "refuse a path outside /shared")
+  const job = await first.turn("run in background in /shared: sleep 2; printf 'frame done' > frame.txt; exit 7", selected.revision)
+  const directory = job.calls[0].output?.match(/\/tmp\/openwork-job\.[a-zA-Z0-9]+/)?.[0]
+  assert.ok(directory, "The shell must return a guest job directory")
+  const finished = await first.turn(`run in /shared: sleep 3; cat ${directory}/exit`, selected.revision)
+  assert.equal(finished.calls[0].output.trim(), "7")
+  assert.equal(requireStatus(await first.file("frame.txt", selected.revision), 200, "read the completed background output").content, "frame done")
   requireStatus(await request("DELETE", `${chats}/engine/opencode2/api/session/${first.sessionId}`), 204, "delete the first chat")
   requireStatus(await first.file(notePath, selected.revision), 404, "the deleted chat cannot read the workspace")
   assert.deepEqual(requireStatus(await second.file(notePath, secondSelection.revision), 200, "the second chat keeps the file"), { path: notePath, content: note })

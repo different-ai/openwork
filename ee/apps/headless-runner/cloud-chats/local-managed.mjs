@@ -1,6 +1,7 @@
 import { join } from "node:path"
 import { loadSandboxImageSdk, prepareSandboxGuestImage } from "../../../../apps/server/src/packaged-sandbox-assets.ts"
 import { createSandboxToolHost, SandboxToolError } from "../../../../apps/server/src/sandbox-tool-host.ts"
+import { sandboxResources } from "../../../../apps/server/src/sandbox-resources.ts"
 import { destroyScope } from "../../../../packages/sandbox/src/index.ts"
 import { createMicrosandboxProvider } from "../../../../packages/sandbox-microsandbox/src/index.ts"
 import { configureManagedSandbox, createManagedSandbox } from "../../den-api/src/computers/managed-sandbox.ts"
@@ -16,7 +17,7 @@ export async function startLocalManagedSandbox({ root, scope, officeTools = fals
   const provider = {
     ...guests,
     async create(spec, opts) {
-      const handle = await guests.create(spec, opts)
+      const handle = await guests.create({ ...spec, resources: sandboxResources() }, opts)
       created.push(handle)
       if (!office) return handle
       try {

@@ -5,7 +5,7 @@ import { setTimeout as delay } from "node:timers/promises"
 const model = "local-test"
 const readPrompt = /(?:^|\s)read\s+[`"']?(\/shared\/[\w/-]+(?:\.[\w-]+)*)(?=$|[\s`"']|[.,:;!?](?:\s|$))/i
 const writePrompt = /^write (\/shared\/[\w/-]+(?:\.[\w-]+)*) with ([\s\S]+)$/
-const shellPrompt = /^run in \/shared: ([\s\S]+)$/
+const shellPrompt = /^run( in background)? in \/shared: ([\s\S]+)$/
 const maxBodyBytes = 1024 * 1024
 const paritySample = ["First sample", " arrives", " before", " the", " final sample."]
 const longParitySample = ["One", " two", " three", " four", " five", " six", " seven", " eight", " nine", " ten", " eleven", " twelve."]
@@ -74,7 +74,7 @@ function completion({ messages, tools }, extend) {
   const write = writePrompt.exec(prompt)
   if (write && offered("write")) return toolCall("write", { path: write[1], content: write[2] })
   const shell = shellPrompt.exec(prompt)
-  if (shell && offered("shell")) return toolCall("shell", { command: shell[1], cwd: "/shared" })
+  if (shell && offered("shell")) return toolCall("shell", { command: shell[2], cwd: "/shared", ...(shell[1] ? { background: true } : {}) })
   const read = readPrompt.exec(prompt)
   if (!read) return { delta: { content: `Echo: ${prompt}` }, finish: "stop" }
   if (!offered("read")) return { delta: { content: "The read tool is not available." }, finish: "stop" }

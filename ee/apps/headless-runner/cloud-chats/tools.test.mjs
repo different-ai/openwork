@@ -77,6 +77,20 @@ test("all six Computer tools send the exact approved action and every argument",
   }
 })
 
+test("background jobs approve the original command before sending one guest launch", async () => {
+  const { tools, approvals, runs } = await setup()
+  const command = "printf '%s' 'one frame'"
+  await tools.get("shell").execute({ command, background: true }, context)
+  assert.equal(approvals[0].metadata.command, command)
+  assert.match(approvals[0].metadata.description, /"background":true/)
+  assert.equal(runs.length, 1)
+  assert.equal(runs[0].input.cwd, "/shared")
+  assert.match(runs[0].input.command, /nohup setsid/)
+  const denied = await setup({ approval: "auto", approve() { throw new Error("Denied") } })
+  await assert.rejects(denied.tools.get("shell").execute({ command: "git push origin main", background: true }, context), /Denied/)
+  assert.deepEqual(denied.runs, [])
+})
+
 test("default and aliased paths are the canonical paths approved and dispatched", async () => {
   const { tools, approvals, runs } = await setup()
   const path = "/shared/notes.txt"

@@ -2,6 +2,7 @@ import type { SandboxHandle, SandboxProvider } from "./index.js";
 import { z } from "zod";
 import { directoryCommand } from "./tool-directory.js";
 import { searchCommand } from "./tool-search.js";
+import { backgroundHelp, backgroundShellCommand } from "./shell.js";
 
 export const SANDBOX_TOOL_NAMES: readonly ["shell", "read", "write", "edit", "glob", "grep"] = ["shell", "read", "write", "edit", "glob", "grep"];
 export type SandboxToolName = typeof SANDBOX_TOOL_NAMES[number];
@@ -35,7 +36,7 @@ const searchFields = { path: path.optional(), pattern: text.min(1), limit: resul
 const DEFAULT_SEARCH_LIMIT = 100;
 
 export const sandboxToolSchemas = {
-  shell: z.object({ command: text.min(1), cwd: path.optional(), timeoutMs: timeout }).strict(),
+  shell: z.object({ command: text.min(1), cwd: path.optional(), timeoutMs: timeout, background: z.boolean().optional() }).strict(),
   read: z.object({ ...filePath, offset: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER).optional(), limit: resultLimit }).strict().superRefine(validateFilePath),
   write: z.object({ ...filePath, content: text }).strict().superRefine(validateFilePath),
   edit: z.object({ ...filePath, oldString: text.min(1), newString: text, replaceAll: z.boolean().optional() }).strict().superRefine(validateFilePath),
@@ -44,7 +45,7 @@ export const sandboxToolSchemas = {
 };
 export const computerToolSchemas = sandboxToolSchemas;
 export const sandboxToolDescriptions: Record<SandboxToolName, string> = {
-  shell: "Run a POSIX sh command inside the Linux sandbox, never the host. cwd is an absolute guest path and defaults to the sandbox working directory. Output is bounded; timeout does not prove a process was killed.",
+  shell: `Run a POSIX sh command inside the Linux sandbox, never the host. cwd is an absolute guest path and defaults to the sandbox working directory. Output is bounded; timeout does not prove a process was killed. ${backgroundHelp}`,
   read: "Read a UTF-8 guest file (maximum 128 KB) or list a guest directory, with 1-based offset and limit. Use an absolute guest path in path or filePath.",
   write: "Write UTF-8 content to an absolute guest path in path or filePath. Does not create parent directories or write host files.",
   edit: "Exactly replace oldString in a UTF-8 guest file at path or filePath. Rejects ambiguous matches unless replaceAll is true. Not atomic against changes by other guest processes.",
@@ -123,7 +124,8 @@ export function createSandboxToolHost(dependencies: SandboxToolHostDependencies)
       if (name === "shell") {
         const args = sandboxToolSchemas.shell.parse(parsed);
         if (!run) throw new Error("Sandbox run unavailable.");
-        const completed = await run(handle, { command: args.command, shell: "sh", cwd: args.cwd ?? cwd, timeoutMs: args.timeoutMs ?? opts.timeoutMs });
+        const command = args.background ? backgroundShellCommand(args.command) : args.command;
+        const completed = await run(handle, { command, shell: "sh", cwd: args.cwd ?? cwd, timeoutMs: args.timeoutMs ?? opts.timeoutMs });
         result = bounded(`${completed.stdout}${completed.stderr ? `\n[stderr]\n${completed.stderr}` : ""}`, completed.exitCode);
       } else if (name === "read") {
         const args = sandboxToolSchemas.read.parse(parsed);

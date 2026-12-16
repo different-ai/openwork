@@ -6,6 +6,7 @@ import type { ComputerToolCall } from "@openwork/types/den/computers";
 import type { ServerConfig } from "./types.js";
 import { managedDesktopPolicy } from "./managed-desktop-policy.js";
 import { runtimeDbPath } from "./runtime-db.js";
+import { sandboxResources } from "./sandbox-resources.js";
 import { isEngineGlobalRuntimeConfigId, onRuntimeOpencodeConfigWrite, readGlobalRuntimeOpencodeConfig, runtimeExternalDirectory } from "./runtime-opencode-config-store.js";
 import { protectedMountPaths, resolveSandboxMounts, SandboxFolderError, sandboxMountFingerprint, sandboxMountFingerprintForWrite, sandboxMountGrants } from "./sandbox-mounts.js";
 import { createSandboxToolHost, SANDBOX_TOOL_NAMES, sandboxToolSchemas, type SandboxToolCall } from "./sandbox-tool-host.js";
@@ -271,7 +272,7 @@ export function createLocalSandboxRuntime(config: ServerConfig, deps: LocalSandb
         const creation = provider.create({
           idempotencyKey: key, image: provider.currentImage(),
           labels: { "openwork.sandbox.scope": authority.scope, "openwork.sandbox.mounts": fingerprint },
-          env: {}, storage: [], exposePorts: [], lifecycle: { autoStopMinutes: 15 },
+          env: {}, storage: [], exposePorts: [], resources: sandboxResources(), lifecycle: { autoStopMinutes: 15 },
         }, { timeoutMs: Math.min(OPERATION_TIMEOUT.timeoutMs, Math.max(1, timeoutMs - Math.round(performance.now() - attemptStarted))), onProgress });
         let handle: SandboxHandle;
         try { handle = await bounded("create", creation); }

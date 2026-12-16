@@ -1,4 +1,6 @@
 import { Plugin } from "@opencode/plugin"
+import { z } from "zod"
+import { backgroundHelp, backgroundShellCommand } from "../../../../packages/sandbox/src/shell.ts"
 import { computerToolCallSchema } from "@openwork/types/den/computers"
 import { isNativeQuestionTool } from "./questions.mjs"
 import { createToolRegistry, registerRegistryTools } from "./tool-registry.mjs"
@@ -6,7 +8,7 @@ import { askBeforeScript, codeModeTool } from "./code-mode.mjs"
 import { delegationOutput, isNativeDelegationTool } from "./delegation.mjs"
 
 const descriptions = {
-  shell: "Run a shell command in an absolute working folder shared by this chat's selected computer. For a public GitHub repo use git clone --depth 1 over HTTPS into a new directory, with timeoutMs 120000. On a minimal Alpine sandbox without Git, install it there with apk add --no-cache git ca-certificates first. Verify the checkout; never replace an existing directory.",
+  shell: `Run a shell command in an absolute working folder shared by this chat's selected computer. ${backgroundHelp} For a public GitHub repo use git clone --depth 1 over HTTPS into a new directory, with timeoutMs 120000. On a minimal Alpine sandbox without Git, install it there with apk add --no-cache git ca-certificates first. Verify the checkout; never replace an existing directory.`,
   read: "Read text at an absolute path shared by this chat's selected computer. Offset is one-based.",
   write: "Replace or create a text file at an absolute writable path shared by this chat's selected computer.",
   edit: "Replace exact text at an absolute writable path shared by this chat's selected computer.",
@@ -44,10 +46,16 @@ async function computerCallID({ sessionID, messageID, callID }) {
 
 const sharedPath = "/shared"
 
+function computerCall(tool, input) {
+  if (tool !== "shell") return { tool, input }
+  const { background, command, ...options } = input
+  return { tool, input: { ...options, command: background ? backgroundShellCommand(command) : command } }
+}
+
 function computerInput(name, wireInput) {
   let input
   if (name === "shell") {
-    input = wireInput.extend({ cwd: wireInput.shape.cwd.default(sharedPath) })
+    input = wireInput.extend({ cwd: wireInput.shape.cwd.default(sharedPath), background: z.boolean().optional() })
   } else if (name === "glob" || name === "grep") {
     input = wireInput.extend({ path: wireInput.shape.path.default(sharedPath) })
   } else {
@@ -59,7 +67,7 @@ function computerInput(name, wireInput) {
         "Provide path or filePath; if both are supplied they must agree.")
       .overwrite(({ path, filePath, ...fields }) => ({ path: path ?? filePath, ...fields }))
   }
-  return input.refine(value => computerToolCallSchema.safeParse({ tool: name, input: value }).success,
+  return input.refine(value => computerToolCallSchema.safeParse(computerCall(name, value)).success,
     "Invalid Computer action or size.")
 }
 
@@ -98,7 +106,7 @@ function computerDescriptors(bindings) {
         const { rootID, binding: { revision }, signal } = context
         const id = await computerCallID(context)
         signal.throwIfAborted()
-        const call = { tool: name, input }
+        const call = computerCall(name, input)
         if (!bindings.runResult) return bindings.run(rootID, revision, call, signal, id)
         const { output, truncated, exitCode } = await bindings.runResult(rootID, revision, call, signal, id)
         return {

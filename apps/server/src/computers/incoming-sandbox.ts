@@ -11,6 +11,7 @@ import { cloudWorkspace, conflictsWithCloudWorkspace } from "./sharing-settings.
 import { protectedMountPaths, resolveSandboxMounts, sandboxMountFingerprint } from "../sandbox-mounts.js";
 import { checkSandboxPlatform, sandboxFailure, type SandboxStepId } from "../sandbox-preparation.js";
 import { createSandboxToolHost } from "../sandbox-tool-host.js";
+import { sandboxResources } from "../sandbox-resources.js";
 import type { ServerConfig } from "../types.js";
 
 export class IncomingSandboxUnavailable extends Error {}
@@ -99,7 +100,7 @@ export function createIncomingSandbox(config: ServerConfig, deps: {
         signal.throwIfAborted();
         const handle = await provider.create({
           idempotencyKey: name, image: provider.currentImage(), labels: { "openwork.sandbox.scope": scope, "openwork.sandbox.mounts": fingerprint },
-          env: {}, storage: [], exposePorts: [], lifecycle: { autoStopMinutes: 15 },
+          env: {}, storage: [], exposePorts: [], resources: sandboxResources(), lifecycle: { autoStopMinutes: 15 },
         }, operationTimeout);
         entry = { provider, handle, fingerprint };
       }
