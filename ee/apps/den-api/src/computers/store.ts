@@ -63,11 +63,13 @@ export async function readComputerAccess(device: DeviceRow): Promise<ComputerRun
 }
 
 export async function replaceComputerAccess(device: DeviceRow, runner: AuthenticatedComputerRunner | string, report: ComputerAccessReport) {
-  const grants = report.grants.flatMap(({ source, folders, writableFolders }) => source.kind === "owner" ? [] : [{
+  const incoming = report.grants.filter(({ source }) => source.kind !== "computer" || source.id !== device.id)
+  if (!incoming.length && report.grants.length) return false
+  const grants = incoming.flatMap(({ source, folders, writableFolders }) => source.kind === "owner" ? [] : [{
     sourceKey: source.kind === "computer" ? source.id : source.kind, folders, writableFolders: writableFolders ?? [],
   }])
   return storeComputerAccess(device, typeof runner === "string" ? runner : runner.runnerId, report.choice, grants, {
-    sources: report.grants.flatMap(({ source }) => source.kind === "computer" && source.id !== CLOUD_CHAT_SOURCE_ID ? [source.id] : []),
+    sources: incoming.flatMap(({ source }) => source.kind === "computer" && source.id !== CLOUD_CHAT_SOURCE_ID ? [source.id] : []),
     runner: typeof runner === "string" ? undefined : runner,
   })
 }
