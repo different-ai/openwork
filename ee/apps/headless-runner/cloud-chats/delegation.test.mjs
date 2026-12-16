@@ -46,6 +46,23 @@ test("reserves all four child slots before concurrent launches and releases them
   assert.equal(typeof await launch(), "string")
 })
 
+test("child completion frees a slot but keeps the root busy until it receives the result", async t => {
+  const { launch, policy, emit } = harness(t)
+  const childID = await launch()
+  emit({ type: "session.execution.succeeded", data: { sessionID: childID } })
+  const inboxID = "msg_report"
+  emit({ type: "session.inbox.enqueued", data: { sessionID: root.id, inboxID, item: {
+    type: "synthetic", payload: { metadata: { source: "subagent", childID } },
+  } } })
+  emit({ type: "session.inbox.delivered", data: { sessionID: "ses_other", inboxID } })
+  await setImmediate()
+  assert.equal(policy.running(root.id), true)
+  await assert.rejects(policy.inheritedContext(childID), /was stopped/)
+  emit({ type: "session.inbox.delivered", data: { sessionID: root.id, inboxID } })
+  await setImmediate()
+  assert.equal(policy.running(root.id), false)
+})
+
 test("children inherit Plan, root binding, and approval; stale children fail closed after restart", async t => {
   const { launch, policy, sessions } = harness(t)
   const child = await launch(root.id, "plan")
@@ -85,7 +102,7 @@ test("reopening the host interrupts recovered native child jobs without promptin
   const active = await launch()
   const orphan = "ses_orphan"
   sessions.set(orphan, { id: orphan, parentID: root.id })
-  const interrupted = []
+  const recovery = []
   await policy.attachHost({
     async fetch(request) {
       assert.equal(new URL(request.url).searchParams.get("status"), "running")
@@ -97,10 +114,11 @@ test("reopening the host interrupts recovered native child jobs without promptin
     },
     sessions: {
       async get({ sessionID }) { return sessions.get(sessionID) },
-      async interrupt({ sessionID }) { interrupted.push(sessionID) },
+      async interrupt({ sessionID }) { recovery.push(["interrupt", sessionID]) },
     },
+    experimental: { session: { async wait({ sessionID }) { recovery.push(["wait", sessionID]) } } },
   })
-  assert.deepEqual(interrupted, [orphan])
+  assert.deepEqual(recovery, [["interrupt", orphan], ["wait", orphan]])
   assert.equal(await policy.rootOf(orphan), root.id)
   await assert.rejects(policy.inheritedContext(orphan), /was stopped/)
 })

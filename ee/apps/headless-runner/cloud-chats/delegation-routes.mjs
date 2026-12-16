@@ -24,7 +24,8 @@ export async function permissionPath(cell, nativeData, path, rootID) {
   return permission ? `/api/session/${permission.sessionID}/permission/${requestID}/reply` : null
 }
 
-export async function interruptDelegation({ host, delegation, runs }, sessionId, forward, nativeData, nativeRequest) {
+export async function interruptDelegation(cell, sessionId, forward, nativeData, nativeRequest) {
+  const { host, delegation, runs } = cell
   const stopped = await delegation.stop(sessionId)
   const children = stopped.filter(id => id !== sessionId)
   const [response] = await Promise.all([forward(), ...children.map(async id => {
@@ -32,7 +33,10 @@ export async function interruptDelegation({ host, delegation, runs }, sessionId,
     await child.body?.cancel()
     if (!child.ok) throw new Error("Could not stop a delegated task.")
   })])
-  await Promise.all(stopped.map(id => clearChildPermissions(host, id, nativeData, nativeRequest)))
+  if (stopped.length) {
+    const rootID = await delegation.rootOf(sessionId)
+    await clearChildPermissions(cell, rootID, new Set(stopped), nativeData, nativeRequest)
+  }
   if (!response.ok || !children.length || stopped.includes(sessionId)) return response
   const run = await runs.active(sessionId)
   if (run) await runs.transition(sessionId, run.messageId, "cancelled")
@@ -57,12 +61,13 @@ export async function rootPermissionResponse(cell, nativeData, rootID) {
   return Response.json({ data: await delegationPermissions(cell, nativeData, rootID, true) })
 }
 
-export async function clearChildPermissions(host, sessionID, nativeData, nativeRequest) {
-  const path = `/api/session/${sessionID}/permission`
-  const pending = await nativeData(host, path, "list")
+async function clearChildPermissions(cell, rootID, stopped, nativeData, nativeRequest) {
+  const pending = await delegationPermissions(cell, nativeData, rootID)
   await Promise.all(pending.map(async permission => {
-    if (permission.sessionID !== sessionID || !/^per_[a-zA-Z0-9]{1,236}$/.test(permission.id ?? "")) return
-    const response = await host.fetch(nativeRequest(`${path}/${permission.id}/reply`, "POST", "", { decision: "reject" }))
+    const childID = permission.sessionID === rootID ? permission.metadata?.openworkChildSessionID : permission.sessionID
+    if (!stopped.has(childID) || !/^per_[a-zA-Z0-9]{1,236}$/.test(permission.id ?? "")) return
+    const path = `/api/session/${permission.sessionID}/permission/${permission.id}/reply`
+    const response = await cell.host.fetch(nativeRequest(path, "POST", "", { decision: "reject" }))
     await response.body?.cancel()
     if (!response.ok && response.status !== 404) throw new Error("Could not clear a stopped task's approval.")
   }))
