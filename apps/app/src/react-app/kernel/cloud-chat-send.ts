@@ -151,6 +151,7 @@ export function cloudChatSendFailure(payload: unknown, sent: { sessionId: string
 
 export function cloudSendError(failure: CloudSendFailure, messageId: string, status?: number): Error {
   const cause = new CloudChatSendError(failure, status)
+  if (failure.code === "cloud_model_not_configured" || failure.code === "cloud_catalog_unavailable") return cause
   if (failure.retryable || UNKNOWN_ADMISSION.has(failure.code)) return new PromptAdmissionUnknownError({ cause, messageID: messageId })
   return cause
 }

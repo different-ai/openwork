@@ -20,7 +20,7 @@ import {
   type ComposerSettingsSection,
 } from "@/react-app/domains/settings/library";
 import { ModelSelect } from "@/components/model-select";
-import { CloudEngineCatalogContext, type CloudCatalogControls } from "@/react-app/domains/models/cloud-catalog-state";
+import { CloudEngineCatalogContext, type CloudCatalogControls } from "@/react-app/kernel/cloud-catalog-state";
 import { ImageLightbox } from "@/components/chat/image-lightbox";
 import {
   DropdownMenu,

@@ -11,7 +11,7 @@ import { useProviderListQuery } from "@/react-app/infra/provider-list-query";
 import { modelRefKey, useModelCollectionsStore } from "../session/models/model-collections-store";
 import { buildModelCatalog, resolveRetainedSelection, restoringModelOption, runtimeModelOptions, withAutoActionState, withoutBlockedSelection } from "./catalog";
 import { isAutoModel, type ModelCatalogOption, type ModelPickerCatalogState, type RetainedModelSelection } from "./model-catalog";
-import { canRetryCloudCatalog, CloudEngineCatalogContext } from "./cloud-catalog-state";
+import { canRetryCloudCatalog, CloudEngineCatalogContext } from "@/react-app/kernel/cloud-catalog-state";
 import type { ModelPickerListCatalogState } from "./model-picker-list";
 
 export type UseModelCatalogInput = {

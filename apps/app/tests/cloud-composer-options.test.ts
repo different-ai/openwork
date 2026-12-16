@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import { DenApiError, type DenExternalMcpConnection } from "../src/app/lib/den";
-import { cloudCatalogStatus, cloudEngineCatalogStatus } from "../src/react-app/domains/models/cloud-catalog-state";
+import { cloudCatalogStatus, cloudEngineCatalogStatus } from "../src/react-app/kernel/cloud-catalog-state";
 import { cloudComposerConnectorAvailable, resolveCloudComposerPrompt } from "../src/react-app/domains/session/chat/cloud-composer-options";
 import { cloudModelChoice, cloudModelOptions, latestCloudRunModel } from "../src/react-app/domains/session/chat/cloud-model-choice";
 import type { ComposerSessionState } from "../src/react-app/domains/session/surface/composer-state-store";

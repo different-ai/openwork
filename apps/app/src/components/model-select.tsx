@@ -6,7 +6,6 @@ import { useIsMobile } from "@/hooks/use-mobile";
 import type { ModelOption, ModelRef } from "@/app/types";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { ModelPickerPanel } from "@/react-app/domains/models/model-picker-panel";
-import type { ModelPickerListCatalogState } from "@/react-app/domains/models/model-picker-list";
 import { useModelCatalog, useModelChoice } from "@/react-app/domains/models/use-model-catalog";
 import { useWorkspace } from "@/react-app/shell/workspace-provider";
 import { useSetWorkspaceDefaultModel } from "@/react-app/kernel/use-workspace-model-default";
@@ -67,7 +66,7 @@ function CloudModelSelect({ open, value, onOpenChange, onChange, disabled, fallb
   const unavailableLabel = cloudCatalogState === "error" ? "Models unavailable" : cloudCatalogState === "empty" ? "No models available" : undefined;
   const selected = options.find(option => option.providerID === value.providerID && option.modelID === value.modelID);
   const label = unavailableLabel ?? (selected ? modelTitle(selected) : "Select model");
-  const catalogState: ModelPickerListCatalogState = cloudCatalogState === "error" ? {
+  const catalogState: ReturnType<typeof useModelCatalog>["catalogState"] = cloudCatalogState === "error" ? {
     state: "error", errorMessage: cloudCatalogMessage || "Couldn’t load models. Try again.", onRetry: onRetryCloudCatalog,
   } : cloudCatalogState === "empty" ? {
     state: "ready", emptyMessage: cloudCatalogMessage || "No models are available to you for Cloud chats. Ask an admin for model access.", onRetry: onRetryCloudCatalog,

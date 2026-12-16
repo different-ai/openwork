@@ -8,7 +8,7 @@ import type { ModelRef, SlashCommandOption } from "@/app/types";
 import { encodeConnectorToken, skillSlashCommandName } from "@/react-app/kernel/capability-draft";
 import { cloudTurnContext } from "@/react-app/kernel/cloud-chat-send";
 import { getVerifiedDenIdentity, subscribeVerifiedDenIdentity } from "@/react-app/kernel/den-auth-context";
-import { canRetryCloudCatalog, cloudCatalogStatus } from "@/react-app/domains/models/cloud-catalog-state";
+import { canRetryCloudCatalog, cloudCatalogStatus } from "@/react-app/kernel/cloud-catalog-state";
 import { cloudRunsQuery } from "../remote-threads/cloud-runs-query";
 import { useRemoteHelperScope } from "../remote-threads/use-remote-helper-scope";
 import { useCloudChatAccess } from "../status/use-desktop-feature";

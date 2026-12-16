@@ -20,12 +20,12 @@ async function requireEngineResponse(response: Response, signal?: AbortSignal | 
   if (response.ok) return response;
   const payload: unknown = await response.json().catch(() => undefined);
   signal?.throwIfAborted();
-  const body = payload && typeof payload === "object" ? payload as Record<string, unknown> : {};
+  const body = payload && typeof payload === "object" ? payload : {};
   throw Object.assign(new DenApiError(
     response.status,
-    typeof body.error === "string" ? body.error : "cloud_engine_request_failed",
-    typeof body.message === "string" ? body.message : "The Cloud engine could not complete the request.",
-  ), { response, ...(typeof body.retryable === "boolean" ? { retryable: body.retryable } : {}) });
+    "error" in body && typeof body.error === "string" ? body.error : "cloud_engine_request_failed",
+    "message" in body && typeof body.message === "string" ? body.message : "The Cloud engine could not complete the request.",
+  ), { response, ...("retryable" in body && typeof body.retryable === "boolean" ? { retryable: body.retryable } : {}) });
 }
 
 function engineBase(baseUrl: string): URL | null {
