@@ -113,8 +113,11 @@ export class DurableChat {
       if (catalog) plugins.push(skillPlugin(this.env, resolved), durableContextPlugin())
       if (storage.sql.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'session_v2'").toArray().length) {
         const claims = storage.sql.exec("SELECT id FROM session_v2 WHERE time_suspended IS NOT NULL AND parent_id IS NULL").toArray()
-        for (const { id } of claims) await storage.put(interruptedPrefix + id, true)
-        storage.sql.exec("UPDATE session_v2 SET time_suspended = NULL, resume_attempts = 0 WHERE time_suspended IS NOT NULL AND parent_id IS NULL")
+        for (const { id } of claims) {
+          if (!await runs.isDraining(id)) continue
+          await storage.put(interruptedPrefix + id, true)
+          storage.sql.exec("UPDATE session_v2 SET time_suspended = NULL, resume_attempts = 0 WHERE id = ?", id)
+        }
       }
       const options = modelOptions(this.env, resolved, catalog)
       const config = { ...options.config, experimental: { subagent_depth: delegation.depthLimit } }
