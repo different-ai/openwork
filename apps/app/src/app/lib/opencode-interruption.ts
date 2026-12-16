@@ -1,9 +1,8 @@
 import type { Client } from "../types";
 import type { Message, Part } from "@opencode-ai/sdk/v2/client";
 import { createClient, createPromptMessageID, isPromptAdmissionUnknown, PromptAdmissionUnknownError, unwrap } from "./opencode";
-import { isCloudEngineBaseUrl, isOpencodeV2BaseUrl, isOpencodeV2Client, type UndeliveredInput } from "./opencode-v2-adapter";
+import { isCloudEngineBaseUrl, isOpencodeV2BaseUrl, isOpencodeV2Client, type OpencodeV2Client, type UndeliveredInput } from "./opencode-v2-adapter";
 import { engineDirectory } from "./session-ownership";
-import { interruptDurableInbox, type DurableInboxStop } from "./opencode-v2-inbox-stop";
 
 export function createSessionInterruptionClient(baseUrl: string, client: Client, directory?: string, token?: string): Client {
   return isOpencodeV2BaseUrl(baseUrl) ? client
@@ -210,6 +209,57 @@ export async function withdrawUndeliveredInput(client: Client, sessionID: string
     if (cancelled && cancelled.error === undefined) withdrawn.push(item);
   }
   return withdrawn;
+}
+
+type DurableInboxStop = {
+  restore: (items: UndeliveredInput[]) => void;
+  onIncomplete?: () => void;
+};
+
+async function interruptDurableInbox(
+  client: OpencodeV2Client,
+  sessionID: string,
+  signal: AbortSignal,
+  callbacks: DurableInboxStop,
+  stop: () => Promise<void>,
+): Promise<string[]> {
+  let items: UndeliveredInput[];
+  try {
+    const listed = await client.listUndeliveredInput(sessionID, { signal });
+    items = listed.response.status === 404 ? [] : unwrap(listed);
+  } catch {
+    signal.throwIfAborted();
+    callbacks.onIncomplete?.();
+    await stop();
+    return [];
+  }
+  const allIds = [...new Set(items.map(({ id }) => id))];
+  const ids = allIds.filter(id => /^msg_[a-zA-Z0-9_-]{1,236}$/.test(id)).slice(0, 50);
+  if (ids.length !== allIds.length) callbacks.onIncomplete?.();
+  if (ids.length === 0) {
+    await stop();
+    return [];
+  }
+
+  const result = await client.interruptWithInbox(sessionID, ids, { signal });
+  const rejectedBody = result.response.status === 400;
+  const withdrawn = rejectedBody ? undefined : unwrap(result).withdrawnInboxIds;
+  const confirmed = withdrawn ?? [];
+  if (withdrawn === undefined) {
+    try {
+      for (const id of ids) {
+        const deleted = await client.cancelUndeliveredInput(sessionID, id, { signal });
+        if (deleted.response.status === 404 || deleted.response.status === 409) continue;
+        if (deleted.error !== undefined) unwrap(deleted);
+        confirmed.push(id);
+      }
+    } catch {
+      callbacks.onIncomplete?.();
+    }
+  }
+  if (confirmed.length) callbacks.restore(items.filter(({ id }) => confirmed.includes(id)));
+  if (rejectedBody) await stop();
+  return confirmed;
 }
 
 async function stopForegroundTree(
