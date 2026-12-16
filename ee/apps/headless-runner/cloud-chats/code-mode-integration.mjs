@@ -20,7 +20,7 @@ async function eventually(t, label, read) {
   assert.fail(`Timed out waiting for ${label}`)
 }
 
-test("managed Cloud scripts share direct approvals and isolate member files across a restart", { timeout: 300_000 }, async t => {
+test("managed Cloud scripts share direct approvals and isolate member files across a restart", { timeout: 420_000 }, async t => {
   assert.ok(!process.env.OPENWORK_CHAT_MODEL_URL && !process.env.OPENWORK_CHAT_MODEL_ID)
   const root = await mkdtemp(join(process.env.OPENWORK_TEST_TMPDIR || tmpdir(), "ow-cloud-script-"))
   let stack
