@@ -137,9 +137,12 @@ Files open view-only: there is no **Edit** button, no file list and nothing is s
 | Computer | Opens | Limit | Download |
 | --- | --- | --- | --- |
 | Cloud sandbox | PowerPoint, Word, Excel, images, PDF, pages, Markdown, CSV and other text | 12 MB per file. Text is shown up to 1 MB | Any file type up to 12 MB |
-| A shared folder on a registered or local test Computer | UTF-8 text only | 128 KB | A copy of the text |
+| Registered Desktop sandbox | Office files, images, PDF and text | 12 MB per file. Text previews use the 128 KB read tool | Original file up to 12 MB |
+| Local test bridge | UTF-8 text only | 128 KB | A copy of the text |
 
-Office files, images and PDFs render in the browser from the file's bytes, with the same previews local chats use. A file over the limit is refused with "This file is too large to open here. Files up to 12 MB can be opened." On other Computers a binary file is refused with a plain message that this file type can't be opened from this computer yet. Bytes are not tunnelled through tool calls.
+Office files, images and PDFs render in the browser from the file's bytes, with the same previews local chats use. A file over the limit is refused with "This file is too large to open here. Files up to 12 MB can be opened." Older Desktop runners need an update to return files.
+
+For Desktop, Den sends a read request for the selected private `/shared` workspace through the existing runner queue. The claiming runner reads the file inside the guest and returns the bytes separately from tool output. Den passes them to the waiting request through a single-use transfer that expires after 60 seconds. Den checks the grant and chat selection again before returning the file. File contents stay out of the command table and transcript.
 
 `POST /v1/cloud/chats/:sessionId/computer/file/bytes` takes the same `path` and `revision` as the text route. It needs `cloudChats`, `computers` and Web access, asks for no approval and writes no receipt. The member's cell checks that the chat is theirs, that the revision is current and that the path stays inside the shared folder, using the same code as the text route, and returns only the Computer and the resolved path. Den then reads the file itself. The response has a content type chosen from the file name, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff` and a sandboxing content security policy.
 

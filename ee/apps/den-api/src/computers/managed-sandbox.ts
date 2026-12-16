@@ -2,7 +2,7 @@ import { createHash } from "node:crypto"
 import { promisify } from "node:util"
 import { gunzip } from "node:zlib"
 import { SCOPE_LABEL, ensureRunning, sandboxName, withBlocks, type SandboxHandle, type SandboxProvider, type SandboxSpec } from "@openwork/sandbox"
-import type { ComputerToolCall } from "@openwork/types/den/computers"
+import { COMPUTER_FILE_MAX_BYTES, type ComputerToolCall } from "@openwork/types/den/computers"
 import { CLOUD_CHAT_MANAGED_COMPUTER_ID } from "@openwork/types/den/remote-sessions"
 import { z } from "zod"
 import { readArchivedFile } from "./workspace-archive.js"
@@ -10,7 +10,7 @@ import { readArchivedFile } from "./workspace-archive.js"
 export const MANAGED_COMPUTER_ID = CLOUD_CHAT_MANAGED_COMPUTER_ID
 export const MANAGED_FOLDER = "/shared"
 export const MANAGED_WORKSPACE_LIMITS: WorkspaceLimits = { maxFiles: 2_000, maxBytes: 64 * 1024 * 1024 }
-export const MANAGED_FILE_OPEN_LIMIT = 12 * 1024 * 1024
+export const MANAGED_FILE_OPEN_LIMIT = COMPUTER_FILE_MAX_BYTES
 
 export type WorkspaceLimits = { maxFiles: number; maxBytes: number }
 

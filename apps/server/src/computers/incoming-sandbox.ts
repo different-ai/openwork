@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { sandboxErrorCode, sandboxName, type SandboxHandle, type SandboxProvider } from "@openwork/sandbox";
 import type { MicrosandboxMount } from "@openwork/sandbox-microsandbox";
 import type { ComputerSharingSettings } from "@openwork/types/computer-sharing";
-import type { ComputerToolCall } from "@openwork/types/den/computers";
+import { COMPUTER_FILE_MAX_BYTES, type ComputerToolCall } from "@openwork/types/den/computers";
 import { loadSandboxImageSdk, prepareSandboxGuestImage } from "../packaged-sandbox-assets.js";
 import { runtimeDbPath, runtimeStorageDir } from "../runtime-db.js";
 import { cloudWorkspace, conflictsWithCloudWorkspace } from "./sharing-settings.js";
@@ -15,6 +15,7 @@ import { sandboxResources } from "../sandbox-resources.js";
 import type { ServerConfig } from "../types.js";
 
 export class IncomingSandboxUnavailable extends Error {}
+export class PreviewTooLarge extends Error {}
 type Entry = { provider: SandboxProvider; handle: SandboxHandle; fingerprint: string };
 const operationTimeout = { timeoutMs: 120_000 };
 function mountAccess(access: ComputerSharingSettings["folders"][number]["access"]): MicrosandboxMount["access"] {
@@ -123,6 +124,29 @@ export function createIncomingSandbox(config: ServerConfig, deps: {
     return serialize(() => destroy());
   }
   return {
+    readPreview(path: string, folders: ComputerSharingSettings["folders"], signal: AbortSignal, workspaceKey: string) {
+      return serialize(async () => {
+        if (closed || !path.startsWith(`${cloudWorkspace}/`)) throw new IncomingSandboxUnavailable("The workspace is unavailable.");
+        const controller = active = new AbortController();
+        const session = AbortSignal.any([signal, controller.signal]);
+        try {
+          const { provider, handle } = await acquire(folders, session, workspaceKey);
+          const files = provider.blocks?.files;
+          if (!files || !await deps.admit()) throw new IncomingSandboxUnavailable("The sandbox is unavailable.");
+          session.throwIfAborted();
+          const stat = await files.stat(handle, path, operationTimeout);
+          if (stat?.kind !== "file") throw new Error("Missing file");
+          if (stat.size > COMPUTER_FILE_MAX_BYTES) throw new PreviewTooLarge();
+          session.throwIfAborted();
+          const bytes = await files.read(handle, path, operationTimeout);
+          session.throwIfAborted();
+          if (bytes.byteLength !== stat.size || !await deps.admit()) throw new Error("File or access changed");
+          return new Uint8Array(bytes).buffer;
+        } finally {
+          active = undefined;
+        }
+      });
+    },
     run(call: ComputerToolCall, folders: ComputerSharingSettings["folders"], signal: AbortSignal, workspaceKey?: string) {
       return serialize(async () => {
         signal.throwIfAborted();

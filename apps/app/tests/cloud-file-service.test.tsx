@@ -44,7 +44,7 @@ type Bytes = (path: string) => Promise<{ data: ArrayBuffer; contentType: string 
 const noBytes: Bytes = async () => { throw new DenApiError(409, "file_bytes_unsupported", "This file type can’t be opened from this computer yet.") }
 
 async function mount(path: string, read: (path: string) => Promise<{ path: string; content: string }>, bound = true, surface = true,
-  sandbox: { bytes: Bytes; refreshed?: { computerId: string; revision: string } } | null = null) {
+  sandbox: { bytes: Bytes; computerId?: string; refreshed?: { computerId: string; revision: string } } | null = null) {
   const host = document.body.appendChild(document.createElement("div"))
   const root = createRoot(host)
   const calls: { path: string; revision: string }[] = []
@@ -63,7 +63,7 @@ async function mount(path: string, read: (path: string) => Promise<{ path: strin
   }
   const sourceFor = (revision: string | null) => ({
     target: { client, org: "org", sessionId: "ses_planning" },
-    binding: { data: revision ? { computerId: sandbox ? "managed" : "studio", revision } : { computerId: null, revision: null } },
+    binding: { data: revision ? { computerId: sandbox ? sandbox.computerId ?? "managed" : "studio", revision } : { computerId: null, revision: null } },
     ...(sandbox?.refreshed ? { refreshBinding: async () => ({ data: sandbox.refreshed }) } : {}),
   })
   const service = cloudFileService(sourceFor(bound ? "rev_one" : null))
@@ -316,7 +316,20 @@ test("the shared panel renders a PowerPoint file and an image from the Cloud san
   await large.unmount()
 })
 
-test("a file opened right after the chat defaulted to the Cloud sandbox uses the refreshed selection, and other computers still refuse bytes", async () => {
+test("a registered Desktop GIF opens in the file panel and downloads with the original bytes", async () => {
+  const gif = Uint8Array.from(atob("R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="), c => c.charCodeAt(0))
+  const view = await mount("/shared/animation.gif", never, true, true, {
+    computerId: "rdv_00000000000000000000000001", bytes: async () => ({ data: gif.buffer, contentType: "image/gif" }),
+  })
+  await view.eventually(() => expect(view.host.querySelector("img")?.getAttribute("src")).toMatch(/^blob:/))
+  expect(view.byteCalls).toEqual([{ path: "/shared/animation.gif", revision: "rev_one" }])
+  const saved = await view.service.downloadWorkspaceFile("member", "/shared/animation.gif")
+  expect([new Uint8Array(saved.data), saved.contentType, saved.filename]).toEqual([gif, "image/gif", "animation.gif"])
+  expect(view.calls).toEqual([])
+  await view.unmount()
+})
+
+test("a file opened right after the chat defaulted to the Cloud sandbox uses the refreshed selection, and local test computers still refuse bytes", async () => {
   const bytes = await sandboxFiles()
   const view = await mount("chart.png", never, false, true, { bytes, refreshed: { computerId: "managed", revision: "rev_default" } })
   await view.eventually(() => expect(view.host.querySelector("img")?.getAttribute("src")).toMatch(/^blob:/))

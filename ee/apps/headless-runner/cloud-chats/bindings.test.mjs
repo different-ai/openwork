@@ -458,4 +458,30 @@ test("a registered test Computer reads a real shared file under explicit Den con
     tool: "read", input: { path: cloud.registered.readOnlyNote },
   }, undefined, "read-mounted")
   assert.ok(mounted.includes("Read-only fixture"))
+
+  const { managedChats, requireStatus } = await import("./managed-chat.mjs")
+  const thread = managedChats(t)(cloud.request, "Desktop file preview")
+  await thread.create()
+  const selection = requireStatus(await cloud.request("PUT", thread.bindingPath, { computerId: cloud.registered.id, revision: null }), 200, "select Desktop")
+  const gif = Buffer.from("R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==", "base64")
+  const header = Buffer.concat([gif.subarray(0, 19), Buffer.from([0x21, 0xfe])])
+  const footer = Buffer.concat([Buffer.from([0]), gif.subarray(19)])
+  const emit = bytes => `printf %s ${bytes.toString("base64")} | base64 -d`
+  const command = `{ ${emit(header)}; head -c 4194304 /dev/zero | tr '\\000' '\\377'; ${emit(footer)}; } > animation.gif; truncate -s 12582913 large.bin`
+  await bindings.run(sessionId, revision, { tool: "shell", input: { command, cwd: "/shared" } }, undefined, "prepare-preview")
+  const open = (path, revision = selection.revision) => fetch(`${cloud.denUrl}${thread.bindingPath}/file/bytes`, {
+    method: "POST", signal: t.signal,
+    headers: { authorization: `Bearer ${cloud.owner.token}`, "x-openwork-org-id": cloud.orgId, origin: "http://localhost:3005", "content-type": "application/json" },
+    body: JSON.stringify({ path, revision }),
+  })
+  const response = await open("/shared/animation.gif")
+  assert.equal(response.status, 200, response.ok ? undefined : (await response.json()).error)
+  assert.equal(response.headers.get("content-type"), "image/gif")
+  assert.equal(response.headers.get("cache-control"), "no-store")
+  const expected = Buffer.concat([header, Buffer.alloc(4194304, 255), footer])
+  assert.ok(Buffer.from(await response.arrayBuffer()).equals(expected))
+  assert.equal((await (await open("large.bin")).json()).error, "file_too_large")
+  assert.equal((await open("../animation.gif")).status, 403)
+  assert.equal((await open("animation.gif", "stale")).status, 409)
+  assert.equal((await thread.load()).messages.length, 0)
 })

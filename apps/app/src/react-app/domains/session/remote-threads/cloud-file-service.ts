@@ -52,7 +52,8 @@ export function cloudFileService({ target, binding, refreshBinding }: CloudFileS
   const selected = async () => {
     const data = revision ? binding.data : (await refreshBinding?.())?.data
     if (!target || !data?.computerId || !data.revision) throw new Error(noComputer)
-    return { ...target, revision: data.revision, sandbox: data.computerId === CLOUD_CHAT_MANAGED_COMPUTER_ID || cloudChatSandboxIdSchema.safeParse(data.computerId).success }
+    const sandbox = data.computerId === CLOUD_CHAT_MANAGED_COMPUTER_ID || cloudChatSandboxIdSchema.safeParse(data.computerId).success
+    return { ...target, revision: data.revision, sandbox, desktop: data.computerId.startsWith("rdv_") }
   }
   const bytes = async ({ client, org, sessionId, revision }: Awaited<ReturnType<typeof selected>>, path: string) =>
     client.readCloudChatFileBytes(org, sessionId, { path, revision }).catch(explain)
@@ -79,7 +80,7 @@ export function cloudFileService({ target, binding, refreshBinding }: CloudFileS
     },
     downloadWorkspaceFile: async (_workspaceId, path) => {
       const chat = await selected()
-      if (chat.sandbox) return { ...await bytes(chat, path), filename: filename(path) }
+      if (chat.sandbox || chat.desktop) return { ...await bytes(chat, path), filename: filename(path) }
       const file = await text(chat, path)
       return { data: file.data.buffer, contentType: "text/plain;charset=utf-8", filename: filename(file.path) }
     },
