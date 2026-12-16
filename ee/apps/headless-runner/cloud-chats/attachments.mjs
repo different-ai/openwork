@@ -29,7 +29,8 @@ export function nativePromptFiles(files) {
 
 const chunkLength = 96 * 1024
 const inlineBudget = 5 * 1024 * 1024
-const chunkKey = (sessionId, messageId, index, offset) => `cloud-file:${sessionId}:${messageId}:${index}:${offset}`
+export const originalsPrefix = sessionId => `cloud-file:${sessionId}:`
+const chunkKey = (sessionId, messageId, index, offset) => `${originalsPrefix(sessionId)}${messageId}:${index}:${offset}`
 
 export function prepareNativeFiles(files) {
   if (!files) return {}

@@ -1,3 +1,4 @@
+import { clearPrefix } from "./clear-prefix.mjs"
 import { callbackHeaders } from "./den-callback.mjs"
 
 const emptyBinding = Object.freeze({ computerId: null, revision: null, label: null, folder: null })
@@ -276,5 +277,10 @@ export function createBindingStore(ctx, env, owner) {
     return { output, truncated }
   }
 
-  return { list: () => list(), get, set, target, run, runResult, look, approval, setApproval }
+  async function remove(sessionId) {
+    await storage.delete([bindingKey(sessionId), approvalKey(sessionId)])
+    await clearPrefix(storage, `cloud-chat:receipt:[${JSON.stringify(sessionId)},`)
+  }
+
+  return { list: () => list(), get, set, target, run, runResult, look, approval, setApproval, assertIdle, remove }
 }

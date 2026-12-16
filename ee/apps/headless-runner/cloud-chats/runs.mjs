@@ -1,4 +1,5 @@
-import { putOriginals, removeOriginals } from "./attachments.mjs"
+import { originalsPrefix, putOriginals, removeOriginals } from "./attachments.mjs"
+import { clearPrefix } from "./clear-prefix.mjs"
 import { drainPrefix } from "./queue-alarm.mjs"
 import { clearQueuedPayload, queueAdmission, queueOrder, readQueuedPayload, readQueuedText, saveQueuedPayload } from "./turn-queue.mjs"
 
@@ -287,5 +288,11 @@ export function createRunStore(storage, owner, scheduleDrain) {
     })
   }
 
-  return { admit, confirmSteer, assign, get, list, unsettled, active, queue, readPending, hold, isDraining, clearDrainIfIdle, drainSessions, reconcileAll, transition, beginDispatch, recoverIdle }
+  async function remove(sessionId) {
+    await clearPrefix(storage, prefix(sessionId))
+    await clearPrefix(storage, originalsPrefix(sessionId))
+    await storage.delete(drainPrefix + sessionId)
+  }
+
+  return { admit, confirmSteer, assign, get, list, unsettled, active, queue, readPending, hold, isDraining, clearDrainIfIdle, drainSessions, reconcileAll, transition, beginDispatch, recoverIdle, remove }
 }

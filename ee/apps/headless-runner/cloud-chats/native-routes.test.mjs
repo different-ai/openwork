@@ -14,6 +14,7 @@ const allowed = [
   ["GET", "/api/event", { kind: "event" }],
   ["GET", "/api/experimental/job", { kind: "catalog", query: ["status", "sessionID"] }],
   ["PATCH", session, { kind: "update", sessionId, fields: ["title", "archived"] }],
+  ["DELETE", session, { kind: "delete", sessionId }],
   ["POST", `${session}/fork`, { kind: "fork", sessionId, fields: ["before"] }],
   ["POST", `${session}/revert/stage`, { kind: "revertStage", sessionId, fields: ["messageID", "files"] }],
   ["DELETE", `${session}/revert`, { kind: "revertClear", sessionId }],
@@ -24,7 +25,7 @@ const methods = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
 test("returns only the allowed method, body fields and query keys for each route", () => {
   for (const [method, path, route] of allowed) {
     assert.deepEqual(nativeRouteFor(path, method), route, `${method} ${path}`)
-    for (const wrong of methods.filter(value => value !== method)) {
+    for (const wrong of methods.filter(value => !allowed.some(([m, p]) => m === value && p === path))) {
       assert.equal(nativeRouteFor(path, wrong), null, `${wrong} ${path}`)
     }
     for (const suffix of ["/", "?unknown=1", "#fragment", "\n"]) {
@@ -67,6 +68,7 @@ test("enforces exact session id syntax and length limits", () => {
   for (const id of ["ses_", "ses_a-b", "ses_a_b", "ses_é", "ses_%61", "ses_a%2Fb", "ses_a.b", "ses_a/b", "ses_a\n", "msg_a", `ses_${"a".repeat(237)}`]) {
     assert.equal(nativeRouteFor(`/api/session/${id}/fork`, "POST"), null, JSON.stringify(id))
     assert.equal(nativeRouteFor(`/api/session/${id}`, "PATCH"), null, JSON.stringify(id))
+    assert.equal(nativeRouteFor(`/api/session/${id}`, "DELETE"), null, JSON.stringify(id))
   }
   const longest = `ses_${"a".repeat(236)}`
   assert.deepEqual(nativeRouteFor(`/api/session/${longest}`, "PATCH"), { kind: "update", sessionId: longest, fields: ["title", "archived"] })

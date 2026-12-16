@@ -221,13 +221,26 @@ test("a send whose outcome is unknown throws the admission-unknown error and is 
   expect(remoteSessionAction).toHaveBeenCalledTimes(outcomes.length);
 });
 
-test("delete reports as unsupported and a disposed registration sends nothing", async () => {
-  const { client, createCloudChat, remoteSessionAction, engineRequests, dispose } = cloud();
-  const removed = await client.session.delete({ sessionID });
-  expect(removed.response.status).toBe(501);
-  expect(removed.error).toMatchObject({ name: "UnsupportedInV2Preview", operation: "session.delete" });
+test("delete uses the registered member engine and requires confirmation", async () => {
+  const { client, engineRequests } = cloud(request => {
+    expect(request.headers.get("x-openwork-org-id")).toBe(orgId);
+    expect(request.headers.get("Authorization")).toBe("Bearer token-a");
+    expect(request.body).toBeNull();
+    return engineRequests.length === 1 ? Response.json({ error: "cloud_run_busy" }, { status: 409 }) : new Response(null, { status: 204 });
+  });
+  const busy = await client.session.delete({ sessionID });
+  expect(busy.response.status).toBe(409);
+  expect(messageOf(busy.error)).toContain("Finish or stop");
+  expect((await client.session.delete({ sessionID })).data).toBe(true);
+  expect((await client.session.delete({ sessionID: "ses_bad/../ses_other" })).error).toBeDefined();
+  expect(engineRequests).toEqual(Array(2).fill(`DELETE ${CLOUD_ENGINE_PATH}/api/session/${sessionID}`));
+});
 
+test("a disposed registration sends nothing", async () => {
+  const { client, createCloudChat, remoteSessionAction, engineRequests, dispose } = cloud();
   dispose();
+  const removed = await client.session.delete({ sessionID });
+  expect(removed.error).toMatchObject({ message: "Cloud engine registration is no longer active." });
   const prompted = await client.session.promptAsync({ sessionID, model, parts: [{ type: "text", text: "Hello" }] });
   const created = await client.session.create({ title: "Plan" });
   expect(prompted.error).toMatchObject({ message: "Cloud engine registration is no longer active." });

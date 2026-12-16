@@ -51,6 +51,7 @@ test("the real cell steers in place and drains its queue after restart, Stop and
   assert.deepEqual(await request(sendPath, 202, second), { queued: true, messageId: second.id, position: 1 })
   assert.deepEqual(await request(sendPath, 202, third), { queued: true, messageId: third.id, position: 2 })
   await request(sendPath, 202, dropped)
+  await request(session, 409, undefined, "DELETE", true)
   assert.deepEqual((await request(`${session}/inbox`, 200)).data.map(item => item.id), [second.id, third.id, dropped.id])
   assert.equal((await request(sendPath, 409, { id: "msg_legacy", text: "Legacy caller" })).error, "cloud_run_busy")
   await request(`${session}/inbox/${dropped.id}`, 204, undefined, "DELETE", true)
@@ -100,5 +101,11 @@ test("the real cell steers in place and drains its queue after restart, Stop and
   await finish("msg_keep", "completed")
   const afterStop = (await request(`${session}/message?limit=100&order=asc`, 200)).data
   assert.ok(!afterStop.some(item => item.id === "msg_withdraw"))
-
+  await request(session, 404, undefined, "DELETE")
+  await request(session, 204, undefined, "DELETE", true)
+  await host.restart()
+  await request(session, 404, undefined, "GET", true)
+  await request(`/runs/${sessionId}`, 404)
+  await request("/api/session", 409, { id: sessionId, title: "Delayed create retry" })
+  await request(sendPath, 404, second)
 })

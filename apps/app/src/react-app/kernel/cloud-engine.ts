@@ -91,7 +91,7 @@ export function registerCloudEngine(input: {
   engineFetches.set(key, {
     fetch: cloudFetch,
     abort,
-    operations: den ? createCloudEngineOperations({ client: den, orgId, assertActive }) : null,
+    operations: den ? createCloudEngineOperations({ client: den, orgId, assertActive, baseUrl: key, cloudFetch }) : null,
   });
   previous?.abort.abort();
   return () => {

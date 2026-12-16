@@ -116,8 +116,11 @@ test("the managed Cloud sandbox starts on demand and its files outlive the guest
   t.diagnostic("e) A shell command wrote /shared/x.txt by absolute path; the read tool saw it, and it survived another guest replacement.")
 
   requireStatus(await first.file("/etc/passwd", selected.revision), 403, "refuse a path outside /shared")
+  requireStatus(await request("DELETE", `${chats}/engine/opencode2/api/session/${first.sessionId}`), 204, "delete the first chat")
+  requireStatus(await first.file(notePath, selected.revision), 404, "the deleted chat cannot read the workspace")
+  assert.deepEqual(requireStatus(await second.file(notePath, secondSelection.revision), 200, "the second chat keeps the file"), { path: notePath, content: note })
   requireStatus(await den.setFeature(orgId, "cloudChats", false), 200, "turn Cloud chats off")
   const off = await request("GET", `${chats}/computers`)
   assert.ok([403, 404].includes(off.status), "With Cloud chats off the Computer list must not be reachable")
-  assert.ok([403, 404].includes((await first.file(notePath, selected.revision)).status), "With Cloud chats off the Cloud sandbox must not be reachable")
+  assert.ok([403, 404].includes((await second.file(notePath, secondSelection.revision)).status), "With Cloud chats off the Cloud sandbox must not be reachable")
 })

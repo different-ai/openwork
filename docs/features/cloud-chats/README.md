@@ -18,7 +18,9 @@ The chat reads history, status, questions and approvals through Desktop's OpenCo
 | --- | --- |
 | Read | session, session list, messages, active status, inbox, permissions, forms, models, running jobs |
 | Live updates | `GET /api/event`. Only `session.*`, `permission.*`, `form.*` and `server.connected` events pass. Private prompt context is removed. At most eight streams per member, each closed after four minutes |
-| Change | rename and archive (`PATCH` title or archived only), fork, chat-only revert and restore, stop, question and one-time approval replies, model |
+| Change | rename and archive (`PATCH` title or archived only), delete an idle root chat, fork, chat-only revert and restore, stop, question and one-time approval replies, model |
+
+**Delete session** removes the selected Cloud chat and its messages. Finish or stop the task and clear queued messages first. Forks and files saved on the Computer stay available. A delayed create request cannot reopen a deleted chat.
 
 Everything else returns 404, including config, credentials, plugins, terminals, shell and arbitrary metadata.
 

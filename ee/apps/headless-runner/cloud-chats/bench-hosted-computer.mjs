@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { mkdtemp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { button, eventually, routePattern, withChrome } from './bench-hosted-browser.mjs'
+import { button, eventually, menuItem, routePattern, withChrome } from './bench-hosted-browser.mjs'
 import { registeredTestNote } from './local-registered.mjs'
 import { startLocalCloud } from './local.mjs'
 
@@ -80,6 +80,7 @@ try {
     await ui.reply(registeredTestNote, 40_000)
     await ui.waitIdle()
     assert.notEqual(await ui.path(), path)
+    const secondId = (await ui.path()).split('/').at(-1)
     assert.equal(traffic.sends.length, 2)
     await ui.clickCss(picker)
     await ui.clickCss('[data-computer-id="studio"]')
@@ -90,8 +91,22 @@ try {
     await cloud.bridge.setOnline('studio', true)
     await ui.reload()
     await eventually('the restored preference after reload', () => selected('studio'))
+    const secondRow = `[data-sidebar-session-id="${secondId}"]`
+    await eventually('the second chat', () => ui.has(secondRow))
+    await ui.hover(secondRow)
+    await ui.clickCss(`[data-testid="session-actions-${secondId}"]`)
+    await ui.click(menuItem('Delete session'))
+    await ui.see('Delete session?')
+    await ui.click(button('Delete'))
+    await eventually('the deleted chat to leave the sidebar', async () => !await ui.has(secondRow))
+    await ui.reload()
+    await eventually('the preferred Computer after deleting a chat', () => selected('studio'))
+    await ui.clickCss(`[data-sidebar-session-id="${path.split('/').at(-1)}"] button[data-session-row-layout]`)
+    await ui.reply(registeredTestNote)
+    assert.equal(await ui.path(), path)
+    assert.ok(!await ui.has(secondRow))
     assert.equal(traffic.sends.length, 2)
-    console.log('HOSTED_COMPUTER stable first send, saved selection, second read, offline fallback and reload passed')
+    console.log('HOSTED_COMPUTER stable first send, saved selection, second read, offline fallback, delete and reload passed')
   })
 } finally {
   await cloud.close()
