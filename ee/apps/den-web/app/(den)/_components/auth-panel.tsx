@@ -1226,6 +1226,17 @@ export function AuthPanel({
     );
   }
 
+  if (isPasswordResetRequest && isSingleOrgMode && runtimeConfig.contactAdminForPasswordReset) {
+    return (
+      <div className={shellClass("gap-4 sm:gap-5", "p-5 sm:p-6 md:p-7")}>
+        <p className="den-copy" role="status">This workspace doesn't send email. Contact your workspace administrator to reset your password.</p>
+        <button type="button" className="den-button-secondary w-full" onClick={() => switchMode("sign-in")}>
+          Back to sign in
+        </button>
+      </div>
+    );
+  }
+
   return (
     <div className={shellClass("gap-4 sm:gap-5", "p-5 sm:p-6 md:p-7")}>
       {!hideIntro ? (

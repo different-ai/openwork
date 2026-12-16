@@ -24,6 +24,7 @@ import { automationAvailabilityFor, headlessAutomationsConfigured } from "../../
 import { cloudComputerSizeMachines } from "../../workers/cloud-runtime.js"
 import { cachedOrganizationServiceReadiness } from "../../service-readiness-runtime.js"
 import { canManageDeploymentServices, isAdminRouteUserId } from "../../middleware/admin.js"
+import { withoutRecoveryEmail } from "../../member-password-recovery.js"
 import { findEnterpriseAuthRequirementForEmailDomain, resolveNonSsoSignInMethodForEmail } from "../../enterprise-auth-requirement.js"
 import { findDomainSsoRequirement, sessionCanRequireOrganizationSso, ssoSignInUrl } from "../../organization-sso-access.js"
 import { organizationRequiresSsoSession } from "@openwork-ee/den-sso"
@@ -118,6 +119,7 @@ const SSO_RESOLVE_DOMAIN_MISS_RATE_LIMIT_MAX = 30
 
 const singleOrgSsoStatusResponseSchema = z.object({
   configured: z.boolean(),
+  contactAdminForPasswordReset: z.boolean().optional(),
   organizationSlug: z.string(),
   signInPath: z.string(),
   signInUrl: z.string().url(),
@@ -623,6 +625,7 @@ export function registerOrgCoreRoutes<T extends { Variables: OrgRouteVariables }
       const status = await getSingletonSsoStatus()
       return c.json({
         configured: env.orgMode === "single_org" && status.configured,
+        ...(withoutRecoveryEmail() ? { contactAdminForPasswordReset: true } : {}),
         organizationSlug: status.organizationSlug,
         signInPath: status.signInPath,
         signInUrl: new URL(status.signInPath, env.betterAuthTrustedOrigins[0] ?? env.betterAuthUrl).toString(),

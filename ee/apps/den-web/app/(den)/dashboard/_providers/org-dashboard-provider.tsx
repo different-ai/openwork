@@ -80,6 +80,7 @@ type OrgDashboardContextValue = {
   startSeatCheckout: () => Promise<void>;
   cancelInvitation: (invitationId: string) => Promise<void>;
   getInvitationLink: (invitationId: string) => Promise<string>;
+  createPasswordResetLink: (memberId: string) => Promise<string>;
   updateMemberRole: (memberId: string, role: string) => Promise<void>;
   removeMember: (memberId: string) => Promise<void>;
   setMemberOpenWorkWeb: (memberId: string, enabled: boolean) => Promise<void>;
@@ -945,6 +946,26 @@ export function OrgDashboardProvider({
     return result.inviteLink;
   }
 
+  async function createPasswordResetLink(memberId: string): Promise<string> {
+    let link = "";
+    await runReauthableAction("member-password-reset", async () => {
+      ensureActiveOrganizationSelected();
+      const { response, payload } = await requestJson(
+        `/v1/members/${encodeURIComponent(memberId)}/password-reset`,
+        { method: "POST", cache: "no-store" },
+        12000,
+      );
+      if (!response.ok) throw getRequestError(payload, response, "Could not create a reset link. Try again.");
+      if (!payload || typeof payload !== "object" || !("token" in payload) || typeof payload.token !== "string" || !payload.token) {
+        throw new Error("No reset link was returned. Try again.");
+      }
+      const url = new URL("/reset-password", window.location.origin);
+      url.hash = new URLSearchParams({ reset: payload.token }).toString();
+      link = url.toString();
+    });
+    return link;
+  }
+
   async function updateMemberRole(memberId: string, role: string) {
     if (!getCurrentAccess().canManageRoles) {
       throw new Error("You don't have permission to change member roles.");
@@ -1178,6 +1199,7 @@ export function OrgDashboardProvider({
     startSeatCheckout,
     cancelInvitation,
     getInvitationLink,
+    createPasswordResetLink,
     updateMemberRole,
     removeMember,
     setMemberOpenWorkWeb,
