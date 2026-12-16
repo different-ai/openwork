@@ -7,7 +7,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { DenButton, buttonVariants } from "../../_components/ui/button";
 import { DenSkeleton } from "../../_components/ui/skeleton";
 import { DenSwitch } from "../../_components/ui/switch";
-import { TRACK_USAGE_COSTS_LABEL } from "./truefoundry-provider-data";
+import { TRACK_USAGE_COSTS_LABEL, trueFoundryPickedModels } from "./truefoundry-provider-data";
 
 export function UsageCostsSetting({ checked, disabled, onChange }: { checked: boolean; disabled: boolean; onChange: (checked: boolean) => void }) {
   return (
@@ -75,7 +75,7 @@ function OpenWorkLimitImpact({ limits, disableTracking }: { limits: GatewayTrueF
 }
 
 export function TrueFoundryBudgetSettings({ status, disabled, onTrackCosts, onSetAuthority, checkBudgets }: {
-  status: Pick<GatewayTrueFoundryStatus, "budgetAuthority" | "trackUsageCosts" | "activeOpenWorkLimits"> & Pick<Partial<GatewayTrueFoundryStatus>, "controlPlaneUrl">;
+  status: Pick<GatewayTrueFoundryStatus, "budgetAuthority" | "trackUsageCosts" | "activeOpenWorkLimits" | "availableModels" | "selectedModelIds" | "pricingCoverage" | "discoveryWarning"> & Pick<Partial<GatewayTrueFoundryStatus>, "controlPlaneUrl">;
   disabled: boolean;
   onTrackCosts: (checked: boolean, acknowledged: boolean) => void;
   onSetAuthority: (authority: BudgetAuthority) => void;
@@ -85,6 +85,12 @@ export function TrueFoundryBudgetSettings({ status, disabled, onTrackCosts, onSe
   const cancelBudgetRef = useRef<HTMLButtonElement | null>(null);
   const authorityName = useId();
   const [presence, setPresence] = useState<TrueFoundryBudgetPresence | null>(null);
+  const selected = new Set(trueFoundryPickedModels(status));
+  const coverage = status.pricingCoverage?.filter(({ modelId }) => selected.has(modelId));
+  const priced = coverage?.filter((entry) => entry.status === "priced").length ?? 0;
+  const unpriced = (coverage?.length ?? 0) - priced;
+  const showCoverage = unpriced > 0 || (status.discoveryWarning && priced > 0 && priced === selected.size);
+  const hasOpenWorkShortfall = unpriced > 0 && status.budgetAuthority === "openwork";
   useEffect(() => {
     if (confirmation !== "provider") return;
     const request = new AbortController();
@@ -96,7 +102,7 @@ export function TrueFoundryBudgetSettings({ status, disabled, onTrackCosts, onSe
     return () => request.abort();
   }, [confirmation, checkBudgets]);
   return <>
-    <fieldset id="truefoundry-budget-enforcement" tabIndex={-1} className="mt-5 border-t border-gray-100 pt-3" disabled={disabled}>
+    <fieldset className="mt-5 border-t border-gray-100 pt-3" disabled={disabled}>
       <legend className="text-[13px] font-medium text-gray-900">Cost tracking &amp; budget enforcement</legend>
       <UsageCostsSetting checked={status.trackUsageCosts} disabled={disabled} onChange={(checked) => {
         if (!checked && status.budgetAuthority === "openwork" && (status.activeOpenWorkLimits.provider || status.activeOpenWorkLimits.organization)) setConfirmation("disable-tracking");
@@ -118,6 +124,13 @@ export function TrueFoundryBudgetSettings({ status, disabled, onTrackCosts, onSe
       {status.budgetAuthority === "provider"
         ? <p className="text-[12px] text-gray-500">Excluded from OpenWork limits.</p>
         : !status.trackUsageCosts ? <p className="text-[12px] text-gray-500">OpenWork limits require cost tracking to be turned on.</p> : null}
+      {showCoverage || status.discoveryWarning ? <div role="status" className="space-y-1 text-[12px] leading-5 text-gray-600">
+        {showCoverage ? <p className="text-[13px]">
+          <strong className="font-medium text-gray-900">{priced} of {selected.size} {selected.size === 1 ? "selected model has" : "selected models have"} an upfront price.</strong>
+          {hasOpenWorkShortfall ? " Models without an upfront price cannot run under hard OpenWork limits." : null}
+        </p> : null}
+        {status.discoveryWarning ? <p>{status.discoveryWarning}{hasOpenWorkShortfall ? " Or select Provider budgets (TrueFoundry) above." : null}</p> : null}
+      </div> : null}
     </fieldset>
     <AlertDialog.Root open={confirmation !== null} onOpenChange={(open) => { if (!open) setConfirmation(null); }}>
       <AlertDialog.Portal>

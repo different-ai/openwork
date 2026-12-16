@@ -40,36 +40,6 @@ function Mark() {
   return <DenBrandMark name="TrueFoundry" serviceUrl={TRUEFOUNDRY_DOC_URL} className="h-8 w-8 rounded-[8px]" imageClassName="h-4 w-4" />;
 }
 
-export function TrueFoundrySyncFeedback({ status, notice }: { status: GatewayTrueFoundryStatus | null | undefined; notice: string | null }) {
-  const selected = new Set(status ? trueFoundryPickedModels(status) : []);
-  const coverage = status?.pricingCoverage?.filter(({ modelId }) => selected.has(modelId));
-  const priced = coverage?.filter((entry) => entry.status === "priced").length ?? 0;
-  const incomplete = coverage?.some((entry) => entry.status !== "priced");
-  const showCoverage = incomplete || (status?.discoveryWarning && priced > 0 && priced === selected.size);
-  if (!notice && !status?.discoveryWarning && !incomplete) return null;
-
-  return <div className="mt-4 space-y-1 border-t border-gray-100 py-2 text-[13px] leading-5 text-gray-600">
-    <div role="status" className="space-y-1">
-      {showCoverage || notice ? <p>
-        {showCoverage ? <><strong className="font-medium text-gray-900">{priced} of {selected.size} {selected.size === 1 ? "selected model has" : "selected models have"} an upfront price.</strong>
-          {incomplete && status?.trackUsageCosts && status.budgetAuthority === "openwork"
-            ? " Models without an upfront price cannot run under hard OpenWork limits." : null}</> : null}
-        {notice ? <>{showCoverage ? " " : null}{notice}</> : null}
-      </p> : null}
-      {status?.discoveryWarning ? <p>{status.discoveryWarning}
-        {incomplete ? <>{" "}<a href="#truefoundry-budget-enforcement" className="inline-block rounded-sm text-gray-900 underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--dls-text-secondary)]" onClick={(event) => {
-          if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-          const target = document.getElementById("truefoundry-budget-enforcement");
-          if (!target) return;
-          event.preventDefault();
-          target.focus({ preventScroll: true });
-          target.scrollIntoView({ behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth", block: "nearest" });
-        }}>Review provider budgets</a></> : null}
-      </p> : null}
-    </div>
-  </div>;
-}
-
 export function TrueFoundryPricingRows({ status }: { status: GatewayTrueFoundryStatus }) {
   const coverage = status.pricingCoverage;
   if (!coverage?.length) return coverage ? null : <p className="border-t border-gray-100 py-2 text-[12px] text-gray-500">Model prices unavailable. Sync to check prices.</p>;
@@ -364,7 +334,7 @@ export function TrueFoundryProviderScreen({ provider, reload, embedded = false }
       {error ? <DenNotice tone="error" message={error} className="mt-4" /> : null}
       {!error && status?.lastSyncError ? <DenNotice tone="error" message={`Last sync failed: ${status.lastSyncError} Fix the key or address, then sync again.`} className="mt-4" /> : null}
 
-      <TrueFoundrySyncFeedback status={status} notice={notice} />
+      {notice ? <p role="status" className="mt-4 text-[13px] leading-5 text-gray-600">{notice}</p> : null}
 
       {status ? (
         <section className={`${CARD} mt-5`} aria-labelledby="truefoundry-status-heading">

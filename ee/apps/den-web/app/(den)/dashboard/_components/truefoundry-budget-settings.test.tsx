@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
-import type { GatewayTrueFoundryOpenWorkLimits, TrueFoundryBudgetPresence } from "@openwork/types/den/gateway";
+import type { GatewayTrueFoundryOpenWorkLimits, GatewayTrueFoundryStatus, TrueFoundryBudgetPresence } from "@openwork/types/den/gateway";
 import type { BudgetAuthority } from "@openwork/types/den/inference";
 import { act } from "react";
 
@@ -21,7 +21,8 @@ const namedLimits: GatewayTrueFoundryOpenWorkLimits = { provider: true, organiza
 ] };
 
 async function mountedBudget(authority: BudgetAuthority, tracking: boolean, activeOpenWorkLimits = namedLimits,
-  result: TrueFoundryBudgetPresence = { status: "checked", enforce: 0, audit: 2, soft_enforce: 0 }) {
+  result: TrueFoundryBudgetPresence = { status: "checked", enforce: 0, audit: 2, soft_enforce: 0 },
+  pricing?: Pick<GatewayTrueFoundryStatus, "availableModels" | "selectedModelIds" | "pricingCoverage" | "discoveryWarning">) {
   const [{ createRoot }, { TrueFoundryBudgetSettings }] = await Promise.all([import("react-dom/client"), import("./truefoundry-budget-settings")]);
   const changed: BudgetAuthority[] = [];
   const trackingChanges: boolean[] = [];
@@ -30,7 +31,7 @@ async function mountedBudget(authority: BudgetAuthority, tracking: boolean, acti
   document.body.append(container);
   const root = createRoot(container);
   await act(async () => root.render(<TrueFoundryBudgetSettings status={{ budgetAuthority: authority, trackUsageCosts: tracking,
-    activeOpenWorkLimits, controlPlaneUrl: "https://provider.example.test" }} disabled={false}
+    activeOpenWorkLimits, controlPlaneUrl: "https://provider.example.test", availableModels: [], selectedModelIds: null, ...pricing }} disabled={false}
     checkBudgets={async (signal) => { checks.push(signal); return result; }}
     onTrackCosts={(checked) => trackingChanges.push(checked)} onSetAuthority={(next) => changed.push(next)} />));
   return { container, changed, trackingChanges, checks, dispose: async () => { await act(async () => root.unmount()); container.remove(); } };
@@ -47,6 +48,36 @@ async function chooseAuthority(value: string) {
   assert.ok(option);
   await act(async () => option.click());
 }
+
+test("price coverage only counts selected models with a known upfront price", async () => {
+  const screen = await mountedBudget("openwork", true, namedLimits, undefined, {
+    availableModels: ["cached", "varies", "not-selected"].map((id) => ({ id, name: id })),
+    selectedModelIds: ["cached", "varies"],
+    pricingCoverage: [
+      { modelId: "cached", status: "priced", source: "public_catalog", freshness: "cached", reason: null },
+      { modelId: "varies", status: "target_dependent", source: "mixed", freshness: "current", reason: "different_rates" },
+      { modelId: "not-selected", status: "priced", source: "public_catalog", freshness: "current", reason: null },
+    ],
+  });
+  try {
+    const budget = byText(screen.container, "legend", "Cost tracking & budget enforcement").parentElement;
+    assert.ok(budget);
+    assert.equal(budget.querySelector('[role="status"]')?.textContent,
+      "1 of 2 selected models have an upfront price. Models without an upfront price cannot run under hard OpenWork limits.");
+  } finally { await screen.dispose(); }
+});
+
+test("403 without pricing data does not report a known shortfall", async () => {
+  const screen = await mountedBudget("openwork", true, namedLimits, undefined, {
+    availableModels: [{ id: "model", name: "Model" }], selectedModelIds: null,
+    discoveryWarning: "TrueFoundry denied model integration reads (403).",
+  });
+  try {
+    const budget = byText(screen.container, "legend", "Cost tracking & budget enforcement").parentElement;
+    assert.ok(budget);
+    assert.equal(budget.querySelector('[role="status"]')?.textContent, "TrueFoundry denied model integration reads (403).");
+  } finally { await screen.dispose(); }
+});
 
 test("provider delegation waits for explicit confirmation and names the OpenWork limits it bypasses", async () => {
   const screen = await mountedBudget("openwork", true);
