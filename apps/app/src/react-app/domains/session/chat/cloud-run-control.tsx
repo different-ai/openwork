@@ -14,6 +14,7 @@ import { usePendingComputerStore } from "../surface/composer/pending-computer-st
 import { useRemoteHelperScope } from "../remote-threads/use-remote-helper-scope";
 import { useCloudChatAccess, useDesktopFeature } from "../status/use-desktop-feature";
 import { cloudEngineScope } from "@/react-app/kernel/cloud-engine";
+import { cloudComputerDirectory, newChatComputer } from "./cloud-computer-preference";
 
 export type CloudRunComputerChoice = { id: string; label: string; registered?: true };
 
@@ -60,22 +61,16 @@ export function CloudRunComputerPicker({ client, org, scope, selected, busy, onS
   workspace?: boolean;
   onSelect: (computer: CloudRunComputerChoice | null) => void;
 }) {
-  const directory = useQuery({
-    queryKey: ["den", "cloud-chat-computers", org, scope],
-    queryFn: ({ signal }) => client.listCloudChatComputers(org, signal),
-    retry: false,
-    networkMode: "always",
-    gcTime: 0,
-  });
+  const directory = useQuery(cloudComputerDirectory(client, org, scope));
   const computers = directory.isError ? [] : directory.data?.computers ?? [];
-  const fallback = selected === undefined ? computers.find(row => row.id === "managed" && row.kind === "cloud_sandbox" && row.online) : undefined;
+  const fallback = selected === undefined ? newChatComputer(computers, scope) : undefined;
   const current = fallback ?? computers.find(computer => computer.id === selected?.id);
   const status = selected?.registered ? "Remote session" : selected && (directory.isError || (!directory.isFetching && !current)) ? "Unavailable"
     : current?.online === false ? "Offline" : null;
   return <CloudComputerControl client={client} org={org} scope={scope} computers={computers}
     selectedId={selected?.registered ? `registered:${selected.id}` : selected?.id ?? fallback?.id ?? null} label={selected?.label ?? fallback?.label ?? "No computer"} status={status}
     onRegistered={workspace ? undefined : target => { if (!busy) onSelect(target); }}
-    loading={directory.isPending} pending={busy} lockedReason={busy ? "Wait for this message to send before changing computers." : null}
+    loading={directory.isPending} pending={false} lockedReason={busy ? "Wait for this message to send before changing computers." : null}
     error={directory.isError ? "Couldn’t verify the available computers." : null}
     refresh={() => { if (!directory.isFetching) void directory.refetch(); }}
     clear={() => { if (!busy) onSelect(null); }}

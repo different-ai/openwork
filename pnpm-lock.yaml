@@ -208,9 +208,6 @@ importers:
       '@openwork/workbook':
         specifier: workspace:*
         version: link:../../packages/workbook
-      '@paper-design/shaders-react':
-        specifier: 0.0.72
-        version: 0.0.72(@types/react@19.2.14)(react@19.2.8)
       '@pierre/diffs':
         specifier: 1.3.5
         version: 1.3.5(@shikijs/themes@4.0.2)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)

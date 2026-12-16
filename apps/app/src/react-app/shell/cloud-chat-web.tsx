@@ -240,7 +240,7 @@ function NewWebChat({ org, scope, client, onOpen }: { org: string; scope: string
               async send(turn) {
                 if (computer && (!computers.resolved || !computers.enabled)) throw new Error("Couldn’t verify computer access. Try again.")
                 setSending(true)
-                try { await cloud.start({ ...turn, computerId: computer?.id ?? null, noComputer: computer === null, ...(computer?.registered === true ? { registered: true } : {}) }) }
+                try { await cloud.start({ ...turn, computerId: computer?.id ?? null, noComputer: computer === null, ...(computer?.registered === true ? { registered: true } : {}) }, computers.resolved && computers.enabled) }
                 finally { setSending(false) }
               },
             }} />

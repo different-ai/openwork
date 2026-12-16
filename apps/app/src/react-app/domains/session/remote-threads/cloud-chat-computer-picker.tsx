@@ -3,6 +3,7 @@ import { DenApiError, type DenClient } from "@/app/lib/den"
 import { useCloudChatAccess, useDesktopFeature } from "../status/use-desktop-feature"
 import { CloudComputerControl, type CloudDirectoryClient } from "../surface/composer/cloud-computer-control"
 import { useRemoteHelperScope } from "./use-remote-helper-scope"
+import { cloudComputerDirectory, rememberCloudComputer } from "../chat/cloud-computer-preference"
 
 type PickerProps = { sessionId: string; busy: boolean; unreachable: boolean }
 type PickerClient = CloudDirectoryClient & Pick<DenClient, "getCloudChatBinding" | "setCloudChatBinding">
@@ -69,29 +70,24 @@ export function CloudChatComputerMenu({ client, org, scope, sessionId, binding, 
   binding: ReturnType<typeof useCloudChatBinding>
 }) {
   const cache = useQueryClient()
-  const directoryKey = ["den", "cloud-chat-computers", org, scope]
+  const options = cloudComputerDirectory(client, org, scope)
   const bindingKey = bindingKeyFor(org, scope, sessionId)
-  const directory = useQuery({
-    queryKey: directoryKey,
-    queryFn: ({ signal }) => client.listCloudChatComputers(org, signal),
-    retry: false,
-    networkMode: "always",
-    gcTime: 0,
-  })
+  const directory = useQuery(options)
   const refresh = () => Promise.all([directory.refetch(), binding.refetch()])
   const change = useMutation({
     mutationKey: changeKeyFor(org, scope, sessionId),
     mutationFn: (selection: { computerId: string | null; revision: string | null }) => client.setCloudChatBinding(org, sessionId, selection),
     retry: false,
     networkMode: "always",
-    onSettled: async (saved) => {
+    onSettled: async (saved, _error, requested) => {
       if (saved) {
+        if (saved.revision && saved.computerId === requested.computerId) rememberCloudComputer(scope, saved.computerId)
         await cache.cancelQueries({ queryKey: bindingKey, exact: true })
         cache.setQueryData(bindingKey, saved)
       }
       await Promise.all([
         cache.invalidateQueries({ queryKey: bindingKey, exact: true }),
-        cache.invalidateQueries({ queryKey: directoryKey, exact: true }),
+        cache.invalidateQueries({ queryKey: options.queryKey, exact: true }),
       ])
     },
   })

@@ -36,7 +36,7 @@ Desktop and Web use Den's chat directory and the same native session ID. Den aut
 
 ![Desktop and Web showing the same Cloud chat after a send from each window](./paired-sync.png)
 
-In **New session**, choose **Run in Cloud** instead of **This device**. The same editor handles the first message, follow-ups, split view and Web. **No computer** is the default unless the deployment offers the [Cloud sandbox](#the-default-computer). On Web, choose **New session** to start without naming a chat first. After acceptance you can close Desktop and continue on Web.
+In **New session**, choose **Run in Cloud** instead of **This device**. The same editor handles the first message, follow-ups, split view and Web. The [Computer menu](#choose-a-computer-before-the-first-task) shows where tools will run. On Web, choose **New session** to start without naming a chat first. After acceptance you can close Desktop and continue on Web.
 
 Attach files with the plus menu, paste or drop. Files stay in the draft until send. A workspace file picked with `@` needs confirmation before its contents leave the workspace. Typing a path in plain text grants no access. Each turn accepts up to 20 files totaling 20 MiB. Files belong to the private chat, not to a Computer. Click a file in the transcript to download the original after reopening the chat. Large files are stored in chunks and the model receives a bounded preview where available. Word, PowerPoint, Excel and text-based PDF previews are not full document editors. Binary and image understanding depends on the selected model.
 
@@ -66,7 +66,7 @@ Open the Computer picker in the top bar before sending. On a new chat, choose **
 
 Native remote sessions run the conversation on a remote target. A Cloud chat stays in workerd and delegates only approved tool calls. Signing in to a VM or seeing it in the device list does not grant access to its files or make it a Cloud chat target. **No computer** does not fall back to **This device**.
 
-Choose your existing Cloud workspace to use its files. Listing it leaves it asleep. The first tool request wakes it. Changing the computer keeps the same conversation.
+New chats default to **Cloud sandbox** or, if it isn't offered, your available Cloud workspace. Listing the workspace leaves it asleep. The first tool request wakes it. Changing the computer keeps the same conversation.
 
 ![A local Cloud chat writing and reading a file on the selected test workspace](./selected-workspace.png)
 
@@ -212,11 +212,13 @@ node --conditions=development --import tsx --test --test-concurrency=1 "$C/sync-
 
 ### Choose a Computer before the first task
 
-In the Cloud workspace, open **New session** and use the Computer menu in the top bar before sending. The default is **Cloud sandbox** when available. Choose **No computer** to turn off computer tools. If the selection cannot be confirmed, the message stays unsent.
+In the Cloud workspace, open **New session** and use the Computer menu in the top bar. Once confirmed, your choice becomes the preference for new chats in this browser, for this account and organization. If that Computer is offline or no longer available, a new chat uses Cloud when available. An existing chat or a Computer you explicitly picked for this draft never switches automatically. If the selection cannot be confirmed, the message stays unsent. Choose **No computer** to turn off computer tools for this chat and clear the preference.
 
 ![The Computer menu on a new Cloud session with an unsent draft](./first-task-computer.png)
 
-From `apps/server` on a sandbox-capable Apple silicon Mac with Chrome and the local prerequisites above, run `node --conditions=development --import tsx ../../ee/apps/headless-runner/cloud-chats/bench-hosted-computer.mjs`. The proof selects a registered runner instead of the managed sandbox, checks its private note in the first reply, then reloads and verifies the same chat, selection and single send.
+Press Enter to see the [first message](./first-send-pending.png). It stays in place as [the reply arrives](./first-send-reply.png). If the selected Computer [goes offline before sending](./first-send-offline.png), choose an available Computer beside the message and click **Retry**.
+
+From `apps/server` on a sandbox-capable Apple silicon Mac with Chrome and the local prerequisites above, run `node --conditions=development --import tsx ../../ee/apps/headless-runner/cloud-chats/bench-hosted-computer.mjs`. The proof checks the first message stays in place through a delayed send, reads a registered runner's private note, reloads, then checks the next chat uses that runner. It takes a preferred Computer offline and checks Cloud fallback and recovery.
 
 ### Verify execution on two Computers
 
@@ -266,15 +268,17 @@ Calls for one workspace run one at a time. The workspace key is a parameter of t
 
 ### The default Computer
 
-Where the directory offers the Cloud sandbox, a chat that has never chosen a Computer uses it. The picker shows **Cloud sandbox** with a cloud icon as the current choice.
+The new chat picker checks the signed-in member's available Computers. It uses a confirmed preference first, then the managed Cloud sandbox, then the member's Cloud workspace. The client binds a workspace or preferred non-managed Computer before sending. It never chooses a registered VM or desktop without a prior choice.
+
+For a chat with no saved selection, the worker can adopt only the managed Cloud sandbox:
 
 * A chat-only turn selects nothing and creates no guest.
 * The first tool call selects the Cloud sandbox for the chat. The selection is stored with a fresh revision under the same lock and transaction as a manual choice, and the running turn's entry in **Run history** records it.
 * A send that still carries "never chosen" is accepted while the stored selection is that automatic default, so a window that has not refreshed yet does not fail. Any manual choice ends this allowance.
 * Choosing another Computer wins. Choosing **No computer** on purpose stores an empty selection with a revision, keeps tools off and is never replaced by the default.
-* Without a Cloud sandbox in the directory nothing changes: **No computer** stays the default and a tool call reports that no computer is selected.
+* With no managed sandbox, an existing unbound chat stays on **No computer** until you choose a Computer.
 
-The approval menu appears once the chat has a selection, so on a new chat it shows after the first tool call. A file opened before the window has seen the new selection asks for it first.
+The approval menu appears once the chat has a selection. A file opened before the window has seen the new selection asks for it first.
 
 ### Guest image
 

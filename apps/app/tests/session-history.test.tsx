@@ -13,7 +13,7 @@ import { flushSessionScrollState, readPersistedSessionScrollState, sessionScroll
 import { getReactQueryClient } from "../src/react-app/infra/query-client";
 import { __applySessionSyncEventForTest, __createWorkspaceSessionSyncForTest, applySessionRevert, applySessionUnrevert, seedSessionState, sessionHistoryCredential, sessionMetadataKey, snapshotKey, trackWorkspaceSessionSync, transcriptKey } from "../src/react-app/domains/session/sync/session-sync";
 import type { OpencodeEvent } from "../src/app/types";
-import { deriveRenderedSessionMessages, type LatestSessionHistory } from "../src/react-app/domains/session/surface/session-render-state";
+import { applyHistorySourceChanges, deriveRenderedSessionMessages, type LatestSessionHistory } from "../src/react-app/domains/session/surface/session-render-state";
 import { snapshotToUIMessages } from "../src/react-app/domains/session/sync/usechat-adapter";
 import { resolveForkBoundaryId } from "../src/react-app/domains/session/sync/transcript-reconcile";
 import { resolveAdmissionOutcome } from "../src/react-app/domains/session/surface/session-admission-outcome";
@@ -28,6 +28,14 @@ Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
 const frames = new Map<number, FrameRequestCallback>();
 const cleanups: (() => Promise<void>)[] = [];
 let frameId = 0;
+
+test("a late inbox delivery stays above the reply without rolling back streamed text", () => {
+  const reply: UIMessage = { id: "reply", role: "assistant", parts: [] };
+  const streamed: UIMessage = { ...reply, parts: [{ type: "text", text: "Done" }] };
+  const prompt: UIMessage = { id: "prompt", role: "user", parts: [{ type: "text", text: "Go" }] };
+  const result = applyHistorySourceChanges({ messages: [streamed], source: [reply] }, [prompt, reply]);
+  expect(result.messages).toEqual([prompt, streamed]);
+});
 
 beforeEach(() => {
   Reflect.deleteProperty(globalThis, "__owReactQueryClient");
