@@ -47,10 +47,11 @@ const nativeRouteSessionList: RouteSessionListTransport = async ({ endpoint, lim
   return client.session.list({ limit });
 };
 
+const v2RouteClient = (endpoint: ResolvedWorkspaceEndpoint) =>
+  createClientV2(`${endpoint.mountedBaseUrl}/opencode2`, undefined, { token: endpoint.token });
+
 export const v2RouteSessionList: RouteSessionListTransport = async ({ endpoint, limit, cursor }) =>
-  createClientV2(`${endpoint.mountedBaseUrl}/opencode2`, undefined, {
-    token: endpoint.token,
-  }).listSessionsPage({ limit, cursor });
+  v2RouteClient(endpoint).listSessionsPage({ limit, cursor });
 
 export async function routeSessionEndpoint(endpoint: ResolvedWorkspaceEndpoint): Promise<ResolvedWorkspaceEndpoint> {
   if (!endpoint.client) return endpoint;
@@ -101,6 +102,20 @@ export async function listRouteSessions(
   endpoint: ResolvedWorkspaceEndpoint,
   transport: RouteSessionListTransport = nativeRouteSessionList,
 ): Promise<RouteSession[]> {
+  if (transport === v2RouteSessionList && !endpoint.client) {
+    const client = v2RouteClient(endpoint);
+    if (client.archivedSessions === "separate") {
+      const [active, archived] = await Promise.all([
+        listRouteSessionPages(endpoint, transport),
+        listRouteSessionPages(endpoint, ({ limit, cursor }) => client.listSessionsPage({ limit, cursor, archived: true })),
+      ]);
+      return [...new Map([...archived, ...active].map((session) => [session.id, session])).values()];
+    }
+  }
+  return listRouteSessionPages(endpoint, transport);
+}
+
+async function listRouteSessionPages(endpoint: ResolvedWorkspaceEndpoint, transport: RouteSessionListTransport): Promise<RouteSession[]> {
   let limit = 200;
   let cursor: string | undefined;
   const cursors = new Set<string>();

@@ -4,12 +4,14 @@ import { DenApiError, type DenClient } from "../src/app/lib/den";
 import { isPromptAdmissionUnknown, promptAdmissionFailure } from "../src/app/lib/opencode";
 import { createClientV2 } from "../src/app/lib/opencode-v2-adapter";
 import { interruptSessionTurn } from "../src/app/lib/opencode-interruption";
-import { deleteInboxItem, durableInboxKey, inboxComposerItems, restoreUndeliveredInput, verifyPromptAdmission, withdrawDurableInbox } from "../src/react-app/domains/session/sync/durable-inbox";
+import { deleteInboxItem, durableInboxKey, inboxComposerItems, restoreUndeliveredInput, verifyPromptAdmission } from "../src/react-app/domains/session/sync/durable-inbox";
 import { __applySessionSyncEventForTest, __createWorkspaceSessionSyncForTest } from "../src/react-app/domains/session/sync/session-sync";
 import { getReactQueryClient } from "../src/react-app/infra/query-client";
 import { getComposerAttachments, getComposerDraft, restoreFailedComposer, useComposerStateStore, type ComposerSessionState } from "../src/react-app/domains/session/surface/composer-state-store";
 import { CloudChatSendError } from "../src/react-app/kernel/cloud-chat-send";
 import { CLOUD_ENGINE_PATH, registerCloudEngine } from "../src/react-app/kernel/cloud-engine";
+import { listRouteSessions, v2RouteSessionList } from "../src/react-app/shell/route-workspaces";
+import { setSessionArchived } from "../src/app/lib/opencode-session";
 
 const baseUrl = `https://den.example.test${CLOUD_ENGINE_PATH}`;
 const orgId = "org-a";
@@ -28,7 +30,7 @@ afterEach(() => {
   for (const dispose of disposers.splice(0)) dispose();
 });
 
-function cloud(respond: (request: Request) => Response = () => new Response(null, { status: 404 })) {
+function cloud(respond: (request: Request) => Response | Promise<Response> = () => new Response(null, { status: 404 })) {
   const engineRequests: string[] = [];
   Object.defineProperty(globalThis, "fetch", {
     configurable: true,
@@ -354,24 +356,38 @@ test("removing stops at a delete and withdrawing a held item restores local atta
   state.clearSession(sessionID);
 });
 
-test("Stop withdraws queued inputs before interrupting the running turn and does not resend them", async () => {
-  const { client, engineRequests, remoteSessionAction } = cloud((request) => {
+test.each(["atomic", "legacy ignores", "legacy declines", "unconfirmed", "invalid receipt"])("Stop uses the confirmed queue result (%s)", async (mode) => {
+  const interrupt = `POST ${CLOUD_ENGINE_PATH}/api/session/${sessionID}/interrupt`;
+  const deletes = ["msg_first", "msg_held"].map(id => `DELETE ${CLOUD_ENGINE_PATH}/api/session/${sessionID}/inbox/${id}`);
+  const bodies: unknown[] = [];
+  const { client, engineRequests, remoteSessionAction } = cloud(async (request) => {
     const path = new URL(request.url).pathname;
     if (request.method === "DELETE") return new Response(null, { status: 204 });
-    if (path.endsWith("/interrupt")) return Response.json({ data: { interrupted: true } });
+    if (path.endsWith("/interrupt")) {
+      const body = await request.json();
+      bodies.push(body);
+      if (mode === "unconfirmed") throw new Error("Connection dropped");
+      if (mode === "atomic") return Response.json({ interrupted: true, withdrawnInboxIds: ["msg_held"] });
+      if (mode === "invalid receipt") return Response.json({ interrupted: true, withdrawnInboxIds: ["msg_other"] });
+      if (mode === "legacy declines" && bodies.length === 1) return Response.json({ error: "invalid_request" }, { status: 400 });
+      return Response.json({ data: { interrupted: true } });
+    }
     if (path.endsWith("/inbox")) return Response.json({ data: queueEntries });
     if (path.endsWith("/active")) return Response.json({ data: {} });
     if (path.endsWith(`/${sessionID}`)) return Response.json({ data: { id: sessionID, title: "Fixture", time: { created: 1, updated: 1 } } });
     return Response.json({ data: [] });
   });
   const restoredIds: string[] = [];
-  await withdrawDurableInbox(client, sessionID, (items) => restoredIds.push(...items.map(({ id }) => id)));
-  await interruptSessionTurn(baseUrl, client, sessionID);
-  expect(restoredIds).toEqual(["msg_first", "msg_held"]);
+  const pending = interruptSessionTurn(baseUrl, client, sessionID, undefined, {
+    durableInbox: { restore: items => restoredIds.push(...items.map(({ id }) => id)) },
+  });
+  const uncertain = mode === "unconfirmed" || mode === "invalid receipt";
+  if (uncertain) await expect(pending).rejects.toBeInstanceOf(Error);
+  else await pending;
+  expect(bodies).toEqual([{ withdrawInboxIds: ["msg_first", "msg_held"] }, ...(mode === "legacy declines" ? [{}] : [])]);
+  expect(restoredIds).toEqual(uncertain ? [] : mode === "atomic" ? ["msg_held"] : ["msg_first", "msg_held"]);
   expect(engineRequests.filter(request => /^(DELETE|POST) /.test(request))).toEqual([
-    `DELETE ${CLOUD_ENGINE_PATH}/api/session/${sessionID}/inbox/msg_first`,
-    `DELETE ${CLOUD_ENGINE_PATH}/api/session/${sessionID}/inbox/msg_held`,
-    `POST ${CLOUD_ENGINE_PATH}/api/session/${sessionID}/interrupt`,
+    interrupt, ...(mode.startsWith("legacy") ? deletes : []), ...(mode === "legacy declines" ? [interrupt] : []),
   ]);
   expect(remoteSessionAction).not.toHaveBeenCalled();
 });
@@ -384,6 +400,39 @@ test("an unknown queue admission is checked by stable id and absence never trigg
   expect(await verifyPromptAdmission(client, sessionID, "msg_held")).toBe("accepted");
   expect(await verifyPromptAdmission(client, sessionID, "msg_not_seen")).toBe("unknown");
   expect(remoteSessionAction).toHaveBeenCalledTimes(1);
+});
+
+test("Cloud archive and restore preserve archive state and merge both lists without a version probe", async () => {
+  let archived = false;
+  const requests: string[] = [];
+  const archivedAt = 8;
+  const item = () => ({ id: sessionID, version: "unknown", title: "Fixture", time: { created: 1, updated: 8, ...(archived ? { archived: archivedAt } : {}) } });
+  const { client } = cloud(async (request) => {
+    const url = new URL(request.url);
+    const path = url.pathname.slice(CLOUD_ENGINE_PATH.length);
+    requests.push(`${request.method} ${path}${url.search}`);
+    if (path === "/api/info") return Response.json({ data: { version: "unknown" } });
+    if (path === "/api/session") return Response.json({ data: archived === (url.searchParams.get("archived") === "true") ? [item()] : [], cursor: { next: null } });
+    if (request.method === "PATCH") {
+      archived = (await request.json()).archived === true;
+      return Response.json({ data: item() });
+    }
+    return Response.json({ data: item() });
+  });
+  const mountedBaseUrl = baseUrl.replace(/\/opencode2$/, "");
+  const endpoint = { baseUrl: mountedBaseUrl, token: "fixture", workspaceId: "cloud:fixture", client: null, mountedBaseUrl, opencodeBaseUrl: baseUrl };
+  expect((await setSessionArchived(client, sessionID, true)).time.archived).toBe(archivedAt);
+  expect((await client.session.get({ sessionID })).data?.time.archived).toBe(archivedAt);
+  expect((await client.listSessionsPage()).data).toEqual([]);
+  expect((await listRouteSessions(endpoint, v2RouteSessionList)).map(({ time }) => time.archived)).toEqual([archivedAt]);
+  expect((await setSessionArchived(client, sessionID, false)).time.archived).toBeUndefined();
+  expect((await client.listSessionsPage({ archived: true })).data).toEqual([]);
+  expect((await listRouteSessions(endpoint, v2RouteSessionList)).map(({ time }) => time.archived)).toEqual([undefined]);
+  expect(requests).toEqual([
+    `PATCH /api/session/${sessionID}`, `GET /api/session/${sessionID}`, "GET /api/session",
+    "GET /api/session?limit=200", "GET /api/session?limit=200&archived=true", `PATCH /api/session/${sessionID}`,
+    "GET /api/session?archived=true", "GET /api/session?limit=200", "GET /api/session?limit=200&archived=true",
+  ]);
 });
 
 test("a Cloud engine registered without a Den client keeps the native routes", async () => {

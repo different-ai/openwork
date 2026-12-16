@@ -58,6 +58,7 @@ export function createCloudEngineOperations(input: {
 
   return {
     durableInbox: true,
+    archivedSessions: "separate",
     async create({ title, signal }) {
       assertActive()
       const sessionId = `ses_${crypto.randomUUID().replaceAll("-", "")}`
