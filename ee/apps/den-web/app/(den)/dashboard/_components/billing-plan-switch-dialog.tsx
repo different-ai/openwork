@@ -60,8 +60,8 @@ export function BillingPlanSwitchDialog({
   if (typeof document === "undefined") return null;
   const next = preview ? nextChargeLabel(preview) : null;
 
-  return createPortal(
-    <div data-den-portal="" className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 px-4 py-6" onClick={busy ? undefined : onCancel}>
+  const backdrop = (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 px-4 py-6" onClick={busy ? undefined : onCancel}>
       <div
         role="dialog"
         aria-modal="true"
@@ -105,7 +105,7 @@ export function BillingPlanSwitchDialog({
           )}
         </div>
       </div>
-    </div>,
-    document.body,
+    </div>
   );
+  return createPortal(<div data-den-portal="" className="contents">{backdrop}</div>, document.body);
 }
