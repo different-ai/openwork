@@ -2,6 +2,7 @@ import {
   agentPermissionDenialMessage,
   agentPermissionRuleSchema,
   decideAgentPermission,
+  matchingAgentPermissionRule,
   websitePatternEngineResources,
   type AgentPermissionAction,
   type AgentPermissionDecision,
@@ -16,7 +17,12 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 export function agentPermissionRulesOf(policy: { agentPermissions?: { rules: unknown } } | undefined): AgentPermissionRule[] {
-  return parseAgentPermissionRules(policy?.agentPermissions?.rules);
+  const rules = parseAgentPermissionRules(policy?.agentPermissions?.rules);
+  const legacy = matchingAgentPermissionRule(rules, "private_value_terminal", "*");
+  if (legacy?.effect === "deny") {
+    rules.push({ action: "shell", resource: "*", effect: "deny", source: `${legacy.source}: update Den and review the legacy private-value terminal rule` });
+  }
+  return rules;
 }
 
 const WHOLE_CATEGORY_ACTIONS: readonly AgentPermissionAction[] = ["skill", "mcp"];
@@ -46,24 +52,6 @@ export function agentPermissionEngineMcpDenial(
   const url = mcpServerUrl(server);
   if (url !== null && Object.hasOwn(organizationMcp, name) && organizationMcp[name]?.includes(url)) return null;
   return agentPermissionDenial(rules, "mcp", [name]);
-}
-
-function commandProgram(command: string): string {
-  const first = command.trim().split(/\s+/)[0] ?? "";
-  return (first.split(/[\\/]/).pop() ?? "").replace(/\.(?:exe|cmd|bat|com)$/i, "");
-}
-
-function escapedPattern(text: string): string {
-  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-export function looseFillOnlyProgramIn(commandLine: string, programs: readonly string[]): string | null {
-  if (programs.length === 0) return null;
-  const parsed = parseShellCommands(commandLine);
-  const named = parsed.commands.map(commandProgram).find((name) => programs.includes(name));
-  if (named !== undefined) return named;
-  if (!parsed.unchecked) return null;
-  return programs.find((name) => new RegExp(`(^|[^\\w.-])${escapedPattern(name)}([^\\w.-]|$)`).test(commandLine)) ?? null;
 }
 
 export type EngineV2PermissionRule = { action: string; resource: string; effect: AgentPermissionDecision };

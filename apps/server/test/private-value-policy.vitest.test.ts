@@ -24,7 +24,7 @@ const LAYERS = {
   everyone: [{ id: "all-programs", secret: "*", place: "programs", dial: "member_chat", locked: true }],
   teams: [{ name: "Engineering", rules: [{ id: "deploy", secret: "DEPLOY_TOKEN", place: "site:example.com", dial: "ask_every_time" }] }],
 };
-const said: { privateValues: string | null; layers: string | null }[] = [];
+const said: { privateValues: string | null; inputOnly: string | null; layers: string | null }[] = [];
 const den: { features: { privateValues: boolean }; rules: unknown; status: number; member?: unknown; layers?: unknown } = { features: { privateValues: true }, rules: [...OTHER_RULES, ...VALUE_RULES], status: 200 };
 const ORG_ON = "org_fixture";
 const ORG_OFF = "org_fixture_disabled";
@@ -50,7 +50,7 @@ beforeAll(async () => {
     if (path === "/v1/llm-providers") return Response.json({ llmProviders: [] });
     if (path === "/v1/inference-providers") return Response.json({ inferenceProviders: [] });
     if (path !== "/v1/me/desktop-config") return new Response(null, { status: 404 });
-    said.push({ privateValues: request.headers.get(AGENT_PRIVATE_VALUES_CAPABILITY_HEADER), layers: request.headers.get("X-OpenWork-Private-Value-Layers") });
+    said.push({ privateValues: request.headers.get(AGENT_PRIVATE_VALUES_CAPABILITY_HEADER), inputOnly: request.headers.get("X-OpenWork-Private-Input-Only"), layers: request.headers.get("X-OpenWork-Private-Value-Layers") });
     return den.status === 200 ? Response.json({ agentPermissions: { rules: den.rules }, browserUploadPermissions: den.member, privateValueLayers: den.layers }) : new Response(null, { status: den.status });
   } });
   cleanup.push(() => organization.stop());
@@ -105,7 +105,7 @@ test("advertises both capabilities and returns null layers with an older Den's p
   await managedDesktopPolicy(config).setSession({ baseUrl: denUrl, orgId: "org_fixture", token: "fixture-den-token" });
   said.length = 0;
   expect(await read()).toEqual({ status: 200, json: { enabled: true, scope: null, rules: VALUE_RULES, layers: null } });
-  expect(said.at(-1)).toEqual({ privateValues: "1", layers: "1" });
+  expect(said.at(-1)).toEqual({ privateValues: "1", inputOnly: "1", layers: "1" });
   den.rules = OTHER_RULES;
   expect(await read()).toEqual({ status: 200, json: { enabled: true, scope: null, rules: [], layers: null } });
 });
@@ -178,7 +178,6 @@ test("the desktop sees policy changes on the next read after logout or sign-in",
     approveValues: async () => { throw new Error("An off policy must not ask for approval"); },
     grants: { list: () => [], remove: () => false },
     secrets: { listAllKept: () => [], forget: () => false, forgetAllKept: () => {} },
-    sources: { list: async () => ({ programs: ["vault-cli"], commands: [] }), add: async () => {}, remove: async () => false },
   });
   const terminalRule = { action: "private_value_terminal", resource: "*", effect: "deny", source: "Everyone" };
   den.rules = [...VALUE_RULES, terminalRule];
@@ -186,16 +185,14 @@ test("the desktop sees policy changes on the next read after logout or sign-in",
     await signIn("fixture-initial-session");
     expect(await values.enabled()).toBe(true);
     const verifiedReads = said.length;
-    expect(await values.terminal()).toEqual({ blocked: true, source: "Everyone", programs: ["vault-cli"] });
+    expect(await values.enabled()).toBe(true);
     expect(said.length).toBe(verifiedReads);
 
     revokedToken = "fixture-initial-session";
     expect((await values.list()).enabled).toBe(false);
     expect(await values.enabled()).toBe(false);
-    expect(await values.terminal()).toEqual({ blocked: false });
     await signIn("fixture-restored-session");
     expect(await values.enabled()).toBe(true);
-    expect((await values.terminal()).blocked).toBe(true);
 
     await service.clearSession();
     expect(await values.enabled()).toBe(false);
@@ -206,7 +203,6 @@ test("the desktop sees policy changes on the next read after logout or sign-in",
     const approval = await values.approve("fixture-chat", { fills: [{ field: "token", command: ["vault-cli"] }] }, new AbortController().signal);
     expect(approval.approved).toBe(false);
     expect(await values.enabled()).toBe(false);
-    expect(await values.terminal()).toEqual({ blocked: false });
     den.features.privateValues = true;
     expect(await values.enabled()).toBe(true);
   } finally {

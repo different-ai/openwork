@@ -49,7 +49,7 @@ import { runValueCommand } from "@openwork/computer-use/value-command";
 import { createPrivateValueUse } from "@openwork/computer-use/private-value-use";
 import { createComputerAgentPermissions } from "./computer-agent-permissions.mjs";
 import { createBrowserUploadGrantStore, createBrowserUploadPermissions } from "./browser-upload-permissions.mjs";
-import { createPrivateValues, createPrivateValueSourceStore, createPrivateValueSwitchStore, privateValueEventReport, privateValueReport } from "./private-values.mjs";
+import { createPrivateValues, createPrivateValueSwitchStore, privateValueEventReport, privateValueReport } from "./private-values.mjs";
 import { createPrivateValueStandingStore } from "./private-value-standing.mjs";
 import { installComputerHelper } from "./computer-helper-install.mjs";
 import { createLocalComputerAdapter } from "./computer-local.mjs";
@@ -409,7 +409,6 @@ const uiControlServer = createUiControlServer({
   getWindow: () => createMainWindow(),
   browserTask: (args, options) => browserPanel?.browserTask(args, options) ?? { ok: false, code: "browser_unavailable" },
   redactPrivate: (texts) => redactPrivateTexts(texts),
-  terminalBlock: () => privateValues.terminal(),
   privateValueUse: (request, options) => privateValueUse.request(request, options),
   privateValuesOn: () => privateValues.enabled(),
   privateValueSources: () => privateValues.remembered(),
@@ -1437,7 +1436,6 @@ const privateValues = createPrivateValues({
     })().catch(() => undefined);
   },
   switches: createPrivateValueSwitchStore({ file: path.join(app.getPath("userData"), "private-values.json") }),
-  sources: createPrivateValueSourceStore({ file: path.join(app.getPath("userData"), "private-value-sources.json") }),
   // Each "Always" and each remembered command, per signed-in member, on this computer only. No value is in it.
   standing: createPrivateValueStandingStore({ directory: path.join(app.getPath("userData"), "private-value-standing") }),
   approveValues: (sessionId, request, signal) => computerControl.approveValues({ sessionId, site: request.site, use: request.use, fills: request.fills, limits: request.limits }, { signal }),

@@ -126,7 +126,7 @@ test("a command-backed HTTPS request checks existing authentication before a new
   assert.equal(state.cards.length, 1);
 });
 
-test("a shell-wrapped lookup checks existing authentication before a card, not before an approved reuse", async (t) => {
+test("a prior approval is not evidence that a sensitive input is missing", async (t) => {
   const { use, state, values, team, dir } = await host(t);
   state.scope = "chat";
   await writeFile(path.join(dir, ".infisical.json"), "{}");
@@ -134,12 +134,15 @@ test("a shell-wrapped lookup checks existing authentication before a card, not b
   const check = () => use({ ...request, checkExistingAuth: true });
   const first = await check();
   assert.equal(first.refused?.code, "check_existing_auth");
-  assert.match(first.refused.error, /Infisical/);
+  assert.match(first.refused.error, /signed-in CLI/);
   assert.doesNotMatch(first.refused.error, /vault-cli|DEPLOY_TOKEN/);
   assert.equal(state.cards.length, 0);
   assert.deepEqual((await values.chat("chat")).receipts, []);
   assert.equal((await use(request)).scope, "chat");
-  assert.equal((await check()).approved, true);
+  const before = (await values.chat("chat")).receipts;
+  assert.equal((await check()).refused?.code, "check_existing_auth");
+  assert.deepEqual((await values.chat("chat")).receipts, before);
+  assert.equal((await use(request)).approved, true);
   assert.equal(state.cards.length, 1);
   team("blocked");
   assert.equal((await check()).refused?.code, "value_run_blocked");
@@ -153,7 +156,7 @@ test("standing program approvals are per workspace and account, distinct and ind
   await use(run(["other.sh"]), "another");
   assert.equal(state.cards.length, 1);
   assert.equal((await last("another")).decided, "Always allowed by you");
-  assert.deepEqual(await values.remembered(), [{ label: "DEPLOY_TOKEN", command: source }]);
+  assert.deepEqual(await values.remembered(), [], "a grant does not advertise its command to the model");
   await use(run(["other.sh"], "/workspace/two"), "another");
   assert.equal(state.cards.length, 2);
   const keys = (await values.chat("another")).keys;

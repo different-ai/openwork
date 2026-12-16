@@ -379,7 +379,7 @@ const ROW_COPY: Record<string, string> = {
   privateValueFills: "Passwords and codes the agent fills without seeing them. The member approves every fill.",
   privateValueCommands: "Commands OpenWork runs to get a value, like a password manager's",
   privateValuePaste: "The member pastes a value into OpenWork's own card",
-  privateValueTerminal: "Off keeps any program the agent fills private values from out of its own terminal",
+  privateValueTerminal: "Older apps only: off keeps source programs out of the terminal. An explicit block pauses all commands on new apps until an admin replaces it with command rules.",
   privateValueRuns: "Programs the agent runs with a private value it never sees, like a deploy script's token",
   fileSends: "Drive uploads and saves, and Gmail and Outlook drafts with attachments",
   webSearch: "Look things up with a web search",

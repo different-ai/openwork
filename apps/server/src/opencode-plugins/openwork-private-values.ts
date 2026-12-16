@@ -1,5 +1,4 @@
 import { z } from "zod";
-import { refuseFillOnlyPrograms } from "./private-values-terminal.js";
 import { OUTGOING, STORED, scrubPrivateValues } from "./private-values-filter.js";
 import { describeUsePrivateValues, privateValueToolState, usePrivateValues, usePrivateValuesArgs, type PrivateValuesAsk } from "./private-values-tool.js";
 import { uiBridgeRequest } from "./openwork-ui-bridge.js";
@@ -18,9 +17,6 @@ export const OpenWorkPrivateValues = async () => {
     },
     "experimental.chat.system.transform": async (_input: unknown, output: { system: string[] }) => {
       await scrubPrivateValues([output.system], OUTGOING);
-    },
-    "tool.execute.before": async (input: { tool: string }, output: { args: unknown }) => {
-      await refuseFillOnlyPrograms(input.tool, output.args, undefined, true);
     },
     "tool.execute.after": async (_input: unknown, output: unknown) => {
       await scrubPrivateValues([output], STORED).catch(() => 0);

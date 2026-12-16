@@ -106,7 +106,7 @@ test("turned off, the page says so and asks the helper nothing", async () => {
 })
 
 const NOTHING_SET: PrivateValueSettings = { enabled: true, switches: { commands: true, paste: true, keep: true }, organization: { fills: null, commands: null, runs: null, paste: null }, always: [], kept: [], remembered: [],
-  ask: { dial: "per_chat", max: "remember" }, secrets: [], activity: [], terminal: { kept: false, programs: [], commands: [] }, recent: [] }
+  ask: { dial: "per_chat", max: "remember" }, secrets: [], activity: [], recent: [] }
 
 /** The list is read through the query cache, which tells React on a later tick than the click that caused it. */
 async function settled(action: () => void) {
@@ -128,7 +128,7 @@ async function renderValues(initial: PrivateValueSettings | Error) {
     if (command === "computerSetPrivateValueAsk" && (args[0] === "every_time" || args[0] === "per_chat" || args[0] === "remember")) current = { ...current, ask: { ...current.ask, dial: args[0] } }
     if (command === "computerRemovePrivateValue") current = { ...current,
       secrets: current.secrets.map((secret) => args[0] === "ask_anyway" && args[1] === secret.id ? { ...secret, askAnyway: undefined } : { ...secret, uses: secret.uses.filter((use) => use.id !== args[1]) }),
-      terminal: { ...current.terminal, programs: current.terminal.programs.filter((entry) => entry.id !== args[1]), commands: current.terminal.commands.filter((entry) => entry.id !== args[1]) } }
+      }
     return command === "computerListPrivateValues" ? current : { ok: true }
   } })
   const element = document.createElement("div")
@@ -266,25 +266,6 @@ test("each secret is listed once, all uses name the place and owner, and each re
   expect(calls).toContainEqual(["computerRemovePrivateValue", "ask_anyway", "release"])
   expect(secrets?.[1]?.textContent).not.toContain("You chose to be asked every time")
   expect(use("organization")?.textContent).toContain("Engineering")
-})
-
-test("what the agent's terminal refuses is listed, and only an entry this computer may let back can be removed", async () => {
-  const { element, calls } = await renderValues({ ...NOTHING_SET, terminal: { kept: true, setBy: "Everyone",
-    programs: [{ id: "p-bw", program: "bw", removable: false }, { id: "p-node", program: "node", general: true, removable: true }],
-    commands: [{ id: "c-cat", command: "cat /Users/example/.config/tool/token", removable: false }] } })
-  const rows = () => [...element.querySelectorAll<HTMLElement>('[data-testid="settings-private-values-terminal"]')]
-  expect(rows().map((row) => [row.getAttribute("data-kind"), row.querySelector("button")?.textContent ?? null])).toEqual([["program", null], ["program", "Remove"], ["command", null]])
-  expect(rows()[0]?.textContent).toBe("bwEvery use of this program is refused.Set by your organization")
-  expect(rows()[1]?.textContent).toBe("nodeNot refused. An earlier version recorded this general-purpose program whole. Only an exact command it is named with from now on is refused.Remove")
-  expect(rows()[2]?.textContent).toBe("cat /Users/example/.config/tool/tokenOnly this command, with these arguments, is refused. Other uses of the program are not.Set by your organization")
-  expect(element.querySelector('[data-testid="settings-private-values-terminal-set"]')?.textContent).toBe("Set by your organization (Everyone).")
-  await settled(() => rows()[1]?.querySelector("button")?.click())
-  expect(calls).toContainEqual(["computerRemovePrivateValue", "source", "p-node"])
-  expect(rows().map((row) => row.getAttribute("data-kind"))).toEqual(["program", "command"])
-  await act(async () => root?.unmount())
-  const allowed = await renderValues({ ...NOTHING_SET, terminal: { kept: false, programs: [{ id: "p-bw", program: "bw", removable: true }], commands: [] } })
-  expect(allowed.element.textContent).toContain("Your organization lets the agent run them in its own terminal, so none is refused now.")
-  expect(allowed.element.querySelector('[data-testid="settings-private-values-terminal-remove"]')).not.toBeNull()
 })
 
 test("activity is newest first and reports where, who decided, and whether each use ran without asking", async () => {
