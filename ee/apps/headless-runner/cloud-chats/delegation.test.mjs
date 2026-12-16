@@ -102,7 +102,7 @@ test("reopening the host interrupts recovered native child jobs without promptin
   const active = await launch()
   const orphan = "ses_orphan"
   sessions.set(orphan, { id: orphan, parentID: root.id })
-  const interrupted = []
+  const recovery = []
   await policy.attachHost({
     async fetch(request) {
       assert.equal(new URL(request.url).searchParams.get("status"), "running")
@@ -114,10 +114,11 @@ test("reopening the host interrupts recovered native child jobs without promptin
     },
     sessions: {
       async get({ sessionID }) { return sessions.get(sessionID) },
-      async interrupt({ sessionID }) { interrupted.push(sessionID) },
+      async interrupt({ sessionID }) { recovery.push(["interrupt", sessionID]) },
     },
+    experimental: { session: { async wait({ sessionID }) { recovery.push(["wait", sessionID]) } } },
   })
-  assert.deepEqual(interrupted, [orphan])
+  assert.deepEqual(recovery, [["interrupt", orphan], ["wait", orphan]])
   assert.equal(await policy.rootOf(orphan), root.id)
   await assert.rejects(policy.inheritedContext(orphan), /was stopped/)
 })

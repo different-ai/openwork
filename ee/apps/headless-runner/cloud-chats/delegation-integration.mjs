@@ -199,10 +199,13 @@ test("native Cloud delegation shares the parent sandbox and keeps child access p
 
   await send("delegate: write /shared/restart.txt with must-not-replay")
   const [restart] = await snapshot(1, "child paused before a write")
+  const restartChild = restart.metadata.openworkChildSessionID
+  const afterRestart = await queue("Echo exactly this marker: queued after child restart")
   await host.restart()
   await snapshot(0, "restart expires prior child approval")
+  await queuedCompleted(afterRestart, [restartChild])
   await idle("restart settles the orphaned child")
-  const recovered = await history(restart.metadata.openworkChildSessionID)
+  const recovered = await history(restartChild)
   assert.ok(recovered.some(message => message.type === "idle" && ["interrupted", "failed"].includes(message.outcome)))
   assert.equal((await chat.file("restart.txt", binding.revision)).status, 409)
   requireStatus(await reply(restart), 404, "a stale approval cannot restart a write")

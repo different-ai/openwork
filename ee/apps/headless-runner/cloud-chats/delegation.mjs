@@ -48,7 +48,9 @@ export function createDelegation(bindings, { maxDepth, maxConcurrent, storage } 
     await Promise.all(data.map(async job => {
       const sessionID = job?.childSessionID
       if (job?.kind !== "subagent" || !sessionPattern.test(sessionID ?? "")) return
-      if (!children.has(sessionID)) await host.sessions.interrupt({ sessionID })
+      if (children.has(sessionID)) return
+      await host.sessions.interrupt({ sessionID })
+      await host.experimental.session.wait({ sessionID }, { signal: AbortSignal.timeout(10_000) })
     }))
   }
 
