@@ -109,6 +109,13 @@ async function claim(tx: ToolPermissionTransaction, input: ToolApprovalKey, conn
   return true
 }
 
+export async function hasUnclaimedToolApproval(input: ToolApprovalKey): Promise<boolean> {
+  const [row] = await db.$primary.select({ id: table.id }).from(table).where(and(
+    match(input), isNull(table.connector_access), availableInExecution(input.context),
+  )).limit(1)
+  return Boolean(row)
+}
+
 export async function claimToolApproval(input: ToolApprovalKey): Promise<boolean> {
   return db.transaction(async (tx) => await lockMember(tx, input) && claim(tx, input))
 }
