@@ -46,7 +46,7 @@ function fixture() {
     },
   }
   return {
-    run: (prompt: string, computerId: string | null = null, scope = "member-a", extra?: Omit<CloudChatTurn, "prompt">) => start({ client, organizationId: "org", scope, draftKey: "draft", isCurrent: () => current }, { prompt, computerId, ...extra }),
+    run: (prompt: string, computerId: string | null = null, scope = "member-a", extra?: Omit<CloudChatTurn, "prompt"> & { noComputer?: boolean }) => start({ client, organizationId: "org", scope, draftKey: "draft", isCurrent: () => current }, { prompt, computerId, ...extra }),
     creates, sends, selections,
     reads: () => reads,
     accepted: () => sendsAccepted,
@@ -68,6 +68,13 @@ test("starts one Cloud chat and keyed turn without a computer or local settings"
   expect(f.sends).toEqual([{ sessionId, cloudChat: true, messageId: expect.stringMatching(/^msg_[a-f0-9]{32}$/), prompt, expectedBindingRevision: null }])
   expect(f.selections).toEqual([])
   expect(f.reads()).toBe(0)
+})
+
+test("choosing No computer prevents managed adoption on the first turn", async () => {
+  const f = fixture()
+  await f.run("Plan tomorrow", null, "member-a", { noComputer: true })
+  expect(f.selections).toEqual([{ computerId: null, revision: null }])
+  expect(f.sends[0]?.expectedBindingRevision).toBe("revision-a")
 })
 
 test("retry keeps the creation ID if the first result was lost", async () => {

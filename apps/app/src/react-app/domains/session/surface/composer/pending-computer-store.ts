@@ -1,8 +1,11 @@
 import { create } from "zustand";
 
+export type CloudDraftComputer = { scope: string; computerId: string | null; label: string };
+type DraftComputer = string | CloudDraftComputer;
+
 type PendingComputerStore = {
-  choices: Record<string, string>;
-  choose(draftKey: string, computerId: string): void;
+  choices: Record<string, DraftComputer>;
+  choose(draftKey: string, computerId: DraftComputer): void;
   clear(draftKey: string): void;
 };
 

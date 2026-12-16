@@ -15,6 +15,7 @@ export type PendingConversation = {
   destination: NewSessionDestination;
   submitted: ComposerSessionState;
   computerDraftKey: string;
+  bindingRevision?: string;
   phase: "creating" | "creation-failed" | "sandbox-deferred" | "persisted";
   error: unknown;
   sandboxNote?: string;
@@ -31,6 +32,7 @@ export function pendingConversationAutoSendPayload(entry: PendingConversation, e
   return {
     scopeKey: composerAutoSendScopeKey({ draftScope: entry.scope, workspaceId: endpoint.workspaceId, opencodeBaseUrl: endpoint.opencodeBaseUrl, sessionId }),
     composer: entry.submitted,
+    ...(entry.bindingRevision ? { bindingRevision: entry.bindingRevision } : {}),
   };
 }
 
@@ -106,7 +108,7 @@ export function createPendingConversation<T extends { session: Session }>(
   id: string,
   create: () => Promise<T>,
   publish: (created: T) => void,
-  applyComputer?: (created: T, draftKey: string) => Promise<void>,
+  applyComputer?: (created: T, draftKey: string) => Promise<void | string>,
 ) {
   const once = createDraftFirstSend<T>();
   const run = () => {
@@ -117,7 +119,10 @@ export function createPendingConversation<T extends { session: Session }>(
       update(id, { phase: "persisted", sessionId: created.session.id, session: created.session, error: null });
       publish(created);
       retries.delete(id);
-    }, applyComputer && (() => applyComputer(created, current.computerDraftKey)))).catch((error: unknown) => {
+    }, applyComputer && (async () => {
+      const bindingRevision = await applyComputer(created, current.computerDraftKey);
+      if (bindingRevision) update(id, { bindingRevision });
+    }))).catch((error: unknown) => {
       if (usePendingConversationStore.getState().conversations[id]?.sessionId) {
         update(id, { error });
         return;

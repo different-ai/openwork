@@ -1828,7 +1828,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     return true;
   }, [clearComposer, opencodeClient, props.sessionId, sideQuestionsEnabled]);
 
-  const handleSend = useCallback(async (sourceComposer?: ComposerSessionState, steer = false, retry?: ComposerSessionState, queue = false) => {
+  const handleSend = useCallback(async (sourceComposer?: ComposerSessionState, steer = false, retry?: ComposerSessionState, queue = false, bindingRevision?: string) => {
     if (!sourceComposer && !retry && askSideQuestionFromComposer()) return;
     if (archived || !archiveStateKnown || sessionWorkHeld(props.opencodeBaseUrl, props.sessionId)) return;
     if ([...pendingSendsRef.current.values()].includes(sessionOwner)) return;
@@ -1854,7 +1854,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     const sentAttachments = savedComposer.attachments;
     const delivery = inboxClient && !savedComposer.revertMessageId ? {
       delivery: steer ? "steer" : "queue",
-      expectedBindingRevision: props.readPromptBindingRevision?.(),
+      expectedBindingRevision: bindingRevision ?? props.readPromptBindingRevision?.(),
     } satisfies DurablePrompt : undefined;
     const nextDraft = {
       ...buildDraft(text, sentAttachments, savedComposer),
@@ -1965,7 +1965,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       if (!sourceComposer.draft.trim() && !sourceComposer.attachments.length) return;
       const payload = consumeComposerAutoSendPayload(props.sessionId, sessionOwner);
       if (!payload) return;
-      void handleSend(payload.composer);
+      void handleSend(payload.composer, false, undefined, false, payload.bindingRevision);
       return;
     }
     if (!draft.trim() && !attachments.length) return;

@@ -10,8 +10,9 @@ import { rememberRemoteHelperOrigin } from "../remote-threads/remote-helper-navi
 import { useRemoteHelperScope } from "../remote-threads/use-remote-helper-scope"
 import { useCloudChatAccess } from "../status/use-desktop-feature"
 import { cloudSessionDraftScope } from "../sync/draft-store"
+import { bindFirstTurn } from "./cloud-draft-computer"
 
-type CloudRunInput = CloudChatTurn & { computerId: string | null; registered?: boolean }
+type CloudRunInput = CloudChatTurn & { computerId: string | null; noComputer?: boolean; registered?: boolean }
 type CloudRunClient = Pick<DenClient, "createCloudChat" | "getCloudChatBinding" | "setCloudChatBinding" | "remoteSessionAction">
 type CloudRunScope = { organizationId: string; scope: string; server?: string; draftKey?: string | null }
 type RunIntent = {
@@ -50,7 +51,7 @@ export function createCloudRunStarter() {
   return async ({ client, organizationId, scope, server, draftKey, isCurrent }: CloudRunScope & {
     client: CloudRunClient
     isCurrent: () => boolean
-  }, { prompt, computerId, files, agent, model, promptContext }: CloudRunInput) => {
+  }, { prompt, computerId, noComputer, files, agent, model, promptContext }: CloudRunInput) => {
     const assertCurrent = () => { if (!isCurrent()) throw accountChanged() }
     assertCurrent()
     if (!prompt.trim()) throw new Error("Enter a message to run in Cloud.")
@@ -65,7 +66,7 @@ export function createCloudRunStarter() {
         ...(agent ? { agent } : {}),
         ...(model ? { model: { providerId: model.providerId, modelId: model.modelId } } : {}),
       }
-      const key = JSON.stringify([draft, computerId, await cloudTurnDigest(turn)])
+      const key = JSON.stringify([draft, computerId, Boolean(noComputer), await cloudTurnDigest(turn)])
       assertCurrent()
       const now = Date.now()
       for (const [id, retry] of retries) {
@@ -85,18 +86,10 @@ export function createCloudRunStarter() {
           intent.created = true
         }
         assertCurrent()
-        if (computerId !== null && intent.revision === null) {
-          const binding = intent.bindingAttempted ? await client.getCloudChatBinding(organizationId, sessionId) : null
-          assertCurrent()
-          if (binding && binding.revision !== null && binding.computerId !== computerId) {
-            throw new Error("The Cloud chat’s computer changed. Open the chat to check its selection.")
-          }
+        if ((computerId !== null || noComputer) && intent.revision === null) {
+          const reconcile = intent.bindingAttempted
           intent.bindingAttempted = true
-          const selected = binding?.revision ? binding : await client.setCloudChatBinding(organizationId, sessionId, { computerId, revision: null })
-          if (selected.computerId !== computerId || selected.revision === null) {
-            throw new Error("Couldn’t confirm the selected computer. Try again.")
-          }
-          intent.revision = selected.revision
+          intent.revision = await bindFirstTurn(client, organizationId, sessionId, computerId, reconcile, assertCurrent)
         }
         assertCurrent()
         const payload = await client.remoteSessionAction(organizationId, "send", {
