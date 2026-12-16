@@ -4,7 +4,7 @@ import { getCapabilityCallSentence } from "@/lib/capability-call";
 import { isToolPartInFlight } from "@/lib/tool-activity";
 import {
   appBuilderResultFailed,
-  builtAppSummary,
+  builtAppPreview,
   isAppBuilderPart,
 } from "./built-mcp-app-model";
 
@@ -160,7 +160,7 @@ export function appCreationRuns(messages: UIMessage[], live = false): AppCreatio
     leadIn = [];
   };
   const unfinished = (run: AppCreationRun | undefined) => run
-    && !run.builds.some(build => builtAppSummary(build) || appStepUnrecorded(build));
+    && !run.builds.some(build => builtAppPreview(build) || appStepUnrecorded(build));
   const continuing = (part: DynamicToolUIPart) => {
     const latest = runs.at(-1);
     if (!unfinished(latest) || !latest) return undefined;
@@ -232,7 +232,7 @@ export function appCreationRuns(messages: UIMessage[], live = false): AppCreatio
 export function appCreationProgress(run: AppCreationRun, active: boolean) {
   const preparation = appPreparation(run.preparation);
   const build = run.builds.at(-1);
-  const app = build ? builtAppSummary(build) : null;
+  const app = build ? builtAppPreview(build) : null;
   const failed = Boolean(
     (build && appBuilderResultFailed(build)) ||
       (!build && run.preparation && appBuilderResultFailed(run.preparation)) ||

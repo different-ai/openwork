@@ -132,6 +132,16 @@ test("build rejection remains visible with recovery direction and full error in 
   expect(host.querySelector("[data-checklist-state=failed]")).not.toBeNull();
 });
 
+test("Plan refuses an artifact change with the full next step and no raw JSON", async () => {
+  await render(run({ ...build("input-available"), state: "output-error", errorText: '{"error":"plan_read_only"}' }));
+  expect(host.textContent).toContain("Couldn't create “Revenue pulse”");
+  expect(host.textContent).toContain("Plan is read-only. Switch to Build to make changes.");
+  expect(host.textContent).not.toMatch(/plan_read_only|Review details before retrying/);
+  await render(run({ ...build("input-available"), state: "output-error", errorText: '{"error":"unexpected_fixture_error"}' }));
+  expect(host.textContent).toContain("Couldn't create “Revenue pulse”");
+  expect(host.textContent).not.toContain("unexpected_fixture_error");
+});
+
 test("a JSON error body reads as plain words, with the raw body kept in details", async () => {
   const errorText = JSON.stringify({ error: "duplicate_plugin", message: "You already have an active plugin named \"Revenue pulse\" (plg_1). Update it instead of creating a duplicate." });
   await render(run({ ...build("input-available"), state: "output-error", errorText }));
@@ -161,7 +171,7 @@ function completed(toolName = "create_app"): DynamicToolUIPart {
 test("success quietly names the created or updated artifact and retains Open and details", async () => {
   for (const [tool, verb] of [["create_app", "Created"], ["update_app", "Updated"]]) {
     await render(run(completed(tool)), false);
-    expect(host.textContent).toContain(`${verb} artifact “Revenue pulse”`);
+    expect(host.textContent).toContain(`${verb} “Revenue pulse”`);
     expect(host.textContent).toContain("Open");
     expect(host.textContent).not.toContain("verified");
     expect(host.querySelector("[data-app-builder-checklist]")).toBeNull();
@@ -176,6 +186,6 @@ test("unavailable and unrecorded results never pretend a launch exists", async (
   expect(host.textContent).not.toContain("Created artifact");
   expect(host.textContent).not.toContain("Open");
   await render(run({ ...build(), state: "output-available", output: "Unrecorded", callProviderMetadata: { openwork: { mcpResult: { structuredContent: { unrecorded: true } } } } }), false);
-  expect(host.textContent).toContain("Created artifact “Revenue pulse”");
+  expect(host.textContent).toContain("Created “Revenue pulse”");
   expect(host.textContent).toContain("Open it from your Library");
 });

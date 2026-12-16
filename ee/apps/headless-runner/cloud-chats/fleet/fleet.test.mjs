@@ -2,6 +2,7 @@ import test from "node:test"
 import assert from "node:assert/strict"
 import { once } from "node:events"
 import { randomBytes } from "node:crypto"
+import { request as httpRequest } from "node:http"
 import { BRANCH, REPOSITORY, RENDER_OWNER_ID, TARGETS } from "../../../../../.github/scripts/production-deploy.mjs"
 import { checkBundleSize, fleetConfig, withoutPublicCatalog } from "./bundle.mjs"
 import { assertFleet, provisionSpec } from "./render.mjs"
@@ -57,11 +58,16 @@ test("relay forwards only exact chat callbacks and injects its own credentials",
   const calls = []
   const origin = denOrigin(den.serviceDetails.url)
   const prefix = "/v1/internal/cloud-chats"
+  const beta = "interleaved-thinking-2025-05-14, thinking-binding-controls-2026-08-01"
   const relay = callbackRelay({ origin, org, token: env.OPENWORK_CHAT_DEN_TOKEN, request: async (url, init) => {
-    calls.push([init.method, url])
+    const agentTools = init.headers["x-openwork-chat-agent-tools"]
+    const anthropicBeta = init.headers["anthropic-beta"]
+    calls.push([init.method, url, agentTools, anthropicBeta])
     assert.deepEqual(init.headers, {
       authorization: `Bearer ${env.OPENWORK_CHAT_DEN_TOKEN}`, "x-openwork-chat-owner": owner,
       "content-type": "application/json", accept: "application/json, text/event-stream",
+      ...(agentTools === "1" ? { "x-openwork-chat-agent-tools": "1" } : {}),
+      ...(anthropicBeta !== undefined ? { "anthropic-beta": anthropicBeta } : {}),
     })
     assert.equal(init.redirect, "manual")
     assert.equal(init.signal.aborted, false)
@@ -82,6 +88,7 @@ test("relay forwards only exact chat callbacks and injects its own credentials",
   ]) assert.equal((await fetch(`${address}/catalog`, { headers: denied })).status, 403)
   const callbacks = [
     ["GET", "/computers"], ["POST", "/execute"], ["GET", "/catalog"], ["GET", "/context"], ["POST", "/changed"],
+    ["GET", "/agent/manifest"], ["POST", "/agent/call"],
     ["POST", "/skills"], ["POST", "/mcp"], ["POST", "/chat/completions"], ["POST", "/responses"], ["POST", "/messages"], ["POST", "/generate"],
   ]
   for (const [method, path] of callbacks) {
@@ -93,12 +100,35 @@ test("relay forwards only exact chat callbacks and injects its own credentials",
   assert.equal((await fetch(`${address}/other`, { headers })).status, 403)
   assert.equal(calls.length, 0)
   for (const [method, path] of callbacks) {
-    const response = await fetch(address + path, { method, headers: { ...headers, "x-api-key": "ignored" }, body: method === "POST" ? "{}" : undefined })
+    const response = await fetch(address + path, { method, headers: { ...headers, "anthropic-beta": beta, "x-api-key": "ignored", "x-openwork-chat-agent-tools": "1" },
+      body: method === "POST" ? "{}" : undefined })
     assert.equal(response.headers.get("set-cookie"), null)
     assert.equal(response.headers.get("cache-control"), "no-store")
     assert.deepEqual(await response.json(), {})
   }
-  assert.deepEqual(calls, callbacks.map(([method, path]) => [method, `${origin}${prefix}${path}`]))
+  const invalidHeader = await fetch(`${address}/context`, { headers: { ...headers, "x-openwork-chat-agent-tools": "true" } })
+  assert.equal(invalidHeader.status, 200)
+  await invalidHeader.json()
+  const oversized = await fetch(`${address}/messages`, { method: "POST", headers: { ...headers, "anthropic-beta": "a".repeat(1025) }, body: "{}" })
+  assert.equal(oversized.status, 200)
+  await oversized.json()
+  const duplicateStatus = await new Promise((resolve, reject) => {
+    const request = httpRequest(`${address}/messages`, { method: "POST", headers: { ...headers, "anthropic-beta": [beta, beta] } }, response => {
+      response.resume()
+      response.once("end", () => resolve(response.statusCode))
+      response.once("error", reject)
+    })
+    request.once("error", reject)
+    request.end("{}")
+  })
+  assert.equal(duplicateStatus, 200)
+  assert.deepEqual(calls, [...callbacks.map(([method, path]) => [
+    method, `${origin}${prefix}${path}`, path === "/context" ? "1" : undefined, path === "/messages" ? beta : undefined,
+  ]),
+    ["GET", `${origin}${prefix}/context`, undefined, undefined],
+    ["POST", `${origin}${prefix}/messages`, undefined, undefined],
+    ["POST", `${origin}${prefix}/messages`, undefined, undefined],
+  ])
 })
 
 test("relay allows the full Computer dispatch window without extending other callbacks or retrying", { timeout: 5_000 }, async t => {

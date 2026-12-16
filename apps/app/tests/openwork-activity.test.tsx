@@ -113,6 +113,18 @@ describe("the turn's rail", () => {
     expect(container.textContent).not.toMatch(/openwork_|session\.group|grp_|Used context|Searched your connections/)
   })
 
+  test("native Cloud actions keep Plan guidance and hide raw errors in expanded activity", async () => {
+    const refuse: DynamicToolUIPart = { ...native("execute_capability", {}), state: "output-error", errorText: "Plan is read-only. Switch to Build to make changes." }
+    const unavailable: DynamicToolUIPart = { ...native("read_app", { title: "Team tracker" }), state: "output-error", errorText: '{"error":"internal_fixture"}' }
+    const container = await render([refuse, unavailable])
+    const rail = container.querySelector<HTMLElement>('[data-testid="completed-work-rail"]')
+    await act(async () => rail?.click())
+    expect(container.textContent).toContain("Couldn't run the action")
+    expect(container.textContent).toContain("Plan is read-only. Switch to Build to make changes.")
+    expect(container.textContent).toContain("Couldn't read “Team tracker”")
+    expect(container.textContent).not.toContain("internal_fixture")
+  })
+
   test("an answered turn with a refused command folds and shows it inline when opened", async () => {
     const refused = native("openwork_execute", { id: "session.group.remove", args: { groupId: "Done" } }, { ok: false, error: "Unknown group Done" })
     const container = await render([search, refused])

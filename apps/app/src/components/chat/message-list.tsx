@@ -1,7 +1,7 @@
 "use memo";
 
 import { appBuildActivity, appBuildInProgress, appCreationRuns } from "@/react-app/domains/apps/app-creation-progress"
-import { BuiltAppPreviewSync } from "@/react-app/domains/apps/built-app-chat-preview"
+import { BuiltAppChatPreview, BuiltAppPreviewSync } from "@/react-app/domains/apps/built-app-chat-preview"
 import { builtAppSummary } from "@/react-app/domains/apps/built-mcp-app-model"
 import { AppBuilderStep } from "./app-builder-step"
 import * as React from "react"
@@ -125,7 +125,7 @@ import { codeModeSummary } from "@/lib/code-mode-summary"
 import { skillShareRequest } from "@/lib/created-skill"
 import { codeModeCallsWithResults, remoteThreadStartsInParts } from "@/lib/remote-thread-starts"
 import { dedupeRenderedTurnErrors, joinRecoveredReplies } from "@/react-app/domains/session/sync/transcript-reconcile"
-import { builtMcpAppId, inlineMcpAppLaunch, hasPreservedMcpAppResult, isNativeConnectionAppLaunch, McpAppFrame } from "@/components/chat/mcp-app-frame"
+import { builtMcpAppId, cloudArtifactReference, inlineMcpAppLaunch, hasPreservedMcpAppResult, isNativeConnectionAppLaunch, McpAppFrame } from "@/components/chat/mcp-app-frame"
 import { ReasoningBlock } from "@/components/chat/reasoning-block"
 import { SubagentRunLine, useRunningSubagentIds } from "@/components/chat/subagent-run-line"
 import type { RunningJob } from "@/app/lib/background-shell-tasks"
@@ -1761,7 +1761,7 @@ function MessageGroup({
   const inlineResults = React.useMemo(() => {
     const results = new Map<string, DynamicToolUIPart>()
     for (const part of mcpAppParts) {
-      if (part.state !== "output-available" || !inlineMcpAppLaunch(part) || creationParts.has(part.toolCallId)
+      if (part.state !== "output-available" || !inlineMcpAppLaunch(part) || cloudArtifactReference(part) || creationParts.has(part.toolCallId)
         || connectionCardParts.has(part.toolCallId) || builtAppSummary(part) || isFailedStep(part) || credentialPromptCall(part)
         || (builtMcpAppId(part) && !newestAppCalls.has(part.toolCallId))) continue
       results.set(part.toolCallId, part)
@@ -1844,6 +1844,7 @@ function MessageGroup({
     >
       {builtMcpAppId(part) && !newestAppCalls.has(part.toolCallId)
         ? <p className="mt-2 text-xs text-muted-foreground">This artifact has a newer version below.</p>
+        : cloudArtifactReference(part) ? creationParts.has(part.toolCallId) ? null : <BuiltAppChatPreview part={part} />
         : builtAppSummary(part) ? null : <McpAppFrame part={part} />}
     </Message>
   )

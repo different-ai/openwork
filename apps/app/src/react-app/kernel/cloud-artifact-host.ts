@@ -24,13 +24,15 @@ export function cloudArtifactHost(den: Pick<DenClient, "resolveCloudArtifact" | 
       mcpAppSandbox: (app, origin) => mcpAppSandbox(baseUrl, app, origin, false),
       async resolveMcpApp(scope, _, launch, context, options) {
         const ref = launch && parseMcpAppResourceUri(launch.resourceUri);
-        if (scope !== workspaceId || context?.sessionId !== null || context.readOnly || !ref || !launch
+        if (scope !== workspaceId || context?.sessionId !== null || !ref || !launch
           || launch.connectionId !== ref.appId || launch.toolName !== MCP_APP_LAUNCH_TOOL_NAME) return { app: null };
         const page = await request(den.resolveCloudArtifact(orgId, ref.appId, ref.revisionId, options?.signal));
         options?.signal?.throwIfAborted();
+        const app = { ...page, toolName: launch.toolName, resourceUri: launch.resourceUri, prefersBorder: true };
+        if (context.readOnly) return { app };
         const launchId = crypto.randomUUID();
         launches.set(launchId, { ...ref, serverName: page.serverName, resourceUri: launch.resourceUri });
-        return { app: { ...page, toolName: launch.toolName, resourceUri: launch.resourceUri, prefersBorder: true, launchId } };
+        return { app: { ...app, launchId } };
       },
       async callMcpAppTool(scope, payload, options) {
         const launch = payload.launchId && launches.get(payload.launchId);

@@ -80,12 +80,13 @@ export function createCloudChatSkills(deps: {
 }
 
 export async function cloudChatSkills(actor: CloudActor, request: Request): Promise<Response> {
-  const [{ resolveMcpMemberIdentity }, builtin, marketplace, { readSkillFileBytes }, { withPrimaryReads }] = await Promise.all([
+  const [{ resolveMcpMemberIdentity }, builtin, marketplace, { readSkillFileBytes }, { withPrimaryReads }, { artifactStorageSupported }] = await Promise.all([
     import("../mcp/external-capabilities.js"),
     import("../mcp/builtin-skills.js"),
     import("../mcp/marketplace-capabilities.js"),
     import("../skill-file-blobs.js"),
     import("../read-routing.js"),
+    import("../mcp-app-storage/index.js"),
   ])
   const handler = createCloudChatSkills({
     resolveMember: resolveMcpMemberIdentity,
@@ -93,7 +94,7 @@ export async function cloudChatSkills(actor: CloudActor, request: Request): Prom
     marketplaceSkills: marketplace.listAccessibleMarketplaceSkillDescriptors,
     readSource: async ({ organizationId, member, skill }) => {
       if (skill.capability.startsWith("skill:")) {
-        const result = await builtin.executeBuiltinSkillCapability(skill.capability, organizationId)
+        const result = await builtin.executeBuiltinSkillCapability(skill.capability, organizationId, { storage: artifactStorageSupported })
         return result ? { content: result.content } : null
       }
       const sources = await marketplace.listAccessibleMarketplaceSkillSources({ organizationId, member })

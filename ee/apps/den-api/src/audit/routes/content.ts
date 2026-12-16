@@ -65,6 +65,8 @@ export const contentAuditRoutes: readonly AuditRouteDeclaration[] = [
   route("POST", "/v1/internal/cloud-chats/generate", "tenant_external", "cloud_chat.model.generate", "remote_session.execution", "remote_session", null, "handler", { external: "Member-authorized model gateway" }),
   route("GET", "/v1/internal/cloud-chats/catalog", "tenant_read", "cloud_chat.catalog.read", "remote_session.execution", "remote_session", null, "handler"),
   route("GET", "/v1/internal/cloud-chats/context", "tenant_read", "cloud_chat.context.read", "remote_session.execution", "remote_session", null, "handler"),
+  route("GET", "/v1/internal/cloud-chats/agent/manifest", "tenant_read", "cloud_chat.agent_tools.list", "remote_session.execution", "remote_session", null, "handler"),
+  route("POST", "/v1/internal/cloud-chats/agent/call", "tenant_signal", "cloud_chat.agent_tools.invoke", "remote_session.execution", "remote_session", null, "handler", { notes: "Forwards a bounded member-scoped call to the Agent MCP server. The destination records artifact changes. Never capture arguments or results." }),
   route("POST", "/v1/internal/cloud-chats/skills", "tenant_access", "cloud_chat.skill.read", "remote_session.execution", "remote_session", null, "handler"),
   route("POST", "/v1/internal/cloud-chats/mcp", "tenant_external", "cloud_chat.connector.invoke", "remote_session.execution", "remote_session", null, "handler", { external: "Member-authorized connector" }),
   alias("ALL", "/v1/codemode-scripts", "workflow.alias.proxy", "One-release alias re-dispatched through app.fetch to /v1/workflows; the destination records."),

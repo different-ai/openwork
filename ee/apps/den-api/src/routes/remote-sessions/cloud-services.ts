@@ -8,6 +8,7 @@ import { ChatComputerFailure, cloudChatComputerCallSchema, dispatchChatComputer,
 import { ManagedSandboxFailure } from "../../computers/managed-sandbox.js"
 import { appLogger } from "../../observability/logger.js"
 import { authorizeCloudActor, type CloudActor } from "../../remote-sessions/cloud-actor.js"
+import { cloudAgentToolCallSchema, cloudAgentToolsUnavailable, denCloudAgentTools } from "../../remote-sessions/cloud-agent-tools.js"
 import { cloudChatCatalog } from "../../remote-sessions/cloud-catalog.js"
 import { cloudChatContext } from "../../remote-sessions/cloud-context.js"
 import { cloudChatMcp } from "../../remote-sessions/cloud-mcp.js"
@@ -28,6 +29,10 @@ const skillBodyLimit = bodyLimit({
   onError: () => json({ error: "invalid_request", message: "The skill request is too large." }, 413),
 })
 
+const agentBodyMaxBytes = 256 * 1024
+const invalidAgentToolRequest = () => json({ error: "invalid_agent_tool_request" }, 400)
+const agentBodyLimit = bodyLimit({ maxSize: agentBodyMaxBytes, onError: invalidAgentToolRequest })
+
 const computerFailureSchema = z.object({
   status: z.union([z.literal(400), z.literal(403), z.literal(404), z.literal(409), z.literal(503)]),
   code: z.string().regex(/^[a-z][a-z0-9_]{0,63}$/),
@@ -41,7 +46,7 @@ function unavailable() {
   return json({ error: "cloud_chat_unavailable", message: "The Cloud chat service could not be reached." }, 503)
 }
 
-function reportFailure(route: "/catalog" | "/computers" | "/context", actor: CloudActor, error: unknown, fallback: string) {
+function reportFailure(route: "/catalog" | "/computers" | "/context" | "/agent/manifest" | "/agent/call", actor: CloudActor, error: unknown, fallback: string) {
   const code = error instanceof Error && "code" in error ? error.code : undefined
   const errorCode = typeof code === "string" && /^[a-z][a-z0-9_]{0,63}$/i.test(code) ? code : fallback
   appLogger.warn("cloud_chat_service_failed", { route: `${prefix}${route}`, error_code: errorCode, organization_id: actor.organizationId })
@@ -58,6 +63,9 @@ function requireCloudActor(method: "GET" | "POST", path: string, needsComputer =
     const url = new URL(request.url)
     if (request.method !== method || url.href !== `${url.origin}${prefix}${path}`) return c.notFound()
     const result = await authorizeCloudActor(request.headers, needsComputer).catch(() => null)
+    if ((!result || ("status" in result && result.status === 503)) && path.startsWith("/agent/")) {
+      return json(cloudAgentToolsUnavailable.body, cloudAgentToolsUnavailable.status)
+    }
     if (!result) return unavailable()
     if (!("actor" in result)) return json(result.payload, result.status)
     const audited = await attributeAuditRequest(c, {
@@ -140,10 +148,43 @@ export function registerCloudServices<T extends Env>(app: Hono<T>) {
   internal.get("/context", describeRoute({ hide: true }), requireCloudActor("GET", "/context"), async (c) => {
     const actor = c.get("cloudActor")
     try {
-      return json(await cloudChatContext(actor))
+      return json(await cloudChatContext(actor, { agentTools: c.req.header("x-openwork-chat-agent-tools") === "1" }))
     } catch (error) {
       reportFailure("/context", actor, error, "cloud_chat_unavailable")
       return unavailable()
+    }
+  })
+  const agentUnavailable = (route: "/agent/manifest" | "/agent/call", actor: CloudActor) => {
+    reportFailure(route, actor, undefined, cloudAgentToolsUnavailable.body.error)
+    return json(cloudAgentToolsUnavailable.body, cloudAgentToolsUnavailable.status)
+  }
+  internal.get("/agent/manifest", describeRoute({ hide: true }), requireCloudActor("GET", "/agent/manifest"), async c => {
+    const actor = c.get("cloudActor")
+    try {
+      const tools = await denCloudAgentTools(request => app.fetch(request))
+      return json(await tools.manifest(actor, c.req.raw.signal))
+    } catch {
+      return agentUnavailable("/agent/manifest", actor)
+    }
+  })
+  internal.post("/agent/call", describeRoute({ hide: true }), requireCloudActor("POST", "/agent/call"), agentBodyLimit, async c => {
+    let payload: unknown
+    try {
+      const bytes = await c.req.arrayBuffer()
+      if (bytes.byteLength > agentBodyMaxBytes) return invalidAgentToolRequest()
+      payload = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes))
+    } catch {
+      return invalidAgentToolRequest()
+    }
+    const input = cloudAgentToolCallSchema.safeParse(payload)
+    if (!input.success) return invalidAgentToolRequest()
+    const actor = c.get("cloudActor")
+    try {
+      const tools = await denCloudAgentTools(request => app.fetch(request))
+      const result = await tools.call(actor, input.data, c.req.raw.signal)
+      return json(result.body, result.status)
+    } catch {
+      return agentUnavailable("/agent/call", actor)
     }
   })
   internal.post("/skills", describeRoute({ hide: true }), requireCloudActor("POST", "/skills"), skillBodyLimit,

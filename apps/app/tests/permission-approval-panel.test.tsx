@@ -134,6 +134,23 @@ const connectorCard = (request: PendingPermission) => renderToStaticMarkup(
   <PermissionApprovalPanel permission={request} permissionScope="once" respondPermission={() => {}} />,
 );
 
+test.each([
+  ["create_app", "Create an artifact"],
+  ["update_app", "Update an artifact"],
+])("%s uses the engine description and only the one-time decisions", (name, title) => {
+  const request = { ...permission(["*"], "openwork.cloud.agent_tool"), patterns: [name],
+    metadata: { description: `${title}: "Team tracker"` } };
+  const html = connectorCard(request);
+  expect(html).toContain(`${title}?`);
+  expect(html).toContain(`${title}: &quot;Team tracker&quot;`);
+  expect(html).toContain("Allow once");
+  expect(html).toContain("Deny");
+  expect(html).not.toMatch(/create_app|update_app|openwork\.cloud\.agent_tool|Allow for session|Always allow/);
+  const incomplete = connectorCard({ ...request, metadata: {} });
+  expect(incomplete).not.toContain("Allow once");
+  expect(incomplete).toContain("Deny");
+});
+
 test("native Cloud connector cards distinguish writes from reads and search, without lasting approval", () => {
   const args = String.raw`{"title":"First\u202eSecond"}`;
   const write = connectorCard(connectorRequest(`${writePrefix}: ${connectorName}\nArguments: ${args}`));

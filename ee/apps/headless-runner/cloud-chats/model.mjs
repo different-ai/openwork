@@ -99,17 +99,21 @@ function checkedCatalog(catalog) {
   const models = []
   for (const model of catalog.models) {
     if (!isRecord(model)) continue
-    const { id, name, protocol, provider, limit, capabilities, variants } = model
+    const { id, name, protocol, provider, limit, capabilities, variants, compatibility } = model
     if (!validModelId(id) || ids.has(id) || typeof name !== "string" || !name.trim() ||
         !transports.has(protocol) || (provider !== undefined && typeof provider !== "string")) continue
     try {
       const limits = optionalFacts(limit, ["context", "output"], (_, tokens) => Number.isInteger(tokens) && tokens > 0 && tokens <= maxTokens, invalid)
       const flags = optionalFacts(capabilities, capabilityKeys, validCapability, invalid)
       const choices = checkedVariants(variants, protocol, invalid)
+      const { supportsThinkingBlockBinding } = protocol === "anthropic"
+        ? optionalFacts(compatibility, ["supportsThinkingBlockBinding"], (_, value) => typeof value === "boolean", invalid)
+        : {}
       if (flags.reasoning === false && choices?.length) continue
       ids.add(id)
       models.push({
         id, name, protocol, ...(provider === undefined ? {} : { provider }),
+        ...(typeof supportsThinkingBlockBinding === "boolean" ? { compatibility: { supportsThinkingBlockBinding } } : {}),
         ...(limit === undefined ? {} : { limit: limits }),
         ...(capabilities === undefined ? {} : { capabilities: flags }),
         ...(choices === undefined ? {} : { variants: choices }),
@@ -206,6 +210,7 @@ export function modelOptions(env, owner, catalog) {
         ...(typeof reasoning === "boolean" ? { reasoning: { supported: reasoning } } : {}),
       },
       limit: { context: model.limit?.context ?? 32_000, output: model.limit?.output ?? 1_024 },
+      ...(model.compatibility ? { compatibility: model.compatibility } : {}),
       ...(model.variants === undefined ? {} : { variants: model.variants.map(variant => nativeVariant(model.protocol, variant)) }),
     }
     if (model.protocol === "google") {
@@ -213,7 +218,7 @@ export function modelOptions(env, owner, catalog) {
       routes.set(`${baseURL}/models/${model.id}:streamGenerateContent?alt=sse`, { endpoint, model: model.id, stream: true })
       routes.set(`${baseURL}/models/${model.id}:generateContent`, { endpoint, model: model.id, stream: false })
     } else {
-      if (!routes.has(endpoint)) routes.set(endpoint, { endpoint, models: new Set() })
+      if (!routes.has(endpoint)) routes.set(endpoint, { endpoint, protocol: model.protocol, models: new Set() })
       routes.get(endpoint).models.add(model.id)
     }
   }
@@ -245,10 +250,12 @@ export function modelOptions(env, owner, catalog) {
         body = { model: route.model, body, stream: route.stream }
       }
 
+      const anthropicBeta = route.protocol === "anthropic" ? request.headers.get("anthropic-beta") : null
       const response = await globalThis.fetch(route.endpoint, {
         method: "POST",
         headers: {
           ...headers,
+          ...(anthropicBeta !== null ? { "anthropic-beta": anthropicBeta } : {}),
           "content-type": "application/json",
           accept: "text/event-stream, application/json",
         },

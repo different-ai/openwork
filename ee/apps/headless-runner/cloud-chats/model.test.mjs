@@ -229,6 +229,34 @@ test("registers authorized aliases behind four native provider transports", asyn
   assert.equal(outbound.mock.callCount(), routes.size)
 })
 
+test("uses Desktop's thinking-block compatibility for opaque Claude aliases and relays only Anthropic's beta header", async t => {
+  const [openai, , , anthropic] = catalog.models
+  const scoped = { modelId: anthropic.id, models: [
+    { ...anthropic, compatibility: { supportsThinkingBlockBinding: true, unrelated: "ignored" } },
+    { ...anthropic, id: "gwm_disabled", compatibility: { supportsThinkingBlockBinding: false } },
+    { ...anthropic, id: "gwm_unspecified" },
+    { ...openai, compatibility: { supportsThinkingBlockBinding: true } },
+  ] }
+  const outbound = t.mock.method(globalThis, "fetch", async () => Response.json(scoped))
+  const adapter = modelOptions(den, owner, await loadModelCatalog(den, owner))
+  const { models } = adapter.config.providers["openwork-anthropic"]
+  assert.deepEqual(models[anthropic.id].compatibility, { supportsThinkingBlockBinding: true })
+  assert.deepEqual(models.gwm_disabled.compatibility, { supportsThinkingBlockBinding: false })
+  assert.equal(models.gwm_unspecified.compatibility, undefined)
+  assert.equal(adapter.config.providers.openwork.models[openai.id].compatibility, undefined)
+
+  const beta = "interleaved-thinking-2025-05-14,thinking-binding-controls-2026-08-01"
+  outbound.mock.mockImplementation(async () => Response.json({}))
+  for (const [model, path, expectedBeta] of [[anthropic, "/messages", beta], [openai, "/chat/completions", null]]) {
+    const init = input(model.id)
+    Object.assign(init.headers, { "Anthropic-Beta": beta, "anthropic-version": "untrusted", "x-api-key": "untrusted" })
+    assert.equal((await adapter.fetch(callback + path, init)).status, 200)
+    const sent = new Headers(outbound.mock.calls.at(-1).arguments[1].headers)
+    assert.equal(sent.get("anthropic-beta"), expectedBeta)
+    for (const name of ["authorization", "cookie", "x-api-key", "anthropic-version"]) assert.equal(sent.get(name), null)
+  }
+})
+
 test("registers catalog capabilities, limits, and provider-native variant settings", async t => {
   const enriched = {
     ...catalog,

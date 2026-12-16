@@ -4,10 +4,11 @@ import { pipeline } from "node:stream/promises"
 
 const routes = new Set([
   "GET /computers", "POST /execute",
-  "GET /catalog", "GET /context", "POST /skills", "POST /mcp", "POST /changed",
+  "GET /catalog", "GET /context", "GET /agent/manifest", "POST /agent/call", "POST /skills", "POST /mcp", "POST /changed",
   "POST /chat/completions", "POST /responses", "POST /messages", "POST /generate",
 ])
 const prefix = "/v1/internal/cloud-chats"
+const maxAnthropicBetaLength = 1024
 
 export function denOrigin(address) {
   if (!/^api-private(?:-[a-z0-9]{4,12})?:10000$/.test(address ?? "")) throw new Error("Expected the private Den API address.")
@@ -30,11 +31,15 @@ export function callbackRelay({ origin, token, org, request = fetch }) {
     res.once("close", () => controller.abort())
     // Den can wait 20 s for dispatch and another 240 s for the result.
     const timeoutMs = req.method === "POST" && path === "/execute" ? 290_000 : 180_000
+    const betaValues = req.method === "POST" && path === "/messages" ? req.headersDistinct["anthropic-beta"] : undefined
+    const anthropicBeta = betaValues?.length === 1 && betaValues[0].length <= maxAnthropicBetaLength ? betaValues[0] : undefined
     try {
       const response = await request(`${origin}${prefix}${path}`, {
         method: req.method, redirect: "manual", signal: AbortSignal.any([controller.signal, AbortSignal.timeout(timeoutMs)]),
         headers: { authorization: `Bearer ${token}`, "x-openwork-chat-owner": owner, "content-type": "application/json", accept: "application/json, text/event-stream",
-          ...(path === "/computers" && req.headers["x-openwork-chat-sandboxes"] === "1" ? { "x-openwork-chat-sandboxes": "1" } : {}) },
+          ...(path === "/computers" && req.headers["x-openwork-chat-sandboxes"] === "1" ? { "x-openwork-chat-sandboxes": "1" } : {}),
+          ...(req.method === "GET" && path === "/context" && req.headers["x-openwork-chat-agent-tools"] === "1" ? { "x-openwork-chat-agent-tools": "1" } : {}),
+          ...(anthropicBeta !== undefined ? { "anthropic-beta": anthropicBeta } : {}) },
         ...(req.method === "POST" ? { body: Readable.toWeb(req), duplex: "half" } : {}),
       })
       const type = response.headers.get("content-type")?.split(";", 1)[0]?.trim()

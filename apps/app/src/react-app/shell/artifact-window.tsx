@@ -9,7 +9,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { canFloat, openFloatingWindow } from "@/react-app/infra/floating-window";
 import { useOrgFeatureState } from "../domains/cloud/use-org-feature";
 import { useAppsIdentity } from "../domains/apps/use-apps";
-import { useWorkspace } from "./workspace-provider";
+import { useWorkspaceMaybe } from "./workspace-provider";
 
 let nextArtifactWindow = 0;
 
@@ -44,7 +44,7 @@ export function ArtifactWindow({ title, artifactKey, active = true, controlConta
 }) {
   const isMac = canFloat() && window.__OPENWORK_ELECTRON__?.meta?.platform === "darwin";
   const { identityVerified, principalId, scope } = useAppsIdentity();
-  const { workspaceId, openworkServerClient } = useWorkspace();
+  const { workspaceId, openworkServerClient } = useWorkspaceMaybe() ?? {};
   const eligible = active && isMac && identityVerified && Boolean(workspaceId && openworkServerClient);
   const memberScope = JSON.stringify([scope, principalId]);
   const feature = useOrgFeatureState("artifactWindows", { active: eligible, memberScope });

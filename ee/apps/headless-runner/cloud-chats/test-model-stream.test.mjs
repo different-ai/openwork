@@ -46,7 +46,10 @@ test("the parity sample sends exact incremental content before finishing", { tim
   const reader = await request(t, [
     { role: "system", content: "unrelated-fixture" },
     { role: "user", content: "unrelated-fixture" },
-    { role: "user", content: [{ type: "text", text: prompt }] },
+    { role: "user", content: [
+      { type: "text", text: prompt },
+      { type: "text", text: "Current time (UTC): 2026-01-01T00:00:00.000Z" },
+    ] },
   ])
   const received = []
   const observed = []

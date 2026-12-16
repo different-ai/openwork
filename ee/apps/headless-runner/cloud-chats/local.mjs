@@ -172,6 +172,7 @@ export async function startLocalCloud({ root, web = true, persistent = false, re
       DEN_OPENWORK_WEB_ENABLED: "true",
       DEN_DASHBOARDS_ENABLED: String(hostedWeb),
       ...(hostedWeb ? {
+        DEN_APP_MCP_SERVERS_ENABLED: "true",
         DEN_ARTIFACT_STORAGE_BACKEND: "local",
         DEN_ARTIFACT_STORAGE_LOCAL_DIR: join(runDirectory, "artifact-storage"),
       } : {}),
