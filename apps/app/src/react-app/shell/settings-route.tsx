@@ -1181,7 +1181,13 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
     ...providerAuthSnapshot.cloudOrgProviders.map((provider) => provider.providerId),
   ]), [settingsImportedCloudProviders, providerAuthSnapshot.cloudOrgProviders]);
 
-  const [replacement, setReplacement] = useState<{ provider: string; id: string; label: string; workspace: string | null } | null>(null);
+  const [replacement, setReplacement] = useState<{
+    provider: string;
+    id: string;
+    label: string;
+    workspace: string | null;
+    baseUrl: string;
+  } | null>(null);
   const handleOpenProviderAuth = useCallback((preferredProviderId?: string) => {
     setReplacement(null);
     if (providerAuthStore.isProviderAddRestricted()) {
@@ -2404,8 +2410,15 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
             onAddAccount={providerAudience ? handleOpenProviderAuth : undefined}
             onChangeAccount={providerAudience ? providerAuthStore.changeProviderAccount : undefined}
             onReplaceProviderKey={(provider, account) => {
+              if (!account && chatEngine.client && isOpencodeV2Client(chatEngine.client)) {
+                void getReactQueryClient().invalidateQueries({ queryKey: ["provider-accounts"] });
+                toast.info("Couldn’t identify the saved account. Refreshing AI Providers. Choose the account again.");
+                return;
+              }
               handleOpenProviderAuth(provider);
-              if (account?.method === "key") setReplacement({ provider, id: account.id, label: account.label, workspace: runtimeWorkspaceId });
+              if (account?.method === "key") setReplacement({
+                provider, id: account.id, label: account.label, workspace: runtimeWorkspaceId, baseUrl: chatEngine.baseUrl,
+              });
             }}
             busy={busy}
             providerAuthBusy={providerAuthSnapshot.providerAuthBusy}
@@ -2976,9 +2989,9 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
         onCancelClaudeAgentSignIn={providerAuthStore.cancelClaudeAgentSignIn}
         onCheckClaudeAgentInstalled={providerAuthStore.checkClaudeAgentInstalled}
         onSelect={providerAuthStore.startProviderAuth}
-        replacing={replacement && replacement.provider === providerAuthSnapshot.providerAuthPreferredProviderId ? replacement.label : undefined}
+        replacing={replacement?.label}
         onSubmitApiKey={(id, key, answers) => {
-          if (replacement && (replacement.provider !== id || replacement.workspace !== runtimeWorkspaceId)) {
+          if (replacement && (replacement.provider !== id || replacement.workspace !== runtimeWorkspaceId || replacement.baseUrl !== chatEngine.baseUrl)) {
             throw new Error("The workspace or provider changed. Choose the key again.");
           }
           return providerAuthStore.submitProviderApiKey(id, key, answers, replacement?.id);

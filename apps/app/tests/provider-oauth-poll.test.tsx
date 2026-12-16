@@ -252,3 +252,27 @@ test("disconnecting multiple saved accounts requires a selection and removes onl
   expect(onDisconnectProvider).toHaveBeenCalledWith("openai", "work");
   expect(onClose).toHaveBeenCalledTimes(1);
 });
+
+test("replacing a saved key has a dedicated title and cannot turn into a different sign-in", async () => {
+  await mountNativeModal({ replacing: "Work", authMethods: { fixture: [
+    { type: "oauth", methodIndex: 0, methodID: "sign-in", label: "Sign in" },
+    { type: "api", methodIndex: 1, label: "API key" },
+  ] } });
+  expect(document.querySelector('[data-slot="dialog-title"]')?.textContent).toBe("Replace API key");
+  expect(document.body.textContent).toContain("Replace Work on this device.");
+  expect([...document.querySelectorAll("button")].some(button => button.textContent === "Back")).toBe(false);
+});
+
+test("OpenAI keeps device authorization available under alternate sign-ins", async () => {
+  await mountNativeModal({ preferredProviderId: "openai", providers: [{ id: "openai", name: "OpenAI", env: [] }],
+    authMethods: { openai: [
+      { type: "api", methodIndex: 0, label: "API key" },
+      { type: "oauth", methodIndex: 1, methodID: "chatgpt-token-sharing", label: "Sign in with ChatGPT" },
+      { type: "oauth", methodIndex: 2, methodID: "chatgpt-headless", label: "Codex device code (legacy)" },
+    ] },
+  });
+  expect(document.querySelector("details")?.textContent).toContain("Codex device code");
+  expect(document.querySelector("details")?.textContent).not.toContain("Sign in with ChatGPT");
+  const text = document.querySelector('[role="dialog"]')?.textContent ?? "";
+  expect(text.indexOf("Sign in with ChatGPT")).toBeLessThan(text.indexOf("API key"));
+});
