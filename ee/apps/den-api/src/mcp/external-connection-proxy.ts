@@ -146,7 +146,7 @@ function toolVisibleToModel(tool: ExternalMcpProxyTool): boolean {
   return Array.isArray(ui.visibility) && ui.visibility.includes("model")
 }
 
-function toolVisibleToApp(tool: ExternalMcpProxyTool): boolean {
+export function toolVisibleToApp(tool: { _meta?: unknown }): boolean {
   const meta = isRecord(tool._meta) ? tool._meta : {}
   const ui = isRecord(meta.ui) ? meta.ui : {}
   if (ui.visibility === undefined) return true

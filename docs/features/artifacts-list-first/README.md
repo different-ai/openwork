@@ -14,6 +14,11 @@ Artifact and plugin permissions continue to control access and sharing.
 ## What changes
 
 - OpenWork launches an artifact when you select it.
+- In hosted Cloud chats, opening or refreshing an artifact works without a
+  connected Computer. The Web app uses the gateway sandbox and the signed-in
+  member's artifact server. Each call checks Web access, artifact access,
+  the current revision and tool permissions. Writes still require a click.
+  Older saved snapshots and live reports use the saved-view service.
 - Opening a row mounts one live artifact. Pinning, unpinning, or regrouping does
   not remount it.
 - The selected view stays mounted, hidden and inert, across Calendar, Library,

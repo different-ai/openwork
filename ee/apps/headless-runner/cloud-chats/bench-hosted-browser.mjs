@@ -134,7 +134,7 @@ export function controls(surface, output) {
     (await query(assistantProse)).find(text => text.includes(label)), timeout)
   const go = async url => assert.ok(!(await client.send('Page.navigate', { url })).errorText, 'Could not navigate to the local app')
   const shot = async label => {
-    if (!output || await probe(() => Boolean(document.querySelector('input[type=password]')) || !/^\/(?:session|workspace)(?:\/|$)/.test(location.pathname)).catch(() => true)) return
+    if (!output || await probe(() => Boolean(document.querySelector('input[type=password]')) || !/^\/(?:session|workspace|dashboard)(?:\/|$)/.test(location.pathname)).catch(() => true)) return
     const { data } = await client.send('Page.captureScreenshot', { format: 'png' }, { timeoutMs: 5000 })
     assert.ok(data, 'No screenshot returned')
     const file = join(output, `${label}.png`)

@@ -170,6 +170,11 @@ export async function startLocalCloud({ root, web = true, persistent = false, re
       DEN_AUTH_COOKIE_PREFIX: cookiePrefix,
       DEN_DEPLOYMENT: "cloud",
       DEN_OPENWORK_WEB_ENABLED: "true",
+      DEN_DASHBOARDS_ENABLED: String(hostedWeb),
+      ...(hostedWeb ? {
+        DEN_ARTIFACT_STORAGE_BACKEND: "local",
+        DEN_ARTIFACT_STORAGE_LOCAL_DIR: join(runDirectory, "artifact-storage"),
+      } : {}),
       PROVISIONER_MODE: "stub",
       OPENWORK_CHAT_CELL_TOKEN: cellToken,
       OPENWORK_CHAT_DEN_TOKEN: denToken,
