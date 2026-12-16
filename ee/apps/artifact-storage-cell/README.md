@@ -20,7 +20,7 @@ Den exports by reading `sqlite_schema` (available on celld v0.6.3), excluding `s
 
 ## Run on workerd
 
-From this package use Node 24.22.1 and workerd 1.20261202.1. Set `WORKERD_BIN` or put `workerd` on `PATH`.
+From this package use Node 24.24.0 and workerd 1.20261202.1. Set `WORKERD_BIN` or put `workerd` on `PATH`.
 
 ```sh
 pnpm dev:workerd --port 8787

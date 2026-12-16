@@ -283,7 +283,7 @@
     "target": "<undefined>",
     "snapshot": "<undefined>",
     "sandboxClass": "container",
-    "image": "node:24.22.1-bookworm",
+    "image": "node:24.24.0-bookworm",
     "resources": {
       "cpu": 2,
       "memory": 4,

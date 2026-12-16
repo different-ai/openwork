@@ -2,7 +2,7 @@
 # the target: bun compiles openwork-server via --target and the web build is
 # arch-independent. This avoids emulating the whole toolchain under QEMU
 # (node's libuv crashes under qemu-x86_64: uv__io_poll EEXIST assert).
-FROM --platform=$BUILDPLATFORM node:24.22.1-bookworm-slim AS openwork-builder
+FROM --platform=$BUILDPLATFORM node:24.24.0-bookworm-slim AS openwork-builder
 
 WORKDIR /src
 
@@ -70,7 +70,7 @@ RUN set -eux; \
   install -m 0755 "apps/server/dist/bin/openwork-server-${target}" /tmp/openwork-server; \
   pnpm --filter @openwork/app build:web
 
-FROM node:24.22.1-bookworm-slim
+FROM node:24.24.0-bookworm-slim
 
 ARG OPENWORK_SERVER_VERSION=0.18.1
 ARG OPENCODE_VERSION

@@ -156,7 +156,7 @@ For the Cloud sandbox, Den reads from storage, not from a guest: it finds the fi
 
 ## Run locally on Apple silicon
 
-Requires workspace dependencies, Node 24.22.1, loopback MySQL with local test schema permissions, a cached pinned microsandbox image and working virtualization. Use a local Ollama server with `qwen3:4b`, or set `OPENWORK_CHAT_MODEL_URL` to a loopback OpenAI-compatible `/v1` URL and `OPENWORK_CHAT_MODEL_ID` to its model. No external inference key is needed. The launcher uses the local Den development harness and a dedicated `den_local_chat_…` database, not production. Do not expose it to the network.
+Requires workspace dependencies, Node 24.24.0, loopback MySQL with local test schema permissions, a cached pinned microsandbox image and working virtualization. Use a local Ollama server with `qwen3:4b`, or set `OPENWORK_CHAT_MODEL_URL` to a loopback OpenAI-compatible `/v1` URL and `OPENWORK_CHAT_MODEL_ID` to its model. No external inference key is needed. The launcher uses the local Den development harness and a dedicated `den_local_chat_…` database, not production. Do not expose it to the network.
 
 From the repo root, install isolated SDK dependencies once if not already present:
 

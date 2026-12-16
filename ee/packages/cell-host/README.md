@@ -1,6 +1,6 @@
 # Cell host
 
-`cell-host` runs a bundled cell worker on workerd. It accepts the same `index.js` and `wrangler.json` bundle directory as `celld dev`. It does not build the app, change its bundle, migrate its data, or change the default host. Use Node 24.22.1 and workerd **1.20261202.1** on Linux or macOS. Set `WORKERD_BIN` to the executable or put `workerd` on `PATH`.
+`cell-host` runs a bundled cell worker on workerd. It accepts the same `index.js` and `wrangler.json` bundle directory as `celld dev`. It does not build the app, change its bundle, migrate its data, or change the default host. Use Node 24.24.0 and workerd **1.20261202.1** on Linux or macOS. Set `WORKERD_BIN` to the executable or put `workerd` on `PATH`.
 
 ## Local disk
 

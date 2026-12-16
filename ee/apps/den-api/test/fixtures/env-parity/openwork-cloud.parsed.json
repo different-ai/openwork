@@ -306,7 +306,7 @@
     "target": "us",
     "snapshot": "openwork-worker-0.18.46",
     "sandboxClass": "container",
-    "image": "node:24.22.1-bookworm",
+    "image": "node:24.24.0-bookworm",
     "resources": {
       "cpu": 2,
       "memory": 4,

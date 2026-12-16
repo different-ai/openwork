@@ -2,8 +2,8 @@
 set -eu
 repo=$(CDPATH= cd -- "$(dirname -- "$0")/../../../.." && pwd)
 app="$HOME/Library/Application Support/OpenWork Local Cloud"
-if [ -x "$HOME/.nvm/versions/node/v24.22.1/bin/node" ]; then
-  PATH="$HOME/.nvm/versions/node/v24.22.1/bin:$PATH"
+if [ -x "$HOME/.nvm/versions/node/v24.24.0/bin/node" ]; then
+  PATH="$HOME/.nvm/versions/node/v24.24.0/bin:$PATH"
   export PATH
 fi
 export NODE_PATH="${CLOUD_CHAT_SDK_DIR:-$app/sdk/node_modules}"

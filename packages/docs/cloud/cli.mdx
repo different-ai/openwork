@@ -15,7 +15,7 @@ Don't run `npx openwork` or `npm install -g openwork`. The npm package named `op
 
 <Tabs>
   <Tab title="macOS & Linux (recommended)">
-    Install `openwork` into `~/.local/bin` with one command. No admin privileges, npm, or Git required — if your machine does not already have Node.js 24.22.1+, the installer downloads a private checksum-verified copy into `~/.openwork/cli/node`.
+    Install `openwork` into `~/.local/bin` with one command. No admin privileges, npm, or Git required — if your machine does not already have Node.js 24.24.0+, the installer downloads a private checksum-verified copy into `~/.openwork/cli/node`.
 
     ```sh
     curl -fsSL https://openworklabs.com/cli/install.sh | sh
@@ -38,7 +38,7 @@ Don't run `npx openwork` or `npm install -g openwork`. The npm package named `op
     If your shell says `command not found: openwork` (or another `openwork` binary appears earlier on your `PATH`), put `~/.local/bin` first on your `PATH` (for Zsh: `echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc && source ~/.zshrc`).
   </Tab>
   <Tab title="From a repo checkout">
-    Requires **Node.js 24.x (`24.22.1` or newer in 24.x)**. If you already have a checkout of `dev`, link it from the repository root:
+    Requires **Node.js 24.x (`24.24.0` or newer in 24.x)**. If you already have a checkout of `dev`, link it from the repository root:
 
     ```sh
     mkdir -p ~/.local/bin
@@ -59,7 +59,7 @@ Don't run `npx openwork` or `npm install -g openwork`. The npm package named `op
     irm https://openworklabs.com/cli/install.ps1 | iex
     ```
 
-    The installer puts `openwork.cmd` in `%LOCALAPPDATA%\OpenWork\bin` without admin rights, and adds `openwork.ps1` next to it when your PowerShell execution policy runs local scripts. It uses Node.js 24.x if version `24.22.1` or newer in that series is available. Otherwise, it downloads a private copy and verifies its checksum.
+    The installer puts `openwork.cmd` in `%LOCALAPPDATA%\OpenWork\bin` without admin rights, and adds `openwork.ps1` next to it when your PowerShell execution policy runs local scripts. It uses Node.js 24.x if version `24.24.0` or newer in that series is available. Otherwise, it downloads a private copy and verifies its checksum.
 
     If the installer says the folder is missing from `PATH`, open **Edit environment variables for your account**, edit the user **Path**, and add `%LOCALAPPDATA%\OpenWork\bin`. Open a new terminal for the change to take effect.
   </Tab>
