@@ -2723,6 +2723,8 @@ export default {
   "status.reloading_config": "Reloading OpenCode config",
   "status.running": "Running",
   "status.send_feedback": "Send feedback",
+  "status.organization_setting": "Organization setting",
+  "status.organization_settings": "Organization settings",
   "status.settings": "Settings",
   "system.reload_body_agents": "OpenCode loads agents at startup. Reload the engine to make updated agents available.",
   "system.reload_body_commands": "OpenCode loads commands at startup. Reload the engine to make updated commands available.",

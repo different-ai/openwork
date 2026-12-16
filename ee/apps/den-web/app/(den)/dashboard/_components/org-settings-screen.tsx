@@ -1,5 +1,6 @@
 "use client";
 
+import { dashboardLocation } from "../../_lib/dashboard-host";
 import { Check, ChevronRight, Copy, Pencil, SlidersHorizontal, Trash2 } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -46,7 +47,7 @@ import {
 const MANAGED_UPDATES_MIN_DESKTOP_VERSION: string | null = null;
 
 function focusLinkedModels(section: HTMLDivElement | null) {
-  if (section && window.location.hash === "#models") section.scrollIntoView({ block: "start" });
+  if (section && dashboardLocation().hash === "#models") section.scrollIntoView({ block: "start" });
 }
 
 function toggleAllowedDesktopVersion(

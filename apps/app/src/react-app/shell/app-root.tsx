@@ -60,6 +60,8 @@ import {
 import { OpenworkContextPublisher } from "./openwork-context-publisher";
 import { SessionRoute } from "./session-route";
 import { DesktopUpdaterProvider, useDesktopUpdater } from "../domains/settings/state/desktop-updater-provider";
+import { OrganizationSurface, organizationRuntime } from "./organization-settings-route";
+import { organizationPath } from "../infra/organization-navigation";
 import { SettingsRoute } from "./settings-route";
 import { AppProviders, type AppRuntime } from "./providers";
 import { WelcomeRoute } from "./welcome-route";
@@ -475,14 +477,20 @@ export function AppRoot() {
   const location = useLocation();
   const cloud = cloudChatWebLocation(location);
   if (cloud && location.pathname !== cloud.pathname) return <Navigate to={cloud} replace />;
-  const runtime: AppRuntime = cloud ? "durable" : "workspace";
+  const runtime: AppRuntime = cloud || organizationRuntime(location, isDesktopRuntime()) ? "durable" : "workspace";
   return <AppProviders runtime={runtime}><AppViewport runtime={runtime} /></AppProviders>;
 }
 
 function AppViewport({ runtime }: { runtime: AppRuntime }) {
   useDesktopFontZoomBehavior();
   useVisualViewportInset();
-  return runtime === "durable" ? <AppControls><CloudChatWeb /></AppControls> : <WorkspaceAppRoot />;
+  const location = useLocation();
+  if (runtime === "durable") return <AppControls>
+    {organizationPath(location.pathname)
+      ? <DenSigninGate><OpenWorkWebAccessGate><OrganizationSurface durable /></OpenWorkWebAccessGate></DenSigninGate>
+      : <OrganizationSurface durable><CloudChatWeb /></OrganizationSurface>}
+  </AppControls>;
+  return <WorkspaceAppRoot />;
 }
 
 function AppControls({ children, workspace = false }: { children: ReactNode; workspace?: boolean }) {
@@ -529,6 +537,7 @@ function WorkspaceAppRoot() {
           <AppControls workspace>
             <DenSigninGate>
               <OpenWorkWebAccessGate>
+                <OrganizationSurface>
                 <CloudWorkspaceStatusProvider>
                   {isElectronRuntime() ? <ComputerBridge /> : null}
                   {isElectronRuntime() ? <DesktopDeviceReporting /> : null}
@@ -650,6 +659,7 @@ function WorkspaceAppRoot() {
                   <EngineSwitchOverlay />
                   <MemberApiKeyDialog />
                 </CloudWorkspaceStatusProvider>
+                </OrganizationSurface>
               </OpenWorkWebAccessGate>
             </DenSigninGate>
           </AppControls>

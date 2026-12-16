@@ -706,6 +706,8 @@ export default {
   "status.limited_mode": "Chế độ giới hạn",
   "status.providers_connected": "{count} provider đã kết nối",
   "status.ready_for_tasks": "Sẵn sàng cho task mới",
+  "status.organization_setting": "Cài đặt tổ chức",
+  "status.organization_settings": "Cài đặt tổ chức",
   "status.settings": "Cài đặt",
   "system.reload_body_agents": "OpenCode tải agent khi khởi động. Tải lại engine để agent cập nhật có sẵn.",
   "system.reload_body_commands": "OpenCode tải command khi khởi động. Tải lại engine để command cập nhật có sẵn.",

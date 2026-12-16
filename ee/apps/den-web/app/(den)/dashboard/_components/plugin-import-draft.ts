@@ -1,3 +1,5 @@
+import { dashboardHost } from "../../_lib/dashboard-host";
+
 export type PluginImportAuthType = "oauth" | "none";
 export type PluginImportCredentialMode = "per_member" | "shared";
 
@@ -200,7 +202,11 @@ export function pluginImportSkillFolderUrl(preview: PluginImportPreview, sourceP
   return `https://github.com/${preview.repositoryFullName}/tree/${encodeURIComponent(preview.sourceRevisionRef)}${encoded ? `/${encoded}` : ""}`;
 }
 
+const visitDrafts = new WeakMap<object, PluginImportDraft>();
+
 export function loadPluginImportDraft(): PluginImportDraft | null {
+  const visit = dashboardHost();
+  if (visit) return visitDrafts.get(visit) ?? null;
   if (typeof window === "undefined") return null;
   const value = window.sessionStorage.getItem(STORAGE_KEY);
   if (!value) return null;
@@ -253,6 +259,11 @@ export function minimizePluginImportDraft(draft: PluginImportDraft): PluginImpor
 }
 
 export function savePluginImportDraft(draft: PluginImportDraft): void {
+  const visit = dashboardHost();
+  if (visit) {
+    visitDrafts.set(visit, minimizePluginImportDraft(draft));
+    return;
+  }
   const minimized = minimizePluginImportDraft(draft);
   window.sessionStorage.setItem(STORAGE_KEY, JSON.stringify({
     version: minimized.version,
@@ -266,6 +277,11 @@ export function savePluginImportDraft(draft: PluginImportDraft): void {
 }
 
 export function clearPluginImportDraft(): void {
+  const visit = dashboardHost();
+  if (visit) {
+    visitDrafts.delete(visit);
+    return;
+  }
   if (typeof window !== "undefined") window.sessionStorage.removeItem(STORAGE_KEY);
 }
 

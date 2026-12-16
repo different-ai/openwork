@@ -1,16 +1,17 @@
 "use client";
 
+import { dashboardLocation, openDashboardUrl } from "../../_lib/dashboard-host";
 import { DenButton } from "../../_components/ui/button";
 import { markFeatureUsed } from "../../_lib/feature-usage";
 
 function restoreSection(nav: HTMLElement | null) {
   if (!nav) return;
-  const hash = window.location.hash;
+  const hash = dashboardLocation().hash;
   if (!hash) return;
   if (hash === "#computers" || hash === "#sandboxes") {
     const destination = nav.dataset.computerSettings;
     if (destination) {
-      window.location.replace(destination + hash);
+      openDashboardUrl(destination + hash, true);
       return;
     }
     if (hash === "#computers") return;

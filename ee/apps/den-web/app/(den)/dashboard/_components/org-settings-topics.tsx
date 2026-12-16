@@ -1,5 +1,6 @@
 "use client";
 
+import { dashboardLocation, openDashboardUrl } from "../../_lib/dashboard-host";
 import { useSyncExternalStore } from "react";
 import { markFeatureUsed } from "../../_lib/feature-usage";
 import { DenSelect } from "../../_components/ui/select";
@@ -33,7 +34,7 @@ export function settingsTopics(hash: string, showModels: boolean, showAdvanced: 
 }
 
 export function useSettingsTopics(showModels: boolean, showAdvanced: boolean) {
-  const hash = useSyncExternalStore(observeHash, () => window.location.hash, () => "");
+  const hash = useSyncExternalStore(observeHash, () => dashboardLocation().hash, () => "");
   return settingsTopics(hash, showModels, showAdvanced);
 }
 
@@ -41,7 +42,7 @@ export function OrgSettingsTopics({ tabs, active }: { tabs: readonly TabItem<Top
   function choose(next: string) {
     if (next === active || !tabs.some(tab => tab.value === next)) return;
     markFeatureUsed("onboardingImprovement");
-    window.location.hash = next;
+    openDashboardUrl(dashboardLocation().pathname + dashboardLocation().search + "#" + next);
   }
   return (
     <div className="mb-6" data-testid="org-settings-topics">

@@ -126,3 +126,26 @@ test.each([false, true])("allowControlSettings restriction hides Run diagnostics
   expect(menu?.textContent).toContain("Account");
   expect(host.querySelector('[data-testid="location"]')?.textContent).toBe("/workspace/test/session/test");
 });
+
+let organizationAvailable = false;
+const organizationOpen = mock(() => {});
+mock.module("../src/react-app/infra/organization-navigation", () => ({
+  useOrganizationNavigation: () => organizationAvailable ? { open: organizationOpen } : null,
+}));
+
+test.each([false, true])("Account entry follows Settings only when available (%s)", async enabled => {
+  organizationAvailable = enabled;
+  organizationOpen.mockClear();
+  const menu = await openMenu(false);
+  const rows = [...menu!.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+  const labels = rows.map(row => row.textContent?.trim());
+  const index = labels.indexOf("Settings");
+  expect(index).toBeGreaterThanOrEqual(0);
+  expect(labels.includes("Organization setting")).toBe(enabled);
+  if (enabled) {
+    expect(labels[index + 1]).toBe("Organization setting");
+    await act(async () => rows[index + 1].click());
+    expect(organizationOpen).toHaveBeenCalledTimes(1);
+  }
+  organizationAvailable = false;
+});

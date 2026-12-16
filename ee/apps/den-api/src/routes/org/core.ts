@@ -1,3 +1,4 @@
+import { BILLING_PLAN_SOURCES, BILLING_PLAN_TIERS } from "@openwork/types/den/billing-plans"
 import { memberSandboxStatusSchema } from "@openwork/types/den/sandbox-organizations"
 import { sandboxState } from "../../sandbox-organizations.js"
 import { createHash } from "node:crypto"
@@ -177,6 +178,10 @@ const invitationAcceptedResponseSchema = z.object({
   invitationId: denTypeIdSchema("invitation"),
 }).meta({ ref: "InvitationAcceptedResponse" })
 
+const organizationViewQuerySchema = z.object({
+  view: z.literal("settings").optional().describe("Omit the directory and owner profile for organization settings."),
+})
+
 const organizationContextResponseSchema = z.object({
   organization: z.object({
     owner: organizationOwnerSchema.nullable().optional(),
@@ -200,6 +205,25 @@ const organizationContextResponseSchema = z.object({
   deploymentCapabilities: deploymentCapabilitiesSchema,
   entitlements: z.object({ sso: z.boolean(), desktopPolicies: z.boolean(), orgControls: z.boolean(), analytics: z.boolean(), auditLogs: z.boolean(), scim: z.boolean() }),
 }).passthrough().meta({ ref: "OrganizationContextResponse" })
+
+const organizationSettingsResponseSchema = organizationContextResponseSchema.extend({
+  view: z.literal("settings"),
+  organization: z.object({
+    id: denTypeIdSchema("organization"),
+    name: z.string(),
+    slug: z.string(),
+    metadata: z.string().nullable(),
+  }).passthrough(),
+  currentMember: organizationContextResponseSchema.shape.currentMember.extend({
+    id: denTypeIdSchema("member"),
+    userId: denTypeIdSchema("user"),
+    role: z.string(),
+    isOwner: z.boolean(),
+    openworkWeb: z.boolean(),
+  }),
+  plan: z.object({ tier: z.enum(BILLING_PLAN_TIERS), source: z.enum(BILLING_PLAN_SOURCES) }).passthrough(),
+  authMethods: z.object({ sso: z.boolean(), scim: z.boolean() }),
+}).meta({ ref: "OrganizationSettingsResponse" })
 
 const userEmailRequiredSchema = z.object({
   error: z.literal("user_email_required"),
@@ -730,17 +754,20 @@ export function registerOrgCoreRoutes<T extends { Variables: OrgRouteVariables }
       "x-mcp": true,
       tags: ["Organizations"],
       summary: "Get active organization",
-      description: "Returns the active organization from the current session, including its owner, the current member record, and their team memberships. Invitations are listed only for callers with the Invite people permission; pending people still appear in members.",
+      description: "Returns the active organization from the current session, including its owner, the current member record, and their team memberships. Invitations are listed only for callers with the Invite people permission; pending people still appear in members. Set view=settings to skip members, teams, invitations and the owner profile while retaining the current member and their teams.",
       responses: {
-        200: jsonResponse("Organization context returned successfully.", organizationContextResponseSchema),
+        200: jsonResponse("Organization context returned successfully.", z.union([organizationContextResponseSchema, organizationSettingsResponseSchema])),
+        400: jsonResponse("The requested organization view or scope is invalid.", invalidRequestSchema),
         401: jsonResponse("The caller must be signed in to load organization context.", unauthorizedSchema),
         404: jsonResponse("The organization could not be found.", notFoundSchema),
       },
     }),
     orgMemberRoute(),
+    queryValidator(organizationViewQuerySchema),
     resolveMemberTeamsMiddleware,
     resolveMemberPermissionsMiddleware,
     async (c) => {
+      const { view } = c.req.valid("query")
       const payload = c.get("organizationContext")
 
       const memberPermissions = await memberPermissionsForOrganizationContext(payload, c.get("memberTeams"))
@@ -750,7 +777,7 @@ export function registerOrgCoreRoutes<T extends { Variables: OrgRouteVariables }
         && (await getOpenWorkWebAccess(payload.organization.id)).hasAccess
         && payload.currentMember.openworkWeb
       const [directory, ssoRows, scimRows] = await Promise.all([
-        loadOrganizationDirectory(payload.organization.id),
+        view === "settings" ? null : loadOrganizationDirectory(payload.organization.id),
         db
           .select({ id: SsoConnectionTable.id })
           .from(SsoConnectionTable)
@@ -762,7 +789,6 @@ export function registerOrgCoreRoutes<T extends { Variables: OrgRouteVariables }
           .where(eq(ScimProviderTable.organizationId, payload.organization.id))
           .limit(1),
       ])
-      const owner = directory.members.find((member) => member.isOwner) ?? null
       const serviceReadiness = await cachedOrganizationServiceReadiness()
       const mapEnabled = features.deploymentCapabilitiesView && memberPermissions.keys.has("organization.update")
       const automation = mapEnabled ? automationAvailabilityFor({
@@ -774,13 +800,8 @@ export function registerOrgCoreRoutes<T extends { Variables: OrgRouteVariables }
         ? await isAdminRouteUserId(payload.currentMember.userId).catch(() => false) : false
       const showSizes = mapEnabled && memberPermissions.keys.has("computers.view") && (features.adminComputerSetup || features.computerGrants)
 
-      const managesInvitations = memberPermissions.keys.has("invitations.manage")
-
-      return c.json({
+      const context = {
         ...payload,
-        ...directory,
-        members: managesInvitations ? directory.members : directory.members.map((member) => ({ ...member, inviteId: null })),
-        invitations: managesInvitations ? directory.invitations : [],
         currentMember: {
           ...payload.currentMember,
           permissions: sortedPermissionKeys(memberPermissions.keys),
@@ -788,15 +809,6 @@ export function registerOrgCoreRoutes<T extends { Variables: OrgRouteVariables }
         organization: {
           ...payload.organization,
           metadata: serializeMemberFacingOrganizationMetadata(payload.organization.metadata),
-          owner: owner
-            ? {
-              memberId: owner.id,
-              userId: owner.user.id,
-              name: owner.user.name,
-              email: owner.user.email,
-              image: owner.user.image,
-            }
-            : null,
         },
         currentMemberTeams: c.get("memberTeams") ?? [],
         canManageDeploymentServices: await canManageDeploymentServices({ user: c.get("user"), session: c.get("session"), apiKey: c.get("apiKey") }),
@@ -832,6 +844,30 @@ export function registerOrgCoreRoutes<T extends { Variables: OrgRouteVariables }
         authMethods: {
           sso: Boolean(ssoRows[0]),
           scim: Boolean(scimRows[0]),
+        },
+      }
+
+      if (!directory) {
+        c.header("Cache-Control", "private, no-store")
+        return c.json({ ...context, view: "settings" })
+      }
+
+      const owner = directory.members.find((member) => member.isOwner)
+      const managesInvitations = memberPermissions.keys.has("invitations.manage")
+      return c.json({
+        ...context,
+        ...directory,
+        members: managesInvitations ? directory.members : directory.members.map((member) => ({ ...member, inviteId: null })),
+        invitations: managesInvitations ? directory.invitations : [],
+        organization: {
+          ...context.organization,
+          owner: owner ? {
+            memberId: owner.id,
+            userId: owner.user.id,
+            name: owner.user.name,
+            email: owner.user.email,
+            image: owner.user.image,
+          } : null,
         },
       })
     },

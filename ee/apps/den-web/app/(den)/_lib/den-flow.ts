@@ -1,3 +1,4 @@
+import { dashboardHost } from "./dashboard-host";
 import { workflowRunPreviewSchema, type WorkflowRunPreview } from "@openwork/types/workflows";
 import { seatPlanQuoteSchema, type SeatPlanQuote } from "@openwork/types/den/billing-plans";
 import { denApiCredentials, denBrowserEndpoint, isSameOriginBrowserRequest } from "./den-api-origin";
@@ -500,6 +501,9 @@ export async function requestResponse(path: string, init: RequestInit = {}, time
   if (init.body && !(init.body instanceof FormData) && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
   }
+
+  const host = dashboardHost();
+  if (host) return host.request(path, { ...init, headers }, timeoutMs);
 
   if (!headers.has("Authorization") && !path.startsWith("/api/auth/") && typeof window !== "undefined") {
     const token = window.localStorage.getItem(AUTH_TOKEN_STORAGE_KEY)?.trim() ?? "";

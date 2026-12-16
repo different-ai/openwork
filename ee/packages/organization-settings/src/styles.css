@@ -1,0 +1,46 @@
+@import "../../../../apps/app/node_modules/tailwindcss/theme.css" layer(theme);
+@import "../../../../apps/app/node_modules/tailwindcss/utilities.css" layer(utilities) source(none);
+
+@source "../../../apps/den-web/app/(den)/dashboard";
+@source "../../../apps/den-web/app/(den)/_components";
+@source "../../../apps/den-web/components";
+@source "./";
+
+[data-organization-settings] {
+  --den-shell-sidebar: var(--sidebar);
+  --den-shell-nav-selected: var(--accent);
+  --den-shell-nav-selected-ink: var(--foreground);
+  --den-shell-nav-hover: var(--muted);
+  --den-shell-line: var(--border);
+  --den-list-line: var(--border);
+  --dls-text-primary: var(--foreground);
+  --dls-text-secondary: var(--muted-foreground);
+  --dls-surface: var(--background);
+  --dls-hover: var(--muted);
+  --dls-active: var(--accent);
+  --dls-border: var(--border);
+  --ow-card: var(--background);
+  --ow-ink: var(--foreground);
+  --ow-muted: var(--muted-foreground);
+  --ow-line: var(--border);
+  --ow-accent: var(--primary);
+  --ow-bg: var(--background);
+  --color-gray-50: var(--muted);
+  --color-gray-100: var(--accent);
+  --color-gray-200: var(--border);
+  --color-gray-300: var(--border);
+  --color-gray-400: var(--muted-foreground);
+  --color-gray-500: var(--muted-foreground);
+  --color-gray-600: var(--muted-foreground);
+  --color-gray-700: var(--foreground);
+  --color-gray-800: var(--foreground);
+  --color-gray-900: var(--foreground);
+  --color-gray-950: var(--foreground);
+  font-size: var(--text-sm);
+}
+
+[data-organization-settings] .bg-white { background-color: var(--background); }
+[data-organization-settings] :is(button, a, input, select, textarea) { -webkit-app-region: no-drag; }
+[data-organization-settings] header { -webkit-app-region: drag; }
+[data-organization-settings] a[aria-current=page] { background: var(--accent); color: var(--foreground); }
+

@@ -281,7 +281,7 @@ const PAGE_KEYWORDS: Record<string, string[]> = {
   "Audit logs": ["audit", "history", "operations", "changes", "security"],
   "API Keys": ["token", "secret"],
   "Auth & Security": ["sso", "single sign on", "saml", "oidc", "scim", "provisioning", "directory", "okta", "entra", "identity provider"],
-  Billing: ["plan", "invoice", "payment"],
+  Billing: ["plan", "invoice", "payment", "license", "licence", "seats", "subscription"],
   "Control map": ["capabilities", "installed", "infrastructure", "member access", "workbot", "automations", "ai gateway", "cloud computers"],
   Config: ["export", "import", "backup", "json", "copy settings", "change requests", "revert"],
   "Bring Your Own Keys (Legacy)": ["llm", "provider", "byok", "api key"],

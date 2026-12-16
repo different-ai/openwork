@@ -1,5 +1,6 @@
 "use client";
 
+import { openDashboardUrl } from "../../../_lib/dashboard-host";
 import { useSearchParams } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { markFeatureUsed } from "../../../_lib/feature-usage";
@@ -42,7 +43,7 @@ export function CloudCodingLinkScreen({ orgId }: { orgId: string }) {
           setActionError(undefined);
           markFeatureUsed("cloudCoding");
           link.mutate(undefined, {
-            onSuccess: ({ redirectUrl }) => window.location.assign(redirectUrl),
+            onSuccess: ({ redirectUrl }) => openDashboardUrl(redirectUrl),
             onError: () => setActionError("Couldn't open GitHub. Try again."),
           });
         }}

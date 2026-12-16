@@ -1,4 +1,11 @@
 import {
+  AGENT_MCP_SKILLS_CAPABILITY_HEADER,
+  AGENT_PRIVATE_VALUES_CAPABILITY_HEADER,
+  AGENT_SANDBOX_MODES_CAPABILITY_HEADER,
+  AGENT_SANDBOX_ONLY_CAPABILITY_HEADER,
+} from "@openwork/types/den/agent-permissions";
+import { PRIVATE_VALUE_LAYERS_CAPABILITY_HEADER } from "@openwork/types/den/private-value-layers";
+import {
   boundRemoteSessionsResponseSchema,
   cloudChatBindingSchema,
   cloudChatSharedFileSchema,
@@ -3001,6 +3008,150 @@ async function requestBinary(
   return response;
 }
 
+const organizationIdPattern = /^org_[0-7][0-9a-hjkmnp-tv-z]{25}$/;
+const organizationContextSchema = z.looseObject({
+  view: z.literal("settings").optional(),
+  organization: z.looseObject({ id: z.string().regex(organizationIdPattern), name: z.string().min(1), slug: z.string().min(1) }),
+  currentMember: z.looseObject({
+    id: z.string().min(1), userId: z.string().min(1), role: z.string().min(1), isOwner: z.boolean(), permissions: z.array(z.string()),
+  }),
+  features: z.record(z.string(), z.boolean()),
+  capabilities: z.record(z.string(), z.unknown()),
+  deploymentCapabilities: z.record(z.string(), z.unknown()),
+  members: z.array(z.unknown()).optional(),
+  teams: z.array(z.unknown()).optional(),
+  invitations: z.array(z.unknown()).optional(),
+});
+
+export type DenOrganizationContext = z.infer<typeof organizationContextSchema>;
+type OrganizationView = "settings" | "full";
+type OrganizationRead = {
+  organizationId: string;
+  representation: OrganizationView;
+  signal?: AbortSignal;
+};
+type OrganizationRequest = DenBaseUrls & OrganizationRead & {
+  token: string | null;
+  controller: AbortController;
+  readers: number;
+  promise: Promise<unknown>;
+};
+
+const organizationReads = new Set<OrganizationRequest>();
+const organizationFeatureContexts = new WeakMap<Record<string, boolean>, {
+  context: DenOrganizationContext;
+  matches: (settings: DenSettings) => boolean;
+}>();
+
+export function getOrganizationFeatureContext(features: Record<string, boolean> | undefined, settings: DenSettings) {
+  const source = features && organizationFeatureContexts.get(features);
+  return source?.matches(settings) ? source.context : null;
+}
+
+function parseOrganizationContext(payload: unknown, orgId: string, representation: OrganizationView) {
+  const result = organizationContextSchema.safeParse(payload);
+  if (!result.success || result.data.organization.id !== orgId) return null;
+  if (representation === "full") {
+    return result.data.view || !result.data.members || !result.data.teams || !result.data.invitations ? null : result.data;
+  }
+  const { members, teams, invitations, organization: { owner, ...organization }, ...context } = result.data;
+  return { ...context, organization, view: "settings" } satisfies DenOrganizationContext;
+}
+
+async function readOrganizationPayload(baseUrls: DenBaseUrls, token: string | null, input: OrganizationRead) {
+  const { organizationId, representation, signal } = input;
+  signal?.throwIfAborted();
+  const pending = Array.from(organizationReads).find(read =>
+    read.baseUrl === baseUrls.baseUrl && read.apiBaseUrl === baseUrls.apiBaseUrl && read.token === token
+    && read.organizationId === organizationId && !read.controller.signal.aborted
+    && (read.representation === representation || read.representation === "full"));
+  const start = (): OrganizationRequest => {
+    const controller = new AbortController();
+    const options = { token, organizationId, cache: "no-store", redirect: "error", signal: controller.signal } satisfies DenRequestOptions;
+    const full = () => requestJson<unknown>(baseUrls, "/v1/org", options);
+    const promise = representation === "full" ? full() :
+      requestJson<unknown>(baseUrls, "/v1/org?view=settings", options).catch(error => {
+        if (error instanceof DenApiError && error.status === 400 && !controller.signal.aborted) return full();
+        throw error;
+      });
+    const request = { ...baseUrls, token, organizationId, representation, controller, promise, readers: 0 };
+    organizationReads.add(request);
+    const finish = () => organizationReads.delete(request);
+    void promise.then(finish, finish);
+    return request;
+  };
+  const read = pending ?? start();
+  read.readers++;
+  let aborted: (() => void) | undefined;
+  try {
+    if (!signal) return await read.promise;
+    return await Promise.race([read.promise, new Promise<never>((_, reject) => {
+      aborted = () => reject(signal.reason);
+      signal.addEventListener("abort", aborted, { once: true });
+      if (signal.aborted) aborted();
+    })]);
+  } finally {
+    if (aborted) signal?.removeEventListener("abort", aborted);
+    if (--read.readers === 0 && signal?.aborted) read.controller.abort();
+  }
+}
+
+const organizationResources = new Set([
+  "agent-permissions", "api-keys", "app-version", "artifact-views", "audit", "automation-runs", "automations", "billing",
+  "cloud-coding", "computers", "config-blobs", "config-objects", "connector-accounts", "connector-instances", "connectors",
+  "desktop-policies", "gateway", "inference", "inference-providers", "invitations", "library-usage", "llm-provider-catalog",
+  "llm-providers", "managed-deployments", "marketplaces", "mcp-apps", "mcp-connections", "members", "oauth-providers",
+  "org", "permissions", "plugins", "remote-devices", "resolved-plugins", "scim", "sso", "teams", "telemetry", "tool-activity",
+  "workbot-usage", "workflow-runs", "workflows",
+]);
+
+function organizationRequestTarget(baseUrls: DenBaseUrls, path: string, method: string) {
+  const pathname = path.split("?")[0];
+  const normalized = new URL(path, baseUrls.apiBaseUrl);
+  if (!path.startsWith("/v1/") || !organizationResources.has(pathname.split("/")[2]) || pathname !== normalized.pathname
+    || /[\\#\u0000-\u001f]/.test(path) || /%(?:2f|5c)/i.test(pathname)
+    || !["GET", "POST", "PATCH", "PUT", "DELETE"].includes(method)
+    || (pathname === "/v1/org" && !["GET", "PATCH"].includes(method))) {
+    throw new Error("Unsupported organization request.");
+  }
+  if (pathname === "/v1/billing" && method === "GET") normalized.searchParams.set("includePortalUrl", "false");
+  return { url: baseUrls.apiBaseUrl + pathname + normalized.search, pathname };
+}
+
+function organizationHeaders(organizationId: string, token: string, pathname: string, init: RequestInit) {
+  const requested = new Headers(init.headers);
+  for (const name of [ORG_SCOPE_HEADER, ORG_PROXY_HEADER]) {
+    if (requested.has(name) && requested.get(name) !== organizationId) throw new Error("Organization changed.");
+  }
+  const headers = new Headers();
+  for (const name of ["Accept", "Content-Type", "X-OpenWork-Audit-Correlation"]) {
+    const value = requested.get(name);
+    if (value) headers.set(name, value);
+  }
+  if (pathname === "/v1/app-version") return headers;
+  headers.set("Authorization", "Bearer " + token);
+  headers.set(ORG_SCOPE_HEADER, organizationId);
+  headers.set(ORG_PROXY_HEADER, organizationId);
+  if (pathname === "/v1/agent-permissions" || pathname.startsWith("/v1/agent-permissions/")) {
+    for (const header of ["X-OpenWork-Browser-Upload-Permissions", "X-OpenWork-File-Send-Permissions",
+      AGENT_SANDBOX_ONLY_CAPABILITY_HEADER, AGENT_SANDBOX_MODES_CAPABILITY_HEADER,
+      AGENT_PRIVATE_VALUES_CAPABILITY_HEADER, PRIVATE_VALUE_LAYERS_CAPABILITY_HEADER, AGENT_MCP_SKILLS_CAPABILITY_HEADER]) {
+      headers.set(header, "1");
+    }
+  }
+  return headers;
+}
+
+async function billingWithoutPortal(response: Response) {
+  const payload: unknown = await response.json();
+  const billing = isRecord(payload) && isRecord(payload.billing) ? payload.billing : null;
+  if (billing && isRecord(billing.stripe)) {
+    billing.stripe.portalUrl = null;
+    if (isRecord(billing.stripe.web)) billing.stripe.web.portalUrl = null;
+  }
+  return Response.json(payload, { status: response.status, headers: { "Cache-Control": "private, no-store" } });
+}
+
 async function ensureActiveOrganization(
   baseUrls: DenBaseUrls,
   token: string | null,
@@ -3077,6 +3228,31 @@ export function createDenClient(options: {
 
   return {
     baseUrls,
+
+    async readOrganization(input: OrganizationRead): Promise<DenOrganizationContext> {
+      if (!token || !organizationIdPattern.test(input.organizationId)) throw new Error("A verified organization is required.");
+      const payload = await readOrganizationPayload(baseUrls, token, input);
+      const context = parseOrganizationContext(payload, input.organizationId, input.representation);
+      if (!context) throw new DenApiError(502, "invalid_organization", "The organization could not be verified.");
+      return context;
+    },
+
+    async requestOrganization(organizationId: string, path: string, init: RequestInit = {}, timeoutMs?: number): Promise<Response> {
+      if (!token || !organizationIdPattern.test(organizationId)) throw new Error("A verified organization is required.");
+      const method = (init.method ?? "GET").toUpperCase();
+      const { pathname, url } = organizationRequestTarget(baseUrls, path, method);
+      const headers = organizationHeaders(organizationId, token, pathname, init);
+      const duration = timeoutMs ?? (pathname.startsWith("/v1/config-blobs/") ? 120_000
+        : pathname.startsWith("/v1/audit/") || pathname === "/v1/inference-providers/usage" ? 15_000 : DEFAULT_DEN_TIMEOUT_MS);
+      const request = {
+        method, headers, body: init.body, signal: init.signal, redirect: "error",
+        cache: pathname === "/v1/app-version" ? "default" : "no-store",
+        credentials: pathname === "/v1/app-version" ? "omit" : "include",
+      } satisfies RequestInit;
+      const response = await observeDenRequest(onTimeout => fetchWithTimeout(resolveFetch(url), url, request, duration, onTimeout));
+      if (pathname === "/v1/billing" && method === "GET" && response.ok) return billingWithoutPortal(response);
+      return response;
+    },
 
     async setActiveOrganization(input: { organizationId?: string | null; organizationSlug?: string | null }): Promise<void> {
       await ensureActiveOrganization(baseUrls, token, input);
@@ -3420,11 +3596,7 @@ export function createDenClient(options: {
     },
 
     async getOpenWorkWebAccess(orgId: string): Promise<DenOpenWorkWebAccess> {
-      const context = await requestJson<unknown>(baseUrls, "/v1/org", {
-        method: "GET",
-        token,
-        organizationId: orgId,
-      });
+      const context = await readOrganizationPayload(baseUrls, token, { organizationId: orgId, representation: "settings" });
       const capabilities = isRecord(context) && isRecord(context.capabilities)
         ? context.capabilities
         : null;
@@ -3720,7 +3892,7 @@ export function createDenClient(options: {
     },
 
     async getAutomationSharingContext(orgId: string) {
-      const payload = await requestJson<unknown>(baseUrls, "/v1/org", { method: "GET", token, organizationId: orgId });
+      const payload = await readOrganizationPayload(baseUrls, token, { organizationId: orgId, representation: "full" });
       const member = isRecord(payload) && isRecord(payload.currentMember) ? payload.currentMember : null;
       return {
         directory: parseDenLibraryOrgDirectory(payload),
@@ -4343,16 +4515,27 @@ export function createDenClient(options: {
     },
 
     async getOrgDeployment(orgId: string): Promise<"cloud" | "self_hosted" | null> {
-      const payload = await requestJson<unknown>(baseUrls, "/v1/org", { method: "GET", token, organizationId: orgId });
+      const payload = await readOrganizationPayload(baseUrls, token, { organizationId: orgId, representation: "settings" });
       const capabilities = isRecord(payload) && isRecord(payload.deploymentCapabilities) ? payload.deploymentCapabilities : null;
       const deployment = capabilities?.deployment;
       return deployment === "cloud" || deployment === "self_hosted" ? deployment : null;
     },
 
     async getOrgFeatures(orgId: string): Promise<Record<string, boolean>> {
-      const payload = await requestJson<unknown>(baseUrls, "/v1/org", { method: "GET", token, organizationId: orgId });
+      const payload = await readOrganizationPayload(baseUrls, token, { organizationId: orgId, representation: "settings" });
       const features = isRecord(payload) && isRecord(payload.features) ? payload.features : {};
-      return Object.fromEntries(Object.entries(features).filter((entry): entry is [string, boolean] => typeof entry[1] === "boolean"));
+      const flags = Object.fromEntries(Object.entries(features).filter((entry): entry is [string, boolean] => typeof entry[1] === "boolean"));
+      if (flags.organizationSetting && token) {
+        const context = parseOrganizationContext(payload, orgId, "settings");
+        if (context) {
+          organizationFeatureContexts.set(flags, {
+            context,
+            matches: settings => settings.activeOrgId === orgId && settings.authToken === token
+              && settings.baseUrl === baseUrls.baseUrl && settings.apiBaseUrl === baseUrls.apiBaseUrl,
+          });
+        }
+      }
+      return flags;
     },
 
     async getOrgLlmProviderConnection(orgId: string, llmProviderId: string): Promise<DenOrgLlmProviderConnection> {
@@ -4664,7 +4847,7 @@ export function createDenClient(options: {
     },
 
     async getLibraryOrgDirectory(orgId: string): Promise<DenLibraryOrgDirectory> {
-      const payload = await requestJson<unknown>(baseUrls, "/v1/org", { method: "GET", token, organizationId: orgId });
+      const payload = await readOrganizationPayload(baseUrls, token, { organizationId: orgId, representation: "full" });
       return parseDenLibraryOrgDirectory(payload);
     },
 

@@ -1,0 +1,24 @@
+{
+  "name": "@openwork-ee/organization-settings",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./access": "./src/access.ts",
+    "./workspace": "./src/workspace.tsx",
+    "./navigation": "./src/navigation.tsx",
+    "./styles.css": "./src/styles.css"
+  },
+  "dependencies": {
+    "@openwork/types": "workspace:*",
+    "@tanstack/react-query": "^5.96.2",
+    "@tanstack/react-router": "1.171.0",
+    "lucide-react": "^0.577.0",
+    "react": "catalog:",
+    "react-dom": "catalog:"
+  },
+  "devDependencies": {
+    "@types/react": "19.2.14",
+    "@types/react-dom": "19.2.3"
+  }
+}

@@ -1,5 +1,6 @@
 "use client";
 
+import { openDashboardUrl } from "../../../_lib/dashboard-host";
 import { Dialog } from "@base-ui/react/dialog";
 import type { CloudCodingOverview } from "@openwork/types/den/cloud-coding";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -112,7 +113,7 @@ export function CloudCodingScreen({ orgId }: { orgId: string }) {
     installStart.mutate(existing, {
       onSuccess: ({ redirectUrl }) => {
         setSession(installKey, "1");
-        window.location.assign(redirectUrl);
+        openDashboardUrl(redirectUrl);
       },
       onError: () => setActionError("Couldn't open GitHub. Try again."),
     });
@@ -195,7 +196,7 @@ export function CloudCodingScreen({ orgId }: { orgId: string }) {
           setActionError(undefined);
           markFeatureUsed("cloudCoding");
           link.mutate(undefined, {
-            onSuccess: ({ redirectUrl }) => window.location.assign(redirectUrl),
+            onSuccess: ({ redirectUrl }) => openDashboardUrl(redirectUrl),
             onError: () => setActionError("Couldn't open GitHub. Try again."),
           });
         }}

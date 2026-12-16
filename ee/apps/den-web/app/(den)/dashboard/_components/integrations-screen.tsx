@@ -1,5 +1,6 @@
 "use client";
 
+import { openDashboardUrl } from "../../_lib/dashboard-host";
 import Link from "next/link";
 import { useState } from "react";
 import { Cable, Check, GitBranch, Loader2, Plus, Settings, Trash2 } from "lucide-react";
@@ -36,7 +37,7 @@ export function IntegrationsPanel() {
       const result = await startGithubInstall.mutateAsync({
         returnPath: getGithubIntegrationRoute(orgSlug),
       });
-      window.location.assign(result.redirectUrl);
+      openDashboardUrl(result.redirectUrl);
     } catch {
       return;
     }
@@ -132,7 +133,7 @@ export function IntegrationsPanel() {
                         key={connection.id}
                         connection={connection}
                         orgSlug={orgSlug}
-                        onConfigureNewRepo={meta.provider === "github" ? () => window.location.assign(getGithubIntegrationAccountRoute(orgSlug, connection.account.id)) : undefined}
+                        onConfigureNewRepo={meta.provider === "github" ? () => openDashboardUrl(getGithubIntegrationAccountRoute(orgSlug, connection.account.id)) : undefined}
                         onDisconnect={() => disconnect.mutate(connection.id)}
                         busy={disconnect.isPending && disconnect.variables === connection.id}
                       />

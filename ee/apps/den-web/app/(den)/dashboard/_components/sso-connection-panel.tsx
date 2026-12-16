@@ -5,6 +5,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { DenButton } from "../../_components/ui/button";
 import { DenSecretInput } from "../../_components/ui/secret-input";
 import { DenNotice } from "../../_components/ui/notice";
+import { dashboardLocation, isAppDashboard, openDashboardUrl } from "../../_lib/dashboard-host";
 import { getRequestError, isReauthRequiredError, requestJson } from "../../_lib/den-flow";
 import { getOrgAccessFlags, parseOrgSsoPayload, type DenOrgSsoConnection } from "../../_lib/den-org";
 import { parseSsoDomainChallenge, parseSsoDomainVerificationFailure, type SsoDomainChallenge, type SsoDomainVerificationFailure } from "../../_lib/sso-domain-verification";
@@ -238,14 +239,26 @@ export function SsoConnectionPanel({
 
   useEffect(() => {
     if (!testDialogOpen || connection?.testStatus !== "testing") return;
-    const interval = window.setInterval(() => void loadSsoConfig(() => true, true), 1000);
-    return () => window.clearInterval(interval);
+    let active = true;
+    let refreshing = false;
+    const refresh = () => {
+      if (refreshing) return;
+      refreshing = true;
+      void loadSsoConfig(() => active, true).finally(() => { refreshing = false; });
+    };
+    const interval = window.setInterval(refresh, 1000);
+    if (isAppDashboard()) window.addEventListener("focus", refresh);
+    return () => {
+      active = false;
+      window.clearInterval(interval);
+      window.removeEventListener("focus", refresh);
+    };
   }, [testDialogOpen, connection?.testStatus, orgId]);
 
   useEffect(() => {
     const handleMessage = (event: MessageEvent) => {
       const completedIntentId = readSsoTestMessage(event.data);
-      if (event.origin !== window.location.origin || !completedIntentId || completedIntentId !== testIntentId) return;
+      if (isAppDashboard() || event.origin !== window.location.origin || !completedIntentId || completedIntentId !== testIntentId) return;
       stopTestPopupWatcher();
       testPopupRef.current?.close();
       testPopupRef.current = null;
@@ -463,8 +476,8 @@ export function SsoConnectionPanel({
 
   async function handleStartTest() {
     if (!orgId || !connection || !endpoints.base || !access.canManageSso) return;
-    const popup = window.open("", "openwork-sso-test", "popup,width=520,height=720");
-    if (!popup) {
+    const popup = isAppDashboard() ? null : window.open("", "openwork-sso-test", "popup,width=520,height=720");
+    if (!isAppDashboard() && !popup) {
       setError("OpenWork could not open the SSO test window. Allow popups, then try again.");
       return;
     }
@@ -488,12 +501,21 @@ export function SsoConnectionPanel({
           : "";
         if (!intentId || !testUrl) throw new Error("The SSO test response was incomplete. Try again.");
         setTestIntentId(intentId);
-        popup.location.href = testUrl;
-        watchTestPopup(popup, intentId);
+        if (popup) {
+          popup.location.href = testUrl;
+          watchTestPopup(popup, intentId);
+        } else {
+          const target = new URL(testUrl);
+          if (target.origin !== dashboardLocation().origin || target.pathname !== "/sso/test"
+            || target.searchParams.get("intentId") !== intentId || target.searchParams.get("organizationId") !== orgId) {
+            throw new Error("This SSO test does not match the current organization.");
+          }
+          openDashboardUrl(target.href);
+        }
         await loadSsoConfig(() => true, true);
       });
     } catch (nextError) {
-      popup.close();
+      popup?.close();
       setTestDialogOpen(false);
       setError(nextError instanceof Error ? nextError.message : "Failed to start the SSO authentication test.");
     } finally {

@@ -1,5 +1,6 @@
 "use client";
 
+import { openDashboardUrl } from "../../_lib/dashboard-host";
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -188,7 +189,7 @@ function InferenceContent({ embedded }: { embedded: boolean }) {
       await runReauthableAction("inference-checkout", async () => {
         setSubscribeBusy(true);
         const { url } = await startCheckout({ type: "inference" });
-        window.location.href = url;
+        openDashboardUrl(url);
       });
     } catch (checkoutError) {
       if (isBillingNotConfiguredError(checkoutError)) {

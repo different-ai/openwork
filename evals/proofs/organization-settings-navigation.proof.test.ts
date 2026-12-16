@@ -1,0 +1,86 @@
+import { expect } from "vitest";
+import { spec } from "@openwork/testkit";
+import { organizationSettingsWeb } from "../worlds/organization-settings.ts";
+
+const test = spec.world(organizationSettingsWeb, {
+  timeout: 600_000,
+  resources: { surfaces: ["appWeb", "web"], services: ["den"] },
+  needs: { commands: ["bun"] },
+});
+
+test("an owner edits their organization in OpenWork and finds the change in Den", async ({ world, user, probe, step, evidence }) => {
+  const owner = user.on(world.app);
+  const app = probe.on(world.app);
+  const dashboard = user.on(world.dashboard);
+  const den = probe.on(world.dashboard);
+  const wait = { timeoutMs: 90_000 };
+  const account = { testId: "account-status-menu" };
+  const entry = { role: "menuitem", label: "Organization setting" } as const;
+  const renamed = "Example Design Studio";
+  const draft = "Finish preparing the team update";
+  const rows = async () => (await app.dom('[role="menuitem"]')).elements.map(row => row.text);
+  await owner.resizeViewport({ width: 1280, height: 900, deviceScaleFactor: 1 });
+
+  await step("before: personal Settings is available and organization controls are in Den", async () => {
+    await dashboard.see({ role: "textbox", label: "Name" }, wait);
+    await owner.see(account, wait);
+    await owner.click(account);
+    await owner.see({ role: "menuitem", label: "Settings" }, wait);
+    await owner.notSee(entry);
+    const menu = await rows();
+    const ok = menu.includes("Settings") && !menu.includes(entry.label);
+    evidence.recordAssertionEvidence("Personal settings works independently", menu.join(" · "), ok);
+    await owner.screenshot();
+    expect(ok).toBe(true);
+  });
+
+  await step("after: the owner can open Organization setting directly below Settings", async () => {
+    await world.enable();
+    await owner.reload();
+    await owner.see("composer", { ...wait, editable: true });
+    await owner.type("composer", draft);
+    await owner.click(account);
+    await owner.see(entry, wait);
+    const menu = await rows();
+    const index = menu.indexOf("Settings");
+    const ok = index >= 0 && menu[index + 1] === entry.label;
+    evidence.recordAssertionEvidence("The two settings entries are adjacent", menu.join(" · "), ok);
+    await owner.screenshot();
+    expect(ok).toBe(true);
+  });
+
+  await step("the owner saves a new name without leaving the app", async () => {
+    await owner.click(entry);
+    const field = { role: "textbox", label: "Name" } as const;
+    await owner.see(field, { ...wait, editable: true });
+    await owner.type(field, renamed, { replace: true });
+    await owner.click({ role: "button", label: "Save changes" });
+    await owner.notSee({ testId: "org-settings-save-bar" }, wait);
+    const current = await app.url();
+    const ok = current.includes("/settings/organization/org-settings");
+    evidence.recordAssertionEvidence("General stays open", "In-app General page: " + ok, ok);
+    await owner.screenshot();
+    expect(ok).toBe(true);
+  });
+
+  await step("the standalone dashboard reads the saved name", async () => {
+    await dashboard.reload();
+    await dashboard.see({ role: "textbox", label: "Name" }, wait);
+    const count = await probe.eventually(async () => (await den.dom('#identity input[value="Example Design Studio"]')).elements.length,
+      { within: 30_000, until: n => n === 1 });
+    evidence.recordAssertionEvidence("The dashboard independently loaded the new name", count + " matching name field", count === 1);
+    await dashboard.screenshot();
+    expect(count).toBe(1);
+  });
+
+  await step("the owner checks membership and returns to the unsent message", async () => {
+    await owner.click({ role: "link", label: "Members" });
+    await owner.see({ text: "Studio Teammate" }, wait);
+    await owner.click({ role: "button", label: "Back to OpenWork" });
+    await owner.see("composer", { ...wait, editable: true });
+    const restored = (await app.composer()).draftText;
+    evidence.recordAssertionEvidence("The original draft is intact", restored, restored === draft);
+    await owner.screenshot();
+    expect(restored).toBe(draft);
+  });
+});

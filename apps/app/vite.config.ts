@@ -106,6 +106,18 @@ export default defineConfig(({ command, isPreview }) => {
           });
         },
       },
+      {
+        name: "organization-settings-browser-adapters",
+        enforce: "pre",
+        resolveId(source, importer) {
+          if (!importer?.includes("/ee/apps/den-web/")) return;
+          if (source === "next/dynamic") return resolve(appRoot, "../../ee/packages/organization-settings/src/dynamic.ts");
+          if (source === "next/navigation" || source === "next/link" || source.endsWith("/_providers/den-flow-provider")) {
+            return resolve(appRoot, "../../ee/packages/organization-settings/src/navigation.tsx");
+          }
+          if (source.startsWith("next/") || source === "server-only") this.error("Server module in organization settings: " + source);
+        },
+      },
       tailwindcss(),
       react({
         babel: {
@@ -133,6 +145,7 @@ export default defineConfig(({ command, isPreview }) => {
       },
     },
     resolve: {
+      dedupe: ["react", "react-dom", "@tanstack/react-query"],
       alias: {
         "@": resolve(appRoot, "src"),
       },

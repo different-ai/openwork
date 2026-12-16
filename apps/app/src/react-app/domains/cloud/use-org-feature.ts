@@ -1,6 +1,12 @@
-import { useQuery, type QueryClient } from "@tanstack/react-query"
+import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query"
 
-import type { DenClient } from "@/app/lib/den"
+import { createElement, lazy, Suspense, useCallback, useMemo, useSyncExternalStore } from "react"
+import { getOrganizationFeatureContext, isDenSessionSnapshotCurrent, readDenSettings, type DenClient } from "@/app/lib/den"
+import { denSessionUpdatedEvent, denSettingsChangedEvent } from "@/app/lib/den-session-events"
+import { readOrgSelectionPending } from "@/app/lib/den-sign-in-intent"
+import { useDenAuth } from "@/react-app/kernel/den-auth-context"
+import { createOrganizationScope, organizationAccessKey, type OrganizationSession } from "@/react-app/infra/organization-session"
+export type { OrganizationSession } from "@/react-app/infra/organization-session"
 
 import { isDesktopRuntime } from "@/app/lib/runtime-env"
 import { useAutomationsDenContext } from "@/react-app/domains/automations/use-automations"
@@ -30,13 +36,14 @@ export async function readVerifiedMemberOrgFeature(queryClient: QueryClient, mem
   const features = await queryClient.fetchQuery({
     queryKey: orgFeaturesQueryKey(member.organizationId, member.memberScope),
     queryFn: () => member.client.getOrgFeatures(member.organizationId),
+    structuralSharing: false,
     staleTime: ORG_FEATURE_STALE_MS,
     retry: false,
   })
   return features[name] === true
 }
 
-export function useOrgFeatureState(name: string, options: OrgFeatureOptions = {}) {
+function useOrgFeaturesQuery(options: OrgFeatureOptions) {
   const context = useAutomationsDenContext()
   useOrgFeatureInvalidation(ORG_FEATURES_QUERY_PREFIX)
   const allowed = options.active !== false && context.ready && Boolean(context.client && context.organizationId)
@@ -48,11 +55,17 @@ export function useOrgFeatureState(name: string, options: OrgFeatureOptions = {}
       return context.client.getOrgFeatures(context.organizationId)
     },
     enabled: allowed,
+    structuralSharing: false,
     staleTime: ORG_FEATURE_STALE_MS,
     retry: false,
     refetchInterval: orgFeatureRefetchInterval,
     refetchIntervalInBackground: false,
   })
+  return { query, allowed, context }
+}
+
+export function useOrgFeatureState(name: string, options: OrgFeatureOptions = {}) {
+  const { query, allowed } = useOrgFeaturesQuery(options)
   const data = !allowed ? false : query.data === undefined ? undefined : query.data[name] === true
   return {
     enabled: data === true,
@@ -66,4 +79,82 @@ export function useOrgFeatureState(name: string, options: OrgFeatureOptions = {}
 
 export function useOrgFeature(name: string, options: OrgFeatureOptions = {}): boolean {
   return useOrgFeatureState(name, options).enabled
+}
+
+function subscribeOrganizationSettings(changed: () => void) {
+  const refresh = () => changed()
+  window.addEventListener(denSettingsChangedEvent, refresh)
+  window.addEventListener(denSessionUpdatedEvent, refresh)
+  window.addEventListener("storage", refresh)
+  window.addEventListener("focus", refresh)
+  return () => {
+    window.removeEventListener(denSettingsChangedEvent, refresh)
+    window.removeEventListener(denSessionUpdatedEvent, refresh)
+    window.removeEventListener("storage", refresh)
+    window.removeEventListener("focus", refresh)
+  }
+}
+
+const noVerification = () => null
+const noSubscription = () => () => {}
+const OrganizationVerificationDialog = lazy(() => import("./organization-verification-dialog"))
+
+export function useOrganizationSession(options: { active?: boolean } = {}) {
+  const auth = useDenAuth()
+  const queryClient = useQueryClient()
+  const settings = readDenSettings()
+  useSyncExternalStore(subscribeOrganizationSettings,
+    () => isDenSessionSnapshotCurrent(settings) && !readOrgSelectionPending().pending, () => false)
+  const organizationId = settings.activeOrgId
+  const principalId = auth.verifiedIdentity?.principalId
+  const active = options.active !== false && auth.status === "signed_in" && Boolean(settings.authToken && organizationId
+    && principalId && principalId === auth.user?.id && auth.verifiedIdentity?.organizationId === organizationId)
+    && !readOrgSelectionPending().pending
+  const { query, allowed, context: { client } } = useOrgFeaturesQuery({ active })
+  const candidate = allowed && query.isSuccess && query.data.organizationSetting
+    ? getOrganizationFeatureContext(query.data, settings) : null
+  const context = candidate && candidate.currentMember.userId === principalId ? candidate : null
+  const accessKey = useMemo(() => context && organizationAccessKey(context), [context])
+  const refresh = useCallback(async () => { if (allowed) await query.refetch({ cancelRefetch: false }) }, [allowed, query.refetch])
+  const scope = useMemo(() => {
+    if (!client || !accessKey || !organizationId || !principalId) return null
+    const key = orgFeaturesQueryKey(organizationId)
+    return createOrganizationScope({
+      client, settings, organizationId, accessKey,
+      current: () => {
+        const state = queryClient.getQueryState<Record<string, boolean>>(key)
+        const source = state?.status === "success" && state.data?.organizationSetting
+          ? getOrganizationFeatureContext(state.data, settings) : null
+        return source !== null && organizationAccessKey(source) === accessKey
+      },
+      denied: status => {
+        if (status === 401) void auth.refresh()
+        void refresh()
+      },
+    })
+  }, [accessKey, client, organizationId, principalId, queryClient, auth.refresh, refresh, settings.baseUrl, settings.apiBaseUrl, settings.authToken])
+  const pending = useSyncExternalStore(scope?.subscribe ?? noSubscription, scope?.getVerification ?? noVerification, noVerification)
+  const session = useMemo<OrganizationSession | null>(() => {
+    if (!scope || !context || !auth.user || !client) return null
+    return {
+      scopeKey: scope.scopeKey,
+      organizationId: context.organization.id,
+      principalId: context.currentMember.userId,
+      memberId: context.currentMember.id,
+      user: auth.user,
+      context,
+      ...client.baseUrls,
+      fetch: scope.fetch,
+      isCurrent: scope.isCurrent,
+      readOrganization: scope.readOrganization,
+    }
+  }, [scope, context, auth.user, client])
+  return {
+    session,
+    refresh,
+    isLoading: auth.status === "checking" || (allowed && query.isPending),
+    isError: auth.status === "unavailable" || (allowed && (query.isError || Boolean(query.data?.organizationSetting && !context))),
+    verification: pending && session ? createElement(Suspense, { fallback: null },
+      createElement(OrganizationVerificationDialog, { pending, key: session.scopeKey })) : null,
+  }
 }
