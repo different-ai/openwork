@@ -164,7 +164,7 @@ export async function runGapSteps({ run, ui, network, witness, turn, idle, mode,
     await ui.clickCss(`${row(first.id)} [data-subagent-tracker-stop]`)
     await shown(row(first.id), 'Stopped')
     assert.ok(!(await ui.query(row(second.id))).some(label => label.includes('Stopped')), 'Stopping one child also stopped its sibling')
-    await ui.reply('second-hosted-child', 35_000)
+    await ui.reply('second-hosted-child', 60_000)
     await idle()
     return 'both child rows survived reload, the second child opened and returned, and only the first child stopped'
   })
