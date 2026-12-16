@@ -151,6 +151,14 @@ export const cloudChatTurnSchema = z.object({
 export type CloudChatTurn = z.infer<typeof cloudChatTurnSchema>
 
 const cloudChatMessageIdSchema = z.string().regex(/^msg_[a-zA-Z0-9_-]{1,236}$/)
+const cloudChatWithdrawnInboxIdsSchema = z.array(cloudChatMessageIdSchema).max(50)
+export const cloudChatInterruptRequestSchema = z.strictObject({
+  withdrawInboxIds: cloudChatWithdrawnInboxIdsSchema.refine(ids => new Set(ids).size === ids.length).optional(),
+})
+export const cloudChatInterruptReceiptSchema = z.strictObject({
+  interrupted: z.boolean(),
+  withdrawnInboxIds: cloudChatWithdrawnInboxIdsSchema,
+})
 export const cloudChatDeliverySchema = z.enum(["queue", "steer"])
 export const cloudChatDeliveryReceiptSchema = z.union([
   z.strictObject({ queued: z.literal(true), messageId: cloudChatMessageIdSchema, position: z.number().int().positive() }),

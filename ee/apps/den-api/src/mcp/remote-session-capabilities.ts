@@ -1498,6 +1498,7 @@ const cloudChatConflictSchema = z.object({ error: z.string().max(100) })
 const cloudChatConflictMessages = new Map([
   ["binding_changed", "The Computer selection changed. Refresh and try again."],
   ["cloud_run_queue_full", "The Cloud chat queue is full. Wait for a turn to finish or remove a queued message."],
+  ["cloud_steer_rejected", "Cloud chat could not steer this turn. Your message was not sent."],
   ["cloud_run_busy", "Wait for the current turn to finish before sending another message."],
   ["cloud_run_message_conflict", "This message ID belongs to a different Cloud run request."],
   ["cloud_run_outcome_unknown", "Cloud chat did not confirm this turn. It may have started and will not be sent again."],

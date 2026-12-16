@@ -171,6 +171,16 @@ test("cold managed chat returns partial replies and keeps private context off pu
     const live = await request(livePath)
     assert.equal(live.headers.get("cache-control"), "no-store")
     assert.equal((await publicJSON(live)).reply?.text, "Fixture reply")
+    redirectContext = true
+    const steer = { id: "msg_rejectedSteer", text: "Keep this draft", delivery: "steer" }
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const rejected = await request(`${sessionPath}/prompt`, steer)
+      assert.equal(rejected.status, 409)
+      assert.equal((await rejected.json()).error, "cloud_steer_rejected")
+    }
+    redirectContext = false
+    const { data: inbox } = await publicJSON(await request(`${sessionPath}/inbox`))
+    assert.ok(!inbox.some(item => item.id === steer.id))
   } finally {
     finishReply.resolve()
   }
@@ -192,7 +202,7 @@ test("cold managed chat returns partial replies and keeps private context off pu
   assert.ok(!messagesForModel.some(message => message.role === "user" && JSON.stringify(message.content).includes(serverContext)))
   await publicJSON(await request(`${sessionPath}/message/${messageId}`))
   await publicJSON(await request(`${sessionPath}/inbox`))
-  assert.equal(callbacks.filter(route => route === "context").length, 2)
+  assert.equal(callbacks.filter(route => route === "context").length, 3)
 
   await stop()
   failCatalog = true
@@ -202,6 +212,6 @@ test("cold managed chat returns partial replies and keeps private context off pu
   assert.equal((await publicJSON(await request(`${sessionPath}/prompt`, turn))).alreadyPresent, true)
   await transcript()
   assert.equal(modelRequests.length, 1)
-  assert.equal(callbacks.filter(route => route === "context").length, 2)
+  assert.equal(callbacks.filter(route => route === "context").length, 3)
   assert.ifError(error)
 })

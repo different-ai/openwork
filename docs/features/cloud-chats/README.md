@@ -24,6 +24,8 @@ Everything else returns 404, including config, credentials, plugins, terminals, 
 
 Sending does not use the native prompt route. `useCloudSurfaceProps` sends each turn through the existing Cloud send action, so attachments, the selected Computer revision and the run journal behave as before. While a turn runs, the composer can queue another message or steer the running turn. A send with no delivery choice is still refused while the chat is busy. Fork and revert wait for the current and queued turns to finish. Revert never undoes work a Computer already did.
 
+The member engine route `POST /api/session/:id/interrupt` optionally takes `{ "withdrawInboxIds": ["msg_example"] }` for a root chat. It stops the running turn and removes the listed pending user messages before the Cloud queue can start another turn. The response is `{ "interrupted": true, "withdrawnInboxIds": ["msg_example"] }`; only messages actually withdrawn are listed. Without the field, the request keeps its existing response and leaves queued messages alone.
+
 If the engine route is missing, for example an older server, the chat falls back to the read-only transcript viewer.
 
 ## One chat, optional Computer

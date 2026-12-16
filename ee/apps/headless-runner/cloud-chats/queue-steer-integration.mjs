@@ -157,4 +157,25 @@ test("Cloud queue and steer retain identity, scope, Computer selection and order
   expect(await recovering.send(afterFailure, "After failed turn", "queue"), 202)
   await recovering.settled(failed, "failed")
   await recovering.settled(afterFailure)
+
+  const atomic = await openChat()
+  const running = id("msg")
+  const withdrawn = id("msg")
+  const remaining = id("msg")
+  const absent = id("msg")
+  expect(await atomic.send(running, "slow 20: Stop and withdraw"), 200)
+  await atomic.active(running)
+  expect(await atomic.send(withdrawn, "Never start this turn", "queue"), 202)
+  expect(await atomic.send(remaining, "Leave this turn queued", "queue"), 202)
+  expect(await request("POST", `${atomic.session}/interrupt`, { withdrawInboxIds: [withdrawn, withdrawn] }), 400)
+  assert.deepEqual((await atomic.inbox()).map(item => item.id), [withdrawn, remaining])
+  expect(await outsiderRequest("POST", `${atomic.session}/interrupt`, { withdrawInboxIds: [withdrawn] }), 404)
+  assert.deepEqual(expect(await request("POST", `${atomic.session}/interrupt`, { withdrawInboxIds: [withdrawn, absent] }), 200), {
+    interrupted: true, withdrawnInboxIds: [withdrawn],
+  })
+  await atomic.settled(running, "cancelled")
+  await atomic.settled(withdrawn, "cancelled")
+  await atomic.settled(remaining)
+  assert.deepEqual(await atomic.sent(), [running, remaining])
+
 })

@@ -220,3 +220,20 @@ test("an external rejection is returned with its status and an unknown outcome i
   expect(attempts).toBe(2);
   expect(native.requests).toEqual([]);
 });
+
+test("the Cloud client can interrupt and withdraw inbox messages in one call", async () => {
+  const cloudBase = "https://den.example.test/v1/cloud/chats/engine/opencode2";
+  const ids = ["msg_queued", "msg_missing"];
+  const calls: string[] = [];
+  const transport: typeof fetch = async (input, init) => {
+    const request = new Request(input, init);
+    calls.push(`${request.method} ${new URL(request.url).pathname}`);
+    const body: unknown = await request.json();
+    expect(body).toEqual({ withdrawInboxIds: ids });
+    return Response.json({ interrupted: true, withdrawnInboxIds: [ids[0]] });
+  };
+  setV2ExternalEngine({ matches: base => base === cloudBase, fetchFor: () => transport });
+  const client = createClientV2(cloudBase, undefined, {});
+  expect((await client.interruptWithInbox("ses_native", ids)).data).toEqual({ interrupted: true, withdrawnInboxIds: [ids[0]] });
+  expect(calls).toEqual(["POST /v1/cloud/chats/engine/opencode2/api/session/ses_native/interrupt"]);
+});

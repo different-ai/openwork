@@ -1,5 +1,5 @@
 import { GATEWAY_QUOTA_ADAPTER, inferenceErrorTransportMetadata, PROVIDER_BUDGET_ERROR_CODE } from "@openwork/types/den/inference";
-import { CLOUD_CHAT_MAX_FILES, CLOUD_CHAT_MAX_PATH_LENGTH, cloudChatSessionIdSchema, cloudChatStoredFileInfoSchema, cloudChatStoredFileName, cloudRunSchema } from "@openwork/types/den/remote-sessions";
+import { CLOUD_CHAT_MAX_FILES, CLOUD_CHAT_MAX_PATH_LENGTH, cloudChatInterruptReceiptSchema, cloudChatSessionIdSchema, cloudChatStoredFileInfoSchema, cloudChatStoredFileName, cloudRunSchema } from "@openwork/types/den/remote-sessions";
 import { z } from "zod";
 import { readGatewayUsageScope } from "./gateway-usage-scope";
 import { resolveDenBaseUrls } from "./den";
@@ -3709,6 +3709,16 @@ export function createClientV2(
   const cancelUndeliveredInput = (sessionID: string, inboxID: string, options?: RequestOptions): Promise<FieldsResult<void>> =>
     mutation(request("DELETE", `/api/session/${encodeURIComponent(sessionID)}/inbox/${encodeURIComponent(inboxID)}`, undefined, options?.signal));
 
+  const interruptWithInbox = async (sessionID: string, withdrawInboxIds: string[], options?: RequestOptions) => {
+    if (!cloudEngine) throw new Error("Stopping and withdrawing together requires a Cloud chat.");
+    const result = await request("POST", `/api/session/${encodeURIComponent(sessionID)}/interrupt`, { withdrawInboxIds }, options?.signal);
+    if (!result.response.ok) return failedResult(result);
+    const receipt = cloudChatInterruptReceiptSchema.safeParse(responseData(result.payload));
+    return receipt.success
+      ? successfulResult(result, receipt.data)
+      : failedResult({ ...result, payload: { name: "InvalidV2InterruptResponse" } });
+  };
+
   const listRunningShells = async (options?: RequestOptions): Promise<FieldsResult<EngineShell[]>> => {
     const query = directory ? `?${new URLSearchParams({ "location[directory]": directory }).toString()}` : "";
     const result = await request("GET", `/api/shell${query}`, undefined, options?.signal);
@@ -3818,6 +3828,7 @@ export function createClientV2(
     removeBackgroundShell,
     listUndeliveredInput,
     cancelUndeliveredInput,
+    interruptWithInbox,
     durableInbox,
     generateWithSmallModel,
     generateFromSession,
