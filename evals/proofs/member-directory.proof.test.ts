@@ -25,7 +25,8 @@ test("find and edit a member from another directory page", async ({ world, user,
     if (!name) throw new Error("Expected a member with an editable role on page two");
     await owner.click({ role: "button", label: "Previous" });
     await owner.see({ text: "Page 1 of 2" }, wait);
-    await owner.type({ role: "textbox", label: "Filter members" }, name);
+    const filter = { role: "textbox", label: "Filter members" } as const;
+    await owner.type(filter, name);
     const role = { role: "button", label: "Role for " + name } as const;
     await owner.see(role, wait);
     expect((await rows()).length).toBe(1);
@@ -33,8 +34,16 @@ test("find and edit a member from another directory page", async ({ world, user,
     await owner.click(role);
     await owner.click({ role: "option", label: /^Admin/ });
     await owner.see({ testId: "den-toast" }, wait);
+    const selectedRole = async () => (await page.dom(`button[aria-label="Role for ${name}"]`)).elements[0]?.text.trim();
+    await owner.type(filter, name, { replace: true });
+    await owner.see(role, { text: "Admin", timeoutMs: 15_000 });
     await owner.click({ role: "button", label: "Undo" });
-    const restored = await probe.eventually(async () => (await rows())[0]?.text.trim(),
+    const refreshed = await probe.eventually(async () => {
+      if ((await rows()).length === 50) return "directory";
+      return selectedRole();
+    }, { within: 15_000, label: "The directory refreshes after Undo", until: value => value === "directory" || value === "Member" });
+    if (refreshed === "directory") await owner.type(filter, name);
+    const restored = await probe.eventually(selectedRole,
       { within: 15_000, label: "Undo restores the member role", until: text => text === "Member" });
     evidence.recordAssertionEvidence("The filtered member has the original role", String(restored), restored === "Member");
     expect(restored).toBe("Member");
