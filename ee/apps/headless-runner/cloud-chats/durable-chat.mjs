@@ -4,6 +4,7 @@ import { connectorPlugin } from "./connectors.mjs"
 import { chatChangePlugin, createLiveReplies } from "./changes.mjs"
 import { createConversationStore } from "./conversations.mjs"
 import { durableContextPlugin } from "./durable-context.mjs"
+import { createDelegation } from "./delegation.mjs"
 import { loadModelCatalog, modelOptions, nativeModel } from "./model.mjs"
 import { createRunStore } from "./runs.mjs"
 import { skillPlugin } from "./skills.mjs"
@@ -93,12 +94,20 @@ export class DurableChat {
       const runs = createRunStore(storage, resolved)
       const live = createLiveReplies()
       const catalog = await hostCatalog(storage, this.env, resolved)
-      const plugins = [computerPlugin(bindings, runs)]
+      const delegation = createDelegation(bindings, {
+        storage,
+        maxDepth: this.env.OPENWORK_CHAT_DELEGATION_DEPTH,
+        maxConcurrent: this.env.OPENWORK_CHAT_DELEGATION_CONCURRENCY,
+      })
+      const plugins = [computerPlugin(bindings, runs, delegation)]
       if (this.env.OPENWORK_CHAT_DEN_URL) plugins.push(connectorPlugin(this.env, resolved))
-      plugins.push(chatChangePlugin(this.env, resolved, live))
+      plugins.push(chatChangePlugin(this.env, resolved, live, delegation.rootOf))
       if (catalog) plugins.push(skillPlugin(this.env, resolved), durableContextPlugin())
-      const host = await OpenCodeWorkerd.create({ ...modelOptions(this.env, resolved, catalog), storage, plugins })
-      return { owner: resolved, bindings, conversations, runs, host, catalog, live }
+      const options = modelOptions(this.env, resolved, catalog)
+      const config = { ...options.config, experimental: { subagent_depth: delegation.depthLimit } }
+      const host = await OpenCodeWorkerd.create({ ...options, config, storage, plugins })
+      delegation.attachHost(host)
+      return { owner: resolved, bindings, conversations, runs, host, catalog, live, delegation }
     }).then(cell => {
       if (!cell) this.#ready = undefined
       return cell

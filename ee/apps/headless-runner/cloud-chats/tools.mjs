@@ -2,6 +2,7 @@ import { Plugin } from "@opencode/plugin"
 import { computerToolCallSchema } from "@openwork/types/den/computers"
 import { callCaution } from "./caution.mjs"
 import { isNativeQuestionTool } from "./questions.mjs"
+import { isNativeDelegationTool } from "./delegation.mjs"
 
 const descriptions = {
   shell: "Run a shell command in an absolute working folder shared by this chat's selected computer.",
@@ -17,33 +18,25 @@ const inputs = computerToolCallSchema.options.map(({ shape }) => {
   return [shape.tool.value, input]
 })
 
-async function rootSessionID(session, sessionID, signal) {
-  const seen = new Set()
-  while (!seen.has(sessionID)) {
-    seen.add(sessionID)
-    const info = await session.get({ sessionID }, { signal })
-    if (info.id !== sessionID) break
-    if (!info.parentID) return sessionID
-    sessionID = info.parentID
-  }
-  throw new Error("Could not resolve the chat's computer binding.")
-}
-
 async function computerCallID({ sessionID, messageID, id }) {
   const key = new TextEncoder().encode(JSON.stringify([sessionID, messageID, id]))
   const digest = await crypto.subtle.digest("SHA-256", key)
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("")
 }
 
-export function computerPlugin(bindings, runs) {
+export function computerPlugin(bindings, runs, delegation) {
   return Plugin.define({
     id: "openwork-chat-computer",
     async setup(ctx) {
+      const cleanup = delegation.connect(ctx)
+      await ctx.tool.hook("execute.before", event => delegation.checkTool(event))
+      await ctx.session.hook("prompt", event => delegation.acceptPrompt(event))
       // OpenCode synthesizes Code Mode after the tool editor has run, even
       // with no Code Mode tools. A static deny also disables its execution path.
       await ctx.agent?.transform(editor => {
         for (const { id } of editor.list()) editor.update(id, agent => {
           agent.permissions.push({ action: "execute", resource: "*", effect: "deny" })
+          if (id === "general") agent.permissions.push({ action: "subagent", resource: "general", effect: "allow" })
         })
       })
       await ctx.session.hook("context", event => {
@@ -58,7 +51,12 @@ export function computerPlugin(bindings, runs) {
       })
       await ctx.tool.transform((editor) => {
         for (const tool of editor.list()) {
-          if (!isNativeQuestionTool(tool)) editor.remove(tool.id)
+          if (isNativeDelegationTool(tool)) {
+            editor.update(tool.id, item => {
+              item.description += " In Cloud chats, use the general agent with the current model. Start a new task rather than passing a session ID."
+              item.execute = delegation.wrap(item.execute)
+            })
+          } else if (!isNativeQuestionTool(tool)) editor.remove(tool.id)
         }
         for (const [name, input] of inputs) {
           const action = name === "write" ? "edit" : name
@@ -72,11 +70,12 @@ export function computerPlugin(bindings, runs) {
               if (!parsed.success) throw new Error("Invalid computer tool arguments. Use the tool's declared fields and absolute shared paths.")
               const call = parsed.data
               const { sessionID, messageID, agent, id, signal } = context
-              if (agent === "plan" && !["read", "glob", "grep"].includes(call.tool)) {
+              const { rootID, readOnly } = await delegation.executionContext(sessionID, { agent, signal })
+              if (readOnly && !["read", "glob", "grep"].includes(call.tool)) {
                 throw new Error("Plan is read-only. Switch to Build to make changes or run commands.")
               }
               signal.throwIfAborted()
-              const rootID = await rootSessionID(ctx.session, sessionID, signal)
+
               const { binding, adopted } = await bindings.target(rootID, signal)
               const { computerId, revision, label } = binding
               if (adopted && computerId) await runs?.assign(rootID, binding)
@@ -104,6 +103,7 @@ export function computerPlugin(bindings, runs) {
               }
               signal.throwIfAborted()
               const callId = await computerCallID({ sessionID, messageID, id })
+              if (sessionID !== rootID) await delegation.executionContext(sessionID, { agent, signal })
               const current = await bindings.get(rootID)
               if (current.revision !== revision || current.computerId !== computerId) {
                 throw new Error("The selected computer changed during approval. Request the tool again.")
@@ -115,6 +115,7 @@ export function computerPlugin(bindings, runs) {
           })
         }
       })
+      return cleanup
     },
   })
 }

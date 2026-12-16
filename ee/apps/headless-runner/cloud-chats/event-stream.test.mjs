@@ -84,6 +84,31 @@ test("drops oversized frames without emitting any of their fields and resumes af
   assert.equal(await response.text(), ": alive\n\n")
 })
 
+test("shows child lifecycle and root-scoped approvals without exposing other job types", async () => {
+  const child = "ses_child"
+  const root = "ses_root"
+  const events = [
+    { type: "session.execution.started", data: { sessionID: child } },
+    { type: "session.tool.started", data: { sessionID: child, providerID: "openwork-responses", openworkPromptContext: "private" } },
+    { type: "permission.asked", data: { sessionID: child, id: "per_test", metadata: { description: "Edit file" } } },
+    { type: "permission.replied", data: { sessionID: child, requestID: "per_test", reply: "once" } },
+    { type: "experimental.job.updated", data: { info: { kind: "subagent", sessionID: root, childSessionID: child } } },
+    { type: "experimental.job.updated", data: { info: { kind: "shell", sessionID: root } } },
+    { type: "permission.asked", data: { sessionID: "ses_missing", id: "per_missing" } },
+  ]
+  const response = publicEventStream(nativeChunks(events.map(event => `data: ${JSON.stringify(event)}\n\n`)), {
+    async rootOf(id) { if (id === child) return root; throw new Error("Session missing") },
+  })
+  const received = (await response.text()).trim().split("\n\n").map(frame => JSON.parse(frame.slice(6)))
+  assert.equal(received.length, 5)
+  assert.equal(received[0].data.sessionID, child)
+  assert.deepEqual(received[1].data, { sessionID: child, providerID: "openwork" })
+  assert.deepEqual(received[2].data.metadata, { description: "Edit file", openworkChildSessionID: child })
+  assert.equal(received[2].data.sessionID, root)
+  assert.equal(received[3].data.sessionID, root)
+  assert.equal(received[4].data.info.childSessionID, child)
+})
+
 test("downstream cancel cancels the upstream reader", async () => {
   const reason = new Error("consumer stopped")
   let canceled

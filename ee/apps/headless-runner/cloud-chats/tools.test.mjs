@@ -3,6 +3,7 @@ import { registerHooks } from "node:module"
 import { delimiter, join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { test } from "node:test"
+import { createDelegation } from "./delegation.mjs"
 
 const hook = registerHooks({ resolve(specifier, context, nextResolve) {
   try {
@@ -26,21 +27,26 @@ async function setup({ approve, label = "Desk: /shared machine", approval = "ask
   const tools = new Map(), approvals = [], runs = []
   let evaluate, inject
   const bound = { computerId: "cmp_unit", revision: "rev_unit", label }
-  await computerPlugin({
+  const bindings = {
     async get() { return target?.binding ?? bound },
     async target() { return target ?? { binding: bound, adopted: false } },
     async approval() { return approval },
     async run(_root, _revision, call) { runs.push(call); return "done" },
-  }, { async assign(sessionId, binding) { assigned.push([sessionId, binding]) } }).setup({
+  }
+  await computerPlugin(bindings, { async assign(sessionId, binding) { assigned.push([sessionId, binding]) } }, createDelegation(bindings)).setup({
+    event: { async *subscribe() {} },
     session: {
       async get({ sessionID }) { return { id: sessionID } },
-      async hook(name, callback) { assert.equal(name, "context"); inject = callback },
+      async hook(name, callback) { if (name === "context") inject = callback; else assert.equal(name, "prompt") },
     },
     permission: {
       async hook(name, callback) { assert.equal(name, "evaluate"); evaluate = callback },
       async assert(request) { approvals.push(request); await approve?.() },
     },
-    tool: { async transform(callback) { callback({ list: () => [], add: (tool) => tools.set(tool.name, tool) }) } },
+    tool: {
+      async hook(name) { assert.equal(name, "execute.before") },
+      async transform(callback) { callback({ list: () => [], add: (tool) => tools.set(tool.name, tool) }) },
+    },
   })
   return { tools, approvals, runs, evaluate, inject }
 }
