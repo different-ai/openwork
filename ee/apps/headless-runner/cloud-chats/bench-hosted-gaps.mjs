@@ -32,13 +32,13 @@ export function fixtureOptions(enabled, witness) {
         assert.equal(request.method, 'POST')
         assert.equal(request.headers.authorization, `Bearer ${denToken}`)
         const action = JSON.parse(body.toString('utf8'))
+        calls.push(action.idempotencyKey)
         assert.equal(action.action, 'call')
         assert.equal(action.name, fakeCapability)
         assert.deepEqual(action.arguments, fixtureArgs)
         assert.equal(action.write, true)
         assert.match(action.idempotencyKey, /^[a-f0-9]{64}$/)
         assert.ok(action.approval?.requestId)
-        calls.push(action.idempotencyKey)
         response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ outcome: 'completed', text: result }))
       } catch { response.writeHead(500).end() }
     })
@@ -70,7 +70,7 @@ export async function runGapSteps({ run, ui, network, witness, turn, idle, mode,
     const baseline = network.sends.length
     await pressSend(messages[0], 'Enter')
     const sent = await wait('the first durable queue request', () => network.sends.slice(baseline).includes('queue'), 4_000).catch(() => false)
-    if (!sent && !network.inboxReads()) {
+    if (!sent && !network.readInbox(path.split('/').at(-1))) {
       const legacy = (await ui.query(queue)).some(text => text.includes(messages[0])) || (await ui.query(editor)).includes(messages[0])
       if (legacy) skip('queue and steer')
     }

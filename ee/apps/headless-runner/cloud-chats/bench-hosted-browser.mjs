@@ -40,7 +40,7 @@ export async function observeRequests(debuggerUrl) {
   const counts = { instance: 0, resolve: 0, engine: 0, health: 0, chats: 0 }
   const sends = []
   let fileReads = 0
-  let inboxReads = 0
+  const inboxSessions = new Set()
   const failedResources = new Set()
   const socket = new WebSocket(debuggerUrl)
   try {
@@ -67,14 +67,15 @@ export async function observeRequests(debuggerUrl) {
         if (/\/experimental\/engine-v2-preview\/status\/?$/.test(path)) counts.engine++
         if (/\/health\/?$/.test(path)) counts.health++
         if (/\/v1\/cloud\/chats(?:\/|$)/.test(path)) counts.chats++
-        if (request.method === 'GET' && /\/v1\/cloud\/chats\/engine\/opencode2\/api\/session\/[^/]+\/inbox$/.test(path)) inboxReads++
+        const inbox = /\/v1\/cloud\/chats\/engine\/opencode2\/api\/session\/([^/]+)\/inbox$/.exec(path)
+        if (request.method === 'GET' && inbox) inboxSessions.add(inbox[1])
         if (/\/v1\/cloud\/chats\/[^/]+\/computer\/file(?:\/bytes)?$/.test(path)) fileReads++
         if (request.method === 'POST' && path.endsWith('/v1/remote-sessions/send') && request.postData) {
           try { sends.push(JSON.parse(request.postData).delivery ?? null) } catch {}
         }
       })
     })
-    return { counts, sends, failedResources, fileReads: () => fileReads, inboxReads: () => inboxReads, close: () => socket.close() }
+    return { counts, sends, failedResources, fileReads: () => fileReads, readInbox: sessionId => inboxSessions.has(sessionId), close: () => socket.close() }
   } catch (error) {
     socket.close()
     throw error

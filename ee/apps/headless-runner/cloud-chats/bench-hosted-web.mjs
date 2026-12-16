@@ -312,10 +312,11 @@ async function onJourney(ui, network, cloud, witness, officeTools) {
     const sessionId = `ses_${randomUUID().replaceAll('-', '')}`
     const created = await cloud.request('POST', '/v1/cloud/chats', { sessionId, title })
     assert.equal(created.status, 200, 'Could not seed an existing Cloud conversation for this independent step')
+    assert.equal(created.body?.sessionId, sessionId, 'The fixture did not create the requested conversation')
     const path = `${thread.slice(0, thread.lastIndexOf('/') + 1)}${sessionId}`
     await ui.go(new URL(path, cloud.web.url).href)
-    await shown('[data-session-header-title]', title)
-    await shown(computerPicker, 'Cloud sandbox')
+    await wait(`the ${title} conversation and its computer in the normal route`, async () =>
+      await ui.path() === path && await hasText('[data-session-header-title]', title) && await hasText(computerPicker, 'Cloud sandbox'), 35_000)
     await idle()
     return path
   }
