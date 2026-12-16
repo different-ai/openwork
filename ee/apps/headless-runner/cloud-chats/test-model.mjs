@@ -16,7 +16,7 @@ function text(content) {
   return content.filter(part => part?.type === "text").map(part => part.text).join("")
 }
 
-function completion({ messages, tools }) {
+function completion({ messages, tools }, extend) {
   const latestUser = messages.findLastIndex(message => message?.role === "user")
   const last = messages.at(-1)
   const turn = messages.filter(message => message?.role === "user").length
@@ -45,6 +45,8 @@ function completion({ messages, tools }) {
   const marker = /^echo exactly this marker:\s*(\S.*)$/is.exec(prompt.trim())
   if (marker) return { delta: { content: marker[1] }, finish: "stop" }
   const offered = name => Array.isArray(tools) && tools.some(tool => tool?.type === "function" && tool.function?.name === name)
+  const custom = extend?.({ prompt, offered, toolCall, turn, messages, latestUser })
+  if (custom) return custom
   if (["Run the fixture connector action", "Run the fixture connector action twice"].includes(prompt) && offered("cloud_connector_act")) {
     const write = toolCall("cloud_connector_act", { name: "mcp:emc_fixture:create_issue", schemaDigest: `sha256:${"0".repeat(64)}`,
       arguments: { title: "Local connector fixture" } })
@@ -84,7 +86,7 @@ function error(response, status, message, headers = {}) {
   response.end(JSON.stringify({ error: { message, type: "invalid_request_error" } }))
 }
 
-async function serve(request, response) {
+async function serve(request, response, { onRequest, extend }) {
   if (request.url !== "/v1/chat/completions") return error(response, 404, "Unknown model endpoint")
   if (request.method !== "POST") return error(response, 405, "Expected POST", { allow: "POST" })
 
@@ -104,7 +106,8 @@ async function serve(request, response) {
   if (body?.model !== model) return error(response, 404, "Unknown test model")
   if (body.stream !== true || !Array.isArray(body.messages)) return error(response, 400, "Expected streaming chat messages")
 
-  const { delta, chunks, cadence, finish, pause, refusal } = completion(body)
+  onRequest?.(body)
+  const { delta, chunks, cadence, finish, pause, refusal } = completion(body, extend)
   if (refusal) {
     await delay(2500)
     return error(response, 400, "Deterministic model refusal")
@@ -145,8 +148,8 @@ async function serve(request, response) {
   response.end("data: [DONE]\n\n")
 }
 
-export async function startTestModel({ port = 0 } = {}) {
-  const server = createServer(serve)
+export async function startTestModel({ port = 0, onRequest, extend } = {}) {
+  const server = createServer((request, response) => serve(request, response, { onRequest, extend }))
   server.listen(port, "127.0.0.1")
   await once(server, "listening")
   return {

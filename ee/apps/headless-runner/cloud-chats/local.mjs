@@ -95,7 +95,7 @@ function requireOk(result, action) {
   return result.body
 }
 
-export async function startLocalCloud({ root, web = true, persistent = false, registeredTestComputer = false, managedSandbox = false, officeTools = false, hostedWeb = false, testDenCallback } = {}) {
+export async function startLocalCloud({ root, web = true, persistent = false, registeredTestComputer = false, managedSandbox = false, officeTools = false, hostedWeb = false, cloudChats = true, onModelRequest, modelCompletion, testDenCallback } = {}) {
   if (officeTools && !managedSandbox) throw new Error("Office tools need the managed Cloud sandbox. Add --managed-sandbox.")
   if (registeredTestComputer && persistent) throw new Error("The registered test Computer requires a disposable Local Cloud profile.")
   if (process.env.OPENWORK_RUNTIME_DB?.trim()) throw new Error("Unset OPENWORK_RUNTIME_DB before launching isolated local computers.")
@@ -157,7 +157,7 @@ export async function startLocalCloud({ root, web = true, persistent = false, re
     const webOrigin = webPort ? `http://${loopback}:${webPort}` : null
 
     stage = "start the offline test model"
-    const model = externalModel ?? await startTestModel()
+    const model = externalModel ?? await startTestModel({ onRequest: onModelRequest, extend: modelCompletion })
     if (!externalModel) cleanups.push(() => model.close())
     stage = "boot isolated Den and MySQL"
     const testOrigin = "http://localhost:3005"
@@ -225,7 +225,7 @@ export async function startLocalCloud({ root, web = true, persistent = false, re
       : await den.createOrg(principal, "Local Cloud Chats")
     const request = den.as(owner, orgId)
     if (!saved) {
-      requireOk(await den.setFeature(orgId, "cloudChats", true), "Enable Cloud chats locally")
+      if (cloudChats) requireOk(await den.setFeature(orgId, "cloudChats", true), "Enable Cloud chats locally")
       requireOk(await den.asPlatformAdmin("PUT", `/v1/admin/organizations/${orgId}/openwork-web-access`, {
         enabled: true, reason: "Isolated local Cloud chats run",
       }), "Grant complimentary Web access locally")
