@@ -1,6 +1,13 @@
 # Differently computers in Workbot
 
-`workbotDifferently` defaults off on Cloud and self-hosted. Owner: reachjalil. The **Open computer** entry point stays the same. Workbot sends the selected template and requires exec, files and a browser endpoint. Differently chooses the pool and owns its lifecycle policy. The runner records the backend and sandbox for the conversation and can reopen it after a restart. Conversation Files continue to use the runner's existing storage.
+Use Differently to run new Workbot computers on your infrastructure, for example when Workbot needs to operate Chrome. Skip this setup for chat and connected apps, or if your current computer provider meets your needs.
+
+`workbotDifferently` defaults off on Cloud and self-hosted. Owner: reachjalil.
+
+- **Workbot service:** On a self-hosted deployment, first set up Workbot and the headless runner with working AI Gateway model access. Start with [Set up Workbot on Kubernetes](../../../packages/docs/self-host/workbot-kubernetes.mdx) and see the [headless runner README](../../../ee/apps/headless-runner/README.md) for runner details.
+- **Sandbox capacity:** For **Open computer** on Differently, you also need a reachable Differently API, a project and project key, and a Linux Workbot desktop template published on a ready pool that supports command execution, file access and a browser endpoint. Follow [Run sandboxes on your own server](../../../packages/docs/self-host/sandbox-link.mdx) to choose how to connect it.
+
+The **Open computer** entry point stays the same. Differently chooses the pool and manages its lifecycle policy. The runner records the backend and sandbox for the conversation so it can reopen the computer after a restart. Conversation Files continue to use the runner's existing storage.
 
 ## Use the organization's sandbox link
 
