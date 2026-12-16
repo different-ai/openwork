@@ -1,5 +1,5 @@
 /** @jsxImportSource react */
-import { ChevronRight, Lock, RefreshCcw, ShieldCheck } from "lucide-react";
+import { ChevronRight, Lock, RefreshCcw, ShieldAlert, ShieldCheck } from "lucide-react";
 import { Fragment, useId, useMemo } from "react";
 import type { RemoteSessionPending } from "@openwork/types/automations";
 import { computerToolCallSchema, type ComputerToolCall } from "@openwork/types/den/computers";
@@ -10,6 +10,8 @@ import { parseFilename } from "@/components/tools/path";
 import { t } from "@/i18n";
 import type { PendingPermission } from "@/app/types";
 import { revealHidden, visiblePrivateValueText } from "../computer/private-value-why";
+
+import { ApprovalRequestDetails, connectorApprovalDescription } from "./connector-approval";
 
 type PermissionPresentation = {
   title: string;
@@ -336,21 +338,26 @@ export function PermissionApprovalPanel(props: PermissionApprovalModalProps) {
   const metadata = permission?.metadata ?? {};
   const hasMetadata = Object.keys(metadata).length > 0;
   const computerApproval = onceOnly && permission ? cloudComputerApproval(permission) : null;
+  const connector = onceOnly && permission?.permission === "openwork.cloud.connector"
+    ? connectorApprovalDescription(typeof metadata.description === "string" ? metadata.description : "",
+      typeof metadata.command === "string" ? metadata.command : undefined, permission.patterns)
+    : null;
+  const incomplete = connector?.incomplete || computerApproval?.incomplete;
   const titleId = useId();
-  const title = computerApproval?.title ?? (permission && presentation ? permissionTitle(permission, presentation.title) : remote?.remotePermission.title);
-  const Icon = computerApproval?.incomplete ? Lock : presentation?.isDoomLoop ? RefreshCcw : ShieldCheck;
+  const title = connector?.title ?? computerApproval?.title ?? (permission && presentation ? permissionTitle(permission, presentation.title) : remote?.remotePermission.title);
+  const Icon = incomplete ? Lock : connector?.external ? ShieldAlert : presentation?.isDoomLoop ? RefreshCcw : ShieldCheck;
   const disabled = props.busy || !(remote || local?.respondPermission);
   const respond = (decision: "once" | "reject") => {
-    if (decision === "once" && computerApproval?.incomplete) return;
+    if (decision === "once" && incomplete) return;
     if (remote) remote.onDecision(decision);
     else if (local) local.respondPermission?.(local.permission.id, decision);
   };
 
   return (
     <ComposerApprovalPanel data-permission-approval="" role={onceOnly ? "group" : undefined} aria-labelledby={onceOnly ? titleId : undefined}>
-      <ComposerApprovalHeader stacked={canAlways} icon={<Icon size={16} strokeWidth={1.9} />}
+      <ComposerApprovalHeader stacked={canAlways} icon={<Icon className={connector?.external && !incomplete ? "text-amber-11" : undefined} size={16} strokeWidth={1.9} />}
         title={onceOnly ? <span id={titleId} className="wrap-anywhere">{title}</span> : title}
-        actions={computerApproval?.incomplete ? (
+        actions={incomplete ? (
           <Button type="button" variant="outline" size="sm" disabled={disabled} onClick={() => respond("reject")}>{t("session.deny")}</Button>
         ) : <ComposerApprovalActions disabled={disabled}
           onDeny={() => respond("reject")} onAllowOnce={() => respond("once")}>
@@ -377,7 +384,10 @@ export function PermissionApprovalPanel(props: PermissionApprovalModalProps) {
               </Button>
             ) : null}
         </ComposerApprovalActions>}>
-        <div>{computerApproval?.message ?? presentation?.message ?? remote?.remotePermission.detail}</div>
+        {connector ? <>
+          {incomplete ? <p>The full action isn’t available. Ask for a shorter or more specific request.</p> : null}
+          <ApprovalRequestDetails details={connector.details} />
+        </> : <div>{computerApproval?.message ?? presentation?.message ?? remote?.remotePermission.detail}</div>}
               {local?.sourceTitle ? (
                 <div
                   data-permission-source="child-session"
@@ -394,7 +404,7 @@ export function PermissionApprovalPanel(props: PermissionApprovalModalProps) {
               {note ? (
                 <div className="mt-1 text-[12px] leading-5 text-dls-secondary">{note}</div>
               ) : null}
-              {onceOnly ? (
+              {onceOnly && !connector ? (
                 <div className="mt-1 text-[12px] leading-5 text-dls-secondary">
                   {typeof metadata.caution === "string" && metadata.caution
                     ? `OpenWork paused because this can ${metadata.caution}. Your answer applies only to this request.`
@@ -418,7 +428,7 @@ export function PermissionApprovalPanel(props: PermissionApprovalModalProps) {
             ))}
           </dl>
         ) : null}
-        {presentation && !computerApproval ? (
+        {presentation && !computerApproval && !connector ? (
         <div className="border-t border-dls-border px-4 py-3">
           <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
             <div>

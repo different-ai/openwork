@@ -94,7 +94,7 @@ export class DurableChat {
       const live = createLiveReplies()
       const catalog = await hostCatalog(storage, this.env, resolved)
       const plugins = [computerPlugin(bindings, runs)]
-      if (this.env.OPENWORK_CHAT_DEN_URL) plugins.push(connectorPlugin(this.env, resolved))
+      if (this.env.OPENWORK_CHAT_DEN_URL) plugins.push(connectorPlugin(this.env, resolved, undefined, storage))
       plugins.push(chatChangePlugin(this.env, resolved, live))
       if (catalog) plugins.push(skillPlugin(this.env, resolved), durableContextPlugin())
       const host = await OpenCodeWorkerd.create({ ...modelOptions(this.env, resolved, catalog), storage, plugins })

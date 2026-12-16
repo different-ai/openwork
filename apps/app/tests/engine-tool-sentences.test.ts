@@ -130,3 +130,13 @@ test("OpenWork management capabilities format readable verbs instead of falling 
     failure: "Couldn't remember for personal agent",
   })
 })
+
+test("Cloud connector action rows report completed, denied, blocked and unconfirmed writes", () => {
+  const part = call("cloud_connector_act", { name: "mcp:emc_fixture:create_issue" })
+  expect(getCapabilityCallSentence(part).past).toBe("Created issue")
+  for (const [errorText, failure] of [
+    ["The user rejected this tool call. Do not retry it or use another computer.", "Connector action denied — no changes made"],
+    ["Your organization blocked this connector action.", "Connector action blocked by your organization"],
+    ["Could not confirm whether the connected account changed.", "Connector outcome unknown — check the account before trying again"],
+  ]) expect(getCapabilityCallSentence({ ...part, state: "output-error", errorText }).failure).toBe(failure)
+})
