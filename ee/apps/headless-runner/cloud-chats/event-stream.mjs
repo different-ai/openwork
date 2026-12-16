@@ -1,8 +1,10 @@
+import { rootPermission } from "./delegation.mjs"
+
 const maxFrameBytes = 2 * 1024 * 1024
 const internalProviders = new Set(["openwork-responses", "openwork-anthropic", "openwork-google"])
 const publicTypes = /^(?:server\.connected$|session\.|permission\.|form\.)/
 
-function publicFrame(bytes, decoder, encoder, allowBOM) {
+async function publicFrame(bytes, decoder, encoder, allowBOM, rootOf) {
   const text = decoder.decode(bytes)
   const bom = allowBOM && text.startsWith("\uFEFF") ? "\uFEFF" : ""
   const frame = text.slice(bom.length)
@@ -21,9 +23,19 @@ function publicFrame(bytes, decoder, encoder, allowBOM) {
   } catch {
     return null
   }
-  if (!payload || typeof payload !== "object" || typeof payload.type !== "string" || !publicTypes.test(payload.type)) return null
+  if (!payload || typeof payload !== "object" || typeof payload.type !== "string") return null
+  const childJob = payload.type === "experimental.job.updated" && payload.data?.info?.kind === "subagent"
+  if (!publicTypes.test(payload.type) && !childJob) return null
 
   let changed = false
+  if (rootOf && ["permission.asked", "permission.replied"].includes(payload.type) && typeof payload.data?.sessionID === "string") {
+    const rootID = await rootOf(payload.data.sessionID).catch(() => null)
+    if (!rootID) return null
+    if (rootID !== payload.data.sessionID) {
+      payload.data = rootPermission(payload.data, rootID)
+      changed = true
+    }
+  }
   let json
   try {
     json = JSON.stringify(payload, (key, value) => {
@@ -52,7 +64,7 @@ function publicFrame(bytes, decoder, encoder, allowBOM) {
   return sanitized.length <= maxFrameBytes ? sanitized : null
 }
 
-export function publicEventStream(response, { signal, maxMs = 240_000, inboxEvents } = {}) {
+export function publicEventStream(response, { signal, maxMs = 240_000, inboxEvents, rootOf } = {}) {
   const options = {
     status: response.status,
     headers: {
@@ -96,8 +108,9 @@ export function publicEventStream(response, { signal, maxMs = 240_000, inboxEven
     buffered = length
   }
 
-  function flush() {
-    const frame = dropping ? null : publicFrame(buffer.slice(0, buffered), decoder, encoder, firstInput || firstOutput)
+  async function flush() {
+    const frame = dropping ? null : await publicFrame(buffer.slice(0, buffered), decoder, encoder, firstInput || firstOutput, rootOf)
+    if (stopped) return false
     firstInput = false
     dropping = false
     buffered = 0
@@ -107,7 +120,7 @@ export function publicEventStream(response, { signal, maxMs = 240_000, inboxEven
     return true
   }
 
-  function drain() {
+  async function drain() {
     let start = offset
     while (offset < chunk.length) {
       const byte = chunk[offset]
@@ -124,7 +137,7 @@ export function publicEventStream(response, { signal, maxMs = 240_000, inboxEven
         if (boundary) {
           append(chunk.subarray(start, offset))
           start = offset
-          if (flush()) return true
+          if (await flush() || stopped) return true
         }
         continue
       }
@@ -169,12 +182,13 @@ export function publicEventStream(response, { signal, maxMs = 240_000, inboxEven
     async pull() {
       try {
         while (!stopped) {
-          if (chunk && drain()) return
+          if (chunk && await drain()) return
           chunk = null
           const { done, value } = await reader.read()
           if (stopped) return
           if (done) {
-            if (pendingCR && lineEmpty) flush()
+            if (pendingCR && lineEmpty) await flush()
+            if (stopped) return
             controller.close()
             stop(false)
             return

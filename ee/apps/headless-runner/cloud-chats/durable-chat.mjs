@@ -4,6 +4,7 @@ import { assertCloudConnectorPermission, connectorDescriptors } from "./connecto
 import { chatChangePlugin, createLiveReplies } from "./changes.mjs"
 import { createConversationStore } from "./conversations.mjs"
 import { durableContextPlugin } from "./durable-context.mjs"
+import { createDelegation } from "./delegation.mjs"
 import { loadModelCatalog, modelOptions, nativeModel } from "./model.mjs"
 import { scheduleDrain } from "./queue-alarm.mjs"
 import { createRunStore } from "./runs.mjs"
@@ -97,20 +98,29 @@ export class DurableChat {
       const runs = createRunStore(storage, resolved, scheduleDrain)
       const live = createLiveReplies()
       const catalog = await hostCatalog(storage, this.env, resolved)
+      const delegation = createDelegation(bindings, {
+        storage,
+        maxDepth: this.env.OPENWORK_CHAT_DELEGATION_DEPTH,
+        maxConcurrent: this.env.OPENWORK_CHAT_DELEGATION_CONCURRENCY,
+      })
       const plugins = [computerPlugin(bindings, runs, {
         descriptors: this.env.OPENWORK_CHAT_DEN_URL ? connectorDescriptors(this.env, resolved, storage) : [],
         assertApproval: assertCloudConnectorPermission,
         codeMode: { wasm: globalThis[Symbol.for("openwork.cell.wasm.OPENWORK_CHAT_SCRIPT_VM")], storage },
+        delegation,
       })]
-      plugins.push(chatChangePlugin(this.env, resolved, live, this.settled))
+      plugins.push(chatChangePlugin(this.env, resolved, live, this.settled, delegation.rootOf))
       if (catalog) plugins.push(skillPlugin(this.env, resolved), durableContextPlugin())
       if (storage.sql.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'session_v2'").toArray().length) {
         const claims = storage.sql.exec("SELECT id FROM session_v2 WHERE time_suspended IS NOT NULL AND parent_id IS NULL").toArray()
         for (const { id } of claims) await storage.put(interruptedPrefix + id, true)
         storage.sql.exec("UPDATE session_v2 SET time_suspended = NULL, resume_attempts = 0 WHERE time_suspended IS NOT NULL AND parent_id IS NULL")
       }
-      const host = await OpenCodeWorkerd.create({ ...modelOptions(this.env, resolved, catalog), storage: this.engineStorage, plugins })
-      return { owner: resolved, bindings, conversations, runs, host, catalog, live }
+      const options = modelOptions(this.env, resolved, catalog)
+      const config = { ...options.config, experimental: { subagent_depth: delegation.depthLimit } }
+      const host = await OpenCodeWorkerd.create({ ...options, config, storage: this.engineStorage, plugins })
+      await delegation.attachHost(host)
+      return { owner: resolved, bindings, conversations, runs, host, catalog, live, delegation }
     }).then(cell => {
       if (!cell) this.#ready = undefined
       return cell

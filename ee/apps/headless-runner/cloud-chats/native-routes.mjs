@@ -9,12 +9,24 @@ const catalogs = new Map([
   ["/api/event", "event"],
 ])
 
+export function memberSessionAccess(path, method) {
+  const match = /^\/api\/session\/([^/]+)(.*)$/.exec(path)
+  if (!match || !sessionPattern.test(match[1])) return null
+  const [, sessionId, suffix] = match
+  const child = (method === "GET" && (suffix === "" || /^\/message(?:\/[a-zA-Z0-9_-]{1,240})?$/.test(suffix))) ||
+    (method === "POST" && suffix === "/interrupt")
+  const permission = (method === "GET" && suffix === "/permission") ||
+    (method === "POST" && /^\/permission\/[a-zA-Z0-9_-]{1,240}\/reply$/.test(suffix))
+  return { sessionId, child, permission }
+}
+
 export function nativeRouteFor(path, method) {
   if (typeof path !== "string") return null
   if (method === "GET") {
     const kind = catalogs.get(path)
     if (kind) return { kind }
     if (path === "/api/experimental/job") return { kind: "catalog", query: ["status", "sessionID"] }
+    if (path === "/api/permission" || path === "/api/permission/request") return { kind: "permissionList" }
     return null
   }
 

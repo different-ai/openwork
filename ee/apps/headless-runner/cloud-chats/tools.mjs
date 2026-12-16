@@ -3,6 +3,7 @@ import { computerToolCallSchema } from "@openwork/types/den/computers"
 import { isNativeQuestionTool } from "./questions.mjs"
 import { createToolRegistry, registerRegistryTools } from "./tool-registry.mjs"
 import { askBeforeScript, codeModeTool } from "./code-mode.mjs"
+import { delegationOutput, isNativeDelegationTool } from "./delegation.mjs"
 
 const descriptions = {
   shell: "Run a shell command in an absolute working folder shared by this chat's selected computer.",
@@ -86,16 +87,25 @@ function computerDescriptors(bindings) {
 
 const assertionKey = ({ sessionID, source, action, resources }) => JSON.stringify([sessionID, source?.messageID, source?.id, action, resources])
 
-export function computerPlugin(bindings, runs, { descriptors = [], providers = [], resolveContext, assertApproval, audit, codeMode } = {}) {
+export function computerPlugin(bindings, runs, { descriptors = [], providers = [], resolveContext, assertApproval, audit, codeMode, delegation } = {}) {
+  const inherited = resolveContext ?? (delegation
+    ? context => delegation.executionContext(context.sessionID, { agent: context.agent, signal: context.signal })
+    : undefined)
   return Plugin.define({
     id: "openwork-chat-computer",
     async setup(ctx) {
+      const cleanup = delegation?.connect(ctx)
+      if (delegation) {
+        await ctx.tool.hook("execute.before", event => delegation.checkTool(event))
+        await ctx.session.hook("prompt", event => delegation.acceptPrompt(event))
+        await ctx.session.hook("experimental.model.resolve", event => delegation.checkModel(event))
+      }
       const pending = new Map()
       const configureRegistry = nativeTools => createToolRegistry({
         bindings,
         descriptors: [...computerDescriptors(bindings), ...descriptors],
         providers: providers.map(provider => registry => provider(registry, { ctx, nativeTools })),
-        resolveContext: context => nativeToolContext(ctx.session, context, resolveContext),
+        resolveContext: context => nativeToolContext(ctx.session, context, inherited),
         onAdopt: (rootID, binding) => runs?.assign(rootID, binding),
         audit,
         permission: {
@@ -121,6 +131,7 @@ export function computerPlugin(bindings, runs, { descriptors = [], providers = [
       await ctx.agent?.transform(editor => {
         for (const { id } of editor.list()) editor.update(id, agent => {
           agent.permissions.push({ action: "execute", resource: "*", effect: "deny" })
+          if (id === "general") agent.permissions.push({ action: "subagent", resource: "general", effect: "allow" })
         })
       })
       await ctx.session.hook("context", event => {
@@ -138,13 +149,20 @@ export function computerPlugin(bindings, runs, { descriptors = [], providers = [
         const nativeTools = editor.list()
         const registry = configureRegistry(nativeTools)
         for (const tool of nativeTools) {
-          if (!isNativeQuestionTool(tool)) editor.remove(tool.id)
+          if (delegation && isNativeDelegationTool(tool)) {
+            editor.update(tool.id, item => {
+              item.description += " In Cloud chats, use the general agent with the current model. Start a new task rather than passing a session ID."
+              item.output = delegationOutput
+              item.execute = delegation.wrap(item.execute)
+            })
+          } else if (!isNativeQuestionTool(tool)) editor.remove(tool.id)
         }
         registerRegistryTools(editor, registry)
         const script = codeModeTool({ ...codeMode, registry, approval: bindings.approval,
-          resolveContext: context => nativeToolContext(ctx.session, context, resolveContext), permission: ctx.permission })
+          resolveContext: context => nativeToolContext(ctx.session, context, inherited), permission: ctx.permission })
         if (script) editor.add(script)
       })
+      return cleanup
     },
   })
 }

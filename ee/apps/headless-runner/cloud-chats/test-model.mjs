@@ -31,7 +31,9 @@ function completion({ messages, tools }) {
     return { delta: { content: text(last.content) }, finish: "stop" }
   }
 
-  const prompt = text(messages[latestUser]?.content)
+  const prompt = text(messages[latestUser]?.content).replace(/^You are a subagent spawned by another session\.\n/, "")
+  const notice = [...text(last?.content).matchAll(/<background-result kind="subagent"[\s\S]*?<\/background-result>/g)].map(match => match[0])
+  if (notice.length && last?.role !== "tool") return { delta: { content: [...new Set(notice)].join("\n") }, finish: "stop" }
   const slow = /^slow (\d{1,2}): ([\s\S]+)$/.exec(prompt)
   if (slow) return { chunks: ["Working: ", slow[2], " — done."], cadence: Math.min(20, Number(slow[1])) * 1000 / 3, finish: "stop" }
   const steering = /^steer marker: (.+)$/.exec(prompt)
@@ -52,6 +54,21 @@ function completion({ messages, tools }) {
   if (prompt === "Queue proof tool boundary" && offered("read")) return toolCall("read", { path: "/shared/notes.txt" }, 5000)
   const script = /^script:\s*([\s\S]+)$/i.exec(prompt)
   if (script && offered("run_script")) return toolCall("run_script", { code: script[1] })
+  const delegation = /^delegate:\s*(.+)$/is.exec(prompt)
+  if (delegation) {
+    if (!offered("subagent")) return { delta: { content: "This task cannot delegate any further." }, finish: "stop" }
+    if (last?.role === "tool") {
+      const results = messages.slice(latestUser + 1).filter(message => message.role === "tool").map(message => text(message.content))
+      return { delta: { content: results.join("\n") }, finish: "stop" }
+    }
+    const tasks = delegation[1].split(/\s+\|\s+/)
+    return {
+      delta: { tool_calls: tasks.map((task, index) => ({ index, id: `call_delegate_${turn}_${index}`, type: "function", function: {
+        name: "subagent", arguments: JSON.stringify({ agent: "general", description: `Delegated task ${index + 1}`, prompt: task }),
+      } })) },
+      finish: "tool_calls",
+    }
+  }
   const write = writePrompt.exec(prompt)
   if (write && offered("write")) return toolCall("write", { path: write[1], content: write[2] })
   const shell = shellPrompt.exec(prompt)
