@@ -57,6 +57,23 @@ test("an owner chooses who can use a provider and a member cannot add one for ev
     await user.see({ testId: "local-provider-mistral" }, wait);
     expect(await world.shared()).toBe(0);
   });
+  await step("a second personal account keeps the first available", async () => {
+    const manage = { role: "button", label: "Manage Mistral" } as const;
+    await user.click(manage);
+    await user.click({ text: "Manage accounts" });
+    await user.see({ text: "Mistral accounts" }, wait);
+    await user.screenshot();
+    await user.click({ role: "button", label: "Add another account" });
+    await user.type({ label: "API key" }, `synthetic-${crypto.randomUUID()}`, { sensitive: true });
+    await user.click({ role: "button", label: "Save key" });
+    await user.see({ text: /2 accounts/ }, wait);
+    await user.click(manage);
+    await user.click({ text: "Manage accounts" });
+    await user.see({ text: "Use account" }, wait);
+    expect(await world.shared()).toBe(0);
+    await user.screenshot();
+    await user.click({ role: "button", label: "Close" });
+  });
   await step("team setup asks for sign-in before accepting any provider key", async () => {
     await user.click(add);
     await user.click(team);

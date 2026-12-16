@@ -1430,9 +1430,9 @@ async function forwardOpencodeV2Request(input: {
   const forwardedPath = withoutPrefix || "/";
   const decodedPath = decodeURIComponent(forwardedPath);
   const disconnectIntegration = method === "DELETE" ? /^\/api\/integration\/([^/]+)\/connections$/.exec(decodedPath)?.[1] : undefined;
-  const accountAction = /^\/api\/integration\/([^/]+)\/connections\/([^/]+)(?:\/(replace))?$/.exec(decodedPath);
+  const accountAction = /^\/api\/integration\/([^/]+)\/connections\/([^/]+)(?:\/(replace|activate))?$/.exec(decodedPath);
   if ((disconnectIntegration || accountAction) && input.actor.type !== "host" && input.actor.scope !== "owner") {
-    throw new ApiError(403, "forbidden", "Only a workspace owner can remove provider credentials");
+    throw new ApiError(403, "forbidden", "Only a workspace owner can change provider credentials");
   }
   const credentialDelete = method === "DELETE" ? /^\/api\/credential\/([^/]+)$/.exec(decodedPath) : null;
   if (/^\/api\/(?:experimental\/)?credential(?:\/|$)/.test(decodedPath) && !credentialDelete) {
@@ -1505,7 +1505,8 @@ async function forwardOpencodeV2Request(input: {
     }
   };
   if (accountAction) {
-    const [, provider, account, action = "remove"] = accountAction;
+    const [, provider, account, operation] = accountAction;
+    const action = operation ?? (method === "PATCH" ? "rename" : "remove");
     if (input.providerMirror?.status().skippedProviders?.some(entry => entry.id === provider && entry.reason === "policy")) {
       throw new ApiError(403, "provider_account_private", "This provider is managed by your organization.");
     }

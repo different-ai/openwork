@@ -3002,6 +3002,30 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
     });
   }
 
+  async function changeProviderAccount(providerId: string, credentialID: string, label?: string) {
+    const client = options.client();
+    if (!client || !isOpencodeV2Client(client)) throw new ProviderAccessError(disconnectError(409));
+    assertProviderAllowedByDesktopPolicy(providerId);
+    const workspaceId = options.runtimeWorkspaceId();
+    const context = nativeContext();
+    const integration = requireProviderIntegration(client);
+    const account = { integrationID: providerId, credentialID };
+    const result = label === undefined
+      ? await integration.activateAccount(account)
+      : await integration.renameAccount({ ...account, label });
+    if (result.error !== undefined) {
+      await refreshDeviceAccounts();
+      throw new ProviderAccessError(result.response.status === 403
+        ? "Only a workspace owner can change this account."
+        : "Couldn’t confirm this change. Check the account list and try again.");
+    }
+    if (label === undefined && workspaceId) useProviderCredentialHealth.getState().changed(workspaceId, providerId);
+    await refreshDeviceAccounts();
+    if (label === undefined && !disposed && nativeContext() === context) {
+      await refreshProviders({ force: true }, () => !disposed && nativeContext() === context);
+    }
+  }
+
   async function disconnectProvider(providerId: string, credentialID?: string) {
     if (providerId === CLAUDE_AGENT_PROVIDER_ID) return runClaudeAction("disconnect");
     setStateField("providerAuthError", null);
@@ -3478,6 +3502,7 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
     submitProviderApiKey,
     connectCloudProvider,
     removeCloudProvider,
+    changeProviderAccount,
     disconnectProvider,
     enableProvider,
     disableProvider,

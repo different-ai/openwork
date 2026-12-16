@@ -1950,7 +1950,9 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
     selectedWorkspaceEndpoint?.client ?? openworkClient,
     `${providerAuthSnapshot.providerLoadState.status}\n${providerConnectedIds.join("\n")}`,
   );
-  const providerAccounts = useProviderAccounts(chatEngine.client, selectedWorkspace?.id ?? null, route.tab === "ai" || providerAuthSnapshot.providerAuthModalOpen);
+  const providerAccounts = useProviderAccounts(
+    chatEngine.client, selectedWorkspace?.id ?? null, route.tab === "ai" || providerAuthSnapshot.providerAuthModalOpen,
+  );
   const connectedProviders = deviceProviders({
     connected: providers.flatMap((provider) =>
       (providerConnectedIdSet.has(provider.id) || !!providerAccounts?.get(provider.id)?.accounts.length) &&
@@ -2399,6 +2401,8 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
             claudeAgent={providerAuthSnapshot.claudeAgent}
             onOpenClaudeAgent={() => handleOpenProviderAuth("claude-agent")}
             runtimeWorkspaceId={runtimeWorkspaceId}
+            onAddAccount={providerAudience ? handleOpenProviderAuth : undefined}
+            onChangeAccount={providerAudience ? providerAuthStore.changeProviderAccount : undefined}
             onReplaceProviderKey={(provider, account) => {
               handleOpenProviderAuth(provider);
               if (account?.method === "key") setReplacement({ provider, id: account.id, label: account.label, workspace: runtimeWorkspaceId });

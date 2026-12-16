@@ -13,6 +13,7 @@ import {
 import { t } from "@/i18n";
 import type { AiSettingsViewProps, ConnectedProvider } from "./ai-view";
 import { accountMethod, ProviderAccessError } from "@/react-app/infra/provider-accounts";
+import { ProviderAccountsDialog } from "./provider-accounts-dialog";
 import { ProviderList } from "./provider-rows";
 
 export function ProviderActions({ label, children, disabled }: { label: string; children: ReactNode; disabled?: boolean }) {
@@ -80,6 +81,9 @@ export function PersonalProviders({
   local: ConnectedProvider[];
   rejected: (id: string) => boolean;
 }) {
+  const [managing, setManaging] = useState<string | null>(null);
+  const managedProvider = local.find(provider => provider.id === managing && provider.accounts?.length
+    && settings.localProviderStates?.get(provider.id) !== "managed_by_organization");
   const busy = settings.busy || settings.providerAuthBusy || settings.disconnectingProviderId !== null;
   const ready = settings.providerLoadState.status === "ready";
   const claude = claudeAgentConnected(settings.claudeAgent);
@@ -88,8 +92,11 @@ export function PersonalProviders({
   const state = (provider: ConnectedProvider) => {
     const engine = settings.localProviderStates?.get(provider.id);
     if (engine === "managed_by_organization") return "Managed by your organization";
-    if (engine === "not_on_engine") return "Unavailable on this device · Saved key";
     const active = provider.accounts?.[0];
+    if (engine === "not_on_engine" && !active) return "Unavailable on this device";
+    if (active && !rejected(provider.id) && provider.accounts && provider.accounts.length > 1) {
+      return `${active.label} · ${accountMethod(provider.id, active)} · ${provider.accounts.length} accounts`;
+    }
     if (active?.method === "oauth") return rejected(provider.id) ? "Sign-in needs attention" : accountMethod(provider.id, active);
     if (rejected(provider.id))
       return !active && provider.source === "env" ? "Update the environment key and restart" : "Key not accepted";
@@ -105,6 +112,9 @@ export function PersonalProviders({
     if (!share && !canRemove) return null;
     return (
       <ProviderActions label={provider.name} disabled={busy || (isClaude ? settings.claudeAgent?.busy : !ready)}>
+        {!managed && !!provider.accounts?.length && settings.onChangeAccount && settings.onAddAccount && (
+          <DropdownMenuItem onClick={() => setManaging(provider.id)}>Manage accounts</DropdownMenuItem>
+        )}
         {share ? (
           <DropdownMenuItem onClick={() => share(provider)}>
             Share with {settings.organizationName || "my organization"}
@@ -130,6 +140,7 @@ export function PersonalProviders({
     return ready ? <p className="text-sm text-muted-foreground">No personal providers yet.</p> : null;
   return (
     <>
+      {managedProvider && <ProviderAccountsDialog provider={managedProvider} settings={settings} onClose={() => setManaging(null)} />}
       <ProviderList>
         {claude ? (
           <AudienceRow
@@ -196,7 +207,7 @@ export function PersonalProviders({
 }
 
 export function DisconnectProviderDialog({ settings, removing, onClose }: {
-  settings: AiSettingsViewProps;
+  settings: Pick<AiSettingsViewProps, "localProviderStates" | "onDisconnectProvider" | "busy" | "providerAuthBusy">;
   removing: ConnectedProvider;
   onClose: () => void;
 }) {
@@ -220,13 +231,13 @@ export function DisconnectProviderDialog({ settings, removing, onClose }: {
     <Dialog open onOpenChange={open => { if (!open && !pending) onClose(); }}>
       <DialogContent showCloseButton={!pending}>
         <DialogTitle>Disconnect {removing.name}?</DialogTitle>
-        <DialogDescription>
+        <DialogDescription className="break-words">
           {selected ? `Remove ${accountMethod(removing.id, selected)} · ${selected.label} from this device? Other saved accounts will stay on this device.`
             : accounts.length ? "Choose one account to disconnect from this device."
-            : unavailable ? "This provider is unavailable. Remove its saved key from this device?"
+            : unavailable ? "This provider is unavailable. Remove its saved connection from this device?"
             : "This removes your personal connection from this device. Team connections won’t change."}
         </DialogDescription>
-        {accounts.length > 1 && <div className="grid gap-1">
+        {accounts.length > 1 && <div className="grid max-h-[45vh] gap-1 overflow-y-auto">
           {accounts.map((account, index) => (
             <Button key={account.id} variant={selected === account ? "secondary" : "ghost"} disabled={pending}
               className="justify-start" aria-pressed={selected === account}

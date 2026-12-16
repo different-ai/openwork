@@ -49,6 +49,16 @@ async function fixture(run: (proxy: (method: string, path: string, body?: unknow
       if (key === "accepted") accounts.unshift({ type: "credential", id: "cred_new", label: "New", method: "key" });
       return new Response(null, { status: 204 });
     }
+    if (url.pathname === "/api/credential/cred_login/activate" && request.method === "POST") {
+      accounts.sort((a, b) => Number(b.id === "cred_login") - Number(a.id === "cred_login"));
+      return new Response(null, { status: 204 });
+    }
+    if (url.pathname === "/api/credential/cred_login" && request.method === "PATCH") {
+      const body = await request.json();
+      assert.deepEqual(body, { label: "My account" });
+      accounts = accounts.map(item => item.id === "cred_login" ? { ...item, label: body.label } : item);
+      return new Response(null, { status: 204 });
+    }
     if (url.pathname.startsWith("/api/credential/") && request.method === "DELETE") {
       accounts = accounts.filter(item => item.id !== url.pathname.split("/").at(-1));
       return new Response(null, { status: 204 });
@@ -222,5 +232,19 @@ test("replacement keeps the original until a distinct new active key is confirme
     assert.equal((await proxy("POST", path, { key: "accepted" })).status, 204);
     assert.deepEqual(reads.filter(item => item.startsWith("DELETE")), ["DELETE /api/credential/cred_old"]);
     await assert.rejects(proxy("POST", path, { key: "stale" }), { code: "provider_account_changed" });
+  });
+});
+
+test("switch and rename a personal account after checking its provider and ownership", async () => {
+  await fixture(async (proxy, reads) => {
+    const path = "/api/integration/sample/connections/cred_login";
+    await assert.rejects(proxy("POST", path + "/activate", undefined, { type: "remote", scope: "collaborator" }), { code: "forbidden" });
+    await assert.rejects(proxy("PATCH", path, { label: "  " }), { code: "invalid_provider_action" });
+    await assert.rejects(proxy("PATCH", path, { label: "changed", key: "ignored" }), { code: "invalid_provider_action" });
+    await assert.rejects(proxy("POST", "/api/integration/openai/connections/cred_login/activate"), { code: "provider_account_changed" });
+    await assert.rejects(proxy("POST", "/api/integration/openai/connections/cred_external/activate"), { code: "provider_account_changed" });
+    assert.equal((await proxy("POST", path + "/activate")).status, 204);
+    assert.equal((await proxy("PATCH", path, { label: " My account " })).status, 204);
+    assert.deepEqual(reads.filter(item => !item.startsWith("GET")), ["POST /api/credential/cred_login/activate", "PATCH /api/credential/cred_login"]);
   });
 });

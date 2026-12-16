@@ -191,3 +191,64 @@ test("provider sign-in collects the conditional enterprise address before it sta
   await act(async () => { code.closest("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
   expect(onSubmitOAuth).toHaveBeenCalledWith("fixture", 0, "12345", "con_enterprise");
 });
+
+test("personal account actions switch by ID, identify the active account and reopen the same provider", async () => {
+  const { ProviderAccountsDialog } = await import("../src/react-app/domains/settings/pages/provider-accounts-dialog");
+  host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+  const onAddAccount = mock(() => {});
+  const onChangeAccount = mock(async () => {});
+  const onClose = mock(() => {});
+  const accounts = [
+    { id: "account-a", method: "oauth" as const, label: "Personal", needsAuth: false },
+    { id: "account-b", method: "key" as const, label: "Work", needsAuth: false },
+  ];
+  const render = async () => act(async () => root?.render(<ProviderAccountsDialog
+    provider={{ id: "openai", name: "OpenAI", accounts }}
+    settings={{ canAddProviders: true, onChangeAccount, onAddAccount, busy: false, providerAuthBusy: false }}
+    onClose={onClose}
+  />));
+  await render();
+  expect(document.body.textContent).toContain("ChatGPT · Active");
+  const click = async (name: string) => {
+    const button = [...document.querySelectorAll("button")].find(button => (button.getAttribute("aria-label") ?? button.textContent) === name);
+    expect(button).toBeDefined();
+    await act(async () => button?.click());
+  };
+  await click("Use Work");
+  expect(onChangeAccount).toHaveBeenCalledWith("openai", "account-b", undefined);
+  accounts.reverse();
+  await render();
+  expect(document.body.textContent).toContain("API key · Active");
+  await click("Rename Work");
+  expect(document.querySelector<HTMLInputElement>("input")?.value).toBe("Work");
+  await click("Cancel");
+  await click("Add another account");
+  expect(onAddAccount).toHaveBeenCalledWith("openai");
+  expect(onClose).toHaveBeenCalledTimes(1);
+});
+
+test("disconnecting multiple saved accounts requires a selection and removes only that account", async () => {
+  const { DisconnectProviderDialog } = await import("../src/react-app/domains/settings/pages/audience-rows");
+  host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+  const onDisconnectProvider = mock(async () => {});
+  const onClose = mock(() => {});
+  await act(async () => root?.render(<DisconnectProviderDialog
+    removing={{ id: "openai", name: "OpenAI", accounts: [
+      { id: "personal", method: "oauth", label: "Personal", needsAuth: false },
+      { id: "work", method: "key", label: "Work", needsAuth: false },
+    ] }}
+    settings={{ busy: false, providerAuthBusy: false, onDisconnectProvider }}
+    onClose={onClose}
+  />));
+  const button = [...document.querySelectorAll("button")].find(button => button.textContent === "Disconnect");
+  expect(button?.disabled).toBe(true);
+  await act(async () => document.querySelectorAll<HTMLButtonElement>("button[aria-pressed]")[1]?.click());
+  expect(button?.disabled).toBe(false);
+  await act(async () => button?.click());
+  expect(onDisconnectProvider).toHaveBeenCalledWith("openai", "work");
+  expect(onClose).toHaveBeenCalledTimes(1);
+});
