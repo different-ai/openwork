@@ -21,6 +21,7 @@ import {
   assignableOrgRole,
   getOrgAccessFlags,
   getBillingRoute,
+  orgFeatureEnabled,
   getMembersRolesRoute,
   getMembersRoute,
   getMembersTeamsRoute,
@@ -120,6 +121,7 @@ export function ManageMembersScreen({ section }: { section: MembersSection }) {
     startSeatCheckout,
     cancelInvitation,
     getInvitationLink,
+    createPasswordResetLink,
     updateMemberRole,
     removeMember,
     setMemberOpenWorkWeb,
@@ -790,14 +792,35 @@ export function ManageMembersScreen({ section }: { section: MembersSection }) {
               const canResendInvitation = isInvited && canManageMemberGrants && canRefreshInvitationRole(member.role, access);
               const canTransferOwnershipToMember = access.canTransferOwnership && !isInvited && memberAccess.isAdmin;
               const canViewPermissions = !isInvited && canViewMemberPermissions(orgContext, member.id);
+              const canResetPassword = orgFeatureEnabled(orgContext, "memberPasswordRecovery")
+                && orgContext.canManageDeploymentServices && access.isAdmin && emailDelivery === "not_set_up"
+                && !orgContext.authMethods.sso && !isInvited && !member.isOwner && member.id !== orgContext.currentMember.id;
               const canOpenActions = member.isOwner
                 ? false
                 : isInvited
                   ? canResendInvitation || (access.canCancelInvitations && canManageMemberGrants)
-                  : access.canManageTeams || access.canRemoveMembers || canTransferOwnershipToMember || canViewPermissions;
+                  : canResetPassword || access.canManageTeams || access.canRemoveMembers || canTransferOwnershipToMember || canViewPermissions;
               const canChangeRole = access.canManageRoles && !member.isOwner && !isInvited && member.id !== orgContext.currentMember.id;
 
               const memberActions = [
+                ...(canResetPassword ? [{
+                  label: "Copy password reset link",
+                  disabled: mutationBusy === "member-password-reset",
+                  confirm: {
+                    title: `Copy a reset link for ${member.user.email}?`,
+                    description: "Anyone with the link can change this password for 15 minutes. Verify the person's identity and share the link privately.",
+                    action: "Copy reset link",
+                  },
+                  onSelect: async () => {
+                    setPageError(null);
+                    try {
+                      await copyTextWhenReady(createPasswordResetLink(member.id));
+                      toast({ title: "Reset link copied. It expires in 15 minutes." });
+                    } catch (error) {
+                      setPageError(error instanceof Error ? error.message : "Could not copy the reset link. Try again.");
+                    }
+                  },
+                }] : []),
                 ...(canResendInvitation && inviteId ? [{ label: "Copy invite link", onSelect: async () => { setPageError(null); try { await copyTextWhenReady(getInvitationLink(inviteId)); } catch (error) { setPageError(error instanceof Error ? error.message : "Could not copy the invite link."); } } }] : []),
                 ...(canResendInvitation ? [{ label: "Resend invite", disabled: mutationBusy === "invite-member", onSelect: async () => { try { await inviteMember({ email: member.user.email, role: assignableOrgRole(member.role) }); } catch (error) { setPageError(error instanceof Error ? error.message : "Could not resend invitation."); } } }] : []),
                 ...(isInvited && access.canCancelInvitations && canManageMemberGrants && inviteId ? [{ label: "Cancel invite", destructive: true, onSelect: async () => { try { await cancelInvitation(inviteId); } catch (error) { setPageError(error instanceof Error ? error.message : "Could not cancel invitation."); } } }] : []),
