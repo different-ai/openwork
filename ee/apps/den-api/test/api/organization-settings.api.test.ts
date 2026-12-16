@@ -26,9 +26,10 @@ test("settings context preserves the caller's effective grants and skips all dir
     const { owner: profile, ...identity } = organization
     assert.equal(field(profile, "memberId"), owner.memberId)
     assert.equal(field(context, "view"), undefined)
+    assert.equal(field(context, "orgMode"), undefined)
     const compact = await read("GET", "/v1/org?view=settings")
     assert.equal(compact.status, 200, summary(compact))
-    assert.deepEqual(compact.body, { ...context, organization: identity, view: "settings" })
+    assert.deepEqual(compact.body, { ...context, organization: identity, view: "settings", orgMode: "multi_org" })
     assert.equal(compact.headers.get("cache-control"), "private, no-store")
     assert.equal((await read("GET", "/v1/org?view=other")).status, 400)
   }

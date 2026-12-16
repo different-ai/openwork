@@ -81,7 +81,6 @@ export function OrganizationSurface({ children, durable = false }: { children?: 
   const title = t("status.organization_settings")
   const leave = () => {
     if (known) {
-      // Chromium can evict the initiating entry during a long visit.
       if (known.depth < window.history.length && known.index + known.depth === window.history.state?.idx) {
         navigate(-known.depth)
       } else {

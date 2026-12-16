@@ -42,7 +42,6 @@ export function matchPath(suffix: string, patterns: Iterable<string>) {
   return null
 }
 
-// User-entered filters and setup fields live only in the scoped visit.
 export function privateFields(url: URL) {
   const setup = url.pathname.startsWith("/dashboard/mcp-connections/new/")
   const result: Record<string, string> = {}

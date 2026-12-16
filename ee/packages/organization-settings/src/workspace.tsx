@@ -222,7 +222,13 @@ function Content(props: Props & { guard: (action: () => void) => void }) {
   const screen = useMemo(() => permitted && preparePage(permitted), [permitted, attempt])
   const request = useQuery({ ...directory(props.session), enabled: Boolean(mounted && permitted && needsDirectory(permitted.page)) }, visit.client)
   const context = useMemo(() => request.data
-    ? { ...request.data, organization: props.access.context.organization }
+    ? {
+      ...props.access.context,
+      organization: { ...props.access.context.organization, owner: request.data.organization.owner },
+      members: request.data.members,
+      invitations: request.data.invitations,
+      teams: request.data.teams,
+    }
     : props.access.context, [request.data, props.access.context])
   const refresh = useCallback(async () => {
     const { session, refresh } = current.current
@@ -234,7 +240,7 @@ function Content(props: Props & { guard: (action: () => void) => void }) {
     ])
   }, [visit])
   const navigation = useMemo<Navigation>(() => ({
-    url: localUrl, go, apiBaseUrl: props.session.apiBaseUrl, cloud: context.capabilities.cloud,
+    url: localUrl, go, apiBaseUrl: props.session.apiBaseUrl, orgMode: props.access.orgMode,
     user: { ...props.session.user, authProviders: [] },
     href: href => {
       const link = new URL(href, url)

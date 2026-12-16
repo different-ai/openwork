@@ -1,12 +1,12 @@
 import { createContext, useContext, useMemo, type ComponentProps } from "react"
 import type { AuthUser } from "../../../apps/den-web/app/(den)/_lib/den-flow"
-import { EMPTY_RUNTIME_CONFIG } from "../../../apps/den-web/app/(den)/_lib/runtime-config"
+import { EMPTY_RUNTIME_CONFIG, type DenOrgMode } from "../../../apps/den-web/app/(den)/_lib/runtime-config"
 
 export type Navigation = {
   url: URL
   user: AuthUser
   apiBaseUrl: string
-  cloud: boolean
+  orgMode: DenOrgMode
   href: (href: string) => string
   go: (href: string, replace?: boolean) => void
   back: () => void
@@ -25,10 +25,10 @@ export function useNavigation() {
 }
 
 export function useDenFlow() {
-  const { user, apiBaseUrl, cloud } = useNavigation()
+  const { user, apiBaseUrl, orgMode } = useNavigation()
   return {
     user, sessionHydrated: true, runtimeConfigLoaded: true,
-    runtimeConfig: { ...EMPTY_RUNTIME_CONFIG, denApiUrl: apiBaseUrl, orgMode: cloud ? "multi_org" : "single_org" },
+    runtimeConfig: { ...EMPTY_RUNTIME_CONFIG, denApiUrl: apiBaseUrl, orgMode },
     setupPending: false, setupOrganizationId: null,
   }
 }

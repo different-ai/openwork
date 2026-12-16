@@ -114,7 +114,7 @@ const invitationVisits = new WeakMap<QueryClient, { match: () => boolean; key: s
 
 function invitationVisit(cache: QueryClient, context: DenOrganizationContext) {
   const key = hashKey([context.organization.id, context.currentMember.id, context.currentMember.userId, context.currentMember.role,
-    context.currentMember.isOwner, context.currentMember.permissions, context.features, context.deploymentCapabilities.deployment])
+    context.currentMember.isOwner, context.currentMember.permissions, context.features, context.deploymentCapabilities.deployment, context.orgMode])
   const previous = invitationVisits.get(cache)
   if (previous?.key === key && previous.match()) return previous.visit
   const snapshot = readDenSettings()
@@ -143,6 +143,7 @@ export function useOrganizationSession(options: { active?: boolean } = {}) {
     ? getOrganizationFeatureContext(query.data, settings) : null
   const context = candidate && candidate.currentMember.userId === principalId ? candidate : null
   const organizationSlug = context?.organization.slug
+  const orgMode = context?.orgMode
   const accessKey = useMemo(() => context && organizationAccessKey(context), [context])
   const refresh = useCallback(async () => { if (allowed) await query.refetch({ cancelRefetch: false }) }, [allowed, query.refetch])
   const scope = useMemo(() => {
@@ -154,14 +155,14 @@ export function useOrganizationSession(options: { active?: boolean } = {}) {
         const state = queryClient.getQueryState<Record<string, boolean>>(key)
         const source = state?.status === "success" && state.data?.organizationSetting
           ? getOrganizationFeatureContext(state.data, settings) : null
-        return source !== null && organizationAccessKey(source) === accessKey
+        return source !== null && source.orgMode === orgMode && organizationAccessKey(source) === accessKey
       },
       denied: status => {
         if (status === 401) void auth.refresh()
         void refresh()
       },
     })
-  }, [accessKey, client, organizationId, organizationSlug, principalId, queryClient, auth.refresh, refresh, settings.baseUrl, settings.apiBaseUrl, settings.authToken])
+  }, [accessKey, client, organizationId, organizationSlug, orgMode, principalId, queryClient, auth.refresh, refresh, settings.baseUrl, settings.apiBaseUrl, settings.authToken])
   const pending = useSyncExternalStore(scope?.subscribe ?? noSubscription, scope?.getVerification ?? noVerification, noVerification)
   const session = useMemo<OrganizationSession | null>(() => {
     if (!scope || !context || !auth.user || !client) {

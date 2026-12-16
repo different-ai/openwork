@@ -92,3 +92,31 @@ test("Connector resumes without publishing its private fields", () => {
     "/dashboard/mcp-connections/new/custom?connection=abc")
   assert.equal(canonical(new URL("plugins?name=private&teamId=t1", base), access.context), "/dashboard/plugins?teamId=t1")
 })
+
+test("organization mode is independent of the member's Web seat", () => {
+  const raw = {
+    organization: { id: "org_test", name: "Example Studio", slug: "studio" },
+    currentMember: { id: "member", userId: "account", role: "member", isOwner: false, permissions: ["organization.update"] },
+    features: { organizationSetting: true },
+  }
+  assert.equal(organizationAccess({ ...raw, orgMode: "multi_org", capabilities: { cloud: false } })?.orgMode, "multi_org")
+  assert.equal(organizationAccess({ ...raw, orgMode: "single_org", capabilities: { cloud: true } })?.orgMode, "single_org")
+  const deploymentCapabilities = { version: 1, aiGateway: true, deployment: "cloud" }
+  assert.equal(organizationAccess({ ...raw, deploymentCapabilities })?.orgMode, "multi_org")
+  assert.equal(organizationAccess({ ...raw, capabilities: { cloud: true } })?.orgMode, "single_org")
+})
+
+test("an older response cannot grant missing permissions or paid controls", () => {
+  const access = fixture(["organization.update"])
+  assert.ok(access)
+  assert.equal(organizationAccess({ ...access.context, currentMember: { ...access.context.currentMember, permissions: null } }), null)
+  assert.equal(access.context.capabilities.workflows, false)
+  assert.equal(access.context.entitlements.sso, false)
+  assert.equal(access.context.entitlements.orgControls, false)
+  assert.equal(access.context.entitlements.desktopPolicies, false)
+  const licensed = organizationAccess({ ...access.context, entitlements: { sso: true, scim: true, orgControls: "yes" } })
+  assert.equal(licensed?.context.entitlements.sso, true)
+  assert.equal(licensed?.context.entitlements.scim, true)
+  assert.equal(licensed?.context.entitlements.orgControls, false)
+  assert.equal(licensed?.context.entitlements.analytics, false)
+})

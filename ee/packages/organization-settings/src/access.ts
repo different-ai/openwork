@@ -1,4 +1,5 @@
 import { getOrgAccessFlags, orgFeatureEnabled, parseOrgContextPayload, type DenOrgContext } from "../../../apps/den-web/app/(den)/_lib/den-org"
+import type { DenOrgMode } from "../../../apps/den-web/app/(den)/_lib/runtime-config"
 import { canOpenAdminRoute } from "../../../apps/den-web/app/(den)/dashboard/_lib/admin-route-access"
 import { buildDashboardNavSections } from "../../../apps/den-web/app/(den)/dashboard/_lib/dashboard-navigation"
 import { desktopPolicyScreenRemoved } from "../../../apps/den-web/app/(den)/dashboard/_lib/desktop-policy-screen-rollout"
@@ -29,15 +30,31 @@ export function mayOpen(context: DenOrgContext, path: string) {
   return canOpenAdminRoute(path, access, context.canManageDeploymentServices)
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value)
+}
+
 export function organizationAccess(raw: unknown) {
   const context = parseOrgContextPayload(raw)
-  if (!context || !orgFeatureEnabled(context, "organizationSetting")) return null
+  if (!isRecord(raw) || !context?.currentMember.permissions || !orgFeatureEnabled(context, "organizationSetting")) return null
+  const orgMode: DenOrgMode = raw.orgMode === "multi_org" || raw.orgMode === "single_org" ? raw.orgMode
+    : context.deploymentCapabilities.deployment === "cloud" ? "multi_org" : "single_org"
+  const entitlements = isRecord(raw.entitlements) ? raw.entitlements : {}
+  context.entitlements = {
+    sso: entitlements.sso === true,
+    scim: entitlements.scim === true,
+    desktopPolicies: entitlements.desktopPolicies === true,
+    orgControls: entitlements.orgControls === true,
+    analytics: entitlements.analytics === true,
+    auditLogs: entitlements.auditLogs === true,
+  }
+  context.capabilities.workflows = isRecord(raw.capabilities) && raw.capabilities.workflows === true
   const sections = buildDashboardNavSections({
     orgSlug: context.organization.slug,
     organizationId: context.organization.id,
     access: permissions(context),
     capabilities: context.capabilities,
-    orgMode: context.capabilities.cloud ? "multi_org" : "single_org",
+    orgMode,
     runtimeConfigLoaded: true,
     managedDeployments: orgFeatureEnabled(context, "managedDeployments"),
     personalAgents: orgFeatureEnabled(context, "personalAgents"),
@@ -54,7 +71,7 @@ export function organizationAccess(raw: unknown) {
   const links = sections.flatMap(section => section.items.flatMap(item => item.children ?? [item]))
   const home = links.find(link => link.href === "/dashboard/org-settings") ?? links.find(link => mayOpen(context, link.href))
   if (!home) return null
-  return { sections, context, home: home.href, allowed: (href: string) => mayOpen(context, href.split(/[?#]/)[0]) }
+  return { sections, context, orgMode, home: home.href, allowed: (href: string) => mayOpen(context, href.split(/[?#]/)[0]) }
 }
 
 export type OrganizationAccess = NonNullable<ReturnType<typeof organizationAccess>>

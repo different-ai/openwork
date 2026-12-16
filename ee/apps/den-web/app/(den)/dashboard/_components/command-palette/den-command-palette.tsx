@@ -76,14 +76,13 @@ function visibleDataEntries(entries: PaletteEntry[], query: string): PaletteEntr
   return entries.filter((entry) => matchesQuery(entry, query)).slice(0, 6);
 }
 
-function recentKey() {
-  const scope = dashboardHost()?.scopeKey;
-  return scope ? RECENTS_STORAGE_KEY + "." + scope : RECENTS_STORAGE_KEY;
-}
+const visitRecents = new WeakMap<object, string[]>();
 
 function readRecentIds(): string[] {
   try {
-    const parsed: unknown = JSON.parse(localStorage.getItem(recentKey()) ?? "[]");
+    const host = dashboardHost();
+    if (host) return visitRecents.get(host) ?? [];
+    const parsed: unknown = JSON.parse(localStorage.getItem(RECENTS_STORAGE_KEY) ?? "[]");
     return Array.isArray(parsed)
       ? parsed.filter((value): value is string => typeof value === "string").slice(0, RECENTS_LIMIT)
       : [];
@@ -277,7 +276,9 @@ export function DenCommandPalette({ open, onOpenChange, interceptNavigation }: D
     const nextRecentIds = [entry.id, ...recentIds.filter((id) => id !== entry.id)].slice(0, RECENTS_LIMIT);
     setRecentIds(nextRecentIds);
     try {
-      localStorage.setItem(recentKey(), JSON.stringify(nextRecentIds));
+      const host = dashboardHost();
+      if (host) visitRecents.set(host, nextRecentIds);
+      else localStorage.setItem(RECENTS_STORAGE_KEY, JSON.stringify(nextRecentIds));
     } catch {
     }
     onOpenChange(false);

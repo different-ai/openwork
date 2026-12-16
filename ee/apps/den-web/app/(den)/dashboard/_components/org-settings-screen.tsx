@@ -1,6 +1,6 @@
 "use client";
 
-import { dashboardLocation } from "../../_lib/dashboard-host";
+import { dashboardHost, dashboardLocation } from "../../_lib/dashboard-host";
 import { Check, ChevronRight, Copy, Pencil, SlidersHorizontal, Trash2 } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -163,6 +163,8 @@ function DeleteOrganizationDialog({
   );
 }
 
+const pendingNames = new WeakMap<object, { name: string; saved: string; until: number }>();
+
 export function OrgSettingsScreen() {
   const {
     activeOrg,
@@ -178,6 +180,23 @@ export function OrgSettingsScreen() {
   } = useOrgDashboard();
   const [managedUpdatesDraft, setManagedUpdatesDraft] = useState(false);
   const [orgNameDraft, setOrgNameDraft] = useState("");
+  const visit = dashboardHost()?.invitationVisit;
+  const [interrupted, setInterrupted] = useState(() => {
+    const entry = visit && pendingNames.get(visit);
+    return entry && entry.until > Date.now() && entry.saved === orgContext?.organization.name ? entry : null;
+  });
+  function discardName() {
+    if (visit) pendingNames.delete(visit);
+    setInterrupted(null);
+  }
+  function changeName(name: string) {
+    setOrgNameDraft(name);
+    const saved = orgContext?.organization.name;
+    if (visit && saved !== undefined && name !== saved) {
+      pendingNames.set(visit, { name, saved, until: Date.now() + 10 * 60_000 });
+      setInterrupted(null);
+    } else discardName();
+  }
   const [allowedDomainsDraft, setAllowedDomainsDraft] = useState("");
   const [domainRestrictionsEnabled, setDomainRestrictionsEnabled] =
     useState(false);
@@ -284,6 +303,7 @@ export function OrgSettingsScreen() {
     if (!orgContext || !canManageSettings || !dirty || mutationBusy === "update-organization-settings") return;
     clearOrgSettingsCompletion();
     setManagedUpdatesDraft(savedManagedUpdates);
+    discardName();
     setOrgNameDraft(orgContext.organization.name);
     setAllowedDomainsDraft(savedDomains.join("\n"));
     setDomainRestrictionsEnabled(savedDomains.length > 0);
@@ -502,6 +522,7 @@ export function OrgSettingsScreen() {
             }
           : {}),
       });
+      discardName();
       setDomainEditModeEnabled(false);
       return true;
     } catch (error) {
@@ -572,6 +593,13 @@ export function OrgSettingsScreen() {
       {orgContext && !orgContext.entitlements.orgControls ? (
         <EnterprisePlanNotice feature="Desktop version control" />
       ) : null}
+      {interrupted && canManageSettings && organizationVisible ? (
+        <div role="status" className="mb-4 flex flex-wrap items-center gap-2 text-sm">
+          You have an unsaved organization name.
+          <DenButton type="button" size="sm" variant="secondary" onClick={() => changeName(interrupted.name)}>Restore</DenButton>
+          <DenButton type="button" size="sm" variant="ghost" onClick={discardName}>Discard</DenButton>
+        </div>
+      ) : null}
       {pageError ? (
         <DenNotice
           message={pageError}
@@ -596,7 +624,7 @@ export function OrgSettingsScreen() {
             <DenInput
               type="text"
               value={orgNameDraft}
-              onChange={(event) => setOrgNameDraft(event.target.value)}
+              onChange={(event) => changeName(event.target.value)}
               minLength={2}
               maxLength={120}
               disabled={!canManageSettings}

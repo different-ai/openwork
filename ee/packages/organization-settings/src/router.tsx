@@ -8,8 +8,6 @@ import { loadPluginImportDraft } from "../../../apps/den-web/app/(den)/dashboard
 type Result = { content: ReactNode } | { error: unknown } | null
 const Active = createContext<ReturnType<typeof preparePage> | null>(null)
 
-// Import the screen at activation, in parallel with any directory read. Only the
-// active match mounts the screen or runs its hooks. Keep the frame synchronous.
 export function preparePage(active: Destination) {
   let result: Result = null
   const listeners = new Set<() => void>()
@@ -34,8 +32,6 @@ export function preparePage(active: Destination) {
 
 function Loaded({ screen }: { screen: ReturnType<typeof preparePage> }) {
   const next = useSyncExternalStore(screen.subscribe, screen.read)
-  // A query-only replacement (for example consuming editTeam) must not
-  // unmount the editor. A new pathname always gets a distinct Loaded key.
   const [last, setLast] = useState(next)
   if (next && next !== last) setLast(next)
   const result = next ?? last

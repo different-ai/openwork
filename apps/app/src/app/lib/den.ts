@@ -3011,6 +3011,7 @@ async function requestBinary(
 const organizationIdPattern = /^org_[0-7][0-9a-hjkmnp-tv-z]{25}$/;
 const organizationContextSchema = z.looseObject({
   view: z.literal("settings").optional(),
+  orgMode: z.enum(["multi_org", "single_org"]).optional(),
   organization: z.looseObject({ id: z.string().regex(organizationIdPattern), name: z.string().min(1), slug: z.string().min(1) }),
   currentMember: z.looseObject({
     id: z.string().min(1), userId: z.string().min(1), role: z.string().min(1), isOwner: z.boolean(), permissions: z.array(z.string()),
