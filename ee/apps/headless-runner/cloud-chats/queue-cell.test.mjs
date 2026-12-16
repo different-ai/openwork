@@ -89,4 +89,16 @@ test("the real cell steers in place and drains its queue after restart, Stop and
   await finish("msg_failure", "failed")
   await finish("msg_after_failure", "completed")
 
+  await request(sendPath, 200, { id: "msg_atomic_stop", text: "slow 20: Stop and withdraw" })
+  await until(async () => (await request("/api/session/active", 200)).data[sessionId]?.type === "running")
+  await request(sendPath, 202, { id: "msg_withdraw", text: "Remove this draft", delivery: "queue" })
+  await request(sendPath, 202, { id: "msg_keep", text: "Keep this draft", delivery: "queue" })
+  const interrupted = await request(`${session}/interrupt`, 200, { withdrawInboxIds: ["msg_withdraw", "msg_absent"] }, "POST", true)
+  assert.deepEqual(interrupted, { interrupted: true, withdrawnInboxIds: ["msg_withdraw"] })
+  await finish("msg_atomic_stop", "cancelled")
+  await finish("msg_withdraw", "cancelled")
+  await finish("msg_keep", "completed")
+  const afterStop = (await request(`${session}/message?limit=100&order=asc`, 200)).data
+  assert.ok(!afterStop.some(item => item.id === "msg_withdraw"))
+
 })
