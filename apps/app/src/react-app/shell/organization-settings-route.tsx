@@ -71,6 +71,9 @@ export function OrganizationSurface({ children, durable = false }: { children?: 
     }
   }, [access, durable, location, navigate, restricted, session])
   const active = organizationPath(location.pathname)
+  // A direct link has no menu visit. Keep its draft through a plan refresh only
+  // while this surface and the verified membership remain active.
+  const directVisit = useMemo(() => active && session?.invitationVisit ? {} : undefined, [active, session?.invitationVisit])
   const { commandPaletteOpen, setCommandPaletteOpen } = useCommandPaletteShortcut(active)
   const [drawer, setDrawer] = useState(false)
   const base = useHref(organizationRoot)
@@ -110,7 +113,7 @@ export function OrganizationSurface({ children, durable = false }: { children?: 
       </main> : <Suspense fallback={pending}>
         {path === "/dashboard" || path === "/dashboard/" || !location.pathname.startsWith(organizationRoot)
           ? <div ref={node => { if (node) go(path === "/dashboard" || path === "/dashboard/" ? access.home : path, true) }} />
-          : <Workspace desktop={isDesktopRuntime()} key={session.scopeKey} invitationVisit={known?.draft} session={session} access={access} path={path} entry={location.key} title={title}
+          : <Workspace desktop={isDesktopRuntime()} key={session.scopeKey} invitationVisit={known?.draft ?? directVisit} session={session} access={access} path={path} entry={location.key} title={title}
             href={href} navigate={go} external={url => platform.openLink(url)} close={leave} refresh={refresh}
             traverse={n => navigate(n)} palette={commandPaletteOpen} setPalette={setCommandPaletteOpen}
             drawer={(rail, icon) => <Sheet open={drawer} onOpenChange={setDrawer}>
