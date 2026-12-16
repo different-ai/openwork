@@ -42,7 +42,7 @@ await tools.write({path:"/shared/combined.txt", content:one + "\\n" + two});
 return "combined";`
   const auto = await chat.turn(`script: ${action}`, revision)
   assert.deepEqual(auto.calls.map(part => part.name), ["run_script"])
-  assert.match(auto.calls[0].output, /combined/)
+  assert.match(auto.calls[0].output ?? "", /combined/, JSON.stringify(auto.calls[0]))
   const file = async path => requireStatus(await chat.file(path, revision), 200, `open ${path}`).content
   assert.match(await file("combined.txt"), /first-value[\s\S]+second-value/)
 
