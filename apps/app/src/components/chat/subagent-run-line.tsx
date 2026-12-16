@@ -109,13 +109,13 @@ export function useSubagentRunState(part: TaskToolPart, parentActive: boolean, w
     permissionPending, questionPending, retrying: childStatus?.type === "retry" || child?.retrying, noNewActivity,
     timingUnknown: startedAt === null,
     syncDegraded, inFlight, failed: isFailed,
-    childFailed: child?.errorActive,
+    childFailed: child?.errorActive || child?.delegationOutcome === "failed",
     resultPending: !childRunning && (Boolean(child && !child.runActive && child.runStatusAt > 0) || !parentActive),
   })
   const errorText = part.state === "output-error" ? part.errorText : undefined
   return {
     childSessionId, child, childRunning, inFlight, isFailed, permissionPending, questionPending,
-    startedAt, activity, stoppedByError: isFailed && isStoppedTaskError(errorText),
+    startedAt, activity, stoppedByError: child?.delegationOutcome === "stopped" || (isFailed && isStoppedTaskError(errorText)),
   }
 }
 

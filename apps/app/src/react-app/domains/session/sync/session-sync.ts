@@ -16,7 +16,7 @@ import { noteActivationRunCompleted } from "../../cloud/activation/use-activatio
 import { observeModelsTaskEvent } from "@/app/lib/models-task-analytics";
 import { createClient, unwrap } from "@/app/lib/opencode";
 import { AUTO_ROUTES_EVENT, createClientV2, isCloudEngineBaseUrl, isOpencodeV2BaseUrl } from "@/app/lib/opencode-v2-adapter";
-import { readCloudChildren } from "./cloud-delegation-sync";
+import { observeCloudDelegationOutcome, readCloudChildren } from "./cloud-delegation-sync";
 import { useAutoRouteStore } from "./auto-route-store";
 import { autoRouterReplyRoutes } from "@openwork/types/den/auto-router";
 import { perfNow, recordPerfLog } from "@/app/lib/perf-log";
@@ -1703,6 +1703,7 @@ function applyEvent(entry: SyncEntry, workspaceId: string, event: OpencodeEvent)
     }
     if (isTerminalToolPart(part)) settleOrphanedInteractions(workspaceId, part.sessionID, new Set([part.callID]));
     if (!isTrackedSession(entry, part.sessionID)) return;
+    if (isCloudEngineBaseUrl(input.baseUrl)) observeCloudDelegationOutcome(workspaceId, part);
     if (part.type === "tool") observeFeatureTool(entry, part);
     const [mapped, ...attachments] = toUIParts(part);
     if (!mapped) return;
@@ -2048,6 +2049,7 @@ async function reconcileSessionMessages(entry: SyncEntry, sessionId: string, mes
         queryClient.getQueryData<OpenworkSessionHistory>(snapshotKey(workspaceId, sessionId))?.session.revert?.messageID,
       ));
       if (isCloudEngineBaseUrl(entry.input.baseUrl)) {
+        for (const { parts } of messages) for (const part of parts) observeCloudDelegationOutcome(workspaceId, part);
         useSessionActivityStore.getState().observeTranscript(workspaceId, sessionId,
           queryClient.getQueryData<UIMessage[]>(transcriptKey(workspaceId, sessionId)) ?? []);
         discoverTaskSessions(entry, sessionId);
@@ -2491,6 +2493,9 @@ export function seedSessionState(
     if (entry.input.workspaceId !== workspaceId) continue;
     if (!options.preview && (!options.engine || syncEngine(entry.input.baseUrl) === options.engine)) {
       observeTaskTurnSnapshot(entry.input.baseUrl, snapshot);
+      if (isCloudEngineBaseUrl(entry.input.baseUrl)) {
+        for (const { parts } of snapshot.messages) for (const part of parts) observeCloudDelegationOutcome(workspaceId, part);
+      }
     }
     flushSessionDeltas(entry, workspaceId, snapshot.session.id);
     if (entry.pendingDeltas.size === 0) continue;

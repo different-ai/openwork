@@ -3,10 +3,9 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { cloudPermissionChildId } from "../src/react-app/domains/session/sync/cloud-delegation-permission";
 import { interruptSessionTurn } from "../src/app/lib/opencode-interruption";
 import { createClientV2, setV2ExternalEngine } from "../src/app/lib/opencode-v2-adapter";
-import { isStoppedTaskError } from "../src/components/chat/subagent-run-line";
 import { PermissionApprovalPanel } from "../src/react-app/domains/session/chat/permission-approval-modal";
 import { useSessionActivityStore } from "../src/react-app/domains/session/status/session-activity-store";
-import { __createWorkspaceSessionSyncForTest, trackWorkspaceSessionSync } from "../src/react-app/domains/session/sync/session-sync";
+import { __applySessionSyncEventForTest, __createWorkspaceSessionSyncForTest, seedSessionState, trackWorkspaceSessionSync } from "../src/react-app/domains/session/sync/session-sync";
 import { ComposerSubagentTracker } from "../src/react-app/domains/session/surface/composer/composer-subagent-tracker";
 import { snapshotToUIMessages } from "../src/react-app/domains/session/sync/usechat-adapter";
 import { subagentNoticeFromMessage } from "../src/components/chat/background-tasks";
@@ -55,10 +54,8 @@ function fixture({ cloud = true, events = [], validChild = true, state = "runnin
     if (path === `/api/session/${child}`) return json(session(child, input.description, parent));
     if (path === `/api/session/${child}/message`) return json([assistant([{ type: "text", text: "Checklist checked." }], child)]);
     if (path === `/api/session/${parent}/message`) {
-      const error = state === "error" ? "Checklist could not be read" : "Task cancelled";
-      const status = state === "cancelled" ? "error" : state;
-      return json([assistant([tool({ status, input, metadata: { sessionID: child },
-        ...(state === "completed" ? { content: [{ type: "text", text: "Checked." }] } : state === "running" ? {} : { error }),
+      return json([assistant([tool({ status: running ? "running" : "completed", input, metadata: { sessionID: child },
+        ...(running ? {} : { content: [{ type: "text", text: "Started the task." }] }),
       })]), ...(state === "running" ? [] : [notice(state)])]);
     }
     if (path === "/api/experimental/job") return json(running ? [job] : []);
@@ -143,6 +140,16 @@ test("Cloud live cancellation produces an interrupted child and an ordinary stop
     part: expect.objectContaining({ text: "Sub-agent stopped" }),
   }) }));
   expect(events.some(event => event.type === "session.error")).toBe(false);
+  const scope = { workspaceId: "cloud:fixture-live", baseUrl: cloudBase, openworkToken: "fixture" };
+  const dispose = __createWorkspaceSessionSyncForTest(scope);
+  const untrack = trackWorkspaceSessionSync(scope, parent);
+  try {
+    for (const item of events) __applySessionSyncEventForTest(scope, item);
+    expect(useSessionActivityStore.getState().recordsByWorkspaceId[scope.workspaceId]?.[child]?.delegationOutcome).toBe("stopped");
+  } finally {
+    untrack();
+    dispose();
+  }
 });
 
 test.each([["completed", "finished"], ["error", "failed"], ["cancelled", "stopped"]] satisfies ["completed" | "error" | "cancelled", string][])(
@@ -153,7 +160,17 @@ test.each([["completed", "finished"], ["error", "failed"], ["cancelled", "stoppe
     expect(ui.map(subagentNoticeFromMessage).filter(Boolean)).toMatchObject([{ childSessionId: child, outcome }]);
     const part = ui.flatMap(message => message.parts).find(isTaskToolPart);
     expect(part && taskChildSessionId(part)).toBe(child);
-    if (part?.state === "output-error") expect(isStoppedTaskError(part.errorText)).toBe(state === "cancelled");
+    expect(part?.state).toBe("output-available");
+    const snapshotSession = (await client.session.get({ sessionID: parent })).data;
+    if (!snapshotSession) throw new Error("Missing session fixture");
+    const scope = { workspaceId: `cloud:fixture-${outcome}`, baseUrl: cloudBase, openworkToken: "fixture" };
+    const dispose = __createWorkspaceSessionSyncForTest(scope);
+    try {
+      seedSessionState(scope.workspaceId, { session: snapshotSession, messages }, { engine: "v2" });
+      expect(useSessionActivityStore.getState().recordsByWorkspaceId[scope.workspaceId]?.[child]?.delegationOutcome).toBe(outcome);
+    } finally {
+      dispose();
+    }
   },
 );
 

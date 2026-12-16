@@ -219,6 +219,16 @@ test("clicking an agent's name or task opens its chat, like Open", async () => {
   expect(opened).toEqual(["ses_work"])
 })
 
+test("a completed launch row reports its child's later failure or cancellation", async () => {
+  store.getState().setDelegationOutcome(WORKSPACE, "ses_late_failure", "failed");
+  store.getState().setDelegationOutcome(WORKSPACE, "ses_late_stop", "stopped");
+  const container = await render(turn([
+    taskPart("t_late_failure", "general", "Check totals", "done", "ses_late_failure"),
+    taskPart("t_late_stop", "general", "Check notes", "done", "ses_late_stop"),
+  ]), { parentActive: false });
+  expect(rowKinds(container)).toEqual(["error", "stopped"]);
+});
+
 test("finished, failed and stopped agents keep distinct words; several quiet agents start collapsed", async () => {
   const container = await render(turn([
     taskPart("t1", "general", "Summarize incidents", "done", "ses_done"),
