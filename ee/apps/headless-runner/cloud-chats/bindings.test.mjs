@@ -91,6 +91,18 @@ test("an unbound chat never calls the bridge, and unbinding keeps a fresh revisi
   assert.deepEqual(operations.map(item => item.path), ["/computers"])
 })
 
+test("a chat starts in Auto, remembers Ask before actions across restarts and refuses unknown modes", async t => {
+  const { store, open, select } = fixture(t)
+  assert.equal(await store.approval(session), "auto")
+  const selected = await select()
+  assert.equal(await store.setApproval(session, "ask"), "ask")
+  assert.equal(await open().approval(session), "ask")
+  assert.deepEqual(await open().get(session), selected, "Changing the approval mode must not change the selection or its revision")
+  assert.equal(await open().approval("ses_other"), "auto")
+  for (const mode of ["always", "", null, undefined]) await assert.rejects(store.setApproval(session, mode), { status: 400 })
+  assert.equal(await store.approval(session), "ask")
+})
+
 test("exact revision CAS rejects a concurrent selection after it has checked the directory", async t => {
   const { select, store, open, bridge, operations } = fixture(t)
   const { promise: checked, resolve: markChecked } = Promise.withResolvers()
@@ -264,6 +276,72 @@ test("a registered dispatch denial is replayed without retrying or switching to 
     } },
     { path: `${denPath}/computers`, method: "GET", body: undefined },
   ])
+})
+
+test("the managed Cloud sandbox comes only from Den, binds /shared and keeps revision and receipt rules", async t => {
+  const { bridge, den, store, select, executes, operations } = fixture(t, { ...env, ...denEnv })
+  const managed = { id: "managed", label: "Cloud sandbox", online: true, folder: "/shared", kind: "cloud_sandbox" }
+  den.computers.unshift(managed)
+  assert.deepEqual((await store.list()).computers.map(({ id }) => id), ["laptop", "studio", "managed", registeredId])
+  operations.length = 0
+  const binding = await select("managed")
+  assert.deepEqual(binding, { computerId: "managed", revision: binding.revision, label: "Cloud sandbox", folder: "/shared" })
+  assert.equal(executes().length, 0)
+  den.execute = () => Response.json({ output: "managed note", truncated: false })
+  assert.equal(await store.run(session, binding.revision, call, undefined, "managed-call"), "managed note")
+  assert.equal(await store.run(session, binding.revision, call, undefined, "managed-call"), "managed note")
+  assert.deepEqual(executes().map(({ path, body }) => ({ path, body })), [{ path: `${denPath}/execute`, body: {
+    sessionId: session, computerId: "managed", revision: binding.revision, call, callId: "managed-call", folder: "/shared",
+  } }])
+  assert.ok(operations.every(({ path }) => path.startsWith(`${denPath}/`)))
+  await assert.rejects(store.run(session, "stale", call, undefined, "stale-call"), { status: 409, code: "binding_changed" })
+  den.execute = () => Response.json({ error: "workspace_too_large", message: "Too large." }, { status: 409 })
+  const refused = { status: 409, code: "workspace_too_large", message: "Too large." }
+  await assert.rejects(store.run(session, binding.revision, call, undefined, "refused-call"), refused)
+  await assert.rejects(store.run(session, binding.revision, call, undefined, "refused-call"), refused)
+  assert.equal(executes().length, 2)
+
+  for (const invalid of [{ ...managed, kind: "member_machine" }, { ...managed, folder: registeredFolder }, { ...managed, kind: undefined }]) {
+    den.computers[0] = invalid
+    await assert.rejects(store.list(), { status: 502 })
+  }
+  den.computers.shift()
+  bridge.computers.push(managed)
+  await assert.rejects(store.list(), { status: 502 })
+})
+
+test("a chat that never chose uses the Cloud sandbox on its first tool call, once, and an explicit No computer keeps tools off", async t => {
+  const { den, store, open, operations } = fixture(t, { ...env, ...denEnv })
+  const managed = { id: "managed", label: "Cloud sandbox", online: true, folder: "/shared", kind: "cloud_sandbox" }
+  assert.deepEqual(await store.target(session), { binding: { computerId: null, revision: null, label: null, folder: null }, adopted: false })
+  assert.deepEqual(operations.map(({ path }) => path), [`${denPath}/computers`], "Only Den is asked, and only when a tool needs a target")
+  den.computers.unshift({ ...managed, online: false })
+  assert.equal((await store.target(session)).binding.computerId, null)
+  den.computers[0] = managed
+  const [first, second] = await Promise.all([store.target(session), store.target(session)])
+  assert.deepEqual(first.binding, { computerId: "managed", revision: first.binding.revision, label: "Cloud sandbox", folder: "/shared", automatic: true })
+  assert.deepEqual([first.adopted, second.adopted], [true, false])
+  assert.deepEqual(second.binding, first.binding)
+  assert.deepEqual(await open().get(session), first.binding, "The default is stored like a manual choice")
+  const asked = operations.length
+  assert.deepEqual(await store.target(session), { binding: first.binding, adopted: false })
+  assert.equal(operations.length, asked)
+  assert.equal(await store.run(session, first.binding.revision, call, undefined, "default-call"), "registered note")
+
+  const manual = await store.set(session, { computerId: "laptop", revision: first.binding.revision })
+  assert.deepEqual(manual, { computerId: "laptop", revision: manual.revision, label: "Laptop", folder: "/shared" })
+  assert.deepEqual(await store.target(session), { binding: manual, adopted: false })
+  const none = await store.set(session, { computerId: null, revision: manual.revision })
+  assert.deepEqual(await store.target(session), { binding: none, adopted: false }, "No computer chosen on purpose is never replaced")
+
+  const other = "ses_explicit_none"
+  const cleared = await store.set(other, { computerId: null, revision: null })
+  assert.ok(cleared.revision)
+  assert.deepEqual(await store.target(other), { binding: cleared, adopted: false })
+
+  const local = fixture(t, env)
+  assert.deepEqual(await local.store.target(session), { binding: { computerId: null, revision: null, label: null, folder: null }, adopted: false })
+  assert.deepEqual(local.operations, [], "Without Den there is no Cloud sandbox to default to")
 })
 
 test("only Den can supply registered targets and its credentials are never routed to a non-loopback origin", async t => {

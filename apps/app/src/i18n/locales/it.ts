@@ -142,6 +142,7 @@ export default {
   "composer.plus_label": "Aggiungi file, skill, connettori e altro",
   "composer.plus_search_placeholder": "Cerca file, skill, connettori",
   "composer.plus_search_in": "Cerca in {section}",
+  "composer.plus_add_folder": "Aggiungi una cartella",
   "composer.plus_attach": "Allega un file",
   "composer.plus_recent": "Recenti",
   "composer.plus_browse": "Sfoglia",

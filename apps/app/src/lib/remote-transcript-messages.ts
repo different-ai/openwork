@@ -74,7 +74,7 @@ function userParts(message: RemoteTranscriptMessage, cloudSessionId: string | un
   const files: UIMessage["parts"] = cloudSessionId && message.files && cloudRunSchema.shape.messageId.safeParse(message.id).success
     ? message.files.flatMap((file, index): UIMessage["parts"] => file ? [{
       type: "file",
-      filename: file.name,
+      filename: file.path ?? file.name,
       mediaType: file.mime,
       url: `openwork-cloud-file:${cloudSessionId}/${message.id}/${index}`,
     }] : [])

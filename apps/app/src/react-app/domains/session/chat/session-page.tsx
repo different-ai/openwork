@@ -102,6 +102,7 @@ import {
 
 import { isElectronRuntime, isMacPlatform } from "../../../../app/utils";
 import { isCollectibleArtifactTarget, isLocalhostBrowserTarget, isOpenableFileTarget, type OpenTarget } from "../artifacts/open-target";
+import type { ArtifactFileService } from "../artifacts/artifact-file-service";
 import { openSessionFile } from "../artifacts/open-session-file";
 import { fileOriginForRuntime } from "../artifacts/resolve-open-target";
 import { OpenTargetProvider, useOfficeVisualReview, type OpenTargetOptions } from "@/lib/target-provider";
@@ -249,7 +250,7 @@ export type SessionPagePaneRuntime = {
   runtimeWorkspaceId: string;
   opencodeBaseUrl: string;
   openworkToken: string;
-  client: OpenworkServerClient;
+  client: OpenworkServerClient | null;
   environmentClient?: OpenworkServerClient | null;
   surface: SessionPageSurfaceProps;
 } | {
@@ -293,6 +294,8 @@ export type SessionPageProps = {
   clientConnected: boolean;
   openworkServerStatus: OpenworkServerStatus;
   openworkServerClient: OpenworkServerClient | null;
+  serverlessWorkspace?: boolean;
+  fileService?: ArtifactFileService | null;
   environmentClient?: OpenworkServerClient | null;
   openworkServerToken?: string | null;
   developerMode: boolean;
@@ -679,7 +682,9 @@ export function SessionPage(props: SessionPageProps) {
   });
   const { isPoppedOut: browserIsPoppedOut, placeOpenedBrowser, handlePanelClosed: handleBrowserPanelClosed } = browserPresentation;
   const sessionRunsLocally = fileOriginForRuntime({ desktop: isElectronRuntime(), serverUrl: props.openworkServerClient?.baseUrl, sandboxBackend: props.selectedWorkspaceDisplay.sandboxBackend }) === "local";
-  const compactChrome = !isMobile && !props.mainContentHeaderActionsRef && isElectronRuntime();
+  const nativeShell = isElectronRuntime();
+  const compactChrome = !isMobile && !props.mainContentHeaderActionsRef && (nativeShell || props.serverlessWorkspace === true);
+  const nativeSignIn = compactChrome && nativeShell;
   const flatPanes = compactChrome && !props.developerMode && props.primarySurface !== "flat";
   const [primaryChatElement, setPrimaryChatElement] = useState<HTMLElement | null>(null);
   const computerUse = isElectronRuntime();
@@ -771,6 +776,7 @@ export function SessionPage(props: SessionPageProps) {
     (chatSessionId: string) => panelSessionForItemFrom(chatSessionId) ?? chatSessionId,
     [panelSessionForItemFrom],
   );
+  const fileService = props.serverlessWorkspace ? props.fileService ?? null : null;
   const officeVisualReview = useOfficeVisualReview();
   const presentFilePreview = useCallback((fileTarget: OpenTarget, sessionId: string | null) => {
     const tabSessionId = panelSessionForItemFrom(sessionId);
@@ -829,9 +835,14 @@ export function SessionPage(props: SessionPageProps) {
     }
 
     const sessionId = sourceSessionId ?? panelSessionId ?? undefined;
+    if (fileService && !namedApp && target.kind === "file") {
+      const preview = target.preview === "external" ? "code" : target.preview;
+      presentFilePreview({ ...target, preview }, sessionId ?? null);
+      return;
+    }
     void openSessionFile({ ...runtime, desktop: isElectronRuntime(), officeVisualReview }, target, options, sessionId,
       (fileTarget) => presentFilePreview(fileTarget, sessionId ?? null));
-  }, [browserUrlForTarget, createBrowserTab, openOwnerSidePanel, panelSessionId, officeVisualReview, presentFilePreview]);
+  }, [browserUrlForTarget, createBrowserTab, fileService, openOwnerSidePanel, panelSessionId, officeVisualReview, presentFilePreview]);
   const openTarget = useCallback((target: OpenTarget, options?: OpenTargetOptions, sourceSessionId?: string) => {
     openTargetForRuntime({
       client: props.openworkServerClient,
@@ -1130,10 +1141,11 @@ export function SessionPage(props: SessionPageProps) {
     props.openworkServerToken?.trim() ||
     props.openworkServerClient?.token?.trim() ||
     "";
+  const hasWorkspaceRuntime = Boolean(props.openworkServerClient) || props.serverlessWorkspace === true;
   const canRenderReactSurface = Boolean(
     props.selectedSessionId &&
       props.runtimeWorkspaceId &&
-      props.openworkServerClient &&
+      hasWorkspaceRuntime &&
       reactSessionBaseUrl &&
       reactSessionToken &&
       props.surface,
@@ -1174,7 +1186,7 @@ export function SessionPage(props: SessionPageProps) {
     }
     if (
       props.runtimeWorkspaceId
-      && props.openworkServerClient
+      && hasWorkspaceRuntime
       && reactSessionBaseUrl
       && reactSessionToken
       && props.surface
@@ -1491,15 +1503,15 @@ export function SessionPage(props: SessionPageProps) {
       const parentID = session.parentID?.trim() || session.openworkSessionLink?.parentID;
       if (!parentID) return null;
       const parent = group.sessions.find((entry) => entry.id === parentID);
-      if (!parent) return null;
+      if (!parent && !(props.surface?.readOnlyChildSessions && session.parentID)) return null;
       return {
         workspaceId: group.workspace.id,
-        sessionId: parent.id,
-        title: getDisplaySessionTitle(parent.title),
+        sessionId: parentID,
+        title: parent ? getDisplaySessionTitle(parent.title) : "",
       };
     }
     return null;
-  }, [props.selectedSessionId, props.sidebar.workspaceSessionGroups]);
+  }, [props.selectedSessionId, props.sidebar.workspaceSessionGroups, props.surface?.readOnlyChildSessions]);
 
   const returnFromChild = useCallback(() => {
     if (!parentSessionLink) return;
@@ -1731,6 +1743,7 @@ export function SessionPage(props: SessionPageProps) {
       onOpenTarget={openTarget}
       isLocalWorkspace={sessionRunsLocally}
       runPages={runPages}
+      fileService={fileService}
       unifiedFileActionsEnabled={unifiedFileActionsEnabled}
       fileActionController={fileActionController}
       onClose={closeRightPane}
@@ -1909,7 +1922,7 @@ export function SessionPage(props: SessionPageProps) {
                   <TooltipContent>{archiveLabel} ({isMacPlatform() ? "⌘⇧E" : "Ctrl+Shift+E"})</TooltipContent>
                 </Tooltip>
               ) : null}
-              {showCloudSignIn && !compactChrome ? (
+              {showCloudSignIn && !nativeSignIn ? (
                 <Button
                   variant="secondary"
                   size="sm"
@@ -2110,7 +2123,7 @@ export function SessionPage(props: SessionPageProps) {
             openWorkConnectState: props.statusBar?.openWorkConnectState,
             onOpenDiagnostics: props.statusBar?.onOpenDiagnostics,
             onSendFeedback: props.onSendFeedback,
-            directSignIn: compactChrome,
+            directSignIn: nativeSignIn,
           }}
         />
         <SidebarInset
@@ -2270,7 +2283,7 @@ export function SessionPage(props: SessionPageProps) {
                           ) : null}
                           <SessionSurface
                             {...props.surface!}
-                            client={props.openworkServerClient!}
+                            client={props.openworkServerClient}
                             sandboxBackend={props.selectedWorkspaceDisplay.sandboxBackend}
                             environmentClient={props.environmentClient}
                             workspaceId={props.runtimeWorkspaceId!}

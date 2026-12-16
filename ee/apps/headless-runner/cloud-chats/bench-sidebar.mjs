@@ -29,8 +29,14 @@ export async function checkSidebar({ surface, chats, probe, input, waitFor, disp
     await writeFile(join(evidenceDir, `${name}.png`), Buffer.from(data, 'base64'), { mode: 0o600 })
   }
   const [a, b] = chats
-  const row = chat => `[data-cloud-chats] button[title="${chat.title}"]`
-  const reading = chat => ready('chosen chat', `[data-message-id="${chat.assistantId}"] [data-assistant-reply-prose]`)
+  const row = chat => `[data-cloud-chats] button[data-session-row-layout][title="${chat.title}"]`
+  const reading = chat => waitFor('chosen native chat and its assistant reply', () => probe(chat => {
+    if (new URLSearchParams(location.search).get('chat') !== chat.sessionId) return false
+    const id = CSS.escape(chat.sessionId)
+    const root = document.querySelector(`[data-remote-session-surface="cloud:${id}"][data-cloud-native-session] [data-cloud-native-surface] [data-session-surface-id="${id}"]`)
+    const prose = root?.querySelector(`[data-message-role="assistant"][data-message-id="${CSS.escape(chat.assistantId)}"] [data-assistant-reply-prose]`)
+    return prose?.checkVisibility({ visibilityProperty: true }) && prose.innerText.trim() === chat.marker
+  }, chat), 5000)
   await ready('shared title bar', '[data-sidebar-titlebar]')
   await click(row(a)); await reading(a)
   await click(row(b)); await reading(b)

@@ -40,6 +40,11 @@ export const auditServiceActionDeclarations = [
     notes: `Same store write as POST /v1/config-objects/:configObjectId/versions (config_object.version.create), reached without the route. ${MCP_PRINCIPAL}`,
   },
   {
+    action: "cloud_chat.connector.write", kind: "cloud_chat.connector", class: "tenant_external", resource: { type: "connector_capability", idFrom: "Validated external capability name" }, origin: "mcp",
+    tools: ["Cloud chat connector action"], callSites: ["src/remote-sessions/cloud-mcp-writes.ts:cloudConnectorWrite"],
+    external: "Member-authorized connector", notes: "Records the argument digest, never argument values or provider output.",
+  },
+  {
     action: "native_mcp_event.subscribe", kind: "mcp_event.subscription", class: "tenant_external", resource: { type: "mcp_native_subscription", idFrom: null }, origin: "mcp",
     external: "subscriber MCP webhook endpoint",
     tools: ["events/subscribe"], callSites: ["src/native-mcp-events/mcp.ts:subscribe"], notes: "Creates or refreshes a finite owner-scoped event subscription. Callback credentials are never captured.",

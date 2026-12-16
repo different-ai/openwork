@@ -1,15 +1,14 @@
 import type { RemoteSessionAnswerInput, RemoteSessionPending } from "@openwork/types/automations"
 import { computerToolCallSchema, type ComputerToolCall } from "@openwork/types/den/computers"
-import { ChevronRight, Lock, ShieldCheck } from "lucide-react"
-import { Fragment, useId, useRef } from "react"
+import { Lock, ShieldAlert, ShieldCheck } from "lucide-react"
+import { useId, useRef } from "react"
 
 import { Button } from "@/components/ui/button"
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { t } from "@/i18n"
 import type { RemoteAnswerFailure } from "@/lib/remote-session-answers"
 import { ComposerApprovalActions, ComposerApprovalHeader, ComposerApprovalPanel } from "@/react-app/design-system/composer-approval-panel"
 import { PermissionApprovalPanel } from "../chat/permission-approval-modal"
-import { revealHidden, visiblePrivateValueText } from "../computer/private-value-why"
+import { ApprovalRequestDetails, approvalObject, approvalPreview, connectorApprovalDescription, type ApprovalDescription } from "../chat/connector-approval"
 import { QuestionPanel } from "../modals/question-modal"
 import { CloudApproval } from "./cloud-approval"
 import { answerRemoteThread } from "./remote-thread-actions"
@@ -19,62 +18,20 @@ import type { useRemoteThreadConversation } from "./use-remote-thread-conversati
 export type RemoteAnswerSubmit = (answer: RemoteSessionAnswerInput) => Promise<RemoteAnswerFailure | null>
 type Conversation = Pick<ReturnType<typeof useRemoteThreadConversation>, "view" | "page">
 type Permission = Extract<RemoteSessionPending, { kind: "permission" }>
-type ApprovalDescription = {
-  title: string
-  incomplete: boolean
-  details: { label: string; value: string }[]
-}
-
-function preview(value: string) {
-  const clean = visiblePrivateValueText(value)
-  return clean.length > 72 ? `${clean.slice(0, 72)}…` : clean
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-}
-
-function jsonObject(value: string): Record<string, unknown> | undefined {
-  try {
-    const parsed: unknown = JSON.parse(value)
-    return isRecord(parsed) ? parsed : undefined
-  } catch {
-    return undefined
-  }
-}
-
 const permissionFieldLimit = 2000
 
 function approvalDescription({ title, detail, command }: Permission): ApprovalDescription | null {
   const clipped = detail.length >= permissionFieldLimit || (command?.length ?? 0) >= permissionFieldLimit
   const [heading = "", ...rest] = detail.split("\n")
   const inputs = rest.join("\n")
-  if (title === "Openwork cloud connector") {
-    const searchPrefix = "Search connected accounts: "
-    if (heading.startsWith(searchPrefix)) {
-      const rawQuery = detail.slice(searchPrefix.length)
-      let query = rawQuery
-      if (rawQuery.startsWith('"')) {
-        try {
-          const decoded: unknown = JSON.parse(rawQuery)
-          query = typeof decoded === "string" ? decoded : ""
-        } catch { query = "" }
-      }
-      return {
-        title: query ? `Search available connector actions for “${preview(query)}”?` : "Search available connector actions?",
-        incomplete: clipped || !query.trim() || Boolean(command),
-        details: [{ label: "Search query", value: query || rawQuery }],
-      }
-    }
-    return connectorApprovalDescription(heading, inputs, command, clipped)
-  }
+  if (title === "Openwork cloud connector") return connectorApprovalDescription(detail, command)
 
   const tool = title === "Shell" || title === "Run a command" ? "shell" : title === "Read files" ? "read"
     : title === "Write files" ? "write" : title === "Edit files" ? "edit" : title === "Glob" ? "glob" : title === "Grep" ? "grep" : null
   const actionPrefix = "Computer action: "
   if (detail.startsWith(actionPrefix)) {
     const payload = detail.slice(actionPrefix.length)
-    const fields = jsonObject(payload)
+    const fields = approvalObject(payload)
     const parsed = computerToolCallSchema.safeParse(fields?.call)
     if (typeof fields?.computer !== "string" || !fields.computer.trim() || !parsed.success) {
       return { title: "Computer action could not be verified", incomplete: true, details: [{ label: "Reported action", value: payload }] }
@@ -107,8 +64,8 @@ function approvalDescription({ title, detail, command }: Permission): ApprovalDe
 }
 
 function computerApprovalTitle(tool: ComputerToolCall["tool"], computer: string, path: string) {
-  const file = preview(path.split("/").at(-1) || path)
-  const target = computer ? ` on ${preview(computer)}` : ""
+  const file = approvalPreview(path.split("/").at(-1) || path)
+  const target = computer ? ` on ${approvalPreview(computer)}` : ""
   switch (tool) {
     case "shell": return `Run a shell command${path ? ` in ${file}` : ""}${target}? It can change files.`
     case "read": return `Let the agent read ${file}${target}?`
@@ -133,39 +90,13 @@ function computerArguments(call: ComputerToolCall): ApprovalDescription["details
   }
 }
 
-function connectorApprovalDescription(heading: string, inputs: string, command: string | undefined, clipped: boolean): ApprovalDescription {
-  const legacyPrefix = "Read connected account: "
-  const readPrefix = "Read from a connected account: "
-  const invokePrefix = "Run a connector action that may change your connected account: "
-  const legacy = heading.startsWith(legacyPrefix)
-  const read = legacy || heading.startsWith(readPrefix)
-  const invoke = heading.startsWith(invokePrefix)
-  const prefix = legacy ? legacyPrefix : invoke ? invokePrefix : readPrefix
-  const target = read || invoke ? heading.slice(prefix.length) : ""
-  const capability = /^(?:mcp|native):([\w-]{1,128}):([\w.-]{1,128})$/.exec(target)
-  const operation = (legacy ? target : capability?.[2] ?? "").replace(/[_.-]+/g, " ").trim()
-  const argumentsPrefix = "Arguments: "
-  const args = legacy ? inputs : inputs.startsWith(argumentsPrefix) ? inputs.slice(argumentsPrefix.length) : ""
-  return {
-    title: operation && read ? `Read from a connected account: ${preview(operation)}? The agent receives the result.`
-      : operation && invoke ? `Run “${preview(operation)}” in a connected account? It may change data and can’t be undone here.`
-      : "Connector action could not be verified",
-    incomplete: clipped || !operation || !jsonObject(args) || Boolean(command),
-    details: [
-      ...(target || heading ? [{ label: capability ? "Connector action reference" : "Requested action", value: target || heading }] : []),
-      ...(inputs ? [{ label: "Request inputs", value: args || inputs }] : []),
-      ...(command ? [{ label: "Command", value: command }] : []),
-    ],
-  }
-}
-
 function CloudRequestApproval({ pending, description, attempt, onAnswer }: {
   pending: Permission; description: ApprovalDescription; attempt?: RemoteAnswerAttempt; onAnswer: RemoteAnswerSubmit
 }) {
   const titleId = useId()
   const inFlight = useRef(false)
   const { requestId } = pending
-  const { title, details, incomplete } = description
+  const { title, details, incomplete, external } = description
   const answer = attempt?.answer.kind === "permission" && attempt.answer.requestId === requestId ? attempt.answer : null
   const phase = answer ? attempt?.phase : undefined
   const failure = answer ? attempt?.failure : null
@@ -186,7 +117,7 @@ function CloudRequestApproval({ pending, description, attempt, onAnswer }: {
     <ComposerApprovalPanel className="@container/approval w-full min-w-0 border-b border-dls-border bg-muted/30" role="group" aria-labelledby={titleId}
       data-permission-approval="" data-remote-answer="permission" data-cloud-approval={phase ?? "pending"}>
       <ComposerApprovalHeader
-        icon={incomplete ? <Lock strokeWidth={1.5} /> : <ShieldCheck strokeWidth={1.5} />}
+        icon={incomplete ? <Lock strokeWidth={1.5} /> : external ? <ShieldAlert className="text-amber-11" strokeWidth={1.5} /> : <ShieldCheck strokeWidth={1.5} />}
         title={<span id={titleId} className="wrap-anywhere">{title}</span>}
         actions={phase === "sending" ? (
           <span role="status" className="text-xs text-muted-foreground">Sending decision…</span>
@@ -204,27 +135,7 @@ function CloudRequestApproval({ pending, description, attempt, onAnswer }: {
         )}
       >
         {incomplete ? <p>The full action isn’t available. Ask for a shorter or more specific request.</p> : null}
-        {details.length ? (
-          <Collapsible>
-            <CollapsibleTrigger type="button" className="group inline-flex min-h-11 items-center gap-1 rounded-sm text-start hover:text-dls-text focus-visible:ring-2 focus-visible:ring-ring pointer-fine:min-h-7">
-              <ChevronRight className="size-3.5 shrink-0 group-data-panel-open:rotate-90" aria-hidden="true" />Request details
-            </CollapsibleTrigger>
-            <CollapsibleContent>
-              <dl tabIndex={0} aria-label="Request details" className="my-1 max-h-[30dvh] space-y-2 overflow-y-auto border-l border-dls-border pl-3 pr-1 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
-                {details.map(({ label, value }) => (
-                  <div key={label}>
-                    <dt className="font-medium text-dls-text">{label}</dt>
-                    <dd>{value === "" ? <span>Empty text</span> : (
-                      <code dir="ltr" className="block whitespace-pre-wrap wrap-anywhere">
-                        {value.split("\n").map((line, index) => <Fragment key={index}>{index > 0 ? "\n" : null}{revealHidden(line).parts}</Fragment>)}
-                      </code>
-                    )}</dd>
-                  </div>
-                ))}
-              </dl>
-            </CollapsibleContent>
-          </Collapsible>
-        ) : null}
+        <ApprovalRequestDetails details={details} />
         {failure ? <p role="alert" data-remote-answer-error="" className="wrap-anywhere text-destructive">{failure.message}</p> : null}
         {phase === "sent" && attempt?.expired ? <p role="status">Still waiting for the chat to continue.</p> : null}
       </ComposerApprovalHeader>

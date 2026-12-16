@@ -410,7 +410,17 @@ export function getCapabilityCallSentence(
   const query = options?.includeQuery === false ? null : extractQuery(part.input)
   const quoted = query ? ` “${query}”` : ""
 
-  if (toolName.endsWith("search_capabilities")) {
+  if (toolName === "cloud_connector_act" && part.state === "output-error") {
+    const error = part.errorText.toLowerCase()
+    const failure = error.includes("could not confirm whether the connected account changed") ? "Connector outcome unknown — check the account before trying again"
+      : error.includes("user rejected this tool call") ? "Connector action denied — no changes made"
+      : error.includes("organization blocked") ? "Connector action blocked by your organization"
+      : error.includes("separate approval") ? "Connector action needs separate approval"
+      : error.includes("do not have access") ? "Connector action unavailable to your account" : "Couldn’t run the connector action"
+    return sentence(null, "Running a connector action", "Ran a connector action", failure)
+  }
+
+  if (toolName.endsWith("search_capabilities") || toolName === "cloud_connector_search") {
     return {
       service: null,
       present: `Searching your connections for${quoted || " capabilities"}`,
@@ -429,7 +439,7 @@ export function getCapabilityCallSentence(
   }
 
   const denOperation = connectDenOperation(toolName)
-  if (toolName.endsWith("execute_capability") || denOperation) {
+  if (toolName.endsWith("execute_capability") || denOperation || toolName === "cloud_connector_read" || toolName === "cloud_connector_act") {
     const name = denOperation ?? (isRecord(part.input) && typeof part.input.name === "string" ? part.input.name : null)
     if (name && /(?:^|:)getOrg$/.test(name)) {
       return {

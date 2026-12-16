@@ -4,6 +4,7 @@ import { useQueryClient } from "@tanstack/react-query"
 import { readDenSettings, type DenClient } from "@/app/lib/den"
 import { parseRecord } from "@/lib/capability-call"
 import { remoteActionError } from "@/lib/remote-session-thread"
+import { cloudChatTitle as chatTitle } from "@/react-app/kernel/cloud-chat-send"
 import { getVerifiedDenIdentity, subscribeVerifiedDenIdentity } from "@/react-app/kernel/den-auth-context"
 import { rememberRemoteHelperOrigin } from "../remote-threads/remote-helper-navigation"
 import { useRemoteHelperScope } from "../remote-threads/use-remote-helper-scope"
@@ -40,12 +41,6 @@ export async function cloudTurnDigest({ prompt, files, agent, model, promptConte
   }
   const hash = await digest(JSON.stringify([prompt, attachments, agent, model?.providerId, model?.modelId, promptContext]))
   return `turn:${hash}`
-}
-
-function chatTitle(prompt: string) {
-  const title = prompt.trim().replace(/\s+/g, " ")
-  if (title.length <= 120) return title
-  return `${title.slice(0, 119).replace(/[\uD800-\uDBFF]$/, "").trimEnd()}…`
 }
 
 export function createCloudRunStarter() {

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { EventEmitter, on } from "node:events"
 import { registerHooks } from "node:module"
 import { delimiter, join } from "node:path"
 import { pathToFileURL } from "node:url"
@@ -20,18 +21,25 @@ const hook = registerHooks({ resolve(specifier, context, nextResolve) {
     throw error
   }
 } })
-const { connectorPlugin } = await import("./connectors.mjs").finally(() => hook.deregister())
+const { connectorPlugin, connectorDescriptors } = await import("./connectors.mjs").finally(() => hook.deregister())
 
 const env = { OPENWORK_CHAT_DEN_URL: "http://127.0.0.1:1234", OPENWORK_CHAT_DEN_TOKEN: "unit-service-token" }
 const owner = "org_unit:usr_unit"
 const context = { sessionID: "ses_unit", messageID: "msg_unit", id: "call_unit", agent: "build", signal: new AbortController().signal }
 const args = { name: "mcp:emc_unit:list_issues", schemaDigest: `sha256:${"0".repeat(64)}`, arguments: { limit: 1 } }
 
-async function setup(config, fetcher, approve) {
+async function setup(config, fetcher, approve, storage) {
   const tools = new Map()
+  const events = new EventEmitter()
   let evaluate
-  await connectorPlugin(config, owner, fetcher).setup({
-    permission: { hook: async (name, callback) => { assert.equal(name, "evaluate"); evaluate = callback }, assert: approve },
+  await connectorPlugin(config, owner, fetcher, storage).setup({
+    event: { async *subscribe({ signal }) { for await (const [event] of on(events, "event", { signal })) yield event } },
+    permission: { hook: async (name, callback) => { assert.equal(name, "evaluate"); evaluate = callback }, async assert(request) {
+      const id = "per_test_once"
+      events.emit("event", { type: "permission.asked", data: { ...request, id } })
+      const reply = await approve(request) ?? "once"
+      events.emit("event", { type: "permission.replied", data: { sessionID: request.sessionID, requestID: id, reply } })
+    } },
     tool: { transform: async (callback) => callback({ add: (tool) => tools.set(tool.name, tool) }) },
   })
   return { tools, evaluate }
@@ -175,5 +183,119 @@ test("does not surface provider or approval payloads or retry failed, ambiguous,
       return true
     })
     assert.equal(count, 1)
+  }
+})
+
+const writeArgs = { ...args, name: "mcp:emc_second:create_issue", arguments: { title: "Before\u202eafter", body: "a\nb" } }
+const registryContext = { ...context, callID: context.id, origin: "model" }
+const writeTool = "cloud_connector_act"
+
+function memoryStorage(initial) {
+  const saved = new Map(initial)
+  let current = Promise.resolve()
+  const storage = {
+    async get(key) { return structuredClone(saved.get(key)) },
+    async put(key, value) { saved.set(key, structuredClone(value)) },
+    transaction(fn) {
+      const next = current.then(() => fn(storage))
+      current = next.catch(() => undefined)
+      return next
+    },
+  }
+  return { storage, saved }
+}
+
+test("discovery forwards explicit write opt-in and returns write annotations without provider metadata", async () => {
+  const match = { name: writeArgs.name, schemaDigest: writeArgs.schemaDigest, argumentsSchema: { type: "object" },
+    summary: "Create an issue", readOnly: false, annotations: { destructiveHint: true } }
+  const { tools } = await setup(env, async (_url, init) => {
+    assert.deepEqual(JSON.parse(init.body), { action: "search", query: "issues", includeWrites: true })
+    return Response.json({ matches: [{ ...match, annotations: { ...match.annotations, untrusted: true }, _meta: "ignored" }] })
+  }, async (request) => assert.match(request.metadata.description, /including actions that make changes/))
+  const output = await tools.get("cloud_connector_search").execute({ query: "issues", includeWrites: true }, context)
+  assert.deepEqual(JSON.parse(text(output)), { matches: [match] })
+})
+
+test("write descriptors are external and send only the action authorized by the matching one-time decision", async () => {
+  const { storage } = memoryStorage()
+  const descriptors = connectorDescriptors(env, owner, storage, assert.fail)
+  assert.deepEqual(descriptors.map(({ name, effect, target, permission }) => [name, effect, target, permission]), [
+    ["cloud_connector_search", "read", "connector", "openwork.cloud.connector"],
+    ["cloud_connector_read", "read", "connector", "openwork.cloud.connector"],
+    [writeTool, "external", "connector", "openwork.cloud.connector"],
+  ])
+  const descriptor = descriptors.find(tool => tool.name === writeTool)
+  await assert.rejects(descriptor.execute(writeArgs, registryContext), /no verified one-time approval/)
+  await assert.rejects(descriptor.execute(writeArgs, { ...registryContext, approval: {
+    requestId: "per_other", approvedAt: new Date().toISOString(), detail: descriptor.describe(args).detail,
+  } }), /no verified one-time approval/)
+  const input = structuredClone(writeArgs)
+  let approved = false
+  const { tools } = await setup(env, async (_url, init) => {
+    assert.ok(approved)
+    const { idempotencyKey, approval, ...wire } = JSON.parse(init.body)
+    assert.deepEqual(wire, { action: "call", ...writeArgs, write: true })
+    assert.match(idempotencyKey, /^[a-f0-9]{64}$/)
+    assert.equal(approval.requestId, "per_test_once")
+    assert.ok(Number.isFinite(Date.parse(approval.approvedAt)))
+    return Response.json({ outcome: "completed", text: "Created one issue" })
+  }, async (request) => {
+    assert.deepEqual(request.resources, [writeArgs.name])
+    assert.equal(request.metadata.description, `Run a connector action that may change your connected account: ${writeArgs.name}\nArguments: {"title":"Before\\u202eafter","body":"a\\nb"}`)
+    input.name = "mcp:emc_other:create_issue"
+    input.arguments.title = "Not approved"
+    approved = true
+  }, storage)
+  assert.equal(text(await tools.get(writeTool).execute(input, context)), "Created one issue")
+})
+
+test("denied and non-once write decisions never dispatch", async () => {
+  const { storage } = memoryStorage()
+  const denied = await setup(env, assert.fail, async () => { throw new Error("Denied by user") }, storage)
+  await assert.rejects(denied.tools.get(writeTool).execute(writeArgs, context), /Denied by user/)
+  const remembered = await setup(env, assert.fail, async () => "always", storage)
+  await assert.rejects(remembered.tools.get(writeTool).execute(writeArgs, context), /no verified one-time approval/)
+})
+
+test("Plan and actions that cannot be shown in full are refused before asking", async () => {
+  const { storage } = memoryStorage()
+  const { tools } = await setup(env, assert.fail, assert.fail, storage)
+  const tool = tools.get(writeTool)
+  await assert.rejects(tool.execute(writeArgs, { ...context, agent: "plan" }), /Plan is read-only/)
+  await assert.rejects(tool.execute({ ...writeArgs, arguments: { text: "\u200c".repeat(400) } }, context), /display in full/)
+})
+
+test("completed, pending, unknown and blocked write receipts prevent replay after restart", async () => {
+  const cases = [
+    [() => Response.json({ outcome: "completed", text: "one result" }), "done", "one result"],
+    [() => Response.json({ error: "outcome_unknown" }, { status: 409 }), "unknown", /Could not confirm.*Do not retry/],
+    [() => { throw new Error("untrusted") }, "unknown", /Could not confirm.*Do not retry/],
+    [() => Response.json({ error: "needs_approval" }, { status: 403 }), "failed", /separate approval.*Do not retry/],
+    [() => Response.json({ error: "not_allowed" }, { status: 403 }), "failed", /do not have access.*Do not retry/],
+    [() => Response.json({ error: "policy_blocked" }, { status: 403 }), "failed", /organization blocked.*Do not retry/],
+  ]
+  for (const [response, state, expected] of cases) {
+    const { storage, saved } = memoryStorage()
+    let pending
+    let count = 0
+    const { tools } = await setup(env, async () => {
+      pending = structuredClone(saved)
+      count++
+      return response()
+    }, async () => {}, storage)
+    const check = async (call) => {
+      if (typeof expected === "string") assert.equal(text(await call), expected)
+      else await assert.rejects(call, expected)
+    }
+    await check(tools.get(writeTool).execute(writeArgs, context))
+    assert.equal(count, 1)
+    assert.deepEqual([...saved.values()].map(entry => entry.state), [state])
+    const restarted = await setup(env, assert.fail, assert.fail, memoryStorage(saved).storage)
+    await check(restarted.tools.get(writeTool).execute(writeArgs, context))
+    const descriptor = connectorDescriptors(env, owner, memoryStorage(saved).storage, assert.fail).find(tool => tool.name === writeTool)
+    await check(descriptor.execute(writeArgs, registryContext))
+    await assert.rejects(descriptor.execute({ ...writeArgs, arguments: {} }, registryContext), /belongs to another action/)
+    const interrupted = connectorDescriptors(env, owner, memoryStorage(pending).storage, assert.fail).find(tool => tool.name === writeTool)
+    await assert.rejects(interrupted.execute(writeArgs, registryContext), /Could not confirm.*Do not retry/)
   }
 })

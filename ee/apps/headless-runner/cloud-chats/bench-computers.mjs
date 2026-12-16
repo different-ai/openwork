@@ -12,7 +12,8 @@ export async function checkComputers({ surface, computers, probe, input, waitFor
   }
 
   const picker = '[data-testid="composer-computer-picker"]'
-  const approval = '[data-cloud-approval="pending"]'
+  const native = '[data-remote-session-surface][data-cloud-native-session] [data-cloud-native-surface] [data-session-surface-id]'
+  const approval = `${native} [data-permission-approval]`
   const path = '/shared/notes.txt'
   const notes = computers.map(row => row.note)
   const press = label => input.clickTarget(surface, { role: 'button', label })
@@ -25,14 +26,22 @@ export async function checkComputers({ surface, computers, probe, input, waitFor
       (label ? trigger.innerText.includes(label) : trigger.getAttribute('aria-label') === 'Choose computer')
   }, picker, id, label ?? null)
   const currentChat = () => probe(() => new URLSearchParams(location.search).get('chat'))
-  const matchedReplies = (chat, count) => probe((chat, notes, count) => {
+  const matchedReplies = (chat, count) => probe((native, chat, notes, count) => {
     if (new URLSearchParams(location.search).get('chat') !== chat) return false
-    const thread = document.querySelector(`[data-remote-session-surface="cloud:${CSS.escape(chat)}"][data-remote-thread-state="idle"]`)
-    const replies = [...(thread?.querySelectorAll('[data-remote-thread-transcript] [data-message-role="assistant"] [data-assistant-reply-prose]') ?? [])]
+    const thread = document.querySelector(`${native}[data-session-surface-id="${CSS.escape(chat)}"]`)
+    if (!thread?.querySelector('[data-composer-root] button[aria-label="Run task"]')?.checkVisibility({ visibilityProperty: true })
+      || thread.querySelector('[data-composer-root] button[aria-label="Stop"], [data-permission-approval]')) return false
+    const replies = [...thread.querySelectorAll('[data-message-role="assistant"] [data-assistant-reply-prose]')]
       .filter(node => node.checkVisibility({ visibilityProperty: true }))
     return replies.length === count && replies.every((reply, index) =>
       notes.every((note, target) => reply.innerText.includes(note) === (index === target)))
-  }, chat, notes, count)
+  }, native, chat, notes, count)
+  const capture = async name => {
+    if (evidenceDir === undefined) return
+    const { data } = await surface.client.send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false })
+    requireThat(typeof data === 'string' && data.startsWith('iVBORw0KGgo'), 'Chrome did not return PNG evidence.')
+    await writeFile(join(evidenceDir, `${name}.png`), Buffer.from(data, 'base64'), { mode: 0o600 })
+  }
 
   await waitFor('one header picker in an empty chat', () => selected(''))
   let chat
@@ -52,32 +61,60 @@ export async function checkComputers({ surface, computers, probe, input, waitFor
     await waitFor('bound computer in header', () => selected(id, label))
     if (chat) requireThat(await currentChat() === chat, 'Switching computers must not change the chat.')
 
+    const ask = index > 0
+    if (ask) {
+      await input.clickTarget(surface, { testId: 'cloud-approval-mode-trigger' })
+      await waitFor('the approval choices', () => probe(() =>
+        document.querySelector('[data-testid="cloud-approval-ask"]')?.checkVisibility({ visibilityProperty: true }) ?? false))
+      await capture('cloud-chat-approval-choices')
+      await input.clickTarget(surface, { testId: 'cloud-approval-ask' })
+      await waitFor('Ask before actions selected for this chat', () => probe(() =>
+        document.querySelector('[data-testid="cloud-approval-mode-trigger"]')?.getAttribute('data-cloud-approval-mode') === 'ask'))
+    }
+    const composer = `${chat ? native : '[data-cloud-start-composer]'} [data-composer-root]`
     await input.clickTarget(surface, 'composer')
+    requireThat(await probe(selector => document.activeElement?.matches(selector), `${composer} [data-composer-editor][contenteditable="true"]`),
+      'Expected focus in the correct Cloud composer.')
     await input.typeText(surface, `Read ${path}`)
+    await waitFor('the selected composer to be ready to send', () => probe(selector =>
+      document.querySelector(selector)?.checkVisibility({ visibilityProperty: true }), `${composer} button[aria-label="Run task"]:enabled`))
     await press(/^Run task$/)
+    if (!ask) {
+      chat = await waitFor('an Auto read that completes without asking', async () => {
+        requireThat(!await probe(approval => document.querySelector(approval)?.checkVisibility({ visibilityProperty: true }) ?? false, approval),
+          'Auto must not ask before reading in the shared folder.')
+        const id = await currentChat()
+        return id && await matchedReplies(id, 1) ? id : null
+      }, 60_000)
+      await waitFor('Auto shown as this chat\'s approval mode', () => probe(() =>
+        document.querySelector('[data-testid="cloud-approval-mode-trigger"]')?.getAttribute('data-cloud-approval-mode') === 'auto'))
+      await waitFor('selection available after task', () => selected(id, label))
+      await capture(`cloud-chat-computer-${index + 1}`)
+      continue
+    }
     const current = await waitFor('read permission in an open conversation', () => probe(approval => {
       if (!document.querySelector(approval)?.checkVisibility({ visibilityProperty: true })) return null
       return new URLSearchParams(location.search).get('chat')
     }, approval), 20_000)
     requireThat(!chat || current === chat, 'The follow-up must stay in the same chat.')
     chat = current
-    await press(/^Request details$/)
-    await waitFor('permission naming the selected computer and path', () => probe((approval, label, path) => {
+    await waitFor('permission naming the selected computer and path with only one-time consent', () => probe((approval, label, path) => {
       const panel = document.querySelector(approval)
       const title = panel && document.getElementById(panel.getAttribute('aria-labelledby'))
       const fields = [...(panel?.querySelectorAll('dl > div') ?? [])]
+      const buttons = [...(panel?.querySelectorAll('button') ?? [])]
       return title?.innerText.trim() === `Let the agent read notes.txt on ${label}?` && fields.length === 2 &&
+        fields.every(field => field.checkVisibility({ visibilityProperty: true })) &&
         fields.some(field => field.querySelector('dt')?.innerText === 'Computer' && field.querySelector('dd code')?.innerText === label) &&
-        fields.some(field => field.querySelector('dt')?.innerText === 'Path' && field.querySelector('dd code')?.innerText === path)
+        fields.some(field => field.querySelector('dt')?.innerText === 'Path' && field.querySelector('dd code')?.innerText === path) &&
+        buttons.length === 2 && buttons.every(button => !button.disabled && button.checkVisibility({ visibilityProperty: true })) &&
+        buttons.map(button => button.innerText.trim()).sort().join(',') === 'Allow once,Deny'
     }, approval, label, path), 5_000)
+    await capture(`cloud-chat-computer-approval-${index + 1}`)
     await press(/^Allow once$/)
     await waitFor('completed reply carrying only its selected computer receipt', () => matchedReplies(chat, index + 1), 60_000)
     await waitFor('selection available after task', () => selected(id, label))
-    if (evidenceDir !== undefined) {
-      const { data } = await surface.client.send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false })
-      requireThat(typeof data === 'string' && data.startsWith('iVBORw0KGgo'), 'Chrome did not return PNG evidence.')
-      await writeFile(join(evidenceDir, `cloud-chat-computer-${index + 1}.png`), Buffer.from(data, 'base64'), { mode: 0o600 })
-    }
+    await capture(`cloud-chat-computer-${index + 1}`)
   }
 
   await surface.client.send('Page.reload')
@@ -85,5 +122,5 @@ export async function checkComputers({ surface, computers, probe, input, waitFor
   // Reload may invalidate an in-flight evaluation before the new document is ready.
   await waitFor('same selected computer after reload', () => selected(last.id, last.label).catch(() => false))
   await waitFor('both distinct receipts in the same chat after reload', () => matchedReplies(chat, computers.length))
-  console.log('BENCH_COMPUTERS two approved reads, same chat, and reload passed')
+  console.log('BENCH_COMPUTERS new chat, follow-up, switch and reload passed')
 }

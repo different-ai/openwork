@@ -82,6 +82,24 @@ test("uses a normal attachment chip for images and downloads only after a delibe
   expect(revokeUrl).toHaveBeenCalledWith("blob:https://web.example/fixture")
 })
 
+test("a folder file shows its path, keeps the full path on hover and downloads under its own name", async () => {
+  spyOn(globalThis, "fetch").mockResolvedValue(new Response("test bytes"))
+  spyOn(URL, "createObjectURL").mockReturnValue("blob:https://web.example/fixture")
+  spyOn(URL, "revokeObjectURL").mockImplementation(() => {})
+  const downloads: string[] = []
+  spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+    downloads.push(this.download)
+  })
+  const path = "site/assets/images/marketing/2026/launch/hero-banner.css"
+  const { host, button } = await render({ ...image, filename: path, mediaType: "text/css" }, identity)
+  const chip = host.querySelector<HTMLElement>("[data-attachment-chip]")
+  expect(chip?.title).toBe(path)
+  expect(chip?.textContent).toContain("site/…/launch/hero-banner.css")
+  expect(button.getAttribute("aria-label")).toBe(`Download ${path}`)
+  await act(async () => button.click())
+  expect(downloads).toEqual(["hero-banner.css"])
+})
+
 test("an explicit image preview fetches and decodes bytes without starting a download", async () => {
   const fetchFile = spyOn(globalThis, "fetch").mockResolvedValue(new Response("test bytes"))
   const createUrl = spyOn(URL, "createObjectURL")

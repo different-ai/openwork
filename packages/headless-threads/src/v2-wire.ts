@@ -79,15 +79,28 @@ const v2ContentSchema = z
   })
   .passthrough();
 
-const v2FileInfoSchema = z.object({
-  name: z.string().min(1).max(255).refine((name) => (
-    name.trim() !== "" && name !== "." && name !== ".." &&
-    !/[/\\<>:"|?*\p{Cc}\p{Cs}\p{Zl}\p{Zp}\p{Bidi_Control}]/u.test(name)
-  )),
-  mime: z.string().max(255)
-    .regex(/^[a-z0-9][a-z0-9!#$&^_.+-]{0,126}\/[a-z0-9][a-z0-9!#$&^_.+-]{0,126}$/i)
-    .toLowerCase(),
-});
+const v2FileNameSchema = z.string().min(1).max(255).refine((name) => (
+  name.trim() !== "" && name !== "." && name !== ".." &&
+  !/[/\\<>:"|?*\p{Cc}\p{Cs}\p{Zl}\p{Zp}\p{Bidi_Control}]/u.test(name)
+));
+
+function isV2FilePath(path: string) {
+  const segments = path.split("/");
+  return path.length <= 512 && segments.length > 1 && segments.length <= 16
+    && segments.every((segment) => v2FileNameSchema.safeParse(segment).success);
+}
+
+const v2FileInfoSchema = z.object({ name: z.string(), mime: z.unknown() })
+  .transform(({ name, mime }): { name: string; mime: unknown; path?: string } => (
+    isV2FilePath(name) ? { name: name.slice(name.lastIndexOf("/") + 1), path: name, mime } : { name, mime }
+  ))
+  .pipe(z.object({
+    name: v2FileNameSchema,
+    path: z.string().optional(),
+    mime: z.string().max(255)
+      .regex(/^[a-z0-9][a-z0-9!#$&^_.+-]{0,126}\/[a-z0-9][a-z0-9!#$&^_.+-]{0,126}$/i)
+      .toLowerCase(),
+  }));
 
 const v2MessageSchema = z
   .object({
@@ -251,7 +264,7 @@ export function fromV2Messages(messages: V2Message[]): MessageWire[] {
       parts,
       ...(role === "user" && message.files?.length ? { files: message.files.map((file, index) => {
         const original = message.metadata?.openworkStoredFiles?.[index];
-        return original?.name === file.name ? original : file;
+        return original && (original.path ?? original.name) === (file.path ?? file.name) ? original : file;
       }) } : {}),
     }];
   });

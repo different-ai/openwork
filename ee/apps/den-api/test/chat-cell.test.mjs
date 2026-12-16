@@ -202,6 +202,21 @@ test("unspecified and local fixture models keep the original prompt wire", async
   assert.equal(downstream.mock.callCount(), 3)
 })
 
+test("folder files reach the worker with their path, and files without one are unchanged", async t => {
+  configure(t)
+  const flat = { name: "notes.txt", mime: "text/plain", data: "SGVsbG8=" }
+  const nested = { name: "style.css", path: "site/css/style.css", mime: "text/css", data: "Ym9keXt9" }
+  const sent = []
+  t.mock.method(globalThis, "fetch", async (_url, init) => {
+    sent.push(JSON.parse(init.body))
+    return Response.json({ data: { id: turn.messageId, sessionID: chat.sessionId } })
+  })
+  const deps = chatCellDeps(legacy)
+  assert.equal((await deps.sendCloudChatTurn(scope, { ...turn, files: [flat] })).status, 200)
+  assert.equal((await deps.sendCloudChatTurn(scope, { ...turn, files: [flat, nested] })).status, 200)
+  assert.deepEqual(sent, [{ ...turnWire, files: [flat] }, { ...turnWire, files: [flat, nested] }])
+})
+
 test("computer requests forward only the service identity and reject unrelated paths", async (t) => {
   configure(t)
   const body = JSON.stringify({ computerId: null, revision: null })
@@ -220,6 +235,43 @@ test("computer requests forward only the service identity and reject unrelated p
   assert.equal(valid.status, 200)
   for (const path of ["/api/session", "//127.0.0.1:8787/computers", "/binding/ses_fixture?owner=other", "/binding/../computers"]) {
     assert.equal((await chatCellRequest(scope, path)).status, 400)
+  }
+  assert.equal(downstream.mock.callCount(), 1)
+})
+
+test("a shared file read is forwarded only as a POST to the chat's own file path", async (t) => {
+  configure(t)
+  const body = JSON.stringify({ path: "index.html", revision: "rev_one" })
+  const downstream = t.mock.method(globalThis, "fetch", async (url, init) => {
+    assert.equal(url, `${env.OPENWORK_CHAT_CELL_URL}/binding/${chat.sessionId}/file`)
+    assert.equal(init.method, "POST")
+    assert.equal(init.body, body)
+    headers(init, "org_fixture:user_one")
+    return Response.json({ path: "/shared/index.html", content: "<h1>Hi</h1>" })
+  })
+  assert.equal((await chatCellRequest(scope, `/binding/${chat.sessionId}/file`, { method: "POST", body })).status, 200)
+  for (const [path, method] of [[`/binding/${chat.sessionId}/file`, "GET"], [`/binding/${chat.sessionId}/file`, "PUT"],
+    [`/binding/${chat.sessionId}/file/extra`, "POST"], [`/binding/${chat.sessionId}/file?path=/etc/passwd`, "POST"], [`/binding/${chat.sessionId}`, "POST"]]) {
+    assert.equal((await chatCellRequest(scope, path, { method, ...(method === "GET" ? {} : { body }) })).status, 400, `${method} ${path}`)
+  }
+  assert.equal(downstream.mock.callCount(), 1)
+})
+
+test("locating a file's bytes is forwarded only as a POST to the chat's own file target path", async (t) => {
+  configure(t)
+  const body = JSON.stringify({ path: "deck.pptx", revision: "rev_one" })
+  const downstream = t.mock.method(globalThis, "fetch", async (url, init) => {
+    assert.equal(url, `${env.OPENWORK_CHAT_CELL_URL}/binding/${chat.sessionId}/file/target`)
+    assert.equal(init.method, "POST")
+    assert.equal(init.body, body)
+    headers(init, "org_fixture:user_one")
+    return Response.json({ computerId: "managed", path: "/shared/deck.pptx" })
+  })
+  assert.equal((await chatCellRequest(scope, `/binding/${chat.sessionId}/file/target`, { method: "POST", body })).status, 200)
+  for (const [path, method] of [[`/binding/${chat.sessionId}/file/target`, "GET"], [`/binding/${chat.sessionId}/file/target`, "PUT"],
+    [`/binding/${chat.sessionId}/file/target/extra`, "POST"], [`/binding/${chat.sessionId}/file/bytes`, "POST"],
+    [`/binding/${chat.sessionId}/file/target?path=/etc/passwd`, "POST"]]) {
+    assert.equal((await chatCellRequest(scope, path, { method, ...(method === "GET" ? {} : { body }) })).status, 400, `${method} ${path}`)
   }
   assert.equal(downstream.mock.callCount(), 1)
 })

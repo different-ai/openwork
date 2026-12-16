@@ -264,7 +264,7 @@ export async function startFakeHttpServer(handler: FakeHandler): Promise<{ url: 
   }
 }
 
-export type FakeMcpTool = { name: string; description: string; text: string; annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean } }
+export type FakeMcpTool = { name: string; description: string; text: string; inputSchema?: Record<string, Json>; annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean } }
 export type WireEntry = { path: string; rpcMethod: string; authorization: string; status: number; sessionId?: string }
 export type FakeMcpDecision = { reply: true } | { reply: false; status: number; headers?: Record<string, string>; body?: string }
 
@@ -311,7 +311,7 @@ export async function startFakeMcpServer(options: {
       const requested = field(params, "protocolVersion")
       result = { protocolVersion: typeof requested === "string" ? requested : "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "fake-mcp", version: "1.0.0" } }
     } else if (rpcMethod === "tools/list") {
-      result = { tools: options.tools.map((tool) => ({ name: tool.name, description: tool.description, inputSchema: { type: "object", properties: {} }, ...(tool.annotations ? { annotations: tool.annotations } : {}) })) }
+      result = { tools: options.tools.map((tool) => ({ name: tool.name, description: tool.description, inputSchema: tool.inputSchema ?? { type: "object", properties: {} }, ...(tool.annotations ? { annotations: tool.annotations } : {}) })) }
     } else if (rpcMethod === "tools/call") {
       const tool = String(field(params, "name"))
       const found = options.tools.find((entry) => entry.name === tool)

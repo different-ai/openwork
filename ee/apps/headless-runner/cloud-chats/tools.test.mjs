@@ -3,6 +3,7 @@ import { registerHooks } from "node:module"
 import { delimiter, join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { test } from "node:test"
+import { createDelegation } from "./delegation.mjs"
 
 const hook = registerHooks({ resolve(specifier, context, nextResolve) {
   try {
@@ -22,22 +23,33 @@ const hook = registerHooks({ resolve(specifier, context, nextResolve) {
 const { computerPlugin } = await import("./tools.mjs").finally(() => hook.deregister())
 const context = { sessionID: "ses_unit", agent: "build", messageID: "msg_unit", id: "call_unit", signal: new AbortController().signal }
 
-async function setup({ approve, label = "Desk: /shared machine" } = {}) {
+async function setup({ approve, label = "Desk: /shared machine", approval = "ask", target, assigned = [] } = {}) {
   const tools = new Map(), approvals = [], runs = []
   let evaluate, inject
-  await computerPlugin({
-    async get() { return { computerId: "cmp_unit", revision: "rev_unit", label } },
+  const bound = { computerId: "cmp_unit", revision: "rev_unit", label }
+  const bindings = {
+    async get() { return target?.binding ?? bound },
+    async target() { return target ?? { binding: bound, adopted: false } },
+    async approval() { return approval },
     async run(_root, _revision, call) { runs.push(call); return "done" },
-  }).setup({
+  }
+  await computerPlugin(bindings, { async assign(sessionId, binding) { assigned.push([sessionId, binding]) } }, createDelegation(bindings)).setup({
+    event: { async *subscribe() {} },
     session: {
       async get({ sessionID }) { return { id: sessionID } },
-      async hook(name, callback) { assert.equal(name, "context"); inject = callback },
+      async hook(name, callback) {
+        if (name === "context") inject = callback
+        else assert.ok(["prompt", "experimental.model.resolve"].includes(name))
+      },
     },
     permission: {
       async hook(name, callback) { assert.equal(name, "evaluate"); evaluate = callback },
       async assert(request) { approvals.push(request); await approve?.() },
     },
-    tool: { async transform(callback) { callback({ list: () => [], add: (tool) => tools.set(tool.name, tool) }) } },
+    tool: {
+      async hook(name) { assert.equal(name, "execute.before") },
+      async transform(callback) { callback({ list: () => [], add: (tool) => tools.set(tool.name, tool) }) },
+    },
   })
   return { tools, approvals, runs, evaluate, inject }
 }
@@ -89,6 +101,28 @@ test("local read-only plan requests still ask once, and a denial never runs", as
   assert.equal(runs.length, 0)
 })
 
+test("Auto runs ordinary work without asking, pauses for risky commands, and lifts the approval size limit", async () => {
+  const { tools, approvals, runs } = await setup({ approval: "auto" })
+  await tools.get("read").execute({ path: "/shared/notes.txt" }, context)
+  await tools.get("write").execute({ path: "/shared/style.css", content: "a".repeat(20_000) }, context)
+  await tools.get("shell").execute({ cwd: "/shared", command: "wc -l style.css && grep -n root style.css" }, context)
+  assert.equal(approvals.length, 0)
+  assert.equal(runs.length, 3)
+  await tools.get("shell").execute({ cwd: "/shared", command: "rm -rf dist" }, context)
+  assert.equal(approvals.length, 1)
+  assert.equal(approvals[0].metadata.caution, "delete files in bulk")
+  assert.equal(approvals[0].metadata.command, "rm -rf dist")
+  assert.equal(runs.length, 4)
+  await assert.rejects(tools.get("write").execute({ path: "/shared/a.txt", content: "x" }, { ...context, agent: "plan" }), /Plan is read-only/)
+  assert.equal(runs.length, 4)
+})
+
+test("a denied risky command never runs in Auto", async () => {
+  const { tools, runs } = await setup({ approval: "auto", approve: async () => { throw new Error("Denied by user") } })
+  await assert.rejects(tools.get("shell").execute({ cwd: "/shared", command: "git push origin main" }, context), /Denied by user/)
+  assert.equal(runs.length, 0)
+})
+
 test("context hook still appends only Cloud prompt context to user content", async () => {
   const { inject } = await setup()
   const content = [{ type: "text", text: "Original" }]
@@ -98,4 +132,22 @@ test("context hook still appends only Cloud prompt context to user content", asy
   assert.deepEqual(messages[0].content, [...content, { type: "text", text: metadata.openworkPromptContext }])
   assert.equal(messages[1].content, content)
   assert.equal(messages[2].content, content)
+})
+
+test("a tool call uses the Cloud sandbox a chat defaulted to and records it on the turn; no target means no call", async () => {
+  const sandbox = { computerId: "managed", revision: "rev_default", label: "Cloud sandbox", folder: "/shared", automatic: true }
+  const assigned = []
+  const adopted = await setup({ approval: "auto", target: { binding: sandbox, adopted: true }, assigned })
+  await adopted.tools.get("read").execute({ path: "/shared/notes.txt" }, context)
+  assert.deepEqual(adopted.runs, [{ tool: "read", input: { path: "/shared/notes.txt" } }])
+  assert.deepEqual(assigned, [["ses_unit", sandbox]])
+  const later = await setup({ approval: "auto", target: { binding: sandbox, adopted: false }, assigned })
+  await later.tools.get("read").execute({ path: "/shared/notes.txt" }, context)
+  assert.equal(assigned.length, 1)
+  for (const binding of [{ computerId: null, revision: null }, { computerId: null, revision: "rev_none" }]) {
+    const none = await setup({ approval: "auto", target: { binding, adopted: false }, assigned })
+    await assert.rejects(none.tools.get("read").execute({ path: "/shared/notes.txt" }, context), /No computer selected for this chat\./)
+    assert.deepEqual(none.runs, [])
+  }
+  assert.equal(assigned.length, 1)
 })

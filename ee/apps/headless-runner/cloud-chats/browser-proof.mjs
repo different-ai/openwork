@@ -152,8 +152,9 @@ const signInCode = { placeholder: 'openwork://den-auth?... or pasted code' }
 const finishSignIn = button('Finish sign-in')
 const newCloudChat = button('New Cloud chat')
 const composerRoot = '[data-composer-root]'
-const threadRoot = '[data-remote-session-surface]'
-const threadComposer = `${threadRoot} ${composerRoot}`
+const threadRoot = '[data-remote-session-surface][data-cloud-native-session]'
+const nativeSurface = '[data-cloud-native-surface] [data-session-surface-id]'
+const threadComposer = `${threadRoot} ${nativeSurface} ${composerRoot}`
 const nativeEditor = '[data-composer-editor][contenteditable="true"]'
 
 async function launcherSignIn(surface, { email, password, form }, desktop) {
@@ -299,8 +300,8 @@ async function refreshCloudDirectory(web) {
 }
 
 async function readTurn({ client }, { marker, filename }, requireReply = true) {
-  const result = await evaluate(client, browserScript((marker, filename, requireReply) => {
-    const transcript = document.querySelector('[data-remote-session-surface] [data-remote-thread-transcript]')
+  const result = await evaluate(client, browserScript((selector, marker, filename, requireReply) => {
+    const transcript = document.querySelector(selector)
     const rows = [...(transcript?.querySelectorAll('[data-message-id][data-message-role]') ?? [])]
       .filter(row => row.getClientRects().length)
     const users = rows.filter(row => row.dataset.messageRole === 'user')
@@ -321,7 +322,7 @@ async function readTurn({ client }, { marker, filename }, requireReply = true) {
       }
     }
     return replies.length === 1 ? { user: user.dataset.messageId, assistant: replies[0].dataset.messageId } : null
-  }, [marker, filename ?? null, requireReply]))
+  }, [`${threadRoot} ${nativeSurface}`, marker, filename ?? null, requireReply]))
   if (result?.markerInUserRow) throw new Error('A file-only marker leaked into a user message')
   return result
 }
@@ -356,8 +357,8 @@ async function allowDownloads({ handle }, directory, resources) {
 
 async function verifyDownload(surface, directory, fixture, userId) {
   const point = await waitFor(`download control for ${fixture.filename}`, () => evaluate(surface.client,
-    browserScript((userId, filename) => {
-      const row = document.querySelector(`[data-remote-thread-transcript] [data-message-role="user"][data-message-id="${CSS.escape(userId)}"]`)
+    browserScript((selector, userId, filename) => {
+      const row = document.querySelector(`${selector} [data-message-role="user"][data-message-id="${CSS.escape(userId)}"]`)
       const chip = [...(row?.querySelectorAll('[data-cloud-file-chip]') ?? [])].find(node => node.innerText.includes(filename))
       const control = chip?.matches('button, a, [role="button"]') ? chip : chip?.querySelector('button, a, [role="button"]')
       if (!control || control.matches(':disabled, [aria-disabled="true"]')) return null
@@ -365,7 +366,7 @@ async function verifyDownload(surface, directory, fixture, userId) {
       const { x, y, width, height } = control.getBoundingClientRect()
       const point = { x: x + width / 2, y: y + height / 2 }
       return control.contains(document.elementFromPoint(point.x, point.y)) ? point : null
-    }, [userId, fixture.filename])))
+    }, [`${threadRoot} ${nativeSurface}`, userId, fixture.filename])))
   await clickAt(surface, point)
   const copy = await waitFor(`authenticated download of ${fixture.filename}`, () => readFile(join(directory, fixture.filename)))
   assert.ok(copy.equals(fixture.bytes), `${fixture.filename}: downloaded bytes differ from the original`)
@@ -383,20 +384,20 @@ async function screenshot(surface, output, file) {
 }
 
 async function sampleReply(surface, complete) {
-  return evaluate(surface.client, browserScript((complete) => {
+  return evaluate(surface.client, browserScript((selector, complete) => {
     const final = 'First sample arrives before the final sample.'
-    const nodes = [...document.querySelectorAll('[data-remote-thread-transcript] [data-message-role="assistant"] [data-assistant-reply-prose]')]
+    const nodes = [...document.querySelectorAll(`${selector} [data-message-role="assistant"] [data-assistant-reply-prose]`)]
       .filter(node => node.getClientRects().length && node.textContent.trim().startsWith('First sample'))
     if (nodes.length !== 1) return null
     const text = nodes[0].textContent.trim()
     if (!final.startsWith(text) || (text === final) !== complete) return null
     return nodes[0].closest('[data-message-id]')?.dataset.messageId
-  }, [complete]))
+  }, [`${threadRoot} ${nativeSurface}`, complete]))
 }
 
 async function streamAcrossReload(sender, peer, sessionId, output, hasDraft) {
-  await waitFor('the sender to become idle', () => evaluate(sender.client, () =>
-    Boolean(document.querySelector('[data-cloud-thread-composer] button[aria-label="Run task"]'))))
+  await waitFor('the sender to become idle', () => evaluate(sender.client, browserScript(selector =>
+    Boolean(document.querySelector(selector)?.getClientRects().length), [`${threadComposer} button[aria-label="Run task"]`])))
   await clickTarget(sender, 'composer')
   await typeText(sender, 'Stream the parity sample')
   await clickTarget(sender, button('Run task'))
@@ -525,8 +526,8 @@ async function run() {
       assert.equal(await readTurn(desktop, secondTurn), null)
       assert.equal(await hasDraft(web), true, 'An incoming reply must not overwrite an unsent draft')
       assert.equal(await hasDraft(desktop), false, 'The draft must remain on the originating client')
-      await waitFor('the second viewer to be ready to send its draft', () => evaluate(web.client, () =>
-        Boolean(document.querySelector('[data-cloud-thread-composer] button[aria-label="Run task"]:enabled'))))
+      await waitFor('the second profile to be ready to send its draft', () => evaluate(web.client, browserScript(selector =>
+        Boolean(document.querySelector(selector)?.getClientRects().length), [`${threadComposer} button[aria-label="Run task"]:enabled`])))
       await clickTarget(web, button('Run task'))
       fromSecond = await sharedTurn(desktop, web, secondTurn)
       await screenshot(desktop, output, `01-${desktop.handle.name}-live.png`)
@@ -580,10 +581,22 @@ async function run() {
         : 'both turns synced and Web reloaded'
     console.log(`PASS: ${label}; ${outcome} ${sessionId}. Evidence: ${output}`)
   } catch (error) {
+    await Promise.allSettled(surfaces.map(surface => screenshot(surface, output, `failed-${surface.handle.name}.png`)))
     const pages = await Promise.all(surfaces.map(async (surface) => ({
       profile: surface.handle.name, ...(await diagnostics(surface).catch(() => ({ unavailable: true }))),
     })))
     console.error(JSON.stringify({ mode, stage, pages }))
+    for (const surface of surfaces) {
+      await screenshot(surface, output, `failure-${surface.handle.name}.png`).catch(() => undefined)
+      const alerts = await evaluate(surface.client, () => [...document.querySelectorAll('[role="alert"], [role="status"]')]
+        .filter(node => node.getClientRects().length).map(node => node.textContent.trim().slice(0, 160)).filter(Boolean).slice(0, 6)).catch(() => [])
+      console.error(`ALERTS ${surface.handle.name} ${JSON.stringify(alerts)}`)
+      const engine = await evaluate(surface.client, () => performance.getEntriesByType('resource')
+        .filter(entry => entry.name.includes('/engine/opencode2/'))
+        .map(entry => `${entry.responseStatus} ${new URL(entry.name).origin === location.origin ? 'same-origin' : 'cross-origin'} ${new URL(entry.name).pathname.replace(/ses_\w+/g, 'ses').replace(/msg_\w+/g, 'msg').split('/engine/opencode2')[1]}`)
+        .slice(-14)).catch(() => [])
+      console.error(`ENGINE ${surface.handle.name} ${JSON.stringify(engine)}`)
+    }
     throw error
   } finally {
     for (const release of resources.reverse()) await release()

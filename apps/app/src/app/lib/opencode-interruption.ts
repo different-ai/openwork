@@ -1,7 +1,7 @@
 import type { Client } from "../types";
 import type { Message, Part } from "@opencode-ai/sdk/v2/client";
 import { createClient, createPromptMessageID, isPromptAdmissionUnknown, PromptAdmissionUnknownError, unwrap } from "./opencode";
-import { isOpencodeV2BaseUrl, isOpencodeV2Client, type UndeliveredInput } from "./opencode-v2-adapter";
+import { isCloudEngineBaseUrl, isOpencodeV2BaseUrl, isOpencodeV2Client, type OpencodeV2Client, type UndeliveredInput } from "./opencode-v2-adapter";
 import { engineDirectory } from "./session-ownership";
 
 export function createSessionInterruptionClient(baseUrl: string, client: Client, directory?: string, token?: string): Client {
@@ -162,6 +162,7 @@ export function interruptSessionTurn(
     onStopped?: () => void;
     onStoppedQuestions?: StoppedQuestions;
     restoreUndeliveredInput?: (input: UndeliveredInput[]) => void;
+    durableInbox?: DurableInboxStop;
   } = {},
 ): Promise<void> {
   const turn = turnFor(baseUrl, sessionID);
@@ -175,9 +176,10 @@ export function interruptSessionTurn(
   const deadline = new Promise<never>((_, reject) => {
     controller.signal.addEventListener("abort", () => reject(controller.signal.reason), { once: true });
   });
+  const engineStopsTree = isCloudEngineBaseUrl(baseUrl);
   const interruption = Promise.race([
-    stopForegroundTree(client, sessionID, directory, pending, controller.signal, options.admissionUnknown === true, options.admissionMessageID, options.onStoppedQuestions)
-      .then(() => options.restoreUndeliveredInput ? withdrawUndeliveredInput(client, sessionID, controller.signal) : []),
+    stopForegroundTree(client, sessionID, directory, pending, controller.signal, options.admissionUnknown === true, engineStopsTree, options.admissionMessageID, options.onStoppedQuestions, options.durableInbox)
+      .then(() => options.restoreUndeliveredInput && !engineStopsTree ? withdrawUndeliveredInput(client, sessionID, controller.signal) : []),
     deadline,
   ]).then((withdrawn) => {
     if (withdrawn.length > 0) options.restoreUndeliveredInput?.(withdrawn);
@@ -209,6 +211,57 @@ export async function withdrawUndeliveredInput(client: Client, sessionID: string
   return withdrawn;
 }
 
+type DurableInboxStop = {
+  restore: (items: UndeliveredInput[]) => void;
+  onIncomplete?: () => void;
+};
+
+async function interruptDurableInbox(
+  client: OpencodeV2Client,
+  sessionID: string,
+  signal: AbortSignal,
+  callbacks: DurableInboxStop,
+  stop: () => Promise<void>,
+): Promise<string[]> {
+  let items: UndeliveredInput[];
+  try {
+    const listed = await client.listUndeliveredInput(sessionID, { signal });
+    items = listed.response.status === 404 ? [] : unwrap(listed);
+  } catch {
+    signal.throwIfAborted();
+    callbacks.onIncomplete?.();
+    await stop();
+    return [];
+  }
+  const allIds = [...new Set(items.map(({ id }) => id))];
+  const ids = allIds.filter(id => /^msg_[a-zA-Z0-9_-]{1,236}$/.test(id)).slice(0, 50);
+  if (ids.length !== allIds.length) callbacks.onIncomplete?.();
+  if (ids.length === 0) {
+    await stop();
+    return [];
+  }
+
+  const result = await client.interruptWithInbox(sessionID, ids, { signal });
+  const rejectedBody = result.response.status === 400;
+  const withdrawn = rejectedBody ? undefined : unwrap(result).withdrawnInboxIds;
+  const confirmed = withdrawn ?? [];
+  if (withdrawn === undefined) {
+    try {
+      for (const id of ids) {
+        const deleted = await client.cancelUndeliveredInput(sessionID, id, { signal });
+        if (deleted.response.status === 404 || deleted.response.status === 409) continue;
+        if (deleted.error !== undefined) unwrap(deleted);
+        confirmed.push(id);
+      }
+    } catch {
+      callbacks.onIncomplete?.();
+    }
+  }
+  if (confirmed.length) callbacks.restore(items.filter(({ id }) => confirmed.includes(id)));
+  if (rejectedBody) await stop();
+  return confirmed;
+}
+
 async function stopForegroundTree(
   client: Client,
   rootID: string,
@@ -216,10 +269,13 @@ async function stopForegroundTree(
   pending: readonly Submission[],
   signal: AbortSignal,
   admissionUnknown: boolean,
+  engineStopsTree: boolean,
   admissionMessageID?: string,
   onStoppedQuestions?: StoppedQuestions,
+  inboxStop?: DurableInboxStop,
 ) {
   const options = { signal };
+  const durableInbox = isOpencodeV2Client(client) && client.durableInbox;
   const childrenInMessages = (sessionID: string, messages: readonly { info: Message; parts: Part[] }[]) => {
     return foregroundDelegations(messages).flatMap((part) => {
       if (part.type !== "tool") return [];
@@ -236,10 +292,17 @@ async function stopForegroundTree(
     signal.throwIfAborted();
     unwrap(await client.session.abort({ sessionID, directory }, options));
   };
+  const abortRoot = async () => {
+    if (inboxStop && engineStopsTree && isOpencodeV2Client(client) && client.durableInbox) {
+      return interruptDurableInbox(client, rootID, signal, inboxStop, () => abort(rootID));
+    }
+    await abort(rootID);
+    return [];
+  };
   const [aborted, rootResult, childResult, ownerResult] = await Promise.allSettled([
-    abort(rootID),
+    abortRoot(),
     client.session.get({ sessionID: rootID, directory }, options).then(unwrap),
-    children(rootID),
+    engineStopsTree ? Promise.resolve<string[]>([]) : children(rootID),
     directory === undefined ? undefined : engineDirectory(client, directory, options),
   ]);
   if (aborted.status === "rejected") throw aborted.reason;
@@ -258,7 +321,7 @@ async function stopForegroundTree(
     if (targets.size >= 256) throw new Error("Too many delegated sessions to confirm Stop.");
     targets.add(sessionID);
     const before = await children(sessionID);
-    await abort(sessionID);
+    if (!durableInbox || sessionID !== rootID) await abort(sessionID);
     const ids = new Set([...knownChildren, ...before, ...await children(sessionID)]);
     for (const id of ids) {
       signal.throwIfAborted();
@@ -275,7 +338,11 @@ async function stopForegroundTree(
   while (waiting.size > 0) {
     signal.throwIfAborted();
     for (const submission of waiting) {
-      if (submission.settled && !isPromptAdmissionUnknown(submission.error)
+      if (submission.messageID && aborted.value.includes(submission.messageID)) {
+        reconciled.add(submission);
+        submission.cancel();
+        waiting.delete(submission);
+      } else if (submission.settled && !isPromptAdmissionUnknown(submission.error)
         && (!submission.waitForTerminal || submission.error)) waiting.delete(submission);
     }
     if (waiting.size === 0) break;
@@ -306,10 +373,11 @@ async function stopForegroundTree(
     if (waiting.size > 0) await new Promise<void>((resolve) => setTimeout(resolve, 50));
   }
   signal.throwIfAborted();
-  await stop(rootID, before);
-  const unknown = admissionUnknown && !(admissionMessageID && hasTerminalSessionReply(
+  if (engineStopsTree) targets.add(rootID);
+  else await stop(rootID, before);
+  const unknown = admissionUnknown && !(admissionMessageID && (aborted.value.includes(admissionMessageID) || hasTerminalSessionReply(
     unwrap(await client.session.messages({ sessionID: rootID, directory }, options)), rootID, admissionMessageID,
-  ));
+  )));
   if (unknown || pending.some((submission) => !reconciled.has(submission) && isPromptAdmissionUnknown(submission.error))) {
     throw new Error("The previous message's acceptance is still unknown. Check acceptance, then retry Stop.");
   }
@@ -319,7 +387,7 @@ async function stopForegroundTree(
     if ([...targets].every((id) => !statuses[id] || statuses[id].type === "idle")) break;
     await new Promise<void>((resolve) => setTimeout(resolve, 50));
   }
-  await withdrawRequests(client, targets, directory, options, onStoppedQuestions);
+  if (!engineStopsTree) await withdrawRequests(client, targets, directory, options, onStoppedQuestions);
 }
 
 async function withdrawRequests(

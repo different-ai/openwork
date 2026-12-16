@@ -95,7 +95,8 @@ function requireOk(result, action) {
   return result.body
 }
 
-export async function startLocalCloud({ root, web = true, persistent = false, registeredTestComputer = false } = {}) {
+export async function startLocalCloud({ root, web = true, persistent = false, registeredTestComputer = false, managedSandbox = false, officeTools = false, hostedWeb = false, cloudChats = true, onModelRequest, modelCompletion, testDenCallback } = {}) {
+  if (officeTools && !managedSandbox) throw new Error("Office tools need the managed Cloud sandbox. Add --managed-sandbox.")
   if (registeredTestComputer && persistent) throw new Error("The registered test Computer requires a disposable Local Cloud profile.")
   if (process.env.OPENWORK_RUNTIME_DB?.trim()) throw new Error("Unset OPENWORK_RUNTIME_DB before launching isolated local computers.")
   if (usedDenHarness) throw new Error("Local Cloud can only boot once per Node process; Den's harness owns process-wide modules and configuration.")
@@ -156,7 +157,7 @@ export async function startLocalCloud({ root, web = true, persistent = false, re
     const webOrigin = webPort ? `http://${loopback}:${webPort}` : null
 
     stage = "start the offline test model"
-    const model = externalModel ?? await startTestModel()
+    const model = externalModel ?? await startTestModel({ onRequest: onModelRequest, extend: modelCompletion })
     if (!externalModel) cleanups.push(() => model.close())
     stage = "boot isolated Den and MySQL"
     const testOrigin = "http://localhost:3005"
@@ -184,11 +185,13 @@ export async function startLocalCloud({ root, web = true, persistent = false, re
     } })
     cleanups.push(() => den.close())
     const denUrl = await denOrigin(den)
+    const callback = await testDenCallback?.({ denUrl, denToken })
+    if (callback) cleanups.push(() => callback.close())
 
     stage = "start the workerd chat host"
     const host = await startChatHost({ root: runDirectory, env: {
       OPENWORK_CHAT_CELL_TOKEN: cellToken,
-      OPENWORK_CHAT_DEN_URL: denUrl,
+      OPENWORK_CHAT_DEN_URL: callback?.url ?? denUrl,
       OPENWORK_CHAT_DEN_TOKEN: denToken,
       OPENWORK_CHAT_COMPUTER_URL: `http://${loopback}:${bridgePort}`,
       OPENWORK_CHAT_COMPUTER_TOKEN: computerToken,
@@ -222,7 +225,7 @@ export async function startLocalCloud({ root, web = true, persistent = false, re
       : await den.createOrg(principal, "Local Cloud Chats")
     const request = den.as(owner, orgId)
     if (!saved) {
-      requireOk(await den.setFeature(orgId, "cloudChats", true), "Enable Cloud chats locally")
+      if (cloudChats) requireOk(await den.setFeature(orgId, "cloudChats", true), "Enable Cloud chats locally")
       requireOk(await den.asPlatformAdmin("PUT", `/v1/admin/organizations/${orgId}/openwork-web-access`, {
         enabled: true, reason: "Isolated local Cloud chats run",
       }), "Grant complimentary Web access locally")
@@ -252,11 +255,19 @@ export async function startLocalCloud({ root, web = true, persistent = false, re
       cleanups.push(() => registered.close())
     }
 
+    let managed = null
+    if (managedSandbox) {
+      stage = "configure the managed Cloud sandbox"
+      const { startLocalManagedSandbox } = await import("./local-managed.mjs")
+      managed = await startLocalManagedSandbox({ root, scope: `local-cloud-chat-${orgId}`, officeTools })
+      cleanups.push(() => managed.close())
+    }
+
     stage = "start the loopback Web dev app"
     let webHost = null
     if (webOrigin) {
       const { startLocalCloudWeb } = await import("./web-host.mjs")
-      webHost = await startLocalCloudWeb({ denUrl, webOrigin, root: runDirectory, orgId, production: web === "production" })
+      webHost = await startLocalCloudWeb({ denUrl, webOrigin, root: runDirectory, orgId, production: web === "production", hostedWeb })
       cleanups.push(() => webHost.close())
     }
 
@@ -268,7 +279,7 @@ export async function startLocalCloud({ root, web = true, persistent = false, re
       signInUrl: webHost?.signInUrl ?? null, orgId, orgSlug: organization.activeOrgSlug,
       email, password, userId: owner.userId,
     }, null, 2) + "\n")
-    return { root, runDirectory, url: host.url, den, denUrl, orgId, owner, bridge, registered, host, model, modelId, web: webHost, request, receiptPath, close }
+    return { root, runDirectory, url: host.url, den, denUrl, orgId, owner, bridge, registered, managed, host, model, modelId, web: webHost, request, receiptPath, close }
   } catch (error) {
     await close().catch(() => undefined)
     throw new Error(`Could not ${stage}.`, { cause: error })
@@ -278,12 +289,14 @@ export async function startLocalCloud({ root, web = true, persistent = false, re
 async function cli() {
   const { values } = parseArgs({ options: {
     root: { type: "string" }, "no-web": { type: "boolean" }, "registered-test-computer": { type: "boolean" },
+    "managed-sandbox": { type: "boolean" }, "office-tools": { type: "boolean" }, "hosted-web": { type: "boolean" },
   } })
   const stop = Promise.withResolvers()
   process.once("SIGINT", stop.resolve)
   process.once("SIGTERM", stop.resolve)
   const cloud = await startLocalCloud({
     root: values.root, web: !values["no-web"], persistent: Boolean(values.root), registeredTestComputer: values["registered-test-computer"],
+    managedSandbox: values["managed-sandbox"], officeTools: values["office-tools"], hostedWeb: values["hosted-web"],
   })
   try {
     if (cloud.web) console.log(`Open ${cloud.web.signInUrl} and use the disposable email and password from the private receipt.`)

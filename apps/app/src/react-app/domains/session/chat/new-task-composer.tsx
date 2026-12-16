@@ -1,5 +1,7 @@
 /** @jsxImportSource react */
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { isCloudEngineScope } from "@/react-app/kernel/cloud-engine";
+import { useCloudFolderReview } from "./cloud-folder";
 import { attachWorkspaceCopies, ConfirmCloudFiles, workspaceMentions, type CloudWorkspaceFiles } from "./cloud-workspace-files";
 import type { Agent } from "@opencode-ai/sdk/v2/client";
 
@@ -26,6 +28,7 @@ import {
   useComposerStateStore,
   type ComposerSessionState,
 } from "@/react-app/domains/session/surface/composer-state-store";
+import { addFolder, attachmentTokens, type FolderSource } from "@/react-app/domains/session/surface/composer/folder-attachments";
 import { encodeComposerMentionValue, type ComposerMentionKind } from "@/react-app/domains/session/surface/composer/mention-encoding";
 import {
   createPastedTextChip,
@@ -469,6 +472,22 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
     updateDraft(insertDraftToken(continuationHolderRef.current.state.draft, next.map((attachment) => `[attachment ${attachment.id}]`).join(""), draftOffset));
   };
 
+  const folderReview = useCloudFolderReview();
+  const foldersSupported = (inCloud || isCloudEngineScope(workspaceId)) && !registeredSession;
+  const handleAttachFolder = (source: FolderSource) => {
+    const holder = continuationHolderRef.current;
+    void addFolder(source, {
+      review: folderReview.review,
+      attached: () => holder.state.attachments,
+      attach: (next) => {
+        if (continuationHolderRef.current !== holder) return;
+        updateAttachments([...holder.state.attachments, ...next]);
+        updateDraft(insertDraftToken(holder.state.draft, attachmentTokens(next)));
+      },
+      unreadable: () => toast.error("Couldn’t read that folder. Try again, or attach the files instead."),
+    });
+  };
+
   const handleRemoveAttachment = (id: string) => {
     const target = continuationHolderRef.current.state.attachments.find((item) => item.id === id);
     if (target) revokeAttachmentPreview(target);
@@ -773,6 +792,7 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
       statusLabel=""
       attachments={attachments}
       onAttachFiles={handleAttachFiles}
+      onAttachFolder={foldersSupported ? handleAttachFolder : undefined}
       onRemoveAttachment={handleRemoveAttachment}
       registeredSession={registeredSession}
       attachmentsEnabled={!registeredSession}
@@ -797,6 +817,7 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
         setFileReview(null);
         void handleRunTask(fileReview.key);
       }} /> : null}
+      {foldersSupported ? folderReview.dialog : null}
       {inCloud ? <span role="status" className="sr-only">{cloudSendPending && !cloudRunning ? "You can keep drafting while Cloud connects." : ""}</span> : null}
       {cloudSelection?.computer?.registered && !cloudThread ? <p role="status" className="mb-2 text-sm text-muted-foreground">Start a session on {cloudSelection.computer.label} using its default model. Text only.</p> : null}
       {statusError ? <div role={destinationError ? "alert" : "status"} className={destinationError ? "mb-2 text-sm text-destructive" : "mb-2 text-sm text-muted-foreground"}>{statusError}</div> : null}

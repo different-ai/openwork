@@ -69,7 +69,7 @@ form.addEventListener('submit', async event => {
     localStorage.setItem('openwork.den.activeOrgId', orgId);
     localStorage.setItem('openwork.den.activeOrgSlug', organization.activeOrgSlug);
     localStorage.setItem('openwork.den.activeOrgName', 'Local Cloud Chats');
-    location.replace(${JSON.stringify(chatPath)});
+    location.replace(new URLSearchParams(location.search).get('normalRoute') === '1' ? '/session' : ${JSON.stringify(chatPath)});
   } catch {
     status.textContent = 'Could not sign in. Use the receipt for this run and check that the launcher is still running.';
   } finally {
@@ -137,7 +137,12 @@ export async function buildLocalCloudWeb({ webOrigin, root }) {
   await build(release)
 }
 
-export async function startLocalCloudWeb({ denUrl, denWebUrl, webOrigin, root, orgId, production = false, prebuilt = false }) {
+const hostedWebMarker = {
+  name: "openwork-local-hosted-web",
+  transformIndexHtml: () => [{ tag: "script", injectTo: "head-prepend", children: "window.__OPENWORK_GATEWAY__ = { version: 1 }" }],
+}
+
+export async function startLocalCloudWeb({ denUrl, denWebUrl, webOrigin, root, orgId, production = false, prebuilt = false, hostedWeb = false }) {
   const origin = loopbackOrigin(webOrigin)
   const target = loopbackOrigin(denUrl).origin
   process.env.OPENWORK_DEV_HEADLESS_DEN_API_TARGET = target
@@ -161,7 +166,7 @@ export async function startLocalCloudWeb({ denUrl, denWebUrl, webOrigin, root, o
   }
   const server = await createServer({
     ...options,
-    plugins: [{ ...handoff, enforce: "pre" }],
+    plugins: [{ ...handoff, enforce: "pre" }, ...(hostedWeb ? [hostedWebMarker] : [])],
     server: {
       host: origin.hostname,
       port: Number(origin.port),

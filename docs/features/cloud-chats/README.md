@@ -8,6 +8,26 @@
 
 Move shared behavior into the common session surface before adding another Web-specific component. The next boundary is the send and retry contract: one turn ID for creation, follow-up and recovery, with authorized file references and an optional target revision. A future default route change must preserve existing links and allow returning to the previous route without rewriting history.
 
+## The Desktop chat on the cloud engine
+
+An owned Cloud chat renders in `SessionSurface`, the same component a local Desktop session uses. `CloudNativeSurface` mounts it with no local OpenWork server and no workspace folder. The scope key `cloud:<orgId>` stands in where a local session passes a workspace ID. Nothing shows the member a Cloud workspace.
+
+The chat reads history, status, questions and approvals through Desktop's OpenCode V2 adapter. The adapter talks to the member's own engine at `/v1/cloud/chats/engine/opencode2`. Den checks membership, the `cloudChats` feature, Web access and a bearer token, then forwards to the member's cell and marks the request as coming from a member. For those requests the worker accepts only these native routes:
+
+| Purpose | Routes |
+| --- | --- |
+| Read | session, session list, messages, active status, inbox, permissions, forms, models, running jobs |
+| Live updates | `GET /api/event`. Only `session.*`, `permission.*`, `form.*` and `server.connected` events pass. Private prompt context is removed. At most eight streams per member, each closed after four minutes |
+| Change | rename and archive (`PATCH` title or archived only), fork, chat-only revert and restore, stop, question and one-time approval replies, model |
+
+Everything else returns 404, including config, credentials, plugins, terminals, shell and arbitrary metadata.
+
+Sending does not use the native prompt route. `useCloudSurfaceProps` sends each turn through the existing Cloud send action, so attachments, the selected Computer revision and the run journal behave as before. While a turn runs, the composer can queue another message or steer the running turn. A send with no delivery choice is still refused while the chat is busy. Fork and revert wait for the current and queued turns to finish. Revert never undoes work a Computer already did.
+
+The member engine route `POST /api/session/:id/interrupt` optionally takes `{ "withdrawInboxIds": ["msg_example"] }` for a root chat. It stops the running turn and removes the listed pending user messages before the Cloud queue can start another turn. The response is `{ "interrupted": true, "withdrawnInboxIds": ["msg_example"] }`; only messages actually withdrawn are listed. Without the field, the request keeps its existing response and leaves queued messages alone.
+
+If the engine route is missing, for example an older server, the chat falls back to the read-only transcript viewer.
+
 ## One chat, optional Computer
 
 Open the same Cloud chat in both windows. A message sent in either window and its reply appear in the other window. Unsent drafts stay on the device where you type them. Local-only sessions stay local. The member status request stays open while the chat is visible, including when idle. Den signals accepted sends, answers and stops. The worker reports native completion and permission events through the private relay. A wake-up carries only the scoped chat reference; each viewer rereads the verified conversation. Bounded status checks still recover missed events. Visible clients also read a short-lived preview of the running assistant message. OpenCode text events are coalesced in memory on the owner's cell. The gateway forwards the authenticated cursor to Den, which checks membership, feature and Web access. This view contains only assistant text and its native message ID, never reasoning, tool arguments or credentials. The view is limited to 32,768 characters, expires after two idle minutes and clears on completion. A lost preview falls back to verified history. The durable transcript remains authoritative, including for longer answers.
@@ -16,11 +36,11 @@ Desktop and Web use Den's chat directory and the same native session ID. Den aut
 
 ![Desktop and Web showing the same Cloud chat after a send from each window](./paired-sync.png)
 
-In **New session**, choose **Run in Cloud** instead of **This device**. The same editor handles the first message, follow-ups, split view and Web. **No computer** is the default. On Web, choose **New session** to start without naming a chat first. After acceptance you can close Desktop and continue on Web.
+In **New session**, choose **Run in Cloud** instead of **This device**. The same editor handles the first message, follow-ups, split view and Web. **No computer** is the default unless the deployment offers the [Cloud sandbox](#the-default-computer). On Web, choose **New session** to start without naming a chat first. After acceptance you can close Desktop and continue on Web.
 
 Attach files with the plus menu, paste or drop. Files stay in the draft until send. A workspace file picked with `@` needs confirmation before its contents leave the workspace. Typing a path in plain text grants no access. Each turn accepts up to 20 files totaling 20 MiB. Files belong to the private chat, not to a Computer. Click a file in the transcript to download the original after reopening the chat. Large files are stored in chunks and the model receives a bounded preview where available. Word, PowerPoint, Excel and text-based PDF previews are not full document editors. Binary and image understanding depends on the selected model.
 
-Cloud offers Build and read-only Plan. The model picker uses the member's gateway catalog. A follow-up restores the last explicit selection from run history. If that model is no longer available, choose another one. The picker does not import local provider keys, local commands or device-only agents. Only one turn can run at a time; there is no Cloud queue or steering while a turn is active.
+Cloud offers Build and read-only Plan. The model picker uses the member's gateway catalog. A follow-up restores the last explicit selection from run history. If that model is no longer available, choose another one. The picker does not import local provider keys, local commands or device-only agents. Only one turn runs at a time. The inbox keeps queued messages in order across windows and restarts. Remove a message from the inbox to keep it from running. Stop interrupts the current turn; messages still in the inbox continue unless you remove them. Steer adds input at the next model step. If the turn ends first, or the instruction needs a different model or agent mode, it goes ahead of ordinary queued messages.
 
 The Web sidebar is a flat private history. Search matches loaded titles; use **Search older chats** to load another page. There is no workspace or group to configure. A Computer is an optional, independently authorized tool target, not the owner of the chat.
 
@@ -40,7 +60,7 @@ Library discovery and reads recheck access, including the manifest of the select
 
 ![The same chat on Web after a full reload, with both runs in history](./reopened.png)
 
-A private conversation has its own durable ID, creator, native session ID and a reserved, empty project field. Each turn records who requested it, the selected Computer, folder reference, selection revision, time and status. **Run history** shows the most recent 100 turns. Changing the selection affects the next turn only. A stale revision or a second simultaneous send is refused. Retrying an accepted message ID with the same text does not start a second run; different text conflicts. An uncertain submission stays blocked until native state confirms the outcome. This is not a shared project or a sync of local files.
+A private conversation has its own durable ID, creator, native session ID and a reserved, empty project field. Each turn records who requested it, the selected Computer, folder reference, selection revision, time and status. **Run history** shows the most recent 100 turns. Changing the selection affects the next turn only. Wait for active and queued turns to finish before changing computers. If the selection changes automatically before a queued message starts, the inbox holds the message instead of using a different computer. Remove the held message and send it again from your draft to use the current selection. Retrying an accepted message ID does not start a second run; different input conflicts. An interrupted turn is not replayed after a restart. This is not a shared project or a sync of local files.
 
 Open the Computer picker in the top bar before sending. On a new chat, choose **Start a session on a computer** to send a text task to an online, registered computer that allows remote sessions. It uses that computer's active workspace and default model. This starts a separate session, not a Cloud chat. To keep the conversation in Cloud, choose a shared folder instead. In an existing Cloud chat, the picker changes only the next turn's shared-folder target. **Run history** shows which computer handled each turn. Offline and unavailable rows cannot run tasks.
 
@@ -48,7 +68,7 @@ Native remote sessions run the conversation on a remote target. A Cloud chat sta
 
 On the Computer you want to use, open **Settings → Devices**, turn on **Computer sharing**, add a folder and explicitly allow **Cloud chats**. Workbot access does not count. The grant is tied to the signed-in account, organization, server and runner. The directory exposes an opaque reference to the approved folder set. The first folder is addressed as `/shared`. Den dispatches through the existing Computer queue and checks the grant again at pickup. The incoming runner enforces the local settings and sandbox. A missing grant, changed folder, offline target, rejection or unknown outcome never redirects work elsewhere.
 
-**Laptop** and **Studio** in the local launcher are separate microsandboxes on one host, not physical devices. Each gets a separate editable test folder. The model can request read, write, edit, glob, grep and shell with one-time approval.
+**Laptop** and **Studio** in the local launcher are separate microsandboxes on one host, not physical devices. Each gets a separate editable test folder. The model can read, write, edit, glob, grep and run shell commands there.
 
 ![Two approved reads of the same path on different computers. The header shows the second computer.](./registered-computers.png)
 
@@ -56,7 +76,50 @@ The Web sidebar uses the Desktop search dialog, navigation controls, account men
 
 ![Cloud chat sidebar and session actions](./sidebar-actions.png)
 
+A chat with a Computer starts in **Auto**. Reads, edits and ordinary commands in the shared folder run without asking, because every call runs in a sandbox that mounts only the folders you shared and has no outbound network. A command that looks risky still pauses first: bulk deletes, discarding uncommitted work, pushing or publishing, administrator rights, sending data to another machine, running a downloaded script, broad permission changes, stopping programs and writing to a device. The pause says why it stopped and shows the whole command. The check is a pattern match on the command text, so it is a safety net and the sandbox is the boundary.
+
+The shield in the composer switches the chat to **Ask before actions**, which pauses before every read, edit and command. The choice belongs to the chat, survives restarts and does not change the Computer selection or its revision.
+
+![Auto and Ask before actions in the composer](./approval-modes.png)
+
+![A risky command pauses with its reason and the whole command](./risky-pause.png)
+
 Approval appears inside the composer. The request names the Computer and path, with **Deny** and **Allow once**. The decision applies only to the current request.
+
+### Add a folder
+
+In a Cloud chat, the plus menu has **Add a folder** directly under **Attach a file**. Dropping a folder on the composer does the same. This is part of the `cloudChats` feature and is not offered in local or remote sessions.
+
+The same applies to the Cloud workspace on hosted Web, for a new session and for a follow-up. That workspace has no worker inbox, so attached files and folder files travel inline in the Cloud send with the same limits and messages. A workspace with a server still copies attachments to its inbox.
+
+Each file in the folder becomes its own attachment and keeps its path inside the folder, such as `site/css/style.css`. The model sees that path as the file name, and the transcript shows the same path after a reload. Remove a single file from the draft with its chip. Downloading a file from the transcript saves it under its own file name.
+
+Before anything is attached, a confirmation names the folder, the number of files and their total size. A copy is sent with the message. Later changes on the device are not synced, and nothing is written back to the device.
+
+Hidden files and folders are left out, along with `node_modules`, `__MACOSX`, `Thumbs.db` and `desktop.ini`. The confirmation says how many items were left out.
+
+A folder counts toward the same limits as other attachments: 20 files and 20 MiB for each message, including files already in the draft. A path can be 512 characters and 16 folders deep, and each name follows the same rules as an attached file. A folder over any limit is refused whole, with nothing attached. Choose a smaller folder or attach fewer files. Add one folder at a time.
+
+The files belong to the private chat. They are not written to a Computer or a sandbox, so a tool running on a Computer does not find the folder on disk.
+
+### Open a file from the chat
+
+Click a file name in a reply to open it beside the chat, in the same file panel local chats use. The file is read live from the selected Computer, so **Reload file** shows what is on disk now. Choosing a different Computer reloads the open file from that Computer. A web page opens running: its own stylesheets and scripts from the shared folder are inlined and the page runs in a sandboxed frame. Markdown renders as a document. Pages and Markdown have **Preview** and **Code** views, and **Code** shows the file as written. A CSV opens as a table and other text opens as code.
+
+Files open view-only: there is no **Edit** button, no file list and nothing is saved back to the Computer. Only the member who owns the chat can open files, and only from the folder shared with that chat. A path outside the shared folder, a stale Computer selection and a missing file are refused with a plain message. What opens depends on the Computer:
+
+| Computer | Opens | Limit | Download |
+| --- | --- | --- | --- |
+| Cloud sandbox | PowerPoint, Word, Excel, images, PDF, pages, Markdown, CSV and other text | 12 MB per file. Text is shown up to 1 MB | Any file type up to 12 MB |
+| A shared folder on a registered or local test Computer | UTF-8 text only | 128 KB | A copy of the text |
+
+Office files, images and PDFs render in the browser from the file's bytes, with the same previews local chats use. A file over the limit is refused with "This file is too large to open here. Files up to 12 MB can be opened." On other Computers a binary file is refused with a plain message that this file type can't be opened from this computer yet. Bytes are not tunnelled through tool calls.
+
+`POST /v1/cloud/chats/:sessionId/computer/file/bytes` takes the same `path` and `revision` as the text route. It needs `cloudChats`, `computers` and Web access, asks for no approval and writes no receipt. The member's cell checks that the chat is theirs, that the revision is current and that the path stays inside the shared folder, using the same code as the text route, and returns only the Computer and the resolved path. Den then reads the file itself. The response has a content type chosen from the file name, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff` and a sandboxing content security policy.
+
+For the Cloud sandbox, Den reads from storage, not from a guest: it finds the file in the workspace manifest, checks its size, loads the stored archive, checks the archive's SHA-256, takes the file out of it and checks the file's SHA-256 from the manifest. Opening a file never creates or starts a guest, and works after the guest is gone. The one exception is a change that ran but could not be saved, for example a workspace over its size limit: until the next successful save, Den reads the file from the guest that holds it through the sandbox provider's file API. Each open loads the whole workspace archive, up to 64 MB. The client also reads text from the Cloud sandbox through this route, so a page with its stylesheets and scripts opens without a guest.
+
+![A landing page running beside the chat after its button was clicked](./file-preview.png)
 
 ![A one-time read in the Cloud composer](./read-approval.png)
 
@@ -106,12 +169,14 @@ From `apps/server`, set `NODE_PATH` to the isolated SDK's `node_modules`, `WORKE
 C=../../ee/apps/headless-runner/cloud-chats
 OPENWORK_CHAT_BRIDGE_LIVE=1 OPENWORK_CHAT_REGISTERED_LIVE=1 node --conditions=development --import tsx --test --test-concurrency=1 "$C"/*.test.mjs
 node --conditions=development --import tsx --test --test-concurrency=1 "$C/integration.mjs" "$C/attachments-integration.mjs"
+node --conditions=development --import tsx --test --test-concurrency=1 "$C/managed-integration.mjs" "$C/managed-files-integration.mjs"
+OPENWORK_CHAT_OFFICE_LIVE=1 node --conditions=development --import tsx --test "$C/managed-office-integration.mjs"
 node --conditions=development --import tsx --test --test-concurrency=1 "$C/sync-integration.mjs" "$C/live-integration.mjs"
 ```
 
 `sync-integration.mjs` checks that idle viewers receive accepted turns and completed replies. `live-integration.mjs` checks growing text through Den and the Web gateway, including owner isolation. With the deterministic launcher and two Web profiles, run `browser-proof.mjs --stream` to reload the sender mid-answer. The peer's private draft must survive, and the partial and final answer must have the same ID in both profiles.
 
-`integration.mjs` uses a deterministic model and verifies restarts, retries, actor isolation, immutable history, different guest files at the same path, denial and revocation while waiting for approval. The registered test Computer uses a disposable runner identity and a real sandbox read through Den. `browser-proof.mjs --help` describes the separate two-profile test. Use `--native-composer --files` to send a file from Desktop, close that profile, send a second file from Web, reload and compare message IDs, run history and downloaded bytes. `attachments-integration.mjs` also checks text, CSV, Markdown and Word content in the model request, file isolation, changed-payload retries, large binary attachments and recovery after a workerd restart. This exercises the Desktop renderer in headless Chrome, not packaged Electron. The UI spec in `evals/proofs` uses fixture responses for Cloud chat calls.
+`managed-integration.mjs`, `managed-files-integration.mjs` and `managed-office-integration.mjs` cover the [managed sandbox](#managed-sandbox) and need no host folder. `integration.mjs` uses a deterministic model and verifies restarts, retries, actor isolation, immutable history, different guest files at the same path, denial and revocation while waiting for approval. The registered test Computer uses a disposable runner identity and a real sandbox read through Den. `browser-proof.mjs --help` describes the separate two-profile test. Use `--native-composer --files` to send a file from Desktop, close that profile, send a second file from Web, reload and compare message IDs, run history and downloaded bytes. `attachments-integration.mjs` also checks text, CSV, Markdown and Word content in the model request, file isolation, changed-payload retries, large binary attachments and recovery after a workerd restart. This exercises the Desktop renderer in headless Chrome, not packaged Electron. The UI spec in `evals/proofs` uses fixture responses for Cloud chat calls.
 
 ### Verify execution on two Computers
 
@@ -132,6 +197,84 @@ With the same local dependencies, run `node --conditions=development --import ts
 Read `warm.visibleFrame` for click to visible assistant text. The next frame is reported separately as `afterPaintOpportunity`. Measurements start at the trusted click, not the first pointer movement. The first visit to each transcript is measured separately from 20 alternating returns. A title, a skeleton or text belonging to another chat is not a successful open. The test reports a target, not a network latency guarantee.
 
 A signed-in client can reuse up to eight recent transcripts in memory for 30 seconds. Only the latest page is eligible. Pending decisions and attachment bytes are not stored. Switching account, server or organization, losing access, or changing a chat invalidates the relevant copy. Opening a link still verifies the session and refreshes the conversation. No new feature switch is needed inside the existing Cloud chats pilot.
+
+## Managed sandbox
+
+A third Computer kind, **Cloud sandbox**, gives a Cloud chat a place to work with no machine of the member's own. It sits behind the existing `cloudChats` and `computers` checks, adds no feature flag, and is not enabled in any deployment by this change: Den lists it only after a host process calls `configureManagedSandbox`, and only the local launcher does.
+
+Three things stay separate:
+
+| Thing | Lives in | Lifetime |
+| --- | --- | --- |
+| Conversation | The member's chat cell | Durable |
+| Workspace files | Object storage, one archive and one manifest per workspace | Durable |
+| Guest | The sandbox provider | Disposable |
+
+Chatting, listing Computers, opening history, opening or downloading a file and selecting **Cloud sandbox** never touch the provider. The first tool call that needs a guest creates it. The cell still makes only its two calls to Den, list and execute, with the same revision check, receipts, approval mode and risky-command pause as any other Computer. The directory entry is `managed`, label **Cloud sandbox**, folder `/shared`.
+
+`ee/apps/den-api/src/computers/managed-sandbox.ts` runs each call in Den:
+
+1. Read the workspace manifest from storage.
+2. Find, create or start the guest with `ensureRunning`. A guest stops itself after 15 idle minutes.
+3. Compare the generation written inside the guest with the stored one. If they differ, empty `/shared`, unpack the stored archive after checking its SHA-256, and write the generation.
+4. Run the tool through the sandbox tool host with `/shared` as the working folder. `/shared` is a real folder in the guest, so an absolute path in a shell command reaches the same file the read tool sees.
+5. After `write`, `edit` or `shell`, hash a tar of `/shared` in the guest. If it differs from the stored fingerprint, pack `/shared`, store the archive as the next generation, then store the manifest, and only then report success. A call that changes nothing stores nothing.
+
+The save is synchronous. There is no debounce and no dirty state to lose, so destroying the guest right after a successful write loses nothing. A save that fails reports the call as failed and says the change was not kept.
+
+Calls for one workspace run one at a time. The workspace key is a parameter of the executor. Den passes `<organization>/<member>`, so every Cloud chat of one member shares one personal workspace and no other member can reach it. Storage keys are `<workspace>/manifest.json` and `<workspace>/generation-<n>.tar.gz`. The manifest records the workspace, the generation, the archive size and hash, and the size and SHA-256 of every file. The previous archive is deleted after the next manifest is stored.
+
+### The default Computer
+
+Where the directory offers the Cloud sandbox, a chat that has never chosen a Computer uses it. The picker shows **Cloud sandbox** with a cloud icon as the current choice.
+
+* A chat-only turn selects nothing and creates no guest.
+* The first tool call selects the Cloud sandbox for the chat. The selection is stored with a fresh revision under the same lock and transaction as a manual choice, and the running turn's entry in **Run history** records it.
+* A send that still carries "never chosen" is accepted while the stored selection is that automatic default, so a window that has not refreshed yet does not fail. Any manual choice ends this allowance.
+* Choosing another Computer wins. Choosing **No computer** on purpose stores an empty selection with a revision, keeps tools off and is never replaced by the default.
+* Without a Cloud sandbox in the directory nothing changes: **No computer** stays the default and a tool call reports that no computer is selected.
+
+The approval menu appears once the chat has a selection, so on a new chat it shows after the first tool call. A file opened before the window has seen the new selection asks for it first.
+
+### Guest image
+
+The image is an input of the provider that the host passes to `createManagedSandbox`; the executor asks the provider for it with `currentImage()`. Production must use an image that has `tar`, `gzip`, `find`, `stat` and `sha256sum`, and the tools an agent needs to make documents: `python-pptx`, `python-docx`, `openpyxl`, `pptxgenjs` and LibreOffice. The Workbot image in `ee/packages/headless-computer/src/image.ts` and `requirements-desktop.in` already installs them.
+
+The default local guest is stock Alpine with no Python, Node, zip or LibreOffice, so an agent cannot build a document there. Add `--office-tools` for a guest that can:
+
+```sh
+sh ee/apps/headless-runner/cloud-chats/run.sh --managed-sandbox --office-tools
+```
+
+This uses `python:3.12-alpine`, pinned by digest in `office-tools.json` and pulled from Docker Hub by microsandbox with no Docker. On each new guest the launcher copies eight pinned wheels into it and installs them offline, which takes about two seconds: `python-pptx`, `python-docx`, `openpyxl`, `XlsxWriter`, `lxml`, `pillow`, `et-xmlfile` and `typing-extensions`, at the versions in the Workbot lock file. The wheels are downloaded once from PyPI on the host, checked against their SHA-256 and kept in `~/Library/Application Support/OpenWork Local Cloud/office-tools`. The guest still has no network and no host folder. LibreOffice and `pptxgenjs` are not in the local guest, so converting to PDF and rendering slides to images cannot be tried locally.
+
+Limits: 2,000 files and 64 MB per workspace, and the tool host's 128 KB per file read or written. A file name with a line break or a backslash cannot be saved. Over a limit, the command has already run in the guest but the save is refused with a plain message until files are removed.
+
+Each save uploads the whole archive, so a small edit in a 20 MB workspace costs about a second locally. The check for a command that changed nothing took about 150 ms at that size.
+
+### Try it locally
+
+```sh
+sh ee/apps/headless-runner/cloud-chats/run.sh --managed-sandbox
+```
+
+The guest is a microsandbox with no host folder mounted and no outbound network. Archives are files under `cloud-workspaces` in the profile directory. Stopping the launcher destroys its guests; the files stay.
+
+`managed-integration.mjs` proves the behavior on that stack: no guest for a chat-only turn or a selection, a guest on the first write, the same file from a new guest after the first is destroyed and workerd restarts, the same file from a second chat of the same member and not from another member, and a shell write by absolute path that the read tool sees.
+
+`managed-files-integration.mjs` proves files and the default on the same stack. Tool calls make a real `.pptx`, a `.png`, a text file, a file of exactly 12 MiB and one a byte larger. The byte route returns each file with the same SHA-256 and the right content type while no guest is running. It refuses the larger file, paths outside `/shared`, a stale selection, another member and a local test Computer. The same bytes come back after the guest is destroyed and workerd restarts. A chat with no selection uses the Cloud sandbox on its first tool call, a chat-only turn creates no guest and no selection, and **No computer** chosen on purpose keeps tools off.
+
+`managed-office-integration.mjs` runs with `OPENWORK_CHAT_OFFICE_LIVE=1` and needs the network on its first run. The agent writes a Python script and runs it; the script makes a `.pptx`, a `.docx` and an `.xlsx`, and each opens through the byte route and is read by the Office preview reader.
+
+### What production still needs
+
+* A provider factory for the hosted sandbox service, with the image described in [Guest image](#guest-image).
+* An object storage implementation of `put`, `get` and `delete`. The S3 store in `ee/apps/headless-runner/src/blobs.ts` has this shape.
+* The sandbox tool host importable by Den. It lives in `apps/server/src/sandbox-tool-host.ts` today and is injected by the local launcher.
+* One owner per workspace when Den runs more than one instance. The queue that orders calls is in process memory.
+* A startup call to `configureManagedSandbox` behind deployment configuration, and removal of guests and stored files when a member leaves.
+* One stored object per file, or a cache of the unpacked archive, if opening a file from a large workspace is too slow. Today each open downloads the whole archive.
+* Byte reads from registered Computers, which need a transfer path that is not the 32 KB tool output channel.
 
 ## Service boundaries and rollback
 

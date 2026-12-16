@@ -9,6 +9,7 @@ import { isDesktopRuntime } from "@/app/utils";
 import { ConnectLinkProvider } from "@/react-app/domains/cloud/connect-link-provider";
 import { useOrgFeature } from "@/react-app/domains/cloud/use-org-feature";
 import { DenAuthProvider } from "@/react-app/domains/cloud/den-auth-provider";
+import { CloudEngineRegistration } from "@/react-app/kernel/cloud-engine-registration";
 import { AutoRejectedTurnRecoveryBridge } from "@/react-app/domains/cloud/auto-access-ui";
 import { FreeAutoAnalyticsBridge } from "@/react-app/domains/cloud/free-auto-analytics-bridge";
 import { AutomationRunnerBridge } from "@/react-app/domains/automations/automation-runner-bridge";
@@ -27,10 +28,14 @@ import { ArchitectureMismatchGate } from "./architecture-mismatch-gate";
 import { BootStateProvider } from "./boot-state";
 import { DesktopRuntimeBoot } from "./desktop-runtime-boot";
 import { startDebugLogger, stopDebugLogger } from "./debug-logger";
+import { installHostedWebRuntimeSource } from "./hosted-web-runtime-source";
+import { CloudRuntimeEndedNotice } from "./cloud-runtime-ended-notice";
 import { resolveOpenworkConnection } from "./openwork-connection";
 import { ReloadCoordinatorProvider } from "./reload-coordinator";
 import { LinkOpenDialog } from "./link-open-dialog";
 import { ShellConfigProvider } from "./shell-config";
+
+installHostedWebRuntimeSource();
 
 export function resolveDefaultServerUrl(): string {
   if (isDesktopRuntime()) return "http://127.0.0.1:4096";
@@ -109,10 +114,14 @@ export function AppProviders({ children, runtime }: AppProvidersProps & { runtim
   const configured = <DesktopConfigProvider>{workspace ? (
     <BrandThemeProvider><RestrictionNoticeProvider>{app}</RestrictionNoticeProvider></BrandThemeProvider>
   ) : app}</DesktopConfigProvider>;
-  const member = <DenAuthProvider>{workspace ? <>
-    <DesktopRuntimeBoot />
-    <ConnectLinkProvider>{configured}</ConnectLinkProvider>
-  </> : configured}</DenAuthProvider>;
+  const member = <DenAuthProvider>
+    <CloudEngineRegistration />
+    <CloudRuntimeEndedNotice />
+    {workspace ? <>
+      <DesktopRuntimeBoot />
+      <ConnectLinkProvider>{configured}</ConnectLinkProvider>
+    </> : configured}
+  </DenAuthProvider>;
   return <BootStateProvider>{workspace ? <WorkspaceAppProviders>{member}</WorkspaceAppProviders> : member}</BootStateProvider>;
 }
 

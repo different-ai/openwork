@@ -9,6 +9,12 @@ type CellConfig = { origin: string; token: string; modelId: string }
 const WORKSPACE_ID = "cloud-chats"
 const ENGINE_PREFIX = `/workspace/${WORKSPACE_ID}/opencode2`
 const REQUEST_TIMEOUT_MS = 10_000
+const TRANSFER_TIMEOUT_MS = 90_000
+const EVENT_STREAM_LIFETIME_MS = 300_000
+const ENGINE_BODY_LIMIT = 512 * 1024
+const ENGINE_PROMPT_BODY_LIMIT = 30 * 1024 * 1024
+const ENGINE_METHODS = ["GET", "POST", "PATCH", "DELETE"]
+const EVENT_STREAM_TYPE = "text/event-stream"
 const UNAVAILABLE = {
   error: "cloud_runtime_unreachable",
   message: "Couldn’t reach Cloud chats on this deployment. Try again.",
@@ -40,9 +46,14 @@ function ownerKey({ organizationId, userId }: Scope): string | null {
   return id.test(organizationId) && id.test(userId) ? `${organizationId}:${userId}` : null
 }
 
-async function requestCell(config: CellConfig, owner: string, path: string, init?: RequestInit, accept = "application/json"): Promise<Response> {
-  const transfer = path.endsWith("/prompt") || path.startsWith("/files/")
-  const timeout = AbortSignal.timeout(transfer ? 90_000 : REQUEST_TIMEOUT_MS)
+async function requestCell(
+  config: CellConfig, owner: string, path: string, init?: RequestInit,
+  { accept = "application/json", contentType = "application/json", lifetimeMs, member = false }: { accept?: string; contentType?: string; lifetimeMs?: number; member?: boolean } = {},
+): Promise<Response> {
+  const queryStart = path.indexOf("?")
+  const pathname = queryStart === -1 ? path : path.slice(0, queryStart)
+  const transfer = pathname.endsWith("/prompt") || pathname.startsWith("/files/")
+  const timeout = AbortSignal.timeout(lifetimeMs ?? (transfer ? TRANSFER_TIMEOUT_MS : REQUEST_TIMEOUT_MS))
   const signal = init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout
   try {
     const response = await fetch(`${config.origin}${path}`, {
@@ -51,7 +62,8 @@ async function requestCell(config: CellConfig, owner: string, path: string, init
         Accept: accept,
         Authorization: `Bearer ${config.token}`,
         "X-OpenWork-Chat-Owner": owner,
-        ...(init?.body == null ? {} : { "Content-Type": "application/json" }),
+        ...(member ? { "X-OpenWork-Chat-Surface": "member" } : {}),
+        ...(init?.body == null ? {} : { "Content-Type": contentType }),
       },
       body: init?.body,
       signal,
@@ -75,13 +87,100 @@ export async function chatCellRequest(scope: Scope, path: string, init?: Request
   const download = method === "GET" && downloadPath?.[0] === path && Number(downloadPath[1]) < CLOUD_CHAT_MAX_FILES
   const bind = method === "PUT" && sessionPath?.[1] === "binding"
   const prompt = method === "POST" && /^\/api\/session\/ses_[a-zA-Z0-9]{1,236}\/prompt$/.test(path)
-  if (!read && !download && !bind && !prompt) {
+  const sharedFile = method === "POST" && /^\/binding\/ses_[a-zA-Z0-9]{1,236}\/file(?:\/target)?$/.test(path)
+  if (!read && !download && !bind && !prompt && !sharedFile) {
     return Response.json({ error: "invalid_cloud_chat_request" }, { status: 400 })
   }
   const config = cellConfig()
   const owner = ownerKey(scope)
   if (!config || !owner) return Response.json(NOT_CONFIGURED, { status: 503 })
-  return requestCell(config, owner, path, init, download ? "*/*" : undefined)
+  return requestCell(config, owner, path, init, download ? { accept: "*/*" } : undefined)
+}
+
+type EngineRequest = {
+  method: string
+  path: string
+  search?: string
+  body?: ReadableStream<Uint8Array> | null
+  contentType?: string
+  signal?: AbortSignal
+}
+
+function validEnginePath(path: string): boolean {
+  if (!path.startsWith("/api/") || /\/\/|%2f|%5c|[\\?#\s]/i.test(path)) return false
+  const dots = path.replace(/%2e/gi, ".")
+  return !dots.includes("..") && !/\/\.(?:\/|$)/.test(dots)
+}
+
+async function readEngineBody(body: ReadableStream<Uint8Array>, limit: number, signal?: AbortSignal) {
+  signal?.throwIfAborted()
+  const reader = body.getReader()
+  const cancel = () => { void reader.cancel().catch(() => {}) }
+  signal?.addEventListener("abort", cancel, { once: true })
+  try {
+    let size = 0
+    let bytes = new Uint8Array(0)
+    for (;;) {
+      const { value, done } = await reader.read()
+      signal?.throwIfAborted()
+      if (done) break
+      const nextSize = size + value.byteLength
+      if (nextSize > limit) {
+        cancel()
+        return null
+      }
+      if (nextSize > bytes.byteLength) {
+        const grown = new Uint8Array(Math.min(limit, Math.max(nextSize, bytes.byteLength * 2)))
+        grown.set(bytes)
+        bytes = grown
+      }
+      bytes.set(value, size)
+      size = nextSize
+    }
+    return size ? bytes.subarray(0, size) : undefined
+  } finally {
+    signal?.removeEventListener("abort", cancel)
+    reader.releaseLock()
+  }
+}
+
+export async function chatCellEngineRequest(scope: Scope, { method, path, search = "", body, contentType, signal }: EngineRequest): Promise<Response> {
+  if (!validEnginePath(path) || (search && (!search.startsWith("?") || search.includes("#")))) {
+    return Response.json({ error: "invalid_cloud_chat_request" }, { status: 400 })
+  }
+  if (!ENGINE_METHODS.includes(method)) {
+    return Response.json({ error: "method_not_allowed" }, { status: 405, headers: { Allow: ENGINE_METHODS.join(", ") } })
+  }
+  const config = cellConfig()
+  const owner = ownerKey(scope)
+  if (!config || !owner) return Response.json(NOT_CONFIGURED, { status: 503 })
+  signal?.throwIfAborted()
+
+  let bytes: Awaited<ReturnType<typeof readEngineBody>>
+  if (body) {
+    if (method === "GET") return Response.json({ error: "invalid_cloud_chat_request" }, { status: 400 })
+    try {
+      bytes = await readEngineBody(body, path.endsWith("/prompt") ? ENGINE_PROMPT_BODY_LIMIT : ENGINE_BODY_LIMIT, signal)
+    } catch {
+      signal?.throwIfAborted()
+      return Response.json({ error: "invalid_cloud_chat_request" }, { status: 400 })
+    }
+    if (bytes === null) return Response.json({ error: "payload_too_large" }, { status: 413 })
+  }
+
+  const eventStream = method === "GET" && path === "/api/event"
+  const response = await requestCell(config, owner, `${path}${search}`, { method, body: bytes, signal }, {
+    contentType, member: true, ...(eventStream ? { accept: EVENT_STREAM_TYPE, lifetimeMs: EVENT_STREAM_LIFETIME_MS } : {}),
+  })
+  const headers = new Headers({ "Cache-Control": "no-store" })
+  const responseType = response.headers.get("Content-Type")
+  if (eventStream && response.ok && response.body) {
+    headers.set("Content-Type", EVENT_STREAM_TYPE)
+    headers.set("X-Accel-Buffering", "no")
+  } else if (responseType) {
+    headers.set("Content-Type", responseType)
+  }
+  return new Response(response.body, { status: response.status, headers })
 }
 
 type LoadCatalog = typeof import("./cloud-catalog.js").cloudChatCatalog
@@ -124,7 +223,7 @@ export function chatCellDeps(
   return {
     ...deps,
     cloudAvailable: () => cellConfig() !== null,
-    async sendCloudChatTurn(scope, { sessionId, messageId, prompt, expectedBindingRevision, model, files, agent, promptContext }) {
+    async sendCloudChatTurn(scope, { sessionId, messageId, prompt, expectedBindingRevision, model, files, agent, promptContext, delivery }) {
       let modelId: string | undefined
       if (model) {
         const config = cellConfig()
@@ -152,7 +251,7 @@ export function chatCellDeps(
       const documentText = files?.length ? await cloudDocumentText(files, scope.signal) : undefined
       return chatCellRequest(scope, `/api/session/${sessionId}/prompt`, {
         method: "POST",
-        body: JSON.stringify({ id: messageId, text: prompt, expectedBindingRevision, files, agent, documentText, promptContext, modelId }),
+        body: JSON.stringify({ id: messageId, text: prompt, expectedBindingRevision, files, agent, documentText, promptContext, modelId, delivery }),
         signal: scope.signal,
       })
     },

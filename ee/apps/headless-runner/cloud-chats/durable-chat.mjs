@@ -1,15 +1,18 @@
 import { OpenCodeWorkerd } from "@opencode/sdk/workerd"
 import { createBindingStore } from "./bindings.mjs"
-import { connectorPlugin } from "./connectors.mjs"
+import { assertCloudConnectorPermission, connectorDescriptors } from "./connectors.mjs"
 import { chatChangePlugin, createLiveReplies } from "./changes.mjs"
 import { createConversationStore } from "./conversations.mjs"
 import { durableContextPlugin } from "./durable-context.mjs"
+import { createDelegation } from "./delegation.mjs"
 import { loadModelCatalog, modelOptions, nativeModel } from "./model.mjs"
+import { scheduleDrain } from "./queue-alarm.mjs"
 import { createRunStore } from "./runs.mjs"
 import { skillPlugin } from "./skills.mjs"
 import { computerPlugin } from "./tools.mjs"
 
 const ownerKey = "cloud-chat:owner"
+const interruptedPrefix = "cloud-chat:interrupted:"
 const ownerPattern = /^[a-zA-Z0-9_-]{1,128}:[a-zA-Z0-9_-]{1,128}$/
 
 export function isChatOwner(owner) {
@@ -27,10 +30,12 @@ async function hostCatalog(storage, env, owner) {
     // storage, not grants: Den checks current access on every inference request.
     const saved = await storage.get(key)
     if (!saved) throw cause
-    return { modelId: saved.modelId, models: saved.models.map(({ id, protocol }) => ({ id, name: id, protocol })) }
+    return { modelId: saved.modelId, models: saved.models.map(model => ({ ...model, name: model.name ?? model.id })) }
   }
   if (catalog) {
-    const snapshot = { modelId: catalog.modelId, models: catalog.models.map(({ id, protocol }) => ({ id, protocol })) }
+    const snapshot = JSON.stringify(catalog).length < 110_000
+      ? catalog
+      : { modelId: catalog.modelId, models: catalog.models.map(({ id, protocol }) => ({ id, protocol })) }
     if (JSON.stringify(snapshot).length < 110_000) await storage.put(key, snapshot)
   }
   return catalog
@@ -73,9 +78,11 @@ export class DurableChat {
   #modelsReady
   #locks = new Map()
 
-  constructor(ctx, env) {
+  constructor(ctx, env, { engineStorage = ctx.storage, settled } = {}) {
     this.ctx = ctx
     this.env = env
+    this.engineStorage = engineStorage
+    this.settled = settled
   }
 
   #initialize(owner) {
@@ -88,15 +95,32 @@ export class DurableChat {
       if (stored === undefined) await storage.put(ownerKey, resolved)
       const bindings = createBindingStore(this.ctx, this.env, resolved)
       const conversations = createConversationStore(storage, resolved)
-      const runs = createRunStore(storage, resolved)
+      const runs = createRunStore(storage, resolved, scheduleDrain)
       const live = createLiveReplies()
       const catalog = await hostCatalog(storage, this.env, resolved)
-      const plugins = [computerPlugin(bindings)]
-      if (this.env.OPENWORK_CHAT_DEN_URL) plugins.push(connectorPlugin(this.env, resolved))
-      plugins.push(chatChangePlugin(this.env, resolved, live))
+      const delegation = createDelegation(bindings, {
+        storage,
+        maxDepth: this.env.OPENWORK_CHAT_DELEGATION_DEPTH,
+        maxConcurrent: this.env.OPENWORK_CHAT_DELEGATION_CONCURRENCY,
+      })
+      const plugins = [computerPlugin(bindings, runs, {
+        descriptors: this.env.OPENWORK_CHAT_DEN_URL ? connectorDescriptors(this.env, resolved, storage) : [],
+        assertApproval: assertCloudConnectorPermission,
+        codeMode: { wasm: globalThis[Symbol.for("openwork.cell.wasm.OPENWORK_CHAT_SCRIPT_VM")], storage },
+        delegation,
+      })]
+      plugins.push(chatChangePlugin(this.env, resolved, live, this.settled, delegation.rootOf))
       if (catalog) plugins.push(skillPlugin(this.env, resolved), durableContextPlugin())
-      const host = await OpenCodeWorkerd.create({ ...modelOptions(this.env, resolved, catalog), storage, plugins })
-      return { owner: resolved, bindings, conversations, runs, host, catalog, live }
+      if (storage.sql.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'session_v2'").toArray().length) {
+        const claims = storage.sql.exec("SELECT id FROM session_v2 WHERE time_suspended IS NOT NULL AND parent_id IS NULL").toArray()
+        for (const { id } of claims) await storage.put(interruptedPrefix + id, true)
+        storage.sql.exec("UPDATE session_v2 SET time_suspended = NULL, resume_attempts = 0 WHERE time_suspended IS NOT NULL AND parent_id IS NULL")
+      }
+      const options = modelOptions(this.env, resolved, catalog)
+      const config = { ...options.config, experimental: { subagent_depth: delegation.depthLimit } }
+      const host = await OpenCodeWorkerd.create({ ...options, config, storage: this.engineStorage, plugins })
+      await delegation.attachHost(host)
+      return { owner: resolved, bindings, conversations, runs, host, catalog, live, delegation }
     }).then(cell => {
       if (!cell) this.#ready = undefined
       return cell
@@ -145,8 +169,15 @@ export class DurableChat {
     ).toArray().length > 0
   }
 
-  async alarm() {
-    const cell = await this.#initialize()
-    await cell?.host.alarm()
+  interrupted(sessionId) {
+    return this.ctx.storage.get(interruptedPrefix + sessionId)
+  }
+
+  clearInterrupted(sessionId) {
+    return this.ctx.storage.delete(interruptedPrefix + sessionId)
+  }
+
+  reopen() {
+    return this.#initialize()
   }
 }

@@ -2,10 +2,13 @@ import { callbackHeaders } from "./den-callback.mjs"
 
 const emptyBinding = Object.freeze({ computerId: null, revision: null, label: null, folder: null })
 const bindingKey = sessionId => `cloud-chat:binding:${sessionId}`
+const approvalKey = sessionId => `cloud-chat:approval:${sessionId}`
+const approvals = ["auto", "ask"]
 const receiptKey = (sessionId, callId) => `cloud-chat:receipt:${JSON.stringify([sessionId, callId])}`
 const isId = value => typeof value === "string" && value.trim().length > 0 && value.length <= 512
 const isRevision = value => value === null || isId(value)
-const isRegistered = id => id.startsWith("rdv_")
+const managedId = "managed"
+const isRegistered = id => id.startsWith("rdv_") || id === managedId
 const denPath = "/v1/internal/cloud-chats"
 
 function fail(status, message, code) {
@@ -38,6 +41,7 @@ export function createBindingStore(ctx, env, owner) {
   const { storage } = ctx
   const running = new Map()
   const changing = new Set()
+  const adopting = new Map()
 
   async function request(registered, path, { body, signal } = {}) {
     const token = env.OPENWORK_CHAT_COMPUTER_TOKEN
@@ -85,10 +89,12 @@ export function createBindingStore(ctx, env, owner) {
     return result.computers.map(computer => {
       if (!isId(computer?.id) || typeof computer.label !== "string" || typeof computer.online !== "boolean"
         || typeof computer.folder !== "string" || ids.has(computer.id) || isRegistered(computer.id) !== registered
-        || (registered && (computer.kind !== "member_machine" || !/^\/shared\/[a-f0-9]{64}$/.test(computer.folder)))) throw invalid()
-      const { id, label, online, folder } = computer
+        || (registered && !(computer.id === managedId
+          ? computer.kind === "cloud_sandbox" && computer.folder === "/shared"
+          : computer.kind === "member_machine" && /^\/shared\/[a-f0-9]{64}$/.test(computer.folder)))) throw invalid()
+      const { id, label, online, folder, kind } = computer
       ids.add(id)
-      return registered ? { id, label, online, folder, kind: "member_machine" } : { id, label, online, folder }
+      return registered ? { id, label, online, folder, kind } : { id, label, online, folder }
     })
   }
 
@@ -148,7 +154,41 @@ export function createBindingStore(ctx, env, owner) {
     }
   }
 
-  async function run(sessionId, revision, call, signal, callId) {
+  async function adopt(sessionId, signal) {
+    if (env.OPENWORK_CHAT_DEN_URL === undefined && env.OPENWORK_CHAT_DEN_TOKEN === undefined) return null
+    const computer = (await directory(true, signal)).find(candidate => candidate.id === managedId && candidate.online)
+    if (!computer) return null
+    if (changing.has(sessionId)) throw fail(409, "The Computer selection is changing.", "binding_changed")
+    changing.add(sessionId)
+    try {
+      const next = { computerId: managedId, revision: crypto.randomUUID(), label: computer.label, folder: computer.folder, automatic: true }
+      return await storage.transaction(async tx => {
+        const key = bindingKey(sessionId)
+        if (await tx.get(key)) return null
+        await tx.put(key, next)
+        return next
+      })
+    } finally {
+      changing.delete(sessionId)
+    }
+  }
+
+  async function target(sessionId, signal) {
+    const binding = await get(sessionId)
+    if (binding.revision !== null) return { binding, adopted: false }
+    let pending = adopting.get(sessionId)
+    if (!pending) {
+      pending = adopt(sessionId, signal).finally(() => adopting.delete(sessionId))
+      adopting.set(sessionId, pending)
+      const adopted = await pending
+      if (adopted) return { binding: adopted, adopted: true }
+    } else {
+      await pending
+    }
+    return { binding: await get(sessionId), adopted: false }
+  }
+
+  async function run(sessionId, revision, call, signal, callId, keep = true) {
     if (!isId(sessionId) || !isRevision(revision) || !isId(callId) || !call || typeof call !== "object") {
       throw fail(400, "A valid chat ID, binding revision, and Computer call ID are required.")
     }
@@ -166,7 +206,7 @@ export function createBindingStore(ctx, env, owner) {
       }
       const hash = await fingerprint(binding.computerId, revision, call)
       const key = receiptKey(sessionId, callId)
-      const receipt = await storage.transaction(async tx => {
+      const receipt = keep && await storage.transaction(async tx => {
         const existing = await tx.get(key)
         if (existing) return existing
         if (signal?.aborted) throw fail(409, "The Computer call was canceled.")
@@ -189,7 +229,7 @@ export function createBindingStore(ctx, env, owner) {
           }), signal,
         })
       } catch (error) {
-        if (error.code !== "computer_outcome_unknown") {
+        if (keep && error.code !== "computer_outcome_unknown") {
           await storage.put(key, { hash, state: "failed", status: error.status, message: error.message, code: error.code })
         }
         throw error
@@ -197,6 +237,7 @@ export function createBindingStore(ctx, env, owner) {
       if (typeof result?.output !== "string" || (result.truncated !== undefined && typeof result.truncated !== "boolean")) {
         throw unknownOutcome()
       }
+      if (!keep) return { output: result.output, truncated: result.truncated === true }
       await storage.put(key, { hash, state: "done", output: result.output })
       return result.output
     } finally {
@@ -206,5 +247,19 @@ export function createBindingStore(ctx, env, owner) {
     }
   }
 
-  return { list: () => list(), get, set, run }
+  async function approval(sessionId) {
+    if (!isId(sessionId)) throw fail(400, "A valid chat ID is required.")
+    const saved = await storage.get(approvalKey(sessionId))
+    return approvals.includes(saved) ? saved : "auto"
+  }
+
+  async function setApproval(sessionId, mode) {
+    if (!isId(sessionId) || !approvals.includes(mode)) throw fail(400, "Choose Auto or Ask before actions.")
+    await storage.put(approvalKey(sessionId), mode)
+    return mode
+  }
+
+  const look = (sessionId, revision, call, signal) => run(sessionId, revision, call, signal, `look-${crypto.randomUUID()}`, false)
+
+  return { list: () => list(), get, set, target, run, look, approval, setApproval }
 }

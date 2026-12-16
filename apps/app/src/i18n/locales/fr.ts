@@ -846,6 +846,7 @@ export default {
   "composer.plus_label": "Ajouter des fichiers, Skills, connecteurs et plus",
   "composer.plus_search_placeholder": "Rechercher fichiers, Skills, connecteurs",
   "composer.plus_search_in": "Rechercher dans {section}",
+  "composer.plus_add_folder": "Ajouter un dossier",
   "composer.plus_attach": "Joindre un fichier",
   "composer.plus_recent": "Récents",
   "composer.plus_browse": "Parcourir",
