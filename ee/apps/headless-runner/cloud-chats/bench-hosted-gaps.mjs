@@ -1,44 +1,15 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
-import { assistantProse, button, editor } from './bench-hosted-browser.mjs'
+import { assistantProse, button, editor, routePattern } from './bench-hosted-browser.mjs'
 
-const long = 'Stream the hosted queue sample'
-const delegated = 'Run two hosted parity tasks'
-const connector = 'Create the hosted parity issue'
-const script = 'Run the hosted parity script'
-const first = 'Hosted parity child one'
-const second = 'Hosted parity child two'
-const issue = 'Local connector fixture'
+const fixturePrompt = 'Run the fixture connector action'
+const fixtureArgs = { title: 'Local connector fixture' }
 const result = 'Local issue created once'
 const fakeCapability = 'mcp:emc_fixture:create_issue'
 const queue = '[data-queued-item-id]'
-const scriptSource = 'await tools.write({path:"/shared/script-parity.txt",content:"Script parity content"}); const text = await tools.read({path:"/shared/script-parity.txt"}); await tools.shell({cwd:"/shared",command:"rm -rf /shared/parity-nonexistent"}); return text;'
-
-export function gapCompletion({ prompt, offered, toolCall, turn, messages }) {
-  if (prompt === long || prompt === first || prompt === second) {
-    return { chunks: Array.from({ length: 34 }, (_, i) => i ? ` ${i}` : `${prompt} running:`), cadence: 650, finish: 'stop' }
-  }
-  if (messages.at(-1)?.role === 'tool') {
-    if (prompt === delegated) return { delta: { content: 'Parity child tasks finished' }, finish: 'stop' }
-    if (prompt === script || prompt === connector) {
-      const content = messages.at(-1).content
-      const text = typeof content === 'string' ? content : content.filter(part => part.type === 'text').map(part => part.text).join('\n')
-      return { delta: { content: text }, finish: 'stop' }
-    }
-  }
-  if (prompt === delegated && offered('task')) {
-    return { delta: { tool_calls: [first, second].map((description, index) => ({
-      index, id: `call_task_${turn}_${index}`, type: 'function', function: {
-        name: 'task', arguments: JSON.stringify({ description, prompt: description, agent: 'general' }),
-      },
-    })) }, finish: 'tool_calls' }
-  }
-  if (prompt === connector && offered('cloud_connector_act')) {
-    return toolCall('cloud_connector_act', { name: fakeCapability, schemaDigest: `sha256:${'0'.repeat(64)}`, arguments: { title: issue } })
-  }
-  if (prompt === script && offered('run_script')) return toolCall('run_script', { code: scriptSource })
-}
+const approval = '[data-permission-approval]'
+const tracker = '[data-subagent-tracker-row][data-subagent-session-id]'
 
 export function fixtureOptions(enabled, witness) {
   if (!enabled) return {}
@@ -63,8 +34,10 @@ export function fixtureOptions(enabled, witness) {
         const action = JSON.parse(body.toString('utf8'))
         assert.equal(action.action, 'call')
         assert.equal(action.name, fakeCapability)
-        assert.deepEqual(action.arguments, { title: issue })
+        assert.deepEqual(action.arguments, fixtureArgs)
         assert.equal(action.write, true)
+        assert.match(action.idempotencyKey, /^[a-f0-9]{64}$/)
+        assert.ok(action.approval?.requestId)
         calls.push(action.idempotencyKey)
         response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ outcome: 'completed', text: result }))
       } catch { response.writeHead(500).end() }
@@ -72,124 +45,189 @@ export function fixtureOptions(enabled, witness) {
     server.listen(0, '127.0.0.1')
     await once(server, 'listening')
     witness.connectorCalls = calls
-    return { url: `http://127.0.0.1:${server.address().port}`, close: () => new Promise(resolve => server.close(resolve)) }
+    return { url: `http://127.0.0.1:${server.address().port}`, close: () => new Promise(resolve => {
+      server.close(resolve)
+      server.closeAllConnections()
+    }) }
   } }
 }
 
-export async function runGapSteps({ run, ui, network, witness, turn, idle, mode, showApproval, visible, shown, wait, skip }) {
-  await run(10, async () => {
-    const count = network.sends.length
-    await ui.send(long)
+export async function runGapSteps({ run, ui, network, witness, turn, idle, mode, showApproval, visible, shown, wait, openFixtureChat, skip }) {
+  const pressSend = async (text, shortcut) => {
+    await ui.fill(text)
+    await ui.press(shortcut)
+  }
+  const sessionPath = () => wait('a Cloud conversation URL', async () => {
+    const path = await ui.path()
+    return routePattern.test(path) && path
+  })
+  const proveQueue = async () => {
+    await openFixtureChat('Hosted queue proof')
+    await ui.send('slow 20: Hosted queue parent')
+    const path = await sessionPath()
     await visible('button[aria-label="Stop"]')
-    const names = ['hosted queue first', 'hosted queue second', 'hosted queue last', 'hosted queue remove']
-    await ui.fill(names[0])
-    await ui.press('Enter')
-    const delivery = await wait('a server-backed queue admission or the existing wait notice', async () => {
-      const text = await ui.body()
-      if (network.sends.slice(count).includes('queue')) return 'queue'
-      if (text.includes('Wait for this turn to finish before sending.')) return 'absent'
-      return null
-    }, 3500).catch(() => null)
-    if (delivery !== 'queue') {
-      const retainedDraft = (await ui.query(editor)).some(text => text.includes(names[0]))
-      const localOnly = (await ui.query(queue)).some(text => text.includes(names[0]))
-      if (localOnly) await ui.clickCss(`${queue} button[aria-label="Remove"]`)
-      await ui.click(button('Stop'))
-      await idle()
-      if (delivery === 'absent' || retainedDraft || localOnly) skip('queue and steer')
-      assert.fail('The composer lost a busy message without admitting it to the queue')
+    const messages = ['Hosted queue first', 'Hosted queue second', 'Hosted queue third', 'Hosted queue remove']
+    const baseline = network.sends.length
+    await pressSend(messages[0], 'Enter')
+    const sent = await wait('the first durable queue request', () => network.sends.slice(baseline).includes('queue'), 4_000).catch(() => false)
+    if (!sent && !network.inboxReads()) {
+      const legacy = (await ui.query(queue)).some(text => text.includes(messages[0])) || (await ui.query(editor)).includes(messages[0])
+      if (legacy) skip('queue and steer')
     }
-    for (const name of names.slice(1)) { await ui.fill(name); await ui.press('Enter') }
-    await wait('visible queued items in send order', async () => {
-      const items = await ui.query(queue)
-      return names.every((name, i) => items[i]?.includes(name))
+    assert.ok(sent, 'The busy composer did not submit a durable queue request')
+    for (const text of messages.slice(1)) await pressSend(text, 'Enter')
+    const inOrder = expected => wait(`queued rows in order: ${expected.join(', ')}`, async () => {
+      const entries = await ui.query(queue)
+      return entries.length === expected.length && expected.every((text, i) => entries[i].includes(text))
     })
+    await inOrder(messages)
+    await ui.shot('11-queued-before-reload')
     await ui.reload()
-    await wait('the durable queue after reload', async () => {
-      const items = await ui.query(queue)
-      return names.every((name, i) => items[i]?.includes(name))
-    })
-    const beforeRemoval = await ui.probe(selector => [...document.querySelectorAll(selector)].map(node => node.dataset.queuedItemId), queue)
-    await ui.clickCss(`${queue}[data-queued-item-id=${JSON.stringify(beforeRemoval.at(-1))}] button[aria-label="Remove"]`)
-    await wait('the removed item disappears', async () => !(await ui.query(queue)).some(text => text.includes(names.at(-1))))
-    await ui.fill('hosted steer witness')
-    await ui.press(`${ui.mod}+Enter`)
-    await wait('a native steer while the turn is still active', async () => network.sends.slice(count).includes('steer') && await ui.has('button[aria-label="Stop"]'))
-    await ui.reply('hosted steer witness', 35_000)
-    await ui.reply(`Echo: ${names[2]}`, 35_000)
-    const rows = await ui.query(assistantProse)
-    const position = text => rows.findIndex(row => row.includes(text))
-    assert.ok(position('hosted steer witness') >= 0 && position('hosted steer witness') < position(`Echo: ${names[0]}`))
-    const delivered = names.slice(0, -1).map(name => position(`Echo: ${name}`))
-    assert.ok(delivered.every((index, i) => index >= 0 && (!i || index > delivered[i - 1])))
-    assert.equal(position(`Echo: ${names.at(-1)}`), -1)
+    assert.equal(await ui.path(), path)
+    await inOrder(messages)
+    await ui.shot('11-queued-after-reload')
+    const removedId = await ui.probe(selector => [...document.querySelectorAll(selector)].at(-1)?.dataset.queuedItemId, queue)
+    assert.ok(removedId, 'The last queued message has no Remove action target')
+    await ui.clickCss(`${queue}[data-queued-item-id=${JSON.stringify(removedId)}] button[aria-label="Remove"]`)
+    const delivered = messages.slice(0, -1)
+    await wait('Remove to dismiss only the fourth queued message', async () => !(await ui.query(queue)).some(row => row.includes(messages.at(-1))))
+    await ui.reply(`Echo: ${delivered.at(-1)}`, 35_000)
+    await idle()
+    for (const text of delivered) await ui.reply(`Echo: ${text}`)
+    const turns = await ui.query('[data-message-role="user"]')
+    const positions = delivered.map(text => turns.findIndex(row => row.includes(text)))
+    assert.ok(positions.every((index, i) => index >= 0 && (!i || index > positions[i - 1])), 'The three surviving sends did not run in FIFO order')
+    assert.ok(!turns.some(row => row.includes(messages.at(-1))), 'The removed message ran')
+    await ui.shot('11-queue-delivered')
+  }
+  const proveSteer = async () => {
+    await openFixtureChat('Hosted steering proof')
+    await turn('write /shared/notes.txt with Hosted queue boundary fixture', 'Guest file written.')
+    const steeringStart = network.sends.length
+    await ui.send('Queue proof tool boundary')
+    await visible('button[aria-label="Stop"]')
+    await pressSend('steer marker: Hosted steering correction', `${ui.mod}+Enter`)
+    await wait('the steering request during the active turn', async () =>
+      network.sends.slice(steeringStart).includes('steer') && await ui.has('button[aria-label="Stop"]'), 4_000)
+    await ui.reply('Saw steer: Hosted steering correction', 35_000)
+    await idle()
+  }
+  await run(10, async () => {
+    const failures = []
+    for (const [label, prove] of [['queue', proveQueue], ['steer', proveSteer]]) {
+      try {
+        await prove()
+      } catch (error) {
+        if (error.message === 'queue and steer not available') throw error
+        const shot = await ui.shot(`11-${label}-failed`).catch(() => undefined)
+        failures.push(`${label}: ${error.message}${shot ? ` (${shot})` : ''}`)
+      }
+    }
+    assert.equal(failures.length, 0, failures.join('; '))
+    return 'three queued turns survived reload, ran in order, and the removed fourth did not run; the active turn saw the steering correction'
   })
+
   await run(11, async () => {
-    if (!witness.offered.has('task')) skip('delegation')
-    const parent = await ui.path()
-    await ui.send(delegated)
-    const childRow = '[data-subagent-run][data-subagent-session-id]'
-    const both = () => wait('both child progress rows', async () => {
-      const rows = await ui.query(childRow)
-      return [first, second].every(label => rows.some(row => row.includes(label) && /running|working|in progress/i.test(row)))
-    })
+    assert.ok(witness.offered.size, 'No model tool inventory was observed for feature detection')
+    if (!witness.offered.has('subagent')) skip('delegation')
+    await openFixtureChat('Hosted delegation proof')
+    await ui.send('delegate: run in /shared: sleep 24; printf first-hosted-child | run in /shared: sleep 24; printf second-hosted-child')
+    const parent = await sessionPath()
+    const expand = async () => {
+      await visible('[data-testid="subagent-tracker-toggle"]')
+      if (await ui.has('[data-testid="subagent-tracker-toggle"][aria-expanded="false"]')) await ui.clickCss('[data-testid="subagent-tracker-toggle"]')
+    }
+    const active = `${tracker}[data-subagent-tracker-kind="working"]`
+    const both = async () => {
+      await expand()
+      return wait('both parallel child tasks showing live progress', async () => {
+        const labels = await ui.query(active)
+        return [1, 2].every(index => labels.some(label => label.includes(`Delegated task ${index}`)))
+      })
+    }
     await both()
+    await ui.shot('12-children-before-reload')
     await ui.reload()
     await both()
-    await ui.click(button(`${first}. Open sub-agent chat`))
-    await wait('a child conversation', async () => {
-      const text = await ui.body()
-      return text.includes(first) && /parent|back/i.test(text)
-    })
-    await ui.click(button(/parent (chat|conversation)|back/i))
-    assert.equal(await ui.path(), parent)
-    await ui.click(button(`${first}. Stop sub-agent`))
-    await shown(childRow, 'Stopped')
-    await ui.reply('Parity child tasks finished', 35_000)
+    await ui.shot('12-children-after-reload')
+    const children = await ui.probe(selector => [...document.querySelectorAll(selector)].map(row => ({ id: row.dataset.subagentSessionId, task: row.innerText })), active)
+    const first = children.find(row => row.task.includes('Delegated task 1'))
+    const second = children.find(row => row.task.includes('Delegated task 2'))
+    assert.ok(first?.id && second?.id && first.id !== second.id)
+    const row = id => `${tracker}[data-subagent-session-id=${JSON.stringify(id)}]`
+    await ui.clickCss(`${row(second.id)} [data-subagent-tracker-open]`)
+    await wait('the second child conversation opens', async () => (await ui.path()).endsWith(`/session/${second.id}`))
+    await ui.see('second-hosted-child')
+    await ui.click(button(/^Back to /))
+    await wait('Back returns to the parent conversation', async () => await ui.path() === parent)
+    await expand()
+    await ui.clickCss(`${row(first.id)} [data-subagent-tracker-stop]`)
+    await shown(row(first.id), 'Stopped')
+    assert.ok(!(await ui.query(row(second.id))).some(label => label.includes('Stopped')), 'Stopping one child also stopped its sibling')
+    await ui.reply('second-hosted-child', 35_000)
+    await idle()
+    return 'both child rows survived reload, the second child opened and returned, and only the first child stopped'
   })
+
   await run(12, async () => {
+    assert.ok(witness.offered.size, 'No model tool inventory was observed for feature detection')
     if (!witness.offered.has('cloud_connector_act')) skip('connector write')
+    await openFixtureChat('Hosted connector proof')
     const calls = witness.connectorCalls
-    assert.ok(Array.isArray(calls), 'Refusing to send a connector write without the loopback fake and its call witness')
+    assert.ok(Array.isArray(calls), 'Refusing to send a connector write without the loopback fake')
     const start = calls.length
     const ask = async () => {
-      await ui.send(connector)
+      await ui.send(fixturePrompt)
       await showApproval('create issue', 'account')
       await ui.click(button('Request details'))
-      await showApproval(fakeCapability, JSON.stringify({ title: issue }))
+      await showApproval(fakeCapability, JSON.stringify(fixtureArgs))
     }
     await ask()
     await ui.shot('13-connector-approval')
     await ui.click(button('Deny'))
     await idle()
-    assert.equal(calls.length, start)
+    assert.equal(calls.length, start, 'Deny called the fake connector')
     await ask()
     await ui.click(button('Allow once'))
     await ui.reply(result)
     await idle()
-    assert.equal(calls.length, start + 1)
-    await shown('[data-message-role="assistant"]', result)
+    assert.equal(calls.length, start + 1, 'Allow once did not produce exactly one fake connector call')
+    const replyId = await ui.probe((selector, value) => [...document.querySelectorAll(selector)].findLast(node => node.innerText.includes(value))?.closest('[data-message-id]')?.dataset.messageId, assistantProse, result)
+    assert.ok(replyId, 'No readable assistant result for the connector action')
+    const group = `[class~="group/message-group"]:has([data-message-id=${JSON.stringify(replyId)}])`
+    if (await ui.has(`${group} button[aria-expanded="false"]`)) await ui.clickCss(`${group} button[aria-expanded="false"]`)
+    await wait('a readable create issue activity row', async () => (await ui.query(`${group} [data-text-step], ${group} [data-text-step-row]`)).some(text => /create[ _-]*issue|created.*issue/i.test(text)))
+    return 'Deny made zero calls; Allow once made exactly one loopback write and showed its result'
   })
+
   await run(13, async () => {
+    assert.ok(witness.offered.size, 'No model tool inventory was observed for feature detection')
     if (!witness.offered.has('run_script')) skip('Code Mode')
+    await openFixtureChat('Hosted script proof')
+    await turn('write /shared/script-source.txt with Hosted script input', 'Guest file written.')
     await mode('Auto', 'Ask before actions')
+    const code = 'const source = await tools.read({path:"/shared/script-source.txt"}); await tools.write({path:"/shared/script-output.txt",content:source}); return "Hosted script completed";'
     try {
-      await ui.send(script)
-      await showApproval(scriptSource)
+      await ui.send(`script: ${code}`)
+      await showApproval('Run a script', code)
       await ui.click(button('Allow once'))
-      await showApproval('Write', 'script-parity.txt', 'Script parity content')
+      await showApproval('read', '/shared/script-source.txt')
       await ui.click(button('Allow once'))
-      await showApproval('read', 'script-parity.txt')
+      await showApproval('Write', '/shared/script-output.txt', 'Hosted script input')
+      await ui.shot('14-script-write-approval')
       await ui.click(button('Allow once'))
-      await showApproval('rm -rf /shared/parity-nonexistent', 'OpenWork paused because')
-      const caution = (await ui.query('[data-permission-approval]')).join(' ')
-      assert.match(caution, /paused because[^.]+(?:delet|remov)/i, 'Risky nested shell action must explain its caution')
-      await ui.shot('14-script-caution')
-      await ui.click(button('Deny'))
+      await ui.reply('Hosted script completed')
       await idle()
     } finally {
-      await mode('Ask before actions', 'Auto')
+      if (await ui.has('button[aria-label="Approvals: Ask before actions"]')) await mode('Ask before actions', 'Auto')
     }
-    await turn('read /shared/script-parity.txt', 'Script parity content')
+    await turn('read /shared/script-output.txt', 'Hosted script input')
+    await ui.send('script: try { await tools.shell({cwd:"/shared",command:"chmod -R u+w ."}); } catch { return "Hosted script action declined"; }')
+    await showApproval('chmod -R u+w .', 'OpenWork paused because this can change permissions or ownership broadly')
+    await ui.shot('14-script-caution')
+    await ui.click(button('Deny'))
+    await ui.reply('Hosted script action declined')
+    await idle()
+    return 'script, read, and write needed separate approvals; the risky nested command stated its caution and was denied'
   })
 }
