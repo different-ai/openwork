@@ -27,6 +27,7 @@ test("personal Settings keeps the first draft and returns typing to the composer
   await step("after: keep typing without clicking the composer again", async () => {
     await owner.click({ role: "button", label: "Back to app" });
     await owner.see("composer", { ...wait, editable: true });
+    expect((await app.composer()).draftText).toBe(draft);
     await probe.eventually(async () => (await app.dom("[data-composer-editor]:focus")).elements.length,
       { within: 10_000, label: "The draft has keyboard focus", until: count => count === 1 });
     await owner.press("s");
