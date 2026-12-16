@@ -1754,6 +1754,11 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
     </ComposerSuggestionMenu>
   );
 
+  const hasTaskPickers = Boolean(props.contextControl || props.cloudModelCatalog);
+  const agentLabel = props.selectedAgent?.startsWith(PLUGIN_AGENT_PREFIX)
+    ? plusMenuAgents.find(agent => agent.selected)?.label ?? t("composer.agent_label")
+    : props.agentLabel;
+
   return (
     <DevProfiler id="SessionComposer">
     <div
@@ -1866,9 +1871,8 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
                 {t("composer.escape_to_stop")}
               </div>
             ) : null}
-            <div data-composer-toolbar className={`mt-2 grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-1.5 gap-y-2 @min-[560px]/composer:flex ${props.cloudModelCatalog ? "@min-[430px]/composer:max-lg:flex" : "max-lg:flex"}`}>
-              <div className="contents">
-                <div className="col-start-1 row-start-2 flex shrink-0 items-center gap-1.5">
+            <div data-composer-toolbar className={`mt-2 grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-1.5 gap-y-2 ${hasTaskPickers ? "@min-[430px]/composer:flex" : "@min-[560px]/composer:flex max-lg:flex"}`}>
+              <div className="col-start-1 row-start-2 flex shrink-0 items-center">
                 <input
                   ref={fileInputRef}
                   type="file"
@@ -1927,59 +1931,60 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
                   onQueryChange={setPlusMenuQuery}
                   returnFocus={() => rootRef.current?.querySelector<HTMLElement>("[contenteditable='true']") ?? null}
                 />}
-                {props.runModeControl}
-                </div>
+              </div>
 
-                <div data-composer-settings className="col-span-2 row-start-1 flex min-w-0 flex-wrap items-center gap-1 border-b border-dls-border pb-2 max-lg:flex-1 max-lg:flex-nowrap max-lg:border-0 max-lg:pb-0 @min-[560px]/composer:flex-1 @min-[560px]/composer:border-0 @min-[560px]/composer:pb-0">
-                <div className={showAgentPicker ? "relative min-w-0 max-w-full shrink-0 max-lg:max-w-[40%] max-lg:shrink" : "hidden"}>
-                  <DropdownMenu open={agentMenuOpen} onOpenChange={setAgentMenuOpen}>
-                    <DropdownMenuTrigger
-                      className="flex h-9 max-h-9 max-w-full items-center gap-1 rounded-md px-1.5 text-[12px] font-medium text-gray-10 transition-colors hover:bg-gray-3 hover:text-gray-12"
-                      title={t("composer.agent_label")}
-                    >
-                      <span className="max-w-[140px] truncate">{props.selectedAgent?.startsWith(PLUGIN_AGENT_PREFIX)
-                        ? plusMenuAgents.find(agent => agent.selected)?.label ?? t("composer.agent_label")
-                        : props.agentLabel}</span>
-                      <ChevronDown size={13} />
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent side="top" align="start" sideOffset={8} className="w-64">
-                      <DropdownMenuGroup>
-                        <DropdownMenuLabel>{t("composer.agent_label")}</DropdownMenuLabel>
-                        {plusMenuAgents.map(({ name, label, description }) => (
-                          <DropdownMenuItem key={name ?? ""} title={description} onClick={() => applyAgentSelection(name)}>
-                            <span className="min-w-0 flex-1 truncate">{label}</span>
-                            {props.selectedAgent === name ? <Check aria-hidden="true" /> : null}
-                          </DropdownMenuItem>
-                        ))}
-                      </DropdownMenuGroup>
-                    </DropdownMenuContent>
-                  </DropdownMenu>
-                </div>
+              <div data-composer-settings className={`col-span-2 row-start-1 flex min-w-0 flex-1 flex-wrap items-center gap-1 border-dls-border ${hasTaskPickers ? "@max-[430px]/composer:border-b @max-[430px]/composer:pb-2" : "@max-[560px]/composer:lg:border-b @max-[560px]/composer:lg:pb-2"}`}>
+                <div className="flex min-w-0 items-center gap-1">
+                  {props.runModeControl}
+                  <div className={showAgentPicker ? "relative min-w-0 max-w-[40%]" : "hidden"}>
+                    <DropdownMenu open={agentMenuOpen} onOpenChange={setAgentMenuOpen}>
+                      <DropdownMenuTrigger
+                        className="flex h-9 max-h-9 max-w-full items-center gap-1 rounded-md px-1.5 text-[12px] font-medium text-gray-10 transition-colors hover:bg-gray-3 hover:text-gray-12"
+                        title={agentLabel}
+                      >
+                        <span className="max-w-[140px] truncate">{agentLabel}</span>
+                        <ChevronDown size={13} className="shrink-0" />
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent side="top" align="start" sideOffset={8} className="w-64">
+                        <DropdownMenuGroup>
+                          <DropdownMenuLabel>{t("composer.agent_label")}</DropdownMenuLabel>
+                          {plusMenuAgents.map(({ name, label, description }) => (
+                            <DropdownMenuItem key={name ?? ""} title={description} onClick={() => applyAgentSelection(name)}>
+                              <span className="min-w-0 flex-1 truncate">{label}</span>
+                              {props.selectedAgent === name ? <Check aria-hidden="true" /> : null}
+                            </DropdownMenuItem>
+                          ))}
+                        </DropdownMenuGroup>
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                  </div>
 
-                {!props.registeredSession && <ModelSelect
-                  cloudCatalog={props.cloudModelCatalog}
-                  open={props.modelPickerOpen}
-                  value={props.selectedModel}
-                  hideValue={props.organizationModelsEmpty}
-                  onOpenChange={props.onModelPickerOpenChange}
-                  onChange={(model, variant) => {
-                    if (!props.steering && !props.modelSelectionPending) {
-                      props.onModelChange(model, variant);
-                      if (props.modelRecoveryScope) useModelRecoveryStore.getState().clear(modelRecoveryChatKey(props.modelRecoveryScope, props.sessionId));
-                    }
-                  }}
-                  disabled={props.steering || props.modelSelectionPending}
-                  sessionId={props.sessionId}
-                  openWorkModelsEntitled={props.openWorkModelsEntitled}
-                  openWorkModelsSyncing={props.openWorkModelsSyncing}
-                  fallbackOptions={props.modelOptions}
-                  behaviorValue={props.modelVariant}
-                  behaviorLabel={props.modelVariantLabel}
-                  behaviorOptions={props.modelBehaviorOptions}
-                  onBehaviorChange={(value) => {
-                    if (!props.steering && !props.modelSelectionPending) props.onModelVariantChange(value);
-                  }}
-                />}
+                  {!props.registeredSession && <ModelSelect
+                    cloudCatalog={props.cloudModelCatalog}
+                    open={props.modelPickerOpen}
+                    value={props.selectedModel}
+                    hideValue={props.organizationModelsEmpty}
+                    onOpenChange={props.onModelPickerOpenChange}
+                    onChange={(model, variant) => {
+                      if (!props.steering && !props.modelSelectionPending) {
+                        props.onModelChange(model, variant);
+                        if (props.modelRecoveryScope) useModelRecoveryStore.getState().clear(modelRecoveryChatKey(props.modelRecoveryScope, props.sessionId));
+                      }
+                    }}
+                    disabled={props.steering || props.modelSelectionPending}
+                    sessionId={props.sessionId}
+                    openWorkModelsEntitled={props.openWorkModelsEntitled}
+                    openWorkModelsSyncing={props.openWorkModelsSyncing}
+                    fallbackOptions={props.modelOptions}
+                    behaviorValue={props.modelVariant}
+                    behaviorLabel={props.modelVariantLabel}
+                    behaviorOptions={props.modelBehaviorOptions}
+                    onBehaviorChange={(value) => {
+                      if (!props.steering && !props.modelSelectionPending) props.onModelVariantChange(value);
+                    }}
+                  />}
+                  {props.contextControl}
+                </div>
                 {props.sandboxModeControl}
                 {props.modelUnavailable ? props.onRefreshOrganizationModels ? (
                   <button
@@ -2002,9 +2007,6 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
                     {props.modelUnavailableMessage ?? t("models.model_unavailable_short")}
                   </span>
                 ) : null}
-                {props.contextControl}
-                </div>
-
               </div>
 
               <div data-composer-actions className="col-start-2 row-start-2 ml-auto flex shrink-0 items-center gap-1.5">

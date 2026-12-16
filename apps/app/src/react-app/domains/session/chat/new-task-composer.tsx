@@ -812,7 +812,7 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
   );
 
   return (
-    <div className={inCloud ? "min-w-0 [&_[data-composer-settings]]:flex-wrap" : undefined}>
+    <div className={inCloud ? "min-w-0" : undefined}>
       {fileReview && inCloud ? <ConfirmCloudFiles paths={fileReview.paths} close={() => setFileReview(null)} send={() => {
         setFileReview(null);
         void handleRunTask(fileReview.key);

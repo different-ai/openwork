@@ -26,8 +26,8 @@ export function CloudRunControl({ cloud, available, busy, onChange }: {
   if (!available && !cloud) return null;
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger render={<Button variant="ghost" size="xs" aria-label="Run in" aria-description={label} disabled={busy} className="text-muted-foreground" />}>
-        <Icon aria-hidden="true" />{label}
+      <DropdownMenuTrigger render={<Button variant="ghost" size="xs" aria-label="Run in" aria-description={label} title={label} disabled={busy} className="text-muted-foreground @max-[560px]/composer:size-6 @max-[560px]/composer:px-0" />}>
+        <Icon aria-hidden="true" /><span className="@max-[560px]/composer:sr-only">{label}</span>
       </DropdownMenuTrigger>
       <DropdownMenuContent side="top" className={COMPACT_MENU_CONTENT_CLASS}>
         <DropdownMenuRadioGroup value={cloud ? "cloud" : "device"} onValueChange={value => onChange(value === "cloud")}>
