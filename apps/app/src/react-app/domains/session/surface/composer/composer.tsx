@@ -451,10 +451,14 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
       followUpDefault: current.followUpDefault,
       answeringQuestion: current.answeringQuestion,
     });
+    if (catalogUnavailable && !current.answeringQuestion && (action === "send" || action === "queue" || action === "steer")) {
+      toast.error(catalog.cloudCatalogMessage || "Couldn’t load models. Try again.");
+      return;
+    }
     if (action === "send") void current.onSend();
     else if (action === "steer") void current.onSteer();
     else if (action === "queue") void current.onQueue();
-  }, [dictation, props.childConversation, props.busy, props.disabled, props.editing, props.draft, props.attachments, props.onSend, props.onSteer, props.onQueue, props.submissionPreparing, props.stopping]);
+  }, [catalog, catalogUnavailable, dictation, props.childConversation, props.busy, props.disabled, props.editing, props.draft, props.attachments, props.onSend, props.onSteer, props.onQueue, props.submissionPreparing, props.stopping]);
 
   const showStop = props.busy && !props.editing;
 
