@@ -88,6 +88,10 @@ const digest = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest(
 const unpack = promisify(gunzip)
 const megabytes = (bytes: number) => Math.floor(bytes / (1024 * 1024))
 
+export const missingSandboxFile = () => new ManagedSandboxFailure(409, "file_not_found", "That file is not in the Cloud sandbox.")
+export const sandboxFileTooLarge = (maxBytes: number) => new ManagedSandboxFailure(409, "file_too_large",
+  `This file is too large to open here. Files up to ${megabytes(maxBytes)} MB can be opened.`)
+
 export const manifestKey = (workspace: string) => `${workspace}/manifest.json`
 const archiveKey = (workspace: string, generation: number) => `${workspace}/generation-${generation}.tar.gz`
 
@@ -229,9 +233,6 @@ export function createManagedSandbox(options: ManagedSandboxOptions) {
     if (manifest) await blobs.delete(manifest.archive.key)
   }
 
-  const missingFile = () => new ManagedSandboxFailure(409, "file_not_found", "That file is not in the Cloud sandbox.")
-  const tooLarge = (maxBytes: number) => new ManagedSandboxFailure(409, "file_too_large",
-    `This file is too large to open here. Files up to ${megabytes(maxBytes)} MB can be opened.`)
   const assertWorkspace = (workspace: string) => {
     if (!workspacePattern.test(workspace)) throw new Error("A workspace key is one to four path segments of letters, digits, _ and -.")
   }
@@ -240,8 +241,8 @@ export function createManagedSandbox(options: ManagedSandboxOptions) {
     for (let attempt = 0; attempt < 2; attempt++) {
       const manifest = await readManifest(workspace)
       const entry = manifest?.files.find(file => file.path === name)
-      if (!manifest || !entry) throw missingFile()
-      if (entry.size > maxBytes) throw tooLarge(maxBytes)
+      if (!manifest || !entry) throw missingSandboxFile()
+      if (entry.size > maxBytes) throw sandboxFileTooLarge(maxBytes)
       const archive = await blobs.get(manifest.archive.key)
       if (!archive || digest(archive) !== manifest.archive.sha256) continue
       const tar = await unpack(archive, { maxOutputLength: limits.maxBytes + limits.maxFiles * 4096 + 1024 * 1024 }).catch(() => null)
@@ -263,11 +264,11 @@ export function createManagedSandbox(options: ManagedSandboxOptions) {
       throw new ManagedSandboxFailure(409, "sandbox_unavailable", "The Cloud sandbox could not start, so this file could not be opened.")
     }
     const found = await files.stat(handle, path, transferTimeout).catch(() => null)
-    if (found?.kind !== "file") throw missingFile()
-    if (found.size > maxBytes) throw tooLarge(maxBytes)
+    if (found?.kind !== "file") throw missingSandboxFile()
+    if (found.size > maxBytes) throw sandboxFileTooLarge(maxBytes)
     const bytes = await files.read(handle, path, transferTimeout).catch(() => null)
-    if (!bytes) throw missingFile()
-    if (bytes.byteLength > maxBytes) throw tooLarge(maxBytes)
+    if (!bytes) throw missingSandboxFile()
+    if (bytes.byteLength > maxBytes) throw sandboxFileTooLarge(maxBytes)
     return new Uint8Array(bytes)
   }
 

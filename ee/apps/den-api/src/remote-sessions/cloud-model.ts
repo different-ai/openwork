@@ -2,8 +2,8 @@ import { parseGatewayModelAlias } from "@openwork-ee/gateway-catalog"
 import { cloudChatGatewayAccess, type CloudChatGatewayProtocol } from "../workbot/gateway-model.js"
 import type { CloudActor } from "./cloud-actor.js"
 
-function modelError(status: number, code: string, message: string) {
-  return Response.json({ error: { code, message } }, { status, headers: { "Cache-Control": "no-store" } })
+function modelError(status: number, code: string, message: string, source?: "openwork_gateway") {
+  return Response.json({ error: { code, message, source } }, { status, headers: { "Cache-Control": "no-store" } })
 }
 
 function gatewayFailure(status = 502) {
@@ -100,6 +100,14 @@ export function createCloudChatModelProxy({ modelId, access, fetchGateway }: {
       const contentType = response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase()
       if (!response.ok || !response.body || (contentType !== "application/json" && contentType !== "text/event-stream")) {
         await response.body?.cancel().catch(() => {})
+        if (response.status === 401) {
+          return modelError(401, "provider_authentication_failed",
+            "Choose another model or ask your admin to check the model connection.", "openwork_gateway")
+        }
+        if (response.status === 403) {
+          return modelError(403, "provider_permission_denied",
+            "Choose another model or ask your admin to check access to this model.", "openwork_gateway")
+        }
         if (response.status === 400 || response.status === 413 || response.status === 422) {
           return modelError(response.status, "cloud_model_request_rejected", response.status === 413
             ? "The request is too large for this model. Try a shorter message or fewer attachments."

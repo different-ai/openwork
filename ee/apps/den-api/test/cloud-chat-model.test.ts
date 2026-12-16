@@ -254,8 +254,8 @@ test("a rejected Messages follow-up stays non-retryable without exposing provide
   }
 })
 
-test("managed inference does not expose arbitrary upstream headers, redirects or error bodies", async () => {
-  for (const status of [307, 401, 429, 503]) {
+test("managed inference preserves access refusals and throttling without exposing upstream details", async () => {
+  for (const [status, expected] of [[307, 502], [401, 401], [403, 403], [429, 429], [503, 502]]) {
     const proxy = createCloudChatModelProxy({
       modelId: () => id,
       access: async () => ({ protocol: "openai", apiKey: "fixture-member-key", baseUrl }),
@@ -265,9 +265,14 @@ test("managed inference does not expose arbitrary upstream headers, redirects or
       }),
     })
     const response = await proxy(actor, request())
-    assert.equal(response.status, status === 429 ? 429 : 502)
+    assert.equal(response.status, expected)
     assert.equal(response.headers.get("location"), null)
     assert.equal(response.headers.get("x-upstream"), null)
-    assert.doesNotMatch(await response.text(), /fixture-sensitive/)
+    const payload = await response.json()
+    assert.doesNotMatch(JSON.stringify(payload), /fixture-sensitive/)
+    if (status === 401 || status === 403) {
+      assert.equal(payload.error.code, status === 401 ? "provider_authentication_failed" : "provider_permission_denied")
+      assert.equal(payload.error.source, "openwork_gateway")
+    }
   }
 })
