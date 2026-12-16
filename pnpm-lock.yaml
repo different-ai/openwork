@@ -1193,6 +1193,9 @@ importers:
       hono:
         specifier: 4.13.16
         version: 4.13.16
+      quickjs-wasi:
+        specifier: 3.6.2
+        version: 3.6.2
       zod:
         specifier: ^4.6.6
         version: 4.6.6

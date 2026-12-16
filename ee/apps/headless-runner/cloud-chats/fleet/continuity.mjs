@@ -176,7 +176,7 @@ async function waitForPermission(label) {
 }
 
 try {
-  await copyFile(resolve(bundle, "index.js"), join(tmp.path, "index.js"))
+  for (const file of ["index.js", "quickjs.wasm"]) await copyFile(resolve(bundle, file), join(tmp.path, file))
   await writeFile(join(tmp.path, "wrangler.json"), JSON.stringify(fleetConfig({ OPENWORK_CHAT_ORG_ID: org,
     OPENWORK_CHAT_MODEL_ID: model.id, OPENWORK_CHAT_CELL_TOKEN: token })), { mode: 0o600 })
   const address = new URL(relayOrigin)

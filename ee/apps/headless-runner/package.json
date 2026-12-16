@@ -38,6 +38,7 @@
     "test:saved-files": "tsx --test scripts/saved-file-reading.test.ts"
   },
   "dependencies": {
+    "quickjs-wasi": "3.6.2",
     "@earendil-works/chord": "1.8.0",
     "@earendil-works/pi-ai": "1.8.0",
     "@earendil-works/pi-durable": "1.8.0",
