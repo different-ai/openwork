@@ -3,7 +3,10 @@ title: "Run sandboxes on your own server"
 description: "Set an organization sandbox link or a deployment default for your Differently server."
 ---
 
-A sandbox link tells OpenWork which Differently server, project and template to use when it opens supported sandboxes for your organization. An organization can save one link. Den encrypts the saved project key and never returns it to a browser.
+- **Skip Differently** if you only need Workbot chat and connected apps, such as summarizing a connected inbox. That doesn't require a sandbox. Start with [Set up Workbot on Kubernetes](/self-host/workbot-kubernetes).
+- **Add Differently** if you want supported sandboxes on your own server—for example, for Workbot to operate Chrome rather than use an inbox connector. New Workbot computers on Differently require `workbotDifferently`; other supported runner workloads require `sandboxLink`. Both flags default to off.
+
+Each organization can save one sandbox link with a server, project and template. Den encrypts the project key and never returns it to a browser.
 
 ## What can run there
 
