@@ -164,9 +164,15 @@ export async function runGapSteps({ run, ui, network, witness, turn, idle, mode,
     await ui.clickCss(`${row(first.id)} [data-subagent-tracker-stop]`)
     await shown(row(first.id), 'Stopped')
     assert.ok(!(await ui.query(row(second.id))).some(label => label.includes('Stopped')), 'Stopping one child also stopped its sibling')
-    await ui.reply('second-hosted-child', 60_000)
+    const finished = button(/^Sub-agent finished: Delegated task 2\. Open /)
+    await ui.click(finished, 60_000)
+    await wait('the finished second child conversation opens', async () => (await ui.path()).endsWith(`/session/${second.id}`))
+    await ui.reply('second-hosted-child')
+    await ui.shot('12-finished-child-result')
+    await ui.click(button(/^Back to /))
+    await wait('Back returns from the finished child', async () => await ui.path() === parent)
     await idle()
-    return 'both child rows survived reload, the second child opened and returned, and only the first child stopped'
+    return 'both child rows survived reload; the first stopped and the second finished with a readable result in its own conversation'
   })
 
   await run(12, async () => {
