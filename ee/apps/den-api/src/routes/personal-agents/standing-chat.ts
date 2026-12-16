@@ -218,6 +218,7 @@ export function registerPersonalAgentStandingChatRoutes<T extends RouteContext>(
       request: c.req.raw,
       userId: actor.userId,
       organizationId: actor.organizationId,
+      authTimeMs: c.get("session")?.createdAt?.getTime() ?? null,
       appId,
     })
     if (!opened.ok) {
@@ -250,6 +251,7 @@ export function registerPersonalAgentStandingChatRoutes<T extends RouteContext>(
       request: c.req.raw,
       userId: actor.userId,
       organizationId: actor.organizationId,
+      authTimeMs: c.get("session")?.createdAt?.getTime() ?? null,
       appId,
       name: body.name,
       arguments: body.arguments,

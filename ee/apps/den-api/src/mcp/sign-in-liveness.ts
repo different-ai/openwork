@@ -4,7 +4,7 @@ import { OAuthRefreshTokenTable as refresh } from "@openwork-ee/den-db/schema"
 import { normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import { stripAccessTokenAuthorizationScheme } from "better-auth/oauth2"
 import { decodeJwt } from "jose"
-import { cache } from "../cache.js"
+import { cache, type ActiveSignIn } from "../cache.js"
 import { db } from "../db.js"
 import { isPoppyClientId } from "../poppy/client-profile.js"
 
@@ -14,17 +14,24 @@ export function signInId(authorizationCodeId: string) {
 }
 
 type Identity = { id: string; clientId: string; userId: string }
-type Select = (identity: Identity, primary: boolean) => Promise<boolean>
+type Select = (identity: Identity, primary: boolean) => Promise<ActiveSignIn | null>
 
-const selectLineage: Select = async ({ id, clientId, userId }, primary) => {
-  const [row] = await (primary ? db.$primary : db).select({
-    explicitlyRevoked: sql<number | null>`max(${refresh.revoked} is not null and ${refresh.rotatedAt} is null)`,
-  }).from(refresh).where(and(
+function matchesLineage({ id, clientId, userId }: Identity) {
+  return and(
     eq(refresh.userId, normalizeDenTypeId("user", userId)), eq(refresh.clientId, clientId),
     sql`sha2(concat(${domain}, ${refresh.authorizationCodeId}), 256) = ${id}`,
-  ))
-  const lineageHasRows = row?.explicitlyRevoked != null
-  return lineageHasRows && Number(row.explicitlyRevoked) === 0
+  )
+}
+
+const selectLineage: Select = async (identity, primary) => {
+  const [row] = await (primary ? db.$primary : db).select({
+    explicitlyRevoked: sql<number | null>`max(${refresh.revoked} is not null and ${refresh.rotatedAt} is null)`,
+    authTimeMs: sql<string | number | null>`case when count(${refresh.authTime}) = count(*)
+      then unix_timestamp(min(${refresh.authTime})) * 1000 end`,
+  }).from(refresh).where(matchesLineage(identity))
+  if (row?.explicitlyRevoked == null || Number(row.explicitlyRevoked) !== 0) return null
+  const authTimeMs = Number(row.authTimeMs)
+  return { authTimeMs: Number.isSafeInteger(authTimeMs) && authTimeMs > 0 ? authTimeMs : null }
 }
 
 let select = selectLineage
@@ -34,14 +41,17 @@ export function setMcpSignInLivenessDependenciesForTest(input: { select: Select 
   return () => { select = previous }
 }
 
-export async function getMcpSignInLiveness(identity: Identity) {
+export async function getMcpSignIn(identity: Identity) {
   if (!/^[0-9a-f]{64}$/.test(identity.id) || !identity.clientId) return "missing"
   try {
-    const live = await cache.auth.signIn(identity, async (primaryOnly) =>
-      (!primaryOnly && await select(identity, false)) || await select(identity, true))
-    return live ? "live" : "missing"
-  } catch {
-    console.error("mcp_sign_in_liveness_check_failed")
+    return await cache.auth.signIn(identity, async (primaryOnly) =>
+      (!primaryOnly ? await select(identity, false) : null) ?? await select(identity, true)) ?? "missing"
+  } catch (error) {
+    const cause = error instanceof Error && error.cause instanceof Error ? error.cause : error
+    const code = cause instanceof Error && "code" in cause ? cause.code : undefined
+    const detail = typeof code === "string" && /^[A-Z0-9_]{1,64}$/.test(code) ? code
+      : cause instanceof Error && /^[\w.]{1,64}$/.test(cause.name) ? cause.name : "unknown"
+    console.error("mcp_sign_in_liveness_check_failed", { error: detail })
     return "check_failed"
   }
 }

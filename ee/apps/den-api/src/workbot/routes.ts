@@ -129,6 +129,7 @@ const RUN_TOKEN_WINDOW_MS = 10 * 60_000
 type Principal = { userId: string; organizationId: string }
 type Resolved = {
   principal: Principal
+  authTimeMs?: number | null
   scopes: Set<string>
   user: { id: string; name: string | null; email: string }
   organization: Pick<typeof OrganizationTable.$inferSelect, "id" | "name" | "metadata">
@@ -218,6 +219,7 @@ async function resolve(headers: Headers, workbotPersonOnly = false): Promise<Res
   }
   return {
     principal: { userId, organizationId },
+    authTimeMs: verified.authTimeMs,
     scopes: verified.scopes,
     user: { id: user.id, name: user.name?.trim() || null, email: user.email },
     organization,
@@ -710,7 +712,7 @@ export function registerWorkbotRoutes<T extends { Variables: object }>(app: Hono
         try { normalizeDenTypeId("externalMcpConnection", connectionId) } catch { return c.json({ error: "invalid_request" }, 400) }
       }
       const query = new URLSearchParams({ workbotReturnPath: input.returnPath, workbotRequestId: input.requestId })
-      const headers = new Headers({ accept: "application/json", "x-den-internal-mcp-principal": createInternalMcpPrincipalHeader({ userId: resolved.principal.userId, organizationId: resolved.principal.organizationId, credentialId: resolved.credentialId }) })
+      const headers = new Headers({ accept: "application/json", "x-den-internal-mcp-principal": createInternalMcpPrincipalHeader({ userId: resolved.principal.userId, organizationId: resolved.principal.organizationId, credentialId: resolved.credentialId, authTimeMs: resolved.authTimeMs }) })
       const base = resolvePublicApiBaseUrl(c.req.raw, env.apiPublicUrl)
       const response = await app.fetch(new Request(new URL(`/v1/mcp-connections/${encodeURIComponent(connectionId)}/connect/start?${query}`, c.req.url), { headers }))
       const payload: unknown = await response.json().catch(() => null)
@@ -768,6 +770,7 @@ export function registerWorkbotRoutes<T extends { Variables: object }>(app: Hono
           userId: resolved.principal.userId,
           organizationId: resolved.principal.organizationId,
           credentialId: resolved.credentialId,
+          authTimeMs: resolved.authTimeMs,
         }),
       })
       if (body !== undefined) headers.set("content-type", "application/json")
@@ -800,7 +803,7 @@ export function registerWorkbotRoutes<T extends { Variables: object }>(app: Hono
       if (inner !== "/v1/capabilities/google-workspace/drive-files" && inner !== "/v1/documents/microsoft-365/files" && !editor) return c.json({ error: "not_found" }, 404)
       if (!resolved.scopes.has(DEN_MCP_READ_SCOPE)) return c.json({ error: "insufficient_scope" }, 403)
       const url = new URL(c.req.url)
-      const headers = new Headers({ accept: "application/json", "x-den-internal-mcp-principal": createInternalMcpPrincipalHeader({ userId: resolved.principal.userId, organizationId: resolved.principal.organizationId, credentialId: resolved.credentialId }) })
+      const headers = new Headers({ accept: "application/json", "x-den-internal-mcp-principal": createInternalMcpPrincipalHeader({ userId: resolved.principal.userId, organizationId: resolved.principal.organizationId, credentialId: resolved.credentialId, authTimeMs: resolved.authTimeMs }) })
       const range = editor?.[1] === "content" ? c.req.header("range") : undefined
       if (range) headers.set("range", range)
       const response = await app.fetch(new Request(new URL(`${inner}${url.search}`, "http://den-api.local"), { method: "GET", headers }))

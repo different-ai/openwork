@@ -63,6 +63,7 @@ type InternalMcpPrincipal = {
   expiresAt: number
   credentialId?: string
   agentId?: string
+  authTimeMs?: number | null
 }
 
 type InternalCapabilityConnector = InternalMcpPrincipal & {
@@ -98,13 +99,20 @@ function verifySignature(payload: string, signature: string) {
   return expectedBuffer.length === receivedBuffer.length && timingSafeEqual(expectedBuffer, receivedBuffer)
 }
 
-export function createInternalMcpPrincipalHeader(input: { userId: string; organizationId: string; credentialId?: string | null; agentId?: string | null }) {
+export function createInternalMcpPrincipalHeader(input: {
+  userId: string
+  organizationId: string
+  credentialId?: string | null
+  agentId?: string | null
+  authTimeMs?: number | null
+}) {
   const principal: InternalMcpPrincipal = {
     userId: normalizeDenTypeId("user", input.userId),
     organizationId: normalizeDenTypeId("organization", input.organizationId),
     expiresAt: Date.now() + INTERNAL_MCP_PRINCIPAL_TTL_MS,
     ...(input.credentialId ? { credentialId: input.credentialId } : {}),
     ...(input.agentId ? { agentId: normalizeDenTypeId("personalAgent", input.agentId) } : {}),
+    authTimeMs: input.authTimeMs,
   }
   const payload = Buffer.from(JSON.stringify(principal), "utf8").toString("base64url")
   return `${payload}.${signPrincipalPayload(payload)}`
@@ -142,10 +150,15 @@ export function verifyInternalMcpPrincipalHeader(header: string | null): Interna
     return null
   }
 
-  if (typeof parsed.userId !== "string" || typeof parsed.organizationId !== "string" || typeof parsed.expiresAt !== "number" || parsed.expiresAt < Date.now()) {
+  const now = Date.now()
+  if (typeof parsed.userId !== "string" || typeof parsed.organizationId !== "string" || typeof parsed.expiresAt !== "number" || parsed.expiresAt < now) {
     return null
   }
 
+  const authTimeMs = parsed.authTimeMs
+  if (authTimeMs != null && (!Number.isSafeInteger(authTimeMs) || authTimeMs <= 0 || authTimeMs > now)) {
+    return { ...parsed, authTimeMs: null }
+  }
   return parsed
 }
 
@@ -229,7 +242,7 @@ async function getSessionFromInternalMcpPrincipal(headers: Headers): Promise<(Au
       organizationScopeId: organizationId,
       activeTeamId: null,
       expiresAt: new Date(parsed.expiresAt),
-      createdAt: new Date(),
+      createdAt: new Date(parsed.authTimeMs ?? 0),
       updatedAt: new Date(),
       ipAddress: null,
       userAgent: null,

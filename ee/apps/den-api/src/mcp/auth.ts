@@ -26,8 +26,8 @@ import { DEN_JWT_SIGNING_ALGORITHM, getDenAuthIssuer } from "./jwt-policy.js"
 import { mcpProtectedResourceMetadataUrl, mcpRouteResource, resolveMcpResourceFromRequest, type McpResourceRoute } from "./resource.js"
 import { DEN_MCP_APP_HOST_SCOPE, DEN_MCP_LIBRARY_SCOPE, DEN_MCP_READ_SCOPE, DEN_MCP_REQUESTED_SCOPE, DEN_MCP_WRITE_SCOPE } from "./scopes.js"
 import { getMcpGrantLiveness } from "./grant-liveness.js"
-import { getMcpSignInLiveness } from "./sign-in-liveness.js"
-import { getMcpSessionLiveness } from "./session-liveness.js"
+import { getMcpSignIn } from "./sign-in-liveness.js"
+import { getMcpSession } from "./session-liveness.js"
 import { DEN_MCP_HEADLESS_RUN_CLIENT_ID, DEN_MCP_HEADLESS_RUN_TOKEN_ID_CLAIM, isHeadlessRunMcpToken } from "./headless-run-token.js"
 import { personalAgentChatTurnId } from "./workbot-turn-limits.js"
 export { hasActiveMcpSession } from "./session-liveness.js"
@@ -37,6 +37,7 @@ export type McpPrincipal = {
   organizationId: string
   scopes: Set<string>
   payload: Record<string, unknown>
+  authTimeMs?: number | null
 }
 
 type McpJwtVerifyOptions = Parameters<typeof verifyJwsAccessToken>[1]["verifyOptions"]
@@ -448,6 +449,9 @@ export async function verifyMcpRequest(headers: Headers, optionsInput?: string |
   }
 
   const grantId = readStringClaim(payload, DEN_MCP_GRANT_ID_CLAIM)
+  const sessionId = readStringClaim(payload, "sid")
+  const headless = isHeadlessRunMcpToken(payload, source)
+  let session: Awaited<ReturnType<typeof getMcpSession>> | undefined
   if (grantId) {
     const grantLiveness = await getMcpGrantLiveness(grantId)
     if (grantLiveness === "check_failed") {
@@ -467,8 +471,7 @@ export async function verifyMcpRequest(headers: Headers, optionsInput?: string |
         referenceId,
       }, bearerChallenge({ ...challenge, error: "invalid_token", message }))
     }
-  } else if (!isHeadlessRunMcpToken(payload, source)) {
-    const sessionId = readStringClaim(payload, "sid")
+  } else if (!headless) {
     if (!sessionId) {
       const message = "The MCP bearer token is not tied to an active session."
       return mcpJsonResponse(401, {
@@ -479,8 +482,8 @@ export async function verifyMcpRequest(headers: Headers, optionsInput?: string |
       }, bearerChallenge({ ...challenge, error: "invalid_token", message }))
     }
 
-    const sessionLiveness = await getMcpSessionLiveness(sessionId)
-    if (sessionLiveness === "check_failed") {
+    session = await getMcpSession(sessionId)
+    if (session === "check_failed") {
       return mcpJsonResponse(503, {
         error: "mcp_session_check_unavailable",
         message: "OpenWork could not verify the token session. Retry shortly.",
@@ -488,7 +491,7 @@ export async function verifyMcpRequest(headers: Headers, optionsInput?: string |
       }, undefined, { "retry-after": "10" })
     }
 
-    if (sessionLiveness === "missing") {
+    if (session === "missing") {
       const message = "The MCP bearer token session is missing, expired, or revoked."
       return mcpJsonResponse(401, {
         error: "mcp_session_revoked",
@@ -499,20 +502,21 @@ export async function verifyMcpRequest(headers: Headers, optionsInput?: string |
     }
   }
 
-  if (DEN_MCP_SIGN_IN_ID_CLAIM in payload) {
-    const id = readStringClaim(payload, DEN_MCP_SIGN_IN_ID_CLAIM) ?? ""
-    const clientId = readStringClaim(payload, "client_id") ?? ""
-    const liveness = await getMcpSignInLiveness({ id, clientId, userId })
-    if (liveness === "check_failed") {
-      return mcpJsonResponse(503, {
-        error: "mcp_sign_in_check_unavailable", message: "OpenWork could not verify the token sign-in. Retry shortly.", referenceId,
-      }, undefined, { "retry-after": "10" })
-    }
-    if (liveness === "missing") {
-      const message = "The MCP bearer token sign-in is missing or revoked."
-      return mcpJsonResponse(401, { error: "mcp_sign_in_revoked", oauthError: "invalid_token", message, referenceId },
-        bearerChallenge({ ...challenge, error: "invalid_token", message }))
-    }
+  const signIn = DEN_MCP_SIGN_IN_ID_CLAIM in payload ? {
+    id: readStringClaim(payload, DEN_MCP_SIGN_IN_ID_CLAIM) ?? "",
+    clientId: readStringClaim(payload, "client_id") ?? "",
+    userId,
+  } : null
+  const lineage = signIn ? await getMcpSignIn(signIn) : null
+  if (lineage === "check_failed") {
+    return mcpJsonResponse(503, {
+      error: "mcp_sign_in_check_unavailable", message: "OpenWork could not verify the token sign-in. Retry shortly.", referenceId,
+    }, undefined, { "retry-after": "10" })
+  }
+  if (lineage === "missing") {
+    const message = "The MCP bearer token sign-in is missing or revoked."
+    return mcpJsonResponse(401, { error: "mcp_sign_in_revoked", oauthError: "invalid_token", message, referenceId },
+      bearerChallenge({ ...challenge, error: "invalid_token", message }))
   }
 
   if (!(await hasActiveMcpMembership({ userId, organizationId }))) {
@@ -523,5 +527,18 @@ export async function verifyMcpRequest(headers: Headers, optionsInput?: string |
     })
   }
 
-  return { userId, organizationId, scopes, payload }
+  let authTimeMs: number | null = null
+  if (!headless) {
+    if (session === undefined && sessionId) session = await getMcpSession(sessionId, { renew: false })
+    if (session && typeof session !== "string") {
+      if (session.userId === normalizeDenTypeId("user", userId)) authTimeMs = session.createdAt.getTime()
+    } else if (lineage) {
+      authTimeMs = lineage.authTimeMs
+    } else if (source === "jwt" && typeof payload.auth_time === "number" && Number.isSafeInteger(payload.auth_time)) {
+      authTimeMs = payload.auth_time * 1000
+    }
+  }
+  if (authTimeMs !== null && (!Number.isSafeInteger(authTimeMs) || authTimeMs <= 0 || authTimeMs > Date.now())) authTimeMs = null
+
+  return { userId, organizationId, scopes, payload, authTimeMs }
 }

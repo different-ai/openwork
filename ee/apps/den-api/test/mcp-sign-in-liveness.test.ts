@@ -14,8 +14,9 @@ after(async () => {
   if (readClient && readClient !== client && "getConnection" in readClient) await readClient.end()
 })
 const { cache, setCacheDependenciesForTest } = await import("../src/cache.js")
-const { getMcpSignInLiveness, setMcpSignInLivenessDependenciesForTest, signInId } = await import("../src/mcp/sign-in-liveness.js")
+const { getMcpSignIn, setMcpSignInLivenessDependenciesForTest, signInId } = await import("../src/mcp/sign-in-liveness.js")
 const identity = { id: signInId("example-code-id"), clientId: "https://agent.example/client.json", userId: createDenTypeId("user") }
+const lineage = { authTimeMs: Date.UTC(2026, 0, 1) }
 
 function fakeRedis() {
   const entries = new Map<string, string>()
@@ -29,20 +30,20 @@ function fakeRedis() {
 test("fresh lineage absent from replica is checked on primary; a positive cache entry cannot mask the tombstone", async () => {
   const reads: boolean[] = []
   const restoreRedis = setCacheDependenciesForTest({ redis: fakeRedis() })
-  const restoreSelect = setMcpSignInLivenessDependenciesForTest({ select: async (_, primary) => { reads.push(primary); return primary } })
+  const restoreSelect = setMcpSignInLivenessDependenciesForTest({ select: async (_, primary) => { reads.push(primary); return primary ? lineage : null } })
   try {
-    assert.equal(await getMcpSignInLiveness(identity), "live")
-    assert.equal(await getMcpSignInLiveness(identity), "live")
+    assert.deepEqual(await getMcpSignIn(identity), lineage)
+    assert.deepEqual(await getMcpSignIn(identity), lineage)
     await cache.auth.revokeSignIn(identity.id)
-    assert.equal(await getMcpSignInLiveness(identity), "missing")
+    assert.equal(await getMcpSignIn(identity), "missing")
     assert.deepEqual(reads, [false, true])
   } finally { restoreSelect(); restoreRedis() }
 })
 
 test("a late positive fill after a revoke returns dead and never restores the entry", async () => {
   const restoreRedis = setCacheDependenciesForTest({ redis: fakeRedis() })
-  const restoreSelect = setMcpSignInLivenessDependenciesForTest({ select: async () => { await cache.auth.revokeSignIn(identity.id); return true } })
-  try { assert.equal(await getMcpSignInLiveness(identity), "missing") } finally { restoreSelect(); restoreRedis() }
+  const restoreSelect = setMcpSignInLivenessDependenciesForTest({ select: async () => { await cache.auth.revokeSignIn(identity.id); return lineage } })
+  try { assert.equal(await getMcpSignIn(identity), "missing") } finally { restoreSelect(); restoreRedis() }
 })
 
 test("without Redis each check reads primary; missing and failed checks are distinct", async () => {
@@ -51,11 +52,11 @@ test("without Redis each check reads primary; missing and failed checks are dist
   const restoreSelect = setMcpSignInLivenessDependenciesForTest({ select: async (_, primary) => {
     assert.equal(primary, true)
     if (failed) throw Error("database unavailable")
-    return false
+    return null
   } })
   try {
-    assert.equal(await getMcpSignInLiveness(identity), "missing")
+    assert.equal(await getMcpSignIn(identity), "missing")
     failed = true
-    assert.equal(await getMcpSignInLiveness(identity), "check_failed")
+    assert.equal(await getMcpSignIn(identity), "check_failed")
   } finally { restoreSelect(); restoreRedis() }
 })

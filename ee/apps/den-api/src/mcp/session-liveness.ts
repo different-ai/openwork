@@ -11,7 +11,8 @@ function normalizeMcpSessionId(sessionId: string) {
 }
 
 type NormalizedMcpSessionId = ReturnType<typeof normalizeMcpSessionId>
-type McpSessionSelect = (input: { normalizedSessionId: NormalizedMcpSessionId }) => Promise<readonly { id: NormalizedMcpSessionId }[]>
+type McpSession = { id: NormalizedMcpSessionId; userId: string; createdAt: Date }
+type McpSessionSelect = (input: { normalizedSessionId: NormalizedMcpSessionId; renew: boolean }) => Promise<readonly McpSession[]>
 
 function livenessLogDetails(sessionId: NormalizedMcpSessionId, error: unknown) {
   return {
@@ -20,9 +21,9 @@ function livenessLogDetails(sessionId: NormalizedMcpSessionId, error: unknown) {
   }
 }
 
-const selectActiveMcpSession: McpSessionSelect = async ({ normalizedSessionId }) => {
-  const session = await cache.auth.activeSessionId(normalizedSessionId)
-  return session ? [{ id: session.id }] : []
+const selectActiveMcpSession: McpSessionSelect = async ({ normalizedSessionId, renew }) => {
+  const session = await cache.auth.activeSessionId(normalizedSessionId, renew)
+  return session ? [session] : []
 }
 
 let activeMcpSessionSelect = selectActiveMcpSession
@@ -37,7 +38,7 @@ export function setMcpSessionLivenessDependenciesForTest(input: {
   }
 }
 
-export async function getMcpSessionLiveness(sessionId: string): Promise<McpSessionLiveness> {
+export async function getMcpSession(sessionId: string, { renew = true } = {}): Promise<McpSession | "missing" | "check_failed"> {
   let normalizedSessionId: NormalizedMcpSessionId
   try {
     normalizedSessionId = normalizeMcpSessionId(sessionId)
@@ -46,12 +47,17 @@ export async function getMcpSessionLiveness(sessionId: string): Promise<McpSessi
   }
 
   try {
-    const rows = await activeMcpSessionSelect({ normalizedSessionId })
-    return rows.length > 0 ? "alive" : "missing"
+    const [session] = await activeMcpSessionSelect({ normalizedSessionId, renew })
+    return session ?? "missing"
   } catch (error) {
     console.error("mcp_session_liveness_check_failed", livenessLogDetails(normalizedSessionId, error))
     return "check_failed"
   }
+}
+
+export async function getMcpSessionLiveness(sessionId: string): Promise<McpSessionLiveness> {
+  const session = await getMcpSession(sessionId)
+  return typeof session === "string" ? session : "alive"
 }
 
 export async function hasActiveMcpSession(sessionId: string) {
