@@ -27,7 +27,7 @@ export {
   inferenceGcpServiceAccountSecretSchema as gatewayGcpServiceAccountSecretSchema,
   inferenceOauthTokenSecretSchema as gatewayOauthTokenSecretSchema,
   parseInferenceProviderSecret as parseGatewayProviderSecret,
-} from "./inference.js";
+} from "@openwork/types/den/inference";
 export type {
   InferenceProviderCredentialKind as GatewayProviderCredentialKind,
   InferenceProviderCredentialMode as GatewayProviderCredentialMode,
@@ -256,7 +256,7 @@ export interface GatewayLiteLlmStatus {
   signInCheck?: GatewayLiteLlmSignInCheck | null;
 }
 
-export * from "./gateway-litellm-sign-in.js";
+export * from "@openwork/types/den/gateway-litellm-sign-in";
 
 export interface GatewayLiteLlmSyncResult {
   modelCount: number;
