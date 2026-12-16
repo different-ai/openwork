@@ -52,7 +52,7 @@ Desktop and Cloud share the OpenWork identity and working rules in `packages/typ
 
 `DurableChat` in `ee/apps/headless-runner/cloud-chats/durable-chat.mjs` owns the OpenCode host lifecycle, serializes changes per session and reopens the same stores after a restart. The HTTP adapter does not own the conversation. Each message has an admission receipt and a separate dispatch marker. If a receipt survives without any native evidence, the server checks for pending questions, permissions, suspended work, inbox entries and transcript messages before releasing the chat. It never automatically resends a turn with an uncertain outcome.
 
-Library discovery and reads recheck access, including the manifest of the selected version for supporting files. Connector search and read prompts follow the [chat approval mode](#approvals); neither mode bypasses access checks. Reconnecting the client keeps an outstanding decision; if workerd restarts during a tool call, the SDK can interrupt the action and expire the old approval. The model receives the interruption, not a successful result. A new request that requires approval needs a new decision.
+Library discovery and reads recheck access, including the manifest of the selected version for supporting files. Searching the connector catalog never prompts. Reading data from a connected account follows the [chat approval mode](#approvals); neither mode bypasses access checks. Reconnecting the client keeps an outstanding decision; if workerd restarts during a tool call, the SDK can interrupt the action and expire the old approval. The model receives the interruption, not a successful result. A new request that requires approval needs a new decision.
 
 ![Run in Cloud in the Desktop composer with no Computer selected](./cloud-chats.png)
 
@@ -100,7 +100,7 @@ The Web sidebar uses the Desktop search dialog, navigation controls, account men
 
 **Auto** is the default. Ordinary Computer actions, connector searches and authorized connector reads do not prompt at the chat layer. Eligible connector writes still require one-time approval, and script evaluation can prompt independently. A command that looks risky also pauses in Auto: bulk deletes, discarding uncommitted work, pushing or publishing, administrator rights, sending data to another machine, running a downloaded script, broad permission changes, stopping programs and writing to a device. The pause says why it stopped and shows the whole command. The check matches patterns in the command text; it is a safety net, not the sandbox boundary.
 
-The shield in the composer switches the chat to **Ask before actions**, which pauses before Computer tool calls, connector searches and connector reads. The choice belongs to the chat, survives restarts and does not change the Computer selection or its revision.
+The shield in the composer switches the chat to **Ask before actions**, which pauses before Computer tool calls and connector reads. Looking up available actions, including actions that could make changes, does not run them or require approval. The choice belongs to the chat, survives restarts and does not change the Computer selection or its revision.
 
 ![Auto and Ask before actions in the composer](./approval-modes.png)
 
