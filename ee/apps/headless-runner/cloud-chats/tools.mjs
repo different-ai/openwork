@@ -90,7 +90,6 @@ export function computerPlugin(bindings, runs, { descriptors = [], providers = [
     id: "openwork-chat-computer",
     async setup(ctx) {
       const pending = new Map()
-      let registry
       const configureRegistry = nativeTools => createToolRegistry({
         bindings,
         descriptors: [...computerDescriptors(bindings), ...descriptors],
@@ -129,18 +128,13 @@ export function computerPlugin(bindings, runs, { descriptors = [], providers = [
           if (message.role !== "user" || typeof text !== "string" || !Array.isArray(message.content)) continue
           message.content = [...message.content, { type: "text", text }]
         }
-        if (registry && event.tools) {
-          const tools = registry.list({ sessionID: event.sessionID, rootID: event.sessionID, agent: event.agent, origin: "model" })
-          const names = new Set(tools.map(tool => tool.name))
-          for (const tool of registry.list()) if (!names.has(tool.name)) delete event.tools[tool.name]
-        }
       })
       await ctx.permission.hook("evaluate", event => {
         if (event.effect === "allow" && (event.metadata?.openworkChatComputer === true || pending.has(assertionKey(event)))) event.effect = "ask"
       })
       await ctx.tool.transform(editor => {
         const nativeTools = editor.list()
-        registry = configureRegistry(nativeTools)
+        const registry = configureRegistry(nativeTools)
         for (const tool of nativeTools) {
           if (!isNativeQuestionTool(tool)) editor.remove(tool.id)
         }
