@@ -204,7 +204,8 @@ test("only the member's explicit Cloud chats grant lists and authorizes their re
     assert.deepEqual(await computers(), [])
     assert.equal(field(ok(await begin(), 403), "error"), "computer_not_allowed")
   }
-  await report(cloudGrant)
+  const self = { ...cloudGrant, source: { kind: "computer", id: target.id } } as const
+  await report(self, cloudGrant)
   assert.deepEqual((await visibleAccess()).grants, [{ ...cloudGrant, revokedAt: null }])
   const listed = await computers()
   assert.deepEqual(listed.map(({ id, label, online, kind }) => ({ id, label, online, kind })), [
