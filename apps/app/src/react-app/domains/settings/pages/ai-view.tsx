@@ -18,7 +18,11 @@ import { getSettingsTabLabel } from "../shell/settings-page";
 import { cleanProviderSlug, CredentialHealthStatus, formatGatewayModelPreview, LocalProviderStatus, ProviderList, ProviderMeta, ProviderRow, ProviderStatus, ProviderTile } from "./provider-rows";
 import type { DeviceProviderShareRow } from "../provider-share/device-provider-share";
 
+import { accountMethod, type ProviderAccount } from "@/react-app/infra/provider-accounts";
+
 export type ConnectedProvider = {
+  accounts?: ProviderAccount[];
+  environment?: string;
   id: string;
   name: string;
   source?: "env" | "api" | "config" | "custom";
@@ -153,7 +157,8 @@ export function AiSettingsView(props: AiSettingsViewProps) {
   const rowsBusy = props.busy || props.providerAuthBusy || props.disconnectingProviderId !== null;
   const organizationLabel = props.organizationName || "your organization";
   const shareState = (providerId: string) => props.shareRows?.get(providerId)?.state ?? null;
-  const needsCredentialRecovery = (providerId: string) => providerHealth(providerId) === "rejected"
+  const needsCredentialRecovery = (providerId: string) => (providerHealth(providerId) === "rejected"
+    || !!local.find(provider => provider.id === providerId)?.accounts?.[0]?.needsAuth)
     && props.localProviderStates?.get(providerId) !== "managed_by_organization"
     && props.localProviderStates?.get(providerId) !== "not_on_engine";
 
@@ -217,12 +222,14 @@ export function AiSettingsView(props: AiSettingsViewProps) {
           scope="device"
           tile={<ProviderTile providerId={provider.id} name={provider.name} />}
           name={provider.name}
-          status={<LocalProviderStatus state={props.localProviderStates?.get(provider.id)} organizationName={props.organizationName} credentialHealth={providerHealth(provider.id)} />}
-          meta={<ProviderMeta id={cleanProviderSlug(provider.id)} parts={[deviceSourceLabel(provider.source), shareState(provider.id) === "shared" ? `also available from ${organizationLabel}` : props.organizationProviderIds?.has(provider.id) ? `also available from ${organizationLabel}` : null, needsCredentialRecovery(provider.id) && provider.source === "env" ? "Update the environment credential, then restart the workspace." : null]} />}
-          actions={needsCredentialRecovery(provider.id) && provider.source === "env"
+          status={needsCredentialRecovery(provider.id) && provider.accounts?.[0]?.method === "oauth"
+            ? <ProviderStatus tone="attention">Sign in again</ProviderStatus>
+            : <LocalProviderStatus state={props.localProviderStates?.get(provider.id)} organizationName={props.organizationName} credentialHealth={providerHealth(provider.id)} />}
+          meta={<ProviderMeta id={cleanProviderSlug(provider.id)} parts={[provider.accounts?.[0] ? accountMethod(provider.id, provider.accounts[0]) : deviceSourceLabel(provider.source), shareState(provider.id) === "shared" ? `also available from ${organizationLabel}` : props.organizationProviderIds?.has(provider.id) ? `also available from ${organizationLabel}` : null, needsCredentialRecovery(provider.id) && !provider.accounts?.length && provider.source === "env" ? "Update the environment credential, then restart the workspace." : null]} />}
+          actions={needsCredentialRecovery(provider.id) && !provider.accounts?.length && provider.source === "env"
             ? <span className="text-xs text-muted-foreground" title="Update the environment credential, then restart the workspace.">Update environment</span>
             : needsCredentialRecovery(provider.id)
-            ? <Button variant="outline" disabled={rowsBusy || !ready || locked || !props.onReplaceProviderKey} onClick={() => void props.onReplaceProviderKey?.(provider.id)}>Replace key</Button>
+            ? <Button variant="outline" disabled={rowsBusy || !ready || locked || !props.onReplaceProviderKey} onClick={() => void props.onReplaceProviderKey?.(provider.id)}>{provider.accounts?.[0]?.method === "oauth" ? "Sign in again" : "Replace key"}</Button>
             : <>
               {shareState(provider.id) === "shareable" && props.onShareProvider ? <Button variant="outline" data-testid={`share-provider-${provider.id}`} aria-label={`Share ${provider.name} with ${organizationLabel}`} title={`Share ${provider.name} with ${organizationLabel}`} disabled={rowsBusy} onClick={() => props.onShareProvider?.({ id: provider.id, name: provider.name })}>Share</Button> : null}
               <Button variant="ghost" disabled={rowsBusy || !ready || !props.canDisconnectProvider(provider)} onClick={() => void props.onDisconnectProvider(provider.id)}>{props.disconnectingProviderId === provider.id ? t("settings.disconnecting") : props.canDisconnectProvider(provider) ? t("settings.disconnect") : t("settings.managed_by_env")}</Button>

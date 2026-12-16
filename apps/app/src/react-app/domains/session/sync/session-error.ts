@@ -526,7 +526,7 @@ function withAttachmentRecoveryHint(text: string) {
 
 function withOpenAiTokenRefreshHint(text: string) {
   if (!/Token refresh failed:\s*401/i.test(text)) return text;
-  return "OpenAI couldn’t renew the ChatGPT sign-in for this worker. Retry once. If it happens again, reconnect OpenAI under Connect providers → OpenAI → ChatGPT Pro/Plus.";
+  return "OpenAI couldn’t renew the ChatGPT sign-in for this worker. Retry once. If it happens again, reconnect OpenAI under AI Providers → OpenAI → Sign in with ChatGPT.";
 }
 
 function normalizeSessionError(text: string) {

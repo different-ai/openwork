@@ -1,3 +1,4 @@
+import { disconnectError, ProviderAccessError, refreshDeviceAccounts } from "@/react-app/infra/provider-accounts";
 import { rememberManagedGatewayProviders } from "./managed-gateway-registration";
 import { useSyncExternalStore } from "react";
 import { integrationMethods, legacyProviderMethods, type ProviderAnswers, type ProviderField } from "./provider-methods";
@@ -1508,9 +1509,10 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
     }
 
     if (isOpencodeV2Client(c)) {
-      assertNoClientError(await requireProviderIntegration(c).disconnect({ integrationID: providerId }));
+      const result = await requireProviderIntegration(c).disconnect({ integrationID: providerId });
+      if (result.error !== undefined) throw new ProviderAccessError(disconnectError(result.response.status));
       changed();
-      await getReactQueryClient().invalidateQueries({ queryKey: ["local-provider-engine-states"] });
+      await refreshDeviceAccounts();
       return;
     }
 
@@ -1675,7 +1677,8 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
       if (!isOpenAiProvider) continue;
       merged[id] = providerMethods.filter((method) => {
         if (method.type !== "oauth") return true;
-        if (!isDesktopRuntime()) return native;
+        if (native) return true;
+        if (!isDesktopRuntime()) return false;
         const label = method.label.toLowerCase();
         return !/headless|device/.test(label);
       });
@@ -2226,6 +2229,7 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
         if (workspaceId) useProviderCredentialHealth.getState().changed(workspaceId, resolved);
         reportOAuthConnected(resolved);
         await refreshProviders({ force: true });
+        await refreshDeviceAccounts();
         return { connected: true, message: `${t("status.connected")} ${resolved}` };
       }
       if (resolved.toLowerCase() === DESKTOP_RESTRICTION_OPENCODE_PROVIDER_ID) {
@@ -2299,7 +2303,7 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
       featureAnalytics.providerConnected(providerId, "api_key");
       if (workspaceId) useProviderCredentialHealth.getState().changed(workspaceId, providerId);
       await refreshProviders(isOpencodeV2Client(c) ? { force: true } : { dispose: true });
-      await getReactQueryClient().invalidateQueries({ queryKey: ["local-provider-engine-states"] });
+      await refreshDeviceAccounts();
       return `${t("status.connected")} ${providerId}`;
     } catch (error) {
       const message = describeProviderError(error, t("providers.save_api_key_failed"));

@@ -39,6 +39,7 @@ import {
 import { toast } from "@/components/ui/sonner";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { openDesktopUrl } from "@/app/lib/desktop";
+import { accountMethod, type ProviderAccount } from "@/react-app/infra/provider-accounts";
 import { isDesktopRuntime } from "@/app/utils";
 import { compareProviders } from "@/app/utils/providers";
 import { Button } from "@/components/ui/button";
@@ -101,6 +102,7 @@ export type ProviderAuthModalProps = {
   loading: boolean;
   submitting: boolean;
   error: string | null;
+  accounts?: ReadonlyMap<string, { accounts: ProviderAccount[]; environment?: string }>;
   preferredProviderId?: string | null;
   providers: ProviderAuthProvider[];
   connectedProviderIds: string[];
@@ -246,7 +248,7 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
           }
           if (!isOpenAiProvider(id, provider?.name)) return true;
           if (method.type !== "oauth") return true;
-          return (Boolean(method.methodID) && !isDesktopRuntime()) || !isOpenAiHeadlessMethod(method);
+          return Boolean(method.methodID) || !isOpenAiHeadlessMethod(method);
         });
         if (entryMethods.length === 0) return [];
         return [{
@@ -811,6 +813,7 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
     if (isOpenAiProvider(entry.id, entry.name) && (label.includes("headless") || label.includes("device"))) {
       return "Use OpenAI's device flow when the local browser callback is unreliable.";
     }
+    if (method.methodID === "chatgpt-token-sharing") return "Use your ChatGPT subscription.";
     if (method.type === "oauth") {
       return "Continue in the browser and let OpenWork finish the connection automatically.";
     }
@@ -822,13 +825,43 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
     return "Paste a secret key that OpenWork stores locally on this device.";
   };
 
+  const isFallback = (entry: ProviderAuthEntry, method: ProviderAuthMethod) =>
+    entry.id === "openai" && (method.methodID === "chatgpt-headless"
+      || (method.methodID === "chatgpt-browser" && entry.methods.some(item => item.methodID === "chatgpt-token-sharing")));
+
+  const renderMethod = (method: ProviderAuthMethod) => {
+    const entry = selectedEntry;
+    if (!entry) return null;
+    return (
+      <button
+        key={`${entry.id}-${method.type}-${method.methodIndex ?? method.label}`}
+        type="button"
+        className={`w-full rounded-xl border px-4 py-3.5 text-left transition-all duration-200 disabled:opacity-60 disabled:cursor-not-allowed ${
+          method.type === "oauth"
+            ? "border-indigo-5/40 bg-indigo-3/20 hover:bg-indigo-4/30 shadow-sm"
+            : "border-gray-5/50 bg-gray-2 hover:bg-gray-3/50 shadow-sm"
+        }`}
+        onClick={() => void handleMethodSelect(method)}
+        disabled={actionDisabled}
+      >
+        <div className="text-sm font-medium text-gray-12">{methodLabel(method)}</div>
+        <div className="mt-1 text-xs text-gray-10">{methodDescription(entry, method)}</div>
+      </button>
+    );
+  };
+
   const searchText = searchQuery.trim().toLowerCase();
   const showIncludedAuto = !props.hideOpenWorkModelsDeviceRow && Boolean(props.openWorkModelsState || props.connectedProviderIds.includes("openwork-free"))
     && (!searchText || "openwork models auto free".includes(searchText));
   const showRetiredZen = showsRetiredOpencodeZen({ providerIds: entries.map((entry) => entry.id), query: searchText });
 
   const entrySubtitle = (entry: ProviderAuthEntry) => {
-    if (entry.connected) return entry.methods.some((method) => method.type === "oauth") ? "Signed in on this device" : "API key on this device";
+    if (entry.connected) {
+      const access = props.accounts?.get(entry.id);
+      const active = access?.accounts[0];
+      if (active) return active.needsAuth ? "Connection needs attention" : accountMethod(entry.id, active);
+      return access?.environment ? "Environment credential" : "Configured on this device";
+    }
     const oauth = entry.methods.some((method) => method.type === "oauth");
     const apiKey = entry.methods.some((method) => method.type === "api");
     const external = entry.methods.some((method) => method.type === "external");
@@ -988,22 +1021,13 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
                     </Button>
                   </div>
                   <div className="grid gap-2">
-                    {selectedEntry.methods.map((method) => (
-                      <button
-                        key={`${selectedEntry.id}-${method.type}-${method.methodIndex ?? method.label}`}
-                        type="button"
-                        className={`w-full rounded-xl border px-4 py-3.5 text-left transition-all duration-200 disabled:opacity-60 disabled:cursor-not-allowed ${
-                          method.type === "oauth"
-                            ? "border-indigo-5/40 bg-indigo-3/20 hover:bg-indigo-4/30 shadow-sm"
-                            : "border-gray-5/50 bg-gray-2 hover:bg-gray-3/50 shadow-sm"
-                        }`}
-                        onClick={() => void handleMethodSelect(method)}
-                        disabled={actionDisabled}
-                      >
-                        <div className="text-sm font-medium text-gray-12">{methodLabel(method)}</div>
-                        <div className="mt-1 text-xs text-gray-10">{methodDescription(selectedEntry, method)}</div>
-                      </button>
-                    ))}
+                    {selectedEntry.methods.filter(method => !isFallback(selectedEntry, method)).map(renderMethod)}
+                    {selectedEntry.methods.some(method => isFallback(selectedEntry, method)) && (
+                      <details className="text-sm">
+                        <summary className="cursor-pointer py-2 text-muted-foreground">Having trouble signing in?</summary>
+                        <div className="grid gap-2">{selectedEntry.methods.filter(method => isFallback(selectedEntry, method)).map(renderMethod)}</div>
+                      </details>
+                    )}
                   </div>
                 </div>
               ) : null}

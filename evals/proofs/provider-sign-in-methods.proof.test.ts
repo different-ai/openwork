@@ -32,6 +32,13 @@ test("a workspace owner can choose how to connect OpenAI on this device", async 
     const chatgpt = buttons.some(label => /ChatGPT/i.test(label));
     evidence.recordAssertionEvidence("OpenAI offers both ways to connect", buttons.filter(label => /API key|ChatGPT/i.test(label)).join(" · "), key && chatgpt);
     expect(key && chatgpt).toBe(true);
+    await user.see({ text: "Sign in with ChatGPT" });
+    await user.screenshot();
+  });
+
+  await step("after: a device code is available when browser sign-in fails", async () => {
+    await user.click({ text: "Having trouble signing in?" });
+    await user.see({ text: "Codex device code (legacy)" });
     await user.screenshot();
   });
 });

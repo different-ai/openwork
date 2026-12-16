@@ -12,6 +12,7 @@ import {
 } from "@/app/lib/claude-agent";
 import { t } from "@/i18n";
 import type { AiSettingsViewProps, ConnectedProvider } from "./ai-view";
+import { accountMethod, ProviderAccessError } from "@/react-app/infra/provider-accounts";
 import { ProviderList } from "./provider-rows";
 
 export function ProviderActions({ label, children, disabled }: { label: string; children: ReactNode; disabled?: boolean }) {
@@ -79,7 +80,7 @@ export function PersonalProviders({
 }) {
   const [removing, setRemoving] = useState<ConnectedProvider | null>(null);
   const [pending, setPending] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const [failure, setFailure] = useState("");
   const busy = pending || settings.busy || settings.providerAuthBusy || settings.disconnectingProviderId !== null;
   const ready = settings.providerLoadState.status === "ready";
   const claude = claudeAgentConnected(settings.claudeAgent);
@@ -88,9 +89,12 @@ export function PersonalProviders({
   const state = (provider: ConnectedProvider) => {
     const engine = settings.localProviderStates?.get(provider.id);
     if (engine === "managed_by_organization") return "Managed by your organization";
-    if (engine === "not_on_engine") return "Unavailable on this device";
+    if (engine === "not_on_engine") return "Unavailable on this device · Saved key";
+    const active = provider.accounts?.[0];
+    if (active?.method === "oauth") return rejected(provider.id) ? "Sign-in needs attention" : accountMethod(provider.id, active);
     if (rejected(provider.id))
-      return provider.source === "env" ? "Update the environment key and restart" : "Key not accepted";
+      return !active && provider.source === "env" ? "Update the environment key and restart" : "Key not accepted";
+    if (active?.method === "key") return "API key saved on this device";
     if (provider.source === "env") return t("settings.managed_by_env");
     if (provider.source === "api") return "API key saved on this device";
     return "Configured on this device";
@@ -110,7 +114,7 @@ export function PersonalProviders({
           <DropdownMenuItem
             variant="destructive"
             onClick={() => {
-              setFailed(false);
+              setFailure("");
               setRemoving(provider);
             }}
           >
@@ -159,14 +163,14 @@ export function PersonalProviders({
             state={state(provider)}
             testId={`local-provider-${provider.id}`}
           >
-            {rejected(provider.id) && provider.source !== "env" && settings.onReplaceProviderKey ? (
+            {rejected(provider.id) && (!!provider.accounts?.length || provider.source !== "env") && settings.onReplaceProviderKey ? (
               <Button
                 size="sm"
                 variant="outline"
                 disabled={busy || !ready || !settings.canAddProviders}
                 onClick={() => void settings.onReplaceProviderKey?.(provider.id)}
               >
-                Replace key
+                {provider.accounts?.[0]?.method === "oauth" ? "Sign in again" : "Replace key"}
               </Button>
             ) : null}
             {menu(provider)}
@@ -194,9 +198,11 @@ export function PersonalProviders({
         <DialogContent showCloseButton={!pending}>
           <DialogTitle>Disconnect {removing?.name}?</DialogTitle>
           <DialogDescription>
-            This removes your personal connection from this device. Team connections won’t change.
+            {removing && settings.localProviderStates?.get(removing.id) === "not_on_engine"
+              ? "This provider is unavailable. Remove its saved key from this device?"
+              : "This removes your personal connection from this device. Team connections won’t change."}
           </DialogDescription>
-          {failed ? <p role="alert">Couldn’t disconnect this provider. Try again.</p> : null}
+          {failure ? <p role="alert">{failure}</p> : null}
           <DialogFooter>
             <Button variant="ghost" disabled={pending} onClick={() => setRemoving(null)}>
               Cancel
@@ -210,8 +216,8 @@ export function PersonalProviders({
                 try {
                   await settings.onDisconnectProvider(removing.id);
                   setRemoving(null);
-                } catch {
-                  setFailed(true);
+                } catch (error) {
+                  setFailure(error instanceof ProviderAccessError ? error.message : "Couldn’t confirm removal. Refresh the provider list and try again.");
                 } finally {
                   setPending(false);
                 }
