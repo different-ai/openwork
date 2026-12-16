@@ -274,6 +274,8 @@ jobs:
           HEADLESS_HOT_LIMIT_BYTES: ${{ vars.HEADLESS_HOT_LIMIT_BYTES }}
           HEADLESS_SEGMENT_TARGET_BYTES: ${{ vars.HEADLESS_SEGMENT_TARGET_BYTES }}
           HEADLESS_LARGE_BODY_BYTES: ${{ vars.HEADLESS_LARGE_BODY_BYTES }}
+          # Lifecycle trace (TRACE.md): a plain variable for the same reason. Unset keeps CELLD_RUNNER_VARS (default off).
+          HEADLESS_TRACE: ${{ vars.HEADLESS_TRACE }}
         run: |
           set -euo pipefail
           umask 077
@@ -306,16 +308,21 @@ jobs:
           if [ -n "${HEADLESS_SEGMENTS:-}" ] && [ "$HEADLESS_SEGMENTS" != "on" ] && [ "$HEADLESS_SEGMENTS" != "off" ]; then
             echo "::error::HEADLESS_SEGMENTS must be on or off"; exit 1
           fi
+          if [ -n "${HEADLESS_TRACE:-}" ] && [ "$HEADLESS_TRACE" != "on" ] && [ "$HEADLESS_TRACE" != "off" ]; then
+            echo "::error::HEADLESS_TRACE must be on or off"; exit 1
+          fi
           for name in HEADLESS_HOT_LIMIT_BYTES HEADLESS_SEGMENT_TARGET_BYTES HEADLESS_LARGE_BODY_BYTES; do
             value="${!name:-}"
             if [ -n "$value" ] && ! [[ "$value" =~ ^[0-9]+$ ]]; then echo "::error::$name must be a whole number of bytes"; exit 1; fi
           done
           jq --arg segments "${HEADLESS_SEGMENTS:-}" --arg hot "${HEADLESS_HOT_LIMIT_BYTES:-}" \
-            --arg target "${HEADLESS_SEGMENT_TARGET_BYTES:-}" --arg body "${HEADLESS_LARGE_BODY_BYTES:-}" '
+            --arg target "${HEADLESS_SEGMENT_TARGET_BYTES:-}" --arg body "${HEADLESS_LARGE_BODY_BYTES:-}" \
+            --arg trace "${HEADLESS_TRACE:-}" '
             . + (if $segments != "" then { HEADLESS_SEGMENTS: $segments } else {} end)
               + (if $hot != "" then { HEADLESS_HOT_LIMIT_BYTES: $hot } else {} end)
               + (if $target != "" then { HEADLESS_SEGMENT_TARGET_BYTES: $target } else {} end)
               + (if $body != "" then { HEADLESS_LARGE_BODY_BYTES: $body } else {} end)
+              + (if $trace != "" then { HEADLESS_TRACE: $trace } else {} end)
           ' "$RUNNER_TEMP/vars.json" > "$RUNNER_TEMP/vars.merged.json"
           mv "$RUNNER_TEMP/vars.merged.json" "$RUNNER_TEMP/vars.json"
           # What the bundle is configured with, without any value: every value above is masked, so settings are named,
@@ -323,7 +330,7 @@ jobs:
           echo "Runner settings in the bundle: $(jq -r 'keys | join(", ")' "$RUNNER_TEMP/vars.json")"
           jq -r '
             def state(k): if (.[k] // "") == "" or .[k] == "off" then "disabled" else "enabled" end;
-            "computer: \(state("HEADLESS_COMPUTER")); saved files: \(state("HEADLESS_FILES")); error reporting: \(state("HEADLESS_SENTRY_DSN")); self-resume: \(if (.HEADLESS_DEN_API_URL and .HEADLESS_DEN_CALLBACK_TOKEN and .HEADLESS_GRANT_KEY) then "enabled" else "disabled" end); sealing: \(state("HEADLESS_SEGMENTS"))"
+            "computer: \(state("HEADLESS_COMPUTER")); saved files: \(state("HEADLESS_FILES")); error reporting: \(state("HEADLESS_SENTRY_DSN")); self-resume: \(if (.HEADLESS_DEN_API_URL and .HEADLESS_DEN_CALLBACK_TOKEN and .HEADLESS_GRANT_KEY) then "enabled" else "disabled" end); sealing: \(state("HEADLESS_SEGMENTS")); lifecycle trace: \(state("HEADLESS_TRACE"))"
           ' "$RUNNER_TEMP/vars.json"
           cd ee/apps/headless-runner
           pnpm exec tsx scripts/celld-bundle.ts "$RUNNER_TEMP/celld" "$RUNNER_TEMP/vars.json"

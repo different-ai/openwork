@@ -8,6 +8,10 @@ what was started and never answered?**
 It is off by default. `HEADLESS_TRACE=on` turns it on for a runner; `off` is the kill switch. With it off the runner
 writes no events, observes no model requests, and the read route answers `404 trace_not_enabled`.
 
+In production it is a plain variable of the `celld-production` environment, `HEADLESS_TRACE`, which the deploy workflow
+merges over `CELLD_RUNNER_VARS`. Change it, then run the workflow: a settings change is a new bundle, so cells switch
+to it. The deploy log says `lifecycle trace: enabled` or `disabled`.
+
 | Setting | Default | Meaning |
 |---|---|---|
 | `HEADLESS_TRACE` | `off` | `on` journals turns handled by this runner |
