@@ -10,6 +10,23 @@ import { loadSandboxImageSdk, sandboxImagePin } from "../src/packaged-sandbox-as
 import { computersFixture } from "./fixtures/computers.js";
 import { fakeIncomingDen, incomingAssignment, incomingCredential } from "./fixtures/incoming-computers.js";
 
+test.skipIf(process.env.MICROSANDBOX_LIVE !== "1")("Cloud workspace survives sandbox replacement without mounting personal folders or another account's files", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "incoming-workspace-")));
+  const sandbox = createIncomingSandbox(computersFixture(root), { admit: async () => true });
+  const key = "a".repeat(64);
+  const signal = new AbortController().signal;
+  const path = "/shared/draft.txt";
+  try {
+    await writeFile(join(root, "private.txt"), "private");
+    await sandbox.run({ tool: "write", input: { path, content: "saved draft" } }, [], signal, key);
+    await sandbox.stop();
+    const isolated = await sandbox.run({ tool: "shell", input: { cwd: "/shared", command: `test ! -e draft.txt && test ! -e ${shellQuote(join(root, "private.txt"))}` } }, [], signal, "b".repeat(64));
+    expect(isolated.metadata.exitCode).toBe(0);
+    const saved = await sandbox.run({ tool: "read", input: { path } }, [], signal, key);
+    expect(saved.content[0]?.text).toContain("saved draft");
+  } finally { await sandbox.close(); await rm(root, { recursive: true, force: true }); }
+}, 90_000);
+
 test.skipIf(process.env.MICROSANDBOX_LIVE !== "1")("incoming work stays within the real microVM's read-only and editable mounts", async () => {
   const { reference, manifestDigest } = sandboxImagePin();
   const image = await (await loadSandboxImageSdk()).Image.get(reference).catch(() => null);

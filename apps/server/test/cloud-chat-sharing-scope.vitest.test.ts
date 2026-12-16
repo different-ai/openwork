@@ -46,7 +46,9 @@ test("only the verified origin, org, member and runner that opted in can see or 
       return accessVerified ? Response.json({ organizationAllows: true, choice: "allow", grants: [oldRevocation] }) : new Response(null, { status: 503 });
     },
   });
-  const grants = (includeCloud: boolean) => (includeCloud ? requested.sources : settings.sources).map(source => ({ source, folders: [], writableFolders: [] }));
+  const grants = (includeCloud: boolean) => (includeCloud ? requested.sources : settings.sources).map(source => source === cloud
+    ? { source, folders: ["/shared"], writableFolders: ["/shared"] }
+    : { source, folders: [], writableFolders: [] });
   async function checkReport(includeCloud: boolean) {
     await vi.waitFor(() => expect(reports.at(-1)).toEqual({ choice: "allow", grants: grants(includeCloud) }));
   }
