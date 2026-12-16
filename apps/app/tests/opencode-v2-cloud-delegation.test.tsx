@@ -2,6 +2,8 @@ import { afterEach, expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { cloudPermissionChildId } from "../src/react-app/domains/session/sync/cloud-delegation-permission";
 import { interruptSessionTurn } from "../src/app/lib/opencode-interruption";
+import { restoreUndeliveredInput } from "../src/react-app/domains/session/sync/durable-inbox";
+import { getComposerDraft, useComposerStateStore } from "../src/react-app/domains/session/surface/composer-state-store";
 import { createClientV2, setV2ExternalEngine } from "../src/app/lib/opencode-v2-adapter";
 import { PermissionApprovalPanel } from "../src/react-app/domains/session/chat/permission-approval-modal";
 import { useSessionActivityStore } from "../src/react-app/domains/session/status/session-activity-store";
@@ -39,6 +41,8 @@ function fixture({ cloud = true, events = [], validChild = true, state = "runnin
   cloud?: boolean; events?: object[]; validChild?: boolean; state?: "running" | "completed" | "error" | "cancelled";
 } = {}) {
   const requests: string[] = [];
+  const interruptBodies: unknown[] = [];
+  let parentInbox = [{ id: "msg_queued", type: "user", payload: { text: "Continue tomorrow" } }];
   let running = state === "running";
   const transport: typeof fetch = async (source, init) => {
     const request = new Request(source, init);
@@ -62,16 +66,24 @@ function fixture({ cloud = true, events = [], validChild = true, state = "runnin
     if (path === "/api/experimental/job/job_child/cancel") return cloud ? new Response(null, { status: 404 }) : new Response(null, { status: 204 });
     if (path === `/api/session/${parent}/permission`) return json([approval]);
     if (path === `/api/session/${parent}/permission/${approval.id}/reply`) return new Response(null, { status: 204 });
+    if (path === `/api/session/${parent}/inbox`) return json(parentInbox);
     if (path === `/api/session/${child}/interrupt` || path === `/api/session/${parent}/interrupt`) {
+      const body = await request.json();
+      interruptBodies.push(body);
       running = false;
+      if (path === `/api/session/${parent}/interrupt` && Array.isArray(body.withdrawInboxIds)) {
+        const withdrawnInboxIds = parentInbox.map(({ id }) => id).filter(id => body.withdrawInboxIds.includes(id));
+        parentInbox = parentInbox.filter(({ id }) => !withdrawnInboxIds.includes(id));
+        return Response.json({ interrupted: true, withdrawnInboxIds });
+      }
       return json({ interrupted: true });
     }
     return new Response(null, { status: 404 });
   };
-  if (cloud) setV2ExternalEngine({ matches: base => base === cloudBase, fetchFor: () => transport });
+  if (cloud) setV2ExternalEngine({ matches: base => base === cloudBase, fetchFor: () => transport, operationsFor: () => ({ durableInbox: true }) });
   else globalThis.fetch = transport;
   const connect = () => createClientV2(cloud ? cloudBase : nativeBase, directory, {});
-  return { client: connect(), connect, requests };
+  return { client: connect(), connect, requests, interruptBodies, parentInbox: () => [...parentInbox] };
 }
 
 async function translated(client: ReturnType<typeof createClientV2>) {
@@ -174,14 +186,16 @@ test.each([["completed", "finished"], ["error", "failed"], ["cancelled", "stoppe
   },
 );
 
-test("a job stop verifies the current Cloud child and interrupts only that child", async () => {
-  const { client, requests } = fixture();
+test("a job stop verifies the current Cloud child and leaves the parent queue untouched", async () => {
+  const { client, requests, interruptBodies, parentInbox } = fixture();
   expect((await client.cancelRunningJob(parent, job.id)).error).toBeUndefined();
   expect(requests).toEqual([
     "GET /api/experimental/job?status=running&sessionID=ses_parent",
     "GET /api/session?parentID=ses_parent&limit=100",
     "POST /api/session/ses_child/interrupt",
   ]);
+  expect(interruptBodies).toEqual([{}]);
+  expect(parentInbox().map(({ id }) => id)).toEqual(["msg_queued"]);
   expect((await client.listRunningJobs(parent)).data).toEqual([]);
 });
 
@@ -199,6 +213,25 @@ test("Cloud whole-turn stop delegates the tree to one root interrupt and does no
   });
   expect(stopped).toBe(1);
   expect(requests.filter(request => request.startsWith("POST") || request.includes("/inbox"))).toEqual(["POST /api/session/ses_parent/interrupt"]);
+});
+
+test("stopping the delegating parent restores its confirmed queue to the composer with no child request", async () => {
+  const { client, requests, interruptBodies, parentInbox } = fixture();
+  const composer = useComposerStateStore.getState();
+  composer.setDraft(parent, "Already drafting");
+  try {
+    await interruptSessionTurn(cloudBase, client, parent, directory, {
+      durableInbox: { restore: items => restoreUndeliveredInput(parent, "fixture-owner", items) },
+    });
+    expect(interruptBodies).toEqual([{ withdrawInboxIds: ["msg_queued"] }]);
+    expect(requests.filter(request => request.startsWith("POST") || request.includes("/inbox"))).toEqual([
+      "GET /api/session/ses_parent/inbox", "POST /api/session/ses_parent/interrupt",
+    ]);
+    expect(parentInbox()).toEqual([]);
+    expect(getComposerDraft(useComposerStateStore.getState(), parent)).toBe("Already drafting\n\nContinue tomorrow");
+  } finally {
+    composer.clearSession(parent);
+  }
 });
 
 test("child approval is attributed from its real id but read and answered in the root", async () => {

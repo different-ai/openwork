@@ -197,7 +197,7 @@ import {
   type ComposerSessionState,
   useComposerStateStore,
 } from "./composer-state-store";
-import { deleteInboxItem, refreshDurableInbox, inboxComposerItems, restoreUndeliveredInput, useDurableInbox, verifyPromptAdmission, withdrawDurableInbox, type DurablePrompt } from "../sync/durable-inbox";
+import { deleteInboxItem, refreshDurableInbox, inboxComposerItems, restoreUndeliveredInput, useDurableInbox, verifyPromptAdmission, type DurablePrompt } from "../sync/durable-inbox";
 import { ActivityLayoutContext, MessageList, NO_RECEIPTS } from "@/components/chat/message-list";
 import { MessageListProvider, type DispatchAction } from "@/components/chat/message-list-provider";
 import { createPortableReplyCopyAdapter } from "./message-copy-actions";
@@ -2182,17 +2182,6 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       setError(null);
       restoreStoppedQueue(props.sessionId);
       let inboxWithdrawFailed = false;
-      let admissionUnknown = phase.kind === "admission_unknown";
-      if (inboxClient) {
-        try {
-          await withdrawDurableInbox(inboxClient, props.sessionId, (input) => {
-            if (phase.kind === "admission_unknown" && input.some(({ id }) => id === phase.messageID)) admissionUnknown = false;
-            restoreUndeliveredInput(props.sessionId, sessionOwner, input, activeSessionOwnerRef.current === sessionOwner);
-          });
-        } catch {
-          inboxWithdrawFailed = true;
-        }
-      }
       const autoSend = consumeComposerAutoSendPayload(props.sessionId, sessionOwner);
       if (autoSend) useComposerStateStore.setState((state) => ({ failedDrafts: {
         ...state.failedDrafts,
@@ -2203,8 +2192,12 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       await withTaskTurnInterruption(props.opencodeBaseUrl, props.sessionId, "stopped", () =>
         interruptSessionTurn(props.opencodeBaseUrl, stopClient, props.sessionId,
           props.workspaceRoot.trim() || undefined, {
-            admissionUnknown,
+            admissionUnknown: phase.kind === "admission_unknown",
             admissionMessageID: phase.kind === "admission_unknown" ? phase.messageID : undefined,
+            durableInbox: inboxClient ? {
+              restore: (input) => restoreUndeliveredInput(props.sessionId, sessionOwner, input, activeSessionOwnerRef.current === sessionOwner),
+              onIncomplete: () => { inboxWithdrawFailed = true; },
+            } : undefined,
             onStopped: () => dispatchQueuedDrain(props.sessionId, { type: "stop_confirmed" }),
             onStoppedQuestions: (sessionID, rejected, pending, snapshotStartedAt) => settleStoppedSessionQuestions(props.workspaceId, sessionID, rejected, pending, snapshotStartedAt),
             restoreUndeliveredInput: inboxClient ? undefined : (input) => restoreUndeliveredInput(props.sessionId, sessionOwner, input),

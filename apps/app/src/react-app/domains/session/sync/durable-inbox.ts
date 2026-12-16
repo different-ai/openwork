@@ -72,21 +72,3 @@ export async function deleteInboxItem(client: OpencodeV2Client, sessionId: strin
   if (result.error !== undefined) unwrap(result);
   return true;
 }
-
-export async function withdrawDurableInbox(
-  client: OpencodeV2Client,
-  sessionId: string,
-  restore: (input: UndeliveredInput[]) => void,
-) {
-  const listed = await client.listUndeliveredInput(sessionId);
-  if (listed.response?.status === 404) return;
-  const input = unwrap(listed);
-  const withdrawn: UndeliveredInput[] = [];
-  try {
-    for (const item of input) {
-      if (await deleteInboxItem(client, sessionId, item.id)) withdrawn.push(item);
-    }
-  } finally {
-    if (withdrawn.length) restore(withdrawn);
-  }
-}

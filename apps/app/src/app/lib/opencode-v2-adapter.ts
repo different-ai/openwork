@@ -2425,6 +2425,7 @@ export type V2ExternalPromptInput = {
 
 export type V2ExternalEngineOperations = {
   durableInbox?: boolean;
+  archivedSessions?: "separate";
   create?: (input: V2ExternalCreateInput) => Promise<V2ExternalSession>;
   prompt?: (input: V2ExternalPromptInput) => Promise<void | { status: 202 }>;
   remove?: (sessionID: string, signal?: AbortSignal) => Promise<void>;
@@ -2888,6 +2889,7 @@ export function createClientV2(
   };
 
   const archiveSupported = (): Promise<boolean> => {
+    if (externalOperations?.archivedSessions === "separate") return Promise.resolve(true);
     const known = engineArchiveSupport.get(baseUrl);
     if (known) return known;
     const forget = () => { engineArchiveSupport.delete(baseUrl); return false; };
@@ -3021,14 +3023,34 @@ export function createClientV2(
     return result.response.ok ? successfulResult(result, true) : failedResult(result);
   };
 
+  const interruptRequest = (sessionID: string, body: { withdrawInboxIds?: string[] }, options?: RequestOptions) =>
+    request("POST", `/api/session/${encodeURIComponent(sessionID)}/interrupt`, body, options?.signal);
+
+  const interruptWithInbox = async (sessionID: string, ids: string[], options?: RequestOptions): Promise<FieldsResult<{ withdrawnInboxIds?: string[] }>> => {
+    if (!durableInbox) return unsupportedResult(baseUrl, "session.interrupt.inbox");
+    const result = await interruptRequest(sessionID, { withdrawInboxIds: ids }, options);
+    if (!result.response.ok) return failedResult(result);
+    const data = responseData(result.payload);
+    const invalid = () => failedResult<{ withdrawnInboxIds?: string[] }>({ ...result, payload: { name: "InvalidV2InterruptResponse" } });
+    if (!isRecord(data) || typeof data.interrupted !== "boolean") return invalid();
+    const withdrawn = data.withdrawnInboxIds;
+    if (withdrawn === undefined) return successfulResult(result, {});
+    if (!Array.isArray(withdrawn) || new Set(withdrawn).size !== withdrawn.length) return invalid();
+    const matched = ids.filter(id => withdrawn.includes(id));
+    return matched.length === withdrawn.length ? successfulResult(result, { withdrawnInboxIds: matched }) : invalid();
+  };
+
   const session = {
     list: async (
-      parameters: DirectoryParameters & { limit?: number; cursor?: string } = {},
+      parameters: DirectoryParameters & { limit?: number; cursor?: string; archived?: boolean } = {},
       options?: RequestOptions,
     ): Promise<FieldsResult<Session[]> & { nextCursor?: string | null }> => {
       const query = new URLSearchParams();
       if (parameters.limit !== undefined) query.set("limit", String(parameters.limit));
       if (parameters.cursor !== undefined) query.set("cursor", parameters.cursor);
+      if (externalOperations?.archivedSessions === "separate" && parameters.archived !== undefined && !parameters.cursor) {
+        query.set("archived", String(parameters.archived));
+      }
       const suffix = query.size ? `?${query.toString()}` : "";
       const [result, showArchived] = await Promise.all([
         request("GET", `/api/session${suffix}`, undefined, options?.signal),
@@ -3281,12 +3303,7 @@ export function createClientV2(
       parameters: SessionParameters,
       options?: RequestOptions,
     ): Promise<FieldsResult<boolean>> => {
-      const result = await request(
-        "POST",
-        `/api/session/${encodeURIComponent(parameters.sessionID)}/interrupt`,
-        {},
-        options?.signal,
-      );
+      const result = await interruptRequest(parameters.sessionID, {}, options);
       if (!result.response.ok) return failedResult(result);
       const data = responseData(result.payload);
       if (!isRecord(data) || typeof data.interrupted !== "boolean") {
@@ -3818,7 +3835,9 @@ export function createClientV2(
     removeBackgroundShell,
     listUndeliveredInput,
     cancelUndeliveredInput,
+    interruptWithInbox,
     durableInbox,
+    archivedSessions: externalOperations?.archivedSessions,
     generateWithSmallModel,
     generateFromSession,
     sessionRunEnd,
