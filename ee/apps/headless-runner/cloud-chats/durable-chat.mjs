@@ -93,7 +93,7 @@ export class DurableChat {
       const runs = createRunStore(storage, resolved)
       const live = createLiveReplies()
       const catalog = await hostCatalog(storage, this.env, resolved)
-      const plugins = [computerPlugin(bindings, runs, { codeMode: { wasm: this.env.OPENWORK_CHAT_SCRIPT_VM, storage } })]
+      const plugins = [computerPlugin(bindings, runs, { codeMode: { wasm: globalThis[Symbol.for("openwork.cell.wasm.OPENWORK_CHAT_SCRIPT_VM")], storage } })]
       if (this.env.OPENWORK_CHAT_DEN_URL) plugins.push(connectorPlugin(this.env, resolved))
       plugins.push(chatChangePlugin(this.env, resolved, live))
       if (catalog) plugins.push(skillPlugin(this.env, resolved), durableContextPlugin())

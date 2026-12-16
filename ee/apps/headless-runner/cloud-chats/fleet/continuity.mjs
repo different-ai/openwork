@@ -60,6 +60,7 @@ const relay = callbackRelay({ origin: "http://127.0.0.1", token: callback, org, 
     if (route === "GET /catalog") return Response.json({ modelId: model.id, models: [model] })
     if (route === "GET /context") return Response.json({ context: "" })
     if (route === "GET /computers") return Response.json({ computers: [] })
+    if (route === "POST /changed") return new Response(null, { status: 204 })
     const input = await new Response(init.body).json()
     if (route === "POST /mcp") {
       dispatches.push(input)

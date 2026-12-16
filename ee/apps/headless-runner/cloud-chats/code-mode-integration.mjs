@@ -62,7 +62,7 @@ return "combined";`
     assert.ok(data.length <= 1)
     return data.find(item => !seen.has(item.id))
   })
-  const answer = async (item, reply) => requireStatus(await request("POST", `${approvalRoute(chat.sessionId)}/${item.id}/reply`, { reply }), 200, "answer approval")
+  const answer = async (item, decision) => requireStatus(await request("POST", `${approvalRoute(chat.sessionId)}/${item.id}/reply`, { decision }), 204, "answer approval")
 
   await selection("ask")
   const asked = await send(action)

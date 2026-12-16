@@ -79,7 +79,6 @@ function worker(bundle, service, indexPath) {
     if (typeof value !== "string") throw new Error(`var ${name} must be text`)
     bind(name, `text = ${quote(value)}`)
   }
-  for (const [name, file] of wasmModules(bundle)) bind(name, `wasmModule = embed ${quote(join(dirname(indexPath), file))}`)
   fields(bundle.durable_objects ?? {}, "durable_objects", ["bindings"])
   for (const binding of array(bundle.durable_objects?.bindings ?? [], "durable_objects.bindings")) {
     fields(binding, "Durable Object binding", ["name", "class_name"])
@@ -88,11 +87,16 @@ function worker(bundle, service, indexPath) {
   }
   const namespaces = Array.from(classes, ([name, sql]) => `(className = ${quote(name)}, uniqueKey = ${quote(celldNamespaceKey(bundle.name, name))}, enableSql = ${sql})`)
   const bootstrap = "import { createRequire } from 'node:module'; globalThis.require = createRequire('/index.js');"
-  const entry = `import './require.mjs'; export { ${["default", ...classes.keys()].join(", ")} } from './index.js';`
+  const wasm = wasmModules(bundle)
+  const entry = ["import './require.mjs';", ...wasm.map(([name, file], index) =>
+    `import wasm${index} from './${file}'; Object.defineProperty(globalThis, Symbol.for('openwork.cell.wasm.${name}'), {value: wasm${index}});`),
+    `export { ${["default", ...classes.keys()].join(", ")} } from './index.js';`].join(" ")
+  const wasmParts = [...new Set(wasm.map(([, file]) => file))].map(file =>
+    `, (name = ${quote(file)}, wasm = embed ${quote(join(dirname(indexPath), file))})`).join("")
   return `(name = ${quote(service)}, worker = (
       modules = [(name = "entry.mjs", esModule = ${quote(entry)}),
                  (name = "require.mjs", esModule = ${quote(bootstrap)}),
-                 (name = "index.js", esModule = embed ${quote(indexPath)})],
+                 (name = "index.js", esModule = embed ${quote(indexPath)})${wasmParts}],
       compatibilityDate = ${quote(bundle.compatibility_date)}, compatibilityFlags = [${flags.join(", ")}],
       bindings = [${bindings.join(",\n        ")}],
       durableObjectNamespaces = [${namespaces.join(", ")}],
