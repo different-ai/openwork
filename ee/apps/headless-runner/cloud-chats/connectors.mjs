@@ -171,7 +171,7 @@ export function connectorDescriptors(env, owner, storage, fetcher = globalThis.f
   }
 
   const descriptor = (name, description, input, effect, mode) => ({
-    name, description, input, permission, effect, target: "connector", approval: "always",
+    name, description, input, permission, effect, target: "connector",
     describe: call => describe(prepare(mode, call)),
     execute: async (call, context) => {
       const wire = prepare(mode, call)

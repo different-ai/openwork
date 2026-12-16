@@ -137,8 +137,8 @@ async function stop() {
   await exit
 }
 
-const request = (route, body) => fetch(`http://127.0.0.1:${port}${route}`, {
-  method: body === undefined ? "GET" : "POST", redirect: "manual", signal: AbortSignal.timeout(5_000),
+const request = (route, body, method = body === undefined ? "GET" : "POST") => fetch(`http://127.0.0.1:${port}${route}`, {
+  method, redirect: "manual", signal: AbortSignal.timeout(5_000),
   // Every request uses a fresh connection; native permission lifetime is not HTTP connection lifetime.
   headers: { connection: "close", "x-openwork-chat-owner": owner, authorization: `Bearer ${token}`, "content-type": "application/json" },
   body: body === undefined ? undefined : JSON.stringify(body),
@@ -186,6 +186,9 @@ try {
   await boot()
   const created = await json("/api/session", { id: sessionId, title: "Connector continuity fixture", model: { providerID: "openwork", id: model.id } })
   assert.equal(created.data.id, sessionId)
+  const mode = await request(`/binding/${sessionId}`, { computerId: null, revision: null, approval: "ask" }, "PUT")
+  assert.equal(mode.status, 200)
+  assert.equal((await mode.json()).approval, "ask")
   const expectedDispatches = []
   let consumedReply
   for (turn of turns) {

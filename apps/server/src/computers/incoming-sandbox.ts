@@ -87,7 +87,9 @@ export function createIncomingSandbox(config: ServerConfig, deps: {
           const image = await prepareSandboxGuestImage(await loadSandboxImageSdk());
           const adapter = "@openwork/sandbox-microsandbox";
           const { createMicrosandboxProvider }: typeof import("@openwork/sandbox-microsandbox") = await import(adapter);
-          provider = createMicrosandboxProvider({ image, mounts, network: { egress: "none" } });
+          provider = createMicrosandboxProvider({ image, mounts, network: workspaceKey
+            ? { egress: "allow-list", domains: ["github.com", "codeload.github.com", "api.github.com", "raw.githubusercontent.com", "dl-cdn.alpinelinux.org"] }
+            : { egress: "none" } });
         }
         step = "start";
         signal.throwIfAborted();
