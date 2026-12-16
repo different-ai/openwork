@@ -2528,3 +2528,28 @@ it("device in-app mode does not let an unactivated install check, download, or i
     await rm(fixture.tempDir, { recursive: true, force: true });
   }
 });
+
+it("isolates retry progress and records only numeric download diagnostics", async () => {
+  const { handlers, updater, listeners, tempDir } = await registerFakeUpdaterIpc({ version: "0.17.1", platform: "win32" });
+  try {
+    await handlers.get("openwork:updater:check")(null, "stable");
+    let count = 0;
+    updater.downloadUpdate = async () => {
+      if (!count++) listeners.get("download-progress")({ transferred: 512 });
+      throw Object.assign(new Error("failed"), { statusCode: 503 });
+    };
+    const download = handlers.get("openwork:updater:download");
+    const first = await download();
+    const next = await download();
+    assert.equal(first.telemetry.transferred, 512);
+    assert.equal(next.telemetry.transferred, 0);
+    const events = [];
+    const analytics = createUpdateAnalytics(() => undefined, (_, props) => events.push(props));
+    analytics.failed("0.17.0", "download", analytics.attempt("manual"), next);
+    assert.equal(events[0].retry_index, 1);
+    assert.equal(events[0].http_status, 503);
+    assert.equal(events[0].bytes_transferred, 0);
+  } finally {
+    await rm(tempDir, { recursive: true, force: true });
+  }
+});

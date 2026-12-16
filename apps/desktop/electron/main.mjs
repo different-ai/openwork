@@ -1977,7 +1977,7 @@ function assertOpenworkServerReady(info) {
   return info;
 }
 
-async function bootRuntimeForSelectedWorkspace() {
+async function bootRuntimeForSelectedWorkspace(attempt) {
   if (typeof process.env.OPENWORK_EVAL_FATAL_DESKTOP_BOOTSTRAP_FAILURE === "string") {
     throw new Error(process.env.OPENWORK_EVAL_FATAL_DESKTOP_BOOTSTRAP_FAILURE);
   }
@@ -1998,6 +1998,7 @@ async function bootRuntimeForSelectedWorkspace() {
   }
   if (!workspacePaths.includes(workspaceRoot)) workspacePaths.unshift(workspaceRoot);
 
+  attempt.failureReason = "engine_start_failed";
   let bootWorkspace = workspace;
   let bootWorkspaceRoot = workspaceRoot;
   let engine;
@@ -2037,12 +2038,14 @@ async function bootRuntimeForSelectedWorkspace() {
       watchedId: String(fallback.id ?? ""),
     }).catch(() => undefined);
   }
+  attempt.failureReason = "server_start_failed";
   const openworkServer = assertOpenworkServerReady(await runtimeManager.openworkServerInfo());
   return { ok: true, skipped: false, engine, openworkServer, workspaceId: bootWorkspace.id ?? null };
 }
 
 function startRuntimeBootstrap() {
-  runtimeBootstrapPromise = withStartupPhase("runtime.start", bootRuntimeForSelectedWorkspace).catch(async (error) => {
+  const attempt = { failureReason: "workspace_bootstrap_failed" };
+  runtimeBootstrapPromise = withStartupPhase("runtime.start", () => bootRuntimeForSelectedWorkspace(attempt)).catch(async (error) => {
     // Startup diagnostics only carry "engine_failed"; Sentry gets the real
     // error, with the member's workspace folders redacted.
     const list = await workspaceStore.readWorkspaceState().catch(() => null);
@@ -2051,6 +2054,7 @@ function startRuntimeBootstrap() {
       .filter(Boolean);
     captureStartupException(error, { surface: "desktop-boot", route: "runtime.start" }, { workspacePaths });
     return {
+      failureReason: attempt.failureReason,
       ok: false,
       error: error instanceof Error ? error.message : String(error),
     };

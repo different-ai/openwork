@@ -142,9 +142,7 @@ import { getSessionActivityStatusLabel, useSessionActivityStore, type SessionAct
 import { PermissionApprovalPanel } from "@/react-app/domains/session/chat/permission-approval-modal";
 import { ComputerRequestPanel } from "@/react-app/domains/session/computer/computer-request-panel";
 import { PrivateValueKeysPill } from "@/react-app/domains/session/computer/private-value-keys-pill";
-import { PrivateValueReceiptList } from "@/react-app/domains/session/computer/private-value-receipts";
-import { usePrivateValueChat } from "@/react-app/domains/session/computer/private-value-chat";
-import { compactActivityLayout, staysInThread } from "./compact-activity";
+import { compactActivityLayout } from "./compact-activity";
 import { clearPrivateInput, useComputerRequest, useComputerStore } from "@/react-app/domains/session/computer/computer-store";
 import { QuestionPanel } from "@/react-app/domains/session/modals/question-modal";
 import { AgentFormCard } from "@/react-app/domains/session/modals/agent-form-card";
@@ -198,7 +196,7 @@ import {
   useComposerStateStore,
 } from "./composer-state-store";
 import { deleteInboxItem, refreshDurableInbox, inboxComposerItems, restoreUndeliveredInput, useDurableInbox, verifyPromptAdmission, type DurablePrompt } from "../sync/durable-inbox";
-import { ActivityLayoutContext, MessageList, NO_RECEIPTS } from "@/components/chat/message-list";
+import { ActivityLayoutContext, MessageList } from "@/components/chat/message-list";
 import { MessageListProvider, type DispatchAction } from "@/components/chat/message-list-provider";
 import { createPortableReplyCopyAdapter } from "./message-copy-actions";
 import { NoCreatedSkillSharing, type CreatedSkillSharingProviderProps } from "@/react-app/kernel/created-skill-sharing";
@@ -1341,9 +1339,6 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     props.onOpenTarget?.(target, { ...options, sessionTargets: sessionFileEvidence }, props.sessionId);
   }, [props.onOpenTarget, props.sessionId, sessionFileEvidence]);
   const compactActivity = useDesktopFeature("compactChatActivity");
-  const privateChat = usePrivateValueChat(props.sessionId).data;
-  const receipts = privateChat?.enabled ? privateChat.receipts : NO_RECEIPTS;
-  const threadReceipts = useMemo(() => receipts.filter(staysInThread), [receipts]);
   const unifiedFileActionsEnabled = useDesktopFeature("unifiedFileActions");
   const officeVisualReview = useOfficeVisualReview();
   const deliveryTracker = useMemo(createMarkdownDeliveryTracker, [sessionOwner, props.client?.baseUrl, props.openworkToken]);
@@ -3379,7 +3374,6 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
                         <SandboxActivityContext.Provider value={sandboxActivity}>
                         <ActivityLayoutContext.Provider value={compactActivity ? compactActivityLayout : null}>
                         <MessageList
-                          activityReceipts={compactActivity ? receipts : undefined}
                           messageIdReplacements={pendingReconciliation.messageIdReplacements}
                           viewport={messageViewport}
                           messages={visibleMessages}
@@ -3401,7 +3395,6 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
                 </OpenTargetProvider>
               </DevProfiler>
               <extensions.TranscriptFooter sessionId={props.sessionId} />
-              {!compactActivity && threadReceipts.length > 0 && <PrivateValueReceiptList sessionId={props.sessionId} receipts={threadReceipts} />}
               </>
             )}
             </SessionHistoryBoundary>

@@ -3,7 +3,6 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import type { ComputerRequest, PrivateValueChatState, PrivateValueDecision, PrivateValueFill, PrivateValueReceipt } from "@openwork/types/desktop-ipc"
 import { ComputerRequestPanel } from "../src/react-app/domains/session/computer/computer-request-panel"
 import { PrivateValueKeysPill } from "../src/react-app/domains/session/computer/private-value-keys-pill"
-import { PrivateValueReceipts } from "../src/react-app/domains/session/computer/private-value-receipts"
 import "../src/app/index.css"
 
 const state = new URLSearchParams(location.search).get("state") ?? "first"
@@ -15,6 +14,7 @@ const place = state === "request" || state === "page" ? "api.example.com" : stat
 const names = state === "many" ? ["DEPLOY_TOKEN", "BUILD_TOKEN", "PUBLISH_KEY", "REPORT_KEY"] : state === "paste" ? ["DEPLOY_TOKEN", "BUILD_TOKEN"] : ["DEPLOY_TOKEN"]
 const fills: PrivateValueFill[] = names.map((name, index) => {
   const field = state === "page" ? "password" : state === "request" ? "header Authorization" : `$${name}`
+  if (state === "page") return { field: "text", ask: "Verification code" }
   if (state === "paste" && index === 1) return { field, ask: "Build token" }
   if (state === "paste") return { field, command: ["bw", "get", "password", "deploy"], needs: "BW_SESSION" }
   return { field, command: ["op", "read", `op://Engineering/Deploy/${name.toLowerCase()}`] }
@@ -54,7 +54,7 @@ let chat: PrivateValueChatState = {
     { id: "report", secret: "REPORT_KEY", place: "api.example.com", by: "Engineering", uses: 1, scope: "organization", stoppable: false },
   ] : [],
   handsOff: state === "pill-locked" ? { on: false, available: false, lockedReason: "Everyone at Acme asks you every time." } : { on: false, available: true },
-  receipts: state === "receipts" ? trail : [],
+  receipts: state === "receipts" || state === "pill" ? trail : [],
 }
 async function invoke(command: string, ...args: unknown[]) {
   if (command === "computerPrivateValueChat") return chat
@@ -82,7 +82,6 @@ if (trigger) {
 createRoot(root).render(<QueryClientProvider client={new QueryClient()}>
   <main className="min-h-screen bg-background px-4 text-foreground" style={{ paddingTop: state.startsWith("pill") ? "65vh" : "22vh" }}>
     <div className="mx-auto w-full" style={{ maxWidth: 760 }}>
-      <PrivateValueReceipts sessionId={sessionId} />
       {!state.startsWith("pill") && state !== "receipts" && <ComputerRequestPanel sessionId={sessionId} request={request} />}
       <div className="pt-3"><PrivateValueKeysPill sessionId={sessionId} /></div>
     </div>
