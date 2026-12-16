@@ -1,20 +1,27 @@
 #!/usr/bin/env node
-import { writeFile } from 'node:fs/promises'
+import { lstat, open, unlink } from 'node:fs/promises'
 import * as http from 'node:http'
 import * as https from 'node:https'
 import { resolve } from 'node:path'
+import { monitorEventLoopDelay } from 'node:perf_hooks'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
 
 const profiles = { smoke: 5, 100: 100, 250: 250, 500: 500, 1000: 1000 }
 const apiEveryMs = 1_000
 const sseEveryMs = 5_000
-const launchGraceMs = 250
+const launchGraceMs = 750
+const burstBatchActors = 16
+const burstSpacingMs = 6
+const lagResolutionMs = 10
+const lagBudgetMs = 50
+const probePaths = new Set(['/health', '/ready', '/api/health'])
 const maxFrameChars = 256 * 1024
 const transportCodes = new Set(['EACCES', 'EADDRNOTAVAIL', 'EAI_AGAIN', 'ECONNREFUSED', 'ECONNRESET', 'EHOSTUNREACH', 'EMFILE', 'ENETUNREACH', 'ENFILE', 'ENOBUFS', 'ENOTFOUND', 'EPIPE', 'ETIMEDOUT'])
 const usage = `Usage: node run-rehearsal.mjs [--profile smoke|100|250|500|1000]
   --target-api ORIGIN --target-web ORIGIN --sse-path /synthetic-stream
-  --confirm-non-production   Required for any external-target run
-  --api-path /ready         Optional read-only API workload path
+  --confirm-non-production-host HOSTNAME   Repeat once per distinct API/Web hostname
+  --api-path /read-only-path                 Required for external runs; no probe paths
   --duration-sec N --users N --stall-threshold-ms N --request-timeout-ms N
   --out-json FILE --out-md FILE
   --self-test                Uses only an embedded loopback mock; no target flags`
@@ -37,8 +44,9 @@ function route(value) {
 
 function parseArgs(args) {
   const flags = new Map()
-  const toggles = new Set(['help', 'self-test', 'confirm-non-production'])
-  const values = new Set(['profile', 'target-api', 'target-web', 'sse-path', 'api-path', 'duration-sec', 'users', 'stall-threshold-ms', 'request-timeout-ms', 'out-json', 'out-md'])
+  const confirmations = []
+  const toggles = new Set(['help', 'self-test'])
+  const values = new Set(['profile', 'target-api', 'target-web', 'sse-path', 'api-path', 'duration-sec', 'users', 'stall-threshold-ms', 'request-timeout-ms', 'out-json', 'out-md', 'confirm-non-production-host'])
   for (let i = 0; i < args.length; i++) {
     const key = args[i].startsWith('--') ? args[i].slice(2) : ''
     if (flags.has(key) || (!toggles.has(key) && !values.has(key))) throw new Error('Unknown or repeated option; see --help')
@@ -46,7 +54,8 @@ function parseArgs(args) {
     else {
       const value = args[++i]
       if (!value || value.startsWith('--')) throw new Error(`Missing value for --${key}`)
-      flags.set(key, value)
+      if (key === 'confirm-non-production-host') confirmations.push(value)
+      else flags.set(key, value)
     }
   }
   if (flags.has('help')) return { help: true }
@@ -61,10 +70,24 @@ function parseArgs(args) {
     }
     return value
   }
-  if (selfTest && ['target-api', 'target-web', 'sse-path', 'api-path'].some((key) => flags.has(key))) {
-    throw new Error('--self-test cannot be combined with target or path overrides')
+  if (selfTest && (confirmations.length || ['target-api', 'target-web', 'sse-path', 'api-path'].some((key) => flags.has(key)))) {
+    throw new Error('--self-test cannot be combined with target, confirmation or path overrides')
   }
-  if (!selfTest && !flags.has('confirm-non-production')) throw new Error('External runs require --confirm-non-production')
+  if (!selfTest && !confirmations.length) throw new Error('External runs require --confirm-non-production-host')
+  const targetApi = selfTest ? null : origin(flags.get('target-api'))
+  const targetWeb = selfTest ? null : origin(flags.get('target-web'))
+  if (!selfTest) {
+    const hosts = new Set([new URL(targetApi).hostname, new URL(targetWeb).hostname])
+    if (confirmations.length !== hosts.size || new Set(confirmations).size !== hosts.size || confirmations.some((host) => !hosts.has(host))) {
+      throw new Error('Repeat --confirm-non-production-host with the exact hostname of each distinct target (no scheme or port)')
+    }
+    if (!flags.has('api-path')) throw new Error('External runs require an approved read-only --api-path')
+  }
+  const apiPath = selfTest ? '/work' : route(flags.get('api-path'))
+  const ssePath = selfTest ? '/stream' : route(flags.get('sse-path'))
+  if ([apiPath, ssePath].some((path) => probePaths.has(path.toLowerCase().replace(/\/{2,}/g, '/').replace(/\/$/, '')))) {
+    throw new Error('Health and readiness probe paths are reserved for baseline checks')
+  }
   const outJson = resolve(flags.get('out-json') ?? 'rehearsal.json')
   const outMd = resolve(flags.get('out-md') ?? 'rehearsal.md')
   if (outJson === outMd) throw new Error('JSON and Markdown output paths must be different')
@@ -73,10 +96,7 @@ function parseArgs(args) {
     durationSec: integer('duration-sec', selfTest ? 1 : 30, 900),
     stallThresholdMs: integer('stall-threshold-ms', 2_000, 120_000),
     requestTimeoutMs: integer('request-timeout-ms', 10_000, 120_000),
-    targetApi: selfTest ? null : origin(flags.get('target-api')),
-    targetWeb: selfTest ? null : origin(flags.get('target-web')),
-    ssePath: selfTest ? '/stream' : route(flags.get('sse-path')),
-    apiPath: route(flags.get('api-path') ?? '/ready'), outJson, outMd,
+    targetApi, targetWeb, ssePath, apiPath, outJson, outMd,
   }
 }
 
@@ -137,7 +157,7 @@ function attempt(url, kind, config, agents) {
       if (opened) config.onStreamClose()
       if (!response?.complete) request?.destroy()
       settle({
-        outcome, status, transportError, acceptToHeadersMs: headersAt === undefined ? undefined : headersAt - started,
+        outcome, status, transportError, headersMs: headersAt === undefined ? undefined : headersAt - started,
         headersToFirstSemanticChunkMs: firstAt === undefined ? undefined : firstAt - headersAt,
         maxInterChunkGapMs: maxGap,
         maxPostHeaderIdleMs: opened ? Math.max(maxGap ?? 0, firstAt === undefined ? 0 : firstAt - headersAt, now - (lastAt ?? headersAt)) : undefined,
@@ -221,7 +241,7 @@ const ratio = (numerator, denominator) => ({
   state: denominator ? 'observed' : 'no_data',
 })
 const outcomes = ['normal', 'premature_eof', 'idle_stall', 'timeout', 'http_error']
-const timings = ['acceptToHeadersMs', 'headersToFirstSemanticChunkMs', 'maxInterChunkGapMs', 'maxPostHeaderIdleMs']
+const semanticTimings = ['headersToFirstSemanticChunkMs', 'maxInterChunkGapMs', 'maxPostHeaderIdleMs']
 
 function quantiles(samples) {
   samples.sort((a, b) => a - b)
@@ -232,7 +252,7 @@ function quantiles(samples) {
 function ledger() {
   let offered = 0, generatorDropped = 0, postHeader = 0
   const terminal = Object.fromEntries(outcomes.map((key) => [key, 0]))
-  const samples = Object.fromEntries(timings.map((key) => [key, []]))
+  const samples = Object.fromEntries(['acceptToHeadersMs', 'non2xxAcceptToHeadersMs', ...semanticTimings].map((key) => [key, []]))
   const statusCodes = {}
   const transportErrors = {}
   return {
@@ -243,7 +263,11 @@ function ledger() {
       if (result.maxPostHeaderIdleMs !== undefined) postHeader++
       if (result.status !== undefined) statusCodes[result.status] = (statusCodes[result.status] ?? 0) + 1
       if (result.transportError) transportErrors[result.transportError] = (transportErrors[result.transportError] ?? 0) + 1
-      for (const key of timings) if (result[key] !== undefined) samples[key].push(result[key])
+      if (result.headersMs !== undefined) {
+        const key = result.status >= 200 && result.status < 300 ? 'acceptToHeadersMs' : 'non2xxAcceptToHeadersMs'
+        samples[key].push(result.headersMs)
+      }
+      for (const key of semanticTimings) if (result[key] !== undefined) samples[key].push(result[key])
     },
     summarize() {
       const completed = terminal.normal
@@ -252,7 +276,7 @@ function ledger() {
       const admitted = completed + failed + timedOut
       return {
         offered, admitted, completed, failed, timedOut, generatorDropped, terminal, statusCodes, transportErrors,
-        timings: Object.fromEntries(timings.map((key) => [key, quantiles(samples[key])])),
+        timings: Object.fromEntries(Object.entries(samples).map(([key, values]) => [key, quantiles(values)])),
         gsm: {
           completedNormally: ratio(completed, admitted),
           stalledPostHeader: ratio(terminal.idle_stall, postHeader),
@@ -272,13 +296,17 @@ async function run(config) {
     onStreamClose() { openStreams-- },
   }
   const agents = { 'http:': new http.Agent({ keepAlive: true }), 'https:': new https.Agent({ keepAlive: true }) }
+  const lag = monitorEventLoopDelay({ resolution: lagResolutionMs })
+  const probe = (phase) => Promise.all([
+    ['apiHealth', config.targetApi, '/health'], ['apiReady', config.targetApi, '/ready'], ['webHealth', config.targetWeb, '/api/health'],
+  ].map(async ([check, host, path]) => {
+    const result = await attempt(new URL(path, host), 'api', config, agents)
+    return { phase, check, outcome: result.outcome, status: result.status ?? null, acceptToHeadersMs: result.headersMs ?? null }
+  }))
   try {
-    const baseline = await Promise.all([
-      ['apiHealth', config.targetApi, '/health'], ['apiReady', config.targetApi, '/ready'], ['webHealth', config.targetWeb, '/api/health'],
-    ].map(async ([check, host, path]) => {
-      const result = await attempt(new URL(path, host), 'api', config, agents)
-      return { check, outcome: result.outcome, status: result.status ?? null, acceptToHeadersMs: result.acceptToHeadersMs ?? null }
-    }))
+    const baseline = await probe('before')
+    lag.enable()
+    await sleep(2 * lagResolutionMs)
     const startedAt = new Date().toISOString()
     const start = performance.now()
     const end = start + config.durationSec * 1000
@@ -304,7 +332,7 @@ async function run(config) {
       const now = performance.now()
       if (due === end && now >= end) break
       if (due === end || due > now) {
-        await new Promise((wake) => setTimeout(wake, Math.max(1, due - performance.now())))
+        await sleep(Math.max(1, due - now))
         continue
       }
       const wave = lanes.filter((lane) => lane.next === due)
@@ -313,10 +341,11 @@ async function run(config) {
         lane.ledger.offer(config.users)
       }
       for (let id = 0; id < config.users; id++) {
-        // Let socket callbacks and the mock's accept loop advance within a
-        // burst. Interleave the lanes so neither gets the whole launch window.
-        if (id > 0 && id % 16 === 0 && performance.now() - due < launchGraceMs) {
-          await new Promise((wake) => setTimeout(wake, 4))
+        // The nominal 1,000-actor burst takes 372 ms (62 pauses), leaving
+        // headroom before the 750 ms cutoff. Never replay an overdue wave.
+        if (id > 0 && id % burstBatchActors === 0 && performance.now() < Math.min(due + launchGraceMs, end)) {
+          const nominal = due + (id / burstBatchActors) * burstSpacingMs
+          await sleep(Math.max(3, nominal - performance.now()))
         }
         for (const lane of wave) {
           const now = performance.now()
@@ -338,18 +367,35 @@ async function run(config) {
     const admissionEndedAt = new Date().toISOString()
     const inFlightAtWindowEnd = pending.size
     await Promise.all(pending)
+    const drainedAt = new Date().toISOString()
+    // Give the monitor a turn to observe delay at the tail of draining.
+    await sleep(2 * lagResolutionMs)
+    lag.disable()
+    baseline.push(...await probe('after'))
+    const extraDelay = (ns) => lag.count ? Math.max(0, ns / 1e6 - lagResolutionMs) : null
+    const p95 = extraDelay(lag.percentile(95))
+    const p99 = extraDelay(lag.percentile(99))
+    const max = extraDelay(lag.max)
+    const generatorEventLoopLagMs = { samples: lag.count, p95, p99, max, budgetMs: lagBudgetMs, resolutionMs: lagResolutionMs }
     const [api, stream] = lanes.map((lane) => lane.ledger.summarize())
     const targetMissed = api.generatorDropped + stream.generatorDropped > 0
+    let verdict = 'review_required'
+    if (baseline.some((b) => b.outcome !== 'normal') || [api, stream].some((l) => l.failed || l.timedOut || !l.completed) ||
+      stream.gsm.missingFirstSemanticChunk.numerator) verdict = 'workload_or_probe_failed'
+    if (targetMissed) verdict = 'target_missed'
+    if (max === null || p99 > lagBudgetMs || max > lagBudgetMs) verdict = 'generator_unhealthy'
     return {
-      schemaVersion: 1, mode: config.selfTest ? 'loopback_mock' : 'external_rehearsal', startedAt, admissionEndedAt,
-      finishedAt: new Date().toISOString(), baseline,
-      envelope: { profile: config.profile, targetSyntheticUsers: config.users, durationSec: config.durationSec, apiEveryMs,
+      schemaVersion: 2, mode: config.selfTest ? 'loopback_mock' : 'external_rehearsal', verdict, startedAt, admissionEndedAt,
+      drainedAt, finishedAt: new Date().toISOString(), baseline,
+      envelope: { profile: config.users === profiles[config.profile] ? config.profile : 'custom',
+        targetSyntheticUsers: config.users, durationSec: config.durationSec, apiEveryMs,
         sseEveryMs, launchGraceMs, stallThresholdMs: config.stallThresholdMs, requestTimeoutMs: config.requestTimeoutMs,
         peakConcurrentActors: peakActive, activeActorMinutes: +(actorMs / 60_000).toFixed(4), peakOpenStreams,
-        inFlightAtWindowEnd, launchCoverage: targetMissed ? 'target_missed' : 'all_offers_dispatched' },
+        inFlightAtWindowEnd, launchCoverage: targetMissed ? 'target_missed' : 'all_offers_dispatched', generatorEventLoopLagMs },
       api, stream,
     }
   } finally {
+    lag.disable()
     Object.values(agents).forEach((agent) => agent.destroy())
   }
 }
@@ -359,18 +405,22 @@ function markdown(report) {
   const pct = (r) => r.percent === null ? 'no_data (0/0)' : `${r.percent.toFixed(2)}% (${r.numerator}/${r.denominator})`
   const counts = (name, l) => `| ${name} | ${l.offered} | ${l.admitted} | ${l.completed} | ${l.failed} | ${l.timedOut} | ${l.generatorDropped} |`
   const timing = (name, stats) => `| ${name} | ${stats.samples} | ${[stats.p50, stats.p95, stats.p99, stats.max].map((n) => n ?? '—').join(' | ')} |`
+  const lag = e.generatorEventLoopLagMs
+  const ms = (value) => value === null ? 'no_data' : value.toFixed(2)
   return `# Self-hosted load rehearsal
 
-- Evidence: **${report.mode}**; admission window ${report.startedAt} → ${report.admissionEndedAt} UTC; drained by ${report.finishedAt} UTC.
+- Evidence: **${report.mode}**; admission window ${report.startedAt} → ${report.admissionEndedAt} UTC; drained by ${report.drainedAt} UTC.
+- Verdict: **${report.verdict}**. ${report.verdict === 'generator_unhealthy' ? 'Timing evidence is inconclusive; do not attribute observed SSE stalls or latency to the target.' : 'Apply the agreed acceptance limits before increasing load.'}
 - Profile **${e.profile}**: ${e.targetSyntheticUsers} synthetic actors, ${e.durationSec}s; API every ${e.apiEveryMs} ms, SSE every ${e.sseEveryMs} ms per actor; synchronized first wave.
 - Launch coverage: **${e.launchCoverage}**. Peak active actors: ${e.peakConcurrentActors}; active actor-minutes: ${e.activeActorMinutes}; peak open SSE: ${e.peakOpenStreams}; work still in flight at cutoff: ${e.inFlightAtWindowEnd} (included in totals after drain).
+- Generator event-loop lag: p95 ${ms(lag.p95)} ms; p99 ${ms(lag.p99)} ms; max ${ms(lag.max)} ms (${lag.samples} samples, ${lag.budgetMs} ms budget).
 - Semantic idle threshold: ${e.stallThresholdMs} ms; absolute attempt deadline: ${e.requestTimeoutMs} ms.
 
-## Health and readiness (before load)
+## Health and readiness (before and after load)
 
-| Check | HTTP status | Outcome |
-| --- | --- | --- |
-${baseline.map((b) => `| ${b.check} | ${b.status ?? '—'} | ${b.outcome} |`).join('\n')}
+| When | Check | HTTP status | Outcome |
+| --- | --- | --- | --- |
+${baseline.map((b) => `| ${b.phase} | ${b.check} | ${b.status ?? '—'} | ${b.outcome} |`).join('\n')}
 
 ## Work accounting
 
@@ -396,7 +446,10 @@ ${counts('SSE', stream)}
 
 | Timing (ms) | Samples | p50 | p95 | p99 | Max |
 | --- | ---: | ---: | ---: | ---: | ---: |
-${timing('Dispatch → SSE response headers', stream.timings.acceptToHeadersMs)}
+${timing('Dispatch → API 2xx headers', api.timings.acceptToHeadersMs)}
+${timing('Dispatch → API non-2xx headers', api.timings.non2xxAcceptToHeadersMs)}
+${timing('Dispatch → SSE 2xx headers', stream.timings.acceptToHeadersMs)}
+${timing('Dispatch → SSE non-2xx headers', stream.timings.non2xxAcceptToHeadersMs)}
 ${timing('Headers → first semantic chunk', stream.timings.headersToFirstSemanticChunkMs)}
 ${timing('Per-stream max gap between semantic chunks', stream.timings.maxInterChunkGapMs)}
 ${timing('Per-stream max observed post-header idle', stream.timings.maxPostHeaderIdleMs)}
@@ -426,26 +479,38 @@ async function startMock() {
   return { target: `http://127.0.0.1:${server.address().port}`, server }
 }
 
+async function reserveReports(jsonPath, mdPath) {
+  const json = await open(jsonPath, 'wx', 0o600)
+  try {
+    return [json, await open(mdPath, 'wx', 0o600)]
+  } catch (error) {
+    // Do not remove a file that was already there or replaced our reservation.
+    try {
+      const [reserved, current] = await Promise.all([json.stat(), lstat(jsonPath)])
+      if (reserved.dev === current.dev && reserved.ino === current.ino) await unlink(jsonPath)
+    } catch { /* Preserve the original preflight error. */ }
+    await json.close()
+    throw error
+  }
+}
+
 export async function main(args) {
   const config = parseArgs(args)
   if (config.help) {
     console.log(usage)
     return 0
   }
-  const mock = config.selfTest ? await startMock() : null
-  if (mock) config.targetApi = config.targetWeb = mock.target
+  const [json, md] = await reserveReports(config.outJson, config.outMd)
+  let mock
   try {
+    mock = config.selfTest ? await startMock() : null
+    if (mock) config.targetApi = config.targetWeb = mock.target
     const report = await run(config)
-    // Never silently replace an earlier receipt (or an unrelated file).
-    await writeFile(config.outJson, `${JSON.stringify(report, null, 2)}\n`, { flag: 'wx', mode: 0o600 })
-    await writeFile(config.outMd, markdown(report), { flag: 'wx', mode: 0o600 })
+    await Promise.all([json.writeFile(`${JSON.stringify(report, null, 2)}\n`), md.writeFile(markdown(report))])
     console.log('Wrote JSON receipt and Markdown report.')
-    if (report.envelope.launchCoverage === 'target_missed' || report.baseline.some((b) => b.outcome !== 'normal') ||
-      [report.api, report.stream].some((l) => l.failed || l.timedOut || !l.completed) ||
-      report.stream.gsm.missingFirstSemanticChunk.numerator) return 1
-    return 0
+    return report.verdict === 'review_required' ? 0 : 1
   } finally {
-    if (mock) await new Promise((closed) => mock.server.close(closed))
+    await Promise.all([json.close(), md.close(), mock && new Promise((closed) => mock.server.close(closed))])
   }
 }
 
