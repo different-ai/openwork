@@ -2,6 +2,7 @@ import { snapshotComposerSessionState, type ComposerSessionState } from "./compo
 
 export type ComposerAutoSendPayload = {
   scopeKey: string;
+  bindingRevision?: string;
   composer: ComposerSessionState;
 };
 
@@ -48,7 +49,7 @@ export function markComposerAutoSend(sessionId: string, payload?: ComposerAutoSe
   }
   const scoped = pendingScopedAutoSends.get(id) ?? new Map<string, ComposerAutoSendPayload>();
   scoped.set(payload.scopeKey, {
-    scopeKey: payload.scopeKey,
+    ...payload,
     composer: snapshotComposerSessionState(payload.composer),
   });
   pendingScopedAutoSends.set(id, scoped);

@@ -170,6 +170,8 @@ import {
 } from "@/react-app/domains/session/chat/new-task-composer";
 import { usePendingComputerStore } from "@/react-app/domains/session/surface/composer/pending-computer-store";
 import { applyPendingSessionComputer } from "@/react-app/domains/session/surface/composer/use-session-computer";
+import { applyCloudDraftComputer } from "@/react-app/domains/session/chat/cloud-draft-computer";
+import { isCloudEngineBaseUrl } from "@/react-app/kernel/cloud-engine";
 import { isDesktopProviderBlocked } from "@/app/cloud/desktop-app-restrictions";
 import { useCheckDesktopRestriction, useOrgRestrictions } from "@/react-app/domains/cloud/desktop-config-provider";
 import { newChatDefaultModel, orgDefaultModelForEngine } from "@/react-app/domains/models/org-default-model";
@@ -473,10 +475,6 @@ function attachmentEndpoint(endpoint: ResolvedWorkspaceEndpoint | null) {
   return endpoint ? cloudInlineAttachments : null;
 }
 
-function applyCreatedConversationComputer({ session, endpoint }: Awaited<ReturnType<typeof createRouteSessionOnEngine>>, draftKey: string) {
-  return applyPendingSessionComputer({ client: endpoint.client, workspaceId: endpoint.workspaceId, sessionId: session.id, draftKey });
-}
-
 export function SessionRoute() {
   const agentsDen = useAutomationsDenContext();
   const navigate = useNavigate();
@@ -547,6 +545,12 @@ export function SessionRoute() {
   const requestedRemoteKey = remoteThreadKeyFromRouteId(routeSessionId);
   const cloudChatScope = useRemoteHelperScope();
   const cloudChatAccess = useCloudChatAccess(cloudChatScope);
+  const applyCreatedConversationComputer = useCallback(({ session, endpoint }: Awaited<ReturnType<typeof createRouteSessionOnEngine>>, draftKey: string) => {
+    if (isCloudEngineBaseUrl(endpoint.opencodeBaseUrl)) {
+      return applyCloudDraftComputer(draftKey, endpoint.workspaceId, session.id, cloudChatAccess);
+    }
+    return applyPendingSessionComputer({ client: endpoint.client, workspaceId: endpoint.workspaceId, sessionId: session.id, draftKey });
+  }, [cloudChatAccess]);
   const cloudChatRoute = Boolean(cloudChatScope && requestedRemoteKey && remoteHelperOrigin(requestedRemoteKey, cloudChatScope)?.start.cloudChat);
   const pendingConversations = usePendingConversationStore((state) => state.conversations);
   const requestedPendingId = cloudChatRoute ? null : new URLSearchParams(location.search).get("pendingConversation");
@@ -4311,7 +4315,7 @@ export function SessionRoute() {
       const current = usePendingConversationStore.getState().conversations[pending.id];
       if (current) publishCreatedConversation(current, created, newTaskAgent, prepared?.title);
     }, applyCreatedConversationComputer);
-  }, [endpointForWorkspace, handleCreateWorkspace, handleOpenCreateWorkspace, navigate, newTaskAgent, newTaskModel, publishCreatedConversation, sessionDraftScope, sessionProviderAuthStore, workspacesRef]);
+  }, [applyCreatedConversationComputer, endpointForWorkspace, handleCreateWorkspace, handleOpenCreateWorkspace, navigate, newTaskAgent, newTaskModel, publishCreatedConversation, sessionDraftScope, sessionProviderAuthStore, workspacesRef]);
 
   const createWorkspaceControlAction = useMemo<OpenworkControlAction>(() => ({
     id: "workspace.create",

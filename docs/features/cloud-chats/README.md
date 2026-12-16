@@ -210,6 +210,14 @@ node --conditions=development --import tsx --test --test-concurrency=1 "$C/sync-
 
 `managed-integration.mjs`, `managed-files-integration.mjs` and `managed-office-integration.mjs` cover the [managed sandbox](#managed-sandbox) and need no host folder. `integration.mjs` uses a deterministic model and verifies restarts, retries, actor isolation, immutable history, different guest files at the same path, denial and revocation while waiting for approval. The registered test Computer uses a disposable runner identity and a real sandbox read through Den. `browser-proof.mjs --help` describes the separate two-profile test. Use `--native-composer --files` to send a file from Desktop, close that profile, send a second file from Web, reload and compare message IDs, run history and downloaded bytes. `attachments-integration.mjs` also checks text, CSV, Markdown and Word content in the model request, file isolation, changed-payload retries, large binary attachments and recovery after a workerd restart. This exercises the Desktop renderer in headless Chrome, not packaged Electron. The UI spec in `evals/proofs` uses fixture responses for Cloud chat calls.
 
+### Choose a Computer before the first task
+
+In the Cloud workspace, open **New session** and use the Computer menu in the top bar before sending. The default is **Cloud sandbox** when available. Choose **No computer** to turn off computer tools. If the selection cannot be confirmed, the message stays unsent.
+
+![The Computer menu on a new Cloud session with an unsent draft](./first-task-computer.png)
+
+From `apps/server` on a sandbox-capable Apple silicon Mac with Chrome and the local prerequisites above, run `node --conditions=development --import tsx ../../ee/apps/headless-runner/cloud-chats/bench-hosted-computer.mjs`. The proof selects a registered runner instead of the managed sandbox, checks its private note in the first reply, then reloads and verifies the same chat, selection and single send.
+
 ### Verify execution on two Computers
 
 On a sandbox-capable Apple silicon Mac, use the local prerequisites above, including Google Chrome (or set `CHROME_BIN` to its absolute executable path). From `apps/server`, with model overrides unset, run:

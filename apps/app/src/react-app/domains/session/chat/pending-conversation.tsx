@@ -8,6 +8,8 @@ import { persistableComposerDraftText } from "../surface/composer-state-store";
 import { resolvePastedTextPlaceholders } from "../surface/composer/pasted-text";
 import { usePendingComputerStore } from "../surface/composer/pending-computer-store";
 import { FirstSendComputerError } from "./draft-first-send";
+import { isCloudEngineScope } from "@/react-app/kernel/cloud-engine";
+import { CloudWorkspaceDraftPicker } from "./cloud-run-control";
 import { retryPendingConversation, type PendingConversation } from "./pending-conversation-store";
 import { NewTaskComposer, type NewTaskComposerContext } from "./new-task-composer";
 import { WorkspaceSandboxModePill } from "../surface/composer/sandbox-mode-pill";
@@ -39,7 +41,9 @@ export function PendingConversationView({ conversation, composer }: { conversati
             technicalDetails={error?.technicalDetails}
             retryLabel="Retry sending"
             onRetry={() => { void retryPendingConversation(conversation.id); }}
-            actions={computerError ? <Button variant="ghost" size="xs" data-testid="pending-conversation-use-this-computer" onClick={() => {
+            actions={computerError && isCloudEngineScope(conversation.destination.workspaceId) ? (
+              <CloudWorkspaceDraftPicker workspaceId={conversation.destination.workspaceId} draftKey={conversation.computerDraftKey} busy={false} />
+            ) : computerError ? <Button variant="ghost" size="xs" data-testid="pending-conversation-use-this-computer" onClick={() => {
               usePendingComputerStore.getState().clear(conversation.computerDraftKey);
               void retryPendingConversation(conversation.id);
             }}>{t("composer.computer_picker_use_this_computer")}</Button> : undefined}

@@ -137,7 +137,7 @@ export function useSessionComputer({
     ? shown?.selectedId ?? null
     : sandboxLocked
       ? (sandboxMode === "only" && computers.some((computer) => computer.id === LOCAL_SANDBOX_ID) ? LOCAL_SANDBOX_ID : THIS_COMPUTER_ID)
-      : draftChoice ?? THIS_COMPUTER_ID;
+      : typeof draftChoice === "string" ? draftChoice : THIS_COMPUTER_ID;
   const selectedName = computers.find((computer) => computer.id === selectedId)?.name
     ?? (selectedId === null || selectedId === THIS_COMPUTER_ID ? t("composer.computer_type_this_computer") : t("composer.computer_picker_other_computer"));
   const lockedCode = lastConfirmed
@@ -252,7 +252,8 @@ export async function applyPendingSessionComputer({
   client, workspaceId, sessionId, draftKey,
 }: Omit<SessionComputerSession, "client"> & { client: SessionComputerSession["client"] | null; draftKey: string }): Promise<void> {
   const choice = usePendingComputerStore.getState().choices[draftKey];
-  if (typeof choice !== "string" || choice === THIS_COMPUTER_ID) return;
+  if (!choice || choice === THIS_COMPUTER_ID) return;
+  if (typeof choice !== "string") throw new Error("Choose a computer for this workspace before sending.");
   if (!client) throw new Error("This workspace can’t run sessions on another computer. Choose this computer and try again.");
 
   let result: SessionComputerSelectResponse;

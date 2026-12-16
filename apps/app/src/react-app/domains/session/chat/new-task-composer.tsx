@@ -51,7 +51,7 @@ import { NewTaskDestinationMenu } from "./new-task-destination-menu";
 import { clearSessionDraft, saveSessionDraft } from "../sync/draft-store";
 import { useCloudChatAccess, useDesktopFeature } from "../status/use-desktop-feature";
 import { useRemoteHelperScope } from "../remote-threads/use-remote-helper-scope";
-import { CloudRunComputerPicker, CloudRunControl, type CloudRunComputerChoice } from "./cloud-run-control";
+import { CloudRunComputerPicker, CloudRunControl, CloudWorkspaceDraftPicker, type CloudRunComputerChoice } from "./cloud-run-control";
 import { useCloudComposerOptions } from "./cloud-composer-options";
 import { prepareCloudDraft } from "./cloud-draft";
 import { useStartCloudRun } from "./use-start-cloud-run";
@@ -225,7 +225,7 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
   const cloudAccess = useCloudChatAccess(canOpenCloudChat ? remoteHelperScope : null);
   const cloudAvailable = Boolean(canOpenCloudChat && remoteHelperScope && cloudAccess.enabled);
   const cloudComputersEnabled = useDesktopFeature("computers");
-  const [cloudChoice, setCloudChoice] = useState<{ ownerKey: string; scope: string; computer: CloudRunComputerChoice | null } | null>(null);
+  const [cloudChoice, setCloudChoice] = useState<{ ownerKey: string; scope: string; computer?: CloudRunComputerChoice | null } | null>(null);
   const cloudSelection = cloudChoice?.ownerKey === draftOwnerKey ? cloudChoice : null;
   const inCloud = Boolean(cloudThread || cloudSelection);
   const registeredSession = Boolean(cloudThread ? cloudThread.registered : cloudSelection?.computer?.registered);
@@ -555,7 +555,7 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
         if (continuationHolderRef.current !== submissionHolder || submissionHolder.frozen) return;
         sending = true;
         if (cloudThread) await cloudThread.send(turn);
-        else await cloud.start({ ...turn, computerId: cloudSelection?.computer?.id ?? null, registered: cloudSelection?.computer?.registered });
+        else await cloud.start({ ...turn, computerId: cloudSelection?.computer?.id ?? null, noComputer: cloudSelection?.computer === null, registered: cloudSelection?.computer?.registered });
         if (continuationHolderRef.current !== submissionHolder) return;
         if (submissionHolder.frozen && ownedDraftKey &&
           useComposerStateStore.getState().sessions[submissionHolder.ownerKey] !== submissionHolder.savedOnUnmount) return;
@@ -667,7 +667,7 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
     if (submittingRef.current || controlsBusy || nextCloud === inCloud) return;
     if (nextCloud) {
       if (!cloudAvailable || !remoteHelperScope) return;
-      setCloudChoice({ ownerKey: draftOwnerKey, scope: remoteHelperScope, computer: null });
+      setCloudChoice({ ownerKey: draftOwnerKey, scope: remoteHelperScope });
       if (context?.modelPickerOpen) context.onModelPickerOpenChange(false);
     } else {
       cloudOptions.settings.onModelPickerOpenChange(false);
@@ -832,7 +832,11 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
         <SessionHeaderComputerContent>{cloudComputer}</SessionHeaderComputerContent>
         {composer}
       </SessionReferenceProvider> : <>
-        <SessionHeaderComputerPicker key={draftKey} target={computerTarget} />
+        {draftKey && !computerClient && isCloudEngineScope(computerWorkspaceId) ? (
+          <SessionHeaderComputerContent>
+            <CloudWorkspaceDraftPicker key={draftKey} workspaceId={computerWorkspaceId} draftKey={draftKey} busy={controlsBusy} />
+          </SessionHeaderComputerContent>
+        ) : <SessionHeaderComputerPicker key={draftKey} target={computerTarget} />}
         {composer}
       </>}
     </div>
