@@ -12,12 +12,8 @@ const describeCommand = (command: string) => commandIntent({ command }, false)
 
 export const compactActivityLayout = { receiptsByTurn, compactLiveSteps, turnSegments, latestThought, commandGroup, describeCommand, ReceiptList: PrivateValueReceiptList }
 
-export function needsAttention(receipt: PrivateValueReceipt) {
-  return receipt.state === "blocked" || receipt.state === "declined" || Boolean(receipt.done) || receipt.offer === "request_access"
-}
-
 export function staysInThread(receipt: PrivateValueReceipt) {
-  return needsAttention(receipt) || receipt.offer === "ask_next_time"
+  return receipt.state === "blocked" && receipt.offer === "request_access" && !receipt.done
 }
 
 export function receiptsByTurn(items: ReturnType<typeof groupMessages>, receipts: readonly PrivateValueReceipt[]) {
@@ -30,10 +26,11 @@ export function receiptsByTurn(items: ReturnType<typeof groupMessages>, receipts
       return at != null && at <= receipt.at
     })
     const id = owner && isMessageGroup(owner) ? owner.messages[0]?.message.id : null
-    if (!id || needsAttention(receipt)) {
-      if (staysInThread(receipt)) unassigned.push(receipt)
+    if (staysInThread(receipt)) {
+      unassigned.push(receipt)
       continue
     }
+    if (!id) continue
     const group = turns.get(id) ?? []
     group.push(receipt)
     turns.set(id, group)

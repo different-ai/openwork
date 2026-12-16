@@ -6,6 +6,18 @@ import { refuseFillOnlyPrograms } from "../src/opencode-plugins/private-values-t
 
 const PROGRAMS = ["bw", "vault-cli", "node", "cat", "python3"];
 
+test("a remembered gh source still permits built-in PR work, never credential commands", () => {
+  const blocked = (line: string) => fillOnlyProgramIn(line, ["gh", "vault-cli"]);
+  for (const line of ["gh --version", "gh pr view 123", "gh pr checks", "gh pr merge 123 --squash", "gh pr create --title 'Example' --body-file notes.md"]) {
+    expect(blocked(line), line).toBeNull();
+  }
+  for (const line of ["gh auth token", "gh auth status --show-token", "gh alias list", "gh $group view", "gh pr view; gh auth token", "gh pr view $(gh auth token)"]) {
+    expect(blocked(line), line).toBe("gh");
+  }
+  expect(blocked("gh pr view && vault-cli read")).toBe("vault-cli");
+  expect(fillOnlyProgramIn("gh pr view", ["gh"], [["gh", "pr", "view"]])).toBe("gh pr view");
+});
+
 const RUNS = [
   "bw get password example.com",
   "/opt/homebrew/bin/bw get password example.com",

@@ -73,7 +73,8 @@ export type OrganizationPlanInput = {
 
 export function resolveOrganizationPlanState(input: OrganizationPlanInput): OrganizationPlanState {
   const users = normalizeUserCount(input.users)
-  const adminSet = isAdminSetPlan(input.plan)
+  const contracted = input.plan.source === "stripe" && input.plan.tier === "enterprise" && isRecord(input.metadata.plan) && typeof input.metadata.plan.contractRef === "string"
+  const adminSet = contracted || isAdminSetPlan(input.plan)
   const details = readStoredPlanDetails(input.metadata)
   const seats = adminSet ? Math.max(details.seats, FREE_PLAN_USER_LIMIT) : null
   const endsAt = adminSet ? details.endsAt : null
@@ -83,6 +84,7 @@ export function resolveOrganizationPlanState(input: OrganizationPlanInput): Orga
   return {
     tier: input.plan.tier,
     source: input.plan.source,
+    ...(contracted ? { contracted: true } : {}),
     paidBy: input.paidBy,
     users,
     userLimit,

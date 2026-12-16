@@ -1,8 +1,15 @@
 import { recordFreeAutoPurchase } from "./free-auto-purchases.js"
 import { FREE_AUTO_CONVERSION_WINDOW_DAYS } from "@openwork-ee/den-db"
 import Stripe from "stripe"
+import { contractInput, prepareContract, issueContract } from "./contract-checkout.js"
+import { adoptionQuote, contractDigest, contractPlan } from "./enterprise-contract.js"
+import { readOrganizationMetadata } from "@openwork/types/den/managed-models-policy"
+import { cache } from "./cache.js"
+import { contractPortal } from "./contract-portal.js"
 import { preparePlanCheckout } from "./stripe-plan-checkout.js"
-import { and, eq, isNotNull, sql } from "@openwork-ee/den-db/drizzle"
+import { and, eq, inArray, isNotNull, sql } from "@openwork-ee/den-db/drizzle"
+import { reconcileEnterpriseSeats } from "./enterprise-seats.js"
+import { organizationFeatureEnabled } from "./features.js"
 import {
   MemberTable,
   OrgSubscriptionStatus,
@@ -298,8 +305,8 @@ async function activeMemberCount(organizationId: OrgId) {
   return Math.max(0, Number(row?.count ?? 0))
 }
 
-async function joinedMemberCount(organizationId: OrgId) {
-  const [row] = await db
+async function joinedMemberCount(organizationId: OrgId, database: SubscriptionReader = db) {
+  const [row] = await database
     .select({ count: sql<number>`count(*)` })
     .from(MemberTable)
     .where(and(
@@ -498,6 +505,7 @@ async function syncOrganizationPlanFromSubscriptions(organizationId: OrgId, seat
     metadata: seatSubscription?.metadata,
   })
   await updateOrganizationMetadata(organizationId, (current) => {
+    if (contractPlan(current.plan)) return current
     const next = reconcileOrganizationPlan({
       current: parseOrganizationPlan(current),
       status: seatRow?.status ?? "canceled",
@@ -614,6 +622,9 @@ export async function upsertOrgSubscriptionFromStripe(subscription: Stripe.Subsc
     await syncOrganizationPlanFromSubscriptions(organizationId, subscriptionType === SEAT_SUBSCRIPTION_TYPE ? subscription : undefined)
   }
 
+  if (subscriptionType === ENTERPRISE_SUBSCRIPTION_TYPE && status === "active") {
+    await trySyncEnterpriseSeats(organizationId)
+  }
   return findOrgSubscriptionByStripeId(subscription.id, db.$primary)
 }
 
@@ -698,6 +709,7 @@ async function writeOrgSubscriptionFromStripe(input: {
       stripe_price_id: values.stripe_price_id,
       stripe_subscription_item_id: values.stripe_subscription_item_id,
       quantity: values.quantity,
+      ...(subscriptionType === ENTERPRISE_SUBSCRIPTION_TYPE && !sameSubscription ? { minimum_quantity: 0 } : {}),
       current_period_start: values.current_period_start,
       current_period_end: values.current_period_end,
       cancel_at_period_end: values.cancel_at_period_end,
@@ -1121,12 +1133,72 @@ export class PlanSubscriptionExistsError extends Error {
   }
 }
 
+export async function createEnterpriseContract(organizationId: OrgId, terms: ReturnType<typeof contractInput.parse>) {
+  if (env.features.deployment !== "cloud" || !env.stripe.secretKey) return null
+  const existing = await stripe().customers.search({ query: `metadata['org_id']:'${stripeSearchLiteral(organizationId)}'`, limit: 2 })
+  if (existing.has_more || existing.data.length !== 1 || existing.data[0]?.id !== terms.customerId) return null
+  const joined = await joinedMemberCount(organizationId, db.$primary)
+  const preview = await prepareContract(stripe(), { organizationId, terms, joined,
+    excludedPrices: [...Object.values(planPrices()), env.stripe.inferencePriceId, env.stripe.openworkWebPriceId] })
+  if (!preview || (terms.confirm && preview.confirmation !== terms.confirm)) return null
+  const allowed = await db.transaction(async (tx) => {
+    const [org] = await tx.select({ metadata: OrganizationTable.metadata }).from(OrganizationTable)
+      .where(eq(OrganizationTable.id, organizationId)).limit(1).for("update")
+    const metadata = readOrganizationMetadata(org?.metadata)
+    const plan = parseOrganizationPlan(metadata)
+    if (!org || plan.tier !== "enterprise" || plan.source !== "manual" || metadata.sandboxPlanEndsAt || metadata.deletionInProgress) return false
+    const subscriptions = await tx.select().from(OrgSubscriptionTable).where(eq(OrgSubscriptionTable.organization_id, organizationId)).for("update")
+    if (subscriptions.some((s) => ONGOING_STATUSES.has(s.status) && (s.type === "enterprise" || s.type === "seat" || s.stripe_customer_id !== terms.customerId))) return false
+    const now = Date.now()
+    if (typeof metadata.contractReservedUntil === "number" && metadata.contractReservedUntil > now) return false
+    if (terms.confirm) {
+      await tx.update(OrganizationTable).set({ metadata: { ...metadata, contractReservedUntil: now + 25 * 3600_000 } }).where(eq(OrganizationTable.id, organizationId))
+    }
+    return true
+  })
+  if (!allowed) return null
+  if (!terms.confirm) return { ...preview, issued: false }
+  const result = await issueContract(stripe(), preview, env.webUrl)
+  return { ...preview, issued: true, ...result }
+}
+
+export async function adoptEnterpriseContract(organizationId: OrgId, input: { subscriptionId: string; confirm?: string }) {
+  const row = await findOrgSubscriptionByType(organizationId, ENTERPRISE_SUBSCRIPTION_TYPE, db.$primary)
+  if (env.features.deployment !== "cloud" || !env.stripe.secretKey || !row?.stripe_subscription_item_id || !row.stripe_price_id
+    || row.stripe_subscription_id !== input.subscriptionId || row.status !== "active" || row.payment_failed) return null
+  const quote = await adoptionQuote(stripe(), {
+    organizationId, subscriptionId: input.subscriptionId, customerId: row.stripe_customer_id, itemId: row.stripe_subscription_item_id,
+    priceId: row.stripe_price_id, selfServePrices: Object.values(planPrices()),
+  })
+  if (!quote || quote.quantity !== row.quantity) return null
+  const result = await db.transaction(async (tx) => {
+    const [org] = await tx.select({ metadata: OrganizationTable.metadata }).from(OrganizationTable)
+      .where(eq(OrganizationTable.id, organizationId)).limit(1).for("update")
+    const subscriptions = await tx.select().from(OrgSubscriptionTable).where(eq(OrgSubscriptionTable.organization_id, organizationId)).for("update")
+    const metadata = readOrganizationMetadata(org?.metadata)
+    const plan = parseOrganizationPlan(metadata)
+    const current = subscriptions.find((subscription) => subscription.id === row.id)
+    if (!org || !current || current.updated_at.getTime() !== row.updated_at.getTime() || current.stripe_subscription_id !== input.subscriptionId
+      || plan.tier !== "enterprise" || plan.source !== "manual" || metadata.sandboxPlanEndsAt || metadata.deletionInProgress
+      || subscriptions.some((s) => s.type === "seat" && ONGOING_STATUSES.has(s.status))) return null
+    const confirmation = contractDigest([organizationId, input.subscriptionId, row.updated_at, metadata.plan, quote])
+    if (input.confirm === undefined) return { quote, confirmation, applied: false }
+    if (input.confirm !== confirmation) return null
+    const next = { ...readOrganizationMetadata(metadata.plan), source: "stripe", contractRef: contractDigest(input.subscriptionId), endsAt: quote.end }
+    await tx.update(OrganizationTable).set({ metadata: { ...metadata, plan: next } }).where(eq(OrganizationTable.id, organizationId))
+    await tx.update(OrgSubscriptionTable).set({ minimum_quantity: quote.minimum }).where(eq(OrgSubscriptionTable.id, row.id))
+    return { quote, confirmation, applied: true }
+  })
+  if (result?.applied) await cache.inventory.bump([organizationId])
+  return result
+}
+
 async function assertCardPlanAllowed(organizationId: OrgId) {
   const [enterprise, [organization]] = await Promise.all([
     findOrgSubscriptionByType(organizationId, ENTERPRISE_SUBSCRIPTION_TYPE, db.$primary),
     db.$primary.select({ metadata: OrganizationTable.metadata }).from(OrganizationTable).where(eq(OrganizationTable.id, organizationId)).limit(1),
   ])
-  const ongoing = Boolean(enterprise && ONGOING_STATUSES.has(enterprise.status))
+  const ongoing = Boolean(enterprise && ONGOING_STATUSES.has(enterprise.status)) || contractPlan(readOrganizationMetadata(organization?.metadata).plan)
   if (hasProtectedEnterprise(parseOrganizationPlan(organization?.metadata), ongoing)) throw new PlanChangeError("protected_enterprise")
 }
 
@@ -1247,7 +1319,14 @@ export async function createStripePortalSession(input: { organizationId: OrgId; 
   if (!stripeCustomerId) {
     throw new Error("stripe_customer_missing")
   }
+  const contract = await findOrgSubscriptionByType(input.organizationId, ENTERPRISE_SUBSCRIPTION_TYPE, db.$primary)
+  const configuration = contract && ONGOING_STATUSES.has(contract.status)
+    ? await contractPortal(stripe(), {
+      organizationId: input.organizationId, customer: stripeCustomerId, subscriptionId: contract.stripe_subscription_id,
+    }).catch(() => { throw new BillingNotConfiguredError("portal") })
+    : undefined
   return stripe().billingPortal.sessions.create({
+    ...(configuration ? { configuration } : {}),
     customer: stripeCustomerId,
     return_url: input.returnUrl,
   })
@@ -1447,6 +1526,7 @@ export async function getOrgBillingSummary(input: {
   const plan: BillingPlanSummary = {
     tier: organizationPlan?.tier ?? "free",
     source: organizationPlan?.source ?? "default",
+    ...(organizationPlan?.contracted ? { contracted: true } : {}),
     people: peopleCounts.people,
     joined: peopleCounts.joined,
     invited: peopleCounts.invited,
@@ -1543,6 +1623,49 @@ async function syncSubscriptionQuantity(row: BillingSubscriptionRow | null, quan
     .where(eq(OrgSubscriptionTable.id, row.id))
 }
 
+async function syncEnterpriseSeats(organizationId: OrgId) {
+  if (!env.stripe.secretKey) return
+  const row = await findOrgSubscriptionByType(organizationId, ENTERPRISE_SUBSCRIPTION_TYPE, db.$primary)
+  if (!row?.stripe_subscription_item_id || !row.stripe_price_id || row.status !== "active" || row.payment_failed || row.cancel_at_period_end) return
+  const result = await reconcileEnterpriseSeats({
+    stripe: stripe(), organizationId, subscriptionId: row.stripe_subscription_id,
+    itemId: row.stripe_subscription_item_id, customerId: row.stripe_customer_id,
+    priceId: row.stripe_price_id, selfServePrices: Object.values(planPrices()), revision: row.updated_at.getTime(),
+    countJoined: () => joinedMemberCount(organizationId, db.$primary),
+    stillEligible: async () => {
+      if (!await organizationFeatureEnabled(organizationId, "enterpriseSeatSync", { database: db.$primary })) return false
+      const [seat, current] = await Promise.all([
+        findSeatSubscriptionByOrg(organizationId, db.$primary),
+        findOrgSubscriptionByType(organizationId, ENTERPRISE_SUBSCRIPTION_TYPE, db.$primary),
+      ])
+      return !(seat && ONGOING_STATUSES.has(seat.status)) && current?.stripe_subscription_id === row.stripe_subscription_id
+        && current.updated_at.getTime() === row.updated_at.getTime() && current.status === "active"
+    },
+  })
+  if (!result || (result.quantity === row.quantity && result.minimum_quantity === row.minimum_quantity)) return
+  await db.update(OrgSubscriptionTable).set({ ...result, updated_at: new Date() }).where(and(
+    eq(OrgSubscriptionTable.id, row.id),
+    eq(OrgSubscriptionTable.stripe_subscription_item_id, row.stripe_subscription_item_id),
+    eq(OrgSubscriptionTable.updated_at, row.updated_at),
+  ))
+}
+
+export async function reconcileEnterpriseSeatsOnce() {
+  if (!env.stripe.secretKey) return
+  const rows = await db.$primary.select({ organizationId: OrgSubscriptionTable.organization_id })
+    .from(OrgSubscriptionTable).where(and(
+      eq(OrgSubscriptionTable.type, ENTERPRISE_SUBSCRIPTION_TYPE),
+      inArray(OrgSubscriptionTable.status, [...ACTIVE_STATUSES]),
+    ))
+  for (const { organizationId } of rows) {
+    try {
+      await syncEnterpriseSeats(organizationId)
+    } catch (error) {
+      logger.warn("enterprise seat reconciliation failed", { organization_id: organizationId, error })
+    }
+  }
+}
+
 export async function syncOrganizationBillingQuantities(input: { organizationId: OrgId }) {
   if (!env.stripe.secretKey) {
     return
@@ -1555,6 +1678,15 @@ export async function syncOrganizationBillingQuantities(input: { organizationId:
   ])
   for (const row of [seatRow, inferenceRow, webRow]) {
     await syncSubscriptionQuantity(row, quantities)
+  }
+  if (!seatRow || !ONGOING_STATUSES.has(seatRow.status)) await trySyncEnterpriseSeats(input.organizationId)
+}
+
+async function trySyncEnterpriseSeats(organizationId: OrgId) {
+  try {
+    await syncEnterpriseSeats(organizationId)
+  } catch (error) {
+    logger.warn("enterprise seat sync failed; daily reconciliation will retry", { organization_id: organizationId, error })
   }
 }
 
@@ -1579,6 +1711,12 @@ async function createSeatSubscriptionFromSetupCheckoutSession(session: Stripe.Ch
     return null
   }
 
+  const protectedPlan = await assertCardPlanAllowed(normalizeDenTypeId("organization", metadata.organizationId))
+    .then(() => false).catch((error: unknown) => {
+      if (error instanceof PlanChangeError) return true
+      throw error
+    })
+  if (protectedPlan) return null
   const existingSeatSubscription = await findSeatSubscriptionByOrg(metadata.organizationId as OrgId, db.$primary)
   if (existingSeatSubscription && ACTIVE_STATUSES.has(existingSeatSubscription.status)) {
     return existingSeatSubscription
