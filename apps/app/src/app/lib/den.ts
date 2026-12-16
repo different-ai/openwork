@@ -3108,10 +3108,12 @@ const organizationResources = new Set([
 function organizationRequestTarget(baseUrls: DenBaseUrls, path: string, method: string) {
   const pathname = path.split("?")[0];
   const normalized = new URL(path, baseUrls.apiBaseUrl);
-  if (!path.startsWith("/v1/") || !organizationResources.has(pathname.split("/")[2]) || pathname !== normalized.pathname
+  const extraRead = method === "GET" && ["/health", "/v1/me/library"].includes(pathname);
+  if ((!extraRead && (!path.startsWith("/v1/") || !organizationResources.has(pathname.split("/")[2]))) || pathname !== normalized.pathname
     || /[\\#\u0000-\u001f]/.test(path) || /%(?:2f|5c)/i.test(pathname)
     || !["GET", "POST", "PATCH", "PUT", "DELETE"].includes(method)
-    || (pathname === "/v1/org" && !["GET", "PATCH"].includes(method))) {
+    || (pathname === "/v1/org" && !["GET", "PATCH", "DELETE"].includes(method))
+    || (pathname === "/v1/app-version" && method !== "GET")) {
     throw new Error("Unsupported organization request.");
   }
   if (pathname === "/v1/billing" && method === "GET") normalized.searchParams.set("includePortalUrl", "false");
@@ -3128,7 +3130,7 @@ function organizationHeaders(organizationId: string, token: string, pathname: st
     const value = requested.get(name);
     if (value) headers.set(name, value);
   }
-  if (pathname === "/v1/app-version") return headers;
+  if (pathname === "/v1/app-version" || pathname === "/health") return headers;
   headers.set("Authorization", "Bearer " + token);
   headers.set(ORG_SCOPE_HEADER, organizationId);
   headers.set(ORG_PROXY_HEADER, organizationId);
@@ -3247,7 +3249,7 @@ export function createDenClient(options: {
       const request = {
         method, headers, body: init.body, signal: init.signal, redirect: "error",
         cache: pathname === "/v1/app-version" ? "default" : "no-store",
-        credentials: pathname === "/v1/app-version" ? "omit" : "include",
+        credentials: pathname === "/v1/app-version" || pathname === "/health" ? "omit" : "include",
       } satisfies RequestInit;
       const response = await observeDenRequest(onTimeout => fetchWithTimeout(resolveFetch(url), url, request, duration, onTimeout));
       if (pathname === "/v1/billing" && method === "GET" && response.ok) return billingWithoutPortal(response);

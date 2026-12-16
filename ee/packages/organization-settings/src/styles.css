@@ -43,4 +43,3 @@
 [data-organization-settings] :is(button, a, input, select, textarea) { -webkit-app-region: no-drag; }
 [data-organization-settings] header { -webkit-app-region: drag; }
 [data-organization-settings] a[aria-current=page] { background: var(--accent); color: var(--foreground); }
-

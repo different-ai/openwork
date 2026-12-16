@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "@/components/ui/popover";
 import { ProgressIndicator, ProgressTrack } from "@/components/ui/progress";
-import { denDashboardUrl } from "@/app/lib/den-dashboard-links";
+import { useOpenOrganizationPage } from "@/react-app/infra/organization-navigation";
 import { readDenSettings } from "@/app/lib/den";
 import { cn } from "@/lib/utils";
 import { usePlatform } from "../../../kernel/platform";
@@ -23,7 +23,7 @@ export function ActivationCard({ onOpenExtensions, onOpenArtifacts, onOpenAutoma
   const onboardingImprovement = useOrgFeature("onboardingImprovement");
   const model = activationCardModel(state, { hidden, onboardingImprovement });
   const navigate = useNavigate();
-  const platform = usePlatform();
+  const manage = useOpenOrganizationPage(usePlatform().openLink);
   const [open, setOpen] = useState(false);
   if (model.presentation === "hidden") return null;
 
@@ -34,7 +34,7 @@ export function ActivationCard({ onOpenExtensions, onOpenArtifacts, onOpenAutoma
 
   const act = (action: ActivationRowAction) => {
     setOpen(false);
-    if (action === "invite") platform.openLink(denDashboardUrl(readDenSettings().baseUrl, "members"));
+    if (action === "invite") manage(readDenSettings().baseUrl, "members");
     else if (action === "gateway") navigate("/settings/ai?share=1");
     else if (action === "provider") navigate("/settings/ai");
     else onOpenExtensions();

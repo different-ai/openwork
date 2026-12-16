@@ -84,3 +84,34 @@ test("Billing summaries opt out of portal creation and strip both legacy URLs", 
   expect(transport.mock.calls[0]?.[0]).toBe(settings.apiBaseUrl + "/v1/billing?includePortalUrl=false")
   expect(await result.json()).toEqual({ billing: { stripe: { portalUrl: null, web: { portalUrl: null } }, seats: 5 } })
 })
+
+test("public version checks omit credentials, scoped files and confirmed removal keep the required method", async () => {
+  const transport = spyOn(globalThis, "fetch").mockImplementation(async () => new Response("sample"))
+  await client.requestOrganization(orgId, "/health")
+  expect(new Headers(transport.mock.calls[0]?.[1]?.headers).has("Authorization")).toBe(false)
+  await client.requestOrganization(orgId, "/v1/me/library")
+  expect(new Headers(transport.mock.calls[1]?.[1]?.headers).get("x-openwork-org-id")).toBe(orgId)
+  const path = "/v1/config-blobs/export?areas=skills%2Cautomations"
+  const file = await client.requestOrganization(orgId, path, { headers: { Accept: "application/zip, application/json" } })
+  expect(transport.mock.calls[2]?.[0]).toBe(settings.apiBaseUrl + path)
+  expect(new Headers(transport.mock.calls[2]?.[1]?.headers).get("Accept")).toBe("application/zip, application/json")
+  expect(await file.text()).toBe("sample")
+  await client.requestOrganization(orgId, "/v1/org", { method: "DELETE" })
+  expect(transport.mock.calls[3]?.[1]?.method).toBe("DELETE")
+  await expect(client.requestOrganization(orgId, "/health", { method: "POST" })).rejects.toThrow()
+  await expect(client.requestOrganization(orgId, "/v1/me/library", { method: "DELETE" })).rejects.toThrow()
+})
+
+test("agent permission requests include every capability and preserve audit correlation", async () => {
+  const transport = spyOn(globalThis, "fetch").mockImplementation(async () => new Response(null, { status: 204 }))
+  await client.requestOrganization(orgId, "/v1/agent-permissions/everyone", {
+    method: "PUT", headers: { "X-OpenWork-Audit-Correlation": "request", "Authorization": "unchecked" }, body: "{}",
+  })
+  const headers = new Headers(transport.mock.calls[0]?.[1]?.headers)
+  expect(headers.get("authorization")).toBe("Bearer test-session")
+  expect(headers.get("x-openwork-audit-correlation")).toBe("request")
+  for (const name of ["Browser-Upload-Permissions", "File-Send-Permissions", "Sandbox-Only", "Sandbox-Modes",
+    "Mcp-Skill-Permissions", "Private-Value-Permissions", "Private-Value-Layers"]) {
+    expect(headers.get("X-OpenWork-" + name)).toBe("1")
+  }
+})

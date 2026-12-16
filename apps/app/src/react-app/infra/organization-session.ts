@@ -10,6 +10,7 @@ import { readOrgSelectionPending } from "@/app/lib/den-sign-in-intent"
 
 export type OrganizationSession = {
   scopeKey: string
+  invitationVisit: object
   organizationId: string
   principalId: string
   memberId: string
@@ -158,4 +159,3 @@ export function createOrganizationScope(input: {
     },
   }
 }
-

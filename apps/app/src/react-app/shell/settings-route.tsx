@@ -211,7 +211,8 @@ import { buildCommandPaletteSessions } from "./command-palette-sessions";
 import { useCommandPaletteShortcut } from "./use-shell-shortcuts";
 import { buildFeedbackUrl } from "@/app/lib/feedback";
 import { getDenInferenceUrl, markFeatureUsed, isDenOrgAdminRole, readDenSettings, type DenSettings } from "@/app/lib/den";
-import { denDashboardUrl, denProviderAccessUrl } from "@/app/lib/den-dashboard-links";
+import { denDashboardUrl } from "@/app/lib/den-dashboard-links";
+import { useOpenOrganizationPage } from "@/react-app/infra/organization-navigation";
 import { readActiveWorkspaceId, writeActiveWorkspaceId } from "./session-memory";
 import { useUiStateStore } from "./ui-state-store";
 import {
@@ -1099,6 +1100,10 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
     workspaceReady: Boolean(selectedWorkspaceId && activeClient),
     reloadPending: providerAuthSnapshot.cloudProviderServerSync?.reloadPending === true,
   });
+  const manage = useOpenOrganizationPage(platform.openLink);
+  const openGateway = useCallback(() => {
+    manage(cloudSession.baseUrl, "gatewayProviders", props.embedded ? props.onClose : undefined);
+  }, [cloudSession.baseUrl, manage, props.embedded, props.onClose]);
   const openProvidersInDen = useCallback(() => {
     platform.openLink(denDashboardUrl(cloudSession.baseUrl, "gatewayProviders"));
   }, [cloudSession.baseUrl, platform]);
@@ -2011,8 +2016,8 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
     if (!shareRequested || loading || !activeClient || providerAuthSnapshot.providerLoadState.status !== "ready" || !deviceShare.resolved) return;
     navigate({ pathname: location.pathname }, { replace: true, state: location.state });
     if (deviceShare.firstShareable) deviceShare.open(deviceShare.firstShareable);
-    else if (deviceShare.canShare) openProvidersInDen();
-  }, [returningToTeam, handleOpenProviderAuth, providerAuthSnapshot.providerAuthModalOpen, shareRequested, loading, activeClient, providerAuthSnapshot.providerLoadState.status, deviceShare.resolved, deviceShare.firstShareable, deviceShare.canShare, deviceShare.open, location.pathname, location.state, navigate, openProvidersInDen]);
+    else if (deviceShare.canShare) openGateway();
+  }, [returningToTeam, handleOpenProviderAuth, providerAuthSnapshot.providerAuthModalOpen, shareRequested, loading, activeClient, providerAuthSnapshot.providerLoadState.status, deviceShare.resolved, deviceShare.firstShareable, deviceShare.canShare, deviceShare.open, location.pathname, location.state, navigate, openGateway]);
   const openworkCloudMcpUrl = connectionsSnapshot.mcpServers.find(
     (server) => server.name === "openwork-cloud",
   )?.config.url ?? null;
@@ -2465,7 +2470,8 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
                 embedded
                 audience={providerAudience}
                 onOpenDen={openProviderCloudPage}
-                onManageProvider={deviceShare.canShare ? id => platform.openLink(denProviderAccessUrl(cloudSession.baseUrl, id)) : undefined}
+                onManageGateway={openProviderCloudPage ? openGateway : undefined}
+                onManageProvider={deviceShare.canShare ? id => manage(cloudSession.baseUrl, { providerId: id }, props.embedded ? props.onClose : undefined) : undefined}
                 onOpenModelConnections={() => { void platform.openLink(denDashboardUrl(readDenSettings().baseUrl, "modelConnections")); }}
                 {...cloudGatewayProps}
                 checkDesktopAppRestriction={checkDesktopRestriction}

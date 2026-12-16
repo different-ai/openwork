@@ -124,4 +124,3 @@ test("split-origin permissions preflight allows the full capability set on appro
   for (const header of capabilities) assert.ok(allowed?.includes(header), header)
   assert.equal((await options("https://unapproved.example.test")).headers.get("access-control-allow-origin"), null)
 })
-

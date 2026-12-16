@@ -15,7 +15,7 @@ import { useCommandPaletteShortcut } from "./use-shell-shortcuts"
 const loadWorkspace = () => import("@openwork-ee/organization-settings/workspace")
 const Workspace = lazy(async () => ({ default: (await loadWorkspace()).Workspace }))
 
-type Visit = { id: string; scope: string; durable: boolean; focus: Element | null }
+type Visit = { id: string; identity: object; draft: object; durable: boolean; focus: Element | null }
 let visit: Visit | null = null
 
 function currentVisit(state: unknown) {
@@ -53,7 +53,7 @@ export function OrganizationSurface({ children, durable = false }: { children?: 
         const path = destination ? "/dashboard/" + destination : access.home
         if (!access.allowed(path)) return
         markFeatureUsed("organizationSetting")
-        visit = { id: crypto.randomUUID(), scope: session.scopeKey, durable, focus: document.activeElement }
+        visit = { id: crypto.randomUUID(), identity: session.invitationVisit, draft: {}, durable, focus: document.activeElement }
         navigate(organizationRoot + path.slice(10), { state: { organizationVisit: visit.id, depth: 1 } })
       },
       warm: () => {
@@ -75,7 +75,7 @@ export function OrganizationSurface({ children, durable = false }: { children?: 
   const { markRouteReady } = useBootState()
   if (!active) return <OrganizationNavigationContext.Provider value={action}>{children}</OrganizationNavigationContext.Provider>
   const origin = currentVisit(location.state)
-  const known = origin && origin.scope === session?.scopeKey ? origin : null
+  const known = origin && origin.identity === session?.invitationVisit ? origin : null
   const title = t("status.organization_settings")
   const leave = () => {
     if (known) {
@@ -105,7 +105,7 @@ export function OrganizationSurface({ children, durable = false }: { children?: 
       </main> : <Suspense fallback={pending}>
         {path === "/dashboard" || path === "/dashboard/" || !location.pathname.startsWith(organizationRoot)
           ? <div ref={node => { if (node) go(path === "/dashboard" || path === "/dashboard/" ? access.home : path, true) }} />
-          : <Workspace key={session.scopeKey} session={session} access={access} path={path} entry={location.key} title={title}
+          : <Workspace key={session.scopeKey} invitationVisit={known?.draft} session={session} access={access} path={path} entry={location.key} title={title}
             href={href} navigate={go} external={url => platform.openLink(url)} close={leave} refresh={refresh}
             traverse={n => navigate(n)} palette={commandPaletteOpen} setPalette={setCommandPaletteOpen}
             drawer={(rail, icon) => <Sheet open={drawer} onOpenChange={setDrawer}>
@@ -118,4 +118,3 @@ export function OrganizationSurface({ children, durable = false }: { children?: 
     {verification}
   </div>
 }
-

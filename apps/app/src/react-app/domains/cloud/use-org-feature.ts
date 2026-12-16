@@ -1,7 +1,7 @@
-import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query"
+import { hashKey, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query"
 
 import { createElement, lazy, Suspense, useCallback, useMemo, useSyncExternalStore } from "react"
-import { getOrganizationFeatureContext, isDenSessionSnapshotCurrent, readDenSettings, type DenClient } from "@/app/lib/den"
+import { getOrganizationFeatureContext, isDenSessionSnapshotCurrent, readDenSettings, type DenClient, type DenOrganizationContext } from "@/app/lib/den"
 import { denSessionUpdatedEvent, denSettingsChangedEvent } from "@/app/lib/den-session-events"
 import { readOrgSelectionPending } from "@/app/lib/den-sign-in-intent"
 import { useDenAuth } from "@/react-app/kernel/den-auth-context"
@@ -95,6 +95,19 @@ function subscribeOrganizationSettings(changed: () => void) {
   }
 }
 
+const invitationVisits = new WeakMap<QueryClient, { match: () => boolean; key: string; visit: object }>()
+
+function invitationVisit(cache: QueryClient, context: DenOrganizationContext) {
+  const key = hashKey([context.organization.id, context.currentMember.id, context.currentMember.userId, context.currentMember.role,
+    context.currentMember.isOwner, context.currentMember.permissions, context.features, context.deploymentCapabilities.deployment])
+  const previous = invitationVisits.get(cache)
+  if (previous?.key === key && previous.match()) return previous.visit
+  const snapshot = readDenSettings()
+  const visit = {}
+  invitationVisits.set(cache, { match: () => isDenSessionSnapshotCurrent(snapshot), key, visit })
+  return visit
+}
+
 const noVerification = () => null
 const noSubscription = () => () => {}
 const OrganizationVerificationDialog = lazy(() => import("./organization-verification-dialog"))
@@ -135,9 +148,13 @@ export function useOrganizationSession(options: { active?: boolean } = {}) {
   }, [accessKey, client, organizationId, principalId, queryClient, auth.refresh, refresh, settings.baseUrl, settings.apiBaseUrl, settings.authToken])
   const pending = useSyncExternalStore(scope?.subscribe ?? noSubscription, scope?.getVerification ?? noVerification, noVerification)
   const session = useMemo<OrganizationSession | null>(() => {
-    if (!scope || !context || !auth.user || !client) return null
+    if (!scope || !context || !auth.user || !client) {
+      invitationVisits.delete(queryClient)
+      return null
+    }
     return {
       scopeKey: scope.scopeKey,
+      invitationVisit: invitationVisit(queryClient, context),
       organizationId: context.organization.id,
       principalId: context.currentMember.userId,
       memberId: context.currentMember.id,
@@ -148,7 +165,7 @@ export function useOrganizationSession(options: { active?: boolean } = {}) {
       isCurrent: scope.isCurrent,
       readOrganization: scope.readOrganization,
     }
-  }, [scope, context, auth.user, client])
+  }, [scope, context, auth.user, client, queryClient])
   return {
     session,
     refresh,

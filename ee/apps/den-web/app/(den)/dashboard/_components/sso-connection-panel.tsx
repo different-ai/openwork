@@ -848,4 +848,3 @@ export function SsoConnectionPanel({
     </>
   );
 }
-

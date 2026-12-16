@@ -96,4 +96,3 @@ export function destination(url: URL): Destination | null {
 export function needsDirectory(page: Page) {
   return !["org-settings", "capabilities", "diagnostics", "api-keys", "brand-appearance", "billing", "billing/invoices", "computers", "deployments", "deployments/[deploymentId]", "config", "cloud-coding/link"].includes(page)
 }
-

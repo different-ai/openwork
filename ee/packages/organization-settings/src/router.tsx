@@ -57,4 +57,3 @@ export function SettingsRouter({ active }: { active: Destination }) {
     </Active.Provider>
   </div>
 }
-

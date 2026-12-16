@@ -1,24 +1,28 @@
-import { dashboardHost, type DashboardHost } from "../../_lib/dashboard-host";
+import { dashboardHost } from "../../_lib/dashboard-host";
 import { getRequestOrgScope } from "../../_lib/org-scope";
 
 type Invitation = { email: string; role: string; teamId: string };
 
-// A host lives for one verified settings visit. Never put an address or role draft in a return URL.
-const invitations = new WeakMap<DashboardHost, Invitation>();
+const invitations = new WeakMap<object, Invitation>();
+
+function invitationKey() {
+  const host = dashboardHost();
+  return host?.invitationVisit ?? host;
+}
 
 export function saveBillingInvitation(draft: Invitation) {
-  const host = dashboardHost();
-  if (host) invitations.set(host, draft);
+  const visit = invitationKey();
+  if (visit) invitations.set(visit, draft);
 }
 
 export function billingInvitation() {
-  const host = dashboardHost();
-  return host ? invitations.get(host) ?? null : null;
+  const visit = invitationKey();
+  return visit ? invitations.get(visit) ?? null : null;
 }
 
 export function clearBillingInvitation() {
-  const host = dashboardHost();
-  if (host) invitations.delete(host);
+  const visit = invitationKey();
+  if (visit) invitations.delete(visit);
 }
 
 export function watchBillingReturn(events: EventTarget, check: () => void) {
@@ -29,4 +33,3 @@ export function watchBillingReturn(events: EventTarget, check: () => void) {
   }, { once: true, signal: controller.signal });
   return controller;
 }
-

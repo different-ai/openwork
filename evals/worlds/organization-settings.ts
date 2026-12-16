@@ -25,6 +25,6 @@ export async function organizationSettingsWeb(seed: Seed) {
 export async function organizationSettingsDesktop(seed: Seed) {
   const den = await seed.den({ web: true, org });
   await enableOrganizationCapabilities(seed, den.admin, { organizationSetting: true });
-  const app = await seed.desktop({ den, as: "admin", workspacePath: seed.tmpPath("organization-settings") });
+  const app = await seed.desktop({ den, as: "admin", workspace: false });
   return { den, app };
 }

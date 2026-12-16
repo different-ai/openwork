@@ -3,6 +3,7 @@ import { setRequestOrgScope } from "./org-scope"
 export type DashboardHost = {
   organizationId: string
   scopeKey: string
+  invitationVisit?: object
   location: () => URL
   navigate: (href: string, replace: boolean) => void
   request: (path: string, init: RequestInit, timeoutMs?: number) => Promise<Response>

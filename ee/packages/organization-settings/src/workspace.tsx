@@ -16,6 +16,7 @@ import { SettingsRouter } from "./router"
 const Palette = lazy(() => import("../../../apps/den-web/app/(den)/dashboard/_components/command-palette/den-command-palette").then(m => ({ default: m.DenCommandPalette })))
 
 type Props = {
+  invitationVisit?: object
   access: OrganizationAccess
   session: {
     scopeKey: string
@@ -143,6 +144,7 @@ export function Workspace(props: Props) {
   const [host] = useState<DashboardHost>(() => ({
     organizationId: props.session.organizationId, scopeKey: props.session.scopeKey,
     location: () => new URL(current.current.path, current.current.session.baseUrl),
+    invitationVisit: props.invitationVisit,
     request: props.session.fetch,
     navigate: (href, replace) => go(href, replace),
   }))
@@ -298,4 +300,3 @@ function Frame(props: Props & { context: DenOrgContext; nav: Navigation; childre
     {props.palette && <Suspense fallback={null}><Palette open onOpenChange={open => { props.setPalette(open); if (!open) search.current?.focus() }} interceptNavigation={href => { nav.go(href); return true }} /></Suspense>}
   </div>
 }
-

@@ -16,4 +16,3 @@ export default function OrganizationVerificationDialog({ pending }: { pending: O
     </DialogContent>
   </Dialog>
 }
-

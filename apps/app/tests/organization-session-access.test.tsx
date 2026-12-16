@@ -161,3 +161,21 @@ test("only a verified identity resumes an explicitly rejected mutation, once", a
   expect(scope.getVerification()).toBeNull()
 })
 
+test("checkout keeps the same draft owner across remounts and plan changes only", async () => {
+  const transport = spyOn(globalThis, "fetch").mockImplementation(async () => Response.json(projection(true)))
+  await mount()
+  const original = current.session
+  expect(original?.invitationVisit).toBeDefined()
+  await act(async () => root.render(null))
+  await mount()
+  expect(current.session?.invitationVisit).toBe(original?.invitationVisit)
+  transport.mockImplementation(async () => Response.json({ ...projection(true), plan: "team", entitlements: { sso: true } }))
+  await act(async () => current.refresh())
+  await settle()
+  expect(current.session?.invitationVisit).toBe(original?.invitationVisit)
+  expect(current.session?.scopeKey).not.toBe(original?.scopeKey)
+  transport.mockImplementation(async () => Response.json(projection(true, user.id, [])))
+  await act(async () => current.refresh())
+  await settle()
+  expect(current.session?.invitationVisit).not.toBe(original?.invitationVisit)
+})
