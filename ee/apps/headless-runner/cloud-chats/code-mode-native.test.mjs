@@ -96,9 +96,28 @@ return "combined fixture output";`
     const index = transcript.findIndex(message => message.id === id)
     if (index >= 0 && transcript.slice(index + 1).some(message => message.type === "idle")) {
       assert.equal(dispatches.length, 4, JSON.stringify(transcript.slice(index + 1)))
-      return
+      break
     }
     assert.ok(Date.now() < deadline, "The Auto script did not finish")
     await delay(100, undefined, { signal: t.signal })
   }
+  const interrupted = { id: "msg_scriptworkerd_restart", expectedBindingRevision: revision,
+    text: 'script: await tools.write({path:"/shared/completed.txt",content:"done"}); await tools.shell({cwd:"/shared",command:"chmod -R u+w ."});' }
+  await api(`${session}/prompt`, "POST", interrupted)
+  for (;;) {
+    const { data: requests } = await api(`${session}/permission`)
+    if (requests.length) {
+      assert.equal(requests.length, 1)
+      assert.equal(requests[0].action, "shell")
+      assert.equal(requests[0].metadata.caution, "change permissions or ownership broadly")
+      break
+    }
+    assert.ok(Date.now() < deadline, "The script did not pause at the risky command")
+    await delay(100, undefined, { signal: t.signal })
+  }
+  assert.equal(dispatches.length, 5)
+  await host.restart()
+  assert.deepEqual((await api(`${session}/permission`)).data, [])
+  assert.equal((await api(`${session}/prompt`, "POST", interrupted)).alreadyPresent, true)
+  assert.equal(dispatches.length, 5)
 })
