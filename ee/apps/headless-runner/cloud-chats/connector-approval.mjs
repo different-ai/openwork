@@ -1,3 +1,7 @@
+export function isConnectorDiscovery(tool) {
+  return tool.target === "connector" && tool.effect === "read" && tool.name === "cloud_connector_search"
+}
+
 export async function assertConnectorApproval(ctx, assertion, signal) {
   const controller = new AbortController()
   const events = ctx.event.subscribe({ types: ["permission.asked", "permission.replied"],

@@ -28,7 +28,7 @@ const read = { name: match.name, schemaDigest: match.schemaDigest, arguments: { 
 const note = "Fixture note contents: the blue folder is empty."
 const denial = "The user rejected this tool call."
 const turns = [
-  { action: "search", args: query, decision: "once", result: match.name },
+  { action: "search", args: query, result: match.name },
   { action: "call", args: read, decision: "once", result: note },
   { action: "call", args: read, decision: "reject", result: denial },
   { action: "call", args: read, cold: true, result: "Tool execution interrupted: cloud_connector_read" },
@@ -64,9 +64,9 @@ const relay = callbackRelay({ origin: "http://127.0.0.1", token: callback, org, 
     const input = await new Response(init.body).json()
     if (route === "POST /mcp") {
       dispatches.push(input)
-      assert.equal(turn?.answered, "once", "Connector dispatched without current one-time approval.")
-      assert.equal(turn.dispatched, undefined, "Connector dispatched more than once for an approval.")
       assert.deepEqual(input, { action: turn.action, ...turn.args })
+      if (turn.action !== "search") assert.equal(turn.answered, "once", "Connector dispatched without current one-time approval.")
+      assert.equal(turn.dispatched, undefined, "Connector dispatched more than once.")
       turn.dispatched = true
       return Response.json(turn.action === "search" ? { matches: [match] } : { text: note })
     }
@@ -80,7 +80,7 @@ const relay = callbackRelay({ origin: "http://127.0.0.1", token: callback, org, 
       assert.ok(input.tools.some(tool => tool.function?.name === turn.tool), "Native connector tool is missing.")
       if (turn.ordinal > 1) assert.ok(JSON.stringify(input.messages.slice(0, user)).includes(match.name), "Search result is missing from history.")
     } else {
-      assert.ok(step === 1 && (turn.answered || turn.restarting), "The model replayed a request before decision or after completion.")
+      assert.ok(step === 1 && (turn.dispatched || turn.answered || turn.restarting), "The model replayed a request before decision or after completion.")
       const tail = input.messages.slice(user + 1)
       const output = tail.find(message => message.role === "tool" && message.tool_call_id === turn.callId)
       assert.ok(output && JSON.stringify(output.content).includes(turn.result), "The model did not receive the decided tool outcome.")
@@ -165,13 +165,12 @@ async function waitForPermission(label) {
     assert.match(item.id, /^per_/)
     assert.equal(item.sessionID, sessionId)
     assert.equal(item.action, "openwork.cloud.connector")
-    assert.deepEqual(item.resources, [turn.args.query ?? turn.args.name])
+    assert.deepEqual(item.resources, [turn.args.name])
     assert.ok(item.save === undefined || item.save.length === 0, "Connector approval could be saved.")
     assert.equal(item.source?.type, "tool")
     assert.match(item.source?.messageID, /^msg/)
     assert.equal(item.source?.id, turn.callId)
-    assert.equal(item.metadata?.description, turn.action === "search" ? `Search connected accounts: ${JSON.stringify(query.query)}`
-      : `Read from a connected account: ${match.name}\nArguments: ${JSON.stringify(read.arguments)}`)
+    assert.equal(item.metadata?.description, `Read from a connected account: ${match.name}\nArguments: ${JSON.stringify(read.arguments)}`)
     return item
   })
 }
@@ -192,15 +191,19 @@ try {
   const expectedDispatches = []
   let consumedReply
   for (turn of turns) {
-    const label = `${turn.tool} step ${turn.ordinal} (${turn.cold ? "cold process loss" : turn.decision})`
+    const discovery = turn.action === "search"
+    const label = `${turn.tool} step ${turn.ordinal} (${turn.cold ? "cold process loss" : turn.decision ?? "discovery"})`
     assert.equal((await json(`${path}/prompt`, turn.input)).data.id, turn.input.id)
-    const pending = await waitForPermission(`original permission for ${label}`)
+    const pending = discovery ? null : await waitForPermission(`original permission for ${label}`)
     const originalRun = await currentRun()
-    assert.equal(originalRun?.status, "waiting")
-    assert.deepEqual(dispatches, expectedDispatches, "Unexpected connector dispatch before decision.")
-
-    const reply = `${permission}/${pending.id}/reply`
-    if (turn.cold) {
+    if (pending) {
+      assert.equal(originalRun?.status, "waiting")
+      assert.deepEqual(dispatches, expectedDispatches, "Unexpected connector dispatch before decision.")
+    }
+    const reply = pending && `${permission}/${pending.id}/reply`
+    if (discovery) {
+      expectedDispatches.push({ action: "search", ...query })
+    } else if (turn.cold) {
       await stop()
       turn.restarting = true
       await boot()
@@ -223,6 +226,7 @@ try {
     }
     const settled = await eventually(`run settlement for ${label}`, async () => {
       const run = await currentRun()
+      if (discovery) assert.notEqual(run?.status, "waiting", "Catalog discovery asked for permission in Ask mode.")
       return ["completed", "failed", "cancelled"].includes(run?.status) && run
     })
     assert.equal(settled.id, originalRun.id)
@@ -233,10 +237,11 @@ try {
     const output = messages.slice(userIndex + 1)
     const tool = output.flatMap(message => message.type === "assistant" ? message.content : [])
       .find(part => part.type === "tool" && part.id === turn.callId && part.name === turn.tool)
-    assert.equal(tool?.state.status, turn.decision === "once" ? "completed" : "error")
+    const success = discovery || turn.decision === "once"
+    assert.equal(tool?.state.status, success ? "completed" : "error")
     assert.ok(JSON.stringify(tool.state).includes(turn.result), "Transcript did not retain the decided tool outcome.")
     if (turn.cold) assert.deepEqual(tool.state.error, { type: "aborted", message: turn.result })
-    if (turn.cold || turn.decision === "once" || settled.status === "completed") {
+    if (turn.cold || success || settled.status === "completed") {
       assert.equal(settled.status, "completed")
       assert.equal(turn.modelCalls, 2)
       assert.ok(JSON.stringify(output).includes(turn.reply), "Transcript is missing the final fixture reply.")
@@ -249,7 +254,8 @@ try {
     assert.equal(turn.modelCalls, modelCalls)
     assert.equal((await runs()).length, turn.ordinal)
     assert.deepEqual(dispatches, expectedDispatches, "Decision or retry changed the exact connector dispatch count.")
-    console.log(turn.cold
+    if (discovery) console.log("Verified catalog search in Ask mode without an approval.")
+    else console.log(turn.cold
       ? `Verified cold boot on port ${port}: original run resumed with an interrupted tool, and its old approval was refused.`
       : `Verified live reconnect: ${label} used the original approval and run IDs.`)
   }

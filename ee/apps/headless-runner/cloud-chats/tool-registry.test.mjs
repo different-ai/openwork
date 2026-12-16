@@ -93,7 +93,7 @@ for (const [name, cells] of Object.entries(permissionMatrix)) {
           target: async root => { assert.equal(root, context.rootID); return { binding: computerBinding } },
           get: async root => { assert.equal(root, context.rootID); return computerBinding },
         }
-        const { registry, requests } = setup({ descriptors: [tool], approval: receipt, bindings })
+        const { registry, requests } = setup({ descriptors: [tool], approval: receipt, bindings, resolveContext: () => context })
         const before = executions
         if (expected === "F") await assert.rejects(registry.run(name, raw, context), undefined, label)
         else await registry.run(name, raw, context)

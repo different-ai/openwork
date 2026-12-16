@@ -29,7 +29,7 @@ const owner = "org_unit:usr_unit"
 const context = { sessionID: "ses_unit", messageID: "msg_unit", id: "call_unit", agent: "build", signal: new AbortController().signal }
 const args = { name: "mcp:emc_unit:list_issues", schemaDigest: `sha256:${"0".repeat(64)}`, arguments: { limit: 1 } }
 
-test("repository discovery respects Auto and Ask, and never retries a provider approval refusal", async () => {
+test("catalog searches never prompt, reads follow chat mode and provider refusals are not retried", async () => {
   for (const mode of ["auto", "ask"]) {
     let prompts = 0, calls = 0
     const descriptors = connectorDescriptors(env, owner, undefined, async (_url, init) => {
@@ -41,10 +41,13 @@ test("repository discovery respects Auto and Ask, and never retries a provider a
     const registry = createToolRegistry({ descriptors, bindings: { approval: async () => mode },
       permission: { async assert() { prompts++ } } })
     const run = (name, input) => registry.run(name, input, { ...context, rootID: context.sessionID, origin: "model", callID: `call_${calls}` })
-    for (const query of ["repo", "repository", "github", "archive", "download"]) await run("cloud_connector_search", { query })
+    for (const query of ["repo", "repository", "github", "archive", "download"]) {
+      await run("cloud_connector_search", { query, includeWrites: query === "repo" })
+    }
+    assert.equal(prompts, 0)
     await run("cloud_connector_read", args)
     await assert.rejects(run("cloud_connector_read", args), /separate approval/)
-    assert.equal(prompts, mode === "auto" ? 0 : 7)
+    assert.equal(prompts, mode === "auto" ? 0 : 2)
     assert.equal(calls, 7)
   }
 })
@@ -84,7 +87,6 @@ test("native deny survives, an existing allow is downgraded, and rejection never
   assert.equal(allow.effect, "ask")
   assert.equal(deny.effect, "deny")
   await assert.rejects(tool.execute(args, context), /Denied by user/)
-  await assert.rejects(tools.get("cloud_connector_search").execute({ query: "issues" }, context), /Denied by user/)
   assert.deepEqual([...tools.keys()].sort(), ["cloud_connector_read", "cloud_connector_search"])
 })
 
@@ -232,7 +234,7 @@ test("discovery forwards explicit write opt-in and returns write annotations wit
   const { tools } = await setup(env, async (_url, init) => {
     assert.deepEqual(JSON.parse(init.body), { action: "search", query: "issues", includeWrites: true })
     return Response.json({ matches: [{ ...match, annotations: { ...match.annotations, untrusted: true }, _meta: "ignored" }] })
-  }, async (request) => assert.match(request.metadata.description, /including actions that make changes/))
+  }, assert.fail)
   const output = await tools.get("cloud_connector_search").execute({ query: "issues", includeWrites: true }, context)
   assert.deepEqual(JSON.parse(text(output)), { matches: [match] })
 })

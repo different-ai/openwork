@@ -1,5 +1,6 @@
 import { fromJSONSchema } from "zod"
 import { commandCaution } from "./caution.mjs"
+import { isConnectorDiscovery } from "./connector-approval.mjs"
 
 const effects = new Set(["read", "write", "external"])
 const targets = new Set(["computer", "connector", "none"])
@@ -130,7 +131,8 @@ export function createToolRegistry({ bindings, descriptors = [], providers = [],
       if (!Array.isArray(action?.resources) || !action.resources.length || action.resources.some(resource => typeof resource !== "string") ||
           !action.metadata || typeof action.metadata !== "object" || Array.isArray(action.metadata) ||
           typeof action.detail !== "string" || !action.detail.trim()) throw new Error("Could not describe the complete tool action.")
-      const asks = !!caution || mode === "ask" || tool.effect === "external" || tool.approval === "always"
+      const asks = !!caution || tool.effect === "external" || tool.approval === "always" ||
+        (mode === "ask" && !isConnectorDiscovery(tool))
       if (asks) {
         reason = "action_too_long"
         if (action.detail.length >= 2_000 || /[\p{Cc}\p{Cf}\p{Cs}\u2028\u2029]/u.test(action.detail.replace(/[\n\t]/g, ""))) {
@@ -170,7 +172,7 @@ export function createToolRegistry({ bindings, descriptors = [], providers = [],
         const current = await resolveContext({ ...context, origin })
         const currentAgent = boundedAgent({ ...scope, rootAgent: current?.rootAgent })
         if (current?.rootID !== rootID || !currentAgent || (currentAgent === "plan" && tool.effect !== "read") ||
-            (!asks && await bindings.approval(rootID) !== "auto")) {
+            (!asks && await bindings.approval(rootID) !== mode)) {
           throw new Error("The chat's permissions changed. Request the tool again.")
         }
       }

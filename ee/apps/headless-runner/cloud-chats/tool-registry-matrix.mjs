@@ -10,7 +10,7 @@ export const permissionMatrix = {
   edit:                ["RAFF", "RAFF", "RAFF"],
   shell:               ["RAFF", "RAFF", "RAFF"],
   cautiousShell:       ["AAFF", "AAFF", "AAFF"],
-  cloud_connector_search: ["RARA", "RARA", "RARA"],
+  cloud_connector_search: ["RRRR", "RRRR", "RRRR"],
   cloud_connector_read:   ["RARA", "RARA", "RARA"],
   cloud_connector_act:    ["AAFF", "AAFF", "FFFF"],
   subagent:            ["RARA", "FFFF", "FFFF"],

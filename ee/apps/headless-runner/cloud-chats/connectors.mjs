@@ -1,5 +1,5 @@
 import { Plugin } from "@opencode/plugin"
-import { assertConnectorApproval } from "./connector-approval.mjs"
+import { assertConnectorApproval, isConnectorDiscovery } from "./connector-approval.mjs"
 import { callbackHeaders } from "./den-callback.mjs"
 
 const permission = "openwork.cloud.connector"
@@ -214,6 +214,7 @@ export function connectorPlugin(env, owner, fetcher = globalThis.fetch, storage)
               const { resources, metadata } = descriptor.describe(call, context)
               signal.throwIfAborted()
               const execution = { ...context, callID: id, origin: "model" }
+              if (isConnectorDiscovery(descriptor)) return descriptor.execute(call, execution)
               if (effect === "external") {
                 const { key, hash } = await receiptIdentity(prepare("write", call), execution)
                 const existing = await storage.get(key)
