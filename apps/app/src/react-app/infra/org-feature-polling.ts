@@ -177,11 +177,6 @@ export function subscribeOrgFeatureInvalidation(
     }
   };
 
-  const handleStorageChanged = () => {
-    if (readCurrentDenScope() !== lastScope) handleInvalidate();
-  };
-  target.addEventListener("storage", handleStorageChanged);
-  target.addEventListener("focus", handleStorageChanged);
   target.addEventListener(CLOUD_INVENTORY_CHANGED_EVENT, handleInvalidate);
   target.addEventListener(denSessionUpdatedEvent, handleInvalidate);
   target.addEventListener(denSettingsChangedEvent, handleSettingsChanged);
@@ -189,8 +184,6 @@ export function subscribeOrgFeatureInvalidation(
   const entry: ListenerEntry = {
     count: 1,
     stop: () => {
-      target.removeEventListener("storage", handleStorageChanged);
-      target.removeEventListener("focus", handleStorageChanged);
       target.removeEventListener(CLOUD_INVENTORY_CHANGED_EVENT, handleInvalidate);
       target.removeEventListener(denSessionUpdatedEvent, handleInvalidate);
       target.removeEventListener(denSettingsChangedEvent, handleSettingsChanged);

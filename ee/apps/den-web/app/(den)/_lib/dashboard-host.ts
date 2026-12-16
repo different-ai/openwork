@@ -65,7 +65,7 @@ export function openDashboardUrl(href: string, replace = false) {
 export function replaceDashboardLocation(url: URL) {
   const host = dashboardHost()
   if (host) host.navigate(url.pathname + url.search + url.hash, true)
-  else window.history.replaceState(window.history.state, "", url)
+  else window.history.replaceState(null, "", url)
 }
 
 export function openDashboardPopup(href: string) {

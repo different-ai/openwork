@@ -60,6 +60,7 @@ export function createOrganizationScope(input: {
   const scopeKey = crypto.randomUUID()
   const { organizationId, client, settings, accessKey } = input
   let controller = new AbortController()
+  let retired = false
   let verification: OrganizationVerification | null = null
   let verifiedClient: DenClient | null = null
   let commitSsoSession: (() => void) | undefined
@@ -67,6 +68,14 @@ export function createOrganizationScope(input: {
   const notify = () => { for (const changed of listeners) changed() }
   const isCurrent = () => !controller.signal.aborted && !readOrgSelectionPending().pending
     && isDenSessionSnapshotCurrent(settings) && input.current()
+
+  function retireMembership() {
+    retired = true
+    controller.abort()
+    verifiedClient = null
+    commitSsoSession = undefined
+    input.denied(404)
+  }
 
   function check(signal: AbortSignal) {
     signal.throwIfAborted()
@@ -81,7 +90,9 @@ export function createOrganizationScope(input: {
     check(signal)
     const context = await source.readOrganization({ organizationId, representation, signal }).catch(error => {
       check(signal)
-      if (error instanceof DenApiError && (error.status === 401 || error.status === 403 || error.code === "invalid_organization")) {
+      if (error instanceof DenApiError && error.status === 404 && error.code === "organization_not_found") {
+        retireMembership()
+      } else if (error instanceof DenApiError && (error.status === 401 || error.status === 403 || error.code === "invalid_organization")) {
         input.denied(error.status)
       }
       throw error
@@ -168,6 +179,13 @@ export function createOrganizationScope(input: {
         commitSsoSession = undefined
       }
     }
+    if (response.status === 404) {
+      const failure: unknown = await response.clone().json().catch(() => null)
+      check(signal)
+      if (failure && typeof failure === "object" && "error" in failure && failure.error === "organization_not_found") {
+        retireMembership()
+      }
+    }
     if (response.status === 401 || response.status === 403) input.denied(response.status)
     return response
   }
@@ -180,7 +198,7 @@ export function createOrganizationScope(input: {
       readContext(verifiedClient ?? client, representation, scopedSignal(signal)),
     getVerification: () => verification,
     subscribe: (changed: () => void) => {
-      if (controller.signal.aborted) controller = new AbortController()
+      if (!retired && controller.signal.aborted) controller = new AbortController()
       listeners.add(changed)
       return () => {
         listeners.delete(changed)

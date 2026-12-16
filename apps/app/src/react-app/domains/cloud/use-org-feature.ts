@@ -1,6 +1,6 @@
 import { hashKey, useQueryClient, type QueryClient } from "@tanstack/react-query"
 
-import { createElement, lazy, Suspense, useCallback, useMemo, useSyncExternalStore } from "react"
+import { createElement, lazy, Suspense, useCallback, useMemo, useReducer, useSyncExternalStore } from "react"
 import { getOrganizationFeatureContext, isDenSessionSnapshotCurrent, readDenSettings, type DenClient, type DenOrganizationContext } from "@/app/lib/den"
 import { denSessionUpdatedEvent, denSettingsChangedEvent } from "@/app/lib/den-session-events"
 import {
@@ -118,6 +118,7 @@ export function useOrganizationSession(options: { active?: boolean } = {}) {
   const orgMode = context?.orgMode
   const accessKey = useMemo(() => context && organizationAccessKey(context), [context])
   const refresh = useCallback(async () => { if (allowed) await query.refetch({ cancelRefetch: false }) }, [allowed, query.refetch])
+  const [generation, retire] = useReducer((value: number) => value + 1, 0)
   const scope = useMemo(() => {
     if (!client || !accessKey || !organizationId || !principalId) return null
     const key = orgFeaturesQueryKey(organizationId)
@@ -130,11 +131,17 @@ export function useOrganizationSession(options: { active?: boolean } = {}) {
         return source !== null && source.orgMode === orgMode && organizationAccessKey(source) === accessKey
       },
       denied: status => {
+        if (status === 404) {
+          invitationVisits.delete(queryClient)
+          void queryClient.resetQueries({ queryKey: key, exact: true })
+          retire()
+          return
+        }
         if (status === 401) void auth.refresh()
         void refresh()
       },
     })
-  }, [accessKey, client, organizationId, organizationSlug, orgMode, principalId, queryClient, auth.refresh, refresh, settings.baseUrl, settings.apiBaseUrl, settings.authToken])
+  }, [generation, accessKey, client, organizationId, organizationSlug, orgMode, principalId, queryClient, auth.refresh, refresh, settings.baseUrl, settings.apiBaseUrl, settings.authToken])
   const pending = useSyncExternalStore(scope?.subscribe ?? noSubscription, scope?.getVerification ?? noVerification, noVerification)
   const session = useMemo<OrganizationSession | null>(() => {
     if (!scope || !context || !auth.user || !client) {

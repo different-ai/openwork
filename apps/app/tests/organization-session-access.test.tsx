@@ -316,3 +316,38 @@ test("identical feature refreshes do not rerender boolean subscribers", async ()
   await refresh()
   expect(value).toBe(true)
 })
+
+for (const resource of ["directory", "members"]) {
+  test("a denied organization on " + resource + " retires outstanding requests before access is rechecked", async () => {
+    const delayed = Promise.withResolvers<Response>()
+    const recheck = Promise.withResolvers<Response>()
+    let removed = false
+    const read = spyOn(globalThis, "fetch").mockImplementation(async request => {
+      if (String(request).includes("view=settings")) return removed ? recheck.promise : Response.json(projection(true))
+      if (String(request).endsWith("/v1/plugins")) return delayed.promise
+      return Response.json({ error: removed ? "organization_not_found" : "team_not_found" }, { status: 404 })
+    })
+    await mount()
+    const session = current.session
+    if (!session) throw new Error("Missing scoped session")
+    expect((await session.fetch("/v1/teams/missing")).status).toBe(404)
+    expect(session.isCurrent()).toBe(true)
+    const pending = session.fetch("/v1/plugins").then(response => response.json(), error => error.name)
+    removed = true
+    await act(async () => {
+      if (resource === "directory") await expect(session.readOrganization("full")).rejects.toMatchObject({ code: "organization_not_found" })
+      else expect((await session.fetch("/v1/members")).status).toBe(404)
+      expect(session.isCurrent()).toBe(false)
+    })
+    await settle()
+    expect(current.session).toBeNull()
+    delayed.resolve(Response.json({ items: ["stale"] }))
+    expect(await pending).toBe("AbortError")
+    recheck.resolve(Response.json(projection(true)))
+    await settle()
+    expect(current.session?.isCurrent()).toBe(true)
+    expect(current.session?.scopeKey).not.toBe(session.scopeKey)
+    expect(session.isCurrent()).toBe(false)
+    expect(read).toHaveBeenCalledTimes(5)
+  })
+}

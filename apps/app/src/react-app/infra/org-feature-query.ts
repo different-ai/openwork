@@ -13,12 +13,13 @@ export function readOrgFeatureSnapshot(client: DenClient, organizationId: string
   return client.getOrgFeatures(organizationId)
 }
 
-export function currentOrgFeatureReader(client: DenClient | null, organizationId: string | null) {
+export function currentOrgFeatureReader(client: DenClient | null, organizationId: string | null, memberScope?: string) {
   const snapshot = client && organizationId ? readDenSettings() : null
   function changed() {
     return new DOMException("Organization changed", "AbortError")
   }
   async function readReplacement() {
+    if (memberScope) throw changed()
     const current = readDenSettings()
     if (!snapshot || !organizationId || !current.authToken || current.activeOrgId !== organizationId
       || current.apiBaseUrl !== snapshot.apiBaseUrl || current.baseUrl !== snapshot.baseUrl) throw changed()
@@ -48,7 +49,7 @@ export function useCurrentOrgFeatures<T = Record<string, boolean>>(context: { cl
   select?: (features: Record<string, boolean>) => T
 }) {
   const { client, organizationId } = context
-  const queryFn = useMemo(() => currentOrgFeatureReader(client, organizationId), [client, organizationId])
+  const queryFn = useMemo(() => currentOrgFeatureReader(client, organizationId, options.memberScope), [client, organizationId, options.memberScope])
   return useQuery({
     queryKey: orgFeaturesQueryKey(organizationId, options.memberScope),
     queryFn,
