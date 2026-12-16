@@ -23,6 +23,7 @@ import {
 import { runDetachedTask as runDetached } from "./process-resilience.mjs";
 import { openExternalUrl } from "./open-external.mjs";
 import { BrowserTaskError, createBrowserTaskHost } from "@openwork/computer-use/browser-task";
+import { createBrowserDownloads } from "@openwork/computer-use/browser-downloads";
 import { agentPermissionDenialMessage, decideAgentPermission, stricterAgentPermissionDecision } from "@openwork/types/den/agent-permissions-runtime";
 import { createSecretInterception } from "./browser-secret-interception.mjs";
 import { installBrowserPartitionPermissionHandlers } from "./media-permissions.mjs";
@@ -296,6 +297,7 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
       const tab = [...browserTabs.values()].find((candidate) => candidate.view.webContents === contents);
       if (!tab) return;
       tab.downloads.add(item);
+      tab.downloadHistory.track(item);
       item.once("done", () => tab.downloads.delete(item));
     });
     browserSessionHooksInstalled = true;
@@ -979,6 +981,7 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
 
   const taskHost = createBrowserTaskHost({
     getTab: getBrowserTab,
+    downloads: tab => tab.downloadHistory.list(),
     tabsFor: (sessionId) => registry.tabsFor(sessionId).map((item) => getBrowserTab(item.tabId)).filter(Boolean),
     ownerOf: (tabId) => registry.ownerOf(tabId),
     activeFor: (sessionId) => registry.activeTabIdFor(sessionId),
@@ -1089,7 +1092,7 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
     const tab = {
       tabId, view, favicon: null, background: false, automationProtected,
       deferBackground,
-      operation: false, suspending: false, mediaPlaying: false, downloads: new Set(),
+      operation: false, suspending: false, mediaPlaying: false, downloads: new Set(), downloadHistory: createBrowserDownloads(),
       domReady: false, emulation: Promise.resolve(),
       // Set from render-process-gone until the next document is ready.
       rendererGone: false,
