@@ -731,12 +731,14 @@ export class ChatCell {
         return await publicNativeResponse(response, catalog ? view : undefined)
       }
       if (kind === "native" && view === "inbox") {
-        const native = await forward()
-        if (!native.ok) return publicNativeResponse(native)
-        const { data } = await native.json()
-        const queue = await runs.queue(sessionId, true)
-        return publicNativeResponse(Response.json({ data: [...data, ...queue.filter(entry =>
-          !data.some(item => item.id === entry.run.messageId)).map(inboxItem)] }))
+        return await this.#chat.serialize(sessionId, async () => {
+          const native = await forward()
+          if (!native.ok) return publicNativeResponse(native)
+          const { data } = await native.json()
+          const queue = await runs.queue(sessionId, true)
+          return publicNativeResponse(Response.json({ data: [...data, ...queue.filter(entry =>
+            !data.some(item => item.id === entry.run.messageId)).map(inboxItem)] }))
+        })
       }
       if (kind === "interrupt") return await this.#chat.serialize(sessionId, async () => publicNativeResponse(await forward()))
       if (kind === "inboxCancel") {

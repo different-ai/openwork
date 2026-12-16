@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import { createHash } from "node:crypto"
 import test from "node:test"
 import { createRunStore } from "./runs.mjs"
+import { drainQueuedTurns } from "./turn-queue.mjs"
 
 const owner = "org_fixture:user_fixture"
 const conversation = {
@@ -458,4 +459,40 @@ test("queue admission enforces count and byte limits without evicting earlier re
   await assert.rejects(store.admit({ ...input, pendingPayload }), { status: 409, code: "cloud_run_queue_full" })
   assert.equal((await store.admit({ ...input, messageId: "msg_queue_0", pendingPayload })).receipt.position, 1)
   assert.equal((await store.queue(sessionId)).length, 20)
+})
+
+
+test("drain leaves a changed selection held, skips failed dispatches, and waits for the next settlement", async () => {
+  const { store } = fixture()
+  const pendingPayload = { text: "Queued", visibleFiles: [] }
+  const current = { ...binding, revision: "r2" }
+  await store.admit({ ...input, pendingPayload })
+  for (const messageId of ["msg_failed", "msg_next", "msg_last"]) {
+    await store.admit({ ...input, messageId, binding: current, pendingPayload })
+  }
+  const sent = []
+  const events = []
+  const drain = () => drainQueuedTurns({
+    sessionId, runs: store, bindings: { get: async () => current },
+    snapshot: async () => ({ running: Boolean(await store.active(sessionId)), waiting: false, inbox: [] }),
+    reconcile: async () => {},
+    publish: event => events.push(event),
+    submit: async id => {
+      assert.equal(await store.beginDispatch(sessionId, id), true)
+      sent.push(id)
+      if (id !== "msg_failed") return true
+      await store.transition(sessionId, id, "failed")
+      return false
+    },
+  })
+  await drain()
+  assert.deepEqual(sent, ["msg_failed", "msg_next"])
+  assert.equal(events[0].data.item.reason, "binding_changed")
+  assert.equal(events[1].data.inboxID, "msg_failed")
+  await drain()
+  assert.deepEqual(sent, ["msg_failed", "msg_next"])
+  await store.transition(sessionId, "msg_next", "cancelled")
+  await drain()
+  assert.deepEqual(sent, ["msg_failed", "msg_next", "msg_last"])
+  assert.deepEqual((await store.queue(sessionId)).map(entry => [entry.run.messageId, entry.pending.held]), [[messageId, true]])
 })

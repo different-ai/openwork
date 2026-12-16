@@ -5,7 +5,7 @@ const encoder = new TextEncoder()
 
 export function queueAdmission(entries, payload, delivery) {
   const { text, ...body } = payload
-  const projection = encoder.encode(text)
+  const projection = encoder.encode(JSON.stringify(text))
   const encoded = encoder.encode(JSON.stringify(body))
   const bytes = encoded.byteLength + projection.byteLength + (payload.originalBytes ?? 0)
   if (entries.length >= maxTurns || bytes + entries.reduce((sum, entry) => sum + entry.pending.bytes, 0) > maxBytes) {
@@ -37,8 +37,8 @@ async function readChunks(tx, key, count) {
   return parts.join("")
 }
 
-export function readQueuedText(tx, key, pending) {
-  return readChunks(tx, `${key}:text`, pending.textChunks)
+export async function readQueuedText(tx, key, pending) {
+  return JSON.parse(await readChunks(tx, `${key}:text`, pending.textChunks))
 }
 
 export async function readQueuedPayload(tx, key, pending) {
