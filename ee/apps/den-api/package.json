@@ -81,6 +81,7 @@
     "@openwork/mcp-apps": "workspace:*",
     "@openwork/sandbox": "workspace:*",
     "@openwork/sandbox-daytona": "workspace:*",
+    "@openwork/sandbox-freestyle": "workspace:*",
     "@openwork/types": "workspace:*",
     "@sentry/hono": "10.78.0",
     "@sentry/node": "10.78.0",

@@ -101,7 +101,7 @@ export function CloudChatComputerMenu({ client, org, scope, sessionId, binding, 
   const refreshing = binding.isFetching || directory.isFetching
   const selected = binding.data
   const computers = directory.data?.computers ?? []
-  const fallback = selected?.revision === null ? computers.find(computer => computer.kind === "cloud_sandbox" && computer.online) : undefined
+  const fallback = selected?.revision === null ? computers.find(computer => computer.id === "managed" && computer.kind === "cloud_sandbox" && computer.online) : undefined
   const current = computers.find(computer => computer.id === (selected?.computerId ?? fallback?.id))
   const needsSelection = Boolean(selected?.computerId && current && current.folder !== selected.folder)
   const blockedReason = locked ? "Computer access is restricted. Ask your admin."

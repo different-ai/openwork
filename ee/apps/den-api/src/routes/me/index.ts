@@ -650,6 +650,7 @@ export function registerMeRoutes<T extends { Variables: AuthContextVariables & P
       return c.json({
         ...desktopPolicy,
         desktopUpdatePolicy: { mode: metadata.desktopUpdateMode === "managed" ? "managed" : "in_app", organizationId: organization.id, memberId: currentMember.id },
+        computerSharingIdentity: { organizationId: organization.id, memberId: currentMember.id, principalId: currentMember.userId },
         allowLocalModels: desktopPolicy.allowLocalModels,
         automationsEnabled: env.automations.enabled && (automations.desktop || automations.cloud),
         desktopAutomationsEnabled: automations.desktop,

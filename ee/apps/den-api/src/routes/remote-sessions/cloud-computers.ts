@@ -1,5 +1,6 @@
 import {
   cloudChatBindingSchema,
+  cloudChatSandboxIdSchema,
   cloudChatComputersSchema,
   cloudChatSharedFileRequestSchema,
   cloudChatSharedFileSchema,
@@ -10,6 +11,7 @@ import type { Hono } from "hono"
 import { describeRoute, type DescribeRouteOptions } from "hono-openapi"
 import { z } from "zod"
 import { managedWorkspace } from "../../computers/cloud-chat-dispatch.js"
+import { chatSandboxes } from "../../computers/chat-sandboxes.js"
 import { MANAGED_COMPUTER_ID, MANAGED_FILE_OPEN_LIMIT, ManagedSandboxFailure, configuredManagedSandbox } from "../../computers/managed-sandbox.js"
 import { requireFeature } from "../../features.js"
 import { jsonValidator, orgMemberRoute, paramValidator, type OrganizationContextVariables } from "../../middleware/index.js"
@@ -85,16 +87,16 @@ async function fileBytes(context: OrganizationContext | undefined, sessionId: st
   })
   if (!context || "refused" in located) return "refused" in located ? located.refused : json({ error: "organization_not_found" }, 404)
   const { computerId, path } = located.data
-  if (computerId !== MANAGED_COMPUTER_ID) {
+  if (computerId !== MANAGED_COMPUTER_ID && !cloudChatSandboxIdSchema.safeParse(computerId).success) {
     return json({ error: "file_bytes_unsupported", message: "This file type can’t be opened from this computer yet." }, 409)
   }
-  const managed = configuredManagedSandbox()
-  if (!managed) return json({ error: "computer_not_allowed", message: "The selected Computer is not authorized for Cloud chats." }, 403)
   const { organization, currentMember } = context
+  const actor = { organizationId: organization.id, userId: currentMember.userId, memberId: currentMember.id }
   try {
-    const bytes = await managed.readFile({
-      workspace: managedWorkspace({ organizationId: organization.id, userId: currentMember.userId, memberId: currentMember.id }), path,
-    })
+    const managed = computerId === MANAGED_COMPUTER_ID ? configuredManagedSandbox() : null
+    if (!managed && computerId === MANAGED_COMPUTER_ID) return json({ error: "computer_not_allowed", message: "The selected Computer is not authorized for Cloud chats." }, 403)
+    const bytes = managed ? await managed.readFile({ workspace: managedWorkspace(actor), path })
+      : await chatSandboxes.readFile(actor, computerId, path, signal)
     return new Response(bytes, { status: 200, headers: {
       "Cache-Control": "no-store",
       "Content-Type": skillFileMimeType(path, false),

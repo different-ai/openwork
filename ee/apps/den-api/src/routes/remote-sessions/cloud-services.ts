@@ -90,7 +90,7 @@ export function registerCloudServices<T extends Env>(app: Hono<T>) {
   })
   internal.get("/computers", describeRoute({ hide: true }), requireCloudActor("GET", "/computers", true), async (c) => {
     try {
-      return json(await listChatComputers(c.get("cloudActor")))
+      return json(await listChatComputers(c.get("cloudActor"), c.req.header("x-openwork-chat-sandboxes") === "1"))
     } catch {
       return unavailable()
     }

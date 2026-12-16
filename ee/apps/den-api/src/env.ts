@@ -711,6 +711,7 @@ export const env = {
     teamSlug: parsed.VERCEL_TEAM_SLUG,
     dnsDomain: parsed.VERCEL_DNS_DOMAIN,
   },
+  ...(parsed.CLOUD_CHAT_FREESTYLE_API_KEY?.trim() ? { cloudChatFreestyleApiKey: parsed.CLOUD_CHAT_FREESTYLE_API_KEY.trim() } : {}),
   daytona: {
     envPath: optionalString(parsed.OPENWORK_DAYTONA_ENV_PATH),
     apiUrl: optionalString(parsed.DAYTONA_API_URL) ?? "https://app.daytona.io/api",

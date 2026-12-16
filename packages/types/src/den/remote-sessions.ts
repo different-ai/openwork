@@ -176,6 +176,7 @@ export type CloudChatLiveReply = z.infer<typeof cloudChatLiveReplySchema>
 
 const cloudChatComputerIdSchema = z.string().min(1).max(160)
 export const CLOUD_CHAT_MANAGED_COMPUTER_ID = "managed"
+export const cloudChatSandboxIdSchema = z.string().regex(/^sandbox_[a-f0-9]{64}(?:_rdv_[0-9a-z]{26})?$/)
 const cloudChatBindingRevisionSchema = z.string().min(1).max(240)
 const cloudConversationIdSchema = z.string().startsWith("conv_").min(6)
 
@@ -220,6 +221,7 @@ export const cloudChatComputersSchema = z.object({
     online: z.boolean(),
     folder: z.string(),
     kind: z.enum(["member_machine", "local_sandbox", "cloud_sandbox"]).optional(),
+    startsWhenNeeded: z.boolean().optional(),
   })),
 }).meta({ ref: "CloudChatComputers" })
 export type CloudChatComputers = z.infer<typeof cloudChatComputersSchema>

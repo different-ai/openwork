@@ -39,6 +39,13 @@ test("a file comes back exactly as written, including blank lines and text that 
   assert.deepEqual(source.calls, [{ tool: "read", input: { path: "/shared/index.html", offset: 1, limit: 2000 } }])
 })
 
+test("desktop file paths use /shared while the binding retains its opaque consent fingerprint", async () => {
+  const source = computer("hello")
+  source.get = async () => ({ computerId: "rdv_desktop", folder: `/shared/${"a".repeat(64)}`, revision: "rev_unit" })
+  await readSharedFile(source, "ses_unit", "rev_unit", "test-artifact.md")
+  assert.equal(source.calls[0].input.path, "/shared/test-artifact.md")
+})
+
 test("long files are read in pages, and smaller pages when one does not fit", async () => {
   const content = Array.from({ length: 3000 }, (_, index) => `line ${index} ${"x".repeat(20)}`).join("\n")
   const source = computer(content)

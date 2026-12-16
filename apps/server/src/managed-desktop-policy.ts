@@ -120,12 +120,13 @@ class ManagedDesktopPolicy {
     const session = this.session;
     const generation = this.generation;
     if (!session || session.orgId !== organizationId || session.baseUrl.replace(/\/+$/, "") !== baseUrl) return null;
-    const [policy, profile] = await Promise.all([
-      this.readSandboxDesktopConfig(session, generation),
-      this.readDenJson(session, "/v1/me", generation),
-    ]);
-    const member = policy.browserUploadPermissions;
+    const policy = await this.readSandboxDesktopConfig(session, generation);
+    const member = policy.computerSharingIdentity ?? policy.desktopUpdatePolicy ?? policy.browserUploadPermissions;
     if (member?.organizationId !== organizationId || member.memberId !== memberId || generation !== this.generation) return null;
+    const principalId = policy.computerSharingIdentity?.principalId;
+    if (principalId) return { principalId, current: () => generation === this.generation };
+    const profile = await this.readDenJson(session, "/v1/me", generation);
+    if (generation !== this.generation) return null;
     if (!isRecord(profile) || !isRecord(profile.user) || typeof profile.user.id !== "string" || !profile.user.id.trim()) return null;
     return { principalId: profile.user.id.trim(), current: () => generation === this.generation };
   }

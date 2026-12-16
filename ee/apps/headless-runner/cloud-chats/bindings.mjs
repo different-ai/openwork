@@ -8,7 +8,8 @@ const receiptKey = (sessionId, callId) => `cloud-chat:receipt:${JSON.stringify([
 const isId = value => typeof value === "string" && value.trim().length > 0 && value.length <= 512
 const isRevision = value => value === null || isId(value)
 const managedId = "managed"
-const isRegistered = id => id.startsWith("rdv_") || id === managedId
+const isSandbox = id => /^sandbox_[a-f0-9]{64}(?:_rdv_[0-9a-z]{26})?$/.test(id)
+const isRegistered = id => id.startsWith("rdv_") || id === managedId || isSandbox(id)
 const denPath = "/v1/internal/cloud-chats"
 
 function fail(status, message, code) {
@@ -56,6 +57,7 @@ export function createBindingStore(ctx, env, owner) {
         method: body === undefined ? "GET" : "POST",
         headers: {
           ...headers,
+          ...(registered && path === "/computers" ? { "x-openwork-chat-sandboxes": "1" } : {}),
           ...(body === undefined ? {} : { "Content-Type": "application/json" }),
         },
         body,
@@ -89,12 +91,13 @@ export function createBindingStore(ctx, env, owner) {
     return result.computers.map(computer => {
       if (!isId(computer?.id) || typeof computer.label !== "string" || typeof computer.online !== "boolean"
         || typeof computer.folder !== "string" || ids.has(computer.id) || isRegistered(computer.id) !== registered
-        || (registered && !(computer.id === managedId
+        || (registered && !(computer.id === managedId || isSandbox(computer.id)
           ? computer.kind === "cloud_sandbox" && computer.folder === "/shared"
           : computer.kind === "member_machine" && /^\/shared\/[a-f0-9]{64}$/.test(computer.folder)))) throw invalid()
       const { id, label, online, folder, kind } = computer
       ids.add(id)
-      return registered ? { id, label, online, folder, kind } : { id, label, online, folder }
+      return registered ? { id, label, online, folder, kind,
+        ...(isSandbox(id) && computer.startsWhenNeeded === true ? { startsWhenNeeded: true } : {}) } : { id, label, online, folder }
     })
   }
 

@@ -145,6 +145,33 @@ test("internal computer routes require the dedicated service credential and a se
   assert.deepEqual(await commandRows(), before)
 })
 
+test("private VM requires owner consent and provider verification; revocation prevents wake", async () => {
+  const { createFakeProvider } = await import("@openwork/sandbox/testing")
+  const { registered, sandboxDirectory } = await import("../../src/computers/chat-sandboxes.js")
+  const provider = createFakeProvider()
+  const actor = (person: Member) => ({
+    organizationId: normalizeDenTypeId("organization", orgId), memberId: normalizeDenTypeId("member", person.memberId),
+    userId: normalizeDenTypeId("user", person.userId),
+  })
+  const vms = sandboxDirectory((owner, id) => registered(owner, id, () => provider))
+  const externalId = "private-linux"
+  const { device } = remoteDeviceResponseSchema.parse(ok(await asMember("POST", "/v1/remote-devices", {
+    label: "Private build", provider: "daytona", platform: "linux", externalId,
+  }), 201))
+  const access = `/v1/computers/${device.id}/access`
+  assert.deepEqual(await vms.entries(actor(member)), [])
+  ok(await asMember("PUT", access, { choice: "allow", scope: "whole_vm", folders: [folder] }))
+  assert.deepEqual(await vms.entries(actor(member)), [])
+  provider.fake.seed({ idempotencyKey: externalId, state: "stopped", labels: { "openwork-cloud-chat": device.id } })
+  const [entry] = await vms.entries(actor(member))
+  assert.equal(entry.startsWhenNeeded, true)
+  assert.deepEqual(await vms.entries(actor(admin)), [])
+  await assert.rejects(vms.execute(actor(member), entry.id, write, AbortSignal.abort()))
+  ok(await asMember("PUT", access, { choice: "off" }))
+  await assert.rejects(vms.execute(actor(member), entry.id, write, new AbortController().signal))
+  assert.equal(provider.fake.count("start"), 0)
+})
+
 test("only the member's explicit Cloud chats grant lists and authorizes their registered machine", async () => {
   const before = await commandRows()
   ok(await asAdmin("PUT", runnerAccess, { choice: "allow", grants: [cloudGrant] }), 401)

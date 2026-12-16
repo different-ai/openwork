@@ -31,7 +31,8 @@ export function callbackRelay({ origin, token, org, request = fetch }) {
     try {
       const response = await request(`${origin}${prefix}${path}`, {
         method: req.method, redirect: "manual", signal: AbortSignal.any([controller.signal, AbortSignal.timeout(180_000)]),
-        headers: { authorization: `Bearer ${token}`, "x-openwork-chat-owner": owner, "content-type": "application/json", accept: "application/json, text/event-stream" },
+        headers: { authorization: `Bearer ${token}`, "x-openwork-chat-owner": owner, "content-type": "application/json", accept: "application/json, text/event-stream",
+          ...(path === "/computers" && req.headers["x-openwork-chat-sandboxes"] === "1" ? { "x-openwork-chat-sandboxes": "1" } : {}) },
         ...(req.method === "POST" ? { body: Readable.toWeb(req), duplex: "half" } : {}),
       })
       const type = response.headers.get("content-type")?.split(";", 1)[0]?.trim()

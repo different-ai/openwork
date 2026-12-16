@@ -1,5 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
+import { createFakeProvider } from "@openwork/sandbox/testing"
+import { registeredSandbox, sandboxDirectory } from "../src/computers/chat-sandboxes.js"
 import type { ComputerExecution, ComputerToolCall, ListedComputer } from "@openwork/types/den/computers"
 import { createDenTypeId } from "@openwork-ee/utils/typeid"
 import { createCloudChatDispatch, managedWorkspace } from "../src/computers/cloud-chat-dispatch.js"
@@ -46,6 +48,63 @@ function fixture(computers: ListedComputer[], execution: ComputerExecution = { s
   })
   return { dispatch, calls, followed }
 }
+
+test("sandbox listing does not wake; selected workspace alone receives files and commands", async () => {
+  let writes = 0
+  const provider = createFakeProvider({
+    onOperation: op => { if (op.name === "files.write") writes++ },
+    onRun: spec => ({ stdout: spec.cwd ?? "", stderr: "", exitCode: 0 }),
+  })
+  const records = ["first", "second"].map(idempotencyKey => provider.fake.seed({ idempotencyKey, state: "stopped" }))
+  let revoked = false
+  const sandboxes = sandboxDirectory(async () => revoked ? [] : records.map(record => ({
+    label: record.id, identity: record.id, root: "/workspace", online: true,
+    async acquire() {
+      const handle = await provider.get({ providerId: provider.id, ref: { sandboxId: record.id } })
+      assert.ok(handle)
+      if (handle.state === "stopped") await provider.start(handle, { timeoutMs: 1000 })
+      return { provider, handle: await provider.inspect(handle) }
+    },
+  })))
+  const dispatch = createCloudChatDispatch({
+    sandboxes, listComputers: async () => ({ self: null, computers: [] }),
+    cloudChatSource: () => ({ id: sourceId, computer: target() }),
+    runComputerTool: async () => assert.fail(), followComputerCommand: async () => assert.fail(),
+  })
+  assert.deepEqual(await dispatch.listChatComputers(actor, false), { computers: [] })
+  const { computers } = await dispatch.listChatComputers(actor)
+  assert.equal(provider.fake.count("start"), 0)
+  const request = { ...base, computerId: computers[1].id, folder: "/shared", call: { tool: "write", input: { path: "/shared/test-artifact.md", content: "# Hello" } } }
+  for (const other of [{ ...actor, memberId: createDenTypeId("member") }, { ...actor, organizationId: createDenTypeId("organization") }]) {
+    await assert.rejects(dispatch.dispatchChatComputer(other, request))
+  }
+  assert.equal(provider.fake.count("start"), 0)
+  await dispatch.dispatchChatComputer(actor, request)
+  assert.equal(provider.fake.count("start", records[1].id), 1)
+  assert.equal(provider.fake.count("start", records[0].id), 0)
+  const bytes = await sandboxes.readFile(actor, request.computerId, request.call.input.path, new AbortController().signal)
+  assert.equal(new TextDecoder().decode(bytes), "# Hello")
+  const shell = await dispatch.dispatchChatComputer(actor, { ...request, call: { tool: "shell", input: { cwd: "/shared", command: "pwd" } } })
+  assert.equal(shell.output, "/workspace")
+  revoked = true
+  await assert.rejects(dispatch.dispatchChatComputer(actor, request))
+  assert.equal(writes, 1)
+})
+
+test("a provider ID cannot claim another sandbox; the provider must attest the registration before wake", async () => {
+  const provider = createFakeProvider()
+  const device = { id: targetId, label: "Build", externalId: "build" }
+  const record = provider.fake.seed({ idempotencyKey: "build", state: "stopped", labels: { "openwork-cloud-chat": targetId } })
+  assert.equal(await registeredSandbox(provider, { ...device, id: sourceId }, root), null)
+  const target = await registeredSandbox(provider, device, root)
+  assert.ok(target)
+  assert.equal(provider.fake.count("start"), 0)
+  const signal = new AbortController().signal
+  assert.equal((await target.acquire(signal)).handle.ref.ref.sandboxId, record.id)
+  assert.equal(provider.fake.count("start"), 1)
+  provider.fake.setVisible(record.id, false)
+  await assert.rejects(target.acquire(signal))
+})
 
 test("directory exposes only sandbox-granted personal machines and no host path", async () => {
   const { dispatch } = fixture([
