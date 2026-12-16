@@ -194,6 +194,7 @@ import { findManagedEngineWorkspace, hasExternalOpencode, managedEngineRootWorks
 import { startThreadApprovalReplayer, type ThreadApprovalReplayer } from "./thread-approvals.js";
 import { CloudProviderSync, parseCloudProviderDenSession } from "./cloud-provider-sync.js";
 import { shareDeviceProvider } from "./device-provider-share.js";
+import { changeProviderAccount } from "./provider-account.js";
 import { readLocalProviderApiKeys, removeSkippedLocalKey } from "./opencode-v2-local-auth.js";
 import { createEngineV2Preview, shouldSyncLiveProviderOwnerTransition, type EngineV2Preview } from "./engine-v2-preview.js";
 import { MACHINE_PROVIDER_TEMPLATE_OWNERSHIP, providerConfigFingerprint } from "./provider-config-templates.js";
@@ -1429,7 +1430,8 @@ async function forwardOpencodeV2Request(input: {
   const forwardedPath = withoutPrefix || "/";
   const decodedPath = decodeURIComponent(forwardedPath);
   const disconnectIntegration = method === "DELETE" ? /^\/api\/integration\/([^/]+)\/connections$/.exec(decodedPath)?.[1] : undefined;
-  if (disconnectIntegration && input.actor.type !== "host" && input.actor.scope !== "owner") {
+  const accountAction = /^\/api\/integration\/([^/]+)\/connections\/([^/]+)(?:\/(replace))?$/.exec(decodedPath);
+  if ((disconnectIntegration || accountAction) && input.actor.type !== "host" && input.actor.scope !== "owner") {
     throw new ApiError(403, "forbidden", "Only a workspace owner can remove provider credentials");
   }
   const credentialDelete = method === "DELETE" ? /^\/api\/credential\/([^/]+)$/.exec(decodedPath) : null;
@@ -1502,6 +1504,24 @@ async function forwardOpencodeV2Request(input: {
       throw new ApiError(504, "engine_read_timeout", "The engine took too long to respond. Try again.");
     }
   };
+  if (accountAction) {
+    const [, provider, account, action = "remove"] = accountAction;
+    if (input.providerMirror?.status().skippedProviders?.some(entry => entry.id === provider && entry.reason === "policy")) {
+      throw new ApiError(403, "provider_account_private", "This provider is managed by your organization.");
+    }
+    return changeProviderAccount({
+      provider, account, action, request: input.request, read: readNative,
+      send: (path, verb, body) => {
+        const url = new URL(path, input.connection.url);
+        url.searchParams.set("location[directory]", input.workspace.path);
+        return engineFetch(url.toString(), {
+          method: verb, signal: AbortSignal.timeout(15_000), redirect: "error",
+          headers: { authorization: headers.get("authorization") ?? "", "content-type": "application/json" },
+          body: body === undefined ? undefined : JSON.stringify(body),
+        });
+      },
+    });
+  }
   if (disconnectIntegration) {
     let payload: unknown;
     try {
@@ -1517,6 +1537,10 @@ async function forwardOpencodeV2Request(input: {
     const integration = isRecord(payload) && isRecord(payload.data) ? payload.data : null;
     if (integration?.id !== disconnectIntegration || !Array.isArray(integration.connections)) {
       throw new ApiError(502, "invalid_engine_response", "The engine did not return the requested provider connections");
+    }
+    if (input.url.searchParams.get("single") === "true" && integration.connections.filter(item =>
+      isRecord(item) && item.type === "credential" && (item.method === "key" || item.method === "oauth")).length > 1) {
+      throw new ApiError(409, "provider_account_changed", "Choose one account to disconnect.");
     }
     for (const connection of integration.connections) {
       if (!isRecord(connection) || connection.type !== "credential" || (connection.method !== "key" && connection.method !== "oauth")) continue;

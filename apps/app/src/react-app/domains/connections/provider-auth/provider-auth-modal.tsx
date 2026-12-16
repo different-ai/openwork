@@ -103,6 +103,7 @@ export type ProviderAuthModalProps = {
   submitting: boolean;
   error: string | null;
   accounts?: ReadonlyMap<string, { accounts: ProviderAccount[]; environment?: string }>;
+  replacing?: string;
   preferredProviderId?: string | null;
   providers: ProviderAuthProvider[];
   connectedProviderIds: string[];
@@ -241,8 +242,10 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
     const nextEntries = Object.keys(methods)
       .filter((id) => !props.gatewayProviderIds?.has(id))
       .flatMap((id) => {
+        if (props.replacing !== undefined && props.preferredProviderId !== id) return [];
         const provider = providersById.get(id);
         const entryMethods = (methods[id] ?? []).filter((method) => {
+          if (props.replacing !== undefined) return method.type === "api";
           if (isAnthropicProvider(id, provider?.name) && isClaudeProMaxMethod(method)) {
             return false;
           }
@@ -262,7 +265,7 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
       .sort(compareProviders);
 
     return nextEntries.filter((entry) => entry.id !== OPENWORK_MODELS_PROVIDER_ID && entry.id !== "openwork-free");
-  }, [props.authMethods, props.connectedProviderIds, props.gatewayProviderIds, props.keylessProviderIds, props.providers]);
+  }, [props.replacing, props.preferredProviderId, props.authMethods, props.connectedProviderIds, props.gatewayProviderIds, props.keylessProviderIds, props.providers]);
 
   const selectedEntry = useMemo(
     () => entries.find((entry) => entry.id === selectedProviderId) ?? null,
@@ -674,7 +677,7 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
     try {
       await props.onSubmitApiKey(selectedEntry.id, trimmed, selectedMethod?.form ? form.answer : undefined);
       void reportActivationEvent("own_provider");
-      toast.success(`${selectedEntry.name} connected`, {
+      toast.success(props.replacing !== undefined ? "Key replaced" : `${selectedEntry.name} connected`, {
         description: props.renderPicker ? "API key saved on this device." : "API key saved locally by OpenCode.",
       });
       props.onClose();
@@ -728,6 +731,7 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
   };
 
   const handleBack = () => {
+    if (props.replacing !== undefined) { handleClose(); return; }
     abandonAttempt();
     if (resolvedView === "oauth-code" || resolvedView === "oauth-auto") {
       if ((selectedEntry?.methods.length ?? 0) > 1) {
@@ -1098,6 +1102,7 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
                   <div className="text-xs text-gray-10">
                     {isOpencodeZenProvider(selectedEntry.id)
                       ? "Sign in to OpenCode Zen with an API key from opencode.ai/auth."
+                      : props.replacing !== undefined ? `Replace ${props.replacing || selectedEntry.name} on this device. The previous key will be removed.`
                       : "Paste your API key to connect."}
                   </div>
                   {isOpencodeZenProvider(selectedEntry.id) ? (
@@ -1321,7 +1326,7 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
                     Saving…
                   </>
                 ) : (
-                  "Save key"
+                  props.replacing !== undefined ? "Replace key" : "Save key"
                 )}
               </Button>
             ) : null}

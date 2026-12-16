@@ -73,15 +73,14 @@ export function PersonalProviders({
   settings,
   local,
   rejected,
+  onRemove,
 }: {
+  onRemove: (provider: ConnectedProvider) => void;
   settings: AiSettingsViewProps;
   local: ConnectedProvider[];
   rejected: (id: string) => boolean;
 }) {
-  const [removing, setRemoving] = useState<ConnectedProvider | null>(null);
-  const [pending, setPending] = useState(false);
-  const [failure, setFailure] = useState("");
-  const busy = pending || settings.busy || settings.providerAuthBusy || settings.disconnectingProviderId !== null;
+  const busy = settings.busy || settings.providerAuthBusy || settings.disconnectingProviderId !== null;
   const ready = settings.providerLoadState.status === "ready";
   const claude = claudeAgentConnected(settings.claudeAgent);
   const problem = claudeAgentProblem(settings.claudeAgent);
@@ -101,7 +100,8 @@ export function PersonalProviders({
   };
   const menu = (provider: ConnectedProvider, isClaude = false) => {
     const share = settings.shareRows?.get(provider.id)?.state === "shareable" && settings.onShareProvider;
-    const canRemove = isClaude || settings.canDisconnectProvider(provider);
+    const managed = settings.localProviderStates?.get(provider.id) === "managed_by_organization";
+    const canRemove = isClaude || (!managed && settings.canDisconnectProvider(provider));
     if (!share && !canRemove) return null;
     return (
       <ProviderActions label={provider.name} disabled={busy || (isClaude ? settings.claudeAgent?.busy : !ready)}>
@@ -110,13 +110,15 @@ export function PersonalProviders({
             Share with {settings.organizationName || "my organization"}
           </DropdownMenuItem>
         ) : null}
+        {!managed && provider.accounts?.[0]?.method === "key" && !rejected(provider.id) && settings.canAddProviders && settings.onReplaceProviderKey && (
+          <DropdownMenuItem onClick={() => void settings.onReplaceProviderKey?.(provider.id, provider.accounts?.[0])}>
+            Replace key
+          </DropdownMenuItem>
+        )}
         {canRemove ? (
           <DropdownMenuItem
             variant="destructive"
-            onClick={() => {
-              setFailure("");
-              setRemoving(provider);
-            }}
+            onClick={() => onRemove(provider)}
           >
             Disconnect
           </DropdownMenuItem>
@@ -168,7 +170,7 @@ export function PersonalProviders({
                 size="sm"
                 variant="outline"
                 disabled={busy || !ready || !settings.canAddProviders}
-                onClick={() => void settings.onReplaceProviderKey?.(provider.id)}
+                onClick={() => void settings.onReplaceProviderKey?.(provider.id, provider.accounts?.[0])}
               >
                 {provider.accounts?.[0]?.method === "oauth" ? "Sign in again" : "Replace key"}
               </Button>
@@ -189,45 +191,58 @@ export function PersonalProviders({
           </AudienceRow>
         ))}
       </ProviderList>
-      <Dialog
-        open={!!removing}
-        onOpenChange={(open) => {
-          if (!open && !pending) setRemoving(null);
-        }}
-      >
-        <DialogContent showCloseButton={!pending}>
-          <DialogTitle>Disconnect {removing?.name}?</DialogTitle>
-          <DialogDescription>
-            {removing && settings.localProviderStates?.get(removing.id) === "not_on_engine"
-              ? "This provider is unavailable. Remove its saved key from this device?"
-              : "This removes your personal connection from this device. Team connections won’t change."}
-          </DialogDescription>
-          {failure ? <p role="alert">{failure}</p> : null}
-          <DialogFooter>
-            <Button variant="ghost" disabled={pending} onClick={() => setRemoving(null)}>
-              Cancel
-            </Button>
-            <Button
-              variant="destructive"
-              disabled={busy || !removing}
-              onClick={async () => {
-                if (!removing) return;
-                setPending(true);
-                try {
-                  await settings.onDisconnectProvider(removing.id);
-                  setRemoving(null);
-                } catch (error) {
-                  setFailure(error instanceof ProviderAccessError ? error.message : "Couldn’t confirm removal. Refresh the provider list and try again.");
-                } finally {
-                  setPending(false);
-                }
-              }}
-            >
-              Disconnect
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
     </>
+  );
+}
+
+export function DisconnectProviderDialog({ settings, removing, onClose }: {
+  settings: AiSettingsViewProps;
+  removing: ConnectedProvider;
+  onClose: () => void;
+}) {
+  const accounts = removing.accounts ?? [];
+  const [selected, setSelected] = useState(accounts.length === 1 ? accounts[0] : undefined);
+  const [failure, setFailure] = useState("");
+  const [pending, setPending] = useState(false);
+  const unavailable = settings.localProviderStates?.get(removing.id) === "not_on_engine";
+  const disconnect = async () => {
+    setPending(true);
+    try {
+      await settings.onDisconnectProvider(removing.id, selected?.id);
+      onClose();
+    } catch (error) {
+      setFailure(error instanceof ProviderAccessError ? error.message : "Couldn’t confirm removal. Refresh the provider list and try again.");
+    } finally {
+      setPending(false);
+    }
+  };
+  return (
+    <Dialog open onOpenChange={open => { if (!open && !pending) onClose(); }}>
+      <DialogContent showCloseButton={!pending}>
+        <DialogTitle>Disconnect {removing.name}?</DialogTitle>
+        <DialogDescription>
+          {selected ? `Remove ${accountMethod(removing.id, selected)} · ${selected.label} from this device? Other saved accounts will stay on this device.`
+            : accounts.length ? "Choose one account to disconnect from this device."
+            : unavailable ? "This provider is unavailable. Remove its saved key from this device?"
+            : "This removes your personal connection from this device. Team connections won’t change."}
+        </DialogDescription>
+        {accounts.length > 1 && <div className="grid gap-1">
+          {accounts.map((account, index) => (
+            <Button key={account.id} variant={selected === account ? "secondary" : "ghost"} disabled={pending}
+              className="justify-start" aria-pressed={selected === account}
+              onClick={() => { setSelected(account); setFailure(""); }}>
+              <span className="truncate">{index + 1}. {accountMethod(removing.id, account)} · {account.label}</span>
+              {index === 0 && <span className="text-muted-foreground">Active</span>}
+            </Button>
+          ))}
+        </div>}
+        {failure && <p role="alert">{failure}</p>}
+        <DialogFooter>
+          <Button variant="ghost" disabled={pending} onClick={onClose}>Cancel</Button>
+          <Button variant="destructive" disabled={pending || settings.busy || settings.providerAuthBusy || (!!accounts.length && !selected)}
+            onClick={() => void disconnect()}>Disconnect</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }

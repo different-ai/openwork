@@ -3771,9 +3771,11 @@ export function createClientV2(
   };
 
   type IntegrationRef = { integrationID: string };
+  type AccountRef = IntegrationRef & { credentialID: string };
   type IntegrationAttempt = IntegrationRef & { attemptID: string };
   type FormInput = { answer?: Record<string, unknown> };
   const integrationPath = ({ integrationID }: IntegrationRef) => "/api/integration/" + encodeURIComponent(integrationID);
+  const accountPath = (ref: AccountRef) => integrationPath(ref) + "/connections/" + encodeURIComponent(ref.credentialID);
   const attemptPath = (ref: IntegrationAttempt) => integrationPath(ref) + "/connect/oauth/" + encodeURIComponent(ref.attemptID);
   const locationQuery = directory ? "?" + new URLSearchParams({ "location[directory]": directory }) : "";
   const integrationRequest = (method: string, path: string, body?: Record<string, unknown>, options?: RequestOptions) =>
@@ -3825,8 +3827,12 @@ export function createClientV2(
       mutation(integrationRequest("POST", attemptPath(ref) + "/complete", { code }, options)),
     cancelOAuth: (ref: IntegrationAttempt, options?: RequestOptions) =>
       mutation(integrationRequest("DELETE", attemptPath(ref), undefined, options)),
+    replaceKey: ({ key, answer, ...ref }: AccountRef & FormInput & { key: string }, options?: RequestOptions) =>
+      mutation(integrationRequest("POST", accountPath(ref) + "/replace", { key, answer }, options)),
+    removeAccount: (ref: AccountRef, options?: RequestOptions) =>
+      mutation(integrationRequest("DELETE", accountPath(ref), undefined, options)),
     disconnect: (ref: IntegrationRef, options?: RequestOptions) =>
-      mutation(integrationRequest("DELETE", integrationPath(ref) + "/connections", undefined, options)),
+      mutation(request("DELETE", integrationPath(ref) + "/connections" + (locationQuery ? locationQuery + "&" : "?") + "single=true", undefined, options?.signal)),
   };
 
   const providerTarget = { client: compatibilityClient, baseUrl, integration };
