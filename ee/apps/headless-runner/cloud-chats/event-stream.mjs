@@ -173,10 +173,12 @@ export function publicEventStream(response, { signal, maxMs = 240_000, inboxEven
       signal?.addEventListener("abort", abort, { once: true })
       timer = setTimeout(abort, maxMs)
       unsubscribe = inboxEvents?.subscribe(event => {
-        const frame = publicFrame(encoder.encode(`data: ${JSON.stringify(event)}\n\n`), decoder, encoder, false)
-        if (!frame) return
-        if (controller.desiredSize <= -32) return abort()
-        controller.enqueue(frame)
+        const bytes = encoder.encode(`data: ${JSON.stringify(event)}\n\n`)
+        void publicFrame(bytes, decoder, encoder, false).then(frame => {
+          if (stopped || !frame) return
+          if (controller.desiredSize <= -32) return abort()
+          controller.enqueue(frame)
+        }).catch(() => {})
       })
     },
     async pull() {
