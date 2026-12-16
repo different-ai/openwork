@@ -10,6 +10,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { DenButton, buttonVariants } from "../../_components/ui/button";
 import { DenInput } from "../../_components/ui/input";
+import { openDashboardPopup } from "../../_lib/dashboard-host";
 import { getDeploymentsRoute, permissionLockReason } from "../../_lib/den-org";
 import { useOrgDashboard } from "../_providers/org-dashboard-provider";
 import { BackLink, ItemHeader, ItemPage, SectionTitle } from "./item-header";
@@ -307,7 +308,7 @@ function DeploymentView({ deployment, launch, reopening, busy, canManage, canPre
   }
 
   const menu: ItemMenuEntry[] = [
-    { label: `Open in ${cloud}`, onSelect: () => { window.open(deployment.consoleUrl, "_blank", "noopener,noreferrer"); } },
+    { label: `Open in ${cloud}`, onSelect: () => { openDashboardPopup(deployment.consoleUrl); } },
     ...(canManage && neverStarted ? [{
       label: "Remove", destructive: true, testId: "managed-deployment-remove", onSelect: onRemove,
       confirm: { title: `Remove ${deployment.name}?`, description: `This removes the deployment record and its pending approval from this workspace. ${cloud} resources and charges are unchanged. This cannot be undone.`, action: "Remove" },

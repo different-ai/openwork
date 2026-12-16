@@ -1,5 +1,6 @@
 "use client";
 
+import { dashboardLocation } from "../../_lib/dashboard-host";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -97,7 +98,7 @@ export function InferenceProviderEditorScreen({ inferenceProviderId, catalogProv
   const removalLimits = useProviderRemovalUsageLimits({ orgId, providerId: provider?.id ?? "", open: confirmDelete && Boolean(provider), providers: inferenceProviders });
   const accessSection = useRef<HTMLElement>(null);
   useEffect(() => {
-    if (provider && !catalogBusy && window.location.hash === "#gateway-access-heading") {
+    if (provider && !catalogBusy && dashboardLocation().hash === "#gateway-access-heading") {
       accessSection.current?.scrollIntoView({ block: "start" });
     }
   }, [provider?.id, catalogBusy]);

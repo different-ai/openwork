@@ -1,5 +1,6 @@
 "use client";
 
+import { dashboardLocation } from "../../_lib/dashboard-host";
 import { useEffect, useState } from "react";
 import { SsoSessionRequiredError } from "../../_lib/den-flow";
 import { readOrganizationSsoPolicy } from "@openwork-ee/den-sso";
@@ -69,7 +70,7 @@ export function SsoRequirementSection() {
     } catch (nextError) {
       setError(nextError instanceof Error ? nextError.message : "Could not update SSO settings.");
       if (nextError instanceof SsoSessionRequiredError) {
-        setSsoRecoveryPath(`${nextError.signInPath}?callbackURL=${encodeURIComponent(window.location.href)}`);
+        setSsoRecoveryPath(`${nextError.signInPath}?callbackURL=${encodeURIComponent(dashboardLocation().href)}`);
       }
     }
   }

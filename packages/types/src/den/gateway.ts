@@ -6,9 +6,9 @@ import type {
   InferenceProviderCredentialMode,
   InferenceProviderCredentialStatus,
   InferenceProviderStatus,
-} from "./inference.js";
-import type { GatewayCustomProviderStatus } from "./gateway-custom-providers.js";
-import type { GatewayLiteLlmSignInCheck } from "./gateway-litellm-sign-in.js";
+} from "@openwork/types/den/inference";
+import type { GatewayCustomProviderStatus } from "@openwork/types/den/gateway-custom-providers";
+import type { GatewayLiteLlmSignInCheck } from "@openwork/types/den/gateway-litellm-sign-in";
 
 export {
   INFERENCE_PROVIDER_CREDENTIAL_KINDS as GATEWAY_PROVIDER_CREDENTIAL_KINDS,
@@ -27,7 +27,7 @@ export {
   inferenceGcpServiceAccountSecretSchema as gatewayGcpServiceAccountSecretSchema,
   inferenceOauthTokenSecretSchema as gatewayOauthTokenSecretSchema,
   parseInferenceProviderSecret as parseGatewayProviderSecret,
-} from "./inference.js";
+} from "@openwork/types/den/inference";
 export type {
   InferenceProviderCredentialKind as GatewayProviderCredentialKind,
   InferenceProviderCredentialMode as GatewayProviderCredentialMode,
@@ -44,7 +44,7 @@ export type {
   InferenceRequestRoute as GatewayRequestRoute,
   InferenceRollupGranularity as GatewayRollupGranularity,
   InferenceUsageSource as GatewayUsageSource,
-} from "./inference.js";
+} from "@openwork/types/den/inference";
 
 /**
  * Result of sending one test prompt to a provider configuration before it is
@@ -256,7 +256,7 @@ export interface GatewayLiteLlmStatus {
   signInCheck?: GatewayLiteLlmSignInCheck | null;
 }
 
-export * from "./gateway-litellm-sign-in.js";
+export * from "@openwork/types/den/gateway-litellm-sign-in";
 
 export interface GatewayLiteLlmSyncResult {
   modelCount: number;

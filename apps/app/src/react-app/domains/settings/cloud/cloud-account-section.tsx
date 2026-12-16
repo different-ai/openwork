@@ -1,4 +1,5 @@
 /** @jsxImportSource react */
+import { useOrganizationNavigation } from "@/react-app/infra/organization-navigation";
 import { useNavigate } from "react-router";
 import { ArrowUpRight, Building2, Check, LogOut, Loader2 } from "lucide-react";
 import { markOrgSelectionPending } from "@/app/lib/den-sign-in-intent";
@@ -56,6 +57,7 @@ export function CloudAccountSection({
   onRefreshOrgs,
   onSignOut,
 }: CloudAccountSectionProps) {
+  const organization = useOrganizationNavigation();
   const { user } = useCloudSession();
   const display = useControlPlaneDisplay();
   const navigate = useNavigate();
@@ -72,6 +74,11 @@ export function CloudAccountSection({
   return (
     <section className="flex flex-col gap-y-6">
       <CloudAccountServerRow />
+      {organization ? (
+        <Button variant="outline" className="self-start" onClick={() => organization.open()}>
+          <Building2 className="size-4" />{t("status.organization_settings")}
+        </Button>
+      ) : null}
       <div className="flex items-center justify-between gap-3">
         <div className="min-w-0 flex items-center gap-3">
           <div className="flex size-9 shrink-0 items-center justify-center rounded-full bg-dls-hover text-sm font-semibold text-dls-text">

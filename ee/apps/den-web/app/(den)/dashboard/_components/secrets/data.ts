@@ -1,3 +1,4 @@
+import { useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { z } from "zod";
 import { getRequestError, requestJson } from "../../../_lib/den-flow";
@@ -166,31 +167,40 @@ export type CreateSecretPayload = {
   defaultRule?: SecretRuleDecision;
 };
 
-export function useCreateOrgSecret(orgId: string) {
+function useSecretWrite<T>(orgId: string, save: (input: T) => Promise<OrgSecretDetail>) {
   const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: (body: CreateSecretPayload) =>
-      callSecretsApi(orgId, base, orgSecretDetailSchema, { method: "POST", body }),
-    onSuccess: (detail) => {
+  const sending = useRef(false);
+  const [isPending, setPending] = useState(false);
+
+  async function mutateAsync(input: T) {
+    if (sending.current) throw new Error("This secret is already being saved.");
+    sending.current = true;
+    setPending(true);
+    try {
+      const detail = await save(input);
       queryClient.setQueryData(detailKey(orgId, detail.secret.id), detail);
       void queryClient.invalidateQueries({ queryKey: listKey(orgId) });
-    },
-  });
+      return detail;
+    } finally {
+      sending.current = false;
+      setPending(false);
+    }
+  }
+
+  return { mutateAsync, isPending };
+}
+
+export function useCreateOrgSecret(orgId: string) {
+  return useSecretWrite(orgId, (body: CreateSecretPayload) =>
+    callSecretsApi(orgId, base, orgSecretDetailSchema, { method: "POST", body }));
 }
 
 export function useRotateOrgSecret(orgId: string, secretId: string) {
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: (secretValue: string) =>
-      callSecretsApi(orgId, `${base}/${encodeURIComponent(secretId)}/value`, orgSecretDetailSchema, {
-        method: "PUT",
-        body: { secretValue },
-      }),
-    onSuccess: (detail) => {
-      queryClient.setQueryData(detailKey(orgId, secretId), detail);
-      void queryClient.invalidateQueries({ queryKey: listKey(orgId) });
-    },
-  });
+  return useSecretWrite(orgId, (secretValue: string) =>
+    callSecretsApi(orgId, `${base}/${encodeURIComponent(secretId)}/value`, orgSecretDetailSchema, {
+      method: "PUT",
+      body: { secretValue },
+    }));
 }
 
 export function useDeleteOrgSecret(orgId: string) {

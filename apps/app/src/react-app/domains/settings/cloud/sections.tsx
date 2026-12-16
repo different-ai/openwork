@@ -297,6 +297,7 @@ export interface CloudProvidersSectionProps {
   onRefresh: () => void | Promise<void>;
   onRetry: (cloudProviderId: string) => void | Promise<void>;
   onOpenDen?: () => void;
+  onManageGateway?: () => void;
   onManageProvider?: (id: string) => void;
   onOpenModelConnections?: () => void;
   lastVerifiedAt?: string | number | null;
@@ -327,7 +328,7 @@ export function OrganizationShareEmpty({ state, organizationName, onOpenDen }: {
   </div>;
 }
 
-export function CloudProvidersSection({ audience, actionError, actionId, busy, rows, waitingRows = [], onRefresh, onRetry, onOpenDen, onManageProvider, onOpenModelConnections, lastVerifiedAt, additionalRows, additionalProviderIds = [], shareEmptyState, openWorkModelsToggle }: CloudProvidersSectionProps) {
+export function CloudProvidersSection({ audience, actionError, actionId, busy, rows, waitingRows = [], onRefresh, onRetry, onOpenDen, onManageGateway = onOpenDen, onManageProvider, onOpenModelConnections, lastVerifiedAt, additionalRows, additionalProviderIds = [], shareEmptyState, openWorkModelsToggle }: CloudProvidersSectionProps) {
   const { hasActiveOrg, activeOrgName } = useCloudSession();
   const organizationName = activeOrgName || "your organization";
   const verified = lastVerifiedAt ? new Date(lastVerifiedAt) : null;
@@ -344,7 +345,7 @@ export function CloudProvidersSection({ audience, actionError, actionId, busy, r
         <ProviderActions label="organization providers">
           <DropdownMenuItem disabled={busy || !hasActiveOrg} onClick={() => void onRefresh()}>Sync now</DropdownMenuItem>
           {onOpenModelConnections ? <DropdownMenuItem onClick={onOpenModelConnections}>My model connections</DropdownMenuItem> : null}
-          {onOpenDen ? <DropdownMenuItem onClick={onOpenDen}>Manage in AI Gateway</DropdownMenuItem> : null}
+          {onOpenDen ? <DropdownMenuItem onClick={onManageGateway}>Manage in AI Gateway</DropdownMenuItem> : null}
           {openWorkModelsToggle && !openWorkModelsToggle.managed ? <DropdownMenuItem disabled={openWorkModelsToggle.busy} onClick={() => void openWorkModelsToggle.onToggle(openWorkModelsToggle.turnedOff)}>{openWorkModelsToggle.turnedOff ? "Turn on OpenWork Models" : "Turn off OpenWork Models"}</DropdownMenuItem> : null}
         </ProviderActions>
       </div>
@@ -359,7 +360,7 @@ export function CloudProvidersSection({ audience, actionError, actionId, busy, r
             {onOpenDen ? <ProviderActions label={row.name}>
               {onManageProvider && row.cloudProviderId.startsWith("ipr_")
                 ? <DropdownMenuItem onClick={() => onManageProvider(row.cloudProviderId)}>Manage models and access</DropdownMenuItem>
-                : <DropdownMenuItem onClick={onOpenDen}>Manage in AI Gateway</DropdownMenuItem>}
+                : <DropdownMenuItem onClick={onManageGateway}>Manage in AI Gateway</DropdownMenuItem>}
             </ProviderActions> : null}
           </AudienceRow>;
         })}
@@ -386,7 +387,7 @@ export function CloudProvidersSection({ audience, actionError, actionId, busy, r
     {actionError ? <SettingsNotice tone="error">{actionError}</SettingsNotice> : null}
     {busy && !providerCount ? <div role="status" aria-label="Loading organization providers" className="grid gap-2">{[0, 1].map((key) => <div key={key} className="h-16 animate-pulse rounded-2xl bg-muted" />)}</div> : null}
     {!busy && !providerCount ? hasActiveOrg && shareEmptyState
-      ? <OrganizationShareEmpty state={shareEmptyState} organizationName={organizationName} onOpenDen={onOpenDen} />
+      ? <OrganizationShareEmpty state={shareEmptyState} organizationName={organizationName} onOpenDen={onManageGateway} />
       : <SettingsListEmptyState>{hasActiveOrg ? t("den.no_cloud_providers") : t("den.choose_org_for_providers")}</SettingsListEmptyState> : null}
     {providerCount ? <ProviderList>
       {rows.map(renderRow)}

@@ -706,6 +706,8 @@ export default {
   "status.providers_connected_one": "{count} provider conectado",
   "status.providers_connected_other": "{count} providers conectados",
   "status.ready_for_tasks": "Pronto para novas tarefas",
+  "status.organization_setting": "Configurações da organização",
+  "status.organization_settings": "Configurações da organização",
   "status.settings": "Configurações",
   "system.reload_body_agents": "O OpenCode carrega agents na inicialização. Recarregue o engine para disponibilizar agents atualizados.",
   "system.reload_body_commands": "O OpenCode carrega comandos na inicialização. Recarregue o engine para disponibilizar comandos atualizados.",

@@ -1,5 +1,6 @@
 "use client";
 
+import { dashboardLocation } from "../../_lib/dashboard-host";
 import Link from "next/link";
 import { Lock } from "lucide-react";
 import { Suspense, useEffect, useId, useState } from "react";
@@ -124,7 +125,7 @@ function LegacyWorkbotSettingsScreen({ showTeams = true }: { showTeams?: boolean
   const [tab, setTab] = useState<WorkbotSettingsTab>("general");
   const parts = workbotSettingsParts(tabs, tab);
   useEffect(() => {
-    const linked = workbotSettingsTabForHash(window.location.hash, AGENT_HEALTH_ANCHOR);
+    const linked = workbotSettingsTabForHash(dashboardLocation().hash, AGENT_HEALTH_ANCHOR);
     if (linked) setTab(linked);
   }, []);
   const savedModel = settings?.model ?? null;

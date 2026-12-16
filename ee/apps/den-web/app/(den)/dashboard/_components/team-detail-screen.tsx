@@ -1,5 +1,6 @@
 "use client";
 
+import { dashboardLocation, replaceDashboardLocation } from "../../_lib/dashboard-host";
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Laptop, Compass, KeyRound, Layers, MessageCircle, ScrollText, ShieldCheck, SquareTerminal, Users } from "lucide-react";
@@ -51,17 +52,17 @@ export function TeamDetailScreen({ teamId, initialTab = null }: { teamId: string
     : null;
   useEffect(() => {
     if (!workbotHref || initialTab !== "workbot") return;
-    const url = new URL(window.location.href);
+    const url = new URL(dashboardLocation().href);
     if (url.searchParams.get("tab") === "workbot") router.replace(`${workbotHref}${url.hash}`);
   }, [initialTab, router, workbotHref]);
   const [chosenTab, setChosenTab] = useState<TeamDetailTab | null>(initialTab);
   const defaultTab: TeamDetailTab = "role";
   const setActiveTab = (tab: TeamDetailTab) => {
     setChosenTab(tab);
-    const url = new URL(window.location.href);
+    const url = new URL(dashboardLocation().href);
     if (tab === defaultTab) url.searchParams.delete("tab");
     else url.searchParams.set("tab", tab);
-    window.history.replaceState(null, "", url);
+    replaceDashboardLocation(url);
   };
   const available = (tab: TeamDetailTab) => tab === "role" ? true
     : tab === "agents" ? showAgents
