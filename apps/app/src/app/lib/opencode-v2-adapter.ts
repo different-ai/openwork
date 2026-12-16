@@ -219,6 +219,7 @@ type PromptParameters = SessionParameters & {
   variant?: string;
   reasoning_effort?: string;
   expectedBindingRevision?: string | null;
+  delivery?: PromptDelivery;
 };
 
 type SessionCreateParameters = DirectoryParameters & {
@@ -1716,6 +1717,7 @@ function updateToolStreamMetadata(stream: ToolStream, properties: Record<string,
 export function translateV2Event(
   value: unknown,
   state: V2EventTranslationState,
+  durableInbox = false,
 ): OpencodeEvent[] | null {
   if (!isRecord(value)) return null;
   const type = readString(value, "type");
@@ -1757,6 +1759,15 @@ export function translateV2Event(
       id,
       ...(type === SHELL_EXITED_EVENT ? { status: readString(properties, "status"), exit: readNumber(properties, "exit") ?? null } : {}),
     } }];
+  }
+
+  if (durableInbox && sessionID && type.startsWith("session.inbox.")) {
+    const messageID = readString(properties, "inboxID");
+    const itemType = readString(readRecord(properties, "item"), "type");
+    if (itemType !== "synthetic") return [
+      { type: "openwork.inbox.changed", properties: { sessionID, messageID, cancelled: type === "session.inbox.cancelled" } },
+      ...(type === "session.inbox.delivered" ? [{ type: "openwork.message.refresh", properties: { sessionID, messageID } }] : []),
+    ];
   }
 
   if (type === "session.inbox.enqueued") {
@@ -2224,6 +2235,7 @@ function translateV2Events(
   directory?: string,
   onCatalogChanged?: (directory: string | undefined, reason?: "native") => void,
   verifyBudgetReceipt?: (sessionID: string, error: unknown, signal?: AbortSignal) => Promise<void>,
+  durableInbox = false,
 ): AsyncGenerator<OpencodeEvent> {
   const reader = response.body?.getReader();
   const decoder = new TextDecoder();
@@ -2324,7 +2336,8 @@ function translateV2Events(
             onCatalogChanged?.(eventDirectory ?? directory, "native");
             continue;
           }
-          if (directory && (!eventDirectory || normalizeDirectoryPath(directory) !== normalizeDirectoryPath(eventDirectory))) continue;
+          if (directory && (!eventDirectory || normalizeDirectoryPath(directory) !== normalizeDirectoryPath(eventDirectory))
+            && !(durableInbox && isRecord(event) && typeof event.type === "string" && event.type.startsWith("session.inbox."))) continue;
           if (isRecord(event) && event.type === "catalog.updated") {
             onCatalogChanged?.(eventDirectory);
             continue;
@@ -2335,7 +2348,7 @@ function translateV2Events(
             void discover(sessionID, eventDirectory);
             continue;
           }
-          const translated = translateV2Event(event, state);
+          const translated = translateV2Event(event, state, durableInbox);
           if (!translated) continue;
           for (const item of translated) {
             if (item.type === "session.execution.failed" && isRecord(item.properties)) {
@@ -2394,6 +2407,8 @@ export type V2ExternalCreateInput = {
 
 export type V2ExternalPromptFile = { filename: string; mime: string; url: string; path?: string };
 
+export type PromptDelivery = "queue" | "steer";
+
 export type V2ExternalPromptInput = {
   sessionID: string;
   messageID?: string;
@@ -2404,12 +2419,14 @@ export type V2ExternalPromptInput = {
   model?: { providerID: string; modelID: string };
   variant?: string;
   expectedBindingRevision?: string | null;
+  delivery?: PromptDelivery;
   signal?: AbortSignal;
 };
 
 export type V2ExternalEngineOperations = {
+  durableInbox?: boolean;
   create?: (input: V2ExternalCreateInput) => Promise<V2ExternalSession>;
-  prompt?: (input: V2ExternalPromptInput) => Promise<void>;
+  prompt?: (input: V2ExternalPromptInput) => Promise<void | { status: 202 }>;
   remove?: (sessionID: string, signal?: AbortSignal) => Promise<void>;
 };
 
@@ -2516,11 +2533,11 @@ export function mergeV2CommandCatalog(commands: readonly unknown[], skills: read
   return items;
 }
 
-function localResult<T>(baseUrl: string, path: string, data: T): FieldsResult<T> {
+function localResult<T>(baseUrl: string, path: string, data: T, status = 200): FieldsResult<T> {
   return {
     data,
     request: new Request(`${baseUrl}${path}`),
-    response: new Response(null, { status: 200 }),
+    response: new Response(null, { status }),
   };
 }
 
@@ -2593,6 +2610,7 @@ export function createClientV2(
   const cloudEngine = isCloudEngineBaseUrl(baseUrl);
   const fetchImpl = createV2Fetch(auth, baseUrl);
   const externalOperations = externalEngine?.operationsFor?.(baseUrl) ?? null;
+  const durableInbox = externalOperations?.durableInbox === true;
   const compatibilityClient = cloudEngine
     ? createOpencodeClient({ baseUrl, directory, fetch: fetchImpl })
     : createClient(baseUrl, directory, { mode: "openwork", token: auth.token });
@@ -3151,7 +3169,7 @@ export function createClientV2(
         const { words, context } = v2PromptSections(parts);
         const blocks = context.filter((block) => block.trim());
         try {
-          await externalOperations.prompt({
+          const admission = await externalOperations.prompt({
             sessionID: parameters.sessionID,
             ...(parameters.messageID ? { messageID: parameters.messageID } : {}),
             text: words,
@@ -3161,12 +3179,13 @@ export function createClientV2(
             ...(parameters.model ? { model: parameters.model } : {}),
             ...(parameters.variant === undefined ? {} : { variant: parameters.variant }),
             ...(parameters.expectedBindingRevision === undefined ? {} : { expectedBindingRevision: parameters.expectedBindingRevision }),
+            ...(parameters.delivery ? { delivery: parameters.delivery } : {}),
             ...(options?.signal ? { signal: options.signal } : {}),
           });
+          return localResult(baseUrl, path, {}, admission?.status);
         } catch (error) {
           return externalFailure(baseUrl, path, error);
         }
-        return localResult(baseUrl, path, {});
       }
       if (!parameters.model) {
         return {
@@ -3610,7 +3629,7 @@ export function createClientV2(
           stream: translateV2Events(response, options?.signal, async (sessionID, signal) => {
             const result = await request("GET", `/api/session/${encodeURIComponent(sessionID)}`, undefined, signal);
             return result.response.ok ? mapV2Session(result.payload, undefined) : null;
-          }, taskSessions, directory, (eventDirectory, reason) => dispatchProviderCatalogChanged({ baseUrl, directory: eventDirectory ?? directory, ...(reason ? { reason } : {}) }), verifyBudgetReceipt),
+          }, taskSessions, directory, (eventDirectory, reason) => dispatchProviderCatalogChanged({ baseUrl, directory: eventDirectory ?? directory, ...(reason ? { reason } : {}) }), verifyBudgetReceipt, durableInbox),
         };
       },
     },
@@ -3661,9 +3680,17 @@ export function createClientV2(
     if (!Array.isArray(responseData(result.payload))) return failedResult({ ...result, payload: { name: "InvalidV2InboxResponse" } });
     return successfulResult(result, responseItems(result.payload).flatMap((item) => {
       const id = readString(item, "id");
-      const text = readString(readRecord(item, "payload"), "text");
+      const payload = readRecord(item, "payload");
+      const text = readString(payload, "text");
       if (!id || readString(item, "type") !== "user" || text === undefined) return [];
-      return [{ id, text: splitV2Prompt(text).segments.map((segment) => segment.kind === "attachment" ? "" : segment.text).join("").trim() }];
+      if (!durableInbox) return [{ id, text: splitV2Prompt(text).segments.map((segment) => segment.kind === "attachment" ? "" : segment.text).join("").trim() }];
+      const files = payload?.files;
+      const attachmentNames = Array.isArray(files) ? files.flatMap((file: unknown) => {
+        const name = readString(file, "path") ?? readString(file, "name");
+        return name ? [name] : [];
+      }) : [];
+      const reason = readString(item, "status") === "held" ? readString(item, "reason") : undefined;
+      return [{ id, text, attachmentNames, ...(reason ? { reason } : {}) }];
     }));
   };
 
@@ -3779,6 +3806,7 @@ export function createClientV2(
     removeBackgroundShell,
     listUndeliveredInput,
     cancelUndeliveredInput,
+    durableInbox,
     generateWithSmallModel,
     generateFromSession,
     sessionRunEnd,
@@ -3800,4 +3828,4 @@ export function createClientV2(
 
 export type OpencodeV2Client = ReturnType<typeof createClientV2>;
 
-export type UndeliveredInput = { id: string; text: string };
+export type UndeliveredInput = { id: string; text: string; reason?: string; attachmentNames?: string[] };

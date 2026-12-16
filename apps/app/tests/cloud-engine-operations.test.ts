@@ -3,6 +3,11 @@ import type { FilePartInput, TextPartInput } from "@opencode-ai/sdk/v2/client";
 import { DenApiError, type DenClient } from "../src/app/lib/den";
 import { isPromptAdmissionUnknown, promptAdmissionFailure } from "../src/app/lib/opencode";
 import { createClientV2 } from "../src/app/lib/opencode-v2-adapter";
+import { interruptSessionTurn } from "../src/app/lib/opencode-interruption";
+import { deleteInboxItem, durableInboxKey, inboxComposerItems, restoreUndeliveredInput, verifyPromptAdmission, withdrawDurableInbox } from "../src/react-app/domains/session/sync/durable-inbox";
+import { __applySessionSyncEventForTest, __createWorkspaceSessionSyncForTest } from "../src/react-app/domains/session/sync/session-sync";
+import { getReactQueryClient } from "../src/react-app/infra/query-client";
+import { getComposerAttachments, getComposerDraft, restoreFailedComposer, useComposerStateStore, type ComposerSessionState } from "../src/react-app/domains/session/surface/composer-state-store";
 import { CloudChatSendError } from "../src/react-app/kernel/cloud-chat-send";
 import { CLOUD_ENGINE_PATH, registerCloudEngine } from "../src/react-app/kernel/cloud-engine";
 
@@ -23,14 +28,14 @@ afterEach(() => {
   for (const dispose of disposers.splice(0)) dispose();
 });
 
-function cloud() {
+function cloud(respond: (request: Request) => Response = () => new Response(null, { status: 404 })) {
   const engineRequests: string[] = [];
   Object.defineProperty(globalThis, "fetch", {
     configurable: true,
     value: async (input: RequestInfo | URL, init?: RequestInit) => {
       const request = new Request(input, init);
       engineRequests.push(`${request.method} ${new URL(request.url).pathname}`);
-      return new Response(null, { status: 404 });
+      return respond(request);
     },
   });
   const createCloudChat = mock<DenClient["createCloudChat"]>(async (_org, chat) => ({ sessionId: chat.sessionId, title: chat.title }));
@@ -228,6 +233,157 @@ test("delete reports as unsupported and a disposed registration sends nothing", 
   expect(createCloudChat).not.toHaveBeenCalled();
   expect(remoteSessionAction).not.toHaveBeenCalled();
   expect(engineRequests).toEqual([]);
+});
+
+test.each(["queue", "steer"] satisfies Array<"queue" | "steer">)("a busy send uses %s and equal retries keep the original identity, files and revision", async (delivery) => {
+  const { client, remoteSessionAction, getCloudChatBinding, engineRequests } = cloud();
+  const messageID = "msg_queued";
+  const receipt = delivery === "queue" ? { queued: true, position: 2, messageId: messageID } : { steered: true, messageId: messageID };
+  const request = { sessionID, messageID, delivery, expectedBindingRevision: "rev-at-click", model,
+    parts: [hello, { ...textFile, path: "folder/notes.txt" }],
+  };
+  remoteSessionAction.mockResolvedValue(receipt);
+  for (const attempt of [1, 2]) {
+    const result = await client.session.promptAsync(request);
+    expect(result.response.status).toBe(202);
+    expect(result.data).toEqual({});
+    expect(remoteSessionAction).toHaveBeenCalledTimes(attempt);
+  }
+  expect(remoteSessionAction.mock.calls[0]?.[2]).toEqual(remoteSessionAction.mock.calls[1]?.[2]);
+  expect(remoteSessionAction.mock.calls[0]?.[2]).toEqual({
+    sessionId: sessionID, messageId: messageID, cloudChat: true, delivery, expectedBindingRevision: "rev-at-click", prompt: "Hello",
+    files: [{ name: "notes.txt", path: "folder/notes.txt", mime: "text/plain", data: "YWJj" }],
+    model: { providerId: "openwork", modelId: "model-a" },
+  });
+  expect(getCloudChatBinding).not.toHaveBeenCalled();
+  expect(engineRequests).toEqual([]);
+});
+
+function composerFixture(): ComposerSessionState {
+  const file = new File(["notes"], "notes.txt", { type: "text/plain" });
+  return { draft: "Keep this", attachments: [{ id: "local", name: file.name, mimeType: file.type, size: file.size, kind: "file", file, path: "folder/notes.txt" }],
+    mentions: {}, pasteParts: [], revertMessageId: null };
+}
+
+test("an older server rejects the queue once; direct-send recovery keeps the original editable draft and file", async () => {
+  const { client, remoteSessionAction } = cloud();
+  const draft = composerFixture();
+  const owner = "busy-owner";
+  const state = useComposerStateStore.getState();
+  state.clearSession(sessionID);
+  remoteSessionAction.mockRejectedValueOnce(new DenApiError(409, "cloud_run_busy", "Wait for the current turn to finish before sending another message."));
+  const result = await client.session.promptAsync({ sessionID, messageID: "msg_busy", delivery: "queue", expectedBindingRevision: null, parts: [hello, textFile] });
+  expect(result.error).toMatchObject({ code: "cloud_run_busy", message: "Wait for the current turn to finish before sending another message." });
+  expect(result.response.status).toBe(409);
+  expect(remoteSessionAction).toHaveBeenCalledTimes(1);
+  expect(restoreFailedComposer({ sessionId: sessionID, owner, draft, cleared: useComposerStateStore.getState().sessions[sessionID], scope: null })).toBe("composer");
+  const restored = useComposerStateStore.getState();
+  expect(getComposerDraft(restored, sessionID)).toBe(draft.draft);
+  expect(getComposerAttachments(restored, sessionID)).toEqual(draft.attachments);
+  state.clearSession(sessionID);
+});
+
+const queueEntries = [
+  { type: "user", id: "msg_first", payload: { text: "First" } },
+  { type: "user", id: "msg_held", status: "held", reason: "binding_changed", payload: { text: "Keep this", files: [{ name: "notes.txt", path: "folder/notes.txt" }] } },
+];
+
+test("the server inbox hydrates a second client; inbox events invalidate its queue without inserting a transcript bubble", async () => {
+  const wireEvents = ["enqueued", "held", "delivered", "cancelled"].map((type) => `data: ${JSON.stringify({
+    type: `session.inbox.${type}`, data: { sessionID, inboxID: "msg_held", item: queueEntries[1] },
+  })}\n\n`).join("");
+  const { client, engineRequests } = cloud((request) => new URL(request.url).pathname.endsWith("/event")
+    ? new Response(wireEvents, { headers: { "content-type": "text/event-stream" } }) : Response.json({ data: queueEntries }));
+  const secondTab = createClientV2(baseUrl, undefined, {});
+  const list = await secondTab.listUndeliveredInput(sessionID);
+  expect(inboxComposerItems(list.data ?? [])).toEqual([
+    { id: "msg_first", draft: { mode: "prompt", text: "First", messageId: "msg_first", parts: [], attachments: [] }, attachmentNames: [] },
+    { id: "msg_held", draft: { mode: "prompt", text: "Keep this", messageId: "msg_held", parts: [], attachments: [] }, attachmentNames: ["folder/notes.txt"], held: "binding_changed" },
+  ]);
+  const workspaceId = "cloud:inbox-fixture";
+  const sync = { baseUrl, workspaceId, openworkToken: "fixture" };
+  const dispose = __createWorkspaceSessionSyncForTest(sync);
+  const cache = getReactQueryClient();
+  const queryKey = [...durableInboxKey(workspaceId, sessionID), "second-tab"];
+  const { stream } = await client.event.subscribe();
+  let changed = 0;
+  try {
+    for await (const event of stream) {
+      if (event.type === "openwork.message.refresh" || event.type === "server.heartbeat") continue;
+      expect(event.type).toBe("openwork.inbox.changed");
+      cache.setQueryData(queryKey, list.data);
+      await new Promise<void>((resolve) => {
+        const unsubscribe = cache.getQueryCache().subscribe(() => {
+          if (!cache.getQueryState(queryKey)?.isInvalidated) return;
+          unsubscribe();
+          resolve();
+        });
+        __applySessionSyncEventForTest(sync, event);
+      });
+      expect(cache.getQueryState(queryKey)?.isInvalidated).toBe(true);
+      changed++;
+    }
+    expect(changed).toBe(4);
+    expect(engineRequests).toEqual([`GET ${CLOUD_ENGINE_PATH}/api/session/${sessionID}/inbox`, `GET ${CLOUD_ENGINE_PATH}/api/event`]);
+  } finally {
+    dispose();
+    cache.removeQueries({ queryKey });
+  }
+});
+
+test("removing stops at a delete and withdrawing a held item restores local attachment bytes", async () => {
+  const { client, engineRequests, remoteSessionAction } = cloud(() => new Response(null, { status: 204 }));
+  const owner = "held-owner";
+  const draft = composerFixture();
+  const state = useComposerStateStore.getState();
+  state.clearSession(sessionID);
+  state.setDraft(sessionID, "An unsent draft");
+  useComposerStateStore.setState({ pendingMessages: { [owner]: [{
+    composer: draft, draft: { text: draft.draft, messageId: "msg_held", mode: "prompt", parts: [], attachments: draft.attachments },
+    settled: true, previousMessageIds: [], submissionMessageIds: [],
+  }] } });
+  expect(await deleteInboxItem(client, sessionID, "msg_first")).toBe(true);
+  expect(await deleteInboxItem(client, sessionID, "msg_held")).toBe(true);
+  restoreUndeliveredInput(sessionID, owner, [{ id: "msg_held", text: "Keep this", reason: "binding_changed" }]);
+  const restored = useComposerStateStore.getState();
+  expect(getComposerDraft(restored, sessionID)).toBe("An unsent draft\n\nKeep this");
+  expect(getComposerAttachments(restored, sessionID)).toEqual(draft.attachments);
+  expect(restored.pendingMessages[owner]).toEqual([]);
+  expect(engineRequests).toEqual(["msg_first", "msg_held"].map(id => `DELETE ${CLOUD_ENGINE_PATH}/api/session/${sessionID}/inbox/${id}`));
+  expect(remoteSessionAction).not.toHaveBeenCalled();
+  state.clearSession(sessionID);
+});
+
+test("Stop withdraws queued inputs before interrupting the running turn and does not resend them", async () => {
+  const { client, engineRequests, remoteSessionAction } = cloud((request) => {
+    const path = new URL(request.url).pathname;
+    if (request.method === "DELETE") return new Response(null, { status: 204 });
+    if (path.endsWith("/interrupt")) return Response.json({ data: { interrupted: true } });
+    if (path.endsWith("/inbox")) return Response.json({ data: queueEntries });
+    if (path.endsWith("/active")) return Response.json({ data: {} });
+    if (path.endsWith(`/${sessionID}`)) return Response.json({ data: { id: sessionID, title: "Fixture", time: { created: 1, updated: 1 } } });
+    return Response.json({ data: [] });
+  });
+  const restoredIds: string[] = [];
+  await withdrawDurableInbox(client, sessionID, (items) => restoredIds.push(...items.map(({ id }) => id)));
+  await interruptSessionTurn(baseUrl, client, sessionID);
+  expect(restoredIds).toEqual(["msg_first", "msg_held"]);
+  expect(engineRequests.filter(request => /^(DELETE|POST) /.test(request))).toEqual([
+    `DELETE ${CLOUD_ENGINE_PATH}/api/session/${sessionID}/inbox/msg_first`,
+    `DELETE ${CLOUD_ENGINE_PATH}/api/session/${sessionID}/inbox/msg_held`,
+    `POST ${CLOUD_ENGINE_PATH}/api/session/${sessionID}/interrupt`,
+  ]);
+  expect(remoteSessionAction).not.toHaveBeenCalled();
+});
+
+test("an unknown queue admission is checked by stable id and absence never triggers a resend", async () => {
+  const { client, remoteSessionAction } = cloud((request) => new URL(request.url).pathname.endsWith("/inbox")
+    ? Response.json({ data: queueEntries }) : new Response(null, { status: 404 }));
+  remoteSessionAction.mockRejectedValueOnce(new TypeError("connection lost"));
+  await expect(client.session.promptAsync({ sessionID, messageID: "msg_held", parts: [hello], delivery: "queue" })).rejects.toMatchObject({ messageID: "msg_held" });
+  expect(await verifyPromptAdmission(client, sessionID, "msg_held")).toBe("accepted");
+  expect(await verifyPromptAdmission(client, sessionID, "msg_not_seen")).toBe("unknown");
+  expect(remoteSessionAction).toHaveBeenCalledTimes(1);
 });
 
 test("a Cloud engine registered without a Den client keeps the native routes", async () => {

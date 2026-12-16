@@ -220,6 +220,7 @@ async function stopForegroundTree(
   onStoppedQuestions?: StoppedQuestions,
 ) {
   const options = { signal };
+  const durableInbox = isOpencodeV2Client(client) && client.durableInbox;
   const childrenInMessages = (sessionID: string, messages: readonly { info: Message; parts: Part[] }[]) => {
     return foregroundDelegations(messages).flatMap((part) => {
       if (part.type !== "tool") return [];
@@ -258,7 +259,7 @@ async function stopForegroundTree(
     if (targets.size >= 256) throw new Error("Too many delegated sessions to confirm Stop.");
     targets.add(sessionID);
     const before = await children(sessionID);
-    await abort(sessionID);
+    if (!durableInbox || sessionID !== rootID) await abort(sessionID);
     const ids = new Set([...knownChildren, ...before, ...await children(sessionID)]);
     for (const id of ids) {
       signal.throwIfAborted();

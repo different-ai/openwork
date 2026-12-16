@@ -51,15 +51,15 @@ test("native drafts resolve library context and pasted text, and send attachment
   if (ownsDom) GlobalRegistrator.register({ url: "https://app.example.test" })
   const api = "https://api.example.test"
   const denFetch = spyOn(globalThis, "fetch").mockImplementation(async () =>
-    Response.json({ state: "accepted", messageId: "msg_preserved", sessionId: "ses_test" }))
+    Response.json({ steered: true, messageId: "msg_preserved" }, { status: 202 }))
   try {
     writeDenSettings({ baseUrl: "https://app.example.test", apiBaseUrl: api, authToken: "fixture-session", activeOrgId: "org-test" }, { persistBootstrap: false })
-    await dispatchCloudSurfaceTurn({ entry, turn, messageId: "msg_preserved", expectedBindingRevision: "revision-test" })
+    await dispatchCloudSurfaceTurn({ entry, turn, messageId: "msg_preserved", expectedBindingRevision: "revision-test", delivery: "steer" })
     expect(denFetch).toHaveBeenCalledTimes(1)
     const [url, init] = denFetch.mock.calls[0] ?? []
     expect(String(url)).toBe("https://app.example.test/api/den/v1/remote-sessions/send")
     expect(JSON.parse(String(init?.body))).toEqual({ sessionId: "ses_test", cloudChat: true, prompt: turn.prompt, messageId: "msg_preserved",
-      expectedBindingRevision: "revision-test", files: turn.files, promptContext: turn.promptContext, model: turn.model, agent: turn.agent })
+      expectedBindingRevision: "revision-test", delivery: "steer", files: turn.files, promptContext: turn.promptContext, model: turn.model, agent: turn.agent })
   } finally {
     denFetch.mockRestore()
     clearDenSession({ includeBaseUrls: true })
@@ -81,10 +81,11 @@ test("a folder file's path travels in the request Den receives, and other files 
   const ownsDom = !GlobalRegistrator.isRegistered
   if (ownsDom) GlobalRegistrator.register({ url: "https://app.example.test" })
   const denFetch = spyOn(globalThis, "fetch").mockImplementation(async () =>
-    Response.json({ state: "accepted", messageId: "msg_folder", sessionId: "ses_test" }))
+    Response.json({ queued: true, messageId: "msg_folder", position: 1 }, { status: 202 }))
   try {
     writeDenSettings({ baseUrl: "https://app.example.test", apiBaseUrl: "https://api.example.test", authToken: "fixture-session", activeOrgId: "org-test" }, { persistBootstrap: false })
-    await dispatchCloudSurfaceTurn({ entry, turn, messageId: "msg_folder", expectedBindingRevision: null })
+    await dispatchCloudSurfaceTurn({ entry, turn, messageId: "msg_folder", expectedBindingRevision: null, delivery: "queue" })
+    expect(JSON.parse(String(denFetch.mock.calls[0]?.[1]?.body)).delivery).toBe("queue")
     expect(JSON.parse(String(denFetch.mock.calls[0]?.[1]?.body)).files).toEqual([
       { name: "style.css", path: "site/css/style.css", mime: "text/css", data: "Ym9keXt9" },
       { name: "notes.txt", mime: "text/plain", data: "bm90ZXM=" },

@@ -6,6 +6,7 @@ import type { V2ExternalEngineOperations, V2ExternalPromptFile } from "@/app/lib
 import {
   assertCloudFileLimits,
   assertCloudFilePaths,
+  cloudChatDeliveryAccepted,
   cloudChatSendFailure,
   cloudChatSendInput,
   cloudChatTitle,
@@ -56,6 +57,7 @@ export function createCloudEngineOperations(input: {
   }
 
   return {
+    durableInbox: true,
     async create({ title, signal }) {
       assertActive()
       const sessionId = `ses_${crypto.randomUUID().replaceAll("-", "")}`
@@ -66,7 +68,7 @@ export function createCloudEngineOperations(input: {
       return { id: chat.sessionId, title: chat.title, time: { created, updated: created } }
     },
 
-    async prompt({ sessionID: sessionId, messageID, text, context, files: parts, agent, model, expectedBindingRevision, signal }) {
+    async prompt({ sessionID: sessionId, messageID, text, context, files: parts, agent, model, expectedBindingRevision, delivery, signal }) {
       assertActive()
       const files = cloudFilesFromParts(parts)
       const pickedAgent = cloudTurnAgent(agent)
@@ -86,12 +88,13 @@ export function createCloudEngineOperations(input: {
       let payload: unknown
       try {
         payload = await client.remoteSessionAction(orgId, "send",
-          cloudChatSendInput({ sessionId, messageId, expectedBindingRevision: revision, turn }), signal)
+          cloudChatSendInput({ sessionId, messageId, expectedBindingRevision: revision, turn, delivery }), signal)
       } catch (error) {
         throw cloudSendError(denRequestFailure(error), messageId, error instanceof DenApiError ? error.status : undefined)
       }
       const failure = cloudChatSendFailure(payload, { sessionId, messageId })
       if (failure) throw cloudSendError(failure, messageId)
+      if (cloudChatDeliveryAccepted(payload, { sessionId, messageId })) return { status: 202 }
     },
   }
 }
