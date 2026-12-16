@@ -1665,7 +1665,6 @@ export function SessionPage(props: SessionPageProps) {
       await props.onDeleteSession(target.sessionId, target.workspaceId);
       setDeleteOpen(false);
     } catch (error) {
-      if (!sideChatDraftLifecycle) throw error;
       toast.error(error instanceof Error ? error.message : String(error));
     } finally {
       setDeleteBusy(false);

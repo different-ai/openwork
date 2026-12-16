@@ -15,6 +15,7 @@ function fixture({ beforePut = () => {} } = {}) {
         const changes = new Map(data)
         const value = await action({
           get: async key => structuredClone(changes.get(key)),
+          delete: async key => changes.delete(key),
           put: async (key, value) => {
             beforePut(key, value)
             changes.set(key, structuredClone(value))
@@ -65,6 +66,19 @@ test("neither a different member nor a different organization can resolve a priv
     assert.equal(otherConversation.createdBy, userId)
     assert.equal(await open().lookup(otherConversation.id), null)
   }
+})
+
+test("retirement forgets the conversation and reserves its id only for this owner", async () => {
+  const open = fixture()
+  const another = open("org_fixture:usr_other")
+  const original = await open().ensure(session)
+  const other = await another.ensure(session)
+  await open().retire(session)
+  assert.equal(await open().lookup(original.id), null)
+  assert.equal(await open().reserved(session), true)
+  await assert.rejects(open().ensure(session), { status: 404 })
+  assert.deepEqual(await another.lookup(other.id), other)
+  assert.deepEqual(await another.ensure(session), other)
 })
 
 test("a failed reverse write leaves no partial mapping", async () => {

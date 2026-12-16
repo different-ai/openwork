@@ -136,7 +136,7 @@ describe("native OpenCode V2 through Den Cloud chats", { concurrency: false, tim
   const blockedId = newId("msg")
   const deniedSessionCalls = [
     ["POST", `${session}/prompt`, { id: newId("msg"), text: "No native send" }],
-    ["DELETE", session],
+    ["DELETE", `${session}/message/${firstId}`],
     ["POST", `${session}/agent`, { agent: "plan" }],
     ["POST", `${session}/shell`, { command: "echo denied" }],
     ["POST", `${session}/revert/commit`],
@@ -156,6 +156,8 @@ describe("native OpenCode V2 through Den Cloud chats", { concurrency: false, tim
     const page = await nativeJson(cloud, cloud.owner, "GET", `${path}/message`)
     return page.cursor ? page.data.toReversed() : page.data
   }
+  const replies = async id => (await messages(`/api/session/${id}`))
+    .filter(message => message.type === "assistant").map(messageText)
 
   before(async () => {
     assert.ok(!process.env.OPENWORK_CHAT_MODEL_URL?.trim() && !process.env.OPENWORK_CHAT_MODEL_ID?.trim(),
@@ -216,13 +218,15 @@ describe("native OpenCode V2 through Den Cloud chats", { concurrency: false, tim
     assert.equal(first.messageId, firstId)
     await eventually(t, "the owner's first live text delta", () => sessionEvents(ownerEvents, sessionId, "session.text.delta")[0])
     const busyAt = performance.now()
-    const [busySend, busyFork, active, otherActive] = await Promise.all([
+    const [busySend, busyFork, active, otherActive, busyDelete] = await Promise.all([
       sendTurn(sender, sessionId, blockedId, secondPrompt),
       nativeStatus(cloud, cloud.owner, 409, "POST", `${session}/fork`, { before: firstId }),
       get("/api/session/active"), nativeJson(cloud, other, "GET", "/api/session/active"),
+      nativeStatus(cloud, cloud.owner, 409, "DELETE", session),
     ])
     assert.equal(requireStatus(busySend, 409, "refuse a second turn while busy").error, "cloud_run_busy")
     assert.equal(JSON.parse(busyFork).error, "cloud_run_busy")
+    assert.equal(JSON.parse(busyDelete).error, "cloud_run_busy")
     assert.equal(active[sessionId]?.type, "running", "the streaming turn is active during the second send")
     assert.deepEqual(await get(`${session}/inbox`), [], "a rejected send must not add anything to the inbox")
     outsiderActive = otherActive.data
@@ -266,8 +270,6 @@ describe("native OpenCode V2 through Den Cloud chats", { concurrency: false, tim
     assert.match(fork.id, /^ses_[a-zA-Z0-9]+$/)
     assert.notEqual(fork.id, sessionId)
     forkId = fork.id
-    const replies = async id => (await messages(`/api/session/${id}`))
-      .filter(message => message.type === "assistant").map(messageText)
     const forkBinding = await binding(forkId)
     assert.equal(forkBinding.approval, "ask")
     assert.equal(forkBinding.computerId, null)
@@ -319,7 +321,7 @@ describe("native OpenCode V2 through Den Cloud chats", { concurrency: false, tim
   test("8. Another entitled member cannot use the owner's session routes or receive its events", testOptions, async t => {
     const start = performance.now()
     const calls = [
-      ["GET", session], ["PATCH", session, { title: "Not my chat" }],
+      ["GET", session], ["PATCH", session, { title: "Not my chat" }], ["DELETE", session],
       ["GET", `${session}/message`], ["GET", `${session}/inbox`],
       ["POST", `${session}/fork`, {}], ["POST", `${session}/fork`, { before: secondId }],
       ["GET", `/api/session/${forkId}/message`],
@@ -363,7 +365,20 @@ describe("native OpenCode V2 through Den Cloud chats", { concurrency: false, tim
     for (const body of invalidPatches) await nativeStatus(cloud, cloud.owner, 400, "PATCH", session, body)
     await nativeStatus(cloud, cloud.owner, 400, "GET", "/api/agent?x=1")
     await nativeStatus(cloud, null, 401, "GET", session)
+    await nativeStatus(cloud, cloud.owner, 400, "DELETE", `${session}?all=true`)
+    await nativeStatus(cloud, cloud.owner, 400, "DELETE", session, { id: forkId })
     assert.equal((await get(session)).id, sessionId, "the denied delete must leave the session intact")
     elapsed(t, "Read allowed catalogs and reject denied native requests", start)
+  })
+
+  test("10. Deleting a chat removes its transcript and leaves its fork readable", testOptions, async () => {
+    await nativeStatus(cloud, cloud.owner, 204, "DELETE", session)
+    assert.equal(await listed(), undefined)
+    await nativeStatus(cloud, cloud.owner, 404, "GET", session)
+    await nativeStatus(cloud, cloud.owner, 404, "GET", `${session}/message`)
+    await nativeStatus(cloud, cloud.owner, 404, "DELETE", session)
+    assert.notEqual((await sender("POST", chats, { sessionId, title })).status, 200)
+    assert.equal(await listed(), undefined)
+    assert.deepEqual(await replies(forkId), [streamReply, secondReply])
   })
 })

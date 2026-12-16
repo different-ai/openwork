@@ -672,20 +672,35 @@ export class ChatCell {
       return Response.json({ data: agents }, { headers: { "cache-control": "no-store" } })
     }
 
-    const session = await nativeData(host, `/api/session/${sessionId}`, "record", true)
-    if (session?.id !== sessionId || session.parentID != null) return notFound()
-    const body = route.fields ? await jsonBody(request, route.fields) : undefined
-    if (kind === "update") {
-      const { title, archived } = body
-      if ((title === undefined && archived === undefined) ||
-        (title !== undefined && (typeof title !== "string" || !title.trim() || title.length > 200)) ||
-        (archived !== undefined && typeof archived !== "boolean")) throw invalidBody()
-      return publicNativeResponse(await forward({ ...(title === undefined ? {} : { title: title.trim() }), ...(archived === undefined ? {} : { archived }) }))
-    }
     return await this.#chat.serialize(sessionId, async () => {
+      const session = await nativeData(host, `/api/session/${sessionId}`, "record", true)
+      if (session?.id !== sessionId || session.parentID != null) return notFound()
+      const body = route.fields ? await jsonBody(request, route.fields) : undefined
+      if (kind === "update") {
+        const { title, archived } = body
+        if ((title === undefined && archived === undefined) ||
+          (title !== undefined && (typeof title !== "string" || !title.trim() || title.length > 200)) ||
+          (archived !== undefined && typeof archived !== "boolean")) throw invalidBody()
+        return publicNativeResponse(await forward({ ...(title === undefined ? {} : { title: title.trim() }), ...(archived === undefined ? {} : { archived }) }))
+      }
       if (kind === "revertClear") return publicNativeResponse(await forward(), catalog ? "session" : undefined)
+      if (kind === "delete" && request.body) throw invalidBody()
       if (!await this.#idle(cell, sessionId)) {
         return error(409, "cloud_run_busy", "Wait for the current turn to finish first.")
+      }
+      if (kind === "delete") {
+        if ((await cell.runs.unsettled(sessionId)).length) {
+          return error(409, "cloud_run_busy", "Clear queued messages before deleting this chat.")
+        }
+        bindings.assertIdle(sessionId)
+        await conversations.ensure(sessionId)
+        const response = await forward()
+        if (!response.ok) return publicNativeResponse(response)
+        await response.body?.cancel()
+        await conversations.retire(sessionId)
+        await cell.runs.remove(sessionId)
+        await bindings.remove(sessionId)
+        return new Response(null, { status: 204 })
       }
       if (kind === "revertStage") {
         if (typeof body.messageID !== "string" || !messagePattern.test(body.messageID) ||
@@ -700,8 +715,10 @@ export class ChatCell {
         const { data } = await response.clone().json()
         if (!sessionPattern.test(data?.id ?? "") || data.id === sessionId || data.parentID != null ||
           data.fork?.sessionID !== sessionId) return unavailable()
-        await this.#chat.serialize(data.id, () => this.#initializeForkBinding(bindings, data.id, approval))
-        await conversations.ensure(data.id)
+        await this.#chat.serialize(data.id, async () => {
+          await conversations.ensure(data.id)
+          await this.#initializeForkBinding(bindings, data.id, approval)
+        })
       }
       return publicNativeResponse(response, catalog ? "session" : undefined)
     })
@@ -740,7 +757,10 @@ export class ChatCell {
         const session = await nativeData(host, `/api/session/${sessionId}`, "record", true)
         if (session?.id !== sessionId || session.parentID != null) return notFound()
         if (kind === "binding" && session.fork) {
-          await this.#chat.serialize(sessionId, () => this.#initializeForkBinding(bindings, sessionId))
+          await this.#chat.serialize(sessionId, async () => {
+            await conversations.ensure(sessionId)
+            await this.#initializeForkBinding(bindings, sessionId)
+          })
         }
       }
       if (kind === "live") {
@@ -767,6 +787,7 @@ export class ChatCell {
         if (!isRevision(selection.computerId) || !isRevision(selection.revision) ||
           (approval !== undefined && approval !== "auto" && approval !== "ask")) throw invalidBody()
         return await this.#chat.serialize(sessionId, async () => {
+          if (!await nativeData(host, `/api/session/${sessionId}`, "record", true)) return notFound()
           const current = await bindings.get(sessionId)
           if (approval === undefined || current.computerId !== selection.computerId || current.revision !== selection.revision) {
             const changed = await this.#changeBinding(cell, sessionId, selection)
@@ -816,13 +837,20 @@ export class ChatCell {
       const forward = () => host.fetch(nativeRequest(path, method, url.search, body))
       if (kind === "interrupt") return await this.#interrupt(cell, sessionId, request, forward)
       if (kind === "create") {
-        const response = await forward()
-        if (response.ok) {
-          const { data } = await response.clone().json()
-          if (!sessionPattern.test(data?.id ?? "") || data.parentID != null) return unavailable()
-          await conversations.ensure(data.id)
+        const create = async () => {
+          if (body.id && await conversations.reserved(body.id) &&
+            !await nativeData(host, `/api/session/${body.id}`, "record", true)) {
+            return error(409, "chat_deleted", "This chat was deleted. Start a new chat.")
+          }
+          const response = await forward()
+          if (response.ok) {
+            const { data } = await response.clone().json()
+            if (!sessionPattern.test(data?.id ?? "") || data.parentID != null) return unavailable()
+            await conversations.ensure(data.id)
+          }
+          return publicNativeResponse(response, catalog ? view : undefined)
         }
-        return await publicNativeResponse(response, catalog ? view : undefined)
+        return await (body.id ? this.#chat.serialize(body.id, create) : create())
       }
       if (kind === "native" && view === "inbox") {
         return await this.#chat.serialize(sessionId, async () => {

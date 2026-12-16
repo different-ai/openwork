@@ -66,7 +66,7 @@ test("native Cloud delegation shares the parent sandbox and keeps child access p
   }
   const child = both[0].id
   for (const [method, path, body] of [
-    ["PATCH", "", { title: "No" }], ["POST", "/prompt", { text: "No" }], ["POST", "/fork", {}],
+    ["PATCH", "", { title: "No" }], ["DELETE", ""], ["POST", "/prompt", { text: "No" }], ["POST", "/fork", {}],
     ["POST", "/model", {}], ["POST", "/revert/stage", { messageID: newId("msg") }], ["GET", "/inbox"],
   ]) requireStatus(await request(method, `${session(child)}${path}`, body), 404, "refuse child mutation or private route")
   const peer = await den.newMember(owner, orgId, "Other Local Cloud Member")
