@@ -65,10 +65,10 @@ export function NewTaskDestinationMenu(props: Props) {
   };
 
   return (
-    <span className="min-w-0 max-w-full text-muted-foreground">
+    <span className="flex min-w-0 text-muted-foreground">
       <Popover open={open} onOpenChange={(nextOpen) => (nextOpen ? setOpen(true) : close())}>
         <PopoverTrigger
-          render={<Button variant="ghost" size="xs" />}
+          render={<Button variant="ghost" size="xs" className="max-w-full px-1.5" />}
           disabled={props.disabled}
           aria-label={`Where this task goes: ${label}`}
           title={label}
@@ -160,7 +160,7 @@ function DestinationWorkspaceAvatar({ workspaceId, label }: { workspaceId: strin
 
 function DraftActionsMenu({ disabled, onDiscard }: { disabled: boolean; onDiscard: () => void }) {
   return (
-    <span className="min-w-0 max-w-full text-muted-foreground">
+    <span className="flex shrink-0 text-muted-foreground">
       <DropdownMenu>
         <DropdownMenuTrigger
           render={<Button variant="ghost" size="icon-xs" />}
