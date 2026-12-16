@@ -29,6 +29,7 @@ import { BootStateProvider } from "./boot-state";
 import { DesktopRuntimeBoot } from "./desktop-runtime-boot";
 import { startDebugLogger, stopDebugLogger } from "./debug-logger";
 import { installHostedWebRuntimeSource } from "./hosted-web-runtime-source";
+import { CloudRuntimeEndedNotice } from "./cloud-runtime-ended-notice";
 import { resolveOpenworkConnection } from "./openwork-connection";
 import { ReloadCoordinatorProvider } from "./reload-coordinator";
 import { LinkOpenDialog } from "./link-open-dialog";
@@ -115,6 +116,7 @@ export function AppProviders({ children, runtime }: AppProvidersProps & { runtim
   ) : app}</DesktopConfigProvider>;
   const member = <DenAuthProvider>
     <CloudEngineRegistration />
+    <CloudRuntimeEndedNotice />
     {workspace ? <>
       <DesktopRuntimeBoot />
       <ConnectLinkProvider>{configured}</ConnectLinkProvider>

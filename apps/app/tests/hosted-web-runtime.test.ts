@@ -27,9 +27,9 @@ function deferred<T>() {
 
 type Member = import("../src/react-app/shell/hosted-web-runtime-source").HostedWebMember;
 
-async function memberSource(initial: Member) {
+async function memberSource(initial: Member, remembered: Record<string, "cloud" | "workspace"> = {}) {
   const { createHostedWebRuntimeSource } = await import("../src/react-app/shell/hosted-web-runtime-source");
-  const state: { member: Member; changed: (() => void) | null; watchers: number } = { member: initial, changed: null, watchers: 0 };
+  const state: { member: Member; changed: (() => void) | null; watchers: number; staleStarts: number } = { member: initial, changed: null, watchers: 0, staleStarts: 0 };
   const source = createHostedWebRuntimeSource({
     member: () => state.member,
     watch: (listener) => {
@@ -37,9 +37,13 @@ async function memberSource(initial: Member) {
       state.watchers += 1;
       return () => { state.changed = null; state.watchers -= 1; };
     },
+    memory: { read: (place) => remembered[place] ?? null, write: (place, runtime) => { remembered[place] = runtime; } },
+    onStaleStart: () => { state.staleStarts += 1; },
   });
-  return { source, state };
+  return { source, state, remembered };
 }
+
+const settle = async () => { await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); };
 
 test("a signed-out visitor stays on the workspace runtime without reading the flag", async () => {
   const { source } = await memberSource({ state: "signed-out" });
@@ -69,7 +73,8 @@ test("the runtime stays pending until the member is verified and the flag answer
   expect(seen.at(-1)).toBe("cloud");
 
   state.changed?.();
-  expect(reads).toBe(1);
+  expect(reads).toBe(2);
+  expect(source.read()).toBe("cloud");
   stop();
   expect(state.watchers).toBe(0);
 });
@@ -102,9 +107,86 @@ test("the decision is kept for the member and read again for another member", as
   await Promise.resolve();
   expect(source.read()).toBe("workspace");
 
-  state.member = { state: "verified", key: "a", cloudChats: async () => { throw new Error("must not be read again"); } };
+  state.member = { state: "verified", key: "a", cloudChats: async () => { throw new Error("offline"); } };
   state.changed?.();
   expect(source.read()).toBe("cloud");
+  await settle();
+  expect(source.read()).toBe("cloud");
+  expect(source.ended?.()).toBe(false);
+});
+
+test("a returning member whose flag was off starts on the workspace at once, with no wait for sign-in or the flag", async () => {
+  const flag = deferred<boolean>();
+  const { source, state, remembered } = await memberSource({ state: "verifying", place: "web|org" }, { "web|org": "workspace" });
+  source.subscribe(() => undefined);
+  expect(source.read()).toBe("workspace");
+  state.member = { state: "verified", key: "m", place: "web|org", cloudChats: () => flag.promise };
+  state.changed?.();
+  expect(source.read()).toBe("workspace");
+  flag.resolve(false);
+  await settle();
+  expect(source.read()).toBe("workspace");
+  expect(state.staleStarts).toBe(0);
+  expect(remembered["web|org"]).toBe("workspace");
+});
+
+test("a member whose flag is on never starts on a remembered Cloud answer before sign-in is verified", async () => {
+  const { source, state } = await memberSource({ state: "verifying", place: "web|org" }, { "web|org": "cloud" });
+  source.subscribe(() => undefined);
+  expect(source.read()).toBe("pending");
+  state.member = { state: "verified", key: "m", place: "web|org", cloudChats: async () => true };
+  state.changed?.();
+  expect(source.read()).toBe("pending");
+  await settle();
+  expect(source.read()).toBe("cloud");
+  expect(state.staleStarts).toBe(0);
+});
+
+test("when the remembered answer was off but the flag is now on, the page restarts once and remembers Cloud", async () => {
+  const { source, state, remembered } = await memberSource(
+    { state: "verified", key: "m", place: "web|org", cloudChats: async () => true }, { "web|org": "workspace" });
+  source.subscribe(() => undefined);
+  expect(source.read()).toBe("workspace");
+  await settle();
+  expect(state.staleStarts).toBe(1);
+  expect(remembered["web|org"]).toBe("cloud");
+});
+
+test("turning the flag off while a Cloud page is open keeps the page on Cloud, reports that it ended and stops asking", async () => {
+  let enabled = true;
+  let reads = 0;
+  const { source, state, remembered } = await memberSource({ state: "verified", key: "m", place: "web|org", cloudChats: async () => { reads += 1; return enabled; } });
+  const seen: boolean[] = [];
+  source.subscribe(() => seen.push(source.ended?.() ?? false));
+  await settle();
+  expect(source.read()).toBe("cloud");
+  expect(source.ended?.()).toBe(false);
+  enabled = false;
+  state.changed?.();
+  await settle();
+  expect(source.read()).toBe("cloud");
+  expect(source.ended?.()).toBe(true);
+  expect(seen.at(-1)).toBe(true);
+  expect(remembered["web|org"]).toBe("workspace");
+  const before = reads;
+  state.changed?.();
+  await settle();
+  expect(reads).toBe(before);
+});
+
+test("turning the flag on while a workspace page is open changes nothing until the next load", async () => {
+  let enabled = false;
+  const { source, state, remembered } = await memberSource({ state: "verified", key: "m", place: "web|org", cloudChats: async () => enabled });
+  source.subscribe(() => undefined);
+  await settle();
+  expect(source.read()).toBe("workspace");
+  enabled = true;
+  state.changed?.();
+  await settle();
+  expect(source.read()).toBe("workspace");
+  expect(source.ended?.()).toBe(false);
+  expect(state.staleStarts).toBe(0);
+  expect(remembered["web|org"]).toBe("cloud");
 });
 
 test("outside hosted Web the runtime is always the workspace, whatever the source says", async () => {

@@ -7,6 +7,7 @@ export type SettledHostedWebRuntime = Exclude<HostedWebRuntime, "pending">;
 
 export type HostedWebRuntimeSource = {
   read: () => HostedWebRuntime;
+  ended?: () => boolean;
   subscribe: (listener: () => void) => () => void;
 };
 
@@ -25,6 +26,14 @@ export function subscribeHostedWebRuntime(listener: () => void): () => void {
 }
 
 const serverSnapshot = (): HostedWebRuntime => "workspace";
+
+function readCloudRuntimeEnded(): boolean {
+  return Boolean(source && isOpenworkGatewayRuntime() && source.ended?.());
+}
+
+export function useCloudRuntimeEnded(): boolean {
+  return useSyncExternalStore(subscribeHostedWebRuntime, readCloudRuntimeEnded, () => false);
+}
 
 export function useHostedWebRuntime(): HostedWebRuntime {
   return useSyncExternalStore(subscribeHostedWebRuntime, readHostedWebRuntime, serverSnapshot);
