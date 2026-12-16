@@ -9,12 +9,13 @@ import ca from "./locales/ca";
 import es from "./locales/es";
 import ru from "./locales/ru";
 import it from "./locales/it";
+import cs from "./locales/cs";
 export const LANGUAGE_PREF_KEY = "openwork.language";
 
-export type Language = "en" | "ja" | "zh" | "vi" | "pt-BR" | "th" | "fr" | "ca" | "es" | "ru" | "it";
+export type Language = "en" | "ja" | "zh" | "vi" | "pt-BR" | "th" | "fr" | "ca" | "es" | "ru" | "it" | "cs";
 export type Locale = Language;
 
-export const LANGUAGES: Language[] = ["en", "ja", "zh", "vi", "pt-BR", "th", "fr", "ca", "es", "ru", "it"];
+export const LANGUAGES: Language[] = ["en", "ja", "zh", "vi", "pt-BR", "th", "fr", "ca", "es", "ru", "it", "cs"];
 
 export const LANGUAGE_OPTIONS = [
   { value: "en" as Language, label: "English", nativeName: "English" },
@@ -28,6 +29,7 @@ export const LANGUAGE_OPTIONS = [
   { value: "es" as Language, label: "Spanish", nativeName: "Español" },
   { value: "ru" as Language, label: "Russian", nativeName: "Русский" },
   { value: "it" as Language, label: "Italian", nativeName: "Italiano" },
+  { value: "cs" satisfies Language, label: "Czech", nativeName: "Čeština" },
 ] as const;
 
 const PLURAL_SUFFIX_EMPTY_LANGUAGES = new Set<Language>(["ja", "zh", "th"]);
@@ -52,6 +54,7 @@ const TRANSLATIONS: Record<Language, Record<string, string>> = {
   es,
   ru,
   it,
+  cs,
 };
 
 export const isLanguage = (value: unknown): value is Language => {
@@ -104,6 +107,7 @@ const pluralRulesByLanguage: Record<Language, Intl.PluralRules> = {
   es: new Intl.PluralRules("es"),
   ru: new Intl.PluralRules("ru"),
   it: new Intl.PluralRules("it"),
+  cs: new Intl.PluralRules("cs"),
 };
 const pluralRule = (loc: Language, count: number): Intl.LDMLPluralRule => {
   return pluralRulesByLanguage[loc].select(count);

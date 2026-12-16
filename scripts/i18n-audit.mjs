@@ -27,7 +27,7 @@ const REPO_ROOT = resolve(__dirname, "..");
 const LOCALES_DIR = join(REPO_ROOT, "apps/app/src/i18n/locales");
 const APP_SRC = join(REPO_ROOT, "apps/app/src");
 
-const LOCALES = ["ja", "zh", "vi", "pt-BR", "th", "fr", "ca", "es", "ru", "it"];
+const LOCALES = ["ja", "zh", "vi", "pt-BR", "th", "fr", "ca", "es", "ru", "it", "cs"];
 const EN_FILE = join(LOCALES_DIR, "en.ts");
 
 const PLURAL_SUFFIXES = ["zero", "one", "two", "few", "many", "other"];
@@ -482,7 +482,10 @@ if (shouldRun("--plurals")) {
   const pluralBases = new Set();
   for (const [key, value] of enKeyValues) {
     if (typeof value === "string" && value.includes("{count}")) {
-      pluralBases.add(stripPluralSuffix(key));
+      const base = stripPluralSuffix(key);
+      // Keys like `extensions.share_audience_two` / `_many` only look plural: en has no
+      // `_other` form for them, so they are separate strings, not a plural group.
+      if (base === key || enKeys.has(`${base}_other`)) pluralBases.add(base);
     }
   }
 
