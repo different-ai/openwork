@@ -20,7 +20,8 @@ function completion({ messages, tools }) {
   const latestUser = messages.findLastIndex(message => message?.role === "user")
   const last = messages.at(-1)
   const turn = messages.filter(message => message?.role === "user").length
-  const toolCall = (name, input) => ({
+  const toolCall = (name, input, pause) => ({
+    pause,
     delta: { tool_calls: [{ index: 0, id: `call_${name}_${turn}`, type: "function", function: { name, arguments: JSON.stringify(input) } }] },
     finish: "tool_calls",
   })
@@ -31,6 +32,12 @@ function completion({ messages, tools }) {
   }
 
   const prompt = text(messages[latestUser]?.content)
+  const slow = /^slow (\d{1,2}): ([\s\S]+)$/.exec(prompt)
+  if (slow) return { chunks: ["Working: ", slow[2], " — done."], cadence: Math.min(20, Number(slow[1])) * 1000 / 3, finish: "stop" }
+  const steering = /^steer marker: (.+)$/.exec(prompt)
+  if (steering) return { delta: { content: `Saw steer: ${steering[1]}` }, finish: "stop" }
+  if (prompt === "Queue proof failure") return { refusal: true }
+
   if (prompt === "Stream the parity sample") return { chunks: paritySample, finish: "stop" }
   if (prompt === "Stream the long parity sample") return { chunks: longParitySample, cadence: 800, finish: "stop" }
   const marker = /^echo exactly this marker:\s*(\S.*)$/is.exec(prompt.trim())
@@ -42,6 +49,7 @@ function completion({ messages, tools }) {
     if (prompt.endsWith(" twice")) write.delta.tool_calls.push({ ...write.delta.tool_calls[0], index: 1 })
     return write
   }
+  if (prompt === "Queue proof tool boundary" && offered("read")) return toolCall("read", { path: "/shared/notes.txt" }, 5000)
   const write = writePrompt.exec(prompt)
   if (write && offered("write")) return toolCall("write", { path: write[1], content: write[2] })
   const shell = shellPrompt.exec(prompt)
@@ -77,7 +85,11 @@ async function serve(request, response) {
   if (body?.model !== model) return error(response, 404, "Unknown test model")
   if (body.stream !== true || !Array.isArray(body.messages)) return error(response, 400, "Expected streaming chat messages")
 
-  const { delta, chunks, cadence, finish } = completion(body)
+  const { delta, chunks, cadence, finish, pause, refusal } = completion(body)
+  if (refusal) {
+    await delay(2500)
+    return error(response, 400, "Deterministic model refusal")
+  }
   const frame = (part, reason) => `data: ${JSON.stringify({
     id: `chatcmpl-local-${body.messages.length}`,
     object: "chat.completion.chunk",
@@ -105,6 +117,8 @@ async function serve(request, response) {
       response.off("close", cancel)
     }
   } else {
+    if (pause) await delay(pause)
+    if (response.destroyed) return
     if (['Echo: From Desktop', 'Echo: From Web'].includes(delta.content)) await delay(1200)
     response.write(frame(delta, null))
   }

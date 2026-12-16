@@ -52,7 +52,7 @@ function publicFrame(bytes, decoder, encoder, allowBOM) {
   return sanitized.length <= maxFrameBytes ? sanitized : null
 }
 
-export function publicEventStream(response, { signal, maxMs = 240_000 } = {}) {
+export function publicEventStream(response, { signal, maxMs = 240_000, inboxEvents } = {}) {
   const options = {
     status: response.status,
     headers: {
@@ -78,6 +78,7 @@ export function publicEventStream(response, { signal, maxMs = 240_000 } = {}) {
   let controller
   let stopped = false
   let timer
+  let unsubscribe
 
   function append(bytes) {
     if (dropping) return
@@ -138,6 +139,7 @@ export function publicEventStream(response, { signal, maxMs = 240_000 } = {}) {
     if (stopped) return
     stopped = true
     clearTimeout(timer)
+    unsubscribe?.()
     signal?.removeEventListener("abort", abort)
     const cancellation = cancelUpstream ? reader.cancel(reason).catch(() => {}) : undefined
     reader.releaseLock()
@@ -157,6 +159,12 @@ export function publicEventStream(response, { signal, maxMs = 240_000 } = {}) {
       if (signal?.aborted) return abort()
       signal?.addEventListener("abort", abort, { once: true })
       timer = setTimeout(abort, maxMs)
+      unsubscribe = inboxEvents?.subscribe(event => {
+        const frame = publicFrame(encoder.encode(`data: ${JSON.stringify(event)}\n\n`), decoder, encoder, false)
+        if (!frame) return
+        if (controller.desiredSize <= -32) return abort()
+        controller.enqueue(frame)
+      })
     },
     async pull() {
       try {

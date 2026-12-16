@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import { createHash } from "node:crypto"
 import test from "node:test"
 import { createRunStore } from "./runs.mjs"
+import { drainQueuedTurns } from "./turn-queue.mjs"
 
 const owner = "org_fixture:user_fixture"
 const conversation = {
@@ -404,4 +405,94 @@ test("a turn sent with no selection records the Cloud sandbox it defaulted to, a
   await store.assign(sessionId, sandbox)
   await store.assign(sessionId, { computerId: null, label: null, revision: null, folder: null })
   assert.deepEqual(await store.get(sessionId, "msg_chosen"), chosen)
+})
+
+test("a reopened queue preserves FIFO identity, files and stable admission receipts", async () => {
+  const { store, records } = fixture()
+  const turns = ["msg_queue_a", "msg_queue_b", "msg_queue_c"].map((messageId, index) => ({
+    ...input, messageId, prompt: `Queued ${index}`,
+    pendingPayload: { text: `Queued ${index}`, context: "Private context", visibleFiles: [{ name: "note.txt", mime: "text/plain" }] },
+  }))
+  for (const [index, turn] of turns.entries()) {
+    assert.deepEqual((await store.admit(turn)).receipt, { queued: true, messageId: turn.messageId, position: index + 1 })
+  }
+  const { store: reopened } = fixture(records())
+  assert.equal(await reopened.active(sessionId), null)
+  assert.deepEqual((await reopened.queue(sessionId, true)).map(entry => [entry.run.messageId, entry.text]), turns.map(turn => [turn.messageId, turn.prompt]))
+  for (const [index, turn] of turns.entries()) {
+    assert.deepEqual(await reopened.readPending(sessionId, turn.messageId), turn.pendingPayload)
+    assert.deepEqual((await reopened.admit(turn)).receipt, { queued: true, messageId: turn.messageId, position: index + 1 })
+  }
+  await reopened.transition(sessionId, turns[1].messageId, "cancelled")
+  assert.equal(await reopened.readPending(sessionId, turns[1].messageId), null)
+  assert.deepEqual((await reopened.queue(sessionId)).map(entry => entry.run.messageId), [turns[0].messageId, turns[2].messageId])
+})
+
+test("steer precedes queued turns, held items stay visible, and a journal dispatch is not replayable", async () => {
+  const { store, records } = fixture()
+  const pendingPayload = { text: "Queued", visibleFiles: [] }
+  await store.admit({ ...input, pendingPayload })
+  await store.admit({ ...input, messageId: "msg_steer", pendingPayload, delivery: "steer" })
+  await store.admit({ ...input, messageId: "msg_next", pendingPayload })
+  const [steered, first, next] = await store.queue(sessionId)
+  assert.deepEqual([steered, first, next].map(entry => entry.run.messageId), ["msg_steer", messageId, "msg_next"])
+  const held = await store.hold(sessionId, messageId)
+  assert.equal(held.pending.held, true)
+  assert.equal(held.run.bindingRevision, "r1")
+  assert.equal(await store.beginDispatch(sessionId, steered.run.messageId), true)
+  const { store: reopened } = fixture(records())
+  assert.equal(await reopened.beginDispatch(sessionId, steered.run.messageId), false)
+  await reopened.transition(sessionId, steered.run.messageId, "cancelled", "cell_restarted")
+  assert.equal((await reopened.get(sessionId, steered.run.messageId)).reason, "cell_restarted")
+  assert.equal((await reopened.queue(sessionId)).find(entry => !entry.pending.held).run.messageId, next.run.messageId)
+  assert.equal(await reopened.beginDispatch(sessionId, next.run.messageId), true)
+  await reopened.transition(sessionId, next.run.messageId, "failed")
+  assert.deepEqual((await reopened.queue(sessionId)).map(entry => entry.run.messageId), [messageId])
+})
+
+test("queue admission enforces count and byte limits without evicting earlier receipts", async () => {
+  const { store } = fixture()
+  const pendingPayload = { text: "Queued", visibleFiles: [] }
+  const maxed = { ...input, messageId: "msg_maxed", pendingPayload: { ...pendingPayload, originalBytes: 64 * 1024 * 1024 } }
+  await assert.rejects(store.admit(maxed), { status: 409, code: "cloud_run_queue_full" })
+  await Promise.all(Array.from({ length: 20 }, (_, index) => store.admit({ ...input, messageId: `msg_queue_${index}`, pendingPayload })))
+  await assert.rejects(store.admit({ ...input, pendingPayload }), { status: 409, code: "cloud_run_queue_full" })
+  assert.equal((await store.admit({ ...input, messageId: "msg_queue_0", pendingPayload })).receipt.position, 1)
+  assert.equal((await store.queue(sessionId)).length, 20)
+})
+
+
+test("drain leaves a changed selection held, skips failed dispatches, and waits for the next settlement", async () => {
+  const { store } = fixture()
+  const pendingPayload = { text: "Queued", visibleFiles: [] }
+  const current = { ...binding, revision: "r2" }
+  await store.admit({ ...input, pendingPayload })
+  for (const messageId of ["msg_failed", "msg_next", "msg_last"]) {
+    await store.admit({ ...input, messageId, binding: current, pendingPayload })
+  }
+  const sent = []
+  const events = []
+  const drain = () => drainQueuedTurns({
+    sessionId, runs: store, bindings: { get: async () => current },
+    snapshot: async () => ({ running: Boolean(await store.active(sessionId)), waiting: false, inbox: [] }),
+    reconcile: async () => {},
+    publish: event => events.push(event),
+    submit: async id => {
+      assert.equal(await store.beginDispatch(sessionId, id), true)
+      sent.push(id)
+      if (id !== "msg_failed") return true
+      await store.transition(sessionId, id, "failed")
+      return false
+    },
+  })
+  await drain()
+  assert.deepEqual(sent, ["msg_failed", "msg_next"])
+  assert.equal(events[0].data.item.reason, "binding_changed")
+  assert.equal(events[1].data.inboxID, "msg_failed")
+  await drain()
+  assert.deepEqual(sent, ["msg_failed", "msg_next"])
+  await store.transition(sessionId, "msg_next", "cancelled")
+  await drain()
+  assert.deepEqual(sent, ["msg_failed", "msg_next", "msg_last"])
+  assert.deepEqual((await store.queue(sessionId)).map(entry => [entry.run.messageId, entry.pending.held]), [[messageId, true]])
 })

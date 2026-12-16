@@ -1,3 +1,5 @@
+import { createQueueAlarm } from "./queue-alarm.mjs"
+import { createQueueEvents, drainQueuedTurns, inboxEvent, inboxItem, reconcileQueuedTurns } from "./turn-queue.mjs"
 import { prepareNativeFiles, readNativeAttachment, writeOriginals } from "./attachments.mjs"
 import { callbackHeaders } from "./den-callback.mjs"
 import { DurableChat, isChatOwner } from "./durable-chat.mjs"
@@ -71,7 +73,7 @@ function routeFor(path, method) {
   if (method === "GET") {
     if (suffix === "/message") return { kind: "native", view: "message", query: ["limit", "cursor", "order", "type"] }
     if (/^\/message\/[a-zA-Z0-9_-]{1,240}$/.test(suffix)) return { kind: "native", view: "message" }
-    if (suffix === "/inbox") return { kind: "native", view: "inbox" }
+    if (suffix === "/inbox") return { kind: "native", view: "inbox", sessionId }
     if (suffix === "") return { kind: "native", view: "session" }
     if (["/permission", "/form"].includes(suffix) ||
       /^\/(permission|form)\/[a-zA-Z0-9_-]{1,240}$/.test(suffix)) return { kind: "native" }
@@ -130,7 +132,7 @@ async function nativeData(host, path, shape, missing = false) {
   return data
 }
 
-async function transcriptOutcome(host, path, messageId) {
+async function transcriptOutcome(host, path, messageId, withSteer = false) {
   const seen = new Set()
   let query = "?limit=100&order=desc"
   let outcome
@@ -143,8 +145,9 @@ async function transcriptOutcome(host, path, messageId) {
     const { data, cursor } = await response.json()
     if (!Array.isArray(data)) throw new Error("Invalid Cloud chat transcript.")
     for (const message of data) {
-      if (message.type === "user") return message.id === messageId ? outcome : undefined
-      if (message.type === "idle" && outcome === undefined) {
+      if (message.type === "user" && (message.id === messageId || !withSteer)) return message.id === messageId ? outcome : undefined
+      if (message.type === "idle") {
+        if (outcome !== undefined) return undefined
         if (message.outcome === "succeeded") outcome = "completed"
         if (message.outcome === "failed") outcome = "failed"
         if (message.outcome === "interrupted") outcome = "cancelled"
@@ -252,11 +255,19 @@ async function publicNativeResponse(response, view) {
 export class ChatCell {
   #chat
   #streams = 0
+  #inboxEvents = createQueueEvents()
+  #queueAlarm
 
   constructor(ctx, env) {
     this.ctx = ctx
     this.env = env
-    this.#chat = new DurableChat(ctx, env)
+    this.#queueAlarm = createQueueAlarm(ctx.storage)
+    this.#chat = new DurableChat(ctx, env, {
+      engineStorage: this.#queueAlarm.sdkStorage,
+      settled: sessionId => {
+        if (sessionPattern.test(sessionId ?? "")) this.ctx.waitUntil(this.#drainSession(sessionId).catch(() => {}))
+      },
+    })
   }
 
   async #nativeState(host, sessionId) {
@@ -267,19 +278,21 @@ export class ChatCell {
       nativeData(host, `${path}/form`, "list"),
     ])
     const active = await nativeData(host, "/api/session/active", "record")
-    const running = active[sessionId]?.type === "running" || this.#chat.hasExecutionClaim(sessionId)
-    return { inbox, running, waiting: permissions.length > 0 || forms.length > 0 }
+    const executing = active[sessionId]?.type === "running"
+    const running = executing || this.#chat.hasExecutionClaim(sessionId)
+    return { inbox, executing, running, waiting: permissions.length > 0 || forms.length > 0 }
   }
 
-  async #reconcile({ host, runs }, sessionId, state) {
-    const run = await runs.active(sessionId)
-    if (!run) return null
-    const { inbox, running, waiting } = state ?? await this.#nativeState(host, sessionId)
+  async #busy(cell, sessionId, state) {
+    return state.running || state.waiting || state.inbox.length > 0 || Boolean(await cell.runs.active(sessionId)) ||
+      (await cell.runs.queue(sessionId)).some(entry => !entry.pending.held)
+  }
+
+  async #reconcileLegacy({ host, runs }, sessionId, state, run) {
+    const { inbox, running, waiting } = state
     const status = waiting ? "waiting" : running ? "running" : inbox.some(item => item.id === run.messageId) ? "queued"
       : (await transcriptOutcome(host, `/api/session/${sessionId}`, run.messageId)) ?? "unknown"
     if (status === "unknown" && !inbox.length) {
-      // A persisted receipt can precede enqueue. Only release its slot after both
-      // the transcript and a second native state snapshot rule out active work.
       const message = await nativeData(host, `/api/session/${sessionId}/message/${run.messageId}`, "record", true)
       if (!message) {
         const latest = await this.#nativeState(host, sessionId)
@@ -289,11 +302,57 @@ export class ChatCell {
     return status === run.status ? run : runs.transition(sessionId, run.messageId, status)
   }
 
+  async #reconcile(cell, sessionId, state) {
+    const { host, runs } = cell
+    const interrupted = await this.#chat.interrupted(sessionId)
+    const current = await runs.active(sessionId)
+    if (!current) {
+      if (interrupted) await this.#chat.clearInterrupted(sessionId)
+      return
+    }
+    state ??= await this.#nativeState(host, sessionId)
+    const stale = interrupted && !state.executing
+    if (!stale && !await runs.isDraining(sessionId)) return this.#reconcileLegacy(cell, sessionId, state, current)
+    const path = `/api/session/${sessionId}`
+    await reconcileQueuedTurns({
+      runs, sessionId, state, interrupted,
+      message: id => nativeData(host, `${path}/message/${id}`, "record", true),
+      outcome: id => transcriptOutcome(host, path, id, true),
+      snapshot: () => this.#nativeState(host, sessionId),
+    })
+    if (stale) await this.#chat.clearInterrupted(sessionId)
+  }
+
+  async #drainSession(sessionId, cell) {
+    cell ??= await this.#chat.reopen()
+    if (!cell) return
+    const { host, bindings, runs } = cell
+    const path = `/api/session/${sessionId}`
+    return this.#chat.serialize(sessionId, () => drainQueuedTurns({
+      sessionId, bindings, runs,
+      snapshot: () => this.#nativeState(host, sessionId),
+      reconcile: state => this.#reconcile(cell, sessionId, state),
+      publish: event => this.#inboxEvents.publish(event),
+      resume: async item => {
+        const response = await host.fetch(nativeRequest(`${path}/prompt`, "POST", "", {
+          id: item.id, text: item.payload.text, delivery: item.delivery,
+        }))
+        await response.body?.cancel()
+      },
+      submit: async (id, payload) => {
+        const session = await nativeData(host, path, "record")
+        const response = await this.#dispatch(cell, session, id, payload)
+        await response.body?.cancel()
+        return response.ok
+      },
+    }))
+  }
+
   async #changeBinding(cell, sessionId, selection) {
     const state = await this.#nativeState(cell.host, sessionId)
     await this.#reconcile(cell, sessionId, state)
-    if (state.running || state.waiting || state.inbox.length || await cell.runs.active(sessionId)) {
-      return error(409, "computer_busy", "Wait for the current turn to finish before changing computers.")
+    if (await this.#busy(cell, sessionId, state)) {
+      return error(409, "computer_busy", "Wait for the current and queued turns to finish before changing computers.")
     }
     return Response.json(await cell.bindings.set(sessionId, selection))
   }
@@ -305,24 +364,26 @@ export class ChatCell {
     if (session.model?.id === model.id && session.model.providerID === model.providerID) return new Response(null, { status: 204 })
     const state = await this.#nativeState(cell.host, sessionId)
     await this.#reconcile(cell, sessionId, state)
-    if (state.running || state.waiting || state.inbox.length || await cell.runs.active(sessionId)) {
+    if (await this.#busy(cell, sessionId, state)) {
       return error(409, "cloud_run_busy", "Wait for the current turn to finish before changing models.")
     }
     await this.#chat.ensureModels(cell)
     return publicNativeResponse(await cell.host.fetch(nativeRequest(`${path}/model`, "POST", "", { model })), cell.catalog ? "session" : undefined)
   }
 
-  async #prompt(cell, sessionId, { id, text, expectedBindingRevision, files, agent, documentText, promptContext, modelId }, attachments) {
-    const { bindings, catalog, conversations, host, runs, owner } = cell
+  async #prompt(cell, sessionId, { id, text, expectedBindingRevision, files, agent, documentText, promptContext, modelId, delivery }, attachments) {
+    const { bindings, catalog, conversations, host, runs } = cell
     const path = `/api/session/${sessionId}`
     const session = await nativeData(host, path, "record", true)
     if (session?.id !== sessionId || session.parentID != null) return notFound()
     const existing = id === undefined ? null : await runs.get(sessionId, id)
+    const accepted = () => delivery === undefined || !existing ? alreadyPresent() : Response.json({ data: { id, sessionID: sessionId } })
     const conversation = await conversations.ensure(sessionId)
-    const turn = { conversation, messageId: id, prompt: text, files, agent, promptContext, modelId }
+    const turn = { conversation, messageId: id, prompt: text, files, agent, promptContext, modelId, delivery }
     if (existing) {
-      await runs.admit(turn)
-      if (["completed", "cancelled"].includes(existing.status)) return alreadyPresent()
+      const { receipt } = await runs.admit(turn)
+      if (receipt) return Response.json(receipt, { status: 202 })
+      if (["completed", "cancelled"].includes(existing.status)) return accepted()
     }
 
     const state = await this.#nativeState(host, sessionId)
@@ -339,13 +400,14 @@ export class ChatCell {
         ))) {
           return error(409, "cloud_run_message_conflict", "This message ID belongs to a different Cloud run request.")
         }
-        return alreadyPresent()
+        return accepted()
       }
       if (existing) return outcomeUnknown()
     }
 
     await this.#reconcile(cell, sessionId, state)
-    if (state.running || state.waiting || state.inbox.length || await runs.active(sessionId)) {
+    const busy = await this.#busy(cell, sessionId, state)
+    if (busy && delivery === undefined) {
       return error(409, "cloud_run_busy", "Wait for the current turn to finish before sending another message.")
     }
     const binding = await bindings.get(sessionId)
@@ -361,16 +423,61 @@ export class ChatCell {
     const legacyDefault = catalog && storedModel?.providerID === "openwork" &&
       storedModel.id === this.env.OPENWORK_CHAT_MODEL_ID?.trim() && !catalog.models.some(({ id }) => id === storedModel.id)
     const model = catalog ? nativeModel(this.env, catalog, modelId ?? (legacyDefault ? undefined : storedModel?.id)) : undefined
+    const payload = {
+      text, agent: agent ?? (busy ? session.agent ?? "build" : undefined), model,
+      context: [promptContext, documentText].filter(Boolean).join("\n\n"),
+      inline: attachments.inline, manifest: attachments.manifest,
+      visibleFiles: attachments.inline?.map(({ name }, index) => ({ name, mime: files[index].mime })) ?? [],
+      originalBytes: attachments.originals?.reduce((sum, file) => sum + file.data.length, 0),
+    }
+    if (busy) {
+      const admitted = await runs.admit({ ...turn, binding, pendingPayload: payload, originals: attachments.originals })
+      const entry = (await runs.queue(sessionId)).find(({ run }) => run.messageId === id)
+      if (entry) this.#inboxEvents.publish(inboxEvent("enqueued", entry.run, inboxItem({ ...entry, text })))
+      if (delivery === "steer" && (state.running || state.waiting) &&
+        payload.agent === (session.agent ?? "build") &&
+        (!model || (session.model?.id === model.id && session.model?.providerID === model.providerID))) {
+        const response = await this.#dispatch(cell, session, id, payload, { steer: true })
+        await response.body?.cancel()
+        if (!response.ok && (await runs.get(sessionId, id))?.status === "failed") {
+          this.#inboxEvents.publish(inboxEvent("cancelled", admitted.run))
+        }
+      }
+      return Response.json(admitted.receipt, { status: 202 })
+    }
+    const metadata = await this.#turnMetadata(cell, payload)
+    return this.#dispatch(cell, session, id, payload, {
+      metadata,
+      admit: id === undefined ? undefined : async () => {
+        const admitted = await runs.admit({ ...turn, binding })
+        if (admitted.duplicate) return false
+        await writeOriginals(this.ctx.storage, sessionId, id, attachments.originals)
+        return true
+      },
+    })
+  }
+
+  async #turnMetadata(cell, { context, manifest }) {
+    const { catalog, owner } = cell
     await this.#chat.ensureModels(cell)
     const cloudContext = catalog ? await currentCloudContext(this.env, owner) : undefined
-    const context = [promptContext, documentText].filter(Boolean).join("\n\n")
-    const metadata = context || cloudContext || attachments.manifest ? {
-      openworkPromptContext: context || undefined,
-      openworkServerContext: cloudContext || undefined,
-      openworkStoredFiles: attachments.manifest,
+    return context || cloudContext || manifest ? {
+      openworkPromptContext: context || undefined, openworkServerContext: cloudContext || undefined, openworkStoredFiles: manifest,
     } : undefined
-    const forward = () => host.fetch(nativeRequest(`${path}/prompt`, "POST", "", { id, text, files: attachments.inline, metadata }))
+  }
+
+  async #dispatch(cell, session, id, payload, options = {}) {
+    const { host, runs } = cell
+    const { text, agent, model, inline } = payload
+    const { steer, admit } = options
+    const sessionId = session.id
+    const path = `/api/session/${sessionId}`
+    let metadata = options.metadata
+    const forward = () => host.fetch(nativeRequest(`${path}/prompt`, "POST", "", {
+      id, text, files: inline, metadata, ...(steer ? { delivery: "steer" } : {}),
+    }))
     const configure = async () => {
+      if (steer) return true
       if (agent !== undefined && (session.agent ?? "build") !== agent) {
         const response = await host.fetch(nativeRequest(`${path}/agent`, "POST", "", { agent }))
         await response.body?.cancel()
@@ -393,10 +500,12 @@ export class ChatCell {
       }
       return publicNativeResponse(response)
     }
-    const admitted = await runs.admit({ ...turn, binding })
-    if (admitted.duplicate) return outcomeUnknown()
     try {
-      await writeOriginals(this.ctx.storage, sessionId, id, attachments.originals)
+      if (admit) {
+        if (!await admit()) return outcomeUnknown()
+      } else {
+        metadata = await this.#turnMetadata(cell, payload)
+      }
       if (!await configure()) {
         await runs.transition(sessionId, id, "failed")
         return unavailable()
@@ -411,15 +520,15 @@ export class ChatCell {
       if (!response.ok) {
         const status = response.status >= 400 && response.status < 500 ? "failed" : "unknown"
         await runs.transition(sessionId, id, status)
-        if (!attachments.inline && !metadata) return await publicNativeResponse(response)
+        if (!inline && !metadata) return await publicNativeResponse(response)
         await response.body?.cancel()
         if (response.status === 409) return error(409, "cloud_run_message_conflict", "This message ID belongs to a different Cloud run request.")
-        if (!attachments.inline) {
+        if (!inline) {
           return status === "failed" ? error(response.status, "chat_request_refused", "Cloud chat could not accept this turn.") : unavailable()
         }
         return status === "failed" ? error(response.status, "chat_request_refused", "Cloud chat could not accept the files.") : error(503, "native_files_failed", "Cloud chat could not confirm the files.")
       }
-      if (!attachments.inline && !metadata) return await publicNativeResponse(response)
+      if (!inline && !metadata) return await publicNativeResponse(response)
       const { data } = await response.json()
       if (data?.id !== id || data.sessionID !== sessionId) throw new Error("Invalid Cloud prompt receipt.")
       return Response.json({ data: { id, sessionID: sessionId } }, { status: response.status })
@@ -447,7 +556,7 @@ export class ChatCell {
         release()
         return unavailable()
       }
-      const stream = publicEventStream(upstream, { signal: request.signal })
+      const stream = publicEventStream(upstream, { signal: request.signal, inboxEvents: this.#inboxEvents })
       const relay = new TransformStream()
       void stream.body.pipeTo(relay.writable).catch(() => {}).finally(release)
       return new Response(relay.readable, { status: 200, headers: stream.headers })
@@ -460,7 +569,7 @@ export class ChatCell {
   async #idle(cell, sessionId) {
     const state = await this.#nativeState(cell.host, sessionId)
     await this.#reconcile(cell, sessionId, state)
-    return !state.running && !state.waiting && !state.inbox.length && !await cell.runs.active(sessionId)
+    return !await this.#busy(cell, sessionId, state)
   }
 
   async #member(cell, route, request, url) {
@@ -578,7 +687,8 @@ export class ChatCell {
         })
       }
       if (kind === "prompt") {
-        const body = await jsonBody(request, ["id", "text", "expectedBindingRevision", "files", "agent", "documentText", "promptContext", "modelId"], maxPromptBodyBytes)
+        const body = await jsonBody(request, ["id", "text", "expectedBindingRevision", "files", "agent", "documentText", "promptContext", "modelId", "delivery"], maxPromptBodyBytes)
+        if (body.delivery !== undefined && (!body.id || !["queue", "steer"].includes(body.delivery))) throw invalidBody()
         if (body.modelId !== undefined && (!body.id || !isModelId(body.modelId))) throw invalidBody()
         if (body.promptContext !== undefined && (!body.id || typeof body.promptContext !== "string" || body.promptContext.length > 100_000)) throw invalidBody()
         if (body.documentText !== undefined && (!body.files?.length || typeof body.documentText !== "string" || body.documentText.length > 320_000)) throw invalidBody()
@@ -620,8 +730,25 @@ export class ChatCell {
         }
         return await publicNativeResponse(response, catalog ? view : undefined)
       }
+      if (kind === "native" && view === "inbox") {
+        return await this.#chat.serialize(sessionId, async () => {
+          const native = await forward()
+          if (!native.ok) return publicNativeResponse(native)
+          const { data } = await native.json()
+          const queue = await runs.queue(sessionId, true)
+          return publicNativeResponse(Response.json({ data: [...data, ...queue.filter(entry =>
+            !data.some(item => item.id === entry.run.messageId)).map(inboxItem)] }))
+        })
+      }
+      if (kind === "interrupt") return await this.#chat.serialize(sessionId, async () => publicNativeResponse(await forward()))
       if (kind === "inboxCancel") {
         return await this.#chat.serialize(sessionId, async () => {
+          const entry = (await runs.queue(sessionId)).find(({ run }) => run.messageId === route.messageId)
+          if (entry) {
+            await runs.transition(sessionId, route.messageId, "cancelled")
+            this.#inboxEvents.publish(inboxEvent("cancelled", entry.run))
+            return new Response(null, { status: 204 })
+          }
           const response = await forward()
           if (response.ok) await runs.transition(sessionId, route.messageId, "cancelled")
           return publicNativeResponse(response)
@@ -636,7 +763,21 @@ export class ChatCell {
   }
 
   async alarm() {
-    await this.#chat.alarm()
+    const { queueDue, sdkDue } = await this.#queueAlarm.tick()
+    const cell = await this.#chat.reopen()
+    if (!cell) return
+    if (queueDue) {
+      const first = await cell.runs.drainSessions()
+      if (first.length) {
+        let page = first
+        while (page.length) {
+          for (const sessionId of page) await this.#drainSession(sessionId, cell).catch(() => {})
+          if (page.length < 100) break
+          page = await cell.runs.drainSessions(page.at(-1))
+        }
+      }
+    }
+    if (sdkDue) await cell.host.alarm()
   }
 }
 

@@ -5,11 +5,13 @@ import { chatChangePlugin, createLiveReplies } from "./changes.mjs"
 import { createConversationStore } from "./conversations.mjs"
 import { durableContextPlugin } from "./durable-context.mjs"
 import { loadModelCatalog, modelOptions, nativeModel } from "./model.mjs"
+import { scheduleDrain } from "./queue-alarm.mjs"
 import { createRunStore } from "./runs.mjs"
 import { skillPlugin } from "./skills.mjs"
 import { computerPlugin } from "./tools.mjs"
 
 const ownerKey = "cloud-chat:owner"
+const interruptedPrefix = "cloud-chat:interrupted:"
 const ownerPattern = /^[a-zA-Z0-9_-]{1,128}:[a-zA-Z0-9_-]{1,128}$/
 
 export function isChatOwner(owner) {
@@ -75,9 +77,11 @@ export class DurableChat {
   #modelsReady
   #locks = new Map()
 
-  constructor(ctx, env) {
+  constructor(ctx, env, { engineStorage = ctx.storage, settled } = {}) {
     this.ctx = ctx
     this.env = env
+    this.engineStorage = engineStorage
+    this.settled = settled
   }
 
   #initialize(owner) {
@@ -90,14 +94,19 @@ export class DurableChat {
       if (stored === undefined) await storage.put(ownerKey, resolved)
       const bindings = createBindingStore(this.ctx, this.env, resolved)
       const conversations = createConversationStore(storage, resolved)
-      const runs = createRunStore(storage, resolved)
+      const runs = createRunStore(storage, resolved, scheduleDrain)
       const live = createLiveReplies()
       const catalog = await hostCatalog(storage, this.env, resolved)
       const plugins = [computerPlugin(bindings, runs)]
       if (this.env.OPENWORK_CHAT_DEN_URL) plugins.push(connectorPlugin(this.env, resolved, undefined, storage))
-      plugins.push(chatChangePlugin(this.env, resolved, live))
+      plugins.push(chatChangePlugin(this.env, resolved, live, this.settled))
       if (catalog) plugins.push(skillPlugin(this.env, resolved), durableContextPlugin())
-      const host = await OpenCodeWorkerd.create({ ...modelOptions(this.env, resolved, catalog), storage, plugins })
+      if (storage.sql.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'session_v2'").toArray().length) {
+        const claims = storage.sql.exec("SELECT id FROM session_v2 WHERE time_suspended IS NOT NULL AND parent_id IS NULL").toArray()
+        for (const { id } of claims) await storage.put(interruptedPrefix + id, true)
+        storage.sql.exec("UPDATE session_v2 SET time_suspended = NULL, resume_attempts = 0 WHERE time_suspended IS NOT NULL AND parent_id IS NULL")
+      }
+      const host = await OpenCodeWorkerd.create({ ...modelOptions(this.env, resolved, catalog), storage: this.engineStorage, plugins })
       return { owner: resolved, bindings, conversations, runs, host, catalog, live }
     }).then(cell => {
       if (!cell) this.#ready = undefined
@@ -147,8 +156,15 @@ export class DurableChat {
     ).toArray().length > 0
   }
 
-  async alarm() {
-    const cell = await this.#initialize()
-    await cell?.host.alarm()
+  interrupted(sessionId) {
+    return this.ctx.storage.get(interruptedPrefix + sessionId)
+  }
+
+  clearInterrupted(sessionId) {
+    return this.ctx.storage.delete(interruptedPrefix + sessionId)
+  }
+
+  reopen() {
+    return this.#initialize()
   }
 }

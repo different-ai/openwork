@@ -151,6 +151,11 @@ export const cloudChatTurnSchema = z.object({
 export type CloudChatTurn = z.infer<typeof cloudChatTurnSchema>
 
 const cloudChatMessageIdSchema = z.string().regex(/^msg_[a-zA-Z0-9_-]{1,236}$/)
+export const cloudChatDeliverySchema = z.enum(["queue", "steer"])
+export const cloudChatDeliveryReceiptSchema = z.union([
+  z.strictObject({ queued: z.literal(true), messageId: cloudChatMessageIdSchema, position: z.number().int().positive() }),
+  z.strictObject({ steered: z.literal(true), messageId: cloudChatMessageIdSchema }),
+]).meta({ ref: "CloudChatDeliveryReceipt" })
 export const cloudChatLiveCursorSchema = z.string().regex(/^[a-zA-Z0-9_-]{1,80}$/)
 export const cloudChatLiveReplySchema = z.strictObject({
   cursor: cloudChatLiveCursorSchema,
@@ -189,6 +194,7 @@ export const cloudRunSchema = z.object({
   folder: z.string().nullable(),
   modelId: cloudChatModelIdSchema.optional(),
   status: z.enum(["queued", "running", "waiting", "completed", "failed", "cancelled", "unknown"]),
+  reason: z.enum(["cell_restarted", "interrupted"]).optional(),
   createdAt: z.iso.datetime(),
 }).meta({ ref: "CloudRun" })
 export type CloudRun = z.infer<typeof cloudRunSchema>
