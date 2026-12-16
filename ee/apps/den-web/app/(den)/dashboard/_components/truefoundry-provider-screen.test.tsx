@@ -28,11 +28,11 @@ function prices(priced: number): GatewayTrueFoundryModelPricing[] {
 
 test("403 feedback shows selected coverage next to sync, with a link to budget controls", () => {
   const html = feedback(prices(0));
-  assert.match(html, /Synced 8 models\.<\/p><p[^>]*>0 of 8 selected models have an upfront price\./);
-  assert.ok(html.includes(warning));
-  assert.match(html, /If a hard OpenWork spending limit applies, models without an upfront price cannot run\./);
-  assert.match(html, /href="#truefoundry-budget-enforcement"[^>]*>Review provider budgets<\/a>/);
-  assert.doesNotMatch(html, /<details|key failed/i);
+  assert.match(html, /<strong[^>]*>0 of 8 selected models have an upfront price\.<\/strong> Models without an upfront price cannot run under hard OpenWork limits\. Synced 8 models\.<\/p>/);
+  assert.ok(html.includes(`<p>${warning} <a href="#truefoundry-budget-enforcement"`));
+  assert.match(html, /focus-visible:ring-2[^>]*>Review provider budgets<\/a><\/p>/);
+  assert.equal((html.match(/<p>/g) ?? []).length, 2);
+  assert.doesNotMatch(html, /<details|key failed|[—·]/i);
 });
 
 test("cached prices count despite the warning, while route-dependent prices do not", () => {
