@@ -16,11 +16,6 @@ test("an owner can return to the directory after reloading the desktop window", 
   const wait = { timeoutMs: 90_000 };
   const row = { role: "menuitem", label: "Organization setting" } as const;
 
-  const draft = "Keep this unsent desktop draft"
-  await owner.see("composer", { editable: true, ...wait })
-  await owner.type("composer", draft)
-  expect((await desktop.composer()).draftText).toBe(draft)
-
   await step("before: the owner finds organization controls next to personal Settings", async () => {
     await owner.see({ testId: "account-status-menu" }, wait);
     await owner.click({ testId: "account-status-menu" });
@@ -52,16 +47,6 @@ test("an owner can return to the directory after reloading the desktop window", 
     await owner.screenshot();
     expect(ok).toBe(true);
   });
-
-  await step("the unassigned composer keeps its draft across a settings visit", async () => {
-    await owner.click({ role: "button", label: "Back to OpenWork" })
-    await owner.see("composer", { editable: true, ...wait })
-    expect((await desktop.composer()).draftText).toBe(draft)
-    await owner.click({ testId: "account-status-menu" })
-    await owner.click(row)
-    await owner.click({ role: "link", label: "Members" })
-    await owner.see({ text: "Studio Teammate" }, wait)
-  })
 
   await step("after: a reload brings back the same people in Members", async () => {
     await owner.reload();

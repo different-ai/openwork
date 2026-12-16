@@ -1,6 +1,5 @@
 /** @jsxImportSource react */
-import { UnassignedPromptContext } from "./unassigned-prompt";
-import { useContext, useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowRight, FileText, NotebookPen, Plug, Table2, X, Zap, type LucideIcon } from "lucide-react";
 
 import { DEFAULT_MODEL } from "@/app/constants";
@@ -83,11 +82,9 @@ export type SessionEmptyHeroProps = {
 
 export function SessionEmptyHero(props: SessionEmptyHeroProps) {
   const persistedDraft = useNewTaskDraftState(props.composer?.draftScope, props.composer?.workspaceId, props.composer?.draftSessionId);
-  const unassigned = useContext(UnassignedPromptContext);
-  const temporary = props.composer?.workspaceId || props.composer?.draftOwnerKey ? null : unassigned;
   const [prompt, setPromptState] = useState(() => (
     props.composer?.draftOwnerKey ? useComposerStateStore.getState().sessions[props.composer.draftOwnerKey]?.draft : undefined
-  ) ?? persistedDraft.snapshot?.text ?? temporary?.text ?? "");
+  ) ?? persistedDraft.snapshot?.text ?? "");
   const promptRef = useRef(prompt);
   const sendInFlightRef = useRef(false);
   const [sendInFlight, setSendInFlight] = useState(false);
@@ -115,10 +112,8 @@ export function SessionEmptyHero(props: SessionEmptyHeroProps) {
     setPromptState(value);
     promptRef.current = value;
     if (sendInFlightRef.current) return;
-    const text = persistableComposerDraftText(value);
-    if (temporary) temporary.text = text;
-    persistPrompt({ text, mode: "prompt" });
-  }, [persistPrompt, temporary]);
+    persistPrompt({ text: persistableComposerDraftText(value), mode: "prompt" });
+  }, [persistPrompt]);
   const orgRestrictions = useOrgRestrictions();
   const checkDesktopRestriction = useCheckDesktopRestriction();
   const canAddProviders = !checkDesktopRestriction({ restriction: "allowCustomProviders" });
@@ -184,13 +179,11 @@ export function SessionEmptyHero(props: SessionEmptyHeroProps) {
     setSendInFlight(true);
     try {
       const work = props.onRunTask(trimmedPrompt, attachments, handoff);
-      if (temporary) temporary.text = "";
       persistedDraft.clear();
       await work;
     } catch (error) {
       sendInFlightRef.current = false;
       setSendInFlight(false);
-      if (temporary) temporary.text = persistableComposerDraftText(promptRef.current);
       persistPrompt({ text: persistableComposerDraftText(promptRef.current), mode: "prompt" });
       throw error;
     }

@@ -88,7 +88,7 @@ test("an owner edits their organization in OpenWork and finds the change in Den"
     expect(painted).toBe(true);
     const role = { role: "button", label: "Role for Studio Teammate" } as const;
     await owner.click(role);
-    await owner.click({ role: "option", label: "Admin" });
+    await owner.click({ role: "option", label: /^Admin/ });
     await owner.see({ testId: "den-toast" }, wait);
     await owner.click({ role: "button", label: "Undo" });
     const reverted = await probe.eventually(async () =>

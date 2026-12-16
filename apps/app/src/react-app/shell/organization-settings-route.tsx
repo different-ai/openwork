@@ -9,8 +9,6 @@ import { t } from "@/i18n"
 import { usePlatform } from "../kernel/platform"
 import { DeviceReporter } from "../domains/devices/device-reporter"
 import { ComputerBridge } from "../domains/session/computer/computer-store"
-import { useDenAuth } from "../kernel/den-auth-context"
-import { UnassignedPromptContext } from "../domains/session/chat/unassigned-prompt"
 import { useOrganizationSession, useOrgFeature, type OrganizationSession } from "../domains/cloud/use-org-feature"
 import { useDesktopRestriction } from "../domains/cloud/desktop-config-provider"
 import { OrganizationNavigationContext, organizationPath, organizationRoot, type OrganizationNavigation } from "../infra/organization-navigation"
@@ -46,12 +44,10 @@ export function organizationRuntime(location: { pathname: string; state: unknown
 }
 
 export function OrganizationSurface({ children, durable = false }: { children?: ReactNode; durable?: boolean }) {
-  const { verifiedIdentity } = useDenAuth()
-  const prompt = useMemo(() => ({ text: "" }), [verifiedIdentity?.principalId, verifiedIdentity?.organizationId])
-  return <UnassignedPromptContext.Provider value={verifiedIdentity ? prompt : null}>
+  return <>
     {!durable && isDesktopRuntime() && <DesktopServices />}
     <OrganizationPage durable={durable}>{children}</OrganizationPage>
-  </UnassignedPromptContext.Provider>
+  </>
 }
 
 function DesktopServices() {
