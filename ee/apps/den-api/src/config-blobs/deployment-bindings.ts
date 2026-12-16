@@ -1,8 +1,10 @@
 import { configBlobSchema, configSecretSchema, flattenConfigAreas, nestConfigAreas, type ConfigPlan } from "@openwork/types/den/config-blobs"
+import { resolveSsoDeploymentBindings } from "./deployment-sso-bindings.js"
 import { isPlainObject, sha256 } from "./engine/util.js"
 import { CONFIG_SECRET_ENV_NAMESPACE, isImportableEnvName } from "./env-secrets.js"
 
 const AREA = "ai-gateway.providers"
+const SSO_AREA = "settings.auth-security"
 
 export function maskedClientSecret(value: string) {
   return /^(?:\[redacted\]|\[secret\]|<redacted>|x{8,})$|[*•●]{4,}/i.test(value.trim())
@@ -55,6 +57,9 @@ export function deploymentBindings(raw: unknown, allowed: (name: string) => bool
     if (secret.env && maskedClientSecret(source[secret.env] ?? "")) throw new Error(`Refusing masked client secret: ${secret.env}`)
     set.oauthClientSecret = secret
   }
+  const authItems = blob.scope.includes(SSO_AREA) ? flat.areas[SSO_AREA]?.items ?? [] : []
+  const sso = resolveSsoDeploymentBindings({ items: authItems, binding, source })
+  const ssoItems = authItems.filter((item) => item.spec.kind === "sso-connection")
   function validate(plan: ConfigPlan) {
     for (const item of plan.areas.find(area => area.area === AREA)?.items ?? []) {
       const secret = item.secrets?.find(s => oauthPaths.has(s.path))
@@ -64,5 +69,5 @@ export function deploymentBindings(raw: unknown, allowed: (name: string) => bool
       }
     }
   }
-  return { blob: { ...blob, areas: nestConfigAreas(flat.areas) }, used, validate }
+  return { blob: { ...blob, areas: nestConfigAreas(flat.areas) }, used, validate, sso, ssoItems }
 }

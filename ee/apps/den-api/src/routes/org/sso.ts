@@ -391,6 +391,7 @@ export type RegistrationRequest = {
   capture: AuditChangeCapture | null
   body: unknown
   target: SsoRegistrationTarget
+  primaryProviderId?: string
 }
 
 export type RegistrationOutcome =
@@ -445,6 +446,7 @@ export async function registerConnection(request: RegistrationRequest): Promise<
     domain: serializeSsoDomains(domains.domains),
     target: request.target,
     name,
+    primaryProviderId: request.primaryProviderId,
   }
   let connection: SsoConnection
   try {

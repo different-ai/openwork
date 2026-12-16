@@ -12,6 +12,7 @@ import { ssoConnectionStatusEvent } from "./audit/domain/sso.js"
 import type { AuditChangeCapture } from "./audit/request-capture.js"
 import { db } from "./db.js"
 import { env } from "./env.js"
+import { DEPLOYMENT_SSO_TRUST_REQUIRED, deploymentSsoActivationBlocker, deploymentSsoTrust } from "./sso-deployment-trust.js"
 import { ssoDomainColumnCovers, ssoDomainsCover } from "./sso-domains.js"
 import { isOrganizationSsoReady, ssoStateVerificationIdentifier } from "@openwork-ee/den-sso"
 import { ssoTestDomainMismatchMessage } from "./sso-test-domain.js"
@@ -430,6 +431,48 @@ export async function enableOrganizationSsoConnection(target: SsoConnection | nu
   return auditEventIds
     ? { ok: true as const, connectionId: connection.id, providerId: connection.providerId, auditEventIds }
     : { ok: false as const, message: "The SSO configuration changed before it could be enabled. Test it again." }
+}
+
+/** Enables a domain-verified SSO connection without a dashboard test, for the deployment job's config apply only. */
+export async function enableDeploymentVerifiedSsoConnection(target: SsoConnection | null, capture: AuditChangeCapture | null = null) {
+  if (!deploymentSsoTrust()) return { ok: false as const, message: DEPLOYMENT_SSO_TRUST_REQUIRED }
+
+  const [connection] = target ? await db.$primary
+    .select()
+    .from(SsoConnectionTable)
+    .where(eq(SsoConnectionTable.id, target.id))
+    .limit(1) : []
+  if (!connection) return { ok: false as const, message: "SSO configuration was not found." }
+  if (connection.configRevision !== target?.configRevision) {
+    return { ok: false as const, message: "The SSO configuration changed before it could be enabled." }
+  }
+
+  const { provider } = await getConnectionWithProvider(connection)
+  if (provider?.domainVerified !== true) {
+    return { ok: false as const, message: "Verify the SSO domain before enabling SSO." }
+  }
+  if (connection.status === "enabled") {
+    return { ok: true as const, connectionId: connection.id, providerId: connection.providerId, auditEventIds: [] }
+  }
+
+  let refusal: string | null = null
+  const auditEventIds = await db.transaction(async (tx) => {
+    const [before] = capture ? await tx.select().from(SsoConnectionTable).where(eq(SsoConnectionTable.id, connection.id)).limit(1).for("update") : []
+    refusal = await deploymentSsoActivationBlocker(tx)
+    if (refusal) return null
+    const result = await tx
+      .update(SsoConnectionTable)
+      .set({ status: "enabled", lastError: null })
+      .where(and(
+        eq(SsoConnectionTable.id, connection.id),
+        eq(SsoConnectionTable.configRevision, connection.configRevision),
+      ))
+    if (affectedRows(result) !== 1) return null
+    return before ? appendDomainChanges(tx, capture, [ssoConnectionStatusEvent(connection.organizationId, { connection: before, provider }, { connection: { ...before, status: "enabled" }, provider })]) : []
+  })
+  return auditEventIds
+    ? { ok: true as const, connectionId: connection.id, providerId: connection.providerId, auditEventIds }
+    : { ok: false as const, message: refusal ?? "The SSO configuration changed before it could be enabled." }
 }
 
 export async function disableOrganizationSsoConnection(connection: SsoConnection | null, capture: AuditChangeCapture | null = null) {
