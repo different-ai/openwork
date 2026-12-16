@@ -11,7 +11,7 @@ import { createIncomingRunner, runnerBackoff, RUNNER_ACCESS_CAPABILITY_RECHECK_M
 import { createIncomingSandbox } from "./incoming-sandbox.js";
 import { getRunnerCredential, setRunnerCredential, type RunnerCredential } from "./runner-credential.js";
 import { createRunnerDen, RunnerDenError } from "./runner-den.js";
-import { ComputerSharingSettingsError, isCloudChatSource, readComputerSharingSettings, saveCloudChatOptIn, saveComputerSharingSettings, validateComputerSharingSettings } from "./sharing-settings.js";
+import { cloudWorkspace, ComputerSharingSettingsError, isCloudChatSource, readComputerSharingSettings, saveCloudChatOptIn, saveComputerSharingSettings, validateComputerSharingSettings } from "./sharing-settings.js";
 
 const runnerClaimsSchema = z.object({ v: z.literal(2), a: z.string(), o: z.string().min(1), m: z.string().min(1), r: z.string().min(1), e: z.number().int() });
 function runnerClaims(credential: RunnerCredential) {
@@ -96,7 +96,10 @@ export function createComputerSharing(config: ServerConfig, {
     refreshIdentity();
   }
   const sandbox = createIncomingSandbox(config, { admit: admission });
-  const runner = createIncomingRunner({ sandbox, settings: async current => (await settings(current)).value, available: admission, rejected, featureOff, fetch });
+  const runner = createIncomingRunner({ sandbox, settings: async current => {
+    const { value, scope } = await settings(current);
+    return { ...value, workspaceKey: scope?.identity.key };
+  }, available: admission, rejected, featureOff, fetch });
 
   function scheduleReport() {
     const current = credential;
@@ -118,7 +121,10 @@ export function createComputerSharing(config: ServerConfig, {
         const folders = value.folders.map(({ path }) => path);
         const writableFolders = value.folders.filter(({ access }) => access === "edit").map(({ path }) => path);
         const sources = scope?.current() ? value.sources : value.sources.filter(source => !isCloudChatSource(source));
-        const body: ComputerAccessReport = value.enabled ? { choice: "allow", grants: sources.map(source => ({ source, folders, writableFolders })) } : { choice: "off", grants: [] };
+        const grants = sources.map(source => isCloudChatSource(source) && !folders.length
+          ? { source, folders: [cloudWorkspace], writableFolders: [cloudWorkspace] }
+          : { source, folders, writableFolders });
+        const body: ComputerAccessReport = value.enabled ? { choice: "allow", grants } : { choice: "off", grants: [] };
         const result = await request("/v1/computer-runners/access", signal, { method: "PUT", body });
         if (!result || typeof result !== "object" || !("ok" in result) || result.ok !== true) throw new Error("Invalid access report reply");
         if (isCurrent()) { sync = "synced"; offUntil = 0; access = undefined; }

@@ -10,6 +10,7 @@ import { SandboxToolError } from "../sandbox-tool-host.js";
 import { IncomingSandboxUnavailable, type createIncomingSandbox } from "./incoming-sandbox.js";
 import { createRunnerDen, RunnerDenError } from "./runner-den.js";
 import type { RunnerCredential } from "./runner-credential.js";
+import { cloudWorkspace } from "./sharing-settings.js";
 
 export const RUNNER_FEATURE_RECHECK_MS = 300_000;
 export const RUNNER_CAPABILITY_RECHECK_MS = 30_000;
@@ -32,7 +33,8 @@ function assignmentCall(assignment: ComputerCommandAssignment) {
   return computerToolCallSchema.safeParse({ tool: "shell", input: { command, cwd: cwd ?? assignment.scope.folders[0], timeoutMs } }).data;
 }
 
-export async function runIncomingAssignment(assignment: ComputerCommandAssignment, settings: ComputerSharingSettings, sandbox: Pick<ReturnType<typeof createIncomingSandbox>, "run">, signal: AbortSignal): Promise<ComputerCommandCompleteRequest> {
+type RunnerSettings = ComputerSharingSettings & { workspaceKey?: string };
+export async function runIncomingAssignment(assignment: ComputerCommandAssignment, settings: RunnerSettings, sandbox: Pick<ReturnType<typeof createIncomingSandbox>, "run">, signal: AbortSignal): Promise<ComputerCommandCompleteRequest> {
   if (!settings.enabled) return refused("computer_not_allowed");
   const source = assignment.source;
   const sourceAllowed = source.id === CLOUD_CHAT_SOURCE_ID
@@ -43,6 +45,11 @@ export async function runIncomingAssignment(assignment: ComputerCommandAssignmen
   const { folders, writableFolders = [] } = assignment.scope;
   const shared = settings.folders.map(folder => folder.path);
   const editable = settings.folders.filter(folder => folder.access === "edit").map(folder => folder.path);
+  const workspaceKey = source.id === CLOUD_CHAT_SOURCE_ID ? settings.workspaceKey : undefined;
+  if (workspaceKey && !shared.length) {
+    shared.push(cloudWorkspace);
+    editable.push(cloudWorkspace);
+  }
   if (!folders.length || !samePaths(folders, shared)) return refused("folder_not_shared");
   if (!samePaths(writableFolders, editable)) return refused("folder_read_only");
   const call = assignmentCall(assignment);
@@ -56,7 +63,7 @@ export async function runIncomingAssignment(assignment: ComputerCommandAssignmen
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(Math.min(remaining, 2_147_483_647))]);
   try {
     deadline.throwIfAborted();
-    const result = await sandbox.run(call, settings.folders, deadline);
+    const result = workspaceKey ? await sandbox.run(call, settings.folders, deadline, workspaceKey) : await sandbox.run(call, settings.folders, deadline);
     const bytes = Buffer.from(result.content.map(part => part.text).join("\n"));
     const tooLong = bytes.length > COMPUTER_OUTPUT_MAX_BYTES;
     const output = tooLong ? new TextDecoder().decode(bytes.subarray(0, COMPUTER_OUTPUT_MAX_BYTES - 3)) : bytes.toString();
@@ -74,7 +81,7 @@ export async function runIncomingAssignment(assignment: ComputerCommandAssignmen
 
 export function createIncomingRunner(deps: {
   sandbox: Pick<ReturnType<typeof createIncomingSandbox>, "run" | "stop">;
-  settings(credential: RunnerCredential): Promise<ComputerSharingSettings>;
+  settings(credential: RunnerCredential): Promise<RunnerSettings>;
   available(): Promise<boolean>;
   rejected(credential: RunnerCredential): void;
   featureOff(credential: RunnerCredential): void;

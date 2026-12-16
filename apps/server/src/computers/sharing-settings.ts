@@ -8,6 +8,7 @@ import type { ServerConfig } from "../types.js";
 import { createWorkspaceKvStore } from "../workspace-kv-store.js";
 
 const install = "__install__";
+export const cloudWorkspace = "/shared";
 const store = createWorkspaceKvStore({
   tableName: "runtime_computer_sharing", valueColumn: "settings_json",
   parse: (json): ComputerSharingSettings => computerSharingSettingsSchema.parse(JSON.parse(json)), serialize: (value) => JSON.stringify(value),

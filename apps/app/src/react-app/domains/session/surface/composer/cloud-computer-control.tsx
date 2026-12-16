@@ -10,7 +10,7 @@ import { ComputerSetupDialog } from "./computer-setup-dialog";
 
 export type CloudDirectoryClient = Pick<DenClient, "listCloudChatComputers"> & Partial<Pick<DenClient, "listRemoteDevices" | "listMemberSessions">>;
 
-const steps = "On the computer you want to use, open OpenWork → Settings → Devices. Turn on Computer sharing, add a folder and allow Cloud chats. Workbot access is separate.";
+const steps = "On the computer you want to use, open OpenWork → Settings → Devices. Turn on Computer sharing and allow Cloud chats. Sharing folders is optional.";
 const CloudSandboxDialog = lazy(() => import("@/react-app/shell/cloud-sandbox-dialog"));
 
 function supportsRegistration(client: CloudDirectoryClient): client is DenClient {
