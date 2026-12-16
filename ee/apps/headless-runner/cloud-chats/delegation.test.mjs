@@ -46,6 +46,23 @@ test("reserves all four child slots before concurrent launches and releases them
   assert.equal(typeof await launch(), "string")
 })
 
+test("child completion frees a slot but keeps the root busy until it receives the result", async t => {
+  const { launch, policy, emit } = harness(t)
+  const childID = await launch()
+  emit({ type: "session.execution.succeeded", data: { sessionID: childID } })
+  const inboxID = "msg_report"
+  emit({ type: "session.inbox.enqueued", data: { sessionID: root.id, inboxID, item: {
+    type: "synthetic", payload: { metadata: { source: "subagent", childID } },
+  } } })
+  emit({ type: "session.inbox.delivered", data: { sessionID: "ses_other", inboxID } })
+  await setImmediate()
+  assert.equal(policy.running(root.id), true)
+  await assert.rejects(policy.inheritedContext(childID), /was stopped/)
+  emit({ type: "session.inbox.delivered", data: { sessionID: root.id, inboxID } })
+  await setImmediate()
+  assert.equal(policy.running(root.id), false)
+})
+
 test("children inherit Plan, root binding, and approval; stale children fail closed after restart", async t => {
   const { launch, policy, sessions } = harness(t)
   const child = await launch(root.id, "plan")

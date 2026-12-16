@@ -137,6 +137,7 @@ async function transcriptOutcome(host, path, messageId, withSteer = false) {
   const seen = new Set()
   let query = "?limit=100&order=desc"
   let outcome
+  let childResult = false
   for (;;) {
     const response = await host.fetch(nativeRequest(`${path}/message`, "GET", query))
     if (!response.ok) {
@@ -147,11 +148,15 @@ async function transcriptOutcome(host, path, messageId, withSteer = false) {
     if (!Array.isArray(data)) throw new Error("Invalid Cloud chat transcript.")
     for (const message of data) {
       if (message.type === "user" && (message.id === messageId || !withSteer)) return message.id === messageId ? outcome : undefined
+      if (message.type === "synthetic" && message.metadata?.source === "subagent" &&
+        sessionPattern.test(message.metadata.childID ?? "")) childResult = true
       if (message.type === "idle") {
-        if (outcome !== undefined) return undefined
-        if (message.outcome === "succeeded") outcome = "completed"
-        if (message.outcome === "failed") outcome = "failed"
-        if (message.outcome === "interrupted") outcome = "cancelled"
+        if (outcome !== undefined) {
+          if (!childResult) return undefined
+        } else if (message.outcome === "succeeded") outcome = "completed"
+        else if (message.outcome === "failed") outcome = "failed"
+        else if (message.outcome === "interrupted") outcome = "cancelled"
+        childResult = false
       }
     }
     const next = cursor?.next
@@ -329,7 +334,8 @@ export class ChatCell {
   async #drainSession(sessionId, cell) {
     cell ??= await this.#chat.reopen()
     if (!cell) return
-    const { host, bindings, runs } = cell
+    const { host, bindings, runs, delegation } = cell
+    if (!await runs.isDraining(sessionId) || await delegation.rootOf(sessionId) !== sessionId) return
     const path = `/api/session/${sessionId}`
     return this.#chat.serialize(sessionId, () => drainQueuedTurns({
       sessionId, bindings, runs,
@@ -731,7 +737,8 @@ export class ChatCell {
         ? await permissionPath(cell, nativeData, url.pathname, access.sessionId) : url.pathname
       if (!path) return notFound()
       const forward = () => host.fetch(nativeRequest(path, method, url.search, body))
-      if (kind === "interrupt") return publicNativeResponse(await interruptDelegation(cell, sessionId, forward, nativeData, nativeRequest))
+      if (kind === "interrupt") return this.#chat.serialize(sessionId, async () =>
+        publicNativeResponse(await interruptDelegation(cell, sessionId, forward, nativeData, nativeRequest)))
       if (kind === "create") {
         const response = await forward()
         if (response.ok) {
@@ -751,7 +758,6 @@ export class ChatCell {
             !data.some(item => item.id === entry.run.messageId)).map(inboxItem)] }))
         })
       }
-      if (kind === "interrupt") return await this.#chat.serialize(sessionId, async () => publicNativeResponse(await forward()))
       if (kind === "inboxCancel") {
         return await this.#chat.serialize(sessionId, async () => {
           const entry = (await runs.queue(sessionId)).find(({ run }) => run.messageId === route.messageId)

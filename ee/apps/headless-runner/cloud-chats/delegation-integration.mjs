@@ -82,20 +82,40 @@ test("native Cloud delegation shares the parent sandbox and keeps child access p
     const current = await permissions()
     return current.length === count && current
   })
-  const idle = async label => until(t, label, async () => {
+  const idle = async (label, expected) => until(t, label, async () => {
     const [states, list, { runs }] = await Promise.all([active(), children(id), request("GET", `${chats}/${id}/runs`).then(result =>
       requireStatus(result, 200, "read root run status"))])
     const ids = [id, ...list.map(item => item.id)]
-    return ids.every(sessionID => !states[sessionID]) && runs.some(run => run.messageId === lastTurn &&
-      ["completed", "failed", "cancelled"].includes(run.status))
+    const run = runs.find(run => run.messageId === lastTurn)
+    if (!ids.every(sessionID => !states[sessionID]) || !["completed", "failed", "cancelled"].includes(run?.status)) return false
+    if (expected) assert.equal(run.status, expected)
+    return true
   })
   const approvalMode = async approval => requireStatus(await request("PUT", chat.bindingPath, {
     computerId: "managed", revision: binding.revision, approval,
   }), 200, "set action approval mode")
+  const queue = async prompt => {
+    const messageId = newId("msg")
+    const receipt = requireStatus(await request("POST", "/v1/remote-sessions/send", {
+      cloudChat: true, sessionId: id, messageId, prompt, expectedBindingRevision: binding.revision, delivery: "queue",
+    }), 202, "queue behind delegated work")
+    assert.deepEqual(receipt, { queued: true, messageId, position: 1 })
+    return messageId
+  }
+  const queuedCompleted = async (messageId, childIDs) => {
+    await until(t, "queued turn finished", async () => {
+      const { runs } = requireStatus(await request("GET", `${chats}/${id}/runs`), 200, "read queued turn status")
+      return runs.some(run => run.messageId === messageId && run.status === "completed")
+    })
+    const messages = await get(`${session(id)}/message?limit=100&order=asc`)
+    assert.equal(messages.filter(message => message.id === messageId).length, 1)
+    const index = messages.findIndex(message => message.id === messageId)
+    for (const childID of childIDs) assert.ok(messages.slice(0, index).some(message => message.metadata?.childID === childID))
+  }
   const reply = (permission, scope = id) => request("POST", `${session(scope)}/permission/${permission.id}/reply`, { decision: "once" })
   const interrupt = childID => request("POST", `${session(childID)}/interrupt`, {})
 
-  await idle("parallel turn settled")
+  await idle("parallel turn settled", "completed")
   await send("delegate: write /shared/plan.txt with must-not-write", "plan")
   await until(t, "Plan child was blocked", async () => {
     const list = await children(id)
@@ -132,6 +152,7 @@ test("native Cloud delegation shares the parent sandbox and keeps child access p
   const no = pending.find(item => item !== yes)
   const yesChild = yes.metadata.openworkChildSessionID
   const noChild = no.metadata.openworkChildSessionID
+  const afterChildren = await queue("Echo exactly this marker: queued after both children")
   await until(t, "child steps and a root-scoped approval on the event stream", () =>
     events.some(event => event.type === "permission.asked" && event.data?.sessionID === id && event.data?.id === yes.id) &&
     events.some(event => event.type === "session.execution.started" && event.data?.sessionID === yesChild))
@@ -145,12 +166,16 @@ test("native Cloud delegation shares the parent sandbox and keeps child access p
   await until(t, "cancelled child reaches parent", async () => (await history(id)).some(message =>
     message.type === "synthetic" && message.metadata?.childID === noChild && message.metadata?.state === "cancelled"))
   assert.ok((await active())[yesChild])
+  assert.deepEqual((await permissions()).map(permission => permission.id), [yes.id])
+  assert.deepEqual((await get(`${session(id)}/inbox`)).filter(item => item.type === "user").map(item => item.id), [afterChildren])
+  assert.ok(!(await history(id)).some(message => message.id === afterChildren))
   requireStatus(await reply(yes), 204, "approve the other child on the root")
   await until(t, "approved child completed", async () => (await history(id)).some(message =>
     message.type === "synthetic" && message.metadata?.childID === yesChild && message.metadata?.state === "completed"))
   assert.equal(requireStatus(await chat.file("approved.txt", binding.revision), 200, "read approved child file").content, "approved")
   assert.equal((await chat.file("stopped.txt", binding.revision)).status, 409)
-  await idle("approved and interrupted children settled")
+  await queuedCompleted(afterChildren, [noChild, yesChild])
+  await idle("approved and interrupted children settled", "completed")
   stream.abort()
   await reading
 
@@ -161,9 +186,11 @@ test("native Cloud delegation shares the parent sandbox and keeps child access p
   await send(`delegate: ${Array.from({ length: 5 }, (_, index) => `write /shared/bounded-${index}.txt with blocked`).join(" | ")}`)
   const limited = await snapshot(4, "no more than four concurrent child approvals")
   await until(t, "concurrency refusal reaches the parent", async () => JSON.stringify(await history(id)).includes("can run 4 delegated tasks at once"))
+  const afterStop = await queue("Echo exactly this marker: queued after root stop")
   requireStatus(await interrupt(id), 200, "interrupt the root and all four children")
   await snapshot(0, "root stop clears child approvals")
-  await idle("root and children stopped")
+  await queuedCompleted(afterStop, limited.map(permission => permission.metadata.openworkChildSessionID))
+  await idle("root and children stopped", "cancelled")
   for (const permission of limited) {
     const childID = permission.metadata.openworkChildSessionID
     assert.ok((await history(childID)).some(message => message.type === "idle" && message.outcome === "interrupted"))

@@ -30,6 +30,7 @@ export function createDelegation(bindings, { maxDepth, maxConcurrent, storage } 
   const concurrentLimit = bounded(maxConcurrent, 4, 16)
   const roots = new Map()
   const children = new Map()
+  const notifications = new Map()
   const stoppedRoots = new Set()
   const stopKey = id => `cloud-chat:delegation:stopped:${id}`
   let session
@@ -81,7 +82,7 @@ export function createDelegation(bindings, { maxDepth, maxConcurrent, storage } 
   async function inheritedContext(sessionID, { agent, signal } = {}) {
     const { rootID, depth } = await lineage(sessionID, signal)
     const child = children.get(sessionID)
-    if (await rootStopped(rootID) || (depth && (!child || child.rootID !== rootID || child.stopped))) {
+    if (await rootStopped(rootID) || (depth && (!child || child.rootID !== rootID || child.stopped || child.terminal))) {
       throw new Error("This delegated task was stopped. Start a new task to continue.")
     }
     const readOnly = agent === "plan" || child?.readOnly === true
@@ -95,6 +96,7 @@ export function createDelegation(bindings, { maxDepth, maxConcurrent, storage } 
     running?.delete(task)
     if (running?.size === 0) roots.delete(task.rootID)
     if (children.get(task.id) === task) children.delete(task.id)
+    if (notifications.get(task.notificationID) === task) notifications.delete(task.notificationID)
   }
 
   function wrap(execute) {
@@ -105,7 +107,9 @@ export function createDelegation(bindings, { maxDepth, maxConcurrent, storage } 
       if (input.sessionID || input.model) return result("Start a new delegated task using the current model.")
       if (input.agent !== "general") return result("Use the general agent for delegated tasks in this chat.")
       const running = roots.get(rootID) ?? new Set()
-      if (running.size >= concurrentLimit) return result(`This chat can run ${concurrentLimit} delegated tasks at once. Wait for those tasks to finish.`)
+      if ([...running].filter(task => !task.terminal).length >= concurrentLimit) {
+        return result(`This chat can run ${concurrentLimit} delegated tasks at once. Wait for those tasks to finish.`)
+      }
       signal.throwIfAborted()
       const task = { rootID, parentID: sessionID, readOnly, stopped: false, id: undefined }
       roots.set(rootID, running)
@@ -134,10 +138,30 @@ export function createDelegation(bindings, { maxDepth, maxConcurrent, storage } 
   function connect(ctx) {
     session = ctx.session
     const controller = new AbortController()
-    const stream = ctx.event.subscribe({ types: ["session.execution.started", ...terminalEvents], signal: controller.signal })
+    const stream = ctx.event.subscribe({
+      types: ["session.execution.started", "session.inbox.enqueued", "session.inbox.delivered", "session.inbox.cancelled", ...terminalEvents],
+      signal: controller.signal,
+    })
     async function listen() {
       for await (const event of stream) {
-        const sessionID = event.data?.sessionID
+        const { sessionID, inboxID, item } = event.data ?? {}
+        if (event.type === "session.inbox.enqueued") {
+          const metadata = item?.type === "synthetic" ? item.payload?.metadata : undefined
+          const task = metadata?.source === "subagent" ? children.get(metadata.childID) : undefined
+          if (task?.parentID === sessionID) {
+            task.notificationID = inboxID
+            notifications.set(inboxID, task)
+          }
+          continue
+        }
+        if (event.type === "session.inbox.delivered" || event.type === "session.inbox.cancelled") {
+          const task = notifications.get(inboxID)
+          if (task?.parentID === sessionID) {
+            task.reported = true
+            if (task.terminal) release(task)
+          }
+          continue
+        }
         const task = children.get(sessionID)
         if (event.type === "session.execution.started") {
           if (task?.stopped) void session.interrupt({ sessionID }).catch(() => {})
@@ -146,7 +170,10 @@ export function createDelegation(bindings, { maxDepth, maxConcurrent, storage } 
               if (info.parentID && !children.has(sessionID)) return session.interrupt({ sessionID })
             }).catch(() => {})
           }
-        } else if (task) release(task)
+        } else if (task) {
+          task.terminal = true
+          if (task.reported) release(task)
+        }
       }
     }
     void listen().catch(() => {})
