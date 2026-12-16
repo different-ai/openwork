@@ -1,0 +1,66 @@
+import assert from "node:assert/strict"
+import { mkdtemp, rm } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import test from "node:test"
+import { setTimeout as delay } from "node:timers/promises"
+import { startChatHost } from "./host.mjs"
+import { startTestModel } from "./test-model.mjs"
+
+test("the real cell continues a queued turn after restart without resending the interrupted prompt", {
+  timeout: 60_000, skip: !process.env.WORKERD_BIN || !process.env.NODE_PATH,
+}, async t => {
+  const root = await mkdtemp(join(tmpdir(), "ow-queue-cell-"))
+  const model = await startTestModel()
+  let host
+  t.after(async () => {
+    await host?.close()
+    await model.close()
+    await rm(root, { recursive: true, force: true })
+  })
+  host = await startChatHost({ root, env: {
+    OPENWORK_CHAT_CELL_TOKEN: "fixture-queue-token", OPENWORK_CHAT_MODEL_ID: "local-test", OPENWORK_CHAT_MODEL_URL: model.url,
+    OPENWORK_CHAT_MODEL_KEY: "fixture-model-token",
+  } })
+  const sessionId = "ses_queueFixture"
+  const session = `/api/session/${sessionId}`
+  const sendPath = `${session}/prompt`
+  async function request(path, status, body, method = body ? "POST" : "GET", member = false) {
+    const response = await fetch(host.url + path, { method, signal: AbortSignal.timeout(5000), headers: {
+      authorization: "Bearer fixture-queue-token", "x-openwork-chat-owner": "org_fixture:usr_fixture", "content-type": "application/json",
+      ...(member ? { "x-openwork-chat-surface": "member" } : {}),
+    }, body: body ? JSON.stringify(body) : undefined }).catch(cause => { throw new Error(`${method} ${path} did not respond`, { cause }) })
+    const text = await response.text()
+    assert.equal(response.status, status, `${method} ${path}: ${text}`)
+    return text ? JSON.parse(text) : undefined
+  }
+  async function until(check) {
+    const deadline = Date.now() + 15_000
+    do {
+      if (await check()) return
+      await delay(75, undefined, { signal: t.signal })
+    } while (Date.now() < deadline)
+    assert.fail("The queued turn did not settle")
+  }
+  await request("/api/session", 200, { id: sessionId, title: "Queue test" })
+  await request(sendPath, 200, { id: "msg_first", text: "slow 20: Interrupted turn" })
+  await until(async () => (await request("/api/session/active", 200)).data[sessionId]?.type === "running")
+  const second = { id: "msg_second", text: "Second turn", delivery: "queue" }
+  const third = { id: "msg_third", text: "Third turn", delivery: "queue" }
+  const dropped = { id: "msg_dropped", text: "Do not run", delivery: "queue" }
+  assert.deepEqual(await request(sendPath, 202, second), { queued: true, messageId: second.id, position: 1 })
+  assert.deepEqual(await request(sendPath, 202, third), { queued: true, messageId: third.id, position: 2 })
+  await request(sendPath, 202, dropped)
+  assert.deepEqual((await request(`${session}/inbox`, 200)).data.map(item => item.id), [second.id, third.id, dropped.id])
+  assert.equal((await request(sendPath, 409, { id: "msg_legacy", text: "Legacy caller" })).error, "cloud_run_busy")
+  await request(`${session}/inbox/${dropped.id}`, 204, undefined, "DELETE", true)
+  await host.restart()
+  await until(async () => (await request(`/runs/${sessionId}`, 200)).runs.some(run => run.messageId === third.id && run.status === "completed"))
+  const transcript = (await request(`${session}/message?limit=100&order=asc`, 200)).data
+  assert.deepEqual(transcript.filter(item => item.type === "user").map(item => item.id), ["msg_first", second.id, third.id])
+  assert.deepEqual(await request(sendPath, 202, second), { queued: true, messageId: second.id, position: 1 })
+  const { runs } = await request(`/runs/${sessionId}`, 200)
+  assert.deepEqual(runs.map(run => [run.messageId, run.status]), [
+    [dropped.id, "cancelled"], [third.id, "completed"], [second.id, "completed"], ["msg_first", "cancelled"],
+  ])
+})
