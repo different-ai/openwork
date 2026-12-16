@@ -1,6 +1,6 @@
 import { create } from "zustand";
 
-export type CloudDraftComputer = { scope: string; computerId: string | null; label: string };
+export type CloudDraftComputer = { scope: string; computerId: string | null; label: string; automatic?: true };
 type DraftComputer = string | CloudDraftComputer;
 
 type PendingComputerStore = {

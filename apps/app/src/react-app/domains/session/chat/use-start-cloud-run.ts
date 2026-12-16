@@ -11,6 +11,7 @@ import { useRemoteHelperScope } from "../remote-threads/use-remote-helper-scope"
 import { useCloudChatAccess } from "../status/use-desktop-feature"
 import { cloudSessionDraftScope } from "../sync/draft-store"
 import { bindFirstTurn } from "./cloud-draft-computer"
+import { rememberCloudComputer, resolveNewChatComputer } from "./cloud-computer-preference"
 
 type CloudRunInput = CloudChatTurn & { computerId: string | null; noComputer?: boolean; registered?: boolean }
 type CloudRunClient = Pick<DenClient, "createCloudChat" | "getCloudChatBinding" | "setCloudChatBinding" | "remoteSessionAction">
@@ -20,6 +21,7 @@ type RunIntent = {
   messageId: string
   created: boolean
   bindingAttempted: boolean
+  automaticId?: string | null
   revision: string | null
   expiresAt: number
 }
@@ -48,8 +50,9 @@ export function createCloudRunStarter() {
   const retries = new Map<string, RunIntent>()
   const activeDrafts = new Set<string>()
 
-  return async ({ client, organizationId, scope, server, draftKey, isCurrent }: CloudRunScope & {
+  return async ({ client, organizationId, scope, server, draftKey, isCurrent, defaultComputer }: CloudRunScope & {
     client: CloudRunClient
+    defaultComputer?: () => Promise<{ id: string } | undefined>
     isCurrent: () => boolean
   }, { prompt, computerId, noComputer, files, agent, model, promptContext }: CloudRunInput) => {
     const assertCurrent = () => { if (!isCurrent()) throw accountChanged() }
@@ -72,7 +75,7 @@ export function createCloudRunStarter() {
       for (const [id, retry] of retries) {
         if (retry.expiresAt <= now) retries.delete(id)
       }
-      const intent = retries.get(key) ?? {
+      const intent: RunIntent = retries.get(key) ?? {
         sessionId: `ses_${compactId()}`, messageId: `msg_${compactId()}`,
         created: false, bindingAttempted: false, revision: null, expiresAt: now + RETRY_WINDOW_MS,
       }
@@ -86,10 +89,17 @@ export function createCloudRunStarter() {
           intent.created = true
         }
         assertCurrent()
-        if ((computerId !== null || noComputer) && intent.revision === null) {
+        const explicit = computerId !== null || noComputer
+        if (!explicit && intent.automaticId === undefined) {
+          intent.automaticId = (await defaultComputer?.())?.id ?? null
+          assertCurrent()
+        }
+        if ((explicit || intent.automaticId) && intent.revision === null) {
           const reconcile = intent.bindingAttempted
           intent.bindingAttempted = true
-          intent.revision = await bindFirstTurn(client, organizationId, sessionId, computerId, reconcile, assertCurrent)
+          const saved = await bindFirstTurn(client, organizationId, sessionId, explicit ? computerId : intent.automaticId ?? null, reconcile, assertCurrent)
+          intent.revision = saved.revision
+          if (explicit) rememberCloudComputer(scope, saved.computerId)
         }
         assertCurrent()
         const payload = await client.remoteSessionAction(organizationId, "send", {
@@ -166,7 +176,7 @@ export function useStartCloudRun({ onOpen, draftKey }: { onOpen?: (threadKey: st
   const settings = readDenSettings()
 
   return {
-    start: async (input: CloudRunInput) => {
+    start: async (input: CloudRunInput, computersEnabled: boolean) => {
       if (!onOpen || !scope || !enabled || !client || !organizationId) throw new Error("Cloud chats aren’t available for this account.")
       let changed = false
       const isCurrent = () => {
@@ -182,7 +192,8 @@ export function useStartCloudRun({ onOpen, draftKey }: { onOpen?: (threadKey: st
           await startRegisteredRun({ ...context, onOpen }, input)
           return
         }
-        const { sessionId, title } = await startCloudRun(context, input)
+        const { sessionId, title } = await startCloudRun({ ...context, defaultComputer: computersEnabled
+          ? () => resolveNewChatComputer(queryClient, client, organizationId, scope) : undefined }, input)
         if (!isCurrent()) throw accountChanged()
         const key = `cloud:${sessionId}`
         rememberRemoteHelperOrigin({

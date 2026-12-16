@@ -2360,7 +2360,6 @@
     "apps/app/src/components/chat/tool-aggregate-group.tsx",
     "apps/app/src/components/chat/utils.ts",
     "apps/app/src/components/descriptive-button.tsx",
-    "apps/app/src/components/dither-backdrop.tsx",
     "apps/app/src/components/find-field.tsx",
     "apps/app/src/components/markdown/github-references.ts",
     "apps/app/src/components/markdown/link-action-menu.tsx",

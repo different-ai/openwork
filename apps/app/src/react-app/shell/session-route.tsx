@@ -13,9 +13,11 @@ import { acknowledgePendingSession, beginPendingConversation, bindPendingConvers
 import { PendingConversationView } from "@/react-app/domains/session/chat/pending-conversation";
 import { assignNewSessionGroup } from "@/react-app/domains/session/sidebar/session-management-store";
 import {
+  startTransition,
   useCallback,
   useEffect,
   useMemo,
+  useOptimistic,
   useReducer,
   useRef,
   useState,
@@ -151,7 +153,8 @@ import { remoteHelperOrigin } from "@/react-app/domains/session/remote-threads/r
 import { useRemoteHelperScope } from "@/react-app/domains/session/remote-threads/use-remote-helper-scope";
 import { CloudFileChip } from "@/react-app/domains/session/remote-threads/cloud-file-chip";
 import { useCloudFileService } from "@/react-app/domains/session/remote-threads/cloud-file-service";
-import { useCloudChatComputerSelection } from "@/react-app/domains/session/remote-threads/cloud-chat-computer-picker";
+import { cloudChatBindingKey, useCloudChatComputerSelection } from "@/react-app/domains/session/remote-threads/cloud-chat-computer-picker";
+import { resolveNewChatComputer } from "@/react-app/domains/session/chat/cloud-computer-preference";
 import type { DurablePrompt } from "@/react-app/domains/session/sync/durable-inbox";
 import { cloudInlineAttachments } from "@/react-app/domains/session/chat/cloud-draft";
 import { useCloudFolderReview } from "@/react-app/domains/session/chat/cloud-folder";
@@ -545,15 +548,29 @@ export function SessionRoute() {
   const requestedRemoteKey = remoteThreadKeyFromRouteId(routeSessionId);
   const cloudChatScope = useRemoteHelperScope();
   const cloudChatAccess = useCloudChatAccess(cloudChatScope);
-  const applyCreatedConversationComputer = useCallback(({ session, endpoint }: Awaited<ReturnType<typeof createRouteSessionOnEngine>>, draftKey: string) => {
+  const computersEnabled = useDesktopFeature("computers");
+  const applyCreatedConversationComputer = useCallback(({ session, endpoint }: Awaited<ReturnType<typeof createRouteSessionOnEngine>>, draftKey: string, retry: boolean) => {
     if (isCloudEngineBaseUrl(endpoint.opencodeBaseUrl)) {
-      return applyCloudDraftComputer(draftKey, endpoint.workspaceId, session.id, cloudChatAccess);
+      const { client, organizationId: org } = cloudChatAccess;
+      const cache = getReactQueryClient();
+      return applyCloudDraftComputer(draftKey, endpoint.workspaceId, session.id, cloudChatAccess, {
+        retry, scope: cloudChatScope,
+        defaultComputer: computersEnabled && client && org && cloudChatScope
+          ? () => resolveNewChatComputer(cache, client, org, cloudChatScope) : undefined,
+        onBound: binding => cache.setQueryData(cloudChatBindingKey(org, cloudChatScope, session.id), binding),
+      });
     }
     return applyPendingSessionComputer({ client: endpoint.client, workspaceId: endpoint.workspaceId, sessionId: session.id, draftKey });
-  }, [cloudChatAccess]);
+  }, [cloudChatAccess, cloudChatScope, computersEnabled]);
   const cloudChatRoute = Boolean(cloudChatScope && requestedRemoteKey && remoteHelperOrigin(requestedRemoteKey, cloudChatScope)?.start.cloudChat);
   const pendingConversations = usePendingConversationStore((state) => state.conversations);
-  const requestedPendingId = cloudChatRoute ? null : new URLSearchParams(location.search).get("pendingConversation");
+  const [requestedPendingId, showPending] = useOptimistic(cloudChatRoute ? null : new URLSearchParams(location.search).get("pendingConversation"));
+  const openPending = useCallback((id: string, path: string) => {
+    startTransition(() => {
+      showPending(id);
+      navigate(path);
+    });
+  }, [navigate, showPending]);
   const [automationAlert, setAutomationAlert] = useState<{ scope: string; hint: string } | null>(null);
   const automationScope = JSON.stringify([denSettings.baseUrl, denSettings.activeOrgId, denAuth.verifiedIdentity?.principalId]);
   const automationNotice = automationAlert?.scope === automationScope ? automationAlert.hint : undefined;
@@ -4142,6 +4159,10 @@ export function SessionRoute() {
 
   const publishCreatedConversation = useCallback((pending: PendingConversation, { session, endpoint }: Awaited<ReturnType<typeof createRouteSessionOnEngine>>, agent: string | null, workspaceTitle?: string) => {
     const workspaceId = pending.destination.workspaceId;
+    if (isCloudEngineBaseUrl(endpoint.opencodeBaseUrl) && !pending.bindingRevision) {
+      getReactQueryClient().setQueryData(cloudChatBindingKey(cloudOrganizationId, pending.scope, session.id),
+        { computerId: null, revision: null, folder: null, label: null });
+    }
     seedCreatedSessionSnapshot(endpoint.workspaceId, session);
     useSessionAgentStore.getState().setAgent(session.id, agent);
     if (workspaceId === selectedWorkspaceId) void refreshCloudProviderSync("new_chat");
@@ -4155,7 +4176,7 @@ export function SessionRoute() {
     setSessionsByWorkspaceId(next);
     void reloadWorkspaceSessions(workspaceId);
     publishPendingSideChat(pending, session, workspaceTitle);
-  }, [applyWorkspaceDefaultToSession, refreshCloudProviderSync, reloadWorkspaceSessions, rememberPendingCreatedSession, selectedWorkspaceId, sessionsByWorkspaceIdRef, setSessionsByWorkspaceId]);
+  }, [applyWorkspaceDefaultToSession, cloudOrganizationId, refreshCloudProviderSync, reloadWorkspaceSessions, rememberPendingCreatedSession, selectedWorkspaceId, sessionsByWorkspaceIdRef, setSessionsByWorkspaceId]);
 
   type PreparedChatWorkspace = { workspaceId: string; title: string; path: string; endpoint: ResolvedWorkspaceEndpoint };
   const handleCreateWorkspace = useCallback(async (
@@ -4280,7 +4301,7 @@ export function SessionRoute() {
     const pending = beginPendingConversation({ scope: sessionDraftScope, destination: { workspaceId: "" },
       submitted: handoff?.submitted ?? { draft: prompt, attachments: attachments ?? [], mentions: {}, pasteParts: [], revertMessageId: null } });
     handoff?.consume?.();
-    navigate(`/session?pendingConversation=${pending.id}`);
+    openPending(pending.id, `/session?pendingConversation=${pending.id}`);
     let prepared: PreparedChatWorkspace | undefined;
     void createPendingConversation(pending.id, async () => {
       if (!prepared) {
@@ -4315,7 +4336,7 @@ export function SessionRoute() {
       const current = usePendingConversationStore.getState().conversations[pending.id];
       if (current) publishCreatedConversation(current, created, newTaskAgent, prepared?.title);
     }, applyCreatedConversationComputer);
-  }, [applyCreatedConversationComputer, endpointForWorkspace, handleCreateWorkspace, handleOpenCreateWorkspace, navigate, newTaskAgent, newTaskModel, publishCreatedConversation, sessionDraftScope, sessionProviderAuthStore, workspacesRef]);
+  }, [applyCreatedConversationComputer, endpointForWorkspace, handleCreateWorkspace, handleOpenCreateWorkspace, openPending, newTaskAgent, newTaskModel, publishCreatedConversation, sessionDraftScope, sessionProviderAuthStore, workspacesRef]);
 
   const createWorkspaceControlAction = useMemo<OpenworkControlAction>(() => ({
     id: "workspace.create",
@@ -4702,7 +4723,7 @@ export function SessionRoute() {
           } else {
             const query = new URLSearchParams({ pendingConversation: pending.id });
             if (destination.groupId) query.set("draftGroup", destination.groupId);
-            navigate(`${workspaceSessionRoute(workspaceId)}?${query}`);
+            openPending(pending.id, `${workspaceSessionRoute(workspaceId)}?${query}`);
           }
           const workspace = workspaces.find((item) => item.id === workspaceId);
           void createPendingConversation(pending.id, async () => {

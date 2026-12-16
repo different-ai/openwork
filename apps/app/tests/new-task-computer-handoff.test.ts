@@ -2,7 +2,7 @@ import { afterEach, expect, mock, test } from "bun:test";
 import type { Session } from "@opencode-ai/sdk/v2/client";
 import type { SessionComputerSelectResponse } from "@openwork/types/computer-picker";
 import { FirstSendComputerError, publishDraftFirstSend } from "@/react-app/domains/session/chat/draft-first-send";
-import { beginPendingConversation, createPendingConversation, pendingConversationAutoSendPayload, retryPendingConversation, usePendingConversationStore } from "@/react-app/domains/session/chat/pending-conversation-store";
+import { beginPendingConversation, createPendingConversation, pendingConversationAutoSendPayload, retryPendingConversation, usePendingConversationStore, withPendingSessionPublication } from "@/react-app/domains/session/chat/pending-conversation-store";
 import { usePendingComputerStore } from "@/react-app/domains/session/surface/composer/pending-computer-store";
 import { applyPendingSessionComputer } from "@/react-app/domains/session/surface/composer/use-session-computer";
 import { applyCloudDraftComputer } from "@/react-app/domains/session/chat/cloud-draft-computer";
@@ -39,7 +39,7 @@ test.each(["studio", null])("the Cloud first turn pins the saved revision for %s
   publishVerifiedDenIdentity(identity);
   const saved = { ...empty, computerId, revision: "confirmed" };
   const client = {
-    getCloudChatBinding: mock(async () => saved).mockResolvedValueOnce(empty),
+    getCloudChatBinding: mock(async () => saved),
     setCloudChatBinding: mock(async () => { throw new Error("Lost response"); }),
   };
   const access = { client, organizationId: "org", enabled: true };
@@ -49,17 +49,38 @@ test.each(["studio", null])("the Cloud first turn pins the saved revision for %s
   const pending = beginPendingConversation({ scope, destination: { workspaceId: endpoint.workspaceId }, submitted }, draftKey);
   const create = mock(async () => ({ session }));
   const publish = mock(() => {});
-  await createPendingConversation(pending.id, create, publish, ({ session }, key) =>
-    applyCloudDraftComputer(key, endpoint.workspaceId, session.id, access));
+  const onBound = mock(() => {});
+  await createPendingConversation(pending.id, create, publish, ({ session }, key, retry) =>
+    applyCloudDraftComputer(key, endpoint.workspaceId, session.id, access, { scope, retry, onBound }));
+  expect(client.getCloudChatBinding).not.toHaveBeenCalled();
   expect(client.setCloudChatBinding).toHaveBeenCalledWith("org", session.id, { computerId, revision: null });
   expect(publish).not.toHaveBeenCalled();
+  const visible = () => withPendingSessionPublication({ [endpoint.workspaceId]: [session] }, usePendingConversationStore.getState().conversations, scope);
+  expect(visible()[endpoint.workspaceId]).toEqual([]);
   await retryPendingConversation(pending.id);
+  expect(visible()[endpoint.workspaceId]).toEqual([session]);
+  expect(onBound).toHaveBeenCalledWith(saved);
+  expect(client.getCloudChatBinding).toHaveBeenCalledTimes(1);
   expect(create).toHaveBeenCalledTimes(1);
   expect(client.setCloudChatBinding).toHaveBeenCalledTimes(1);
   expect(publish).toHaveBeenCalledTimes(1);
   const payload = pendingConversationAutoSendPayload(usePendingConversationStore.getState().conversations[pending.id]!, endpoint, session.id);
   markComposerAutoSend(session.id, payload);
   expect(consumeComposerAutoSendPayload(session.id, payload.scopeKey)?.bindingRevision).toBe("confirmed");
+});
+
+test("an automatic workspace choice cannot follow an account switch during discovery", async () => {
+  publishVerifiedDenIdentity(identity);
+  const client = { getCloudChatBinding: mock(async () => empty), setCloudChatBinding: mock(async () => empty) };
+  const apply = applyCloudDraftComputer(draftKey, endpoint.workspaceId, session.id, { client, organizationId: "org", enabled: true }, {
+    scope, retry: false, onBound: () => {},
+    defaultComputer: async () => {
+      publishVerifiedDenIdentity({ ...identity, organizationId: "other" });
+      return { id: "studio", label: "Studio" };
+    },
+  });
+  await expect(apply).rejects.toThrow("account");
+  expect(client.setCloudChatBinding).not.toHaveBeenCalled();
 });
 
 test("a draft cannot overwrite another selection or follow a changed Cloud account", async () => {

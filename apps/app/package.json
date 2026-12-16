@@ -54,7 +54,6 @@
     "@openwork/types": "workspace:*",
     "@openwork/ui": "workspace:*",
     "@openwork/workbook": "workspace:*",
-    "@paper-design/shaders-react": "0.0.72",
     "@pierre/diffs": "1.3.5",
     "@pierre/trees": "1.0.0-beta.6",
     "@shikijs/transformers": "^4.0.2",

@@ -102,7 +102,6 @@ import {
   subscribeQueuedDrain,
 } from "./queued-drain-machine";
 import { DevProfiler } from "@/react-app/shell/dev-profiler";
-import { PaperGrainGradient } from "@openwork/ui/react";
 import { useShellConfig } from "@/react-app/shell/shell-config";
 import { useReactRenderWatchdog } from "@/react-app/shell/react-render-watchdog";
 import { SessionDebugPanel } from "./debug-panel";
@@ -241,6 +240,7 @@ import { connectPluginsForComposer, EMPTY_CONNECT_CAPABILITY_INVENTORY } from "@
 import {
   consumeComposerAutoSend,
   consumeComposerAutoSendPayload,
+  type ComposerAutoSendPayload,
   getComposerAutoSendPayload,
   hasComposerAutoSend,
 } from "./composer-auto-send";
@@ -440,28 +440,6 @@ function useSharedQueryState<T>(queryKey: readonly unknown[], fallback: T) {
     enabled: false,
   });
   return query.data ?? fallback;
-}
-
-function AssistantWaitingCard({ label = t("session.assistant_thinking") }: { label?: string }) {
-  return (
-    <div className="flex justify-start" role="status" aria-live="polite">
-      <div className="inline-flex items-center gap-1.5 px-1 py-1 text-[12px] text-dls-secondary">
-        <div style={{ width: 20, height: 20, borderRadius: "50%", overflow: "hidden" }}>
-          <PaperGrainGradient
-            speed={12}
-            softness={0.1}
-            intensity={1}
-            noise={0.05}
-            shape="sphere"
-            colors={["#818cf8", "#fb7185", "#fbbf24", "#34d399"]}
-            colorBack="#ffffff00"
-            style={{ backgroundColor: "#818cf8", width: "100%", height: "100%", borderRadius: "50%" }}
-          />
-        </div>
-        <span>{label}</span>
-      </div>
-    </div>
-  );
 }
 
 function AdmissionOutcomeUnknownCard(props: { resuming: boolean; onResume: () => void }) {
@@ -1828,7 +1806,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     return true;
   }, [clearComposer, opencodeClient, props.sessionId, sideQuestionsEnabled]);
 
-  const handleSend = useCallback(async (sourceComposer?: ComposerSessionState, steer = false, retry?: ComposerSessionState, queue = false, bindingRevision?: string) => {
+  const handleSend = useCallback(async (sourceComposer?: ComposerSessionState, steer = false, retry?: ComposerSessionState, queue = false, firstTurn?: ComposerAutoSendPayload) => {
     if (!sourceComposer && !retry && askSideQuestionFromComposer()) return;
     if (archived || !archiveStateKnown || sessionWorkHeld(props.opencodeBaseUrl, props.sessionId)) return;
     if ([...pendingSendsRef.current.values()].includes(sessionOwner)) return;
@@ -1854,7 +1832,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     const sentAttachments = savedComposer.attachments;
     const delivery = inboxClient && !savedComposer.revertMessageId ? {
       delivery: steer ? "steer" : "queue",
-      expectedBindingRevision: bindingRevision ?? props.readPromptBindingRevision?.(),
+      expectedBindingRevision: firstTurn?.bindingRevision ?? props.readPromptBindingRevision?.(),
     } satisfies DurablePrompt : undefined;
     const nextDraft = {
       ...buildDraft(text, sentAttachments, savedComposer),
@@ -1882,7 +1860,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
             ...(state.pendingMessages[sessionOwner] ?? []).map((item) => item.serverMessageId ?? item.draft.messageId),
           ],
           settled: false,
-          ...(delivery ? { heldForDelivery: true } : {}),
+          ...(delivery && !firstTurn ? { heldForDelivery: true } : {}),
         }],
       },
     }));
@@ -1965,7 +1943,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       if (!sourceComposer.draft.trim() && !sourceComposer.attachments.length) return;
       const payload = consumeComposerAutoSendPayload(props.sessionId, sessionOwner);
       if (!payload) return;
-      void handleSend(payload.composer, false, undefined, false, payload.bindingRevision);
+      void handleSend(payload.composer, false, undefined, false, payload);
       return;
     }
     if (!draft.trim() && !attachments.length) return;
@@ -3299,8 +3277,8 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
             <SessionHistoryBoundary owner={sessionOwner} pending={pendingSessionLoad}
               failed={Boolean(openingHistory.openingError) || snapshotQuery.isError && !snapshotQuery.isFetching} saved={initialScroll}>
             {renderedMessages.length === 0 && effectiveActivityStatus !== "idle" && !error ? (
-              <div className="px-6 py-12">
-                <AssistantWaitingCard label={getSessionActivityStatusLabel(effectiveActivityStatus)} />
+              <div role="status" className="px-2 py-1 text-sm text-muted-foreground md:px-10">
+                <span className="ow-text-shimmer">{getSessionActivityStatusLabel(effectiveActivityStatus)}</span>
               </div>
             ) : renderedMessages.length === 0 && snapshot?.messages.length === 0 && directErrorCard ? (
               directErrorCard

@@ -555,7 +555,7 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
         if (continuationHolderRef.current !== submissionHolder || submissionHolder.frozen) return;
         sending = true;
         if (cloudThread) await cloudThread.send(turn);
-        else await cloud.start({ ...turn, computerId: cloudSelection?.computer?.id ?? null, noComputer: cloudSelection?.computer === null, registered: cloudSelection?.computer?.registered });
+        else await cloud.start({ ...turn, computerId: cloudSelection?.computer?.id ?? null, noComputer: cloudSelection?.computer === null, registered: cloudSelection?.computer?.registered }, cloudComputersEnabled);
         if (continuationHolderRef.current !== submissionHolder) return;
         if (submissionHolder.frozen && ownedDraftKey &&
           useComposerStateStore.getState().sessions[submissionHolder.ownerKey] !== submissionHolder.savedOnUnmount) return;

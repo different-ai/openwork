@@ -11,7 +11,6 @@ import {
 import { t } from "../../../i18n";
 import { resolveExtensionIconSrc } from "../../design-system/extension-icon-src";
 import { DEFAULT_DEN_BASE_URL } from "../../../app/lib/den";
-import { DitherBackdrop } from "@/components/dither-backdrop";
 import { PageTitlebarRegion } from "@/components/page";
 import { Button } from "@/components/ui/button";
 import { TextInput } from "../../design-system/text-input";
@@ -204,10 +203,6 @@ export function DenSignInSurface(props: DenSignInSurfaceProps) {
   if (variant === "fullscreen") {
     return (
       <div ref={props.ref} className="relative min-h-dvh bg-background text-foreground">
-        <div className="pointer-events-none absolute inset-0 z-0 overflow-hidden opacity-[0.1] dark:invert">
-          <DitherBackdrop />
-        </div>
-
         <PageTitlebarRegion />
 
         <div className="relative z-10 flex min-h-dvh items-center justify-center px-6 py-16">

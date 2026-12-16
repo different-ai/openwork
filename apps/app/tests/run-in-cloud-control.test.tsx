@@ -13,10 +13,37 @@ afterAll(async () => {
 const { act, useState } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { CloudRunControl, CloudRunComputerPicker } = await import("../src/react-app/domains/session/chat/cloud-run-control");
+const { newChatComputer, rememberCloudComputer, resolveNewChatComputer } = await import("../src/react-app/domains/session/chat/cloud-computer-preference");
 import type { CloudRunComputerChoice } from "../src/react-app/domains/session/chat/cloud-run-control";
 
 const tower = { id: "tower", label: "Tower", online: true, folder: "/shared" };
 const laptop = { id: "laptop", label: "Laptop", online: false, folder: "/shared" };
+
+test("new chats prefer an available choice within one account and otherwise use only its Cloud workspace", async () => {
+  const cloud = { ...tower, kind: "cloud_sandbox" as const, id: `sandbox_${"b".repeat(64)}`, startsWhenNeeded: true };
+  const vm = { ...cloud, id: `${cloud.id}_rdv_${"x".repeat(26)}` };
+  const managed = { ...cloud, id: "managed" };
+  const scope = "cloud:member:org";
+  const cache = new QueryClient();
+  try {
+    expect(newChatComputer([tower, vm], scope)).toBeUndefined();
+    expect(newChatComputer([tower, vm, cloud, managed], scope)).toBe(managed);
+    const client = { listCloudChatComputers: async () => ({ computers: [tower, vm, cloud] }) };
+    expect((await resolveNewChatComputer(cache, client, "org", scope))?.id).toBe(cloud.id);
+    rememberCloudComputer(scope, tower.id);
+    expect((await resolveNewChatComputer(cache, client, "org", scope))?.id).toBe(tower.id);
+    expect(newChatComputer([tower, cloud], "cloud:other:org")).toBe(cloud);
+    expect(newChatComputer([tower, cloud], "cloud:member:other")).toBe(cloud);
+    expect(newChatComputer([{ ...tower, online: false }, cloud], scope)).toBe(cloud);
+    expect(newChatComputer([vm, cloud], scope)).toBe(cloud);
+    expect(newChatComputer([tower, cloud], scope)).toBe(tower);
+    rememberCloudComputer(scope, null);
+    expect(newChatComputer([tower, cloud], scope)).toBe(cloud);
+  } finally {
+    rememberCloudComputer(scope, null);
+    cache.clear();
+  }
+});
 
 async function mount() {
   const host = document.body.appendChild(document.createElement("div"));
