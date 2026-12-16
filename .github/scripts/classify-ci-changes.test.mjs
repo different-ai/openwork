@@ -229,7 +229,6 @@ test("packaged smoke gates boot changes, including renames and incomplete PR dif
   for (const path of ["apps/desktop/electron/main.mjs", "apps/desktop/electron/desktop-bootstrap-ipc.mjs",
     "apps/app/src/app/lib/den-handoff.ts", "evals/worlds/enterprise-first-launch-activation.ts",
     ".github/workflows/packaged-smoke.yml", "apps/desktop/scripts/packaged-smoke.mjs",
-    "apps/server/src/engine-v2-preview.ts", "apps/server/src/opencode-plugins/openwork-gateway-quota-v2.ts",
     "apps/desktop/scripts/packaged-runtime-dependencies.mjs"]) {
     assert.equal(selected([modified(path)]), true, path);
     assert.equal(selected([{ status: "renamed", previous_filename: path, filename: landing }]), true);
@@ -237,6 +236,7 @@ test("packaged smoke gates boot changes, including renames and incomplete PR dif
   assert.equal(selected(null), true);
   assert.equal(selected([]), true);
   assert.equal(selected([modified(landing)]), false);
+  assert.equal(selected([modified("apps/server/src/engine-v2-preview.ts")]), false);
   assert.equal(selected([modified("docs/development/desktop.md")]), false);
   assert.equal(needsPackagedSmoke({ eventName: "push" }), false);
   assert.ok(job("packaged-smoke", quickCheck).includes("needs.quick-select.outputs.packaged_smoke == 'true'"));

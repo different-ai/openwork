@@ -33,7 +33,6 @@ const desktopBootInputs = [
   /^ee\/apps\/den-web\/app\/api\/runtime-config\//,
   /^apps\/desktop\/electron\/(main|preload|desktop-bootstrap-ipc|desktop-distribution|workspace-store|enterprise-activation[^/]*|connect-link[^/]*)\.mjs$/,
   /^apps\/desktop\/(electron-builder[^/]*\.yml|scripts\/(packaged-smoke[^/]*|packaged-runtime-dependencies)\.mjs)$/,
-  /^apps\/server\/src\//,
   /^apps\/app\/src\/app\/lib\/(den|den-handoff|den-device-login|enterprise-activation)\.ts$/,
   /^apps\/app\/src\/react-app\/domains\/cloud\/(enterprise-activation|forced-signin)[^/]*\.tsx?$/,
   /^packages\/types\/src\/desktop-ipc\.ts$/,
