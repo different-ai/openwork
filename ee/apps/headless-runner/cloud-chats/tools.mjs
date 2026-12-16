@@ -42,18 +42,37 @@ async function computerCallID({ sessionID, messageID, callID }) {
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("")
 }
 
+const sharedPath = "/shared"
+
+function computerInput(name, wireInput) {
+  let input
+  if (name === "shell") {
+    input = wireInput.extend({ cwd: wireInput.shape.cwd.default(sharedPath) })
+  } else if (name === "glob" || name === "grep") {
+    input = wireInput.extend({ path: wireInput.shape.path.default(sharedPath) })
+  } else {
+    const { path } = wireInput.shape
+    // Keep a JSON Schema object for the native tool while parsing to the wire shape.
+    input = wireInput.extend({ path: path.optional(), filePath: path.optional() })
+      .refine(({ path, filePath }) => (path ?? filePath) !== undefined &&
+        (path === undefined || filePath === undefined || path === filePath),
+        "Provide path or filePath; if both are supplied they must agree.")
+      .overwrite(({ path, filePath, ...fields }) => ({ path: path ?? filePath, ...fields }))
+  }
+  return input.refine(value => computerToolCallSchema.safeParse({ tool: name, input: value }).success,
+    "Invalid Computer action or size.")
+}
+
 function computerDescriptors(bindings) {
   return computerToolCallSchema.options.map(({ shape }) => {
     const name = shape.tool.value
-    const input = shape.input.superRefine((value, context) => {
-      if (!computerToolCallSchema.safeParse({ tool: name, input: value }).success) {
-        context.addIssue({ code: "custom", message: "Computer action is too large." })
-      }
-    })
+    const pathHelp = name === "shell" ? "cwd defaults to /shared. Use relative paths in commands."
+      : name === "glob" || name === "grep" ? "path defaults to /shared."
+      : "The shared folder is /shared. Provide path or filePath; if both are supplied they must agree."
     return {
       name,
-      description: `${descriptions[name]} The shared folder is /shared. For shell, set cwd to /shared and use relative paths in commands.`,
-      input,
+      description: `${descriptions[name]} ${pathHelp}`,
+      input: computerInput(name, shape.input),
       invalidInput: "Invalid computer tool arguments. Use the tool's declared fields and absolute shared paths.",
       permission: name === "write" ? "edit" : name,
       effect: ["read", "glob", "grep"].includes(name) ? "read" : "write",
@@ -79,7 +98,13 @@ function computerDescriptors(bindings) {
         const { rootID, binding: { revision }, signal } = context
         const id = await computerCallID(context)
         signal.throwIfAborted()
-        return bindings.run(rootID, revision, { tool: name, input }, signal, id)
+        const call = { tool: name, input }
+        if (!bindings.runResult) return bindings.run(rootID, revision, call, signal, id)
+        const { output, truncated, exitCode } = await bindings.runResult(rootID, revision, call, signal, id)
+        return {
+          content: [{ type: "text", text: output }],
+          metadata: { sandbox: true, truncated, ...(exitCode === undefined ? {} : { exitCode }) },
+        }
       },
     }
   })

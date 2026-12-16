@@ -67,7 +67,7 @@ function fixture(t, config = env) {
   const store = open()
   const select = (computerId = "laptop", revision = null) => store.set(session, { computerId, revision })
   const executes = () => operations.filter(entry => entry.path.endsWith("/execute"))
-  return { store, operations, open, select, bridge, den, executes }
+  return { store, operations, open, select, bridge, den, executes, storage: ctx.storage }
 }
 
 const changed = { status: 409, code: "binding_changed" }
@@ -190,6 +190,66 @@ test("a running call blocks rebinding and duplicate dispatch, and its receipt su
   const next = await select("studio", revision)
   await assert.rejects(open().run(session, next.revision, call, undefined, "once"), { code: "computer_call_conflict" })
   assert.equal(executes().length, 1)
+})
+
+test("runResult preserves shell metadata across duplicate calls and reopen, sharing receipts with run", async t => {
+  const { select, store, open, bridge, executes } = fixture(t)
+  const { revision } = await select()
+  const shell = { tool: "shell", input: { command: "exit 7", cwd: "/shared" } }
+  const result = { output: "stderr: résumé", truncated: true, exitCode: 7 }
+  bridge.execute = () => Response.json(result)
+  assert.deepEqual(await store.runResult(session, revision, shell, undefined, "shell-once"), result)
+  assert.deepEqual(await store.runResult(session, revision, shell, undefined, "shell-once"), result)
+  assert.equal(await open().run(session, revision, shell, undefined, "shell-once"), result.output)
+  assert.deepEqual(await open().runResult(session, revision, shell, undefined, "shell-once"), result)
+  assert.equal(executes().length, 1)
+
+  const success = { output: "ok", truncated: false, exitCode: 0 }
+  bridge.execute = () => Response.json(success)
+  assert.equal(await store.run(session, revision, shell, undefined, "shell-legacy-entry"), success.output)
+  assert.deepEqual(await open().runResult(session, revision, shell, undefined, "shell-legacy-entry"), success)
+  assert.equal(executes().length, 2)
+})
+
+test("runResult accepts results and old done receipts without metadata, but does not replay a malformed receipt", async t => {
+  const { select, store, open, bridge, executes, storage } = fixture(t)
+  const { revision } = await select()
+  bridge.execute = () => Response.json({ output: "legacy note" })
+  const run = store => store.runResult(session, revision, call, undefined, "legacy")
+  assert.deepEqual(await run(store), { output: "legacy note", truncated: false })
+
+  const key = `cloud-chat:receipt:${JSON.stringify([session, "legacy"])}`
+  const { hash } = await storage.get(key)
+  const old = { hash, state: "done", output: "legacy note" }
+  await storage.put(key, old)
+  assert.deepEqual(await run(open()), { output: "legacy note", truncated: false })
+  assert.equal(await open().run(session, revision, call, undefined, "legacy"), "legacy note")
+  await storage.put(key, { ...old, exitCode: "7" })
+  await assert.rejects(run(open()), pending)
+  assert.equal(executes().length, 1)
+})
+
+test("look keeps its preview shape and does not store a receipt", async t => {
+  const { select, store, bridge, executes, storage } = fixture(t)
+  const { revision } = await select()
+  bridge.execute = () => Response.json({ output: "preview", truncated: true, exitCode: 0 })
+  assert.deepEqual(await store.look(session, revision, call), { output: "preview", truncated: true })
+  const [{ body: { callId } }] = executes()
+  assert.match(callId, /^look-/)
+  assert.equal(await storage.get(`cloud-chat:receipt:${JSON.stringify([session, callId])}`), undefined)
+})
+
+test("malformed result metadata stays unknown and is never redispatched", async t => {
+  const { select, store, open, bridge, executes } = fixture(t)
+  const { revision } = await select()
+  const malformed = [{ truncated: null }, { truncated: "true" }, { exitCode: null }, { exitCode: "7" }, { exitCode: 1.5 }, { exitCode: 2 ** 53 }]
+  for (const [i, metadata] of malformed.entries()) {
+    const id = `malformed-${i}`
+    bridge.execute = () => Response.json({ output: "note", ...metadata })
+    await assert.rejects(store.runResult(session, revision, call, undefined, id), pending)
+    await assert.rejects(open().run(session, revision, call, undefined, id), pending)
+  }
+  assert.equal(executes().length, malformed.length)
 })
 
 test("a durable pending receipt never re-sends a call with an uncertain outcome", async t => {
@@ -354,7 +414,9 @@ test("a chat that never chose uses the Cloud sandbox on its first tool call, onc
   const cleared = await store.set(other, { computerId: null, revision: null })
   assert.ok(cleared.revision)
   assert.deepEqual(await store.target(other), { binding: cleared, adopted: false })
+})
 
+test("an unbound local chat cannot adopt a managed sandbox without Den", async t => {
   const local = fixture(t, env)
   assert.deepEqual(await local.store.target(session), { binding: { computerId: null, revision: null, label: null, folder: null }, adopted: false })
   assert.deepEqual(local.operations, [], "Without Den there is no Cloud sandbox to default to")
@@ -388,8 +450,12 @@ test("a registered test Computer reads a real shared file under explicit Den con
   assert.deepEqual(computers.map(({ id }) => id), [cloud.registered.id])
   const { revision } = await bindings.set(sessionId, { computerId: cloud.registered.id, revision: null })
   await assert.rejects(bindings.run(sessionId, revision, {
-    tool: "write", input: { path: "/shared/notes.txt", content: "must not be written" },
+    tool: "write", input: { path: cloud.registered.readOnlyNote, content: "must not be written" },
   }, undefined, "write-denied"), { status: 403, code: "folder_read_only" })
   const output = await bindings.run(sessionId, revision, call, undefined, "read-consented")
   assert.ok(output.includes(registeredTestNote))
+  const mounted = await bindings.run(sessionId, revision, {
+    tool: "read", input: { path: cloud.registered.readOnlyNote },
+  }, undefined, "read-mounted")
+  assert.ok(mounted.includes("Read-only fixture"))
 })

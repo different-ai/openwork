@@ -20,18 +20,30 @@ export type WorkspaceBlobs = {
   delete(key: string): Promise<void>
 }
 
+type ToolHostResult = {
+  content: { text: string }[]
+  metadata: { truncated: boolean; exitCode?: number }
+}
+
 type ToolHost = {
-  execute(tool: string, input: unknown, call: { sessionID: string; signal: AbortSignal }): Promise<{
-    content: { text: string }[]
-    metadata: { truncated: boolean; exitCode?: number }
-  }>
+  execute(tool: string, input: unknown, call: { sessionID: string; signal: AbortSignal }): Promise<ToolHostResult>
+}
+
+export type SandboxExecutionResult = { output: string; truncated: boolean; exitCode?: number }
+
+export function sandboxExecutionResult(tool: ComputerToolCall["tool"], output: string, { truncated, exitCode }: ToolHostResult["metadata"]): SandboxExecutionResult {
+  return {
+    output: exitCode === undefined || exitCode === 0 ? output : `Exited with code ${exitCode}.\n${output}`,
+    truncated,
+    ...(tool === "shell" && exitCode !== undefined ? { exitCode } : {}),
+  }
 }
 
 export type ManagedSandboxOptions = {
   provider: SandboxProvider
   blobs: WorkspaceBlobs
   scope: string
-  createToolHost(deps: { provider: SandboxProvider; acquire(): Promise<SandboxHandle>; cwd: string; computerTools: boolean }): ToolHost
+  createToolHost(deps: { provider: SandboxProvider; acquire(): Promise<SandboxHandle>; cwd: string }): ToolHost
   isToolFailure(error: unknown): boolean
   limits?: WorkspaceLimits
 }
@@ -270,16 +282,17 @@ export function createManagedSandbox(options: ManagedSandboxOptions) {
         ? guestFile(workspace, path, maxBytes)
         : storedFile(workspace, path.slice(MANAGED_FOLDER.length + 1), maxBytes))
     },
-    execute(input: { workspace: string; call: ComputerToolCall; signal?: AbortSignal }) {
+    execute(input: { workspace: string; call: ComputerToolCall; signal?: AbortSignal }): Promise<SandboxExecutionResult> {
       const { workspace, call } = input
       assertWorkspace(workspace)
       const signal = input.signal ?? new AbortController().signal
       const canceled = () => new ManagedSandboxFailure(409, "computer_canceled", "The Computer call was canceled before it ran.")
       return serialize(workspace, async () => {
         if (signal.aborted) throw canceled()
-        const manifest = await readManifest(workspace)
+        let manifest: WorkspaceManifest | null
         let handle: SandboxHandle
         try {
+          manifest = await readManifest(workspace)
           handle = await ensureRunning(provider, spec(workspace), startTimeout)
           await hydrate(handle, workspace, manifest)
         } catch (error) {
@@ -287,9 +300,9 @@ export function createManagedSandbox(options: ManagedSandboxOptions) {
           throw new ManagedSandboxFailure(409, "sandbox_unavailable", "The Cloud sandbox could not start. Nothing ran.")
         }
         if (signal.aborted) throw canceled()
-        const host = options.createToolHost({ provider, acquire: async () => handle, cwd: MANAGED_FOLDER, computerTools: true })
-        let result: Awaited<ReturnType<ToolHost["execute"]>>
+        let result: ToolHostResult
         try {
+          const host = options.createToolHost({ provider, acquire: async () => handle, cwd: MANAGED_FOLDER })
           result = await host.execute(call.tool, call.input, { sessionID: "", signal })
         } catch (error) {
           if (options.isToolFailure(error) && error instanceof Error) throw new ManagedSandboxFailure(409, "tool_failed", error.message.slice(0, 300))
@@ -297,12 +310,15 @@ export function createManagedSandbox(options: ManagedSandboxOptions) {
         }
         if (mutating.has(call.tool)) {
           unsaved.add(workspace)
-          await flush(handle, workspace, manifest)
+          try {
+            await flush(handle, workspace, manifest)
+          } catch (error) {
+            if (error instanceof ManagedSandboxFailure) throw error
+            throw new ManagedSandboxFailure(409, "workspace_not_saved", "The change ran in the Cloud sandbox but its save could not be confirmed and can be lost.")
+          }
           unsaved.delete(workspace)
         }
-        const output = result.content.map(part => part.text).join("\n")
-        const exitCode = result.metadata.exitCode ?? 0
-        return { output: exitCode === 0 ? output : `Exited with code ${exitCode}.\n${output}`, truncated: result.metadata.truncated }
+        return sandboxExecutionResult(call.tool, result.content.map(part => part.text).join("\n"), result.metadata)
       })
     },
   }

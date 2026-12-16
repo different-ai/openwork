@@ -11,7 +11,7 @@ import { createIncomingRunner, runnerBackoff, RUNNER_ACCESS_CAPABILITY_RECHECK_M
 import { createIncomingSandbox } from "./incoming-sandbox.js";
 import { getRunnerCredential, setRunnerCredential, type RunnerCredential } from "./runner-credential.js";
 import { createRunnerDen, RunnerDenError } from "./runner-den.js";
-import { cloudWorkspace, ComputerSharingSettingsError, isCloudChatSource, readComputerSharingSettings, saveCloudChatOptIn, saveComputerSharingSettings, validateComputerSharingSettings } from "./sharing-settings.js";
+import { ComputerSharingSettingsError, conflictsWithCloudWorkspace, incomingFolderGrant, isCloudChatSource, readComputerSharingSettings, saveCloudChatOptIn, saveComputerSharingSettings, validateComputerSharingSettings } from "./sharing-settings.js";
 
 const runnerClaimsSchema = z.object({ v: z.literal(2), a: z.string(), o: z.string().min(1), m: z.string().min(1), r: z.string().min(1), e: z.number().int() });
 function runnerClaims(credential: RunnerCredential) {
@@ -118,12 +118,11 @@ export function createComputerSharing(config: ServerConfig, {
       try {
         const { value, scope } = await settings(current);
         if (!isCurrent() || current !== getRunnerCredential(config)) return;
-        const folders = value.folders.map(({ path }) => path);
-        const writableFolders = value.folders.filter(({ access }) => access === "edit").map(({ path }) => path);
         const sources = scope?.current() ? value.sources : value.sources.filter(source => !isCloudChatSource(source));
-        const grants = sources.map(source => isCloudChatSource(source) && !folders.length
-          ? { source, folders: [cloudWorkspace], writableFolders: [cloudWorkspace] }
-          : { source, folders, writableFolders });
+        const grants = sources.flatMap(source => {
+          const grant = incomingFolderGrant(value.folders, isCloudChatSource(source));
+          return grant ? [{ source, ...grant }] : [];
+        });
         const body: ComputerAccessReport = value.enabled ? { choice: "allow", grants } : { choice: "off", grants: [] };
         const result = await request("/v1/computer-runners/access", signal, { method: "PUT", body });
         if (!result || typeof result !== "object" || !("ok" in result) || result.ok !== true) throw new Error("Invalid access report reply");
@@ -203,10 +202,14 @@ export function createComputerSharing(config: ServerConfig, {
       const { cloudChatScope, ...next } = parsed.data;
       const scope = cloudChatScope ? await scopeFor(credential) : null;
       const value = await validateComputerSharingSettings(config, next);
-      if (cloudChatScope) {
-        if (!scope?.current() || scope.identity.key !== cloudChatScope) throw new ComputerSharingSettingsError("The signed-in computer changed. Refresh Devices and try again.");
-        await saveCloudChatOptIn(config, scope.identity.key, value.sources.some(isCloudChatSource));
+      if (cloudChatScope && (!scope?.current() || scope.identity.key !== cloudChatScope)) {
+        throw new ComputerSharingSettingsError("The signed-in computer changed. Refresh Devices and try again.");
       }
+      if (value.enabled && value.folders.some(({ path }) => conflictsWithCloudWorkspace(path))) {
+        const cloudEnabled = scope ? value.sources.some(isCloudChatSource) : (await settings(credential)).value.sources.some(isCloudChatSource);
+        if (cloudEnabled) throw new ComputerSharingSettingsError("Cloud chats reserve /shared for sandbox files. Choose a folder outside /shared or turn off Cloud chats sharing.");
+      }
+      if (scope) await saveCloudChatOptIn(config, scope.identity.key, value);
       await saveComputerSharingSettings(config, value);
       runner.update(credential);
       scheduleReport();

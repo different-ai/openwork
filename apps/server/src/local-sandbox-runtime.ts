@@ -370,14 +370,12 @@ export function createLocalSandboxRuntime(config: ServerConfig, deps: LocalSandb
     }
   });
 
-  async function executeTool(directory: string, name: string, input: unknown, call?: SandboxToolCall, computerTools = false) {
+  async function executeTool(directory: string, name: string, input: unknown, call?: SandboxToolCall) {
     directory = resolve(directory);
     const project = workspace(directory);
-    if (!computerTools) {
-      const tool = SANDBOX_TOOL_NAMES.find(tool => tool === name);
-      if (!tool) throw new Error("Unknown sandbox tool.");
-      sandboxToolSchemas[tool].parse(input);
-    }
+    const tool = SANDBOX_TOOL_NAMES.find(tool => tool === name);
+    if (!tool) throw new Error("Unknown sandbox tool.");
+    sandboxToolSchemas[tool].parse(input);
     if (closed) throw disabled();
     const pending = schedule(directory, project.id, "tool");
     let dispatched = false;
@@ -401,7 +399,7 @@ export function createLocalSandboxRuntime(config: ServerConfig, deps: LocalSandb
       if (call?.signal?.aborted) throw new Error("The sandbox command was canceled. Nothing ran.");
       clearTimeout(timer);
       dispatched = true;
-      const host = createSandboxToolHost({ provider: entry.provider, acquire: async () => entry.handle, cwd: directory, computerTools });
+      const host = createSandboxToolHost({ provider: entry.provider, acquire: async () => entry.handle, cwd: directory });
       const start = performance.now();
       const result = await host.execute(name, input, call);
       deps.onTiming?.("command", { dispatch: Math.round(performance.now() - start) });
@@ -467,7 +465,7 @@ export function createLocalSandboxRuntime(config: ServerConfig, deps: LocalSandb
       return executeTool(directory, name, input, call);
     },
     executeComputerCall(directory: string, call: ComputerToolCall, options: SandboxToolCall) {
-      return executeTool(directory, call.tool, call.input, options, true);
+      return executeTool(directory, call.tool, call.input, options);
     },
     async close() {
       closed = true;

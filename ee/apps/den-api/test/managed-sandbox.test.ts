@@ -4,8 +4,10 @@ import test from "node:test"
 import { gzipSync } from "node:zlib"
 import type { RunResult, RunSpec, SandboxFiles, SandboxHandle, SandboxProvider } from "@openwork/sandbox"
 import { createFakeProvider } from "@openwork/sandbox/testing"
+import { createSandboxToolHost, SandboxToolError } from "@openwork/sandbox/tool-host"
 import type { ComputerToolCall } from "@openwork/types/den/computers"
-import { createSandboxToolHost, SandboxToolError } from "../../../../apps/server/src/sandbox-tool-host.js"
+import { createDenTypeId } from "@openwork-ee/utils/typeid"
+import { sandboxDirectory } from "../src/computers/chat-sandboxes.js"
 import {
   MANAGED_FILE_OPEN_LIMIT, ManagedSandboxFailure, createManagedSandbox, manifestKey, type WorkspaceBlobs, type WorkspaceLimits,
 } from "../src/computers/managed-sandbox.js"
@@ -99,6 +101,9 @@ function fixture(limits?: WorkspaceLimits) {
       shared.set(sandboxId, restored)
       return done()
     }
+    if (spec.command === "exit 7") return { exitCode: 7, stdout: "hello", stderr: "reason" }
+    if (spec.command === "large output") return { exitCode: 7, stdout: "界".repeat(12_000), stderr: "" }
+    if (spec.command === "transport failure") throw new Error("raw provider diagnostic")
     return done()
   }
 
@@ -193,6 +198,73 @@ test("reads and commands that change nothing do not store a new generation", asy
   await run(write("/shared/notes.txt", "changed"))
   assert.equal(manifest().generation, 2)
   assert.deepEqual(puts.slice(before.length), [`${workspace}/generation-2.tar.gz`, manifestKey(workspace)])
+})
+
+test("managed shell preserves exit codes, stderr, and truncation without surfacing raw host failures", async () => {
+  const { run } = fixture()
+  assert.deepEqual(await run(shell("true")), { output: "", truncated: false, exitCode: 0 })
+  assert.deepEqual(await run(shell("exit 7")), { output: "Exited with code 7.\nhello\n[stderr]\nreason", truncated: false, exitCode: 7 })
+  const result = await run(shell("large output"))
+  assert.equal(result.exitCode, 7)
+  assert.equal(result.truncated, true)
+  assert.match(result.output, /^Exited with code 7\.\n界+[\s\S]*\[Sandbox output truncated\]$/)
+  await assert.rejects(run(shell("transport failure")), {
+    code: "sandbox_operation_failed",
+    message: "The Cloud sandbox couldn't finish the operation; check the file or folder before trying it again.",
+  })
+})
+
+test("managed storage failures distinguish a completed change from an unconfirmed save", async () => {
+  const { run, blobs, sandbox } = fixture()
+  blobs.put = async () => { throw new Error("raw storage diagnostic") }
+  await assert.rejects(run(write("/shared/notes.txt", "still in the guest")), {
+    code: "workspace_not_saved",
+    message: "The change ran in the Cloud sandbox but its save could not be confirmed and can be lost.",
+  })
+  assert.deepEqual(await sandbox.readFile({ workspace, path: "/shared/notes.txt" }), new TextEncoder().encode("still in the guest"))
+})
+
+test("provider tools preserve path-like content and return structured shell status and safe failures", async () => {
+  const actor = {
+    organizationId: createDenTypeId("organization"), userId: createDenTypeId("user"), memberId: createDenTypeId("member"),
+  }
+  const root = "/workspace"
+  const command = "printf '%s' /shared/notes.txt"
+  const note = `Literal ${root}/notes.txt and /shared/notes.txt`
+  const provider = createFakeProvider({
+    onRun: spec => {
+      if (spec.command === "transport failure") throw new Error("raw provider diagnostic")
+      if (spec.command === "exit 7") return { exitCode: 7, stdout: "界".repeat(12_000), stderr: "" }
+      if (spec.command === command) {
+        assert.equal(spec.cwd, `${root}/subdir`)
+        return { exitCode: 0, stdout: "/shared/notes.txt", stderr: "" }
+      }
+      return { exitCode: 0, stdout: `${root}/notes.txt:1:${note}\n`, stderr: "" }
+    },
+  })
+  const record = provider.fake.seed({ idempotencyKey: "fixture", state: "running" })
+  const handle = await provider.get({ providerId: provider.id, ref: { sandboxId: record.id } })
+  assert.ok(handle)
+  const directory = sandboxDirectory(async () => [{ identity: "fixture", root, label: "Fixture", online: true, acquire: async () => ({ provider, handle }) }])
+  const [{ id }] = await directory.entries(actor)
+  const signal = new AbortController().signal
+  const run = (call: ComputerToolCall) => directory.execute(actor, id, call, signal)
+
+  assert.deepEqual(await run({ tool: "shell", input: { cwd: "/shared/subdir", command } }), { output: "/shared/notes.txt", truncated: false, exitCode: 0 })
+  const failure = await run(shell("exit 7"))
+  assert.equal(failure.exitCode, 7)
+  assert.equal(failure.truncated, true)
+  assert.match(failure.output, /^Exited with code 7\.\n界+[\s\S]*\[Sandbox output truncated\]$/)
+  await run(write("/shared/notes.txt", note))
+  assert.deepEqual(await run(read("/shared/notes.txt")), { output: `1: ${note}`, truncated: false })
+  assert.deepEqual(await directory.readFile(actor, id, "/shared/notes.txt", signal), new TextEncoder().encode(note))
+  assert.equal((await run({ tool: "grep", input: { path: "/shared", pattern: "Literal" } })).output.trimEnd(), `/shared/notes.txt:1:${note}`)
+  await assert.rejects(run(read("/shared/missing.txt")), {
+    code: "tool_failed", message: "That path does not exist on this computer.",
+  })
+  await assert.rejects(run(shell("transport failure")), {
+    code: "outcome_unknown", message: "The sandbox did not confirm the result.",
+  })
 })
 
 test("a destroyed guest is replaced and restored from the stored generation", async () => {
