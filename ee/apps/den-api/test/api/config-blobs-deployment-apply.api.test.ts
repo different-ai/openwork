@@ -6,7 +6,7 @@
  * what OpenWork stores and plans, not that a real identity provider accepts it.
  */
 import { spawn } from "node:child_process"
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import assert from "node:assert/strict"
@@ -184,16 +184,17 @@ test("the first person still sets the installation up and becomes its owner", as
 })
 
 function portable() {
-  const item = provider()
-  const { oauthClientSecret, ...set } = item.spec.credentialSets[0]
-  return { ...item, key: "company", spec: { ...item.spec, credentialSets: [set] } }
+  const docs = readFileSync(new URL("../../../../../packages/docs/self-host/export-import-configuration.mdx", import.meta.url), "utf8")
+  const example = docs.split("### A portable provider file")[1]?.split("```json")[1]?.split("```")[0]
+  assert.ok(example)
+  return example.replace("https://login.example.test/oauth2/default", ISSUER)
 }
 
 const idName = "OPENWORK_IMPORT_PROVIDERS_COMPANY_OAUTH_CLIENT_ID"
 const secretName = "OPENWORK_IMPORT_PROVIDERS_COMPANY_OAUTH_SECRET"
 
 test("a new client without a binding fails before writing; one file uses the job's OAuth pair", async () => {
-  const contents = file({ providers: [portable()] })
+  const contents = portable()
   assert.ok(!contents.includes("oauthClientSecret"))
   await command("plan", contents, 1)
   await command("apply", contents, 1)
