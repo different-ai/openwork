@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
-import type { DenExternalMcpConnection } from "../src/app/lib/den";
+import { DenApiError, type DenExternalMcpConnection } from "../src/app/lib/den";
+import { cloudCatalogStatus, cloudEngineCatalogStatus } from "../src/react-app/domains/models/cloud-catalog-state";
 import { cloudComposerConnectorAvailable, resolveCloudComposerPrompt } from "../src/react-app/domains/session/chat/cloud-composer-options";
 import { cloudModelChoice, cloudModelOptions, latestCloudRunModel } from "../src/react-app/domains/session/chat/cloud-model-choice";
 import type { ComposerSessionState } from "../src/react-app/domains/session/surface/composer-state-store";
@@ -21,6 +22,40 @@ const draft = (text: string): ComposerSessionState => ({
   draft: text, attachments: [], mentions: {}, pasteParts: [], revertMessageId: null,
 });
 const noLookup = async () => { throw new Error("No inventory request expected"); };
+
+describe("Cloud composer catalog status", () => {
+  const emptyMessage = "No models are available to you for Cloud chats. Ask an admin for model access.";
+  const errorMessage = "Couldn’t load models. Try again.";
+
+  test("distinguishes loading, successful empty, and ready", () => {
+    expect(cloudCatalogStatus({})).toEqual({ state: "loading", message: null, retryable: false });
+    expect(cloudCatalogStatus({ hasModels: false })).toEqual({ state: "empty", message: emptyMessage, retryable: true });
+    expect(cloudCatalogStatus({ hasModels: true })).toEqual({ state: "ready", message: null, retryable: false });
+  });
+
+  test("maps Den's no-models response to the access message without a retry", () => {
+    const error = new DenApiError(409, "no_models_available", "Internal detail");
+    expect(cloudCatalogStatus({ error })).toEqual({ state: "empty", message: emptyMessage, retryable: false });
+  });
+
+  test("maps Cloud errors without exposing internal details", () => {
+    for (const code of ["cloud_catalog_unavailable", "cloud_runtime_unreachable", "cloud_runtime_failed", "cloud_model_not_configured"]) {
+      const error = Object.assign(new Error("Internal detail"), { code, status: 503 });
+      expect(cloudCatalogStatus({ hasModels: true, error })).toEqual({ state: "error", message: errorMessage, retryable: code !== "cloud_model_not_configured" });
+    }
+  });
+
+  test("honors an explicit non-retryable response even for a normally retryable code", () => {
+    const error = Object.assign(new DenApiError(503, "cloud_catalog_unavailable", "Internal detail"), { retryable: false });
+    expect(cloudCatalogStatus({ error })).toEqual({ state: "error", message: errorMessage, retryable: false });
+  });
+
+  test("does not mistake placeholder provider data for a completed engine load", () => {
+    const data = { all: [], connected: [], default: {} };
+    expect(cloudEngineCatalogStatus({ data, error: null, isPlaceholderData: true }).state).toBe("loading");
+    expect(cloudEngineCatalogStatus({ data, error: null, isPlaceholderData: false }).state).toBe("empty");
+  });
+});
 
 describe("Cloud composer options", () => {
   test("resolves the selected skill from member inventory, without trusting metadata from its token", async () => {
@@ -114,20 +149,36 @@ describe("Cloud model choices", () => {
     ]);
   });
 
-  test("uses a draft choice for the first turn and the latest explicit run model on reopen", () => {
-    const historicalModel = latestCloudRunModel([
-      { modelId: "gwm_default", createdAt: "2026-12-01T00:00:00Z" },
-      { modelId: "gwm_alternative", createdAt: "2026-12-01T00:00:01Z" },
-      { createdAt: "2026-12-01T00:00:02Z" },
-    ]);
-    expect(cloudModelChoice(options, catalog.modelId, undefined, null).option?.modelID).toBe("gwm_default");
-    expect(cloudModelChoice(options, catalog.modelId, "gwm_alternative", null).option?.modelID).toBe("gwm_alternative");
-    expect(cloudModelChoice(options, catalog.modelId, undefined, historicalModel).option?.modelID).toBe("gwm_alternative");
-    expect(cloudModelChoice(options, catalog.modelId, "gwm_default", historicalModel).option?.modelID).toBe("gwm_default");
-  });
+  const historicalModel = latestCloudRunModel([
+    { modelId: "gwm_default", createdAt: "2026-12-01T00:00:00Z" },
+    { modelId: "gwm_alternative", createdAt: "2026-12-01T00:00:01Z" },
+    { createdAt: "2026-12-01T00:00:02Z" },
+  ]);
+  const legacyOptions = cloudModelOptions({ modelId: "local-fixture", agents: catalog.agents });
+  const cases: {
+    name: string;
+    args: Parameters<typeof cloudModelChoice>;
+    modelId?: string;
+    unavailable?: boolean;
+    empty?: boolean;
+  }[] = [
+    { name: "uses the advertised default even when it is not first", args: [options, "gwm_alternative", undefined, null], modelId: "gwm_alternative" },
+    { name: "uses the first model when the default is missing from the list", args: [options, "gwm_missing", undefined, null], modelId: "gwm_default" },
+    { name: "uses the first model when there is no default", args: [options, undefined, undefined, null], modelId: "gwm_default" },
+    { name: "reports an explicitly empty model list", args: [cloudModelOptions({ ...catalog, models: [] }), catalog.modelId, undefined, null], empty: true },
+    { name: "uses a valid explicit choice over the default", args: [options, catalog.modelId, "gwm_alternative", null], modelId: "gwm_alternative" },
+    { name: "uses the default after an explicit draft choice is revoked", args: [options, "gwm_alternative", "gwm_revoked", null], modelId: "gwm_alternative" },
+    { name: "uses the latest explicit run model on reopen", args: [options, catalog.modelId, undefined, historicalModel], modelId: "gwm_alternative" },
+    { name: "uses a valid explicit choice over the stored model", args: [options, catalog.modelId, "gwm_default", historicalModel], modelId: "gwm_default" },
+    { name: "does not substitute when history is unknown", args: [options, catalog.modelId, undefined, undefined] },
+    { name: "reports a revoked stored model as unavailable", args: [options, catalog.modelId, undefined, "gwm_revoked"], unavailable: true },
+    { name: "uses the single legacy model when the list is omitted", args: [legacyOptions, "local-fixture", undefined, null], modelId: "local-fixture" },
+  ];
 
-  test("does not silently substitute the default when history is unknown or a model is revoked", () => {
-    expect(cloudModelChoice(options, catalog.modelId, undefined, undefined)).toEqual({ option: undefined, unavailable: false });
-    expect(cloudModelChoice(options, catalog.modelId, undefined, "gwm_revoked")).toEqual({ option: undefined, unavailable: true });
-  });
+  for (const { name, args, modelId, unavailable = false, empty = false } of cases) {
+    test(name, () => {
+      const choice = cloudModelChoice(...args);
+      expect({ ...choice, option: choice.option?.modelID }).toEqual({ option: modelId, unavailable, empty });
+    });
+  }
 });

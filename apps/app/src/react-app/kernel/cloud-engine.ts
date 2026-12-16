@@ -1,4 +1,4 @@
-import { resolveDenBaseUrls, resolveFetch, type DenSettings } from "@/app/lib/den";
+import { DenApiError, resolveDenBaseUrls, resolveFetch, type DenSettings } from "@/app/lib/den";
 import { desktopStreamFetch, hasDesktopStreamFetch } from "@/app/lib/desktop";
 import { setV2ExternalEngine, type V2ExternalEngineOperations } from "@/app/lib/opencode-v2-adapter";
 import { isDesktopRuntime } from "@/app/lib/runtime-env";
@@ -14,6 +14,18 @@ export class CloudEngineStreamingUnavailableError extends Error {
     super("Live Cloud chat events are not available over the Desktop Den connection.");
     this.name = "CloudEngineStreamingUnavailableError";
   }
+}
+
+async function requireEngineResponse(response: Response, signal?: AbortSignal | null): Promise<Response> {
+  if (response.ok) return response;
+  const payload: unknown = await response.json().catch(() => undefined);
+  signal?.throwIfAborted();
+  const body = payload && typeof payload === "object" ? payload as Record<string, unknown> : {};
+  throw Object.assign(new DenApiError(
+    response.status,
+    typeof body.error === "string" ? body.error : "cloud_engine_request_failed",
+    typeof body.message === "string" ? body.message : "The Cloud engine could not complete the request.",
+  ), { response, ...(typeof body.retryable === "boolean" ? { retryable: body.retryable } : {}) });
 }
 
 function engineBase(baseUrl: string): URL | null {
@@ -78,14 +90,15 @@ export function registerCloudEngine(input: {
     const options: RequestInit = { ...init, headers, credentials: "omit", redirect: "error", cache: "no-store" };
     const acceptsEvents = headers.get("accept")?.split(",").some((mediaType) =>
       mediaType.split(";", 1)[0]?.trim().toLowerCase() === "text/event-stream");
-    if (!acceptsEvents) return resolveFetch(url.href)(source ?? url.href, options);
     const signal = init?.signal === undefined ? source?.signal : init.signal;
-    const streamOptions = { ...options, signal: signal ? AbortSignal.any([signal, abort.signal]) : abort.signal };
+    if (!acceptsEvents) return requireEngineResponse(await resolveFetch(url.href)(source ?? url.href, options), signal);
+    const streamSignal = signal ? AbortSignal.any([signal, abort.signal]) : abort.signal;
+    const streamOptions = { ...options, signal: streamSignal };
     if (isDesktopRuntime()) {
-      if (hasDesktopStreamFetch()) return desktopStreamFetch(source ?? url.href, streamOptions);
+      if (hasDesktopStreamFetch()) return requireEngineResponse(await desktopStreamFetch(source ?? url.href, streamOptions), streamSignal);
       if (url.origin !== window.location.origin) throw new CloudEngineStreamingUnavailableError();
     }
-    return globalThis.fetch(source ?? url.href, streamOptions);
+    return requireEngineResponse(await globalThis.fetch(source ?? url.href, streamOptions), streamSignal);
   };
   const previous = engineFetches.get(key);
   engineFetches.set(key, {

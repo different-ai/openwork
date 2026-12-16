@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
+import { createHeadlessThreadClient } from "@openwork/headless-threads"
 import { chatCellDeps, chatCellRequest } from "../src/remote-sessions/chat-cell.ts"
 import { cloudChatOperation } from "../src/remote-sessions/cloud-chats.ts"
 
@@ -67,6 +68,57 @@ test("V2 create and list use the native path and the resolved owner, never legac
   })
   assert.deepEqual(requests, [["org_fixture:user_one", "POST"], ["org_fixture:user_one", "POST"], ["org_fixture:user_two", "GET"]])
 })
+
+const createChat = { kind: "create", chat }
+const errorDeps = {
+  ...legacy,
+  resolveRuntime: async () => ({ ok: true, runtime: { workspaceId: "fixture" } }),
+}
+
+for (const [code, status, message, retryable] of [
+  ["no_models_available", 409, "No models are available to you for Cloud chats. Ask an admin for model access."],
+  ["cloud_model_not_configured", 503, "Cloud chats don’t have a model configured. Contact an admin.", false],
+  ["cloud_catalog_unavailable", 503, "Couldn’t load the models for Cloud chats. Try again.", true],
+  ["cloud_runtime_unreachable", 503, "Couldn’t reach the Cloud chat service. Try again.", true],
+  ["cloud_runtime_failed", 503, "The Cloud chat service couldn’t complete the request. Try again.", true],
+]) {
+  const expected = { status, payload: { error: code, message, ...(retryable === undefined ? {} : { retryable }) } }
+  test(`Cloud chat create maps ${code} from a local error`, async () => {
+    const result = await cloudChatOperation(scope, createChat, {
+      ...errorDeps,
+      createClient: () => ({ async createThread() { throw Object.assign(new Error("internal detail"), { code }) } }),
+    })
+    assert.deepEqual(result, expected)
+  })
+
+  test(`Cloud chat create maps ${code} from the cell HTTP error body`, async () => {
+    const client = createHeadlessThreadClient({
+      baseUrl: env.OPENWORK_CHAT_CELL_URL,
+      workspaceId: "fixture",
+      token: "",
+      engine: "v2",
+      defaultModel: { providerId: "openwork", modelId: env.OPENWORK_CHAT_MODEL_ID },
+      fetch: async () => Response.json({ error: code, message: "internal detail" }, { status }),
+    })
+    assert.deepEqual(await cloudChatOperation(scope, createChat, { ...errorDeps, createClient: () => client }), expected)
+  })
+}
+
+for (const [code, status, error, message, retryable] of [
+  ["engine_not_supported", 409, "engine_not_supported", "This deployment does not support Cloud chats."],
+  ["invalid_payload", 409, "engine_not_supported", "This deployment does not support Cloud chats."],
+  ["model_required", 409, "model_required", "The Cloud chat model is not available on this deployment."],
+  ["model_access_lost", 409, "model_access_lost", "The Cloud chat model is not available on this deployment."],
+  ["unexpected", 503, "cloud_chat_unavailable", "Couldn’t reach your Cloud chats. Try again.", true],
+]) {
+  test(`Cloud chat create keeps existing handling for ${code}`, async () => {
+    const result = await cloudChatOperation(scope, createChat, {
+      ...errorDeps,
+      createClient: () => ({ async createThread() { throw Object.assign(new Error("internal detail"), { code }) } }),
+    })
+    assert.deepEqual(result, { status, payload: { error, message, ...(retryable === undefined ? {} : { retryable }) } })
+  })
+}
 
 const managedId = "gwm_configured_model"
 const selectedId = "gwm_member_model"

@@ -42,6 +42,7 @@ test("cold managed chat returns partial replies and keeps private context off pu
   const disk = join(root, "disk")
   let child
   let failCatalog = true
+  let catalogFailedAt
   let redirectContext = true
   let error
   const callbacks = []
@@ -50,17 +51,22 @@ test("cold managed chat returns partial replies and keeps private context off pu
   const den = createServer(async (request, response) => {
     try {
       assert.equal(request.headers.authorization, `Bearer ${denToken}`)
-      assert.match(request.headers["x-openwork-chat-owner"], /^org_fixture:usr_(fixture|other)$/)
+      assert.match(request.headers["x-openwork-chat-owner"], /^org_fixture:usr_(fixture|other|empty)$/)
       assert.ok(request.url.startsWith(callbackPrefix))
       const route = request.url.slice(callbackPrefix.length)
       callbacks.push(route)
       if (route === "catalog") {
-        if (failCatalog) {
+        if (request.headers["x-openwork-chat-owner"] === "org_fixture:usr_empty") {
+          response.writeHead(409, { "content-type": "application/json" }).end(JSON.stringify({ error: "no_models_available" }))
+        } else if (failCatalog) {
           failCatalog = false
+          catalogFailedAt = Date.now()
           response.writeHead(503).end()
         } else {
           response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ modelId: model.id, models: [model] }))
         }
+      } else if (route === "computers") {
+        response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ computers: [] }))
       } else if (route === "context") {
         if (redirectContext) response.writeHead(302, { location: `${callbackPrefix}unexpected` }).end()
         else response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ context: serverContext }))
@@ -106,41 +112,82 @@ test("cold managed chat returns partial replies and keeps private context off pu
     "--bundle", "--conditions=workerd,browser", "--main-fields=module,main", "--platform=node", "--format=esm",
     "--external:cloudflare:*", `--outfile=${indexPath}`], { discard: true })
   const config = join(root, "chat.capnp")
-  await writeConfig(config, renderConfig({ kind: "standalone", outbound: "127.0.0.1/32", bundle: {
-    name: "durable-chat-test", main: "index.js", compatibility_date: "2026-09-24",
-    vars: { OPENWORK_CHAT_CATALOG: "1", OPENWORK_CHAT_CELL_TOKEN: cellToken, OPENWORK_CHAT_DEN_TOKEN: denToken,
-      OPENWORK_CHAT_DEN_URL: `http://127.0.0.1:${den.address().port}`, OPENWORK_CHAT_MODEL_ID: "gwm_fixture_deployment_default" },
-    durable_objects: { bindings: [{ name: "CHATS", class_name: "ChatCell" }] },
-    migrations: [{ tag: "v1", new_sqlite_classes: ["ChatCell"] }],
-  } }))
-
-  async function boot() {
+  async function boot(catalogMode = "1") {
+    await writeConfig(config, renderConfig({ kind: "standalone", outbound: "127.0.0.1/32", bundle: {
+      name: "durable-chat-test", main: "index.js", compatibility_date: "2026-09-24",
+      vars: { OPENWORK_CHAT_CATALOG: catalogMode, OPENWORK_CHAT_CELL_TOKEN: cellToken, OPENWORK_CHAT_DEN_TOKEN: denToken,
+        OPENWORK_CHAT_DEN_URL: `http://127.0.0.1:${den.address().port}`, OPENWORK_CHAT_MODEL_ID: "gwm_fixture_deployment_default" },
+      durable_objects: { bindings: [{ name: "CHATS", class_name: "ChatCell" }] },
+      migrations: [{ tag: "v1", new_sqlite_classes: ["ChatCell"] }],
+    } }))
     child = spawn(process.env.WORKERD_BIN, ["serve", config, "--socket-addr=http=127.0.0.1:0",
       `--directory-path=do-storage=${disk}`, "--control-fd=3"], { cwd: root, stdio: ["ignore", "ignore", "inherit", "pipe"] })
     const lines = createInterface({ input: child.stdio[3], signal: AbortSignal.timeout(15_000) })
     for await (const line of lines) {
       const listener = JSON.parse(line)
       if (listener.event !== "listen" || listener.socket !== "http") continue
-      return (path, body, member = owner) => fetch(`http://127.0.0.1:${listener.port}${path}`, {
-        headers: { authorization: `Bearer ${cellToken}`, "x-openwork-chat-owner": member, "content-type": "application/json" },
-        ...(body === undefined ? {} : { method: "POST", body: JSON.stringify(body) }), signal: AbortSignal.timeout(15_000),
+      return (path, body, member = owner, { method, surface } = {}) => fetch(`http://127.0.0.1:${listener.port}${path}`, {
+        method: method ?? (body === undefined ? "GET" : "POST"),
+        headers: { authorization: `Bearer ${cellToken}`, "x-openwork-chat-owner": member, "content-type": "application/json",
+          ...(surface ? { "x-openwork-chat-surface": surface } : {}) },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }), signal: AbortSignal.timeout(15_000),
       })
     }
     throw new Error("No workerd listener")
   }
 
-  let request = await boot()
+  let request = await boot("0")
   const create = { id: sessionId, title: "Durable chat fixture", model: { providerID: "openwork", id: "gwm_fixture_deployment_default" } }
-  const unavailable = await request("/api/session", create)
-  assert.equal(unavailable.status, 503)
-  await unavailable.body?.cancel()
-  const created = await publicJSON(await request("/api/session", create))
-  assert.equal(created.data.model.id, model.id)
+  const history = { ...create, id: "ses_historyFixture" }
+  assert.equal((await publicJSON(await request("/api/session", history))).data.model.id, create.model.id)
+  assert.ok(!callbacks.includes("catalog"))
+  await stop()
+  request = await boot()
+
+  async function expectCatalogError(response, status, error, retryable) {
+    assert.equal(response.status, status)
+    const result = await response.json()
+    assert.deepEqual(result, { error, message: result.message, retryable })
+    assert.ok(result.message)
+  }
+  const memberSurface = { surface: "member" }
+  const historyPath = `/api/session/${history.id}`
+  const bindingPath = `/binding/${history.id}`
+  const unavailable = (response) => expectCatalogError(response, 503, "cloud_catalog_unavailable", true)
+  await unavailable(await request("/api/session", create))
+  assert.deepEqual(await publicJSON(await request("/computers")), { computers: [] })
+  assert.ok((await publicJSON(await request("/api/session", undefined, owner, memberSurface))).data.some(session => session.id === history.id))
+  assert.equal((await publicJSON(await request(bindingPath))).revision, null)
+  await publicJSON(await request(bindingPath, { computerId: null, revision: null }, owner, { method: "PUT" }))
+  assert.ok((await publicJSON(await request("/api/agent", undefined, owner, memberSurface))).data.some(agent => agent.id === "build"))
+  const events = await request("/api/event", undefined, owner, memberSurface)
+  assert.equal(events.status, 200)
+  assert.match(events.headers.get("content-type"), /^text\/event-stream/)
+  const reader = events.body.getReader()
+  assert.match(new TextDecoder().decode((await reader.read()).value), /server\.connected/)
+  await reader.cancel()
+  const emptyModels = await publicJSON(await request("/api/model"))
+  assert.deepEqual(emptyModels.data, [])
+  await unavailable(await request(`${historyPath}/prompt`, { text: "A draft" }))
+  await unavailable(await request(`${historyPath}/model`, { model: create.model }))
+  assert.equal(callbacks.filter(route => route === "catalog").length, 1)
+  assert.deepEqual(modelRequests, [])
+
+  const emptyOwner = "org_fixture:usr_empty"
+  assert.deepEqual((await publicJSON(await request("/api/model", undefined, emptyOwner))).data, [])
+  await expectCatalogError(await request("/api/session", create, emptyOwner), 409, "no_models_available", false)
+  assert.equal(callbacks.filter(route => route === "catalog").length, 2)
+
+  await delay(Math.max(0, catalogFailedAt + 15_100 - Date.now()))
   const [models, defaultModel] = await Promise.all(["/api/model", "/api/model/default"].map(async path =>
-    publicJSON(await request(path, undefined, "org_fixture:usr_other"))))
+    publicJSON(await request(path))))
+  assert.deepEqual(emptyModels.location, models.location)
   assert.ok(models.data.some(item => item.enabled && item.id === model.id && item.providerID === "openwork"))
   assert.equal(defaultModel.data.id, model.id)
   assert.equal(callbacks.filter(route => route === "catalog").length, 3)
+  assert.equal((await publicJSON(await request(historyPath))).data.title, history.title)
+  const created = await publicJSON(await request("/api/session", create))
+  assert.equal(created.data.model.id, model.id)
   assert.equal((await request(sessionPath, undefined, "org_fixture:usr_other")).status, 404)
 
   const livePath = `/live/${sessionId}`

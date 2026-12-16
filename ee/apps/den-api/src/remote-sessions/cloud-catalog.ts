@@ -1,5 +1,5 @@
 import { parseGatewayModelAlias, type GatewayModelSelection } from "@openwork-ee/gateway-catalog"
-import { cloudChatModelIdSchema, cloudChatVariantIdSchema, type CloudChatModel } from "@openwork/types/den/remote-sessions"
+import { cloudChatModelIdSchema, cloudChatModelSchema, cloudChatVariantIdSchema, type CloudChatModel } from "@openwork/types/den/remote-sessions"
 import { cloudAgentGatewayCatalogModels, type CloudAgentGatewayActor } from "../workbot/gateway-model.js"
 
 const modalities = new Set(["text", "image", "audio", "video", "pdf"])
@@ -91,38 +91,62 @@ async function loadGatewayModelConfigs(scope: CloudAgentGatewayActor, ids: Model
   return new Map(rows.map(({ id, config }) => [id, config]))
 }
 
+class CloudChatCatalogError extends Error {
+  constructor(readonly code: "cloud_model_not_configured" | "no_models_available" | "cloud_catalog_unavailable", options?: ErrorOptions) {
+    super(code, options)
+  }
+}
+
+function projectCatalogModel(row: GatewayModel, config?: ModelConfig): CatalogModel | undefined {
+  if (config !== undefined && (!config || typeof config !== "object" || Array.isArray(config))) return undefined
+  try {
+    const { id, name, provider, protocol, upstreamModelId } = row
+    const model = { id, name, provider, protocol, ...modelMetadata(protocol, config, upstreamModelId) }
+    return cloudChatModelSchema.safeParse(model).success ? model : undefined
+  } catch {
+    return undefined
+  }
+}
+
 export function createCloudChatCatalog({ configuredModelId, gatewayModels, gatewayModelConfigs }: {
   configuredModelId: () => string | undefined
   gatewayModels: typeof cloudAgentGatewayCatalogModels
   gatewayModelConfigs: LoadModelConfigs
 }) {
   return async (scope: CloudAgentGatewayActor): Promise<{ modelId: string; models: CatalogModel[] }> => {
-    const selection = cloudChatModelIdSchema.safeParse(configuredModelId()?.trim())
-    if (!selection.success) throw new Error("cloud_model_not_configured")
-    const configured = selection.data
-    if (!configured.startsWith("gwm_")) {
-      return { modelId: configured, models: [{ id: configured, name: configured, protocol: "openai", ...modelMetadata("openai") }] }
-    }
+    try {
+      const raw = configuredModelId()
+      const selection = cloudChatModelIdSchema.safeParse(typeof raw === "string" ? raw.trim() : raw)
+      if (!selection.success) throw new CloudChatCatalogError("cloud_model_not_configured")
+      const configured = selection.data
+      if (!configured.startsWith("gwm_")) {
+        return { modelId: configured, models: [{ id: configured, name: configured, protocol: "openai", ...modelMetadata("openai") }] }
+      }
 
-    const target = parseGatewayModelAlias(configured)
-    if (!target) throw new Error("cloud_model_not_configured")
-    const rows: { model: GatewayModel; alias: GatewayModelSelection }[] = []
-    for (const model of await gatewayModels(scope)) {
-      const alias = parseGatewayModelAlias(model.id)
-      if (alias) rows.push({ model, alias })
+      const target = parseGatewayModelAlias(configured)
+      if (!target) throw new CloudChatCatalogError("cloud_model_not_configured")
+      const rows = (await gatewayModels(scope)).flatMap(model => {
+        const alias = parseGatewayModelAlias(model?.id)
+        return alias ? [{ model, alias }] : []
+      })
+      if (!rows.length) throw new CloudChatCatalogError("no_models_available")
+      const configs = await gatewayModelConfigs(scope, [...new Set(rows.map(({ alias }) => alias.gatewayProviderModelId))])
+      const available = rows.flatMap(({ model, alias }) => {
+        const projected = projectCatalogModel(model, configs.get(alias.gatewayProviderModelId))
+        return projected ? [{ model: projected, alias }] : []
+      })
+      const [first] = available
+      if (!first) throw new CloudChatCatalogError("no_models_available")
+
+      const exact = available.find(({ model }) => model.id === configured)
+      const sameGroup = available.filter(({ alias }) => alias.modelGroupId === target.modelGroupId)
+      const matches = sameGroup.filter(({ alias }) => alias.gatewayProviderModelId === target.gatewayProviderModelId)
+      const selected = exact ?? (matches.length === 1 ? matches[0] : undefined) ?? sameGroup[0] ?? first
+      return { modelId: selected.model.id, models: available.map(({ model }) => model) }
+    } catch (cause) {
+      if (cause instanceof CloudChatCatalogError) throw cause
+      throw new CloudChatCatalogError("cloud_catalog_unavailable", { cause })
     }
-    let modelId = configured
-    if (!rows.some(({ model }) => model.id === configured)) {
-      const matches = rows.filter(({ alias }) => alias.modelGroupId === target.modelGroupId && alias.gatewayProviderModelId === target.gatewayProviderModelId)
-      const [match] = matches
-      if (matches.length !== 1 || !match) throw new Error("cloud_model_unavailable")
-      modelId = match.model.id
-    }
-    const configs = await gatewayModelConfigs(scope, [...new Set(rows.map(({ alias }) => alias.gatewayProviderModelId))])
-    const models = rows.map(({ model: { id, name, provider, protocol, upstreamModelId }, alias }) => ({
-      id, name, provider, protocol, ...modelMetadata(protocol, configs.get(alias.gatewayProviderModelId), upstreamModelId),
-    }))
-    return { modelId, models }
   }
 }
 

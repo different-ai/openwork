@@ -8,6 +8,7 @@ import type { ModelRef, SlashCommandOption } from "@/app/types";
 import { encodeConnectorToken, skillSlashCommandName } from "@/react-app/kernel/capability-draft";
 import { cloudTurnContext } from "@/react-app/kernel/cloud-chat-send";
 import { getVerifiedDenIdentity, subscribeVerifiedDenIdentity } from "@/react-app/kernel/den-auth-context";
+import { canRetryCloudCatalog, cloudCatalogStatus } from "@/react-app/domains/models/cloud-catalog-state";
 import { cloudRunsQuery } from "../remote-threads/cloud-runs-query";
 import { useRemoteHelperScope } from "../remote-threads/use-remote-helper-scope";
 import { useCloudChatAccess } from "../status/use-desktop-feature";
@@ -36,6 +37,8 @@ const searchFiles = async (): Promise<string[]> => [];
 const noop = () => {};
 const selectRunModel = (runs: Parameters<typeof latestCloudRunModel>[0] | null) =>
   runs === null ? false : latestCloudRunModel(runs);
+const refetchCloudCatalogOnReturn = ({ state: { error } }: { state: { error: unknown } }) =>
+  !error ? true : canRetryCloudCatalog(error) ? "always" as const : false;
 
 export function cloudComposerConnectorAvailable(connection: DenExternalMcpConnection) {
   if (connection.nativeProviderKey === "google-workspace") {
@@ -118,6 +121,8 @@ export function useCloudComposerOptions(active: boolean, draftKey: string | null
     enabled: accountActive,
     staleTime: 30_000,
     retry: false,
+    refetchOnWindowFocus: refetchCloudCatalogOnReturn,
+    refetchOnReconnect: refetchCloudCatalogOnReturn,
   });
   const catalog = accountActive && !options.isError ? options.data : undefined;
   const advertisedAgents = catalog?.agents;
@@ -129,7 +134,8 @@ export function useCloudComposerOptions(active: boolean, draftKey: string | null
   const agent = selection?.owner === owner ? selection.agent : "build";
   const explicitModelId = modelSelections[owner];
   const modelOptions = useMemo(() => cloudModelOptions(catalog), [catalog]);
-  const checkHistory = Boolean(sessionId && catalog?.models && !explicitModelId);
+  const accountUnavailable = active && !checking && !accountActive;
+  const checkHistory = Boolean(sessionId && catalog?.models && modelOptions.length && !explicitModelId);
   const runQuery = cloudRunsQuery({ client: accountActive ? client : null, org: organizationId, scope, sessionId, settings: denSettings });
   const history = useQuery({
     ...runQuery.options,
@@ -141,11 +147,16 @@ export function useCloudComposerOptions(active: boolean, draftKey: string | null
   const sessionModelId = !checkHistory ? null : history.isError || history.data === false ? undefined : history.data;
   const choice = cloudModelChoice(modelOptions, catalog?.modelId, explicitModelId, sessionModelId);
   const ready = Boolean(choice.option && advertisedAgents);
-  const error = !active || checking ? null : !accountActive
-    ? "Cloud chats aren’t available for this account."
-    : options.isError ? "Couldn’t load the Cloud chat models."
-    : historyFailed ? "Couldn’t verify this chat’s model. Retry or choose another model."
-    : choice.unavailable ? "This chat’s model is no longer available. Choose another model." : null;
+  const modelCatalog = catalog && choice.empty ? cloudCatalogStatus({ hasModels: false }) : cloudCatalogStatus({
+    hasModels: catalog ? true : undefined,
+    error: accountActive ? options.error : null,
+  });
+  const catalogMessage = accountUnavailable ? "Cloud chats aren’t available for this account." : modelCatalog.message;
+  const error = catalogMessage ?? (historyFailed ? "Couldn’t verify this chat’s model. Retry or choose another model."
+    : choice.unavailable ? "This chat’s model is no longer available. Choose another model." : null);
+  const retryCatalog = accountActive && modelCatalog.retryable ? async () => {
+    await options.refetch({ cancelRefetch: false });
+  } : undefined;
 
   const inventory = useMemo(() => {
     function assertCurrent() {
@@ -191,13 +202,16 @@ export function useCloudComposerOptions(active: boolean, draftKey: string | null
   return {
     settings: {
       cloudModelCatalog: true,
+      cloudCatalogState: accountUnavailable ? "error" as const : modelCatalog.state,
+      cloudCatalogMessage: catalogMessage,
+      onRetryCloudCatalog: retryCatalog,
       cloudConnectorFilter: cloudComposerConnectorAvailable,
       selectedModel: choice.option ?? CLOUD_MODEL_PENDING,
       modelOptions,
       modelPickerOpen: active && openPickerOwner === owner,
       onModelPickerOpenChange(open: boolean) {
         setOpenPickerOwner(open ? owner : null);
-        if (open && accountActive && options.isStale) void options.refetch();
+        if (open && accountActive && modelCatalog.state === "ready" && options.isStale) void options.refetch({ cancelRefetch: false });
       },
       onModelChange(model: ModelRef) {
         if (model.providerID !== CLOUD_MODEL_PROVIDER || !modelOptions.some((option) => option.modelID === model.modelID)) return;
@@ -205,11 +219,9 @@ export function useCloudComposerOptions(active: boolean, draftKey: string | null
       },
       modelUnavailable: active && !ready && Boolean(error),
       modelUnavailableMessage: error,
-      onRefreshOrganizationModels: accountActive && (options.isError || historyFailed)
-        ? async () => {
-          if (options.isError) await options.refetch();
-          else await history.refetch({ cancelRefetch: false });
-        } : undefined,
+      onRefreshOrganizationModels: retryCatalog ?? (accountActive && historyFailed
+        ? async () => { await history.refetch({ cancelRefetch: false }); }
+        : undefined),
       modelVariantLabel: "",
       modelVariant: null,
       onModelVariantChange: noop,

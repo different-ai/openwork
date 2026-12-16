@@ -226,11 +226,13 @@ test("delete uses the registered member engine and requires confirmation", async
     expect(request.headers.get("x-openwork-org-id")).toBe(orgId);
     expect(request.headers.get("Authorization")).toBe("Bearer token-a");
     expect(request.body).toBeNull();
-    return engineRequests.length === 1 ? Response.json({ error: "cloud_run_busy" }, { status: 409 }) : new Response(null, { status: 204 });
+    return engineRequests.length === 1
+      ? Response.json({ error: "cloud_run_busy", message: "Wait for the current turn to finish.", retryable: false }, { status: 409 })
+      : new Response(null, { status: 204 });
   });
-  const busy = await client.session.delete({ sessionID });
-  expect(busy.response.status).toBe(409);
-  expect(messageOf(busy.error)).toContain("Finish or stop");
+  await expect(client.session.delete({ sessionID })).rejects.toMatchObject({
+    status: 409, code: "cloud_run_busy", message: "Wait for the current turn to finish.", retryable: false,
+  });
   expect((await client.session.delete({ sessionID })).data).toBe(true);
   expect((await client.session.delete({ sessionID: "ses_bad/../ses_other" })).error).toBeDefined();
   expect(engineRequests).toEqual(Array(2).fill(`DELETE ${CLOUD_ENGINE_PATH}/api/session/${sessionID}`));
@@ -462,7 +464,7 @@ test("a Cloud engine registered without a Den client keeps the native routes", a
   });
   disposers.push(registerCloudEngine({ baseUrl, orgId, token: "token-a" }));
   const client = createClientV2(baseUrl, undefined, {});
-  expect((await client.session.create({ title: "Plan" })).response.status).toBe(404);
-  expect((await client.session.delete({ sessionID })).response.status).toBe(404);
+  await expect(client.session.create({ title: "Plan" })).rejects.toMatchObject({ status: 404, code: "cloud_engine_request_failed" });
+  await expect(client.session.delete({ sessionID })).rejects.toMatchObject({ status: 404, code: "cloud_engine_request_failed" });
   expect(requests).toEqual(["POST /api/session", `DELETE /api/session/${sessionID}`]);
 });

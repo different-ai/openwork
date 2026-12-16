@@ -21,8 +21,8 @@ const memberSurface = "member"
 const memberKinds = new Set(["native", "model", "interrupt", "permissionReply", "formReply", "inboxCancel"])
 const agentFields = ["id", "name", "description", "mode", "hidden", "color"]
 
-function error(status, code, message) {
-  return Response.json({ error: code, message }, { status })
+function error(status, code, message, retryable) {
+  return Response.json({ error: code, message, retryable }, { status })
 }
 
 const unauthorized = () => error(401, "unauthorized", "Cloud chat requires service authentication.")
@@ -340,7 +340,7 @@ export class ChatCell {
 
   async #drainSession(sessionId, cell) {
     cell ??= await this.#chat.reopen()
-    if (!cell) return
+    if (!cell || cell.catalogError) return
     const { host, bindings, runs, delegation } = cell
     if (!await runs.isDraining(sessionId) || await delegation.rootOf(sessionId) !== sessionId) return
     const path = `/api/session/${sessionId}`
@@ -394,7 +394,7 @@ export class ChatCell {
       return error(409, "cloud_run_busy", "Wait for the current turn to finish before changing models.")
     }
     await this.#chat.ensureModels(cell)
-    return publicNativeResponse(await cell.host.fetch(nativeRequest(`${path}/model`, "POST", "", { model })), cell.catalog ? "session" : undefined)
+    return publicNativeResponse(await cell.host.fetch(nativeRequest(`${path}/model`, "POST", "", { model })), cell.catalog !== undefined ? "session" : undefined)
   }
 
   async #prompt(cell, sessionId, { id, text, expectedBindingRevision, files, agent, documentText, promptContext, modelId, delivery }, attachments) {
@@ -683,7 +683,7 @@ export class ChatCell {
           (archived !== undefined && typeof archived !== "boolean")) throw invalidBody()
         return publicNativeResponse(await forward({ ...(title === undefined ? {} : { title: title.trim() }), ...(archived === undefined ? {} : { archived }) }))
       }
-      if (kind === "revertClear") return publicNativeResponse(await forward(), catalog ? "session" : undefined)
+      if (kind === "revertClear") return publicNativeResponse(await forward(), catalog !== undefined ? "session" : undefined)
       if (kind === "delete" && request.body) throw invalidBody()
       if (!await this.#idle(cell, sessionId)) {
         return error(409, "cloud_run_busy", "Wait for the current turn to finish first.")
@@ -720,7 +720,7 @@ export class ChatCell {
           await this.#initializeForkBinding(bindings, data.id, approval)
         })
       }
-      return publicNativeResponse(response, catalog ? "session" : undefined)
+      return publicNativeResponse(response, catalog !== undefined ? "session" : undefined)
     })
   }
 
@@ -748,6 +748,10 @@ export class ChatCell {
       const access = await delegatedRoute(cell, nativeData, url, method, member, memberKinds.has(kind))
       if (!access) return notFound()
       if (access.permission && method === "GET") return publicNativeResponse(await rootPermissionResponse(cell, nativeData, access.sessionId))
+      if (cell.catalogError && (kind === "create" || kind === "prompt" || kind === "model")) {
+        const { status, code, message, retryable } = cell.catalogError
+        return error(status, code, message, retryable)
+      }
       if (view === "model") await this.#chat.ensureModels(cell)
       if (kind === "computers") return Response.json(await bindings.list())
       if (!memberKinds.has(kind) && request.headers.get("x-openwork-chat-surface") === memberSurface) {
@@ -848,7 +852,7 @@ export class ChatCell {
             if (!sessionPattern.test(data?.id ?? "") || data.parentID != null) return unavailable()
             await conversations.ensure(data.id)
           }
-          return publicNativeResponse(response, catalog ? view : undefined)
+          return publicNativeResponse(response, catalog !== undefined ? view : undefined)
         }
         return await (body.id ? this.#chat.serialize(body.id, create) : create())
       }
@@ -865,7 +869,7 @@ export class ChatCell {
       if (kind === "inboxCancel") {
         return await this.#chat.serialize(sessionId, async () => publicNativeResponse(await this.#cancelInbox(cell, sessionId, route.messageId)))
       }
-      return await publicNativeResponse(await forward(), catalog ? view : undefined)
+      return await publicNativeResponse(await forward(), catalog !== undefined ? view : undefined)
     } catch (cause) {
       return Number.isInteger(cause?.status) && cause.status >= 400 && cause.status < 500
         ? error(cause.status, cause.code ?? "chat_request_refused", cause.message)

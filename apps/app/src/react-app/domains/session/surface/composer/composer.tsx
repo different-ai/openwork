@@ -1,6 +1,6 @@
 /** @jsxImportSource react */
 import { useSessionExtensions } from "@/react-app/kernel/session-extensions";
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 import type { Agent } from "@opencode-ai/sdk/v2/client";
 import type { PickerComputer } from "@openwork/types/computer-picker";
@@ -20,6 +20,7 @@ import {
   type ComposerSettingsSection,
 } from "@/react-app/domains/settings/library";
 import { ModelSelect } from "@/components/model-select";
+import { CloudEngineCatalogContext, type CloudCatalogControls } from "@/react-app/domains/models/cloud-catalog-state";
 import { ImageLightbox } from "@/components/chat/image-lightbox";
 import {
   DropdownMenu,
@@ -93,7 +94,7 @@ import {
   type PersonalAgentMentionCandidate,
 } from "./mention-suggestions";
 
-type ComposerProps = {
+type ComposerProps = CloudCatalogControls & {
   draft: string;
   mentions: Record<string, ComposerMentionKind>;
   onDraftChange: (value: string, options?: { preserveAttachments?: boolean }) => void;
@@ -261,6 +262,9 @@ function hasUnreferencedAttachments(draft: string, attachments: ComposerAttachme
 }
 
 export const ReactSessionComposer = memo(function ReactSessionComposer(props: ComposerProps) {
+  const engineCatalog = useContext(CloudEngineCatalogContext);
+  const catalog = props.cloudCatalogState ? props : engineCatalog;
+  const catalogUnavailable = catalog?.cloudCatalogState === "empty" || catalog?.cloudCatalogState === "error";
   const latestProps = useRef(props);
   latestProps.current = props;
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -1961,6 +1965,9 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
 
                   {!props.registeredSession && <ModelSelect
                     cloudCatalog={props.cloudModelCatalog}
+                    cloudCatalogState={catalog?.cloudCatalogState}
+                    cloudCatalogMessage={catalog?.cloudCatalogMessage}
+                    onRetryCloudCatalog={catalog?.onRetryCloudCatalog}
                     open={props.modelPickerOpen}
                     value={props.selectedModel}
                     hideValue={props.organizationModelsEmpty}
@@ -1975,7 +1982,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
                     sessionId={props.sessionId}
                     openWorkModelsEntitled={props.openWorkModelsEntitled}
                     openWorkModelsSyncing={props.openWorkModelsSyncing}
-                    fallbackOptions={props.modelOptions}
+                    fallbackOptions={catalog?.cloudCatalogState === "loading" ? undefined : props.modelOptions}
                     behaviorValue={props.modelVariant}
                     behaviorLabel={props.modelVariantLabel}
                     behaviorOptions={props.modelBehaviorOptions}
@@ -1986,7 +1993,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
                   {props.contextControl}
                 </div>
                 {props.sandboxModeControl}
-                {props.modelUnavailable ? props.onRefreshOrganizationModels ? (
+                {props.modelUnavailable && !catalogUnavailable ? props.onRefreshOrganizationModels ? (
                   <button
                     type="button"
                     className="inline-flex h-7 min-w-0 max-w-full items-center gap-1.5 px-2 text-xs text-dls-secondary transition-colors hover:text-foreground disabled:cursor-wait disabled:opacity-70 sm:max-w-80"

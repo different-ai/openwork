@@ -1,5 +1,7 @@
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
-import { expect, spyOn, test } from "bun:test";
+import { expect, jest, spyOn, test } from "bun:test";
+import { DenApiError } from "../src/app/lib/den";
+import { startSyncStreamLifecycle } from "../src/react-app/domains/session/sync/sync-stream-lifecycle";
 import { GATEWAY_QUOTA_ADAPTER, PROVIDER_BUDGET_ERROR_CODE } from "@openwork/types/den/inference";
 import { createClientV2 } from "../src/app/lib/opencode-v2-adapter";
 import { desktopStreamFetch } from "../src/app/lib/desktop";
@@ -77,6 +79,92 @@ test("overrides caller auth and org headers, preserves request data, and disable
   } finally {
     dispose();
     fetchSpy.mockRestore();
+  }
+});
+
+test("Cloud reads and event subscription reject with Den's structured error without retrying", async () => {
+  const fetchSpy = spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const path = new URL((input as Request).url).pathname.slice(CLOUD_ENGINE_PATH.length);
+    if (path === "/api/model") {
+      return Response.json({ error: "no_models_available", message: "No models are available.", retryable: false }, { status: 409 });
+    }
+    if (path === "/api/agent") return new Response("<html>Gateway unavailable</html>", { status: 503 });
+    if (path === "/api/session") {
+      return Response.json({ error: "cloud_runtime_unreachable", message: "The Cloud runtime is unreachable." }, { status: 503 });
+    }
+    if (path === "/api/event") {
+      return Response.json({ error: "cloud_runtime_failed", message: "The Cloud runtime could not start.", retryable: true }, { status: 503 });
+    }
+    if (path === "/api/info") return Response.json({ data: { version: "v2" } });
+    throw new Error("Unexpected engine route.");
+  });
+  const dispose = registerCloudEngine(registration);
+  try {
+    const client = createClientV2(baseUrl, undefined, {});
+    const models = client.provider.list();
+    await expect(models).rejects.toBeInstanceOf(DenApiError);
+    await expect(models).rejects.toMatchObject({ status: 409, code: "no_models_available", message: "No models are available.", retryable: false });
+    await expect(client.app.agents()).rejects.toMatchObject({ status: 503, code: "cloud_engine_request_failed", message: "The Cloud engine could not complete the request." });
+    const sessions = client.session.list();
+    await expect(sessions).rejects.toMatchObject({ status: 503, code: "cloud_runtime_unreachable", message: "The Cloud runtime is unreachable." });
+    await expect(sessions).rejects.not.toHaveProperty("retryable");
+    await expect(client.event.subscribe()).rejects.toMatchObject({ status: 503, code: "cloud_runtime_failed", message: "The Cloud runtime could not start.", retryable: true });
+    expect(fetchSpy).toHaveBeenCalledTimes(5); // Session listing also probes archive support when no Den client is registered.
+  } finally {
+    dispose();
+    fetchSpy.mockRestore();
+  }
+});
+
+test("an empty Cloud model list succeeds without fetching defaults or retrying", async () => {
+  const fetchSpy = spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({ data: [] }));
+  const dispose = registerCloudEngine(registration);
+  try {
+    const client = createClientV2(baseUrl, undefined, {});
+    expect((await client.provider.list()).data).toEqual({ all: [], connected: [], default: {} });
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+  } finally {
+    dispose();
+    fetchSpy.mockRestore();
+  }
+});
+
+test("the stream lifecycle backs off after Cloud HTTP failures and resets after connection", async () => {
+  jest.useFakeTimers();
+  const fetchSpy = spyOn(globalThis, "fetch").mockImplementation(async () =>
+    Response.json({ error: "cloud_runtime_unreachable", retryable: true }, { status: 503 }));
+  const dispose = registerCloudEngine(registration);
+  const client = createClientV2(baseUrl, undefined, {});
+  let reconnecting = Promise.withResolvers<void>();
+  const lifecycle = startSyncStreamLifecycle({
+    subscribe: async (signal) => (await client.event.subscribe(undefined, { signal })).stream,
+    onEvent: () => {},
+    onPhaseChange: (phase) => { if (phase === "reconnecting") reconnecting.resolve(); },
+  });
+  try {
+    await reconnecting.promise;
+    for (const [index, delay] of [1_000, 2_000, 4_000, 8_000, 10_000, 10_000].entries()) {
+      jest.advanceTimersByTime(delay - 1);
+      expect(fetchSpy).toHaveBeenCalledTimes(index + 1);
+      reconnecting = Promise.withResolvers<void>();
+      jest.advanceTimersByTime(1);
+      await reconnecting.promise;
+    }
+    fetchSpy.mockImplementationOnce(async () => new Response("", { headers: { "content-type": "text/event-stream" } }));
+    reconnecting = Promise.withResolvers<void>();
+    jest.advanceTimersByTime(10_000);
+    await reconnecting.promise;
+    jest.advanceTimersByTime(999);
+    expect(fetchSpy).toHaveBeenCalledTimes(8);
+    reconnecting = Promise.withResolvers<void>();
+    jest.advanceTimersByTime(1);
+    await reconnecting.promise;
+    expect(fetchSpy).toHaveBeenCalledTimes(9);
+  } finally {
+    lifecycle.dispose();
+    dispose();
+    fetchSpy.mockRestore();
+    jest.useRealTimers();
   }
 });
 

@@ -5,7 +5,7 @@ import { chatChangePlugin, createLiveReplies } from "./changes.mjs"
 import { createConversationStore } from "./conversations.mjs"
 import { durableContextPlugin } from "./durable-context.mjs"
 import { createDelegation } from "./delegation.mjs"
-import { loadModelCatalog, modelOptions, nativeModel } from "./model.mjs"
+import { catalogUnavailable, loadModelCatalog, modelOptions, nativeModel } from "./model.mjs"
 import { scheduleDrain } from "./queue-alarm.mjs"
 import { createRunStore } from "./runs.mjs"
 import { skillPlugin } from "./skills.mjs"
@@ -14,31 +14,18 @@ import { computerPlugin } from "./tools.mjs"
 const ownerKey = "cloud-chat:owner"
 const interruptedPrefix = "cloud-chat:interrupted:"
 const ownerPattern = /^[a-zA-Z0-9_-]{1,128}:[a-zA-Z0-9_-]{1,128}$/
+const catalogRetryMs = 15_000
+const catalogKey = owner => `cloud-chat:host-models:${owner}`
 
 export function isChatOwner(owner) {
   return typeof owner === "string" && ownerPattern.test(owner)
 }
 
-async function hostCatalog(storage, env, owner) {
-  if (env.OPENWORK_CHAT_CATALOG !== "1") return undefined
-  const key = `cloud-chat:host-models:${owner}`
-  let catalog
-  try {
-    catalog = await loadModelCatalog(env, owner)
-  } catch (cause) {
-    // History must survive an unavailable catalog. These IDs describe the engine's
-    // storage, not grants: Den checks current access on every inference request.
-    const saved = await storage.get(key)
-    if (!saved) throw cause
-    return { modelId: saved.modelId, models: saved.models.map(model => ({ ...model, name: model.name ?? model.id })) }
-  }
-  if (catalog) {
-    const snapshot = JSON.stringify(catalog).length < 110_000
-      ? catalog
-      : { modelId: catalog.modelId, models: catalog.models.map(({ id, protocol }) => ({ id, protocol })) }
-    if (JSON.stringify(snapshot).length < 110_000) await storage.put(key, snapshot)
-  }
-  return catalog
+async function saveCatalog(storage, owner, catalog) {
+  const snapshot = JSON.stringify(catalog).length < 110_000
+    ? catalog
+    : { modelId: catalog.modelId, models: catalog.models.map(({ id, protocol }) => ({ id, protocol })) }
+  if (JSON.stringify(snapshot).length < 110_000) await storage.put(catalogKey(owner), snapshot)
 }
 
 async function waitForModel(host, model) {
@@ -71,11 +58,12 @@ async function waitForModel(host, model) {
   }
 }
 
-// Retain exactly one SDK host per durable storage actor. HTTP frontends do not
-// own native session state or start a new SDK instance for individual requests.
+// The durable storage actor owns native session state and its SDK host.
 export class DurableChat {
   #ready
   #modelsReady
+  #catalogRetry
+  #retryCatalogAt = 0
   #locks = new Map()
 
   constructor(ctx, env, { engineStorage = ctx.storage, settled } = {}) {
@@ -97,20 +85,15 @@ export class DurableChat {
       const conversations = createConversationStore(storage, resolved)
       const runs = createRunStore(storage, resolved, scheduleDrain)
       const live = createLiveReplies()
-      const catalog = await hostCatalog(storage, this.env, resolved)
-      const delegation = createDelegation(bindings, {
-        storage,
-        maxDepth: this.env.OPENWORK_CHAT_DELEGATION_DEPTH,
-        maxConcurrent: this.env.OPENWORK_CHAT_DELEGATION_CONCURRENCY,
+      this.#retryCatalogAt = Date.now() + catalogRetryMs
+      let catalogError
+      const catalog = await loadModelCatalog(this.env, resolved).catch(async cause => {
+        catalogError = cause
+        // Snapshot IDs describe engine storage, not grants. Den still authorizes inference.
+        const saved = await storage.get(catalogKey(resolved))
+        return saved ? { modelId: saved.modelId, models: saved.models.map(model => ({ ...model, name: model.name ?? model.id })) } : null
       })
-      const plugins = [computerPlugin(bindings, runs, {
-        descriptors: this.env.OPENWORK_CHAT_DEN_URL ? connectorDescriptors(this.env, resolved, storage) : [],
-        assertApproval: assertCloudConnectorPermission,
-        codeMode: { wasm: globalThis[Symbol.for("openwork.cell.wasm.OPENWORK_CHAT_SCRIPT_VM")], storage },
-        delegation,
-      })]
-      plugins.push(chatChangePlugin(this.env, resolved, live, this.settled, delegation.rootOf))
-      if (catalog) plugins.push(skillPlugin(this.env, resolved), durableContextPlugin())
+      if (catalog && !catalogError) await saveCatalog(storage, resolved, catalog)
       if (storage.sql.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'session_v2'").toArray().length) {
         const claims = storage.sql.exec("SELECT id FROM session_v2 WHERE time_suspended IS NOT NULL AND parent_id IS NULL").toArray()
         for (const { id } of claims) {
@@ -119,11 +102,8 @@ export class DurableChat {
           storage.sql.exec("UPDATE session_v2 SET time_suspended = NULL, resume_attempts = 0 WHERE id = ?", id)
         }
       }
-      const options = modelOptions(this.env, resolved, catalog)
-      const config = { ...options.config, experimental: { subagent_depth: delegation.depthLimit } }
-      const host = await OpenCodeWorkerd.create({ ...options, config, storage: this.engineStorage, plugins })
-      await delegation.attachHost(host)
-      return { owner: resolved, bindings, conversations, runs, host, catalog, live, delegation }
+      const cell = { owner: resolved, bindings, conversations, runs, live, catalog, catalogError: catalog === null ? catalogError : undefined }
+      return Object.assign(cell, await this.#startHost(cell, catalog))
     }).then(cell => {
       if (!cell) this.#ready = undefined
       return cell
@@ -134,11 +114,70 @@ export class DurableChat {
     return this.#ready
   }
 
+  async #startHost({ owner, bindings, runs, live }, catalog) {
+    const storage = this.ctx.storage
+    const delegation = createDelegation(bindings, {
+      storage,
+      maxDepth: this.env.OPENWORK_CHAT_DELEGATION_DEPTH,
+      maxConcurrent: this.env.OPENWORK_CHAT_DELEGATION_CONCURRENCY,
+    })
+    const plugins = [computerPlugin(bindings, runs, {
+      descriptors: this.env.OPENWORK_CHAT_DEN_URL ? connectorDescriptors(this.env, owner, storage) : [],
+      assertApproval: assertCloudConnectorPermission,
+      codeMode: { wasm: globalThis[Symbol.for("openwork.cell.wasm.OPENWORK_CHAT_SCRIPT_VM")], storage },
+      delegation,
+    }), chatChangePlugin(this.env, owner, live, this.settled, delegation.rootOf)]
+    if (catalog) plugins.push(skillPlugin(this.env, owner), durableContextPlugin())
+    const options = modelOptions(this.env, owner, catalog)
+    const config = { ...options.config, experimental: { subagent_depth: delegation.depthLimit } }
+    const host = await OpenCodeWorkerd.create({ ...options, config, storage: this.engineStorage, plugins })
+    try {
+      await delegation.attachHost(host)
+      return { host, delegation }
+    } catch (cause) {
+      await host.close()
+      throw cause
+    }
+  }
+
+  async #refreshCatalog(cell) {
+    if (cell.catalog !== null) return
+    if (this.#catalogRetry) return this.#catalogRetry
+    if (Date.now() < this.#retryCatalogAt) return
+    this.#retryCatalogAt = Date.now() + catalogRetryMs
+    this.#catalogRetry = (async () => {
+      let catalog
+      try {
+        catalog = await loadModelCatalog(this.env, cell.owner)
+      } catch (cause) {
+        cell.catalogError = cause
+        return
+      }
+      await this.ctx.blockConcurrencyWhile(async () => {
+        // Workerd's inline provider configuration is fixed at boot. Replace the
+        // providerless runtime, not its storage or the cell's conversation state.
+        await cell.host.close()
+        try {
+          const engine = await this.#startHost(cell, catalog)
+          Object.assign(cell, engine, { catalog, catalogError: undefined })
+        } catch {
+          cell.catalogError = catalogUnavailable()
+          Object.assign(cell, await this.#startHost(cell, null))
+          return
+        }
+        await saveCatalog(this.ctx.storage, cell.owner, catalog)
+      })
+    })().finally(() => { this.#catalogRetry = undefined })
+    await this.#catalogRetry
+  }
+
   async get(owner) {
     if (!isChatOwner(owner)) return null
     // A fetch can overlap an alarm that found this cell had never been used.
     const cell = await this.#initialize(owner) ?? await this.#initialize(owner)
-    return cell?.owner === owner ? cell : null
+    if (cell?.owner !== owner) return null
+    await this.#refreshCatalog(cell)
+    return cell
   }
 
   async ensureModels({ host, catalog }) {

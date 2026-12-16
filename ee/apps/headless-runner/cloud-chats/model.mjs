@@ -80,42 +80,67 @@ function validModelId(id) {
     id !== "prototype" && !Object.hasOwn(Object.prototype, id)
 }
 
-function checkedCatalog(catalog) {
-  const invalid = () => new Error("Invalid Cloud chat model catalog")
-  if (!Array.isArray(catalog?.models)) throw invalid()
-  const ids = new Set()
-  const models = catalog.models.map(model => {
-    const { id, name, protocol, provider, limit, capabilities, variants } = model ?? {}
-    if (!isRecord(model) || !validModelId(id) || ids.has(id) || typeof name !== "string" || !name.trim() ||
-        !transports.has(protocol) || (provider !== undefined && typeof provider !== "string")) throw invalid()
-    const limits = optionalFacts(limit, ["context", "output"], (_, tokens) => Number.isInteger(tokens) && tokens > 0 && tokens <= maxTokens, invalid)
-    const flags = optionalFacts(capabilities, capabilityKeys, validCapability, invalid)
-    const choices = checkedVariants(variants, protocol, invalid)
-    if (flags.reasoning === false && choices?.length) throw invalid()
-    ids.add(id)
-    return {
-      id, name, protocol, ...(provider === undefined ? {} : { provider }),
-      ...(limit === undefined ? {} : { limit: limits }),
-      ...(capabilities === undefined ? {} : { capabilities: flags }),
-      ...(choices === undefined ? {} : { variants: choices }),
-    }
+export function catalogUnavailable() {
+  return Object.assign(new Error("Cloud chat models are temporarily unavailable. Try again shortly."), {
+    code: "cloud_catalog_unavailable", status: 503, retryable: true,
   })
-  if (!ids.has(catalog.modelId)) throw invalid()
-  return { modelId: catalog.modelId, models }
+}
+
+function noModels() {
+  return Object.assign(new Error("No models are available for Cloud chats."), {
+    code: "no_models_available", status: 409, retryable: false,
+  })
+}
+
+function checkedCatalog(catalog) {
+  const invalid = () => new Error("Invalid Cloud chat model entry")
+  if (!Array.isArray(catalog?.models)) throw catalogUnavailable()
+  const ids = new Set()
+  const models = []
+  for (const model of catalog.models) {
+    if (!isRecord(model)) continue
+    const { id, name, protocol, provider, limit, capabilities, variants } = model
+    if (!validModelId(id) || ids.has(id) || typeof name !== "string" || !name.trim() ||
+        !transports.has(protocol) || (provider !== undefined && typeof provider !== "string")) continue
+    try {
+      const limits = optionalFacts(limit, ["context", "output"], (_, tokens) => Number.isInteger(tokens) && tokens > 0 && tokens <= maxTokens, invalid)
+      const flags = optionalFacts(capabilities, capabilityKeys, validCapability, invalid)
+      const choices = checkedVariants(variants, protocol, invalid)
+      if (flags.reasoning === false && choices?.length) continue
+      ids.add(id)
+      models.push({
+        id, name, protocol, ...(provider === undefined ? {} : { provider }),
+        ...(limit === undefined ? {} : { limit: limits }),
+        ...(capabilities === undefined ? {} : { capabilities: flags }),
+        ...(choices === undefined ? {} : { variants: choices }),
+      })
+    } catch {
+      continue
+    }
+  }
+  if (!models.length) throw noModels()
+  return { modelId: ids.has(catalog.modelId) ? catalog.modelId : models[0].id, models }
 }
 
 export async function loadModelCatalog(env, owner) {
   if (!usesCatalog(env)) return undefined
-  const { baseURL, headers } = denRoute(env, owner)
-  const response = await globalThis.fetch(`${baseURL}/catalog`, {
-    method: "GET", headers: { ...headers, accept: "application/json" },
-    redirect: "manual", signal: AbortSignal.timeout(8_000),
-  })
-  if (!response.ok) {
-    await response.body?.cancel()
-    throw new Error("Cloud chat model catalog is unavailable")
+  let payload
+  let status
+  try {
+    const { baseURL, headers } = denRoute(env, owner)
+    const response = await globalThis.fetch(`${baseURL}/catalog`, {
+      method: "GET", headers: { ...headers, accept: "application/json" },
+      redirect: "manual", signal: AbortSignal.timeout(8_000),
+    })
+    status = response.status
+    if (status === 200 || status === 409) payload = await response.json()
+    else await response.body?.cancel()
+  } catch {
+    throw catalogUnavailable()
   }
-  return checkedCatalog(await response.json().catch(() => null))
+  if (status === 409 && payload?.error === "no_models_available") throw noModels()
+  if (status !== 200) throw catalogUnavailable()
+  return checkedCatalog(payload)
 }
 
 export function nativeModel(env, catalog, modelId) {
@@ -149,6 +174,11 @@ function modelRoute(env, owner) {
 
 export function modelOptions(env, owner, catalog) {
   if (env.OPENWORK_CHAT_MODEL_URL !== undefined && catalog !== undefined) throw new Error("A local Cloud chat model cannot use the Den catalog")
+  if (catalog === null) return {
+    config: { providers: {}, policies: [{ action: "provider.use", resource: "*", effect: "deny" }] },
+    models: { snapshot: false, fetch: false },
+    fetch: async () => new Response(null, { status: 403 }),
+  }
   if (catalog === undefined && (usesCatalog(env) || !env.OPENWORK_CHAT_MODEL_ID?.trim())) throw new Error("Cloud chat model configuration is incomplete")
   if (catalog !== undefined) catalog = checkedCatalog(catalog)
   const { providerID, id } = nativeModel(env, catalog)
