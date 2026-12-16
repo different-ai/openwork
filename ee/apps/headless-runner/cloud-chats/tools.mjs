@@ -6,7 +6,7 @@ import { askBeforeScript, codeModeTool } from "./code-mode.mjs"
 import { delegationOutput, isNativeDelegationTool } from "./delegation.mjs"
 
 const descriptions = {
-  shell: "Run a shell command in an absolute working folder shared by this chat's selected computer.",
+  shell: "Run a shell command in an absolute working folder shared by this chat's selected computer. For a public GitHub repo use git clone --depth 1 over HTTPS into a new directory, with timeoutMs 120000. On a minimal Alpine sandbox without Git, install it there with apk add --no-cache git ca-certificates first. Verify the checkout; never replace an existing directory.",
   read: "Read text at an absolute path shared by this chat's selected computer. Offset is one-based.",
   write: "Replace or create a text file at an absolute writable path shared by this chat's selected computer.",
   edit: "Replace exact text at an absolute writable path shared by this chat's selected computer.",

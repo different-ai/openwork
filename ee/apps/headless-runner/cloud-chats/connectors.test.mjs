@@ -4,6 +4,7 @@ import { registerHooks } from "node:module"
 import { delimiter, join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { test } from "node:test"
+import { createToolRegistry } from "./tool-registry.mjs"
 
 const hook = registerHooks({ resolve(specifier, context, nextResolve) {
   try {
@@ -27,6 +28,26 @@ const env = { OPENWORK_CHAT_DEN_URL: "http://127.0.0.1:1234", OPENWORK_CHAT_DEN_
 const owner = "org_unit:usr_unit"
 const context = { sessionID: "ses_unit", messageID: "msg_unit", id: "call_unit", agent: "build", signal: new AbortController().signal }
 const args = { name: "mcp:emc_unit:list_issues", schemaDigest: `sha256:${"0".repeat(64)}`, arguments: { limit: 1 } }
+
+test("repository discovery respects Auto and Ask, and never retries a provider approval refusal", async () => {
+  for (const mode of ["auto", "ask"]) {
+    let prompts = 0, calls = 0
+    const descriptors = connectorDescriptors(env, owner, undefined, async (_url, init) => {
+      calls++
+      if (JSON.parse(init.body).action === "search") return Response.json({ matches: [] })
+      if (calls === 7) return Response.json({ error: "needs_approval" }, { status: 403 })
+      return Response.json({ text: "repository", truncated: false })
+    })
+    const registry = createToolRegistry({ descriptors, bindings: { approval: async () => mode },
+      permission: { async assert() { prompts++ } } })
+    const run = (name, input) => registry.run(name, input, { ...context, rootID: context.sessionID, origin: "model", callID: `call_${calls}` })
+    for (const query of ["repo", "repository", "github", "archive", "download"]) await run("cloud_connector_search", { query })
+    await run("cloud_connector_read", args)
+    await assert.rejects(run("cloud_connector_read", args), /separate approval/)
+    assert.equal(prompts, mode === "auto" ? 0 : 7)
+    assert.equal(calls, 7)
+  }
+})
 
 async function setup(config, fetcher, approve, storage) {
   const tools = new Map()

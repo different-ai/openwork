@@ -87,7 +87,7 @@ export function createIncomingSandbox(config: ServerConfig, deps: {
           const image = await prepareSandboxGuestImage(await loadSandboxImageSdk());
           const adapter = "@openwork/sandbox-microsandbox";
           const { createMicrosandboxProvider }: typeof import("@openwork/sandbox-microsandbox") = await import(adapter);
-          provider = createMicrosandboxProvider({ image, mounts, network: { egress: "none" } });
+          provider = createMicrosandboxProvider({ image, mounts, network: { egress: workspaceKey ? "all" : "none" } });
         }
         step = "start";
         signal.throwIfAborted();

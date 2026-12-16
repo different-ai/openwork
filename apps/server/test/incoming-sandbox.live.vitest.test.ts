@@ -10,6 +10,22 @@ import { loadSandboxImageSdk, sandboxImagePin } from "../src/packaged-sandbox-as
 import { computersFixture } from "./fixtures/computers.js";
 import { fakeIncomingDen, incomingAssignment, incomingCredential } from "./fixtures/incoming-computers.js";
 
+test.skipIf(process.env.MICROSANDBOX_LIVE !== "1" || process.env.OPENWORK_LIVE_GITHUB !== "1")("create a file, then download the public repo in the same Cloud chat sandbox", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "incoming-repository-")));
+  const sandbox = createIncomingSandbox(computersFixture(root), { admit: async () => true });
+  const run = (call: ComputerToolCall) => sandbox.run(call, [], new AbortController().signal, "a".repeat(64));
+  const shell = (command: string) => run({ tool: "shell", input: { cwd: "/shared", command, timeoutMs: 120_000 } });
+  try {
+    const path = "/shared/untitled.md";
+    await run({ tool: "write", input: { path, content: "first turn" } });
+    expect((await shell("command -v git || apk add --no-cache git ca-certificates")).metadata.exitCode).toBe(0);
+    expect((await shell("git clone --depth 1 https://github.com/different-ai/openwork.git openwork")).metadata.exitCode).toBe(0);
+    expect((await shell("test -s openwork/README.md && git -C openwork rev-parse --verify HEAD")).metadata.exitCode).toBe(0);
+    expect((await run({ tool: "read", input: { path } })).content[0]?.text).toContain("first turn");
+    expect((await shell("wget -T 15 -q -O - https://example.org")).content[0]?.text).toContain("Example Domain");
+  } finally { await sandbox.close(); await rm(root, { recursive: true, force: true }); }
+}, 180_000);
+
 test.skipIf(process.env.MICROSANDBOX_LIVE !== "1")("Cloud workspace survives sandbox replacement without mounting personal folders or another account's files", async () => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "incoming-workspace-")));
   const sandbox = createIncomingSandbox(computersFixture(root), { admit: async () => true });
