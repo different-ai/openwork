@@ -35,6 +35,8 @@ export type AiSettingsViewProps = {
   onOpenClaudeAgent?: () => void | Promise<void>;
   busy: boolean;
   runtimeWorkspaceId?: string | null;
+  onAddAccount?: (providerId: string) => void;
+  onChangeAccount?: (providerId: string, credentialID: string, label?: string) => Promise<void>;
   onReplaceProviderKey?: (providerId: string, account?: ProviderAccount) => void | Promise<void>;
   providerAuthBusy: boolean;
   providerStatusLabel: string;
@@ -161,7 +163,8 @@ export function AiSettingsView(props: AiSettingsViewProps) {
   const needsCredentialRecovery = (providerId: string) => (providerHealth(providerId) === "rejected"
     || !!local.find(provider => provider.id === providerId)?.accounts?.[0]?.needsAuth)
     && props.localProviderStates?.get(providerId) !== "managed_by_organization"
-    && props.localProviderStates?.get(providerId) !== "not_on_engine";
+    && (props.localProviderStates?.get(providerId) !== "not_on_engine"
+      || !!local.find(provider => provider.id === providerId)?.accounts?.length);
 
   return <LayoutStack>
     {removing && <DisconnectProviderDialog settings={props} removing={removing} onClose={() => setRemoving(null)} />}
@@ -226,7 +229,7 @@ export function AiSettingsView(props: AiSettingsViewProps) {
           name={provider.name}
           status={needsCredentialRecovery(provider.id) && provider.accounts?.[0]?.method === "oauth"
             ? <ProviderStatus tone="attention">Sign in again</ProviderStatus>
-            : <LocalProviderStatus state={props.localProviderStates?.get(provider.id)} organizationName={props.organizationName} credentialHealth={providerHealth(provider.id)} />}
+            : <LocalProviderStatus state={provider.accounts?.length && props.localProviderStates?.get(provider.id) === "not_on_engine" ? undefined : props.localProviderStates?.get(provider.id)} organizationName={props.organizationName} credentialHealth={providerHealth(provider.id)} />}
           meta={<ProviderMeta id={cleanProviderSlug(provider.id)} parts={[provider.accounts?.[0] ? accountMethod(provider.id, provider.accounts[0]) : deviceSourceLabel(provider.source), shareState(provider.id) === "shared" ? `also available from ${organizationLabel}` : props.organizationProviderIds?.has(provider.id) ? `also available from ${organizationLabel}` : null, needsCredentialRecovery(provider.id) && !provider.accounts?.length && provider.source === "env" ? "Update the environment credential, then restart the workspace." : null]} />}
           actions={needsCredentialRecovery(provider.id) && !provider.accounts?.length && provider.source === "env"
             ? <span className="text-xs text-muted-foreground" title="Update the environment credential, then restart the workspace.">Update environment</span>

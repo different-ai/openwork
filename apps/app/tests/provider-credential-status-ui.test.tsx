@@ -157,3 +157,15 @@ test("the account picker keeps only connection metadata in engine order", async 
   expect(disconnectError(403)).toContain("workspace owner");
   expect(disconnectError(503)).toContain("reach");
 });
+
+test("a native sign-in takes precedence over a skipped legacy sign-in, never over policy", () => {
+  const render = (state: "not_on_engine" | "managed_by_organization") => renderToStaticMarkup(
+    <AiSettingsView {...localView} audience localProviderStates={new Map([["openai", state]])}
+      connectedProviders={[{ id: "openai", name: "OpenAI", accounts: [
+        { id: "active", label: "Personal", method: "oauth", needsAuth: false },
+        { id: "other", label: "Work", method: "key", needsAuth: false },
+      ] }]} />,
+  );
+  expect(render("not_on_engine")).toContain("Personal · ChatGPT · 2 accounts");
+  expect(render("managed_by_organization")).not.toContain("Personal · ChatGPT");
+});

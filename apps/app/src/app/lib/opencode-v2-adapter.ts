@@ -3829,6 +3829,10 @@ export function createClientV2(
       mutation(integrationRequest("DELETE", attemptPath(ref), undefined, options)),
     replaceKey: ({ key, answer, ...ref }: AccountRef & FormInput & { key: string }, options?: RequestOptions) =>
       mutation(integrationRequest("POST", accountPath(ref) + "/replace", { key, answer }, options)),
+    activateAccount: (ref: AccountRef, options?: RequestOptions) =>
+      mutation(integrationRequest("POST", accountPath(ref) + "/activate", undefined, options)),
+    renameAccount: ({ label, ...ref }: AccountRef & { label: string }, options?: RequestOptions) =>
+      mutation(integrationRequest("PATCH", accountPath(ref), { label }, options)),
     removeAccount: (ref: AccountRef, options?: RequestOptions) =>
       mutation(integrationRequest("DELETE", accountPath(ref), undefined, options)),
     disconnect: (ref: IntegrationRef, options?: RequestOptions) =>

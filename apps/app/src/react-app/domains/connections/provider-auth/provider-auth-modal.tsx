@@ -254,6 +254,10 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
           return Boolean(method.methodID) || !isOpenAiHeadlessMethod(method);
         });
         if (entryMethods.length === 0) return [];
+        if (id === "openai") {
+          entryMethods.sort((left, right) =>
+            Number(right.methodID === "chatgpt-token-sharing") - Number(left.methodID === "chatgpt-token-sharing"));
+        }
         return [{
           id,
           name: formatProviderName(id, provider?.name),
@@ -731,7 +735,6 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
   };
 
   const handleBack = () => {
-    if (props.replacing !== undefined) { handleClose(); return; }
     abandonAttempt();
     if (resolvedView === "oauth-code" || resolvedView === "oauth-auto") {
       if ((selectedEntry?.methods.length ?? 0) > 1) {
@@ -906,7 +909,7 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
     );
   };
 
-  if (props.renderPicker && props.open && resolvedView === "list") {
+  if (props.replacing === undefined && props.renderPicker && props.open && resolvedView === "list") {
     return props.renderPicker({
       personal: entries, error: errorMessage ?? null, onClose: handleClose, onConnected: props.onConnected,
       onPersonal: id => {
@@ -927,14 +930,16 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
         initialFocus={() => isMobile ? titleRef.current : searchInputRef.current ?? titleRef.current}
         className="flex max-h-[min(680px,calc(100dvh-2rem))] min-h-0 w-[calc(100vw-2rem)] max-w-[34rem] flex-col overflow-hidden sm:max-w-[34rem]">
         <DialogHeader className="pr-8">
-          <DialogTitle ref={titleRef} tabIndex={-1}>{props.renderPicker ? "Add provider just for me" : "Connect a provider"}</DialogTitle>
-          {!props.renderPicker ? <DialogDescription className="text-pretty">
+          <DialogTitle ref={titleRef} tabIndex={-1}>{props.replacing !== undefined ? "Replace API key" : props.renderPicker ? "Add provider just for me" : "Connect a provider"}</DialogTitle>
+          {props.replacing === undefined && !props.renderPicker ? <DialogDescription className="text-pretty">
             Connects a provider on this device only.{props.organizationName ? ` Providers from ${props.organizationName} are already included and managed in Den.` : ""}
           </DialogDescription> : null}
         </DialogHeader>
 
         <div className="flex min-h-0 flex-1 flex-col gap-4">
-          {errorMessage ? (
+          {props.replacing !== undefined && entries.length === 0 && !errorMessage && !props.loading ? (
+            <p role="alert">This key is no longer available. Close this window and choose the account again.</p>
+          ) : errorMessage ? (
             <div className="rounded-xl border border-red-7/30 bg-red-1/40 px-3 py-2 text-xs text-red-11">
               {errorMessage}
             </div>
@@ -946,7 +951,7 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
 
           {!props.loading ? (
             <div className="-mr-1 min-h-0 flex-1 space-y-2 overflow-y-auto pr-1">
-              {resolvedView === "list" ? (
+              {resolvedView === "list" && props.replacing === undefined ? (
                 <div className="space-y-4" role="presentation" onKeyDown={handleListKeyDown}>
                   <div className="sticky top-0 z-10 bg-background pb-1">
                     <Search size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" aria-hidden />
@@ -1305,7 +1310,7 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
             {props.submitting ? submittingLabel() : null}
           </div>
           <div className="flex w-full items-center gap-2">
-            {(resolvedView === "api" || resolvedView === "fields" || resolvedView === "external") && selectedEntry ? (
+            {props.replacing === undefined && (resolvedView === "api" || resolvedView === "fields" || resolvedView === "external") && selectedEntry ? (
               <Button variant="outline" onClick={handleBack} disabled={actionDisabled || (resolvedView === "external" && (claudeChecking || claudeSigningIn))}>
                 <ChevronLeft className="size-4" />
                 Back

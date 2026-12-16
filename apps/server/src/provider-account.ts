@@ -1,7 +1,7 @@
 import { ApiError } from "./errors.js";
 import { ORGANIZATION_PROVIDER_ID } from "./organization-provider-gate.js";
 
-type Account = { id: string; method: "key" | "oauth" };
+type Account = { id: string; label?: string; method: "key" | "oauth" };
 type Input = {
   provider: string;
   account: string;
@@ -34,7 +34,7 @@ export async function changeProviderAccount({ provider, account, action, request
       if (!record(item)) throw changed();
       if (item.type !== "credential" || (item.method !== "key" && item.method !== "oauth")) continue;
       if (typeof item.id !== "string" || !item.id) throw changed();
-      list.push({ id: item.id, method: item.method });
+      list.push({ id: item.id, method: item.method, label: typeof item.label === "string" ? item.label : undefined });
     }
     return list;
   };
@@ -52,7 +52,19 @@ export async function changeProviderAccount({ provider, account, action, request
   };
 
   if (action === "remove" && request.method === "DELETE") return remove();
+  if (action === "activate" && request.method === "POST") {
+    const result = await send(credential + "/activate", "POST");
+    if (!result.ok || (await accounts())[0]?.id !== account) throw changed();
+    return done();
+  }
   const body: unknown = await request.json().catch(() => null);
+  if (action === "rename" && request.method === "PATCH" && record(body) && Object.keys(body).length === 1
+    && typeof body.label === "string" && body.label.trim() && body.label.length <= 64) {
+    const label = body.label.trim();
+    const result = await send(credential, "PATCH", { label });
+    if (!result.ok || (await accounts()).find(item => item.id === account)?.label !== label) throw changed();
+    return done();
+  }
   if (action === "replace" && request.method === "POST" && selected.method === "key" && record(body)
     && typeof body.key === "string" && body.key.trim() && (body.answer === undefined || record(body.answer))) {
     if (selected !== before[0]) throw changed();
