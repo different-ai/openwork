@@ -488,7 +488,7 @@ export function registerOrgCoreRoutes<T extends { Variables: OrgRouteVariables }
       tags: ["Invitations"],
       security: [{ bearerAuth: [] }],
       summary: "Accept organization invitation",
-      description: "Accepts an organization invitation for the current signed-in user and switches their active organization to the accepted workspace.",
+      description: "Accepts an organization invitation for the current signed-in user and switches their active organization to the accepted workspace. Pass the token from the invitation link. An invitation ID is accepted only when the account has verified the invited email address.",
       responses: {
         200: jsonResponse("Invitation accepted successfully.", invitationAcceptedResponseSchema),
         400: jsonResponse("The invitation acceptance request body was invalid.", invalidRequestSchema),
@@ -524,6 +524,7 @@ export function registerOrgCoreRoutes<T extends { Variables: OrgRouteVariables }
       accepted = await acceptInvitationForUser({
         userId: normalizeDenTypeId("user", user.id),
         email,
+        emailVerified: user.emailVerified === true,
         invitationId: input.id,
         beforeEffect: async (invitation) => {
           const attribution = auditSessionUserAttribution(user.id)
@@ -729,7 +730,7 @@ export function registerOrgCoreRoutes<T extends { Variables: OrgRouteVariables }
       "x-mcp": true,
       tags: ["Organizations"],
       summary: "Get active organization",
-      description: "Returns the active organization from the current session, including its owner, the current member record, and their team memberships.",
+      description: "Returns the active organization from the current session, including its owner, the current member record, and their team memberships. Invitations are listed only for callers with the Invite people permission; pending people still appear in members.",
       responses: {
         200: jsonResponse("Organization context returned successfully.", organizationContextResponseSchema),
         401: jsonResponse("The caller must be signed in to load organization context.", unauthorizedSchema),
@@ -773,9 +774,13 @@ export function registerOrgCoreRoutes<T extends { Variables: OrgRouteVariables }
         ? await isAdminRouteUserId(payload.currentMember.userId).catch(() => false) : false
       const showSizes = mapEnabled && memberPermissions.keys.has("computers.view") && (features.adminComputerSetup || features.computerGrants)
 
+      const managesInvitations = memberPermissions.keys.has("invitations.manage")
+
       return c.json({
         ...payload,
         ...directory,
+        members: managesInvitations ? directory.members : directory.members.map((member) => ({ ...member, inviteId: null })),
+        invitations: managesInvitations ? directory.invitations : [],
         currentMember: {
           ...payload.currentMember,
           permissions: sortedPermissionKeys(memberPermissions.keys),

@@ -34,13 +34,14 @@ linkTest("an owner copies a pending invite's link, and a plain member cannot rea
     expect(works).toBe(true);
   });
 
-  await step("a plain member's view of the workspace carries no join tokens", async () => {
+  await step("a plain member sees who is pending, without the invitation or its token", async () => {
     const asTeammate = await probe.api(teammate, "/v1/org", scoped);
     expect(asTeammate.response.ok, asTeammate.text).toBe(true);
-    const pendingRows = invitationsFor(record(asTeammate.body), invitation.email);
-    const leaked = asTeammate.text.includes(invitation.token) || pendingRows.some((row) => "inviteToken" in row);
-    evidence.recordAssertionEvidence("the member list still shows the invitation, without its token", `invitations listed for the pending email=${pendingRows.length}; token in the response=${leaked}`, pendingRows.length === 1 && !leaked);
-    expect(pendingRows).toHaveLength(1);
+    const org = record(asTeammate.body);
+    const pendingRows = rows(org.members).filter((member) => record(member.user).email === invitation.email);
+    const leaked = asTeammate.text.includes(invitation.token) || asTeammate.text.includes(invitation.id) || invitationsFor(org, invitation.email).length > 0;
+    evidence.recordAssertionEvidence("the member list shows the pending person, without the invitation", `members listed for the pending email=${pendingRows.length}; invitation id or token in the response=${leaked}`, pendingRows.length === 1 && !leaked);
+    expect(pendingRows).toEqual([expect.objectContaining({ joinedAt: null })]);
     expect(leaked).toBe(false);
   });
 

@@ -6,7 +6,7 @@ import { cache } from "./cache.js"
 import { db } from "./db.js"
 import { sessionTokenMatches } from "./session-token.js"
 import { env } from "./env.js"
-import { ensureSingletonOrganizationForUser, setSessionActiveOrganization } from "./orgs.js"
+import { ensureSingletonOrganizationForUser, setSessionActiveOrganization, singletonHasActiveOwner } from "./orgs.js"
 
 export const INITIAL_ADMIN_BOOTSTRAP_GRANT_PREFIX = "ow_bootstrap_"
 const INITIAL_ADMIN_BOOTSTRAP_GRANT_TTL_MS = 10 * 60 * 1000
@@ -71,6 +71,12 @@ export async function getInitialAdminBootstrapAvailability(): Promise<InitialAdm
     return { status: "unavailable", reason: config.reason }
   }
   return { status: "available", reason: "ready" }
+}
+
+export async function isFirstOwnerWithoutSetupCode(email: string) {
+  return env.singleOrg.ownerEmails.includes(normalizeInitialAdminBootstrapEmail(email))
+    && (await getInitialAdminBootstrapAvailability()).status !== "available"
+    && !(await singletonHasActiveOwner())
 }
 
 function signGrantPayload(payload: string) {
