@@ -45,17 +45,18 @@ export function TrueFoundrySyncFeedback({ status, notice }: { status: GatewayTru
   const coverage = status?.pricingCoverage?.filter(({ modelId }) => selected.has(modelId));
   const priced = coverage?.filter((entry) => entry.status === "priced").length ?? 0;
   const incomplete = coverage?.some((entry) => entry.status !== "priced");
+  const showCoverage = incomplete || (status?.discoveryWarning && priced > 0 && priced === selected.size);
   if (!notice && !status?.discoveryWarning && !incomplete) return null;
 
   return <div className="mt-4 space-y-1 border-t border-gray-100 py-2 text-[13px] leading-5 text-gray-600">
     <div role="status" className="space-y-1">
       {notice ? <p>{notice}</p> : null}
-      {incomplete ? <p className="font-medium text-gray-900">{priced} of {selected.size} {selected.size === 1 ? "selected model has" : "selected models have"} an upfront price.</p> : null}
+      {showCoverage ? <p className="font-medium text-gray-900">{priced} of {selected.size} {selected.size === 1 ? "selected model has" : "selected models have"} an upfront price.</p> : null}
       {incomplete && status?.trackUsageCosts && status.budgetAuthority === "openwork"
         ? <p>If a hard OpenWork spending limit applies, models without an upfront price cannot run.</p> : null}
       {status?.discoveryWarning ? <p>{status.discoveryWarning}</p> : null}
     </div>
-    {status?.discoveryWarning ? <a href="#truefoundry-budget-enforcement" className="inline-block text-gray-900 underline underline-offset-2" onClick={(event) => {
+    {incomplete && status?.discoveryWarning ? <a href="#truefoundry-budget-enforcement" className="inline-block rounded-sm text-gray-900 underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--dls-text-secondary)]" onClick={(event) => {
       if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
       const target = document.getElementById("truefoundry-budget-enforcement");
       if (!target) return;

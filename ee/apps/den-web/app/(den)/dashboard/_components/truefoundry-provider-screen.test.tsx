@@ -42,10 +42,21 @@ test("cached prices count despite the warning, while route-dependent prices do n
   assert.doesNotMatch(feedback(prices(6), { trackUsageCosts: false }), /cannot run/);
 });
 
-test("full or unavailable coverage does not show a shortfall; warnings stay independent", () => {
-  assert.doesNotMatch(feedback(prices(8)), /selected models have an upfront price/);
-  assert.doesNotMatch(feedback([], { pricingCoverage: undefined }), /selected models have an upfront price/);
-  assert.match(feedback(prices(8)), /Review provider budgets/);
+test("403 feedback shows full cached coverage without hard-limit copy or a budget link", () => {
+  const html = feedback(prices(8));
+  assert.match(html, /8 of 8 selected models have an upfront price\./);
+  assert.ok(html.includes(warning));
+  assert.doesNotMatch(html, /cannot run|Review provider budgets/);
+});
+
+test("unavailable coverage stays distinct from a known shortfall", () => {
+  const html = feedback([], { pricingCoverage: undefined });
+  assert.ok(html.includes(warning));
+  assert.doesNotMatch(html, /selected models have an upfront price|cannot run|Review provider budgets/);
+});
+
+test("without a warning, only the shortfall is shown and there is no budget link", () => {
+  assert.doesNotMatch(feedback(prices(8), { discoveryWarning: null }), /selected models have an upfront price/);
   const html = feedback(prices(6), { discoveryWarning: null });
   assert.match(html, /6 of 8 selected models have an upfront price/);
   assert.doesNotMatch(html, /Review provider budgets/);

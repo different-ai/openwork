@@ -82,7 +82,7 @@ test("any member sees their own spend limit, past 30 days and what each model wo
     const sonnet = rows.find((row) => row.startsWith("Claude Sonnet 5")) ?? "";
     const ok = rows.length === MEMBER_USAGE_MODELS.length && listed.join() === [...MEMBER_USAGE_MODELS].sort().join()
       && rows.every((row) => row.includes("per 1M tokens") && /\$\d/.test(row)) && sonnet.includes("Used in past 30 days");
-    evidence.recordAssertionEvidence("Each usable model shows its listed price, an estimate for this member's tokens, and which one they use now", rows.join(" | "), ok);
+    evidence.recordAssertionEvidence("Each usable model shows its listed price, an estimate for this member's tokens, and which models were used in the past 30 days", rows.join(" | "), ok);
     await user.screenshot();
     expect(ok).toBe(true);
   });
