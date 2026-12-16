@@ -12,6 +12,8 @@ import { PromptAdmissionUnknownError } from "@/app/lib/opencode"
 import { parseRecord } from "@/lib/capability-call"
 import { remoteActionError, remotePendingRequestId } from "@/lib/remote-session-thread"
 
+import type { PromptDelivery } from "@/app/lib/opencode-v2-adapter"
+
 export type CloudSendFailure = { code: string; message: string; retryable: boolean }
 
 const UNKNOWN_ADMISSION = new Set([
@@ -97,6 +99,7 @@ export function cloudChatSendInput(input: {
   messageId: string
   expectedBindingRevision: string | null | undefined
   turn: CloudChatTurn
+  delivery?: PromptDelivery
 }) {
   const { turn } = input
   return {
@@ -105,6 +108,7 @@ export function cloudChatSendInput(input: {
     prompt: turn.prompt,
     messageId: input.messageId,
     expectedBindingRevision: input.expectedBindingRevision,
+    ...(input.delivery ? { delivery: input.delivery } : {}),
     ...(turn.files?.length ? { files: turn.files } : {}),
     ...(turn.promptContext ? { promptContext: turn.promptContext } : {}),
     ...(turn.model ? { model: turn.model } : {}),
@@ -112,7 +116,16 @@ export function cloudChatSendInput(input: {
   }
 }
 
+export function cloudChatDeliveryAccepted(payload: unknown, sent: { sessionId: string; messageId: string }): boolean {
+  const receipt = parseRecord(payload)
+  if (receipt?.messageId !== sent.messageId || (receipt.sessionId !== undefined && receipt.sessionId !== sent.sessionId)) return false
+  if (receipt.steered === true) return receipt.queued === undefined
+  return receipt.queued === true && receipt.steered === undefined
+    && typeof receipt.position === "number" && Number.isInteger(receipt.position) && receipt.position > 0
+}
+
 export function cloudChatReceiptFailure(payload: unknown, sent: { sessionId: string; messageId: string }): CloudSendFailure | null {
+  if (cloudChatDeliveryAccepted(payload, sent)) return null
   const receipt = parseRecord(payload)
   if (receipt?.state !== "accepted" || receipt.messageId !== sent.messageId || receipt.sessionId !== sent.sessionId) {
     return { code: "unconfirmed_send", message: "Couldn’t confirm your message. Try again.", retryable: true }

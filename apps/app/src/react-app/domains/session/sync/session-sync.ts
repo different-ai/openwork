@@ -70,6 +70,8 @@ import {
   type PendingDelta,
 } from "./session-transcript-deltas";
 import { startSyncStreamLifecycle, type SyncStreamPhase } from "./sync-stream-lifecycle";
+import { refreshDurableInbox } from "./durable-inbox";
+import { isCloudEngineBaseUrl } from "@/react-app/kernel/cloud-engine";
 import {
   BACKGROUND_SHELL_FINISHED_EVENT,
   BACKGROUND_SHELL_STARTED_EVENT,
@@ -1255,6 +1257,12 @@ function applyEvent(entry: SyncEntry, workspaceId: string, event: OpencodeEvent)
   const queryClient = getReactQueryClient();
   const input = entry.input;
 
+  if (event.type === "openwork.inbox.changed") {
+    const sessionId = sessionIdFromProperties(event.properties);
+    if (sessionId) void refreshDurableInbox(queryClient, workspaceId, sessionId);
+    return;
+  }
+
   if (event.type === SESSION_JOB_UPDATED) {
     const sessionId = sessionIdFromProperties(event.properties);
     if (sessionId) {
@@ -1870,6 +1878,9 @@ function startSync(input: SyncOptions, entry: SyncEntry) {
       applyEvent(entry, input.workspaceId, event);
     },
     onConnected: (signal) => {
+      if (isCloudEngineBaseUrl(input.baseUrl)) {
+        void refreshDurableInbox(getReactQueryClient(), input.workspaceId);
+      }
       if (isOpencodeV2BaseUrl(input.baseUrl)) {
         void refreshSessionJobs(input.workspaceId);
         for (const sessionId of new Set([...entry.trackedSessionRefs.keys(), ...entry.retainedSessionTimers.keys()])) {

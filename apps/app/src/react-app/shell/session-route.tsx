@@ -151,6 +151,8 @@ import { remoteHelperOrigin } from "@/react-app/domains/session/remote-threads/r
 import { useRemoteHelperScope } from "@/react-app/domains/session/remote-threads/use-remote-helper-scope";
 import { CloudFileChip } from "@/react-app/domains/session/remote-threads/cloud-file-chip";
 import { useCloudFileService } from "@/react-app/domains/session/remote-threads/cloud-file-service";
+import { useCloudChatComputerSelection } from "@/react-app/domains/session/remote-threads/cloud-chat-computer-picker";
+import type { DurablePrompt } from "@/react-app/domains/session/sync/durable-inbox";
 import { cloudInlineAttachments } from "@/react-app/domains/session/chat/cloud-draft";
 import { useCloudFolderReview } from "@/react-app/domains/session/chat/cloud-folder";
 import { CloudFileRenderer } from "@/components/chat/message-list";
@@ -1978,6 +1980,7 @@ export function SessionRoute() {
   }, [navigationGeneration, selectedWorkspaceId, sessionDraftScope, cloudChatScope, openRemoteTask]);
 
   const cloudOrganizationId = denSettings.activeOrgId?.trim() ?? "";
+  const { expectedBindingRevision: cloudBindingRevision } = useCloudChatComputerSelection(cloudEngine ? selectedSessionId : null, cloudOrganizationId);
   const cloudFiles = useCloudFileService(cloudEngine ? selectedSessionId : null, cloudOrganizationId);
   const cloudFolder = useCloudFolderReview();
   const surfaceProps = useMemo(() => {
@@ -2042,7 +2045,11 @@ export function SessionRoute() {
       },
       onOpenLibraryDetail: (detailId: string) => handleOpenExtensions(encodeURIComponent(detailId)),
       skillSharingProvider: CreatedSkillSharingProvider,
-      onSendDraft: async (draft: ComposerDraft, sessionId: string, onPrepared?: (text?: string) => void, agent?: string | null, origin: TaskTurnOrigin = "composer", onTurnStarted?: (turn: TrackedTaskTurn) => void): Promise<CloudMcpSubmissionResult> => {
+      readPromptBindingRevision: cloudEngine ? () => cloudBindingRevision : undefined,
+      onSendDraft: async (draft: ComposerDraft, sessionId: string, onPrepared?: (text?: string) => void, agent?: string | null, origin: TaskTurnOrigin = "composer", onTurnStarted?: (turn: TrackedTaskTurn) => void, delivery?: DurablePrompt): Promise<CloudMcpSubmissionResult> => {
+        if (cloudEngine && delivery && delivery.expectedBindingRevision === undefined) {
+          throw new Error("Couldn’t verify the computer selection. Check it before sending again.");
+        }
         const targetSessionId = sessionId.trim() || selectedSessionId;
         if (!targetSessionId) return { outcome: "cancelled", reason: "context_changed" };
         const generation = getQueuedSendGeneration(targetSessionId);
@@ -2171,7 +2178,7 @@ export function SessionRoute() {
                       ...(sendVariant ? { variant: sendVariant } : {}),
                       system,
                     },
-                    send: (request) => promptClient.session.promptAsync(request),
+                    send: (request) => promptClient.session.promptAsync(cloudEngine && delivery ? { ...request, ...delivery } : request),
                     refreshModels: () => ensureProviderListQuery(getReactQueryClient(), {
                       client: promptClient,
                       baseUrl: opencodeBaseUrl,
@@ -2317,6 +2324,7 @@ export function SessionRoute() {
     cloudEngine,
     cloudFolder.review,
     cloudOrganizationId,
+    cloudBindingRevision,
     selectedWorkspaceEndpoint?.workspaceId,
     modelPicker.options,
     modelPicker.compactOpen,

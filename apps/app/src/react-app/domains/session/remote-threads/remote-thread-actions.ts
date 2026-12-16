@@ -1,5 +1,6 @@
 import type { RemoteSessionAnswerInput } from "@openwork/types/automations"
 import type { CloudChatTurn } from "@openwork/types/den/remote-sessions"
+import type { PromptDelivery } from "@/app/lib/opencode-v2-adapter"
 
 import { createDenClient, DenApiError, readDenSettings } from "@/app/lib/den"
 import {
@@ -108,6 +109,7 @@ export async function sendRemoteFollowUp(
   messageId?: string,
   expectedBindingRevision?: string | null,
   extra?: Omit<CloudChatTurn, "prompt">,
+  delivery?: PromptDelivery,
 ): Promise<Failure | null> {
   const location = remoteThreadLocation(entry)
   if (!location) return { code: "not_started", message: "Wait for the computer to start the task, then send your follow-up.", retryable: true }
@@ -117,7 +119,7 @@ export async function sendRemoteFollowUp(
   try {
     const sentId = messageId || remoteFollowUpMessageId()
     const payload = await call(entry, "send", location.cloudChat
-      ? cloudChatSendInput({ sessionId: location.sessionId, messageId: sentId, expectedBindingRevision, turn: { ...extra, prompt } })
+      ? cloudChatSendInput({ sessionId: location.sessionId, messageId: sentId, expectedBindingRevision, turn: { ...extra, prompt }, delivery })
       : { ...location, prompt, messageId: sentId })
     if (remotePendingRequestId(payload)) return { code: "desktop_request_pending", message: "The computer hasn't confirmed your follow-up yet. Check the conversation before sending it again.", retryable: false }
     const error = remoteActionError(payload)

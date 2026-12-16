@@ -27,8 +27,9 @@ import { splitQueuedDraftsByPriority, type QueuedComposerItem } from "@/react-ap
 export type QueuedMessagesPanelProps = {
   items: QueuedComposerItem[];
   onRemove: (id: string) => void;
-  onSendNow: (id: string) => void;
-  onReorder: (ids: string[]) => void;
+  onSendNow?: (id: string) => void;
+  onReorder?: (ids: string[]) => void;
+  onRestore?: (id: string) => void;
   onEdit: (id: string, text: string) => void;
   sending?: boolean;
   sendingId?: string;
@@ -152,7 +153,7 @@ function QueuedAttachmentChip(props: { attachment: ComposerAttachment }) {
   );
 }
 
-type QueueActions = Pick<QueuedMessagesPanelProps, "onEdit" | "onRemove" | "onSendNow">;
+type QueueActions = Pick<QueuedMessagesPanelProps, "onEdit" | "onRemove" | "onSendNow" | "onRestore">;
 const QueueActionsContext = createContext<QueueActions | null>(null);
 const ignoreReorder = () => {};
 
@@ -167,7 +168,7 @@ function QueuedDraftRow(props: {
   canReorder: boolean;
   editing: boolean;
   setEditingId: (id: string | null) => void;
-  onReorder: (ids: string[]) => void;
+  onReorder?: (ids: string[]) => void;
 }) {
   const actions = useContext(QueueActionsContext);
   if (!actions) throw new Error("QueuedDraftRow requires QueueActionsContext");
@@ -205,7 +206,7 @@ function QueuedDraftRow(props: {
       data-dragging={(props.canReorder && dragging) || undefined}
       data-queued-item-id={props.item.id}
     >
-      <Button
+      {props.onReorder ? <Button
         type="button"
         variant="ghost"
         size="icon-xs"
@@ -232,14 +233,14 @@ function QueuedDraftRow(props: {
           [next[props.index], next[to]] = [next[to], next[props.index]];
           const handle = event.currentTarget;
           flushSync(() => {
-            props.onReorder(next);
+            props.onReorder?.(next);
             props.onKeyboardMove(props.position + to - props.index);
           });
           handle.focus();
         }}
       >
         <GripVertical aria-hidden="true" />
-      </Button>
+      </Button> : null}
       <div className="min-w-0 flex-1">
         {props.editing ? (
           <textarea
@@ -268,29 +269,35 @@ function QueuedDraftRow(props: {
             type="button"
             disabled={props.sending}
             onClick={() => {
-              setDraftText(props.item.draft.text);
-              props.setEditingId(props.item.id);
+              if (actions.onRestore) actions.onRestore(props.item.id);
+              else {
+                setDraftText(props.item.draft.text);
+                props.setEditingId(props.item.id);
+              }
             }}
             className="w-full whitespace-pre-wrap break-words rounded-md px-0.5 text-left text-sm leading-5 text-gray-11 hover:text-gray-12 disabled:pointer-events-none"
-            title={t("composer.queued_edit")}
+            title={t(actions.onRestore ? "composer.queue_restore_draft" : "composer.queued_edit")}
           >
             <QueuedDraftContent draft={props.item.draft} />
+            {props.item.attachmentNames?.map((name, index) => <AttachmentFileChip key={`${name}:${index}`} filename={name} mime="application/octet-stream" className="mx-0.5" />)}
+            {props.item.held && actions.onRestore ? <span className="block text-xs underline">{t("composer.queue_restore_draft")}</span> : null}
           </button>
         )}
+        {props.item.held ? <span role="status" className="block px-0.5 text-xs text-gray-10">{t(props.item.held === "binding_changed" ? "composer.queue_computer_changed" : "composer.queue_not_sent")}</span> : null}
         {props.active || props.item.steer ? <span role="status" className="block px-0.5 text-xs text-gray-10">{props.active ? "Sending..." : t("composer.queued_send_requested")}</span> : null}
       </div>
       <div className="flex shrink-0 items-center gap-0.5">
-        <Button
+        {actions.onSendNow ? <Button
           type="button"
           variant="ghost"
           size="icon-xs"
-          onClick={() => actions.onSendNow(props.item.id)}
+          onClick={() => actions.onSendNow?.(props.item.id)}
           className="size-5.5 rounded-md text-muted-foreground hover:bg-gray-3"
           title={props.active ? "Sending..." : t("composer.queued_send_now")}
           aria-label={props.active ? "Sending..." : t("composer.queued_send_now")}
         >
           {props.active ? <LoaderCircle aria-hidden="true" className="motion-safe:animate-spin" /> : <ArrowUp aria-hidden="true" />}
-        </Button>
+        </Button> : null}
         <Button
           type="button"
           variant="ghost"
@@ -314,9 +321,9 @@ const QueuedDraftList = memo(function QueuedDraftList({ items, sending, sendingI
   const { requested, pending } = useMemo(() => splitQueuedDraftsByPriority(items), [items]);
   const requestedIds = useMemo(() => requested.map((item) => item.id), [requested]);
   const pendingIds = useMemo(() => pending.map((item) => item.id), [pending]);
-  const canReorder = !sending && pendingIds.length > 1 && !items.some((item) => item.id === editingId);
+  const canReorder = Boolean(onReorder) && !sending && pendingIds.length > 1 && !items.some((item) => item.id === editingId);
   const reorderPending = (next: string[]) => {
-    if (canReorder) onReorder([...requestedIds, ...next]);
+    if (canReorder) onReorder?.([...requestedIds, ...next]);
   };
   const announce = (position: number) => setAnnouncement(({ serial }) => ({
     serial: serial + 1,
@@ -335,7 +342,7 @@ const QueuedDraftList = memo(function QueuedDraftList({ items, sending, sendingI
       canReorder={!pinned && canReorder}
       editing={editingId === item.id}
       setEditingId={setEditingId}
-      onReorder={reorderPending}
+      onReorder={onReorder ? reorderPending : undefined}
       onKeyboardMove={announce}
     />
   );
@@ -361,14 +368,17 @@ const QueuedDraftList = memo(function QueuedDraftList({ items, sending, sendingI
   );
 });
 
-export function QueuedMessagesPanel({ items, sending, sendingId, onReorder, onEdit, onRemove, onSendNow }: QueuedMessagesPanelProps) {
-  const actionsRef = useRef<QueueActions>({ onEdit, onRemove, onSendNow });
-  actionsRef.current = { onEdit, onRemove, onSendNow };
+export function QueuedMessagesPanel({ items, sending, sendingId, onReorder, onEdit, onRemove, onSendNow, onRestore }: QueuedMessagesPanelProps) {
+  const actionsRef = useRef<QueueActions>({ onEdit, onRemove, onSendNow, onRestore });
+  actionsRef.current = { onEdit, onRemove, onSendNow, onRestore };
+  const canSendNow = Boolean(onSendNow);
+  const canRestore = Boolean(onRestore);
   const actions = useMemo<QueueActions>(() => ({
     onEdit: (id, text) => actionsRef.current.onEdit(id, text),
     onRemove: (id) => actionsRef.current.onRemove(id),
-    onSendNow: (id) => actionsRef.current.onSendNow(id),
-  }), []);
+    onSendNow: canSendNow ? (id) => actionsRef.current.onSendNow?.(id) : undefined,
+    onRestore: canRestore ? (id) => actionsRef.current.onRestore?.(id) : undefined,
+  }), [canRestore, canSendNow]);
   if (items.length === 0) return null;
 
   return (

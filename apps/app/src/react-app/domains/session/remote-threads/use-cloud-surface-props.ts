@@ -6,6 +6,7 @@ import type { CloudChatTurn } from "@openwork/types/den/remote-sessions"
 
 import { isDenSessionSnapshotCurrent, readDenSettings } from "@/app/lib/den"
 import { createPromptMessageID, unwrap } from "@/app/lib/opencode"
+import type { PromptDelivery } from "@/app/lib/opencode-v2-adapter"
 import type { ComposerDraft } from "@/app/types"
 import { toast } from "@/components/ui/sonner"
 import { t } from "@/i18n"
@@ -79,10 +80,11 @@ export async function dispatchCloudSurfaceTurn(input: {
   turn: CloudChatTurn
   messageId: string
   expectedBindingRevision: string | null
+  delivery?: PromptDelivery
   onBindingChanged?: () => void
 }) {
   const { entry, turn, messageId, expectedBindingRevision } = input
-  const failure = await sendRemoteFollowUp(entry, turn.prompt, messageId, expectedBindingRevision, turn)
+  const failure = await sendRemoteFollowUp(entry, turn.prompt, messageId, expectedBindingRevision, turn, input.delivery)
   if (!failure) return
   if (failure.code === "binding_changed") input.onBindingChanged?.()
   throw cloudSendError(failure, messageId)
@@ -164,13 +166,15 @@ export function useCloudSurfaceProps({ entry, scope, navigation, workspaceId, se
     if (failure) throw new Error(failure.message)
   }
 
-  const onSendDraft: SessionSurfaceProps["onSendDraft"] = async (draft, target, onPrepared, agent, origin = "composer", onTurnStarted) => {
+  const onSendDraft: SessionSurfaceProps["onSendDraft"] = async (draft, target, onPrepared, agent, origin = "composer", onTurnStarted, delivery) => {
     if (target !== sessionId || !isCurrent() || (!draft.text.trim() && !draft.attachments.length)) {
       return { outcome: "cancelled", reason: "context_changed" }
     }
     if (inFlight.current) throw new Error("This message is already being sent. Wait for it to finish.")
     if (cloudSendBlockedReason) throw new Error(cloudSendBlockedReason)
     if (draft.mode !== "prompt") throw new Error("Cloud chats accept prompts, not shell commands.")
+    const expectedRevision = delivery ? delivery.expectedBindingRevision : selection.expectedBindingRevision
+    if (expectedRevision === undefined) throw new Error("Couldn’t verify the computer selection. Check it before sending again.")
     const generation = getQueuedSendGeneration(sessionId)
     const assertSendCurrent = () => {
       assertCurrent()
@@ -199,8 +203,7 @@ export function useCloudSurfaceProps({ entry, scope, navigation, workspaceId, se
         : cloud.turn.model
       const turn = await prepareCloudSurfaceTurn(prepared, cloud.resolvePrompt, { agent: cloudTurnAgent(agent ?? cloud.turn.agent), model })
       assertSendCurrent()
-      const expectedRevision = latestSelection.current.expectedBindingRevision
-      if (expectedRevision === undefined || expectedRevision !== selection.expectedBindingRevision) {
+      if (latestSelection.current.expectedBindingRevision !== expectedRevision) {
         throw new Error("The computer selection changed. Check it before sending again.")
       }
       if (await readCloudChatArchived(baseUrl, sessionId)) {
@@ -223,7 +226,7 @@ export function useCloudSurfaceProps({ entry, scope, navigation, workspaceId, se
             model: turn.model ? { providerID: turn.model.providerId, modelID: turn.model.modelId } : undefined,
             workspaceType: "cloud", textLength: turn.prompt.length })
           onTurnStarted?.(tracked)
-          await tracked.send(() => dispatchCloudSurfaceTurn({ entry, turn, messageId, expectedBindingRevision: expectedRevision,
+          await tracked.send(() => dispatchCloudSurfaceTurn({ entry, turn, messageId, expectedBindingRevision: expectedRevision, delivery: delivery?.delivery,
             onBindingChanged: () => { if (isCurrent()) void latestSelection.current.refreshBinding?.() },
           }))
         },
@@ -268,6 +271,7 @@ export function useCloudSurfaceProps({ entry, scope, navigation, workspaceId, se
       }
     },
     onSendDraft,
+    readPromptBindingRevision: () => latestSelection.current.expectedBindingRevision,
     onStop,
     onRevertToMessage: async (messageId: string, target: string) => {
       if (target !== sessionId) return false

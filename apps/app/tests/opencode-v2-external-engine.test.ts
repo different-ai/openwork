@@ -23,18 +23,23 @@ afterEach(() => {
 function nativeEngine() {
   const requests: string[] = [];
   const bodies = new Map<string, unknown>();
+  const rawBodies: string[] = [];
   const serve: typeof fetch = async (input, init) => {
     const request = new Request(input, init);
     const path = new URL(request.url).pathname.replace(/^.*\/opencode2/, "");
     requests.push(`${request.method} ${path}`);
-    if (request.method !== "GET" && request.method !== "DELETE") bodies.set(`${request.method} ${path}`, await request.json());
+    if (request.method !== "GET" && request.method !== "DELETE") {
+      const body = await request.text();
+      rawBodies.push(body);
+      bodies.set(`${request.method} ${path}`, JSON.parse(body));
+    }
     if (path === "/api/agent") return Response.json({ data: agents });
     if (request.method === "POST" && path === "/api/session") {
       return Response.json({ data: { id: "ses_native", title: "Native", time: { created: 5, updated: 6 } } });
     }
     return Response.json({ data: {} });
   };
-  return { requests, bodies, serve };
+  return { requests, bodies, rawBodies, serve };
 }
 
 function useGlobalFetch(serve: typeof fetch) {
@@ -51,11 +56,12 @@ function externalEngine(operations: V2ExternalEngineOperations | null) {
   return native;
 }
 
-async function runNativeSequence(baseUrl: string) {
+async function runNativeSequence(baseUrl: string, delivery?: "queue") {
   const client = createClientV2(baseUrl, "/workspace", {});
   const created = await client.session.create({ title: "Plan the week", model: createModel });
   const prompted = await client.session.promptAsync({
     sessionID: "ses_native", messageID: "msg_given", model, agent: "build", system: "Context",
+    ...(delivery ? { delivery } : {}),
     parts: [{ type: "text", text: "Hello" }],
   });
   const removed = await client.session.delete({ sessionID: "ses_native" });
@@ -88,6 +94,9 @@ test("with no external engine create, prompt and delete keep their native reques
 
 test("an external engine for another base URL leaves the native sequence untouched", async () => {
   let delegated = 0;
+  const baseline = nativeEngine();
+  useGlobalFetch(baseline.serve);
+  await runNativeSequence(localBase);
   externalEngine({
     create: async () => { delegated += 1; return { id: "ses_external", title: "External", time: { created: 1, updated: 1 } }; },
     prompt: async () => { delegated += 1; },
@@ -95,8 +104,9 @@ test("an external engine for another base URL leaves the native sequence untouch
   });
   const native = nativeEngine();
   useGlobalFetch(native.serve);
-  await runNativeSequence(localBase);
+  await runNativeSequence(localBase, "queue");
   expect(native.requests).toEqual(nativeSequence);
+  expect(native.rawBodies).toEqual(baseline.rawBodies);
   expect(delegated).toBe(0);
 });
 
