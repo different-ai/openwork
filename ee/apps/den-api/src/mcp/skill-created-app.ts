@@ -10,6 +10,8 @@ export { skillCreatedPayloadSchema } from "@openwork/types/skill-created-app"
 
 export const CREATE_SKILL_TOOL_NAME = "create_skill"
 export const UPDATE_SKILL_TOOL_NAME = "update_skill"
+// Amazon Bedrock rejects JSON Schema maxLength > 1,000,000 on non-Nova models.
+export const SKILL_MARKDOWN_MAX_CHARS = 1_000_000
 
 const skillSavedOutputSchema = skillCreatedPayloadSchema.extend({
   schemaVersion: skillCreatedPayloadSchema.shape.schemaVersion.describe("Version of the saved-skill response format."),
@@ -84,7 +86,7 @@ export function registerAgentSkillTools(input: {
       },
       inputSchema: z.object({
         pluginName: z.string().trim().min(1).max(255).describe("Display name for the new Plugin."),
-        skillMarkdown: z.string().trim().min(1).max(1_048_576).describe("The skill document to save: YAML frontmatter with name and description, followed by Markdown instructions telling an agent how and when to perform the task."),
+        skillMarkdown: z.string().trim().min(1).max(SKILL_MARKDOWN_MAX_CHARS).describe("The skill document to save: YAML frontmatter with name and description, followed by Markdown instructions telling an agent how and when to perform the task."),
         files: skillFilesInputSchema.optional().describe(`Supporting files saved beside SKILL.md, which should name each one by its path. Each needs text or base64. At most ${SKILL_FILES_MAX_COUNT} files, ${SKILL_FILE_MAX_BYTES / 1024 / 1024} MiB each and ${SKILL_FILES_MAX_TOTAL_BYTES / 1024 / 1024} MiB in total.`),
       }),
       outputSchema: skillSavedOutputSchema,
@@ -111,7 +113,7 @@ export function registerAgentSkillTools(input: {
       },
       inputSchema: z.object({
         skillId: z.string().trim().min(1).max(160).describe("The existing skill's config object id (cob_…)."),
-        skillMarkdown: z.string().trim().min(1).max(1_048_576).describe("Complete replacement SKILL.md source, including frontmatter and instructions."),
+        skillMarkdown: z.string().trim().min(1).max(SKILL_MARKDOWN_MAX_CHARS).describe("Complete replacement SKILL.md source, including frontmatter and instructions."),
         files: skillFilesInputSchema.optional().describe("The complete replacement set of supporting files, each as text or base64. Omit to keep the current files."),
         reason: z.string().trim().min(1).max(255).optional().describe("Why the skill is being changed; recorded as the new version's source revision reference for traceability."),
       }),
