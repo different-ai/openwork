@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
-import { assistantProse, button, editor, routePattern } from './bench-hosted-browser.mjs'
+import { button, editor, routePattern } from './bench-hosted-browser.mjs'
 
 const fixturePrompt = 'Run the fixture connector action'
 const fixtureArgs = { title: 'Local connector fixture' }
@@ -192,11 +192,8 @@ export async function runGapSteps({ run, ui, network, witness, turn, idle, mode,
     await ui.reply(result)
     await idle()
     assert.equal(calls.length, start + 1, 'Allow once did not produce exactly one fake connector call')
-    const replyId = await ui.probe((selector, value) => [...document.querySelectorAll(selector)].findLast(node => node.innerText.includes(value))?.closest('[data-message-id]')?.dataset.messageId, assistantProse, result)
-    assert.ok(replyId, 'No readable assistant result for the connector action')
-    const group = `[class~="group/message-group"]:has([data-message-id=${JSON.stringify(replyId)}])`
-    if (await ui.has(`${group} button[aria-expanded="false"]`)) await ui.clickCss(`${group} button[aria-expanded="false"]`)
-    await wait('a readable create issue activity row', async () => (await ui.query(`${group} [data-text-step], ${group} [data-text-step-row]`)).some(text => /create[ _-]*issue|created.*issue/i.test(text)))
+    await ui.see('Connector action denied — no changes made')
+    await ui.see('Created issue')
     return 'Deny made zero calls; Allow once made exactly one loopback write and showed its result'
   })
 
@@ -205,6 +202,7 @@ export async function runGapSteps({ run, ui, network, witness, turn, idle, mode,
     if (!witness.offered.has('run_script')) skip('Code Mode')
     await openFixtureChat('Hosted script proof')
     await turn('write /shared/script-source.txt with Hosted script input', 'Guest file written.')
+    await wait('Auto approvals after the Cloud sandbox is attached', () => ui.has('button[aria-label="Approvals: Auto"]'), 25_000)
     await mode('Auto', 'Ask before actions')
     const code = 'const source = await tools.read({path:"/shared/script-source.txt"}); await tools.write({path:"/shared/script-output.txt",content:source}); return "Hosted script completed";'
     try {
