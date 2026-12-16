@@ -36,10 +36,10 @@ function completion({ messages, tools }) {
   const marker = /^echo exactly this marker:\s*(\S.*)$/is.exec(prompt.trim())
   if (marker) return { delta: { content: marker[1] }, finish: "stop" }
   const offered = name => Array.isArray(tools) && tools.some(tool => tool?.type === "function" && tool.function?.name === name)
-  if (prompt === "Run the fixture connector action twice" && offered("cloud_connector_act")) {
+  if (["Run the fixture connector action", "Run the fixture connector action twice"].includes(prompt) && offered("cloud_connector_act")) {
     const write = toolCall("cloud_connector_act", { name: "mcp:emc_fixture:create_issue", schemaDigest: `sha256:${"0".repeat(64)}`,
       arguments: { title: "Local connector fixture" } })
-    write.delta.tool_calls.push({ ...write.delta.tool_calls[0], index: 1 })
+    if (prompt.endsWith(" twice")) write.delta.tool_calls.push({ ...write.delta.tool_calls[0], index: 1 })
     return write
   }
   const write = writePrompt.exec(prompt)

@@ -10,7 +10,7 @@ const chats = "/v1/cloud/chats"
 const engine = `${chats}/engine/opencode2`
 const remote = "/v1/remote-sessions"
 const id = prefix => `${prefix}_${randomUUID().replaceAll("-", "")}`
-const prompt = "Run the fixture connector action twice"
+const prompt = "Run the fixture connector action"
 const marker = "Local issue created once"
 const capability = "mcp:emc_fixture:create_issue"
 
@@ -104,7 +104,15 @@ test("Workerd prompts for one connector write and does not repeat a duplicate to
   assert.match(JSON.stringify(reopened.data), new RegExp(marker))
   assert.equal(calls.length, 1)
 
-  await den.setFeature(orgId, "cloudChats", false)
+  const duplicatedTool = await request("POST", `${remote}/send`, { ...send, messageId: id("msg"), prompt: `${prompt} twice` })
+  assert.ok([200, 202].includes(duplicatedTool.status), JSON.stringify(duplicatedTool.body))
+  await eventually(t, "the engine to refuse duplicate tool call IDs", async () => {
+    const snapshot = status(await request("GET", messagesPath), 200)
+    return snapshot.data.some(message => message.outcome === "failed" && /^Duplicate tool input start: /.test(message.error?.message))
+  })
+  assert.equal(calls.length, 1)
+
+  status(await den.setFeature(orgId, "cloudChats", false), 200)
   const off = await request("POST", chats, { sessionId: id("ses"), title: "Disabled fixture" })
   assert.ok([403, 404].includes(off.status), JSON.stringify(off.body))
   assert.equal(calls.length, 1)
