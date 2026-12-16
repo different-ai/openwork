@@ -2479,6 +2479,8 @@ function failedResult<T>(transport: TransportResult): FieldsResult<T> {
   };
 }
 
+export type V2McpServer = { name: string; integrationID?: string };
+
 export function mapV2McpStatuses(payload: unknown): McpStatusMap | null {
   const entries = responseData(payload);
   if (!Array.isArray(entries)) return null;
@@ -3813,6 +3815,18 @@ export function createClientV2(
       mutation(integrationRequest("DELETE", integrationPath(ref) + "/connections", undefined, options)),
   };
 
+  const listMcpServers = async (options?: RequestOptions): Promise<FieldsResult<V2McpServer[]>> => {
+    const result = await request("GET", "/api/mcp" + locationQuery, undefined, options?.signal);
+    if (!result.response.ok) return failedResult(result);
+    const entries = responseData(result.payload);
+    if (!Array.isArray(entries)) return failedResult({ ...result, payload: { name: "InvalidV2McpCatalogResponse" } });
+    return successfulResult(result, entries.flatMap((entry): V2McpServer[] => {
+      const name = readString(entry, "name");
+      const integrationID = readString(entry, "integrationID");
+      return name ? [{ name, ...(integrationID ? { integrationID } : {}) }] : [];
+    }));
+  };
+
   const providerTarget = { client: compatibilityClient, baseUrl, integration };
   const forProviderWorkspace = (workspaceID: string | null): typeof providerTarget | null => {
     if (cloudEngine || !isOpencodeV2BaseUrl(baseUrl)) return providerTarget;
@@ -3828,6 +3842,7 @@ export function createClientV2(
     discoverPluginAgents,
     refreshPluginAgents,
     integration, forProviderWorkspace,
+    listMcpServers,
     listRunningJobs,
     listRunningWorkspaceJobs,
     cancelRunningJob,

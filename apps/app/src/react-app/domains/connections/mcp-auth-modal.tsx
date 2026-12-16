@@ -12,15 +12,17 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import type { McpDirectoryInfo } from "@/app/constants";
-import { opencodeMcpAuth } from "@/app/lib/desktop";
+import { opencodeMcpAuth, openDesktopUrl } from "@/app/lib/desktop";
 import { featureAnalytics } from "@/app/lib/analytics";
 import { connectorAnalyticsIdentity } from "@/react-app/domains/connections/analytics-feature-identities";
 import { unwrap } from "@/app/lib/opencode";
+import { isOpencodeV2Client } from "@/app/lib/opencode-v2-adapter";
 import { getMcpIdentityKey, validateMcpServerName } from "@/app/mcp";
 import type { Client } from "@/app/types";
 import { isDesktopRuntime, normalizeDirectoryPath } from "@/app/utils";
 import { t } from "@/i18n";
 import { Button } from "@/components/ui/button";
+import { signInThroughChatEngine } from "./chat-engine-mcp-sign-in";
 import { resolveMcpStatusByIdentity } from "./mcp-status-synchronization";
 
 const MCP_AUTH_DISCOVERY_TIMEOUT_MS = 15_000;
@@ -28,6 +30,7 @@ const MCP_AUTH_DISCOVERY_TIMEOUT_MS = 15_000;
 type McpStatusEntry = {
   status?: string;
   error?: string;
+  signedIn?: boolean;
 };
 
 function isSlackMcpEntry(entry: McpDirectoryInfo, slug: string): boolean {
@@ -54,6 +57,7 @@ export type McpAuthModalProps = {
   reloadBlocked?: boolean;
   activeSessions?: Array<{ id: string; title: string }>;
   client: Client | null;
+  chatEngineClient?: Client | null;
   entry: McpDirectoryInfo | null;
   projectDir: string;
   onForceStopSession?: (sessionID: string) => void | Promise<void>;
@@ -78,6 +82,10 @@ export function McpAuthModal(props: McpAuthModalProps) {
   const previousOpenRef = useRef(false);
   const previousEntryNameRef = useRef<string | null>(null);
   const reloadAuthRunRef = useRef(false);
+  const engineSignInRef = useRef<AbortController | null>(null);
+
+  const engineClient = props.chatEngineClient && isOpencodeV2Client(props.chatEngineClient) ? props.chatEngineClient : null;
+  const statusClient = engineClient ?? props.client;
 
   useEffect(() => {
     const normalized = normalizeDirectoryPath(props.projectDir ?? "");
@@ -86,12 +94,12 @@ export function McpAuthModal(props: McpAuthModalProps) {
   }, [props.projectDir]);
 
   const fetchMcpStatus = async (slug: string) => {
-    if (!props.entry || !props.client) return null;
+    if (!props.entry || !statusClient) return null;
 
     try {
       const directory = resolvedDir.trim();
       if (!directory) return null;
-      const result = await props.client.mcp.status({ directory });
+      const result = await statusClient.mcp.status({ directory });
       const status = resolveMcpStatusByIdentity(result.data ?? {}, [
         slug,
         props.entry.serverName,
@@ -156,6 +164,10 @@ export function McpAuthModal(props: McpAuthModalProps) {
       return;
     }
 
+    engineSignInRef.current?.abort();
+    const engineSignIn = engineClient ? new AbortController() : null;
+    engineSignInRef.current = engineSignIn;
+
     setError(null);
     setNeedsReload(false);
     setAlreadyConnected(false);
@@ -193,11 +205,15 @@ export function McpAuthModal(props: McpAuthModalProps) {
       }
 
       authAttempted = true;
-      const result = await props.client.mcp.auth.authenticate({
-        name: slug,
-        directory,
-      });
-      const status = unwrap(result) as McpStatusEntry;
+      const status: McpStatusEntry = engineClient && engineSignIn
+        ? await signInThroughChatEngine({
+          client: engineClient,
+          identities: [slug, props.entry.serverName, props.entry.name],
+          openUrl: openDesktopUrl,
+          signal: engineSignIn.signal,
+        })
+        : unwrap(await props.client.mcp.auth.authenticate({ name: slug, directory }));
+      if (engineSignIn?.signal.aborted) return;
 
       if (status.status === "connected") {
         authSucceeded = true;
@@ -214,10 +230,15 @@ export function McpAuthModal(props: McpAuthModalProps) {
       } else if (status.status === "failed") {
         featureAnalytics.connectionSignInFailed(connectorAnalyticsIdentity(props.entry));
         setError(status.error ?? t("mcp.auth.oauth_failed"));
+      } else if (status.status === "unsupported") {
+        setError(t("mcp.login_unavailable"));
+      } else if (status.signedIn) {
+        setError(t("mcp.auth.not_connected_in_chats", { server: props.entry.name }));
       } else {
         setError(t("mcp.auth.authorization_still_required"));
       }
     } catch (err) {
+      if (engineSignIn?.signal.aborted) return;
       if (authAttempted && !authSucceeded) featureAnalytics.connectionSignInFailed(connectorAnalyticsIdentity(props.entry));
       const message = err instanceof Error ? err.message : t("mcp.auth.failed_to_start_oauth");
 
@@ -254,8 +275,10 @@ export function McpAuthModal(props: McpAuthModalProps) {
         setError(message);
       }
     } finally {
-      setLoading(false);
-      setAuthInProgress(false);
+      if (!engineSignIn?.signal.aborted) {
+        setLoading(false);
+        setAuthInProgress(false);
+      }
     }
   };
 
@@ -319,7 +342,7 @@ export function McpAuthModal(props: McpAuthModalProps) {
     }
 
     void startAuth(false);
-  }, [props.open, props.entry, props.client, props.reloadRequired]);
+  }, [props.open, props.entry, props.client, props.chatEngineClient, props.reloadRequired]);
 
   useEffect(() => {
     if (!props.open || !awaitingReload || props.reloadBlocked || !props.onReloadEngine || !props.entry || reloadAuthRunRef.current) {
@@ -398,6 +421,7 @@ export function McpAuthModal(props: McpAuthModalProps) {
   };
 
   const handleClose = () => {
+    engineSignInRef.current?.abort();
     setError(null);
     setLoading(false);
     setAlreadyConnected(false);
@@ -601,7 +625,7 @@ export function McpAuthModal(props: McpAuthModalProps) {
                 </div>
               )}
 
-              {isInvalidRefreshToken() ? (
+              {isInvalidRefreshToken() && !engineClient ? (
                 <div className="space-y-2 pt-2">
                   <p className="text-xs text-red-11">{t("mcp.auth.invalid_refresh_token")}</p>
                   {isDesktopRuntime() ? (
