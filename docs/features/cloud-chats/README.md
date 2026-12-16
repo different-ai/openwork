@@ -128,6 +128,8 @@ The Web sidebar uses the Desktop search dialog, navigation controls, account men
 
 The shield in the composer switches the chat to **Ask before actions**, which pauses before Computer tool calls and connector reads. Looking up available actions, including actions that could make changes, does not run them or require approval. The choice belongs to the chat, survives restarts and does not change the Computer selection or its revision.
 
+An organization can also require approval for a particular tool. You can find that tool in either chat mode. If OpenWork asks for separate approval, review the request in Desktop, then ask the chat to try again. Approving the request alone does not run the action.
+
 ![Auto and Ask before actions in the composer](./approval-modes.png)
 
 ![A risky command pauses with its reason and the whole command](./risky-pause.png)

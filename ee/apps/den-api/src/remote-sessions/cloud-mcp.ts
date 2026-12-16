@@ -61,7 +61,7 @@ export function createCloudChatMcp<Connection extends CloudConnection>(deps: {
   resolveMember: typeof resolveMcpMemberIdentity
   listConnections: (input: Parameters<typeof listUsableExternalMcpConnections>[0]) => Promise<Connection[]>
   search: (input: Parameters<typeof searchExternalCapabilities>[0], connections: Connection[]) => ReturnType<typeof searchExternalCapabilities>
-  mayDiscover: (input: DiscoveryPolicyInput & { write?: boolean }) => Promise<boolean>
+  mayDiscover: (input: DiscoveryPolicyInput) => Promise<boolean>
   execute: typeof executeExternalCapability
   writes?: {
     actorIsCurrent: (actor: CloudActor) => Promise<boolean>
@@ -136,7 +136,7 @@ export function createCloudChatMcp<Connection extends CloudConnection>(deps: {
           return await deps.mayDiscover(discovery) ? { ...visibleMatch, schemaDigest: match.schemaDigest, readOnly: true } : null
         }
         if (!input.includeWrites || !writes || match.readOnly !== false || (match.annotations?.title?.length ?? 0) > 500 ||
-            !await deps.mayDiscover({ ...discovery, write: true })) return null
+            !await deps.mayDiscover(discovery)) return null
         const boundDigest = await writes.discover(actor, connection, match)
         return boundDigest ? { ...visibleMatch, schemaDigest: boundDigest, readOnly: false, annotations: match.annotations ?? {} } : null
       }))
@@ -174,14 +174,13 @@ export function createCloudChatMcp<Connection extends CloudConnection>(deps: {
 }
 
 export async function cloudChatMcp(actor: CloudActor, request: Request): Promise<Response> {
-  const [external, { listUsableExternalMcpConnections }, { resolvePublicOrigin }, { env }, { withPrimaryReads }, permissions, approvals, writes, { resolveCloudActor }] = await Promise.all([
+  const [external, { listUsableExternalMcpConnections }, { resolvePublicOrigin }, { env }, { withPrimaryReads }, permissions, writes, { resolveCloudActor }] = await Promise.all([
     import("../mcp/external-capabilities.js"),
     import("../capability-sources/external-mcp-connections.js"),
     import("../capability-sources/generic-oauth.js"),
     import("../env.js"),
     import("../read-routing.js"),
     import("../tool-permissions/evaluate.js"),
-    import("../tool-permissions/approvals.js"),
     import("./cloud-mcp-writes.js"),
     import("./cloud-actor.js"),
   ])
@@ -196,14 +195,10 @@ export async function cloudChatMcp(actor: CloudActor, request: Request): Promise
       codemodeExternalMcpConnections: [],
       namespaces: { native: new Map(), externalMcp: new Map() },
     } }),
-    mayDiscover: async ({ organizationId, member, connectionId, toolName, write }) => {
+    mayDiscover: async ({ organizationId, member, connectionId, toolName }) => {
       const rules = await permissions.loadApplicableToolPermissionRules({ mode: "ordinary", organizationId,
         memberId: member.orgMembershipId, teamIds: member.teamIds, connectionId, toolName })
-      const access = permissions.evaluateToolPermission(rules.map(({ rule }) => rule), { kind: "ordinary" })
-      if (access === "block") return false
-      if (!write || access === "allow") return true
-      return approvals.hasUnclaimedToolApproval({ organizationId, memberId: member.orgMembershipId, connectionId, toolName,
-        context: { kind: "chat", id: null, label: null, runId: null } })
+      return permissions.evaluateToolPermission(rules.map(({ rule }) => rule), { kind: "ordinary" }) !== "block"
     },
     execute: external.executeExternalCapability,
     writes: {

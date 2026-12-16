@@ -21,7 +21,9 @@ Use cloud_skill_list to find applicable Library skills and cloud_skill_get to re
 
 Use cloud_connector_search with the app and action. For a requested change, search with includeWrites: true, even if an earlier search returned only reads. Try 2-4 focused search terms before concluding an action is unavailable. Discovery does not run the action or grant access.
 
-Use the exact returned name, schema digest and matching arguments. Use cloud_connector_read for readOnly: true. In Build, use cloud_connector_act for a requested readOnly: false action when available. It asks for one-time approval. Plan is read-only. Respect account and organization permissions. Report only confirmed changes. Never retry a denied or unconfirmed action or work around a refusal.`
+Use the exact returned name, schema digest and matching arguments. Use cloud_connector_read for readOnly: true. In Build, use cloud_connector_act for a requested readOnly: false action when available. It asks for one-time approval. Plan is read-only. Respect account and organization permissions. Report only confirmed changes. Never retry a denied or unconfirmed action or work around a refusal.
+
+If the connector requires separate approval, the action did not run. Tell the person to review the request in OpenWork Desktop and explicitly ask again after approving it. Do not retry automatically.`
 
 function jsonData(value: object): string {
   return JSON.stringify(value).replace(/[<>&\u007f-\u009f\u2028-\u202e\u2066-\u2069]/g, (char) =>
