@@ -28,7 +28,7 @@ test("shared text does not return partial results if the selection becomes stale
   assert.equal(source.calls.length, 2)
 })
 
-test("the final page counts toward the shared text size limit", { todo: "The final page currently returns before checking the limit" }, async () => {
+test("the final page counts toward the shared text size limit", async () => {
   const source = bindings(130 * 1001)
   await assert.rejects(readSharedFile(source, "ses_fixture", "current", "notes.txt"), { code: "file_too_large" })
 })

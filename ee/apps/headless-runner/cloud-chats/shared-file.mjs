@@ -55,8 +55,9 @@ export async function readSharedFile(bindings, sessionId, revision, path, signal
     }
     const partial = output.endsWith(more)
     text.push(...lines(partial ? output.slice(0, -more.length) : output, offset))
-    if (!partial) return { path: resolved, content: text.join("\n") }
-    if (text.join("\n").length > maxBytes) break
+    const content = text.join("\n")
+    if (new TextEncoder().encode(content).length > maxBytes) break
+    if (!partial) return { path: resolved, content }
   }
   throw fail(409, "This file is too large to show here.", "file_too_large")
 }
