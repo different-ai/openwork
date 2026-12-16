@@ -20,7 +20,7 @@ test.skipIf(process.env.MICROSANDBOX_LIVE !== "1" || process.env.OPENWORK_LIVE_G
   try {
     const path = "/shared/untitled.md";
     await run({ tool: "write", input: { path, content: "first turn" } });
-    expect((await shell("command -v git || apk add --no-cache git ca-certificates")).metadata.exitCode).toBe(0);
+    expect((await shell("git --version && test -s /etc/ssl/certs/ca-certificates.crt")).metadata.exitCode).toBe(0);
     expect((await shell("git clone --depth 1 https://github.com/different-ai/openwork.git openwork")).metadata.exitCode).toBe(0);
     expect((await shell("test -s openwork/README.md && git -C openwork rev-parse --verify HEAD")).metadata.exitCode).toBe(0);
     expect((await run({ tool: "read", input: { path } })).content[0]?.text).toContain("first turn");
