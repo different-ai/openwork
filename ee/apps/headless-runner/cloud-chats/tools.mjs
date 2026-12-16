@@ -1,7 +1,7 @@
 import { Plugin } from "@opencode/plugin"
 import { computerToolCallSchema } from "@openwork/types/den/computers"
-import { callCaution } from "./caution.mjs"
 import { isNativeQuestionTool } from "./questions.mjs"
+import { createToolRegistry, registerRegistryTools } from "./tool-registry.mjs"
 
 const descriptions = {
   shell: "Run a shell command in an absolute working folder shared by this chat's selected computer.",
@@ -12,33 +12,110 @@ const descriptions = {
   grep: "Search text in an absolute folder shared by this chat's selected computer.",
 }
 
-const inputs = computerToolCallSchema.options.map(({ shape }) => {
-  const { $schema, ...input } = shape.input.toJSONSchema({ io: "input" })
-  return [shape.tool.value, input]
-})
-
-async function rootSessionID(session, sessionID, signal) {
+async function nativeToolContext(session, context, inheritedContext) {
+  const { signal } = context
+  let sessionID = context.sessionID
   const seen = new Set()
+  let plan = false
   while (!seen.has(sessionID)) {
     seen.add(sessionID)
     const info = await session.get({ sessionID }, { signal })
     if (info.id !== sessionID) break
-    if (!info.parentID) return sessionID
+    plan ||= info.agent === "plan"
+    if (!info.parentID) {
+      if (context.rootID && context.rootID !== sessionID) break
+      if (context.sessionID === sessionID) return { rootID: sessionID, rootAgent: plan ? "plan" : info.agent }
+      const inherited = await inheritedContext?.(context)
+      if (inherited?.rootID !== sessionID || !["build", "plan"].includes(inherited.rootAgent)) break
+      return { rootID: sessionID, rootAgent: plan ? "plan" : inherited.rootAgent }
+    }
     sessionID = info.parentID
   }
   throw new Error("Could not resolve the chat's computer binding.")
 }
 
-async function computerCallID({ sessionID, messageID, id }) {
-  const key = new TextEncoder().encode(JSON.stringify([sessionID, messageID, id]))
+async function computerCallID({ sessionID, messageID, callID }) {
+  const key = new TextEncoder().encode(JSON.stringify([sessionID, messageID, callID]))
   const digest = await crypto.subtle.digest("SHA-256", key)
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("")
 }
 
-export function computerPlugin(bindings, runs) {
+function computerDescriptors(bindings) {
+  return computerToolCallSchema.options.map(({ shape }) => {
+    const name = shape.tool.value
+    const input = shape.input.superRefine((value, context) => {
+      if (!computerToolCallSchema.safeParse({ tool: name, input: value }).success) {
+        context.addIssue({ code: "custom", message: "Computer action is too large." })
+      }
+    })
+    return {
+      name,
+      description: `${descriptions[name]} The shared folder is /shared. For shell, set cwd to /shared and use relative paths in commands.`,
+      input,
+      invalidInput: "Invalid computer tool arguments. Use the tool's declared fields and absolute shared paths.",
+      permission: name === "write" ? "edit" : name,
+      effect: ["read", "glob", "grep"].includes(name) ? "read" : "write",
+      target: "computer",
+      origins: ["code", "child"],
+      oversizeAction: "This Computer action is too long to show in full for approval. Use a shorter action.",
+      describe(input, { binding: { computerId, label }, caution }) {
+        const path = name === "shell" ? input.cwd : input.path
+        const computer = typeof label === "string" && label.trim() ? label : computerId
+        const serialized = JSON.stringify({ computer, call: { tool: name, input } })
+          .replace(/[\p{Cf}\u2028\u2029]/gu, char => char.split("")
+            .map(unit => `\\u${unit.charCodeAt(0).toString(16).padStart(4, "0")}`).join(""))
+        const detail = `Computer action: ${serialized}`
+        return {
+          resources: [name === "shell" ? input.command : path],
+          metadata: { openworkChatComputer: true, computerId, computer, path, description: detail,
+            ...(name === "shell" ? { command: input.command } : {}), ...(caution ? { caution } : {}),
+          },
+          detail,
+        }
+      },
+      async execute(input, context) {
+        const { rootID, binding: { revision }, signal } = context
+        const id = await computerCallID(context)
+        signal.throwIfAborted()
+        return bindings.run(rootID, revision, { tool: name, input }, signal, id)
+      },
+    }
+  })
+}
+
+const assertionKey = ({ sessionID, source, action, resources }) => JSON.stringify([sessionID, source?.messageID, source?.id, action, resources])
+
+export function computerPlugin(bindings, runs, { descriptors = [], providers = [], resolveContext, assertApproval, audit } = {}) {
   return Plugin.define({
     id: "openwork-chat-computer",
     async setup(ctx) {
+      const pending = new Map()
+      let registry
+      const configureRegistry = nativeTools => createToolRegistry({
+        bindings,
+        descriptors: [...computerDescriptors(bindings), ...descriptors],
+        providers: providers.map(provider => registry => provider(registry, { ctx, nativeTools })),
+        resolveContext: context => nativeToolContext(ctx.session, context, resolveContext),
+        onAdopt: (rootID, binding) => runs?.assign(rootID, binding),
+        audit,
+        permission: {
+          async assert(request, context) {
+            const key = assertionKey(request)
+            pending.set(key, (pending.get(key) ?? 0) + 1)
+            try {
+              if (context.effect === "external") {
+                if (!assertApproval) throw new Error("This action needs a verified one-time approval. It was not run.")
+                return await assertApproval(ctx, request, context)
+              }
+              return await ctx.permission.assert(request)
+            } finally {
+              const count = pending.get(key)
+              if (count > 1) pending.set(key, count - 1)
+              else pending.delete(key)
+            }
+          },
+        },
+      })
       // OpenCode synthesizes Code Mode after the tool editor has run, even
       // with no Code Mode tools. A static deny also disables its execution path.
       await ctx.agent?.transform(editor => {
@@ -52,68 +129,22 @@ export function computerPlugin(bindings, runs) {
           if (message.role !== "user" || typeof text !== "string" || !Array.isArray(message.content)) continue
           message.content = [...message.content, { type: "text", text }]
         }
+        if (registry && event.tools) {
+          const tools = registry.list({ sessionID: event.sessionID, rootID: event.sessionID, agent: event.agent, origin: "model" })
+          const names = new Set(tools.map(tool => tool.name))
+          for (const tool of registry.list()) if (!names.has(tool.name)) delete event.tools[tool.name]
+        }
       })
-      await ctx.permission.hook("evaluate", (event) => {
-        if (event.metadata?.openworkChatComputer === true && event.effect === "allow") event.effect = "ask"
+      await ctx.permission.hook("evaluate", event => {
+        if (event.effect === "allow" && (event.metadata?.openworkChatComputer === true || pending.has(assertionKey(event)))) event.effect = "ask"
       })
-      await ctx.tool.transform((editor) => {
-        for (const tool of editor.list()) {
+      await ctx.tool.transform(editor => {
+        const nativeTools = editor.list()
+        registry = configureRegistry(nativeTools)
+        for (const tool of nativeTools) {
           if (!isNativeQuestionTool(tool)) editor.remove(tool.id)
         }
-        for (const [name, input] of inputs) {
-          const action = name === "write" ? "edit" : name
-          editor.add({
-            name,
-            description: `${descriptions[name]} The shared folder is /shared. For shell, set cwd to /shared and use relative paths in commands.`,
-            input,
-            options: { codemode: false, permission: action },
-            async execute(raw, context) {
-              const parsed = computerToolCallSchema.safeParse({ tool: name, input: raw })
-              if (!parsed.success) throw new Error("Invalid computer tool arguments. Use the tool's declared fields and absolute shared paths.")
-              const call = parsed.data
-              const { sessionID, messageID, agent, id, signal } = context
-              if (agent === "plan" && !["read", "glob", "grep"].includes(call.tool)) {
-                throw new Error("Plan is read-only. Switch to Build to make changes or run commands.")
-              }
-              signal.throwIfAborted()
-              const rootID = await rootSessionID(ctx.session, sessionID, signal)
-              const { binding, adopted } = await bindings.target(rootID, signal)
-              const { computerId, revision, label } = binding
-              if (adopted && computerId) await runs?.assign(rootID, binding)
-              if (!computerId || !revision) throw new Error("No computer selected for this chat.")
-              const path = call.tool === "shell" ? call.input.cwd : call.input.path
-              const computer = typeof label === "string" && label.trim() ? label : computerId
-              const caution = callCaution(call)
-              if (caution || await bindings.approval(rootID) === "ask") {
-                const description = `Computer action: ${JSON.stringify({ computer, call })}`
-                if (description.length >= 2_000) {
-                  throw new Error("This Computer action is too long to show in full for approval. Use a shorter action.")
-                }
-                signal.throwIfAborted()
-                await ctx.permission.assert({
-                  sessionID,
-                  agent,
-                  source: { type: "tool", messageID, id },
-                  action,
-                  resources: [call.tool === "shell" ? call.input.command : path],
-                  metadata: { openworkChatComputer: true, computerId, computer, path, description,
-                    ...(call.tool === "shell" ? { command: call.input.command } : {}),
-                    ...(caution ? { caution } : {}),
-                  },
-                })
-              }
-              signal.throwIfAborted()
-              const callId = await computerCallID({ sessionID, messageID, id })
-              const current = await bindings.get(rootID)
-              if (current.revision !== revision || current.computerId !== computerId) {
-                throw new Error("The selected computer changed during approval. Request the tool again.")
-              }
-              signal.throwIfAborted()
-              const text = await bindings.run(rootID, revision, call, signal, callId)
-              return { content: [{ type: "text", text }] }
-            },
-          })
-        }
+        registerRegistryTools(editor, registry)
       })
     },
   })

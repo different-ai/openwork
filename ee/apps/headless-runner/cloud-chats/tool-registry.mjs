@@ -5,8 +5,19 @@ const effects = new Set(["read", "write", "external"])
 const targets = new Set(["computer", "connector", "none"])
 const origins = new Set(["model", "code", "child"])
 const agents = new Set(["build", "plan"])
-const permittedOrigin = (tool, origin) => origin === "model" ||
-  ((origin === "code" || origin === "child") && Array.isArray(tool.origins) && tool.origins.includes(origin))
+function permittedOrigin(tool, { origin, rootID, sessionID }) {
+  if (origin === "model") return rootID === sessionID
+  return (origin === "code" || origin === "child") && Array.isArray(tool.origins) && tool.origins.includes(origin) &&
+    (rootID === sessionID || tool.origins.includes("child"))
+}
+
+function freezeInput(value) {
+  if (value && typeof value === "object" && !Object.isFrozen(value)) {
+    Object.freeze(value)
+    for (const item of Object.values(value)) freezeInput(item)
+  }
+  return value
+}
 const textResult = text => ({ content: [{ type: "text", text }] })
 
 function boundedAgent(context) {
@@ -41,7 +52,7 @@ function abortable(pending, signal) {
 
 export function createToolRegistry({ bindings, descriptors = [], providers = [], permission, resolveContext, onAdopt, audit } = {}) {
   const entries = new Map()
-  const get = name => entries.get(name)?.tool
+  const get = name => entries.get(name)?.schema ? entries.get(name).tool : undefined
   const list = context => Array.from(entries.values()).flatMap(({ tool, schema }) => {
     if (!schema) return []
     if (!context) return [tool]
@@ -49,7 +60,7 @@ export function createToolRegistry({ bindings, descriptors = [], providers = [],
     const origin = context.origin ?? "model"
     const scope = { ...context, rootID, origin }
     const agent = boundedAgent(scope)
-    if (!agent || !permittedOrigin(tool, origin) ||
+    if (!agent || !permittedOrigin(tool, scope) ||
         (agent === "plan" && tool.effect !== "read") ||
         (tool.available && tool.available({ ...scope, agent }) !== true)) return []
     return [tool]
@@ -76,13 +87,14 @@ export function createToolRegistry({ bindings, descriptors = [], providers = [],
     try {
       if (!entry?.schema) throw new Error("That tool is not available in this chat.")
       reason = "invalid_input"
-      const parsed = entry.schema.safeParse(rawInput)
+      const parsed = entry.schema.safeParse(structuredClone(rawInput))
       if (!parsed.success) throw new Error(tool.invalidInput ?? "The tool arguments do not match the required fields.")
-      const call = parsed.data
+      const call = freezeInput(parsed.data)
       if (audit) inputDigest = await digest(call)
       reason = "invalid_context"
       const { sessionID, messageID, callID, signal } = context ?? {}
-      if (!origin || !sessionID || !messageID || !callID || !signal) throw new Error("Could not verify the tool's chat.")
+      if (!origin || [sessionID, messageID, callID].some(id => typeof id !== "string" || !id) ||
+          typeof signal?.throwIfAborted !== "function") throw new Error("Could not verify the tool's chat.")
       signal.throwIfAborted()
       const resolved = resolveContext ? await resolveContext({ ...context, origin }) : context
       rootID = resolved?.rootID ?? (origin === "model" && !resolveContext ? sessionID : undefined)
@@ -91,9 +103,11 @@ export function createToolRegistry({ bindings, descriptors = [], providers = [],
         rootAgent: resolved?.rootAgent, signal, origin }
       const agent = boundedAgent(scope)
       if (!rootID || !agent || (origin === "child" && rootID === sessionID)) throw new Error("Could not verify the tool's chat permissions.")
-      const execution = { ...scope, agent }
+      const execution = { ...scope, agent,
+        ...(origin !== "code" && context.nativeContext ? { nativeContext: context.nativeContext } : {}),
+      }
       reason = "origin_blocked"
-      if (!permittedOrigin(tool, origin)) throw new Error("This tool can't run from here.")
+      if (!permittedOrigin(tool, scope)) throw new Error("This tool can't run from here.")
       reason = "agent_blocked"
       if (agent === "plan" && tool.effect !== "read") throw new Error("Plan is read-only. Switch to Build to make changes or run commands.")
       reason = "unavailable"
@@ -119,7 +133,7 @@ export function createToolRegistry({ bindings, descriptors = [], providers = [],
       const asks = !!caution || mode === "ask" || tool.effect === "external" || tool.approval === "always"
       if (asks) {
         reason = "action_too_long"
-        if (action.detail.length >= 2_000) {
+        if (action.detail.length >= 2_000 || /[\p{Cc}\p{Cf}\p{Cs}\u2028\u2029]/u.test(action.detail.replace(/[\n\t]/g, ""))) {
           throw new Error(tool.oversizeAction ?? "This action is too long to show in full for approval. Use a shorter action.")
         }
         reason = "approval_denied"
@@ -133,8 +147,14 @@ export function createToolRegistry({ bindings, descriptors = [], providers = [],
             source: { type: "tool", messageID, id: callID },
             action: tool.permission,
             resources: action.resources,
-            metadata: { ...action.metadata, description: action.detail },
-          }), signal)
+            metadata: { ...action.metadata, description: action.detail,
+              ...(sessionID !== rootID ? { openworkChildSessionID: sessionID } : {}),
+            },
+          }, { effect: tool.effect, signal }), signal)
+          if (tool.effect === "external" && (typeof approval?.requestId !== "string" || !approval.requestId ||
+              typeof approval.approvedAt !== "string" || !Number.isFinite(Date.parse(approval.approvedAt)) || approval.detail !== action.detail)) {
+            throw new Error("This action has no verified one-time approval. It was not run.")
+          }
           if (approval !== undefined) execution.approval = approval
           await emit("answered", { outcome: "approved" })
         } catch (error) {
@@ -144,6 +164,15 @@ export function createToolRegistry({ bindings, descriptors = [], providers = [],
       } else {
         signal.throwIfAborted()
         await emit("allowed")
+      }
+      if (origin !== "model" && resolveContext) {
+        reason = "scope_changed"
+        const current = await resolveContext({ ...context, origin })
+        const currentAgent = boundedAgent({ ...scope, rootAgent: current?.rootAgent })
+        if (current?.rootID !== rootID || !currentAgent || (currentAgent === "plan" && tool.effect !== "read") ||
+            (!asks && await bindings.approval(rootID) !== "auto")) {
+          throw new Error("The chat's permissions changed. Request the tool again.")
+        }
       }
       reason = "target_changed"
       if (execution.binding) {
@@ -156,8 +185,12 @@ export function createToolRegistry({ bindings, descriptors = [], providers = [],
       reason = "execute"
       result = await tool.execute(call, Object.freeze(execution))
     } catch (error) {
-      if (reason === "execute") await emit("executed", { outcome: context.signal.aborted ? "aborted" : "failed" })
-      else await emit("refused", { reason: context?.signal?.aborted ? "aborted" : reason })
+      if (reason === "execute") {
+        const unknown = error?.code === "computer_outcome_unknown" || error?.code === "outcome_unknown"
+        await emit("executed", { outcome: unknown ? "unknown" : context.signal.aborted ? "aborted" : "failed" })
+      } else {
+        await emit("refused", { reason: context?.signal?.aborted ? "aborted" : reason })
+      }
       throw error
     }
     await emit("executed", { outcome: "completed" })
@@ -193,8 +226,10 @@ export function registerRegistryTools(editor, registry) {
       description: tool.description,
       input: schema,
       options: { codemode: false, permission: tool.permission },
-      async execute(raw, { sessionID, messageID, id, agent, signal }) {
-        const result = await registry.run(tool.name, raw, { sessionID, messageID, callID: id, agent, signal, origin: "model" })
+      async execute(raw, nativeContext) {
+        const { sessionID, messageID, id, agent, signal } = nativeContext
+        const origin = nativeContext.codemode === true ? "code" : "model"
+        const result = await registry.run(tool.name, raw, { sessionID, messageID, callID: id, agent, signal, origin, nativeContext })
         return typeof result === "string" ? textResult(result) : result
       },
     })
