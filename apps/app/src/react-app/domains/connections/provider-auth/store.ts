@@ -2056,6 +2056,7 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
     optionsArg?: {
       dispose?: boolean;
       force?: boolean;
+      afterSignIn?: string;
       configChanged?: boolean;
     },
     isCurrent = () => !disposed,
@@ -2080,7 +2081,7 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
       && workspaceId === nativeTarget().workspaceId
       && baseUrl === options.providerBaseUrl()
       && directory === options.selectedWorkspaceRoot();
-    const force = Boolean(optionsArg?.dispose || optionsArg?.force || state.providerLoadState.error);
+    const force = Boolean(optionsArg?.dispose || optionsArg?.force || optionsArg?.afterSignIn || state.providerLoadState.error);
     setStateField("providerLoadState", { status: "loading", error: state.providerLoadState.error });
 
     const serverClient = options.openworkServer.getSnapshot().openworkServerClient;
@@ -2150,16 +2151,25 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
         workspaceType: options.selectedWorkspaceDisplay().workspaceType,
       });
       if (!isRefreshCurrent()) return null;
-      const updated = filterProviderList(
-        await ensureProviderListQuery(getReactQueryClient(), {
-          client: target.client,
-          baseUrl: target.baseUrl,
-          directory,
-          force,
-        }),
-        disabledProviders,
-      );
+      const cache = getReactQueryClient();
+      const query = { client: target.client, baseUrl: target.baseUrl, directory, force };
+      const signedIn = optionsArg?.afterSignIn;
+      if (signedIn) {
+        const preSignInQuery = cache.getQueryCache().find({ queryKey: providerListQueryKey(query), exact: true });
+        if (preSignInQuery?.state.fetchStatus === "fetching") await preSignInQuery.promise?.catch(() => undefined);
+        if (!isRefreshCurrent()) return null;
+      }
+      let list = await ensureProviderListQuery(cache, query);
+      if (signedIn === "openai" && !disabledProviders.includes(signedIn)) {
+        for (const delay of [250, 750, 1500]) {
+          if (list.connected.includes(signedIn) || !isRefreshCurrent()) break;
+          await new Promise<void>((resolve) => setTimeout(resolve, delay));
+          if (!isRefreshCurrent()) return null;
+          list = await ensureProviderListQuery(cache, query);
+        }
+      }
       if (!isRefreshCurrent()) return null;
+      const updated = filterProviderList(list, disabledProviders);
       options.setDisabledProviders(disabledProviders);
       applyProviderListState(updated);
       setStateField("providerLoadState", { status: "ready", error: null });
@@ -2225,6 +2235,7 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
       const workspaceId = options.runtimeWorkspaceId();
       if (isOpencodeV2Client(c)) {
         if (!attemptID) throw new Error("OpenCode sign-in attempt is missing.");
+        const context = nativeContext();
         const integration = requireProviderIntegration(c);
         const attempt = { integrationID: resolved, attemptID };
         if (trimmedCode) assertNoClientError(await integration.completeOAuth({ ...attempt, code: trimmedCode }));
@@ -2235,8 +2246,10 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
         if (status.status !== "complete") throw new Error(typeof status.message === "string" ? status.message : "Sign-in failed.");
         if (workspaceId) useProviderCredentialHealth.getState().changed(workspaceId, resolved);
         reportOAuthConnected(resolved);
-        await refreshProviders({ force: true });
-        await refreshDeviceAccounts();
+        await Promise.all([
+          refreshProviders({ afterSignIn: resolved }, () => !disposed && nativeContext() === context),
+          refreshDeviceAccounts(),
+        ]);
         return { connected: true, message: `${t("status.connected")} ${resolved}` };
       }
       if (resolved.toLowerCase() === DESKTOP_RESTRICTION_OPENCODE_PROVIDER_ID) {
