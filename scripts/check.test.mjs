@@ -3,7 +3,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { CHECKS, selectChecks, skipReason } from "./check.mjs";
+import { CHECKS, runChecks, selectChecks, skipReason } from "./check.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -136,6 +136,19 @@ test("a check whose tool is absent is skipped, not failed", () => {
   const features = CHECKS.find((check) => check.name === "features");
   assert.equal(skipReason(features, { has: () => false }), "helm is not installed");
   assert.equal(skipReason(features, { has: () => true }), null);
+});
+
+test("timing-sensitive checks finish before the other checks start", async () => {
+  const events = [];
+  const start = async ({ name }) => {
+    events.push(`start ${name}`);
+    await new Promise((done) => setImmediate(done));
+    events.push(`end ${name}`);
+    return name;
+  };
+  const checks = [{ name: "a" }, { name: "timed", timingSensitive: true }, { name: "b" }];
+  assert.deepEqual(await runChecks(checks, start), ["timed", "a", "b"]);
+  assert.deepEqual(events, ["start timed", "end timed", "start a", "start b", "end a", "end b"]);
 });
 
 test("an unknown check name is an error that lists the known ones", () => {

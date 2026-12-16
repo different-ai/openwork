@@ -14,7 +14,10 @@ import { contractDatabaseUnavailable } from "./den-contract-database.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
-/** Each check: the command CI runs, and what to do when it is red. */
+/**
+ * Each check: the command CI runs, and what to do when it is red. Checks whose
+ * tests wait on real time are marked `timingSensitive` and run before the rest.
+ */
 export const CHECKS = [
   {
     name: "typecheck",
@@ -55,11 +58,13 @@ export const CHECKS = [
       "scripts/release/verify-macos-dmg.test.mjs",
       "scripts/release/verify-macos-manifest-min-os.test.mjs",
     ],
+    timingSensitive: true,
     fix: "Fix the Electron main-process regression above (Open With discovery, icons, or fetch transport), or repair the failing macOS installer/manifest check.",
   },
   {
     name: "desktop-session-runner",
     command: ["pnpm", "--dir", "apps/desktop", "test:session-runner"],
+    timingSensitive: true,
     fix: "Stop retired commands from reading native history or rewriting the journal; keep explicit transcript reads intact.",
   },
   {
@@ -284,6 +289,13 @@ function run(check) {
   });
 }
 
+/** Runs the timing-sensitive checks first, so the load of the others cannot fail them. */
+export async function runChecks(checks, start = run) {
+  const first = await Promise.all(checks.filter((check) => check.timingSensitive).map((check) => start(check)));
+  const rest = await Promise.all(checks.filter((check) => !check.timingSensitive).map((check) => start(check)));
+  return [...first, ...rest];
+}
+
 async function main(argv) {
   if (argv.includes("--list")) {
     for (const check of CHECKS) console.log(`${check.name.padEnd(20)} ${check.command.join(" ")}`);
@@ -300,7 +312,7 @@ async function main(argv) {
     if (reason) console.log(`skip ${check.name}: ${reason}; CI still runs it.`);
     else runnable.push(check);
   }
-  const results = await Promise.all(runnable.map(run));
+  const results = await runChecks(runnable);
   const failed = results.filter((result) => result.code !== 0);
   for (const result of results) console.log(`${result.code === 0 ? "ok  " : "FAIL"} ${result.seconds.toFixed(1).padStart(5)}s ${result.check.name}`);
   for (const result of failed) {
