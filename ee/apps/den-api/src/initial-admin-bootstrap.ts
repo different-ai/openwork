@@ -1,9 +1,10 @@
 import { createHmac, timingSafeEqual } from "node:crypto"
-import { eq, sql } from "@openwork-ee/den-db/drizzle"
+import { eq, ne, sql } from "@openwork-ee/den-db/drizzle"
 import { AdminAllowlistTable, AuthSessionTable, AuthUserTable } from "@openwork-ee/den-db/schema"
 import { createDenTypeId, normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import { cache } from "./cache.js"
 import { db } from "./db.js"
+import { DEPLOYMENT_PRINCIPAL_EMAIL } from "./deployment-principal.js"
 import { sessionTokenMatches } from "./session-token.js"
 import { env } from "./env.js"
 import { ensureSingletonOrganizationForUser, setSessionActiveOrganization, singletonHasActiveOwner } from "./orgs.js"
@@ -57,7 +58,7 @@ function hasUsableBootstrapConfiguration() {
 }
 
 async function anyAuthUserExists() {
-  const rows = await db.select({ id: AuthUserTable.id }).from(AuthUserTable).limit(1)
+  const rows = await db.select({ id: AuthUserTable.id }).from(AuthUserTable).where(ne(AuthUserTable.email, DEPLOYMENT_PRINCIPAL_EMAIL)).limit(1)
   return Boolean(rows[0])
 }
 

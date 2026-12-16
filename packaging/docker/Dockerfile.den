@@ -127,6 +127,8 @@ RUN --mount=type=secret,id=sentry_auth_token,required=false \
 # modules' code, so no build secrets are mounted here.
 RUN pnpm --dir /app/ee/apps/den-api run check:runtime-imports
 
+RUN printf '%s\n' '#!/bin/sh' 'exec node /app/ee/apps/den-api/dist/config-blobs/deployment-apply-cli.js "$@"' > /usr/local/bin/den-config && chmod +x /usr/local/bin/den-config
+
 EXPOSE 8788
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 CMD node -e "fetch('http://127.0.0.1:' + (process.env.PORT || '8788') + '/health').then((res) => process.exit(res.ok ? 0 : 1)).catch(() => process.exit(1))"

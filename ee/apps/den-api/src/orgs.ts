@@ -48,6 +48,7 @@ import { revokeMembershipSessionCredentials } from "./credential-revocation.js"
 import { revokeUpstreamCredentials, revokeInferenceCredentialsForMembers } from "./llm/inference-provider-lifecycle.js"
 import { ensureMemberGatewayKey } from "./gateway-keys.js"
 import { db } from "./db.js"
+import { isDeploymentPrincipalEmail } from "./deployment-principal.js"
 import { env } from "./env.js"
 import { parseOrganizationPlan, type PlanTier } from "./entitlements.js"
 import { getOrganizationFeatures, readOrganizationForAuthorization, type FeatureMap } from "./features.js"
@@ -1248,11 +1249,12 @@ export async function getSingletonSsoStatus() {
 
 async function countActiveOwners(organizationId: OrgId) {
   const rows = await db
-    .select({ role: MemberTable.role })
+    .select({ role: MemberTable.role, email: AuthUserTable.email })
     .from(MemberTable)
+    .leftJoin(AuthUserTable, eq(AuthUserTable.id, MemberTable.userId))
     .where(and(eq(MemberTable.organizationId, organizationId), isNull(MemberTable.removedAt)))
 
-  return rows.filter((row) => roleIncludesOwner(row.role)).length
+  return rows.filter((row) => roleIncludesOwner(row.role) && !isDeploymentPrincipalEmail(row.email)).length
 }
 
 export async function ensureSingletonOrganizationForUser(userId: UserId, options?: { forceOwner?: boolean; invitationProof?: InvitationProof }) {
