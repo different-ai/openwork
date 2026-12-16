@@ -10,6 +10,7 @@ const record = (value) => value !== null && typeof value === "object" && !Array.
 const validTarget = (input) => typeof input?.name === "string" && namePattern.test(input.name) &&
   typeof input.schemaDigest === "string" && digestPattern.test(input.schemaDigest)
 const unknownOutcome = "Could not confirm whether the connected account changed. Check the account before doing anything else. Do not retry this action."
+const unverifiedApproval = "This connector action has no verified one-time approval. It was not run. Do not retry."
 const blocked = new Map([
   ["needs_approval", "The connector requires separate approval. The action was not run. Do not retry."],
   ["not_allowed", "You do not have access to this connector action. The action was not run. Do not retry."],
@@ -143,7 +144,7 @@ export function connectorDescriptors(env, owner, storage, fetcher = globalThis.f
     if (existing) return receiptResult(existing, hash)
     if (typeof approval?.requestId !== "string" || !approval.requestId.startsWith("per") ||
         typeof approval.approvedAt !== "string" || !Number.isFinite(Date.parse(approval.approvedAt)) || approval.detail !== detail) {
-      throw new Error("This connector action has no verified one-time approval. It was not run. Do not retry.")
+      throw new Error(unverifiedApproval)
     }
     signal.throwIfAborted()
     const receipt = await storage.transaction(async tx => {
@@ -184,10 +185,12 @@ export function connectorDescriptors(env, owner, storage, fetcher = globalThis.f
   ]
 }
 
-export function assertCloudConnectorPermission(ctx, assertion, { effect, signal }) {
-  return assertion.action === permission && effect === "external"
-    ? assertConnectorApproval(ctx, assertion, signal)
-    : ctx.permission.assert(assertion)
+export async function assertCloudConnectorPermission(ctx, assertion, { effect, signal }) {
+  if (assertion.action !== permission || effect !== "external") return ctx.permission.assert(assertion)
+  const approval = await assertConnectorApproval(ctx, assertion, signal)
+  signal.throwIfAborted()
+  if (!approval) throw new Error(unverifiedApproval)
+  return approval
 }
 
 export function connectorPlugin(env, owner, fetcher = globalThis.fetch, storage) {
