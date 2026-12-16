@@ -1,6 +1,12 @@
 import assert from "node:assert/strict"
-import { readFile } from "node:fs/promises"
+import { execFile } from "node:child_process"
+import { copyFile, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import test from "node:test"
+import { promisify } from "node:util"
+import { build } from "esbuild"
+import { renderConfig } from "../../../packages/cell-host/src/workerd-config.mjs"
 import { askBeforeScript, codeModeTool, runCodeMode } from "./code-mode.mjs"
 
 const wasm = await WebAssembly.compile(await readFile(new URL(import.meta.resolve("quickjs-wasi/quickjs.wasm"))))
@@ -154,4 +160,36 @@ test("Ask shows the entire script and a persisted start marker refuses all repla
   await assert.rejects(codeModeTool(options).execute({ code }, native), /already started/)
   assert.equal(calls.length, 1)
   assert.equal(codeModeTool({}), null)
+})
+
+test("real workerd loads the WASM module and bounds execution without adding ambient globals", { skip: !process.env.WORKERD_BIN }, async t => {
+  const dir = await mkdtemp(join(tmpdir(), "ow-script-vm-"))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  await Promise.all([
+    copyFile(new URL(import.meta.resolve("quickjs-wasi/quickjs.wasm")), join(dir, "quickjs.wasm")),
+    writeFile(join(dir, "worker.capnp"), renderConfig({ kind: "standalone", bundle: {
+      name: "script-vm-proof", main: "index.js", compatibility_date: "2026-09-24",
+      wasm_modules: { SCRIPT_VM: "quickjs.wasm" }, vars: { TEST_VALUE: "cell-fixture" },
+    } })),
+    build({ stdin: { resolveDir: import.meta.dirname, contents: `
+      import { runCodeMode } from "./code-mode.mjs";
+      export default { async test() {
+        const wasm = globalThis[Symbol.for("openwork.cell.wasm.SCRIPT_VM")];
+        const context = { sessionID:"ses_proof", messageID:"msg_proof", callID:"call_proof", agent:"build", signal:new AbortController().signal };
+        const registry = { list:() => [{name:"read", effect:"read"}], run:async (name, input, ctx) => {
+          if (name !== "read" || input.path !== "/shared/fixture" || ctx.origin !== "code" || ctx.callID !== "call_proof:code:1") throw new Error("unexpected action");
+          return "read through registry";
+        } };
+        const run = code => runCodeMode({wasm, context, registry, code});
+        const read = await run('return [await tools.read({path:"/shared/fixture"}), typeof fetch, typeof process, typeof TEST_VALUE, typeof globalThis.CHATS, typeof setTimeout];');
+        if (read !== '["read through registry","undefined","undefined","undefined","undefined","undefined"]') throw new Error("unexpected guest output");
+        for (const code of ['while(true){}', 'async function spin(){ await 0; return spin(); } return await spin();', 'return new Uint8Array(9_000_000);', 'return await import("node:fs");']) {
+          let blocked = false;
+          try { await run(code); } catch { blocked = true; }
+          if (!blocked) throw new Error("guest budget or confinement did not hold");
+        }
+      } };
+    ` }, outfile: join(dir, "index.js"), bundle: true, format: "esm", platform: "node" }),
+  ])
+  await promisify(execFile)(process.env.WORKERD_BIN, ["test", join(dir, "worker.capnp"), `--directory-path=do-storage=${dir}`, "--socket-addr=http=127.0.0.1:0"], { signal: t.signal, timeout: 15_000 })
 })
