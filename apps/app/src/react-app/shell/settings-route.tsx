@@ -96,6 +96,7 @@ import ConnectionsModals from "@/react-app/domains/connections/modals";
 import { ProviderAudiencePicker } from "./provider-audience-picker";
 import { AiSettingsView } from "@/react-app/domains/settings/pages/ai-view";
 import { ORG_OPENWORK_MODELS_PROVIDER_ID, planOpenWorkModelsRow } from "@/react-app/domains/settings/pages/openwork-models-row";
+import { useProviderAccounts } from "@/react-app/infra/provider-accounts";
 import { deviceProviders, useLocalProviderEngineStates } from "@/react-app/domains/connections/provider-auth/local-provider-engine-state";
 import { LocalModelsBlocked, OllamaConfig } from "@/react-app/domains/settings/ollama-config";
 import "@/react-app/domains/settings/browser-extension-config";
@@ -1947,9 +1948,10 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
     selectedWorkspaceEndpoint?.client ?? openworkClient,
     `${providerAuthSnapshot.providerLoadState.status}\n${providerConnectedIds.join("\n")}`,
   );
+  const providerAccounts = useProviderAccounts(chatEngine.client, selectedWorkspace?.id ?? null, route.tab === "ai" || providerAuthSnapshot.providerAuthModalOpen);
   const connectedProviders = deviceProviders({
     connected: providers.flatMap((provider) =>
-      providerConnectedIdSet.has(provider.id) &&
+      (providerConnectedIdSet.has(provider.id) || !!providerAccounts?.get(provider.id)?.accounts.length) &&
       !disabledProviderIdSet.has(provider.id.trim().toLowerCase())
         ? [{
             id: provider.id,
@@ -1961,6 +1963,11 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
     engine: localProviderStates,
     hidden: disabledProviderIdSet,
     nameFor: (id) => providers.find((provider) => provider.id === id)?.name ?? PROVIDER_LABELS[id.toLowerCase()] ?? id,
+  }).map(provider => {
+    const access = providerAccounts?.get(provider.id);
+    if (!access) return provider;
+    const source = access.accounts.length ? provider.source : ("env" as const);
+    return { ...provider, ...access, source };
   });
   const hiddenProviders = [...new Set(disabledProviders.map((id) => id.trim()).filter(Boolean))].flatMap((id) =>
     isDesktopProviderBlocked({ providerId: id, checkRestriction: checkDesktopRestriction }) || openWorkModelsRow.hideFromDisabledList.has(id)
@@ -2415,7 +2422,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
               }
             }}
             canDisconnectProvider={(provider) =>
-              provider.id.trim().toLowerCase() === "opencode" || provider.source !== "env"
+              provider.id.trim().toLowerCase() === "opencode" || !!provider.accounts?.length || provider.source !== "env"
             }
             disabledProviders={chatEngine.client ? hiddenProviders : []}
             enablingProviderId={enablingProviderId}
@@ -2939,6 +2946,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
               checkRestriction: checkDesktopRestriction,
             }),
         )}
+        accounts={providerAccounts}
         connectedProviderIds={providerConnectedIds}
         keylessProviderIds={keylessProviderIds(providers)}
         gatewayProviderIds={gatewayProviderIds}
