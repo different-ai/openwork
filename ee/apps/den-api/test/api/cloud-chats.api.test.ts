@@ -95,6 +95,7 @@ const cell = await startFakeHttpServer(async (request, raw, response) => {
     case "POST /prompt": {
       const messageId = text(field(body, "id"), "message ID")
       const prompt = text(field(body, "text"), "prompt")
+      if (messageId === "msg_steer_rejected") return json({ error: "cloud_steer_rejected" }, 409)
       if (messageId === "msg_queue_proof" && field(body, "delivery") === "queue") return json({ queued: true, messageId, position: 2 }, 202)
       if (messageId === "msg_steer_proof" && field(body, "delivery") === "steer") return json({ steered: true, messageId }, 202)
       const existing = row.messages.find(message => message.id === messageId)
@@ -124,6 +125,8 @@ const cell = await startFakeHttpServer(async (request, raw, response) => {
     }
     case "POST /interrupt": {
       row.running = false
+      const ids = field(body, "withdrawInboxIds")
+      if (Array.isArray(ids)) return json({ interrupted: true, withdrawnInboxIds: ids })
       return json({ data: { interrupted: true } })
     }
     default: return json({ error: "unexpected_cell_call" }, 404)
@@ -426,6 +429,18 @@ test("guarded member sends validate and forward Cloud queue and steer receipts w
   const count = calls.length
   expectStatus(await send("POST", actionPath("send"), { ...explicit, messageId: "msg_invalid", prompt: "Follow up", delivery: "jump" }), 400)
   assert.equal(calls.length, count)
+})
+
+test("the member engine forwards a scoped atomic inbox withdrawal, and Den preserves steer refusal", async () => {
+  const result = await send("POST", `${path}/engine/opencode2${cellChat}/interrupt`, { withdrawInboxIds: ["msg_queue_proof"] })
+  expectStatus(result, 200)
+  assert.deepEqual(result.body, { interrupted: true, withdrawnInboxIds: ["msg_queue_proof"] })
+  assert.equal(calls.at(-1)?.owner, ownerKey)
+  const rejected = await send("POST", actionPath("send"), {
+    ...explicit, messageId: "msg_steer_rejected", prompt: "Keep this draft", delivery: "steer",
+  })
+  expectStatus(rejected, 409)
+  assert.equal(field(rejected.body, "error"), "cloud_steer_rejected")
 })
 
 test("turning off Cloud chats hides the chat and its picker without deleting native state", async () => {

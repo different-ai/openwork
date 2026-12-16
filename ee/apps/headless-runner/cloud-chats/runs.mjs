@@ -59,7 +59,7 @@ export function createRunStore(storage, owner, scheduleDrain) {
     return `${sessionPrefix}message:${messageId}`
   }
 
-  async function admit({ conversation, messageId, prompt, binding, files, agent, promptContext, modelId, delivery = "queue", pendingPayload, originals }) {
+  async function admit({ conversation, messageId, prompt, binding, files, agent, promptContext, modelId, delivery = "queue", pendingPayload, originals, deferSteerReceipt = false }) {
     if (conversation?.organizationId !== organizationId || conversation.createdBy !== userId ||
       conversation.visibility !== "private") {
       throw Object.assign(new Error("Cloud chat not found."), { status: 404 })
@@ -83,7 +83,10 @@ export function createRunStore(storage, owner, scheduleDrain) {
             status: 409, code: "cloud_run_message_conflict",
           })
         }
-        return { run: existing.run, duplicate: true, ...(existing.receipt ? { receipt: existing.receipt } : {}) }
+        return {
+          run: existing.run, duplicate: true,
+          ...(existing.steerUnconfirmed ? { steerUnconfirmed: true } : existing.receipt ? { receipt: existing.receipt } : {}),
+        }
       }
       const unsettled = await tx.list({ prefix: `${sessionPrefix}unsettled:`, limit: maxUnsettled })
       if (unsettled.size >= maxUnsettled) {
@@ -110,10 +113,20 @@ export function createRunStore(storage, owner, scheduleDrain) {
         await scheduleDrain?.(tx)
       }
       await tx.put(sequenceKey, sequence)
-      await tx.put(key, { hash, order, run, dispatchAttempted: false, ...(queued ? { pending: queued.pending, receipt } : {}) })
+      await tx.put(key, { hash, order, run, dispatchAttempted: false, ...(queued ? { pending: queued.pending, receipt } : {}), ...(deferSteerReceipt ? { steerUnconfirmed: true } : {}) })
       await tx.put(`${sessionPrefix}history:${order}`, key)
       await tx.put(`${sessionPrefix}unsettled:${order}`, key)
-      return { run, duplicate: false, ...(receipt ? { receipt } : {}) }
+      return { run, duplicate: false, ...(receipt && !deferSteerReceipt ? { receipt } : {}) }
+    })
+  }
+
+  async function confirmSteer(sessionId, messageId) {
+    const key = messageKey(prefix(sessionId), messageId)
+    return storage.transaction(async tx => {
+      const entry = await tx.get(key)
+      if (!entry?.steerUnconfirmed || entry.run.status === "failed" || !entry.dispatchAttempted) return null
+      await tx.put(key, { ...entry, steerUnconfirmed: false })
+      return entry.receipt
     })
   }
 
@@ -274,5 +287,5 @@ export function createRunStore(storage, owner, scheduleDrain) {
     })
   }
 
-  return { admit, assign, get, list, unsettled, active, queue, readPending, hold, isDraining, clearDrainIfIdle, drainSessions, reconcileAll, transition, beginDispatch, recoverIdle }
+  return { admit, confirmSteer, assign, get, list, unsettled, active, queue, readPending, hold, isDraining, clearDrainIfIdle, drainSessions, reconcileAll, transition, beginDispatch, recoverIdle }
 }

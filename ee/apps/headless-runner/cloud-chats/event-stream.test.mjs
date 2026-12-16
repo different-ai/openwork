@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { publicEventStream } from "./event-stream.mjs"
+import { createQueueEvents } from "./turn-queue.mjs"
 
 const encoder = new TextEncoder()
 
@@ -107,6 +108,26 @@ test("shows child lifecycle and root-scoped approvals without exposing other job
   assert.equal(received[2].data.sessionID, root)
   assert.equal(received[3].data.sessionID, root)
   assert.equal(received[4].data.info.childSessionID, child)
+})
+
+test("relays and sanitizes cell inbox events alongside asynchronously scoped native events", async () => {
+  const inboxEvents = createQueueEvents()
+  const native = new Response(new ReadableStream({}))
+  const response = publicEventStream(native, { inboxEvents, rootOf() { assert.fail("Inbox events already name their owning session") } })
+  const reader = response.body.getReader()
+  try {
+    for (const type of ["session.inbox.enqueued", "session.inbox.cancelled"]) {
+      const pending = reader.read()
+      inboxEvents.publish({ type, data: { sessionID: "ses_queue", inboxID: "msg_queue", openworkPromptContext: "private" } })
+      const { value } = await pending
+      assert.deepEqual(JSON.parse(new TextDecoder().decode(value).slice(6)), {
+        type, data: { sessionID: "ses_queue", inboxID: "msg_queue" },
+      })
+    }
+  } finally {
+    await reader.cancel()
+  }
+  inboxEvents.publish({ type: "session.inbox.cancelled", data: { sessionID: "ses_queue", inboxID: "msg_queue" } })
 })
 
 test("downstream cancel cancels the upstream reader", async () => {
