@@ -68,7 +68,7 @@ jobs:
         if: steps.configured.outputs.ready == 'true'
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version: 24.22.1
+          node-version: 24.24.0
 
       # celld's fleet sample: every node's own load (cells in memory, memory in use, whether it is under pressure).
       # Best effort: without it the memory metrics still decide.

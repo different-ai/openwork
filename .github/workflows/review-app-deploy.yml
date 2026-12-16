@@ -41,7 +41,7 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version: 24.22.1
+          node-version: 24.24.0
       - name: Classify review app build inputs
         id: classify
         env:
@@ -78,7 +78,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
-          node-version: 24.22.1
+          node-version: 24.24.0
       - name: Resolve the stable review alias
         id: alias
         run: |

@@ -13,7 +13,7 @@ services:
     startCommand: exec node ee/apps/artifact-storage-cell/scripts/workerd-render.mjs
     envVars:
       - key: NODE_VERSION
-        value: 24.22.1
+        value: 24.24.0
       - key: WORKERD_BIN
         value: .render-bin/workerd
       - key: PORT

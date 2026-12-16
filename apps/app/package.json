@@ -3,7 +3,7 @@
   "private": true,
   "version": "0.0.0-dev",
   "engines": {
-    "node": ">=24.22.1 <25"
+    "node": ">=24.24.0 <25"
   },
   "type": "module",
   "scripts": {
@@ -100,7 +100,7 @@
     "htmlparser2": "8.0.2",
     "tailwindcss": "^4.3.3",
     "typescript": "^5.6.3",
-    "vite": "^6.4.5"
+    "vite": "^6.4.6"
   },
   "packageManager": "pnpm@10.27.0"
 }

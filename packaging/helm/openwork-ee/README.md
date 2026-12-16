@@ -256,7 +256,7 @@ manual engine choices. See [engine migration](../../../docs/opencode-engine-migr
 ### Node.js security baseline and image upgrades
 
 Deploy newly published OpenWork application images built with **stable Node.js
-24.x >=24.22.1**. Re-rendering or upgrading only the chart does not patch the
+24.x >=24.24.0**. Re-rendering or upgrading only the chart does not patch the
 runtime inside an existing image. Pin the new OpenWork application release with
 `image.tag` (or upgrade to its matching published chart), and review any
 per-component image tag overrides, including legacy `inference.image.tag` and
@@ -264,7 +264,7 @@ canonical `gateway.image.tag`, so they do not retain older images. Update mirror
 images to the newly built release as well; do not merely retag an old image.
 
 `Chart.appVersion` is the **OpenWork application release**, not the Node.js
-version. Do not set it or `image.tag` to `24.22.1` to request a runtime upgrade.
+version. Do not set it or `image.tag` to `24.24.0` to request a runtime upgrade.
 
 After upgrading, run the existing test hook:
 

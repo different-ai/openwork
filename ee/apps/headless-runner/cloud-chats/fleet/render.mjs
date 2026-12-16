@@ -41,7 +41,7 @@ export function provisionSpec(den, env) {
       region: "virginia", plan: "1c-2g", numInstances: 2, runtime: "node", maxShutdownDelaySeconds: 60,
       envSpecificDetails: { buildCommand, startCommand },
     },
-    envVars: variables({ NODE_VERSION: "24.22.1", PORT: "10000", WORKERD_BIN: ".render-bin/workerd", CHAT_DEN_ADDRESS: details.url,
+    envVars: variables({ NODE_VERSION: "24.24.0", PORT: "10000", WORKERD_BIN: ".render-bin/workerd", CHAT_DEN_ADDRESS: details.url,
       CELL_HOST_BUCKET, AWS_REGION: "auto", AWS_ENDPOINT_URL, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, WORKERD_CLUSTER_KEY, OPENWORK_CHAT_DEN_TOKEN, OPENWORK_CHAT_ORG_ID }),
   }
 }

@@ -90,7 +90,7 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v6
         with:
-          node-version: 24.22.1
+          node-version: 24.24.0
       - name: Test CI selection, fork policy, CodeQL scope and timing
         run: >-
           node --test
@@ -468,7 +468,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v6
         with:
-          node-version: 24.22.1
+          node-version: 24.24.0
       - name: Check the real 64-bit reg.exe query contract
         shell: cmd
         run: node --test apps/desktop/electron/managed-updates.test.mjs
