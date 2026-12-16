@@ -22,7 +22,7 @@ test.skipIf(process.env.MICROSANDBOX_LIVE !== "1" || process.env.OPENWORK_LIVE_G
     expect((await shell("git clone --depth 1 https://github.com/different-ai/openwork.git openwork")).metadata.exitCode).toBe(0);
     expect((await shell("test -s openwork/README.md && git -C openwork rev-parse --verify HEAD")).metadata.exitCode).toBe(0);
     expect((await run({ tool: "read", input: { path } })).content[0]?.text).toContain("first turn");
-    expect((await shell("wget -T 5 -q -O /dev/null https://example.org")).metadata.exitCode).not.toBe(0);
+    expect((await shell("wget -T 15 -q -O - https://example.org")).content[0]?.text).toContain("Example Domain");
   } finally { await sandbox.close(); await rm(root, { recursive: true, force: true }); }
 }, 180_000);
 
