@@ -3286,7 +3286,7 @@ export function createDenClient(options: {
     async getGatewayUsageStatus(orgId: string) {
       if (!token || !orgId.trim()) throw new Error("Sign in and select an organization to view usage limits.");
       const status = gatewayUsageStatusSchema.parse(await requestJson<unknown>(baseUrls, "/v1/gateway/usage-limits/me", {
-        method: "GET", token, organizationId: orgId,
+        method: "GET", token, organizationId: orgId, cache: "no-store",
       }));
       if (status.organizationId !== orgId) throw new Error("Usage response belongs to a different organization.");
       return status;
