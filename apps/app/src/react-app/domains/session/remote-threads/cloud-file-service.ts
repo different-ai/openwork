@@ -1,5 +1,5 @@
 import { useMemo } from "react"
-import { CLOUD_CHAT_MANAGED_COMPUTER_ID } from "@openwork/types/den/remote-sessions"
+import { CLOUD_CHAT_MANAGED_COMPUTER_ID, cloudChatSandboxIdSchema } from "@openwork/types/den/remote-sessions"
 import { DenApiError, type DenClient } from "@/app/lib/den"
 import type { ArtifactFileService } from "../artifacts/artifact-file-service"
 import { isTextContent } from "../artifacts/artifact-panel"
@@ -52,7 +52,7 @@ export function cloudFileService({ target, binding, refreshBinding }: CloudFileS
   const selected = async () => {
     const data = revision ? binding.data : (await refreshBinding?.())?.data
     if (!target || !data?.computerId || !data.revision) throw new Error(noComputer)
-    return { ...target, revision: data.revision, sandbox: data.computerId === CLOUD_CHAT_MANAGED_COMPUTER_ID }
+    return { ...target, revision: data.revision, sandbox: data.computerId === CLOUD_CHAT_MANAGED_COMPUTER_ID || cloudChatSandboxIdSchema.safeParse(data.computerId).success }
   }
   const bytes = async ({ client, org, sessionId, revision }: Awaited<ReturnType<typeof selected>>, path: string) =>
     client.readCloudChatFileBytes(org, sessionId, { path, revision }).catch(explain)

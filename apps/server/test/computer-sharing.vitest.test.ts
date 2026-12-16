@@ -117,7 +117,10 @@ test("sharing and runner routes require owner or host auth; runner credential ne
   const den = await serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
     const { pathname } = new URL(request.url);
     denRequests.push(`${request.method} ${pathname}`);
-    if (pathname === "/api/den/v1/me/desktop-config") return Response.json({ agentPermissions: { rules: [] } });
+    if (pathname === "/api/den/v1/me/desktop-config") return Response.json({
+      agentPermissions: { rules: [] },
+      computerSharingIdentity: { organizationId: "fixture-org", memberId: "fixture-member", principalId: "fixture-user" },
+    });
     if (pathname === "/api/den/v1/computer-runners/access") return request.method === "PUT"
       ? Response.json({ ok: true }) : Response.json({ organizationAllows: true, choice: "off", grants: [] });
     return new Response(null, { status: 404 });
@@ -131,7 +134,8 @@ test("sharing and runner routes require owner or host auth; runner credential ne
   const owner = { Authorization: `Bearer ${ownerToken.token}` };
   const host = { "x-openwork-host-token": config.hostToken };
   try {
-    const runner = { ...credential, baseUrl: denBaseUrl };
+    const payload = { v: 2, o: "fixture-org", m: "fixture-member", r: "fixture-runner", a: denBaseUrl, e: Date.now() + 60_000 };
+    const runner = { token: `${Buffer.from(JSON.stringify(payload)).toString("base64url")}.fixture`, baseUrl: denBaseUrl };
     const denied = { Authorization: `Bearer ${collaborator.token}` };
     expect((await request("GET", "sharing", denied)).status).toBe(401);
     expect((await request("GET", "sharing/availability", denied)).status).toBe(401);
@@ -151,7 +155,10 @@ test("sharing and runner routes require owner or host auth; runner credential ne
     expect(getRunnerCredential(config)).toEqual(runner);
     await vi.waitFor(async () => {
       const sharing = await request("GET", "sharing", owner);
-      expect(computerSharingStateSchema.parse(await sharing.json())).toMatchObject({ sync: "synced", organizationAllows: true });
+      expect(computerSharingStateSchema.parse(await sharing.json())).toMatchObject({
+        sync: "synced", organizationAllows: true,
+        cloudChatScope: { organizationId: "fixture-org", principalId: "fixture-user", baseUrl: denBaseUrl },
+      });
     });
     const before = [...denRequests];
     const availability = await request("GET", "sharing/availability", owner);

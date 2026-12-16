@@ -1,0 +1,173 @@
+import { createHash } from "node:crypto"
+import { setTimeout as delay } from "node:timers/promises"
+import { insideSharedFolder, ownerWholeVmScope } from "@openwork/computers"
+import type { SandboxHandle, SandboxProvider } from "@openwork/sandbox"
+import { createSandboxToolHost, SandboxToolError } from "@openwork/sandbox/tool-host"
+import type { ComputerToolCall } from "@openwork/types/den/computers"
+import type { CloudActor } from "../remote-sessions/cloud-actor.js"
+import { MANAGED_FILE_OPEN_LIMIT, ManagedSandboxFailure } from "./managed-sandbox.js"
+
+export type ChatSandbox = {
+  deviceId?: string
+  identity: string
+  root: string
+  label: string
+  online: boolean
+  startsWhenNeeded?: boolean
+  acquire(signal: AbortSignal): Promise<{ provider: SandboxProvider; handle: SandboxHandle }>
+}
+export type SandboxDirectory = (actor: CloudActor, selectedId?: string) => Promise<ChatSandbox[]>
+
+function unavailable() {
+  return new ManagedSandboxFailure(409, "computer_offline", "The sandbox isn’t ready. Select it again when it’s available.")
+}
+
+export function sandboxDirectory(...sources: SandboxDirectory[]) {
+  async function list(actor: CloudActor, selectedId?: string) {
+    const targets = (await Promise.all(sources.map(source => source(actor, selectedId)))).flat()
+    return targets.map(target => {
+      const key = JSON.stringify([actor.organizationId, actor.userId, actor.memberId, target.identity, target.root])
+      const id = `sandbox_${createHash("sha256").update(key).digest("hex")}${target.deviceId ? `_${target.deviceId}` : ""}`
+      return { target, entry: { id, kind: "cloud_sandbox" as const, label: target.label, online: target.online, startsWhenNeeded: target.startsWhenNeeded, folder: "/shared" } }
+    })
+  }
+  async function acquire(actor: CloudActor, id: string, signal: AbortSignal) {
+    signal.throwIfAborted()
+    const find = async () => (await list(actor, id)).find(item => item.entry.id === id)?.target
+    const target = await find()
+    if (!target?.online) throw unavailable()
+    signal.throwIfAborted()
+    const connection = await target.acquire(signal)
+    if (!(await find())?.online || connection.handle.state !== "running") throw unavailable()
+    signal.throwIfAborted()
+    return { ...connection, root: target.root }
+  }
+  return {
+    async entries(actor: CloudActor) { return (await list(actor)).map(({ entry }) => entry) },
+    async execute(actor: CloudActor, id: string, call: ComputerToolCall, signal: AbortSignal) {
+      const { provider, handle, root } = await acquire(actor, id, signal)
+      const host = createSandboxToolHost({ provider, acquire: async () => handle, cwd: root, computerTools: true })
+      const input = call.tool === "shell" ? { ...call.input, cwd: root + call.input.cwd.slice(7) }
+        : { ...call.input, path: root + call.input.path.slice(7) }
+      try {
+        const result = await host.execute(call.tool, input, { sessionID: "", signal })
+        const text = result.content.map(part => part.text).join("\n")
+        const output = call.tool === "read" || call.tool === "shell" ? text : text.replaceAll(root, "/shared")
+        const code = result.metadata.exitCode
+        return { output: code ? `Exited with code ${code}.\n${output}` : output, truncated: result.metadata.truncated }
+      } catch (error) {
+        if (error instanceof SandboxToolError) throw new ManagedSandboxFailure(409, "sandbox_tool_failed", error.message)
+        throw new ManagedSandboxFailure(409, "outcome_unknown", "The sandbox did not confirm the result.")
+      }
+    },
+    async readFile(actor: CloudActor, id: string, path: string, signal: AbortSignal) {
+      if (!insideSharedFolder(path, ["/shared"])) throw unavailable()
+      const { provider, handle, root } = await acquire(actor, id, signal)
+      const files = provider.blocks?.files
+      const absolute = root + path.slice(7)
+      const opts = { timeoutMs: 30_000 }
+      const stat = await files?.stat(handle, absolute, opts)
+      if (!files || stat?.kind !== "file" || stat.size > MANAGED_FILE_OPEN_LIMIT) throw unavailable()
+      signal.throwIfAborted()
+      const bytes = await files.read(handle, absolute, opts)
+      if (bytes.byteLength > MANAGED_FILE_OPEN_LIMIT) throw unavailable()
+      return new Uint8Array(bytes)
+    },
+  }
+}
+
+async function ownedRuntime(actor: CloudActor, selectedId?: string): Promise<ChatSandbox[]> {
+  if (selectedId?.includes("_rdv_")) return []
+  const { cloudRuntimeStore, cloudRuntimeAvailable, cloudRuntimeOrchestratorConfig, cloudToolProvider } = await import("../workers/cloud-runtime.js")
+  if (!cloudRuntimeAvailable()) return []
+  const { findMemberCloudWorker, memberCloudComputersAvailable } = await import("../routes/cloud/index.js")
+  const { resolveCloudRuntimeAccess } = await import("../workers/worker-access.js")
+  const { organizationAllowsComputerWork } = await import("./policy.js")
+  if (!memberCloudComputersAvailable() || !await organizationAllowsComputerWork(actor.organizationId)) return []
+  const lookup = () => findMemberCloudWorker({ orgId: actor.organizationId, userId: actor.userId })
+  const worker = await lookup()
+  if (!worker) return []
+  const record = await cloudRuntimeStore().get(worker.id)
+  if (!record) return []
+  const { providerId } = record.sandbox
+  const root = cloudRuntimeOrchestratorConfig().runtimeWorkspacePath
+  return [{
+    identity: JSON.stringify([worker.id, providerId, record.storage.workspaceVolumeId]),
+    root, label: `${worker.name} (${providerId === "daytona" ? "Daytona" : providerId})`,
+    online: worker.status === "healthy" || worker.status === "stopped" || worker.status === "provisioning",
+    startsWhenNeeded: worker.status === "stopped",
+    async acquire(signal) {
+      const deadline = AbortSignal.any([signal, AbortSignal.timeout(90_000)])
+      for (;;) {
+        deadline.throwIfAborted()
+        const current = await lookup()
+        if (current?.id !== worker.id || current.status === "failed") throw unavailable()
+        const access = await resolveCloudRuntimeAccess({ organizationId: actor.organizationId, userId: actor.userId }, {
+          loadWorker: async () => current,
+        })
+        if (access.status === "ready") break
+        if (access.status !== "waking" && access.status !== "provisioning") throw unavailable()
+        await delay(1500, undefined, { signal: deadline })
+      }
+      const latest = await cloudRuntimeStore().get(worker.id)
+      const provider = cloudToolProvider(providerId)
+      if (!provider || latest?.sandbox.providerId !== providerId || latest.storage.workspaceVolumeId !== record.storage.workspaceVolumeId) throw unavailable()
+      const handle = await provider.get(latest.sandbox)
+      if (!handle || handle.ref.ref.sandboxId !== latest.sandbox.ref.sandboxId) throw unavailable()
+      return { provider, handle }
+    },
+  }]
+}
+
+export async function registeredSandbox(provider: SandboxProvider, device: { id: string; externalId: string; label: string }, root: string): Promise<ChatSandbox | null> {
+  const query = { idempotencyKey: device.externalId, labels: { "openwork-cloud-chat": device.id } }
+  const initial = await provider.find(query)
+  if (!initial || initial.state === "missing") return null
+  const ref = JSON.stringify(initial.ref)
+  return {
+    deviceId: device.id, identity: JSON.stringify([device.id, ref]), root, label: device.label,
+    online: ["stopped", "archived", "running", "starting"].includes(initial.state),
+    startsWhenNeeded: initial.state === "stopped" || initial.state === "archived",
+    async acquire(signal) {
+      const deadline = AbortSignal.any([signal, AbortSignal.timeout(90_000)])
+      const verify = async () => {
+        deadline.throwIfAborted()
+        const current = await provider.find(query)
+        deadline.throwIfAborted()
+        if (!current || JSON.stringify(current.ref) !== ref) throw unavailable()
+        return current
+      }
+      let handle = await verify()
+      if (handle.state === "stopped" || handle.state === "archived") {
+        await provider.start(handle, { timeoutMs: 90_000 })
+        handle = await verify()
+      }
+      while (handle.state === "starting") {
+        await delay(1000, undefined, { signal: deadline })
+        handle = await verify()
+      }
+      if (handle.state !== "running") throw unavailable()
+      return { provider, handle }
+    },
+  }
+}
+
+export async function registered(actor: CloudActor, selectedId?: string, providerFor?: (id: string) => SandboxProvider | null): Promise<ChatSandbox[]> {
+  if (selectedId && !selectedId.includes("_rdv_")) return []
+  const { cloudToolProvider } = await import("../workers/cloud-runtime.js")
+  const { listOwnedChatVms } = await import("../remote-devices.js")
+  const { loadComputerPolicy } = await import("./policy.js")
+  const devices = await listOwnedChatVms(actor)
+  const matches = await Promise.all(devices.map(async row => {
+    if (selectedId && !selectedId.endsWith(`_${row.id}`)) return null
+    const provider = (providerFor ?? cloudToolProvider)(row.provider)
+    if (!provider) return null
+    const policy = await loadComputerPolicy(actor.organizationId, row.id)
+    const root = ownerWholeVmScope(row.id, policy)?.folders[0]
+    if (!policy.organization.allowed || !root) return null
+    return registeredSandbox(provider, row, root).catch(() => null)
+  }))
+  return matches.filter(item => item !== null)
+}
+
+export const chatSandboxes = sandboxDirectory(ownedRuntime, registered)

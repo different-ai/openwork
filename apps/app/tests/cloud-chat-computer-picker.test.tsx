@@ -23,7 +23,9 @@ const studio = { id: "studio", label: "Studio", folder: "/shared", online: false
 
 const sandbox: CloudChatComputers["computers"][number] = { id: "managed", label: "Cloud sandbox", folder: "/shared", online: true, kind: "cloud_sandbox" }
 
-async function mount({ inventoryUnavailable = false, managed = false } = {}) {
+const personal = { ...sandbox, id: `sandbox_${"a".repeat(64)}`, label: "Cloud (Daytona)" }
+
+async function mount({ inventoryUnavailable = false, managed = false, daytona = false } = {}) {
   const host = document.body.appendChild(document.createElement("div"))
   const root = createRoot(host)
   const cache = new QueryClient()
@@ -54,7 +56,7 @@ async function mount({ inventoryUnavailable = false, managed = false } = {}) {
     },
     async listCloudChatComputers() {
       if (!reachable) throw new Error("Directory unavailable")
-      return { computers: managed ? [sandbox, laptop, studio] : [laptop, studio] }
+      return { computers: managed ? [sandbox, laptop, studio] : daytona ? [personal, laptop, studio] : [laptop, studio] }
     },
     async getCloudChatBinding(org: string, sessionId: string) {
       expect([org, sessionId]).toEqual(["org", "ses_planning"])
@@ -64,7 +66,7 @@ async function mount({ inventoryUnavailable = false, managed = false } = {}) {
       expect([org, sessionId]).toEqual(["org", "ses_planning"])
       attempts.push(selection)
       if (selection.revision !== binding.revision) throw new DenApiError(409, "binding_changed", "Selection changed")
-      const label = selection.computerId === sandbox.id ? sandbox.label : selection.computerId ? laptop.label : null
+      const label = [sandbox, personal, laptop, studio].find(item => item.id === selection.computerId)?.label ?? null
       binding = { ...selection, revision: "revision-" + attempts.length, label, folder: selection.computerId ? laptop.folder : null }
       return binding
     },
@@ -161,6 +163,15 @@ test("a chat that never chose shows the Cloud sandbox as its computer with a clo
   await ui.click(ui.option("Laptop"))
   expect(ui.trigger.textContent).toBe("Laptop")
   expect(ui.attempts.at(-1)).toEqual({ computerId: "laptop", revision: "revision-2" })
+})
+
+test("the member's Daytona workspace is available but never selected implicitly", async () => {
+  await using ui = await mount({ daytona: true })
+  expect(ui.trigger.textContent).toBe("No computer")
+  await ui.open()
+  await ui.click(ui.option("Cloud (Daytona)"))
+  expect(ui.attempts).toEqual([{ computerId: personal.id, revision: null }])
+  expect(ui.trigger.textContent).toBe(personal.label)
 })
 
 test("lists known devices without treating inventory as permission to run", async () => {

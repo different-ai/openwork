@@ -86,6 +86,7 @@ COPY ee/packages/headless-protocol /app/ee/packages/headless-protocol
 COPY ee/packages/cloud-runtime /app/ee/packages/cloud-runtime
 COPY packages/sandbox /app/packages/sandbox
 COPY packages/sandbox-daytona /app/packages/sandbox-daytona
+COPY packages/sandbox-freestyle /app/packages/sandbox-freestyle
 COPY ee/packages/den-db /app/ee/packages/den-db
 COPY ee/packages/telemetry-contracts /app/ee/packages/telemetry-contracts
 COPY ee/packages/telemetry /app/ee/packages/telemetry

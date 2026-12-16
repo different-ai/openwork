@@ -71,7 +71,8 @@ function ApprovalPicker({ target, binding }: { target: NonNullable<Selection["ta
         </DropdownMenuGroup>
         <DropdownMenuSeparator />
         <p className="px-3 py-2 text-xs text-muted-foreground">
-          Applies to this chat on {binding.label ?? "the selected computer"}. The agent only reaches the folder you shared.
+          Applies to this chat on {binding.label ?? "the selected computer"}. {binding.computerId?.startsWith("sandbox_")
+            ? "Commands can access the whole sandbox." : "The agent only reaches the folder you shared."}
         </p>
       </DropdownMenuContent>
     </DropdownMenu>

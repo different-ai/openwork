@@ -66,6 +66,12 @@ Open the Computer picker in the top bar before sending. On a new chat, choose **
 
 Native remote sessions run the conversation on a remote target. A Cloud chat stays in workerd and delegates only approved tool calls. Signing in to a VM or seeing it in the device list does not grant access to its files or make it a Cloud chat target. **No computer** does not fall back to **This device**.
 
+Choose your existing Cloud workspace to use its files. Listing it leaves it asleep. The first tool request wakes it. Changing the computer keeps the same conversation.
+
+![A local Cloud chat writing and reading a file on the selected test workspace](./selected-workspace.png)
+
+For a private Linux VM, choose **Add a computer → Register sandbox**. Enter the Daytona ID or Freestyle slug, then copy the displayed `openwork-cloud-chat` value into the VM's labels (Daytona) or metadata (Freestyle). Allow access, save the working folder and select the verified VM in the picker. The deployment needs access to the provider account via its Daytona configuration or `CLOUD_CHAT_FREESTYLE_API_KEY`. Other providers are inventory only. The working folder maps to `/shared`; commands have access to the entire VM and its network.
+
 On the Computer you want to use, open **Settings → Devices**, turn on **Computer sharing**, add a folder and explicitly allow **Cloud chats**. Workbot access does not count. The grant is tied to the signed-in account, organization, server and runner. The directory exposes an opaque reference to the approved folder set. The first folder is addressed as `/shared`. Den dispatches through the existing Computer queue and checks the grant again at pickup. The incoming runner enforces the local settings and sandbox. A missing grant, changed folder, offline target, rejection or unknown outcome never redirects work elsewhere.
 
 **Laptop** and **Studio** in the local launcher are separate microsandboxes on one host, not physical devices. Each gets a separate editable test folder. The model can read, write, edit, glob, grep and run shell commands there.
@@ -76,7 +82,7 @@ The Web sidebar uses the Desktop search dialog, navigation controls, account men
 
 ![Cloud chat sidebar and session actions](./sidebar-actions.png)
 
-A chat with a Computer starts in **Auto**. Reads, edits and ordinary commands in the shared folder run without asking, because every call runs in a sandbox that mounts only the folders you shared and has no outbound network. A command that looks risky still pauses first: bulk deletes, discarding uncommitted work, pushing or publishing, administrator rights, sending data to another machine, running a downloaded script, broad permission changes, stopping programs and writing to a device. The pause says why it stopped and shows the whole command. The check is a pattern match on the command text, so it is a safety net and the sandbox is the boundary.
+A chat with a Computer starts in **Auto**. Reads, edits and ordinary commands run without asking. Personal desktops isolate calls in a sandbox with only the shared folders and no outbound network. Cloud workspaces and registered VMs use the selected sandbox's own permissions and network. A command that looks risky still pauses first: bulk deletes, discarding uncommitted work, pushing or publishing, administrator rights, sending data to another machine, running a downloaded script, broad permission changes, stopping programs and writing to a device. The pause says why it stopped and shows the whole command. The check is a pattern match on the command text, so it is a safety net and the sandbox is the boundary.
 
 The shield in the composer switches the chat to **Ask before actions**, which pauses before every read, edit and command. The choice belongs to the chat, survives restarts and does not change the Computer selection or its revision.
 

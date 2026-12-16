@@ -278,6 +278,22 @@ test("a registered dispatch denial is replayed without retrying or switching to 
   ])
 })
 
+test("a member sandbox requires explicit selection, survives reopen and never falls back on revocation", async t => {
+  const { store, den, select, open, executes } = fixture(t, denEnv)
+  const id = `sandbox_${"b".repeat(64)}`
+  den.computers.push({ id, label: "Cloud (Daytona)", kind: "cloud_sandbox", folder: "/shared", online: true })
+  assert.equal((await store.target(session)).binding.computerId, null)
+  const binding = await select(id)
+  assert.deepEqual(await open().get(session), binding)
+  await store.run(session, binding.revision, call, undefined, "sandbox-call")
+  assert.equal(executes()[0].body.computerId, id)
+  den.computers.pop()
+  await assert.rejects(open().run(session, binding.revision, call, undefined, "another"), notAllowed)
+  assert.equal(executes().length, 1)
+  await select(null, binding.revision)
+  assert.equal((await store.target(session)).binding.computerId, null)
+})
+
 test("the managed Cloud sandbox comes only from Den, binds /shared and keeps revision and receipt rules", async t => {
   const { bridge, den, store, select, executes, operations } = fixture(t, { ...env, ...denEnv })
   const managed = { id: "managed", label: "Cloud sandbox", online: true, folder: "/shared", kind: "cloud_sandbox" }
