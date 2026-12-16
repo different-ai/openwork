@@ -411,16 +411,6 @@ test("keyed follow-up, compact status, permission answer and Stop all reach the 
   assert.deepEqual(new Set(calls.slice(start).map(call => call.owner)), new Set([ownerKey]))
 })
 
-test("turning off Cloud chats hides the chat and its picker without deleting native state", async () => {
-  expectStatus(await enabled("cloudChats", false))
-  const start = calls.length
-  expectStatus(await send("GET", path), 404)
-  expectStatus(await send("GET", bindingPath), 404)
-  assert.equal(calls.length, start)
-  assert.equal(storedChat().title, chat.title)
-})
-
-
 test("guarded member sends validate and forward Cloud queue and steer receipts without changing their HTTP status", async () => {
   for (const [delivery, messageId, receipt] of [
     ["queue", "msg_queue_proof", { queued: true, messageId: "msg_queue_proof", position: 2 }],
@@ -436,4 +426,13 @@ test("guarded member sends validate and forward Cloud queue and steer receipts w
   const count = calls.length
   expectStatus(await send("POST", actionPath("send"), { ...explicit, messageId: "msg_invalid", prompt: "Follow up", delivery: "jump" }), 400)
   assert.equal(calls.length, count)
+})
+
+test("turning off Cloud chats hides the chat and its picker without deleting native state", async () => {
+  expectStatus(await enabled("cloudChats", false))
+  const start = calls.length
+  expectStatus(await send("GET", path), 404)
+  expectStatus(await send("GET", bindingPath), 404)
+  assert.equal(calls.length, start)
+  assert.equal(storedChat().title, chat.title)
 })
