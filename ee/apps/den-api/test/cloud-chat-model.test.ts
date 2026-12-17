@@ -297,6 +297,20 @@ test("a refused Messages follow-up logs only classified diagnostics and an appro
   }]])
 })
 
+test("a field Claude refuses without its beta is logged by field path", async (t) => {
+  const warn = t.mock.method(appLogger, "warn", () => {})
+  const proxy = createCloudChatModelProxy({
+    modelId: () => id,
+    access: async () => ({ protocol: "anthropic", apiKey: "fixture-member-key", baseUrl }),
+    fetchGateway: async () => Response.json({
+      type: "error",
+      error: { type: "invalid_request_error", message: "thinking.adaptive.block_binding: Extra inputs are not permitted" },
+    }, { status: 400 }),
+  })
+  assert.equal((await proxy(actor, request(body, "/messages"))).status, 400)
+  assert.deepEqual(warn.mock.calls.map(call => call.arguments[1]?.field_path), ["thinking.adaptive.block_binding"])
+})
+
 test("provider types are exact matches against the route's allowlist", async (t) => {
   const warn = t.mock.method(appLogger, "warn", (_event: string, _fields?: Readonly<Record<string, unknown>>) => {})
   const cases = [

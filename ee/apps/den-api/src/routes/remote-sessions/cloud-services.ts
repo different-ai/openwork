@@ -78,12 +78,19 @@ function requireCloudActor(method: "GET" | "POST", path: string, needsComputer =
   }
 }
 
-async function forward(actor: CloudActor, request: Request, handler: (actor: CloudActor, request: Request) => Promise<Response>) {
+const anthropicBetaPattern = /^[a-z0-9][a-z0-9-]*(?:,\s?[a-z0-9][a-z0-9-]*)*$/
+
+async function forward(actor: CloudActor, request: Request, handler: (actor: CloudActor, request: Request) => Promise<Response>,
+  { anthropicBeta = false } = {}) {
   try {
     const headers = new Headers()
     for (const name of ["accept", "content-type"]) {
       const value = request.headers.get(name)
       if (value) headers.set(name, value)
+    }
+    const betasForRequestedFields = anthropicBeta ? request.headers.get("anthropic-beta") : null
+    if (betasForRequestedFields && betasForRequestedFields.length <= 1024 && anthropicBetaPattern.test(betasForRequestedFields)) {
+      headers.set("anthropic-beta", betasForRequestedFields)
     }
     const response = await handler(actor, new Request(request, { headers }))
     const outgoing = new Headers(response.headers)
@@ -194,7 +201,7 @@ export function registerCloudServices<T extends Env>(app: Hono<T>) {
   internal.post("/responses", describeRoute({ hide: true }), requireCloudActor("POST", "/responses"), modelBodyLimit,
     (c) => forward(c.get("cloudActor"), c.req.raw, proxyChatModel))
   internal.post("/messages", describeRoute({ hide: true }), requireCloudActor("POST", "/messages"), modelBodyLimit,
-    (c) => forward(c.get("cloudActor"), c.req.raw, proxyChatModel))
+    (c) => forward(c.get("cloudActor"), c.req.raw, proxyChatModel, { anthropicBeta: true }))
   internal.post("/generate", describeRoute({ hide: true }), requireCloudActor("POST", "/generate"), modelBodyLimit,
     (c) => forward(c.get("cloudActor"), c.req.raw, proxyChatModel))
   internal.post("/mcp", describeRoute({ hide: true }), requireCloudActor("POST", "/mcp"),
