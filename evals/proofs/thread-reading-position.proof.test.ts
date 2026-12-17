@@ -2,7 +2,7 @@ import { spec } from "@openwork/testkit";
 import { expect } from "vitest";
 import { longHistory, longHistoryLast } from "../worlds/chat.ts";
 
-const test = spec.world((seed) => longHistory(seed), {
+const test = spec.world((seed) => longHistory(seed, { holdAncillaryReads: true }), {
   timeout: 360_000,
   resources: { surfaces: ["appWeb"], services: [] },
 });
