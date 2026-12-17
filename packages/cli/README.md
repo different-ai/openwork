@@ -459,6 +459,7 @@ openwork config push org-config.json          # upload it for review
 openwork config deploy org-config.json        # upload, confirm, apply and wait
 ```
 
+- `diff` and `deploy` print one JSON line on stdout. Exit 0 means unchanged, 2 means changes planned or applied, and 1 means blocked or failed.
 - **Nothing is written by an upload.** Every import is a change request with a
   plan: what would be created, updated, renamed or deleted. `config diff` shows
   the plan without storing anything.

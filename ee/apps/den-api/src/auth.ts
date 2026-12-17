@@ -25,6 +25,7 @@ import { getInitialActiveOrganizationIdForUser } from "./active-organization.js"
 import { db } from "./db.js";
 import { resolveOrganizationMemberAuthority } from "./organization-team-roles.js";
 import { env } from "./env.js";
+import { configRegistrationActor, isDeploymentPrincipalEmail } from "./deployment-principal.js";
 import { isPersonalAgentClient, personalAgentSignInScopes } from "./poppy/sign-in-policy.js";
 import { appLogger } from "./observability/logger.js";
 import {
@@ -923,6 +924,7 @@ export const auth = betterAuth({
       create: {
         before: async (user, context) => {
           const email = normalizeLoginEmail(user.email);
+          if (isDeploymentPrincipalEmail(email)) throw new APIError("FORBIDDEN");
           const ssoProviderId = readStringProperty(context?.params, "providerId");
           if (ssoProviderId && await isScimDeprovisionedEmailForSsoProvider({ ssoProviderId, email })) {
             throw new APIError("FORBIDDEN", { message: SCIM_DEPROVISIONED_SIGN_IN_MESSAGE });
@@ -954,6 +956,7 @@ export const auth = betterAuth({
       },
       update: {
         before: async (user, context) => {
+          if (isDeploymentPrincipalEmail(user.email)) throw new APIError("FORBIDDEN");
           if (typeof user.email === "string" && context?.path === "/scim/v2/Users/:userId") {
             const userId = readStringProperty(context.params, "userId");
             const allowed = userId !== null && await scimEmailChangeAllowed({
@@ -1069,6 +1072,11 @@ export const auth = betterAuth({
       create: {
         before: async (session, context) => {
           const userId = normalizeDenTypeId("user", session.userId);
+          if (env.orgMode === "single_org" && configRegistrationActor.getStore() !== userId) {
+            const [identity] = await db.$primary.select({ email: schema.AuthUserTable.email })
+              .from(schema.AuthUserTable).where(eq(schema.AuthUserTable.id, userId)).limit(1);
+            if (isDeploymentPrincipalEmail(identity?.email)) throw new APIError("FORBIDDEN");
+          }
           const deviceCode = context?.path === "/device/token" ? readStringProperty(context.body, "device_code") : null;
           const desktopDevice = context?.path === "/device/token" && readStringProperty(context.body, "client_id") === DEN_DESKTOP_DEVICE_CLIENT_ID;
           const deviceApproval = desktopDevice

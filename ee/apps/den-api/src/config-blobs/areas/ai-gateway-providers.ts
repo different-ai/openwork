@@ -1,3 +1,4 @@
+import { createHash, timingSafeEqual } from "node:crypto"
 import { isDeepStrictEqual } from "node:util"
 import { and, eq, inArray, isNull } from "@openwork-ee/den-db/drizzle"
 import { lockUsageOrganization } from "@openwork-ee/den-db/gateway-usage-limits"
@@ -923,6 +924,20 @@ export const aiGatewayProvidersArea = defineConfigArea({
   },
   exportItems,
   readItems: readProviders,
+  async secretInPlace(ctx, target, field, value) {
+    const match = /^credentialSets\[(?:id=)?(.+)\]\.oauthClientSecret$/.exec(field)
+    const providerId = typedId("inferenceProvider", target.id)
+    if (!match || !providerId) return false
+    const labels = childLabels(target.spec.credentialSets)
+    const setIds = [...labels].filter(([id, label]) => label === match[1] || id === match[1]).map(([id]) => id)
+    const setId = setIds.length === 1 ? typedId("gatewayCredentialSet", setIds[0]) : null
+    if (!setId) return false
+    const [set] = await ctx.db.select({ secret: GatewayCredentialSetTable.oauth_client_secret }).from(GatewayCredentialSetTable)
+      .where(and(eq(GatewayCredentialSetTable.id, setId), eq(GatewayCredentialSetTable.gateway_provider_id, providerId)))
+    if (!set?.secret) return false
+    const digest = (text: string) => new Uint8Array(createHash("sha256").update(text, "utf8").digest())
+    return timingSafeEqual(digest(set.secret), digest(value))
+  },
   async apply(ctx, op) {
     return applyWithSteps(async (log) => {
       const unavailable = gatewayManagementUnavailable()

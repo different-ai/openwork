@@ -75,6 +75,7 @@ import { SKILL_FILE_MAX_BYTES, checkSkillFileEntries, sha256Hex } from "../skill
 import {
   baseHash as computeBaseHash,
   buildPlan,
+  envSecretKey,
   planRefTargets,
   checkWrittenItems,
   CONFIG_APPLY_INTERRUPTED_CODE,
@@ -96,7 +97,8 @@ import {
   type PeopleRedactor,
 } from "./engine/index.js"
 import { configSecretEnvPolicy, readConfigSecretEnv } from "./env-secrets.js"
-import { getConfigInstanceId } from "./instance.js"
+import { expandSecretEnv } from "./engine/secrets.js"
+import { getConfigInstanceId, readConfigInstanceId } from "./instance.js"
 import { configBlobSchemaUrl } from "./json-schema.js"
 import { CONFIG_AREAS, getConfigArea } from "./registry.js"
 import {
@@ -670,11 +672,14 @@ export type SubmitInput = { blob: unknown; mode: ConfigImportMode; title?: strin
 
 type ParsedEnvelope = { blob: ConfigBlob; areas: Partial<Record<ConfigAreaKey, ConfigBlobArea>> }
 
-function parseEnvelope(raw: unknown): { ok: true; value: ParsedEnvelope } | { ok: false; errors: string[] } {
+export function parseEnvelope(raw: unknown): { ok: true; value: ParsedEnvelope } | { ok: false; errors: string[] } {
   const parsed = configBlobSchema.safeParse(raw)
   if (!parsed.success) return { ok: false, errors: parsed.error.issues.slice(0, 50).map((issue) => `${issue.path.join(".") || "blob"}: ${issue.message}`) }
   const flat = flattenConfigAreas(parsed.data.areas)
   if (flat.errors.length > 0) return { ok: false, errors: flat.errors.slice(0, 50) }
+  for (const area of CONFIG_AREAS) {
+    if (area.secretFields.length) flat.areas[area.key]?.items.forEach((item, i) => expandSecretEnv(area.secretFields, item.spec, `${area.key}/${i}`))
+  }
   return { ok: true, value: { blob: { ...parsed.data, areas: nestConfigAreas(flat.areas) }, areas: flat.areas } }
 }
 
@@ -760,6 +765,44 @@ async function validateBlobSkillFiles(
   }
 }
 
+async function envSecretsInPlace(
+  ctx: ConfigAreaContext,
+  areas: Partial<Record<ConfigAreaKey, ConfigBlobArea>>,
+  targetItems: ReadonlyMap<ConfigAreaKey, readonly ConfigItem[]>,
+  secretInputs: readonly ConfigSecretInput[],
+): Promise<Set<string>> {
+  const inPlace = new Set<string>()
+  const allowEnv = configAllowEnv()
+  const inputs = new Map(secretInputs.map((input) => [input.path, input]))
+  for (const key of CONFIG_AREA_KEYS) {
+    const area = registeredArea(key)
+    const blobArea = areas[key]
+    if (!area?.secretInPlace || !blobArea) continue
+    const names = new Set<string>()
+    for (const item of blobArea.items) {
+      for (const occurrence of findSecrets(area, item.spec)) {
+        const input = inputs.get(occurrence.path)
+        const name = input ? (input.decision === "env" ? input.env : null) : occurrence.placeholder.keep ? null : occurrence.placeholder.env ?? null
+        if (name) names.add(name)
+      }
+    }
+    const values = [...names].flatMap((name) => {
+      const value = readConfigSecretEnv(name, allowEnv)
+      return value === null || maskedClientSecret(value) ? [] : [{ name, value }]
+    })
+    if (values.length === 0) continue
+    for (const target of targetItems.get(key) ?? []) {
+      for (const occurrence of findSecrets(area, target.spec)) {
+        if (occurrence.placeholder.set !== true) continue
+        for (const { name, value } of values) {
+          if (await area.secretInPlace(ctx, target, occurrence.field, value)) inPlace.add(envSecretKey(key, target.id, occurrence.field, name))
+        }
+      }
+    }
+  }
+  return inPlace
+}
+
 export type ConfigDryRunResult = { plan: ConfigPlan | null; errors: string[] }
 
 export async function dryRunChangeRequest(org: ConfigOrganization, caller: ConfigCaller, input: Pick<SubmitInput, "blob" | "mode">): Promise<ConfigDryRunResult> {
@@ -799,7 +842,7 @@ async function earlierAnswers(org: ConfigOrganization, blob: ConfigBlob): Promis
   return { ...EMPTY_CONFIG_DECISIONS, matches, refs, skips, renames, reusedFrom: earlier.id }
 }
 
-export async function submitChangeRequest(org: ConfigOrganization, caller: ConfigCaller, input: SubmitInput, options: { source?: "ui" | "api" | "revert"; revertsChangeRequestId?: ConfigChangeRequestId; decisions?: ConfigDecisions } = {}): Promise<ConfigChangeRequestSummary> {
+export async function submitChangeRequest(org: ConfigOrganization, caller: ConfigCaller, input: SubmitInput, options: { source?: "ui" | "api" | "revert"; revertsChangeRequestId?: ConfigChangeRequestId; decisions?: ConfigDecisions; heldUntil?: Date } = {}): Promise<ConfigChangeRequestSummary> {
   const source = options.source ?? (caller.apiKeyId ? "api" : "ui")
   const { blob, scope, areas } = checkSubmission(caller, input.blob, { internal: source === "revert" })
   const fileCheck = await validateBlobSkillFiles(org.id, areas, { requireStoredRefs: true })
@@ -830,7 +873,7 @@ export async function submitChangeRequest(org: ConfigOrganization, caller: Confi
     baseHash: blob.baseHash ?? null,
     decisions: options.decisions ?? (source === "revert" ? null : await earlierAnswers(org, blob)),
     autoApply: input.autoApply,
-    availableAt: new Date(),
+    availableAt: options.heldUntil ?? new Date(),
     ...(options.revertsChangeRequestId ? { revertsChangeRequestId: options.revertsChangeRequestId } : {}),
   })
   if (caller.apiKeyId) await supersedeOpenRequestsFromApiKey({ organizationId: org.id, apiKeyId: caller.apiKeyId, areas: scope, exceptId: row.id })
@@ -970,7 +1013,7 @@ async function planChangeRequest(row: PlanSource, overrides: { decisions?: Confi
     if (!area || unsupportedReason(area, deployment, features)) continue
     targetItems.set(key, await area.exportItems(ctx))
   }
-  const instanceId = await getConfigInstanceId()
+  const instanceId = await readConfigInstanceId()
   const sourceInstanceId = blob.source?.instanceId
   const sameOrganization = blob.source?.organization.id === row.organizationId && sourceInstanceId === instanceId
   const decisions = overrides.decisions ?? row.decisions ?? EMPTY_CONFIG_DECISIONS
@@ -1000,6 +1043,7 @@ async function planChangeRequest(row: PlanSource, overrides: { decisions?: Confi
     secretInputs,
     people: directory.people,
     allowEnv: configAllowEnv(),
+    envSecretsInPlace: await envSecretsInPlace(ctx, areas, targetItems, secretInputs),
     deployment,
     features,
     ...(sourceInstanceId ? { sourceInstanceId } : {}),
@@ -1212,7 +1256,7 @@ export async function approveChangeRequest(organizationId: OrganizationId, id: s
   return summaryFor(await approveRow(row, caller, planHash), caller)
 }
 
-export async function requestApply(organizationId: OrganizationId, id: string, caller: ConfigCaller, planHash: string | undefined): Promise<ConfigChangeRequestSummary> {
+export async function requestApply(organizationId: OrganizationId, id: string, caller: ConfigCaller, planHash: string | undefined, options: { heldUntil?: Date } = {}): Promise<ConfigChangeRequestSummary> {
   let row = await loadVisible(organizationId, id, caller)
   if (row.status === "queued" || row.status === "applying") return summaryFor(row, caller)
   if (row.status === "needs_review" && planHash) row = await approveRow(row, caller, planHash)
@@ -1231,7 +1275,7 @@ export async function requestApply(organizationId: OrganizationId, id: string, c
   if (!approvalsSatisfied(currentApprovals(row), settings)) {
     throw new ConfigBlobError(409, { error: "change_request_not_approved", message: "This change needs another approval.", status: row.status })
   }
-  const updated = await updateChangeRequest(organizationId, row.id, ["approved"], { status: "queued", availableAt: new Date(), applyRequestedBy: applyRequest(caller) })
+  const updated = await updateChangeRequest(organizationId, row.id, ["approved"], { status: "queued", availableAt: options.heldUntil ?? new Date(), applyRequestedBy: applyRequest(caller) })
   if (!updated) throw new ConfigBlobError(409, { error: "change_request_moved_on", message: "This change moved on. Reload and try again." })
   return summaryFor(updated, caller)
 }
@@ -1431,6 +1475,10 @@ async function jobCapture(input: { organizationId: OrganizationId; changeRequest
   }
 }
 
+function maskedClientSecret(value: string) {
+  return /^(?:\[redacted\]|\[secret\]|<redacted>|x{8,})$|[*•●]{4,}/i.test(value.trim())
+}
+
 function resolveSecretValues(execution: ExecutionPlan, inputs: readonly ConfigSecretInput[]): { secrets: Map<string, ResolvedConfigSecret>; missing: string[] } {
   const byPath = new Map(inputs.map((input) => [input.path, input]))
   const allowEnv = configAllowEnv()
@@ -1446,6 +1494,15 @@ function resolveSecretValues(execution: ExecutionPlan, inputs: readonly ConfigSe
     const value = needed.env ? readConfigSecretEnv(needed.env, allowEnv) : null
     if (value !== null) secrets.set(needed.path, { $secret: needed.path, decision: "value", value })
     else missing.push(`${needed.path}: environment variable ${needed.env ?? "(none)"} is not allowed or not set on this server`)
+  }
+  for (const op of execution.ops) {
+    for (const secret of op.secrets) {
+      if (!/(^|\.)(oauthClientSecret|clientSecret)$/.test(secret.field)) continue
+      const resolved = secrets.get(secret.path)
+      if (resolved?.decision === "value" && maskedClientSecret(resolved.value)) {
+        missing.push(`${secret.field}: masked client secret; supply the original value from your secret manager`)
+      }
+    }
   }
   return { secrets, missing }
 }

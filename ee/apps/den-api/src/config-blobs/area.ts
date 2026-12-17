@@ -136,6 +136,7 @@ export type ConfigArea = {
   exportItems(ctx: ConfigAreaContext): Promise<ConfigItem[]>
   ensureKeys?(ctx: ConfigAreaContext, items: ConfigItem[]): Promise<ConfigItem[]>
   readItems?(ctx: ConfigAreaContext, ids: string[]): Promise<ConfigItem[]>
+  secretInPlace?(ctx: ConfigAreaContext, target: ConfigItem, field: string, value: string): Promise<boolean>
   apply(ctx: ConfigAreaContext, op: ConfigApplyOp): Promise<ConfigApplyResult>
   upgrade?: Record<number, (spec: ConfigSpec) => ConfigSpec>
 }

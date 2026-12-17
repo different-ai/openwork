@@ -1,3 +1,4 @@
+import { createHash, timingSafeEqual } from "node:crypto"
 import { and, eq, inArray } from "@openwork-ee/den-db/drizzle"
 import { OrganizationTable, ScimGroupTable, ScimProviderTable, SsoConnectionTable, SsoProviderTable, TeamTable } from "@openwork-ee/den-db/schema"
 import { isDenTypeId, normalizeDenTypeId } from "@openwork-ee/utils/typeid"
@@ -38,6 +39,7 @@ import { ssoDomainVerificationRecordsFor } from "../../sso-domain-verification.j
 import { defaultSsoConnectionName, parseSsoDomains } from "../../sso-domains.js"
 import { getSsoTestPresentation, ssoConnectionEnableBlocker } from "../../sso-test-lifecycle.js"
 import { ConfigApplyItemError, defineConfigArea, type ConfigApplyOp, type ConfigApplyResult, type ConfigAreaContext, type ConfigItem, type ConfigPreflightInfo, type ConfigPreflightResult } from "../area.js"
+import { configRegistrationActor } from "../../deployment-principal.js"
 import { ConfigApplyError, configRouteContext, expectRouteOk, isJsonObject, resolvedSecret, secretPlaceholder, specObject, specSecretSchema, type ConfigRouteContext, type JsonObject } from "./route-support.js"
 
 const AREA = "settings.auth-security"
@@ -189,7 +191,8 @@ async function requireActorPermission(ctx: ConfigAreaContext, key: PermissionKey
 
 async function withActorAuthHeaders<T>(ctx: ConfigAreaContext, run: (headers: Headers) => Promise<T>): Promise<T> {
   const authContext = await auth.$context
-  const session = await authContext.internalAdapter.createSession(normalizeDenTypeId("user", ctx.actor.userId), true)
+  const userId = normalizeDenTypeId("user", ctx.actor.userId)
+  const session = await configRegistrationActor.run(userId, () => authContext.internalAdapter.createSession(userId, true))
   try {
     const signature = await makeSignature(session.token, authContext.secret)
     const headers = new Headers({ cookie: `${authContext.authCookies.sessionToken.name}=${encodeURIComponent(`${session.token}.${signature}`)}` })
@@ -707,6 +710,14 @@ export const settingsAuthSecurityArea = defineConfigArea({
     return readItemsById(ctx, null)
   },
 
+  async secretInPlace(ctx, target, field, value) {
+    if (field !== "oidc.clientSecret" || !isDenTypeId("ssoConnection", target.id)) return false
+    const connection = await loadConnection(ctx, target.id).catch(() => null)
+    const stored = connection ? stringOrNull(parseConfigJson((await getSsoProviderForConnection(connection, ctx.db.$primary))?.oidcConfig ?? null)?.clientSecret) : null
+    if (!stored) return false
+    const digest = (text: string) => new Uint8Array(createHash("sha256").update(text, "utf8").digest())
+    return timingSafeEqual(digest(stored), digest(value))
+  },
   async readItems(ctx, ids) {
     return readItemsById(ctx, ids)
   },

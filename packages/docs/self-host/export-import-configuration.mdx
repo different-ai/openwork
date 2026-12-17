@@ -22,6 +22,52 @@ The keyed `PUT …/by-key/{key}` routes stay supported and are the simplest choi
 script owns a handful of resources. Use config blobs to copy a whole organization, to
 review configuration changes as a diff, or to move between deployments.
 
+## Plan and apply a file
+
+For a single-organization, self-hosted Den, use the API image with the same database,
+encryption and deployment settings as your installation. Mount your JSON file and
+run `den-config plan --file /config/org.json` or `den-config apply --file /config/org.json`.
+Plan stores nothing. Apply uses a non-login deployment identity and a change request
+in merge mode. It cannot provide a second approval. Only allow trusted operators to edit the file or run the job.
+
+In an existing Cloud Run job with a GCS volume named `config`, use this container.
+Set `var.action` to `plan` or `apply`. The shell translates exit 2 into successful
+job completion so Cloud Run does not retry a successful change.
+
+```hcl
+containers {
+  image   = var.den_api_image
+  command = ["/bin/sh", "-c"]
+  args    = ["den-config \"$1\" --file /config/org.json || test $? -eq 2", "den-config", var.action]
+  volume_mounts {
+    name       = "config"
+    mount_path = "/config"
+  }
+  env {
+    name = "OPENWORK_IMPORT_ENTRA_SECRET"
+    value_source {
+      secret_key_ref {
+        secret  = var.entra_secret_id
+        version = var.entra_secret_version
+      }
+    }
+  }
+}
+```
+
+Set `oauthClientSecret` to `{ "env": "OPENWORK_IMPORT_ENTRA_SECRET" }` in the member
+credential set. Use `oauthTenantId` and `oauthClientId` there, and `keySource: "entra"`
+with `entraScope` in `litellm`. For OIDC use `keySource: "oidc"`, `oidcIssuer` and `oidcScope`.
+The job derives the secret path from the field position and allows only its own
+`OPENWORK_IMPORT_` variables. Keep explicit `$secret` paths for stable references across
+reordering. Job imports need no import secrets or allowlist on the API service.
+
+Both commands and `openwork config diff FILE` / `openwork config deploy FILE` emit one
+JSON line with `status`, `summary`, `blocked`, `skipped`, `errors`, `warnings` and
+`changeRequestId`. Check `why` on blocked and skipped items. Exit **0** means unchanged,
+**2** means planned or applied changes, and **1** means blocked or failed. The remote
+CLI uses the API service's credentials and secret policy, not the job's environment.
+
 ## The file
 
 ```jsonc
@@ -236,7 +282,7 @@ the value it has, or stays without one.
   cancelled, superseded or invalid, and when it is not applied within **7 days**
   (the request then asks for them again). Entering a value drops existing
   approvals.
-- **Environment variables are self-hosted only**, and only for names the operator
+- **For API imports**, environment variables are self-hosted only, and only for names the operator
   allows in `DEN_CONFIG_BLOB_SECRET_ENV_ALLOWLIST` on the den-api process
   (Helm: `denApi.env`). It is a comma-separated list of exact names, or prefixes
   ending in `*`. Only names starting with `OPENWORK_IMPORT_` can be read, so every
