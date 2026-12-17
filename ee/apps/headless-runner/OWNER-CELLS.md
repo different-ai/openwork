@@ -560,6 +560,7 @@ Render service (nodes load a new version only when they restart). On `celld-prod
 | `WORKERD_R2_ENDPOINT`, `WORKERD_R2_ACCESS_KEY_ID`, `WORKERD_R2_SECRET_ACCESS_KEY` | variable, secrets | Shared with the artifact fleet |
 | `CELLD_RUNNER_TRANSFER_TOKEN`, `WORKERD_RUNNER_TRANSFER_TOKEN` | secrets | Each host's own `CELL_TRANSFER_TOKEN`: different, 32+ characters |
 | `CELLD_RUNNER_PRIVATE_URL`, `WORKERD_RUNNER_PRIVATE_URL` | variables | Each host's private origin, given to the other as its peer |
+| `WORKERD_RUNNER_WORKBOT` | variable | With `WORKERD_RUNNER_PULL=canary`, set to `on` to place new Workbot owner and chat cells on workerd across organizations. Defaults to `off`. |
 | `WORKERD_RUNNER_CANARY_ORG` | secret | Optional exact organization ID. In canary mode the Workbot server supplies the organization of the signed-in member. Empty owner and chat cells for that organization start on workerd. |
 | `WORKERD_RUNNER_CANARY_OWNER` | secret | Optional exact Workbot owner key (`wb:` and 40 lowercase hex characters). Only in canary mode, new session cells for this owner start on workerd. Existing cells keep their placement. |
 | `WORKERD_RUNNER_PULL` | variable | `off` by default. `canary` forwards unknown cells to celld. `on` takes them over on first use. Celld never pulls |
@@ -581,6 +582,11 @@ The four move settings come together or not at all; the deploy refuses a partial
    To include an organization, set `WORKERD_RUNNER_CANARY_ORG` and deploy both the runner and Workbot.
    Pull existing member owner and session cells separately. The owner and organization selectors are additive.
    Clear both and redeploy before rolling back their cells.
+   To move Workbot alone across organizations, set `WORKERD_RUNNER_WORKBOT=on` in canary mode.
+   Leave both runner URLs pointing at celld. For the sweep, check authenticated source cell status first.
+   Only pull cells with `workbot` equal to `owner` or `chat`. Match the source and destination markers after
+   each handoff. An empty handoff may have no name on the source, so check the active destination for its kind.
+   To stop new placements, disable the Workbot variable and clear any narrower selectors before redeploying.
 5. **Enable.** Set `WORKERD_RUNNER_PULL=on` and deploy, then point `DEN_HEADLESS_RUNNER_URL` (den-api) and
    `WORKBOT_RUNNER_URL` (workbot) at the workerd service. Each cell moves the first time it's used.
 6. **Sweep** the cells left on celld with `pnpm cell-move pull --ids-file`.

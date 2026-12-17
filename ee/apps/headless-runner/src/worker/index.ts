@@ -30,6 +30,7 @@ import {
   type MoveMarker, type MoveSettings,
 } from "./cell-move.js"
 
+const WORKBOT_OWNER = /^wb:[a-f0-9]{40}$/
 const OWNER_HEADER = "x-openwork-headless-owner"
 const CELL_HEADER = "x-openwork-headless-cell"
 const FROM_HEADER = "x-openwork-headless-from"
@@ -137,6 +138,18 @@ export class HeadlessCell {
     return true
   }
 
+  private workbotKind() {
+    const { kv, sql } = this.ctx.storage
+    const name = kv.get(CELL_NAME_KEY)
+    if (typeof name !== "string" || !this.ctx.id.equals(this.env.HEADLESS_CELL.idFromName(name))) return null
+    const cell = parseCell(name)
+    if (cell?.kind === "owner") return WORKBOT_OWNER.test(cell.owner) ? "owner" : null
+    if (cell?.kind !== "session") return null
+    if (!SESSION_CELL_ID.test(cell.sessionId) && !/^hs_wbs?_[a-f0-9]{40}$/.test(cell.sessionId)) return null
+    const owner = sql.exec<{ value: string }>("SELECT value FROM cells_meta WHERE key = 'owner'").toArray()[0]?.value
+    return owner && WORKBOT_OWNER.test(owner) ? "chat" : null
+  }
+
   private busyReason() {
     if (this.inFlight > 0) return "in_flight"
     const sql = this.ctx.storage.sql
@@ -167,7 +180,7 @@ export class HeadlessCell {
       if (!settings.token) return json({ error: "not_found" }, 404)
       if (!bearerMatches(request.headers.get("authorization"), settings.token)) return json({ error: "unauthorized" }, 401)
       if (control.id !== this.ctx.id.toString() || request.method !== moveControlMethod(control.action)) return json({ error: "invalid_request" }, 400)
-      if (control.action === "status") return json({ marker: this.marker(), pristine: this.pristine() }, 200)
+      if (control.action === "status") return json({ marker: this.marker(), pristine: this.pristine(), workbot: this.workbotKind() }, 200)
       if (control.action === "release" || control.action === "release-empty") return this.release(control.action === "release-empty")
       if (control.action === "claim" && settings.pull !== "canary") return moving()
       if (control.action === "reclaim") return this.reclaim(Number(new URL(request.url).searchParams.get("gen")))
@@ -812,12 +825,12 @@ router.all("/v1/*", async (c) => {
       ? { kind: "session", sessionId: pathSession }
       : { kind: "owner", owner: owner.data }
     const org = c.req.header("x-openwork-workbot-org")
-    const selectedOrg = !!org && org === c.env.CELL_MOVE_CANARY_ORG
+    const selected = c.env.CELL_MOVE_WORKBOT === "1" || (!!org && org === c.env.CELL_MOVE_CANARY_ORG)
     const creating = c.req.method === "PUT" && pathSession && path === `/v1/sessions/${pathSession}`
     const select = cell.kind === "session"
-      ? creating && (selectedOrg || owner.data === c.env.CELL_MOVE_CANARY_OWNER)
-      : selectedOrg && (creating || path === "/v1/sessions" || path === "/v1/owner/split")
-    if (select && /^wb:[a-f0-9]{40}$/.test(owner.data) && !(await claimCanaryCell(c.env, cell))) return moving()
+      ? creating && (selected || owner.data === c.env.CELL_MOVE_CANARY_OWNER)
+      : selected && (creating || path === "/v1/sessions" || path === "/v1/owner/split")
+    if (select && WORKBOT_OWNER.test(owner.data) && !(await claimCanaryCell(c.env, cell))) return moving()
     return forward(c.env, c.req.raw, cell)
   }
   if ((pathSession && SESSION_CELL_ID.test(pathSession)) || path.startsWith("/v1/owner/")) return c.json({ error: "owner_required" }, 400)
