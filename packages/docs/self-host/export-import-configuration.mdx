@@ -117,6 +117,142 @@ JSON line with `status`, `summary`, `blocked`, `skipped`, `errors`, `warnings` a
 **2** means planned or applied changes, and **1** means blocked or failed. The remote
 CLI uses the API service's credentials and secret policy, not the job's environment.
 
+### Organization sign-in on a new installation
+
+On a self-hosted, single-organization installation, the deployment job can enable organization SSO before anyone opens the dashboard. The job can do this only if nobody has signed in yet. This is separate from the model-provider sign-in above.
+
+If people have already signed in, the job refuses to enable a connection or replace its configuration with `enabled: true` and reports why. Change, test, and enable the connection in Settings > Auth & Security instead. Once the connection matches the file, rerunning the job reports no changes. Declarative rotation is not yet supported on installations where people have signed in.
+
+**Before you apply**
+
+Set `DEN_SINGLE_ORG_OWNER_EMAILS`. The job refuses to activate SSO if the list is empty.
+
+For `https://openwork.example.test` and organization slug `default`:
+
+- For OIDC, register `https://openwork.example.test/api/auth/sso/callback/openwork-sso-default` as the redirect URI at your identity provider (IdP).
+- For SAML, register `https://openwork.example.test/api/auth/sso/saml2/sp/acs/openwork-sso-default` as the ACS URL. Use `https://openwork.example.test` as the SP entity ID (audience), unless you set `saml.audience`.
+- Publish a DNS TXT record at `_openwork-sso-v1-5988f7d8954b66deaddd6481.example.test`. Its value is a token you choose: 32 to 255 characters from `A-Z`, `a-z`, `0-9`, `.`, `_`, `=`, and `-`. Use the same token in the job. The token is public in DNS; do not reuse a password.
+
+The label after `_openwork-sso-v1-` is the first 24 hex characters of `sha256("openwork:sso-domain-verification:v1:openwork-sso-<slug>")`. In HCL, use `substr(sha256("openwork:sso-domain-verification:v1:openwork-sso-${var.org_slug}"), 0, 24)`. OpenWork keeps the connection's callback on later updates, even if the slug changes.
+
+Keep the TXT record after activation. Remove it only if you will never need the job to enable the connection again.
+
+This example uses Google Cloud DNS, but any DNS provider works. Add the three `env` blocks to the same job `containers` block shown above. Declare the resources outside that block.
+
+```hcl
+resource "random_password" "sso_domain_token" {
+  length  = 32
+  special = false
+}
+
+resource "google_dns_record_set" "sso" {
+  managed_zone = var.dns_zone
+  name         = "_openwork-sso-v1-${substr(sha256("openwork:sso-domain-verification:v1:openwork-sso-${var.org_slug}"), 0, 24)}.example.test."
+  type         = "TXT"
+  ttl          = 300
+  rrdatas      = ["\"${random_password.sso_domain_token.result}\""]
+}
+
+# Inside the job's containers block:
+env {
+  name  = "OPENWORK_IMPORT_SSO_COMPANY_CLIENT_ID"
+  value = "example-client"
+}
+env {
+  name = "OPENWORK_IMPORT_SSO_COMPANY_CLIENT_SECRET"
+  value_source {
+    secret_key_ref {
+      secret  = var.sso_client_secret_id
+      version = var.sso_client_secret_version
+    }
+  }
+}
+env {
+  name  = "OPENWORK_IMPORT_SSO_COMPANY_DOMAIN_TOKEN"
+  value = random_password.sso_domain_token.result
+}
+```
+
+Use this file as `/config/org.json`. The job reads the client secret from its environment, not the file.
+
+```json
+{
+  "areas": {
+    "settings": {
+      "auth-security": {
+        "specVersion": 1,
+        "items": [{
+          "key": "company",
+          "name": "Company SSO",
+          "spec": {
+            "kind": "sso-connection",
+            "protocol": "oidc",
+            "issuer": "https://login.example.test",
+            "domains": ["example.test"],
+            "enabled": true,
+            "oidc": { "clientId": "example-client", "skipDiscovery": false }
+          }
+        }]
+      }
+    },
+    "members": {
+      "people": {
+        "specVersion": 1,
+        "items": [{
+          "name": "admin@example.test",
+          "spec": { "email": "admin@example.test", "role": "admin", "status": "invited" }
+        }]
+      }
+    }
+  }
+}
+```
+
+For SAML, set `protocol` to `"saml"` and use a `saml` object instead of `oidc`. Set `entryPoint` to the IdP sign-on URL and `cert` to its public signing certificate, or supply them with the `..._ENTRY_POINT` and `..._CERT` bindings. Set `audience` only to override the default SP entity ID. Set `issuer` to the IdP entity ID.
+
+The `company` key becomes `COMPANY` in the binding names. If the job uses `DEN_CONFIG_BLOB_SECRET_ENV_ALLOWLIST`, include the bindings you use.
+
+| Binding | Meaning |
+| --- | --- |
+| `OPENWORK_IMPORT_SSO_<K>_ISSUER` | Overrides the OIDC issuer (runs discovery again) or SAML IdP entity ID. |
+| `OPENWORK_IMPORT_SSO_<K>_CLIENT_ID` | OIDC client ID. |
+| `OPENWORK_IMPORT_SSO_<K>_CLIENT_SECRET` | OIDC client secret, supplied outside the file. |
+| `OPENWORK_IMPORT_SSO_<K>_ENTRY_POINT` | SAML IdP sign-on URL. |
+| `OPENWORK_IMPORT_SSO_<K>_CERT` | SAML IdP public signing certificate. |
+| `OPENWORK_IMPORT_SSO_<K>_DOMAIN_TOKEN` | Expected DNS TXT value; not a file field. |
+
+**What the job does**
+
+- Resolves the bindings and runs OIDC discovery when `skipDiscovery` is `false`, before planning. A discovery failure stops the job before any write.
+- Checks the activation prerequisites and the required TXT record before applying changes.
+- Creates the connection with the predictable callback and verifies its domain by DNS lookup.
+- Enables the connection without a dashboard test sign-in, only if nobody has signed in yet.
+- Reports no changes on a second run with the same file and unchanged bindings and settings.
+- Exits with code 1 if a check fails. A preflight failure creates no connection. If activation fails after creation, the new connection stays disabled.
+
+**Who gets which role**
+
+People invited through `members.people` join with their listed role at first SSO sign-in. The invitation wins even for an address in `DEN_SINGLE_ORG_OWNER_EMAILS`. A listed owner without an invitation becomes an owner at first sign-in if there is no human owner yet. Other people on a verified domain join as members. Sign-in with an email outside the connection's domains is refused.
+
+The deployment identity stays an owner. `members.people` cannot assign the owner role. To turn on "Require SSO", an admin must sign in through SSO and turn it on later.
+
+**Identity provider notes (prerequisites)**
+
+- **Okta, OIDC:** Register the redirect URI above and release an email claim.
+- **Okta, SAML:** Register the ACS URL above and release email as a SAML attribute.
+- **Microsoft Entra, OIDC:** Register the redirect URI above and release an email claim. Use `https://login.microsoftonline.com/<tenant-id>/v2.0` as the issuer, not `common` or `organizations`.
+- **Microsoft Entra, SAML:** Register the ACS URL above and release email as a SAML attribute.
+
+The job requires a TXT record for new or re-verified connections with every IdP, including Microsoft Entra.
+
+**Who can change sign-in:** Anyone who can change the job's environment or file controls who can sign in. The TXT record proves control of the email domain. It does not approve later IdP changes. Set `OPENWORK_IMPORT_SSO_*` on the job only, not on the API service.
+
+**Not carried between installations:** Sessions, domain verification state, and SCIM tokens.
+
+**Still manual:** Registering the callback at the IdP, publishing the DNS record, generating a SCIM token, and turning on "Require SSO".
+
+**If sign-in fails:** Once SSO is enabled and verified on a single-organization server, password and one-time-code sign-in are refused for everyone. A listed owner can still use the [setup-code path](/self-host/deploy-to-your-cloud/first-administrator) until any person has an account. While nobody has signed in, fix the binding or IdP registration and run the job again.
+
 ## The file
 
 ```jsonc
@@ -239,8 +375,10 @@ Some areas carry only part of what their screen shows:
   a built-in connection into an MCP connection, or change its provider.
 - **Sources** need the GitHub App installed in the target organization first: an
   installation belongs to the server and organization that made it.
-- **Auth & Security**: a new SSO connection starts disabled and unverified (verify
-  the domain, test, then enable it); SCIM tokens are never carried.
+- **Auth & Security**: in dashboard and API imports, a new SSO connection starts
+  disabled and unverified. Verify the domain, test, then enable it. For the deployment job, see
+  [Organization sign-in on a new installation](#organization-sign-in-on-a-new-installation).
+  SCIM tokens are never carried.
 - **Skills** that a source syncs are not imported (the source brings them), and the
   Workbot "Your agent" template travels with `workbot.proactive`.
 - **Plugins and skills** include private server-stored items. Config exports, including

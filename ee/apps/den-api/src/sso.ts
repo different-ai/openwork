@@ -2,6 +2,7 @@ import { and, asc, eq, isNotNull, isNull } from "@openwork-ee/den-db/drizzle"
 import { AuthAccountTable, ExternalIdentityTable, SsoConnectionTable, SsoProviderTable } from "@openwork-ee/den-db/schema"
 import { createDenTypeId, isDenTypeId } from "@openwork-ee/utils/typeid"
 import { z } from "zod"
+import { deploymentSsoTrust } from "./sso-deployment-trust.js"
 import { auth } from "./auth.js"
 import { appendDomainChanges } from "./audit/domain/legacy.js"
 import { ssoConnectionDeletedEvent, ssoConnectionRenamedEvent, type SsoConnectionAuditState } from "./audit/domain/sso.js"
@@ -57,6 +58,19 @@ const oidcDiscoverySchema = z.object({
 
 export function buildOrganizationSsoProviderId(organizationId: OrganizationId) {
   return `openwork-sso-${organizationId}`
+}
+
+const deploymentSsoSlugPattern = /^[a-z0-9][a-z0-9-]{0,62}$/
+
+export function deploymentSsoProviderId(organizationSlug: string): string {
+  if (!deploymentSsoSlugPattern.test(organizationSlug)) {
+    throw new Error("Invalid organization slug for a deployment SSO provider ID.")
+  }
+  return `openwork-sso-${organizationSlug}`
+}
+
+export function isDeploymentSsoProviderId(providerId: string): boolean {
+  return providerId.startsWith("openwork-sso-") && deploymentSsoSlugPattern.test(providerId.slice("openwork-sso-".length))
 }
 
 export function getOrganizationSsoSignInPath(organizationSlug: string) {
@@ -187,7 +201,7 @@ function disabledConnectionUpdate(input: OrganizationSsoRegistrationInput, provi
   }
 }
 
-async function registerBetterAuthSsoProvider(input: OrganizationSsoRegistrationInput, providerId: string) {
+async function registerBetterAuthSsoProvider(input: OrganizationSsoRegistrationInput, providerId: string, samlCallbackProviderId = providerId) {
   if (input.kind === "saml") {
     const audience = input.audience || env.betterAuthUrl
     return auth.api.registerSSOProvider({
@@ -200,7 +214,7 @@ async function registerBetterAuthSsoProvider(input: OrganizationSsoRegistrationI
           entryPoint: input.entryPoint,
           cert: input.cert,
           audience,
-          callbackUrl: getSsoAcsUrl(providerId),
+          callbackUrl: getSsoAcsUrl(samlCallbackProviderId),
           idpMetadata: {
             entityID: input.issuer,
           },
@@ -379,6 +393,7 @@ export type SsoRegistrationTarget = SsoConnection | null | undefined
 export async function registerOrganizationSsoConnection(input: OrganizationSsoRegistrationInput & {
   target?: SsoRegistrationTarget
   name?: string | null
+  primaryProviderId?: string
 }) {
   if (input.kind === "oidc") input = { ...input, issuer: oidcIssuerFromInput(input.issuer) }
   const domains = parseSsoDomains(input.domain)
@@ -397,10 +412,20 @@ export async function registerOrganizationSsoConnection(input: OrganizationSsoRe
       exceptConnectionId: existing?.id ?? null,
     })
   const nameUpdate = input.name === undefined ? {} : { name: input.name }
+  const selfHostedSingleOrg = env.orgMode === "single_org" && env.features.deployment === "self_hosted"
+  const deploymentProviderId = selfHostedSingleOrg && deploymentSsoSlugPattern.test(input.organizationSlug)
+    ? deploymentSsoProviderId(input.organizationSlug)
+    : null
 
   if (existing) {
-    const providerId = existing.providerId === existing.id ? existing.id : buildOrganizationSsoProviderId(input.organizationId)
+    const keepsDeploymentId = selfHostedSingleOrg && isDeploymentSsoProviderId(existing.providerId)
+    const providerId = existing.providerId === existing.id || keepsDeploymentId
+      ? existing.providerId
+      : buildOrganizationSsoProviderId(input.organizationId)
     const existingProvider = await getSsoProviderByProviderId(providerId)
+    if (keepsDeploymentId && existingProvider && existingProvider.organizationId !== input.organizationId) {
+      throw new Error("The deployment SSO provider ID is already registered to another organization.")
+    }
     if (!existingProvider) {
       await registerBetterAuthSsoProvider(input, providerId)
       if (domainVerified) {
@@ -430,7 +455,7 @@ export async function registerOrganizationSsoConnection(input: OrganizationSsoRe
     }
 
     const draftProviderId = `${providerId}-draft-${createDenTypeId("ssoConnection")}`
-    await registerBetterAuthSsoProvider(input, draftProviderId)
+    await registerBetterAuthSsoProvider(input, draftProviderId, keepsDeploymentId ? providerId : draftProviderId)
 
     const draftProvider = await getSsoProviderByProviderId(draftProviderId)
     if (!draftProvider) {
@@ -471,7 +496,19 @@ export async function registerOrganizationSsoConnection(input: OrganizationSsoRe
   const connectionId = createDenTypeId("ssoConnection")
   const hasOtherConnections = input.target === null
     && (await listOrganizationSsoConnections(input.organizationId, db.$primary)).length > 0
-  const providerId = hasOtherConnections ? connectionId : buildOrganizationSsoProviderId(input.organizationId)
+  let providerId: string = hasOtherConnections ? connectionId : buildOrganizationSsoProviderId(input.organizationId)
+  if (!hasOtherConnections && deploymentProviderId !== null && input.primaryProviderId === deploymentProviderId && deploymentSsoTrust()) {
+    const existingProvider = await getSsoProviderByProviderId(deploymentProviderId)
+    if (existingProvider && existingProvider.organizationId !== input.organizationId) {
+      throw new Error("The deployment SSO provider ID is already registered to another organization.")
+    }
+    const [linkedAccount] = await db.$primary.select({ id: AuthAccountTable.id }).from(AuthAccountTable)
+      .where(eq(AuthAccountTable.providerId, deploymentProviderId)).limit(1)
+    if (linkedAccount) {
+      throw new Error("Sign-in accounts from an earlier SSO connection still use this provider ID. Remove them before creating the connection.")
+    }
+    providerId = deploymentProviderId
+  }
   await registerBetterAuthSsoProvider(input, providerId)
   if (domainVerified) {
     await db

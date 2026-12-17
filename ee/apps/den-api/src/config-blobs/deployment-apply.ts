@@ -1,4 +1,5 @@
 import { deploymentBindings } from "./deployment-bindings.js"
+import { checkDeploymentSsoActivation, normalizeDeploymentSsoItems, runWithDeploymentSsoTrust } from "./deployment-sso.js"
 import { createHash } from "node:crypto"
 import { and, eq, isNull } from "@openwork-ee/den-db/drizzle"
 import { AuthAccountTable, AuthUserTable, MemberTable } from "@openwork-ee/den-db/schema"
@@ -18,6 +19,7 @@ import {
   type ConfigPlanSummary,
 } from "@openwork/types/den/config-blobs"
 import { buildPlan } from "./engine/index.js"
+import { isPlainObject } from "./engine/util.js"
 import { CONFIG_AREAS } from "./registry.js"
 import { configSecretEnvPolicy } from "./env-secrets.js"
 import { db } from "../db.js"
@@ -249,9 +251,48 @@ export async function applyDeploymentConfig(input: DeploymentApplyInput): Promis
   if (env.orgMode !== "single_org" || env.features.deployment !== "self_hosted") return { ...result, errors: ["Use a self-hosted, single-organization server."] }
 
   let bindings: ReturnType<typeof deploymentBindings>
-  let preview: Awaited<ReturnType<typeof dryRunChangeRequest>>
   try {
     bindings = deploymentBindings(file.blob, configSecretEnvPolicy(env.features.deployment, env.configBlobs.secretEnvAllowlist))
+    await normalizeDeploymentSsoItems(bindings.ssoItems)
+  } catch (error) {
+    return { ...result, errors: [refusalMessage(error)] }
+  }
+  return runWithDeploymentSsoTrust(bindings.sso, () => applyResolvedDeploymentConfig(input, result, bindings))
+}
+
+async function newInstallationSsoCheck(items: ReturnType<typeof deploymentBindings>["ssoItems"]): Promise<{ blocked: DeploymentApplyBlocker[]; warnings: string[] }> {
+  if (items.length === 0 || await getSingletonOrganization(db.$primary)) return { blocked: [], warnings: [] }
+  const blocked: DeploymentApplyBlocker[] = []
+  const warnings: string[] = []
+  for (const item of items) {
+    const { protocol, saml } = item.spec
+    if (protocol === "saml" && !(isPlainObject(saml) && typeof saml.cert === "string" && saml.cert.trim())) {
+      blocked.push({ area: "settings.auth-security", name: item.name, why: "Enter the identity provider's signing certificate: saml.cert in the file, or the OPENWORK_IMPORT_SSO_<KEY>_CERT binding." })
+    }
+  }
+  const enabled = items.filter((item) => item.spec.enabled === true)
+  for (const [index, item] of enabled.entries()) {
+    const { protocol, domains } = item.spec
+    const check: Awaited<ReturnType<typeof checkDeploymentSsoActivation>> = index > 0
+      ? { ok: false, message: "The deployment enables one SSO connection on a new installation. Set enabled to false on the others." }
+      : (protocol !== "oidc" && protocol !== "saml") || !Array.isArray(domains) || !domains.every((domain): domain is string => typeof domain === "string")
+        ? { ok: false, message: "The connection needs a protocol and a list of domains." }
+        : await checkDeploymentSsoActivation({ organizationSlug: env.singleOrg.slug, spec: { protocol, domains }, existing: null })
+    if (check.ok) warnings.push(...check.warnings)
+    else blocked.push({ area: "settings.auth-security", name: item.name, why: check.message })
+  }
+  return { blocked, warnings }
+}
+
+function namedSecretBinding(blocker: DeploymentApplyBlocker, bindings: ReturnType<typeof deploymentBindings>): DeploymentApplyBlocker {
+  const name = bindings.sso.unboundClientSecret
+  if (!name || blocker.area !== "settings.auth-security" || !blocker.why.includes("oidc.clientSecret")) return blocker
+  return { ...blocker, why: `${blocker.why}; set ${name} on the job` }
+}
+
+async function applyResolvedDeploymentConfig(input: DeploymentApplyInput, result: DeploymentApplyResult, bindings: ReturnType<typeof deploymentBindings>): Promise<DeploymentApplyResult> {
+  let preview: Awaited<ReturnType<typeof dryRunChangeRequest>>
+  try {
     preview = await previewDeployment(bindings.blob, input.mode)
     if (preview.plan) bindings.validate(preview.plan)
   } catch (error) {
@@ -264,8 +305,11 @@ export async function applyDeploymentConfig(input: DeploymentApplyInput): Promis
   result.skipped = skips(preview.plan)
 
   if (input.requireComplete && result.skipped.length) return { ...result, status: "blocked", errors: ["Incomplete: requested items would be skipped."] }
-  const previewBlockers = blockers(preview.plan)
+  const previewBlockers = blockers(preview.plan).map((blocker) => namedSecretBinding(blocker, bindings))
   if (previewBlockers.length > 0) return { ...result, status: "blocked", blocked: previewBlockers }
+  const sso = await newInstallationSsoCheck(bindings.ssoItems)
+  if (sso.blocked.length > 0) return { ...result, status: "blocked", blocked: sso.blocked }
+  result.warnings = [...result.warnings, ...sso.warnings]
   const previewDeletes = pendingDeletes(preview.plan)
   if (previewDeletes.length > 0 && !input.allowDelete) {
     return {
@@ -290,7 +334,7 @@ export async function applyDeploymentConfig(input: DeploymentApplyInput): Promis
   await cancelEarlierDeploymentRequests(org, caller)
   let id: string
   try {
-    id = (await submitChangeRequest(org, caller, { blob: bindings.blob, mode: input.mode, title: `Deployment config ${digest.slice(0, 19)}`, autoApply: false }, { source: "api", heldUntil })).id
+    id = (await submitChangeRequest(org, caller, { blob: bindings.blob, mode: input.mode, title: `Deployment config ${result.digest.slice(0, 19)}`, autoApply: false }, { source: "api", heldUntil })).id
   } catch (error) {
     return { ...result, errors: [refusalMessage(error)] }
   }
@@ -319,7 +363,7 @@ export async function applyDeploymentConfig(input: DeploymentApplyInput): Promis
     result.warnings = [...sources, ...planWarnings(planned.plan)]
     result.skipped = skips(planned.plan)
     if (input.requireComplete && result.skipped.length) throw new Error("Incomplete: requested items would be skipped.")
-    const stillBlocked = blockers(planned.plan)
+    const stillBlocked = blockers(planned.plan).map((blocker) => namedSecretBinding(blocker, bindings))
     if (stillBlocked.length > 0) {
       await cancelIfOpen(org, caller, id)
       return { ...result, status: "blocked", blocked: stillBlocked }
