@@ -52,7 +52,8 @@
     "aws4fetch": "1.0.20",
     "hono": "4.13.16",
     "zod": "^4.6.6",
-    "axios": "1.20.0"
+    "axios": "1.20.0",
+    "@openwork/agent-rules": "workspace:*"
   },
   "devDependencies": {
     "@modelcontextprotocol/server": "^2.3.1",

@@ -172,8 +172,8 @@ test("tools/list on the agent server includes the real artifact builder registra
 
 test("Cloud tool policy has explicit effects, real replacements, and fail-closed defaults", () => {
   const toolNames = new Set<string>()
-  for (const file of ["connectors.mjs", "skills.mjs"]) {
-    const runner = source(resolve(import.meta.dirname, "../../headless-runner/cloud-chats", file))
+  for (const file of ["../../headless-runner/cloud-chats/connectors.mjs", "../../headless-runner/cloud-chats/skills.mjs", "../../../../packages/agent-rules/src/plugins/library-skills.ts"]) {
+    const runner = source(resolve(import.meta.dirname, file))
     walk(runner, (node) => {
       if (ts.isPropertyAssignment(node) && node.name.getText() === "name" && ts.isStringLiteral(node.initializer)) toolNames.add(node.initializer.text)
       if (ts.isCallExpression(node) && node.expression.getText() === "descriptor") {

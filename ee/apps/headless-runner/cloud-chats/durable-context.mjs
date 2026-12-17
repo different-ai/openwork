@@ -1,8 +1,5 @@
+import { nameOpenWork } from "@openwork/agent-rules/instructions/engine-base-prompt"
 import { Plugin } from "@opencode/plugin"
-
-// Keep this prefix substitution in sync with the Desktop engine-base-prompt plugin.
-const ENGINE_IDENTITY = "You are an AI agent running in OpenCode, a coding agent harness."
-const OPENWORK_HOST = "You are an AI agent running in OpenWork, an app for everyday work built on the OpenCode engine."
 
 function serverContext(message) {
   const metadata = message?.metadata
@@ -16,10 +13,7 @@ export function durableContextPlugin() {
     id: "openwork-chat-durable-context",
     async setup(ctx) {
       const registration = await ctx.session.hook("context", async (event) => {
-        const [first] = event.system
-        if (typeof first?.text === "string" && first.text.startsWith(ENGINE_IDENTITY)) {
-          first.text = `${OPENWORK_HOST}${first.text.slice(ENGINE_IDENTITY.length)}`
-        }
+        nameOpenWork(event.system)
         if (!event.messages.some((message) => message.role === "user" && serverContext(message))) return
 
         // The model-facing role "user" can also mean a skill, synthetic message, or checkpoint.

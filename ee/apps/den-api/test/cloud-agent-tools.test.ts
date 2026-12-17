@@ -5,6 +5,7 @@ import { createDenTypeId } from "@openwork-ee/utils/typeid"
 import { mcpAppResourceUri } from "@openwork/types/mcp-app"
 import { z } from "zod"
 import { createAgentMcpHttpHandler } from "../src/mcp/agent-http.js"
+import { registerAppBuilderTools } from "../src/mcp/app-builder-tools.js"
 import { buildMarketplaceCapabilityName } from "../src/mcp/marketplace-capability-name.js"
 import { DEN_MCP_READ_SCOPE, DEN_MCP_WRITE_SCOPE } from "../src/mcp/scopes.js"
 import { cloudAgentToolCallSchema, createCloudAgentMcpDispatcher, createCloudAgentTools } from "../src/remote-sessions/cloud-agent-tools.js"
@@ -92,6 +93,23 @@ test("manifest digest is stable across list order, paging and schema key order",
   assert.equal((await bridge.manifest(actor)).version, a.version)
   bridge.dispatch.mock.mockImplementation(async () => ({ tools: [first, { ...second, title: "Changed" }] }))
   assert.notEqual((await bridge.manifest(actor)).version, a.version)
+})
+
+test("manifest sanitizes schemas before hashing and leaves out schemas providers still reject", async () => {
+  const bridge = fixture()
+  const list = (maxLength: number) => ({ tools: [
+    fixtureTool("create_app", { allOf: [{ properties: { source: { type: "string", maxLength } } }] }),
+    fixtureTool("update_app", { type: "object", properties: { source: { $ref: "#/$defs/source" } } }),
+  ] })
+  bridge.dispatch.mock.mockImplementation(async () => list(200_000))
+  const manifest = await bridge.manifest(actor)
+  assert.deepEqual(manifest.tools.map(({ name, inputSchema }) => ({ name, inputSchema })), [{
+    name: "create_app", inputSchema: { type: "object", properties: { source: { type: "string" } } },
+  }])
+  bridge.dispatch.mock.mockImplementation(async () => list(100_000))
+  assert.equal((await bridge.manifest(actor)).version, manifest.version)
+  bridge.dispatch.mock.mockImplementation(async () => list(5))
+  assert.notEqual((await bridge.manifest(actor)).version, manifest.version)
 })
 
 test("call arguments are a strict object with explicit agent and an optional lowercase key", () => {
@@ -283,6 +301,29 @@ test("in-process dispatcher uses Den's MCP HTTP transport for tools/list and too
     await handler.close()
   }
   assert.deepEqual(revoke.mock.calls.map(c => c.arguments), [[tokenId], [tokenId]])
+})
+
+test("an oversized create_app argument returns the real MCP validation error", async t => {
+  const server = new McpServer({ name: "fixture", version: "1" })
+  const unexpected = mock.fn(() => assert.fail("Invalid arguments reached the app builder service"))
+  registerAppBuilderTools({
+    server, scopes: new Set([DEN_MCP_READ_SCOPE, DEN_MCP_WRITE_SCOPE]), publicOrigin: origin,
+    service: { prepare: unexpected, create: unexpected, read: unexpected, update: unexpected },
+    notifyCatalogChanged: unexpected,
+  })
+  const handler = createAgentMcpHttpHandler(() => server)
+  t.after(() => handler.close())
+  const bridge = fixture({ dispatch: createCloudAgentMcpDispatcher({ origin,
+    mint: async () => ({ token, tokenId }), revoke: async () => {}, dispatch: request => handler.fetch(request),
+  }) })
+  const result = await bridge.call(actor, call("create_app", {
+    title: "Fixture", textFallback: "Fixture", reactSource: "x".repeat(200_001),
+  }))
+  assert.equal(result.status, 200)
+  assert.ok("isError" in result.body && result.body.isError)
+  assert.match(result.body.text, /reactSource/)
+  assert.match(result.body.text, /Too big: expected string to have <=200000 characters/)
+  assert.equal(unexpected.mock.callCount(), 0)
 })
 
 test("dispatcher refuses new work while draining, before or during token issuance", async () => {

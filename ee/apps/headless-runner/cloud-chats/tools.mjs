@@ -2,7 +2,7 @@ import { Plugin } from "@opencode/plugin"
 import { z } from "zod"
 import { backgroundHelp, backgroundShellCommand } from "../../../../packages/sandbox/src/shell.ts"
 import { computerToolCallSchema } from "@openwork/types/den/computers"
-import { isNativeQuestionTool } from "./questions.mjs"
+import { describeNativeQuestionTool, isNativeQuestionTool } from "./questions.mjs"
 import { createToolRegistry, registerRegistryTools } from "./tool-registry.mjs"
 import { askBeforeScript, codeModeTool } from "./code-mode.mjs"
 import { delegationOutput, isNativeDelegationTool } from "./delegation.mjs"
@@ -180,9 +180,16 @@ export function computerPlugin(bindings, runs, { descriptors = [], providers = [
           message.content = [...message.content, { type: "text", text }]
         }
       })
-      await ctx.permission.hook("evaluate", event => {
+      await ctx.permission.hook("evaluate", async event => {
         if (codeMode) askBeforeScript(event)
-        if (event.effect === "allow" && (event.metadata?.openworkChatComputer === true || pending.has(assertionKey(event)))) event.effect = "ask"
+        if (event.effect !== "allow") return
+        if (event.metadata?.openworkChatComputer === true || pending.has(assertionKey(event))) {
+          event.effect = "ask"
+        } else if (delegation && event.action === "subagent" && event.source?.type === "tool") {
+          const rootID = await delegation.rootOf(event.sessionID)
+          const mode = await bindings.approval(rootID)
+          if (mode !== "auto") event.effect = mode === "ask" ? "ask" : "deny"
+        }
       })
       await ctx.tool.transform(editor => {
         const nativeTools = editor.list()
@@ -194,7 +201,9 @@ export function computerPlugin(bindings, runs, { descriptors = [], providers = [
               item.output = delegationOutput
               item.execute = delegation.wrap(item.execute)
             })
-          } else if (!isNativeQuestionTool(tool)) editor.remove(tool.id)
+          } else if (isNativeQuestionTool(tool)) {
+            editor.update(tool.id, describeNativeQuestionTool)
+          } else editor.remove(tool.id)
         }
         registerRegistryTools(editor, registry)
       })

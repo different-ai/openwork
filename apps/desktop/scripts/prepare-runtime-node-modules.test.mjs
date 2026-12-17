@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
+import { pathToFileURL } from "node:url";
 import { requiredRoots, stageRuntimeNodeModules, targetArch } from "./prepare-runtime-node-modules.mjs";
 
 // This is deliberately source-only: quick-static runs without pnpm install,
@@ -35,8 +36,26 @@ function fixture(t, { nativeVersion = "0.7.15", omitNative = false, platform = "
   for (const triple of ["win32-x64-msvc", "win32-arm64-msvc"]) pkg(`@superradcompany/microsandbox-${triple}`, "0.7.15");
   const output = join(root, "app/node_modules");
   const stage = () => stageRuntimeNodeModules(output, { roots: [{ name: "@openwork/sandbox-microsandbox", fromPackageJson: join(root, "package.json") }], platform, arch });
-  return { stage, output, native };
+  return { stage, output, native, root, write };
 }
+
+test("agent rules ship as loadable JavaScript exports, not TypeScript under node_modules", async (t) => {
+  const { output, root, write } = fixture(t);
+  const name = "@openwork/agent-rules";
+  const prefix = `node_modules/${name}`;
+  assert.ok(requiredRoots.some((entry) => entry.name === name));
+  write(`${prefix}/package.json`, { name, version: "0.0.0", exports: { "./*": { development: "./src/*.ts", default: "./src/*.ts" } }, dependencies: { zod: "1.0.0" } });
+  write(`${prefix}/src/models/compatibility.ts`, "export const fixture: boolean = false;");
+  write("node_modules/zod/package.json", { name: "zod", main: "./dist/index.js" });
+  write("node_modules/zod/dist/index.js", "module.exports = true;");
+  const stage = () => stageRuntimeNodeModules(output, { roots: [{ name, fromPackageJson: join(root, "package.json") }] });
+  assert.throws(stage, /runtime build is missing/);
+  write(`${prefix}/dist/runtime/models/compatibility.js`, "export { default as fixture } from 'zod';");
+  assert.deepEqual(stage(), [name, "zod"]);
+  assert.ok(!existsSync(join(output, name, "src")));
+  write("app/probe.mjs", `export { fixture } from '${name}/models/compatibility';`);
+  assert.equal((await import(pathToFileURL(join(root, "app/probe.mjs")).href)).fixture, true);
+});
 
 test("desktop's explicit staging roots include the lazily imported local sandbox adapter", () => {
   assert.ok(requiredRoots.some((entry) => entry.name === "@openwork/sandbox-microsandbox"));

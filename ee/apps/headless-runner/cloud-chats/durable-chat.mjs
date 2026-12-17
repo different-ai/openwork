@@ -8,6 +8,7 @@ import { durableContextPlugin } from "./durable-context.mjs"
 import { createDelegation } from "./delegation.mjs"
 import { catalogUnavailable, loadModelCatalog, modelOptions, nativeModel } from "./model.mjs"
 import { scheduleDrain } from "./queue-alarm.mjs"
+import { sharedPlugins } from "./plugins/shared.mjs"
 import { createRunStore } from "./runs.mjs"
 import { skillPlugin } from "./skills.mjs"
 import { computerPlugin } from "./tools.mjs"
@@ -154,7 +155,10 @@ export class DurableChat {
       codeMode: { wasm: globalThis[Symbol.for("openwork.cell.wasm.OPENWORK_CHAT_SCRIPT_VM")], storage },
       delegation,
     }), chatChangePlugin(this.env, owner, live, this.settled, delegation.rootOf)]
-    if (catalog || agentProvider) plugins.push(skillPlugin(this.env, owner), durableContextPlugin())
+    if (catalog || agentProvider) plugins.push(skillPlugin(this.env, owner, {
+      approvalMode: async context => (await delegation.inheritedContext(context.sessionID, context)).approval,
+    }), durableContextPlugin())
+    plugins.push(...sharedPlugins())
     const options = modelOptions(this.env, owner, catalog)
     const config = { ...options.config, experimental: { subagent_depth: delegation.depthLimit } }
     const host = await OpenCodeWorkerd.create({ ...options, config, storage: this.engineStorage, plugins })

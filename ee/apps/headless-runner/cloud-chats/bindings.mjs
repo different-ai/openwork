@@ -52,6 +52,7 @@ async function fingerprint(computerId, revision, call) {
 export function createBindingStore(ctx, env, owner) {
   const { storage } = ctx
   const running = new Map()
+  const changingApproval = new Set()
   const changing = new Set()
   const adopting = new Map()
 
@@ -202,13 +203,26 @@ export function createBindingStore(ctx, env, owner) {
     return { binding: await get(sessionId), adopted: false }
   }
 
+  async function withApprovalDispatch(sessionId, dispatch) {
+    if (changingApproval.has(sessionId)) {
+      throw fail(409, "The chat's approval mode is changing. Request the tool again.", "cloud_run_busy")
+    }
+    running.set(sessionId, (running.get(sessionId) ?? 0) + 1)
+    try {
+      return await dispatch()
+    } finally {
+      const remaining = running.get(sessionId) - 1
+      if (remaining === 0) running.delete(sessionId)
+      else running.set(sessionId, remaining)
+    }
+  }
+
   async function execute(sessionId, revision, call, signal, callId, keep) {
     if (!isId(sessionId) || !isRevision(revision) || !isId(callId) || !call || typeof call !== "object") {
       throw fail(400, "A valid chat ID, binding revision, and Computer call ID are required.")
     }
     if (changing.has(sessionId)) throw fail(409, "The Computer selection is changing.", "binding_changed")
-    running.set(sessionId, (running.get(sessionId) ?? 0) + 1)
-    try {
+    return withApprovalDispatch(sessionId, async () => {
       const binding = await get(sessionId)
       assertRevision(binding, revision)
       if (binding.computerId === null) throw fail(409, "No Computer selected.", "computer_not_selected")
@@ -251,23 +265,27 @@ export function createBindingStore(ctx, env, owner) {
       const completed = executionResult(result)
       if (keep) await storage.put(key, { hash, state: "done", ...completed })
       return completed
-    } finally {
-      const remaining = running.get(sessionId) - 1
-      if (remaining === 0) running.delete(sessionId)
-      else running.set(sessionId, remaining)
-    }
+    })
   }
 
   async function approval(sessionId) {
     if (!isId(sessionId)) throw fail(400, "A valid chat ID is required.")
     const saved = await storage.get(approvalKey(sessionId))
-    return approvals.includes(saved) ? saved : "auto"
+    return saved === undefined || saved === "auto" ? "auto" : "ask"
   }
 
   async function setApproval(sessionId, mode) {
     if (!isId(sessionId) || !approvals.includes(mode)) throw fail(400, "Choose Auto or Ask before actions.")
-    await storage.put(approvalKey(sessionId), mode)
-    return mode
+    if (running.has(sessionId) || changingApproval.has(sessionId)) {
+      throw fail(409, "Wait for the current turn to finish before changing approval mode.", "cloud_run_busy")
+    }
+    changingApproval.add(sessionId)
+    try {
+      await storage.put(approvalKey(sessionId), mode)
+      return mode
+    } finally {
+      changingApproval.delete(sessionId)
+    }
   }
 
   const runResult = (sessionId, revision, call, signal, callId) => execute(sessionId, revision, call, signal, callId, true)
@@ -282,5 +300,5 @@ export function createBindingStore(ctx, env, owner) {
     await clearPrefix(storage, `cloud-chat:receipt:[${JSON.stringify(sessionId)},`)
   }
 
-  return { list: () => list(), get, set, target, run, runResult, look, approval, setApproval, assertIdle, remove }
+  return { list: () => list(), get, set, target, run, runResult, look, approval, setApproval, withApprovalDispatch, assertIdle, remove }
 }

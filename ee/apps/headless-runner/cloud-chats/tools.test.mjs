@@ -34,7 +34,7 @@ async function setup({ approve, label = "Desk: /shared machine", approval = "ask
     async run(_root, _revision, call) { runs.push(call); return "done" },
     ...(runResult ? { runResult } : {}),
   }
-  await computerPlugin(bindings, { async assign(sessionId, binding) { assigned.push([sessionId, binding]) } }, createDelegation(bindings)).setup({
+  await computerPlugin(bindings, { async assign(sessionId, binding) { assigned.push([sessionId, binding]) } }, { delegation: createDelegation(bindings) }).setup({
     event: { async *subscribe() {} },
     session: {
       async get({ sessionID }) { return { id: sessionID } },
@@ -166,6 +166,24 @@ test("native results preserve Den's text, typed truncation and optional exit cod
   assert.deepEqual(runs, [])
 })
 
+test("native delegation asks in Ask, preserves Auto, and cannot upgrade a denial", async () => {
+  const request = { sessionID: "ses_unit", action: "subagent", resources: ["general"], source: { type: "tool" } }
+  for (const [approval, effect, expected] of [["ask", "allow", "ask"], ["auto", "allow", "allow"], ["ask", "deny", "deny"]]) {
+    const { evaluate } = await setup({ approval })
+    const event = { ...request, effect }
+    await evaluate(event)
+    assert.equal(event.effect, expected)
+  }
+})
+
+test("desktop interaction markers in Computer file contents are not treated as GUI results", async () => {
+  const output = JSON.stringify({ code: "focus_lost", pasted: true })
+  const { tools } = await setup({ async runResult() { return { output, truncated: false } } })
+  assert.deepEqual(await tools.get("read").execute({ path: "/shared/notes.txt" }, context), {
+    content: [{ type: "text", text: output }], metadata: { sandbox: true, truncated: false },
+  })
+})
+
 test("clipped requests never reach permission assertion or execution", async () => {
   const { tools, approvals, runs } = await setup({ label: "Desk" })
   const path = "/shared/a.txt"
@@ -184,8 +202,8 @@ test("local read-only plan requests still ask once, and a denial never runs", as
   await assert.rejects(tools.get("read").execute({ path: "/shared/notes.txt" }, { ...context, agent: "plan" }), /Denied by user/)
   const allow = { metadata: approvals[0].metadata, effect: "allow" }
   const deny = { ...allow, effect: "deny" }
-  evaluate(allow)
-  evaluate(deny)
+  await evaluate(allow)
+  await evaluate(deny)
   assert.equal(allow.effect, "ask")
   assert.equal(deny.effect, "deny")
   assert.equal(runs.length, 0)

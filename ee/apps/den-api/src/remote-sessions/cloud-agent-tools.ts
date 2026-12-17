@@ -1,10 +1,13 @@
 import { createHash } from "node:crypto"
 import { isDenTypeId } from "@openwork-ee/utils/typeid"
+import { anthropicSafeToolSchema } from "@openwork/agent-rules/models/anthropic-tool-schema"
+import { providerSafeToolSchema, providerSchemaProblems } from "@openwork/agent-rules/models/provider-safe-tool-schema"
 import { mcpAppIdSchema, mcpAppRevisionIdSchema } from "@openwork/types/mcp-app"
 import { isDraining } from "../drain-state.js"
 import { z } from "zod"
 import { MARKETPLACE_CAPABILITY_PREFIX } from "../mcp/marketplace-capability-name.js"
 import { DEN_MCP_READ_SCOPE, DEN_MCP_WRITE_SCOPE, type DenMcpTokenScope } from "../mcp/scopes.js"
+import { appLogger } from "../observability/logger.js"
 import type { CloudActor } from "./cloud-actor.js"
 import type { CloudAgentToolPolicy } from "./cloud-agent-policy.js"
 
@@ -162,8 +165,15 @@ export function createCloudAgentTools(deps: Dependencies) {
           if (!tool.success) continue
           const { name, title, description, inputSchema } = tool.data
           const effect = effectOf(name)
-          if (effect) found.set(name, {
-            name, title: title ?? name, description: descriptionOverrides.get(name) ?? (description ?? "").slice(0, 6000), inputSchema, effect,
+          if (!effect) continue
+          const providerSchema = providerSafeToolSchema(anthropicSafeToolSchema(inputSchema))
+          const problems = providerSchemaProblems(providerSchema)
+          if (problems.length) {
+            appLogger.warn("cloud_agent_tool_schema_rejected", { tool_name: name, problems })
+            continue
+          }
+          found.set(name, {
+            name, title: title ?? name, description: descriptionOverrides.get(name) ?? (description ?? "").slice(0, 6000), inputSchema: providerSchema, effect,
             ...(effect === "write" ? { approval: "always" } : {}),
           })
         }

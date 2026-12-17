@@ -16,6 +16,17 @@ function input(model = "local-test") {
   return { method: "POST", body: JSON.stringify({ model, stream: true }), headers: { authorization: "Bearer untrusted", cookie: "untrusted" } }
 }
 
+test("Anthropic native variants retain explicit effort and summarized display across catalog IDs", () => {
+  const ids = ["gwm_anthropic_fixture", "claude-opus-4-6", "claude-fable-5-2"]
+  const efforts = ["none", "low", "medium", "high", "xhigh", "max"]
+  const { config } = modelOptions({ OPENWORK_CHAT_DEN_URL: "http://127.0.0.1:8789/", OPENWORK_CHAT_CELL_DIGEST: "fixture" }, "org_fixture:usr_fixture", {
+    modelId: ids[0], models: ids.map(id => ({ id, name: "Fixture", protocol: "anthropic", variants: efforts.map(effort => ({ id: effort, effort })) })),
+  })
+  for (const id of ids) assert.deepEqual(config.providers["openwork-anthropic"].models[id].variants, efforts.map(effort => ({
+    id: effort, settings: effort === "none" ? { thinking: { type: "disabled" } } : { thinking: { type: "adaptive", display: "summarized" }, effort },
+  })))
+})
+
 test("the workerd model adapter uses only the configured model endpoint and key", async t => {
   const adapter = modelOptions(env)
   const { providers, model } = adapter.config

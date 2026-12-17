@@ -49,6 +49,8 @@ test("the checks CI requires are the commands pnpm check runs", () => {
     "desktop-updater",
     "desktop-session-runner",
     "den-remote-session-report",
+    "agent-rules",
+    "cloud-agent-rules",
     "den-env-parity",
     "outbound-access",
     "node-source-imports",

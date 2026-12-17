@@ -111,7 +111,9 @@ Cloud chats get OpenWork tools from the same server code as Desktop. Each tool i
 
 ## Shared server behavior
 
-Desktop and Cloud share the OpenWork identity and working rules in `packages/types/src/openwork-agent-guidance.ts`. Den builds the current member's organization instructions, UTC date, connection inventory and skill index on a new turn. The worker adds this to the system context for that turn only, and it stays identical within a day while those inventories are unchanged. The worker adds the exact UTC time to the user's turn, as Desktop keeps the time out of its system prompt. User selections and attachment previews remain user input. Neither context field is displayed in the public transcript.
+See [Agent rules shared by Desktop and Cloud](../agent-rules/README.md) for the rules both runtimes use and where they differ.
+
+Both runtimes use `packages/agent-rules` to replace the engine's stock identity line and supply the wording for blocking questions. They also use the working guidance in `packages/types/src/openwork-agent-guidance.ts`. Den builds the current member's organization instructions, UTC date, connection inventory and skill index on a new turn. The worker adds this to the system context for that turn only, and it stays identical within a day while those inventories are unchanged. The worker adds the exact UTC time to the user's turn, as Desktop keeps the time out of its system prompt. User selections and attachment previews remain user input. Neither context field is displayed in the public transcript.
 
 `DurableChat` in `ee/apps/headless-runner/cloud-chats/durable-chat.mjs` owns the OpenCode host lifecycle, serializes changes per session and reopens the same stores after a restart. The HTTP adapter does not own the conversation. Each message has an admission receipt and a separate dispatch marker. If a receipt survives without any native evidence, the server checks for pending questions, permissions, suspended work, inbox entries and transcript messages before releasing the chat. It never automatically resends a turn with an uncertain outcome.
 

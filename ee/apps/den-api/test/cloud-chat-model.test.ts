@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import { createGatewayModelAlias } from "@openwork-ee/gateway-catalog"
 import { createDenTypeId } from "@openwork-ee/utils/typeid"
+import { appLogger } from "../src/observability/logger.js"
 import { createCloudChatModelProxy } from "../src/remote-sessions/cloud-model.js"
 
 const actor = { organizationId: createDenTypeId("organization"), userId: createDenTypeId("user"), memberId: createDenTypeId("member") }
@@ -27,7 +28,8 @@ function request(input: unknown = body, path = "/chat/completions") {
   })
 }
 
-test("managed inference streams under the member's gateway access without forwarding service credentials", async () => {
+test("managed inference streams under the member's gateway access without forwarding service credentials", async (t) => {
+  const warn = t.mock.method(appLogger, "warn", () => {})
   const input = request()
   const proxy = createCloudChatModelProxy({
     modelId: () => id,
@@ -53,6 +55,7 @@ test("managed inference streams under the member's gateway access without forwar
   assert.equal(response.headers.get("content-type"), "text/event-stream")
   assert.equal(response.headers.get("set-cookie"), null)
   assert.equal(await response.text(), "data: [DONE]\n\n")
+  assert.equal(warn.mock.callCount(), 0)
 })
 
 test("managed inference rejects non-selected models, missing access and unsupported protocols without fetching", async () => {
@@ -237,7 +240,8 @@ test("an unsafe gateway base URL is rejected without fetching", async () => {
   assert.equal(fetches, 0)
 })
 
-test("a rejected Messages follow-up stays non-retryable without exposing provider details", async () => {
+test("a rejected Messages follow-up stays non-retryable without exposing provider details", async (t) => {
+  t.mock.method(appLogger, "warn", () => {})
   for (const status of [400, 413, 422]) {
     const proxy = createCloudChatModelProxy({
       modelId: () => id,
@@ -250,13 +254,142 @@ test("a rejected Messages follow-up stays non-retryable without exposing provide
       ...body, messages: [...body.messages, { role: "assistant", content: "ok" }, { role: "user", content: "more" }],
     }, "/messages"))
     assert.equal(response.status, status)
-    const payload = await response.json()
-    assert.equal(payload.error.code, "cloud_model_request_rejected")
-    assert.doesNotMatch(JSON.stringify(payload), /fixture-sensitive/)
+    assert.deepEqual(Object.fromEntries(response.headers), {
+      "cache-control": "no-store", "content-type": "application/json",
+    })
+    assert.equal(await response.text(), JSON.stringify({ error: {
+      code: "cloud_model_request_rejected",
+      message: status === 413
+        ? "The request is too large for this model. Try a shorter message or fewer attachments."
+        : "The model rejected this request. Try a new chat or choose a different model.",
+    } }))
   }
 })
 
-test("managed inference preserves access refusals and throttling without exposing upstream details", async () => {
+test("a refused Messages follow-up logs only classified diagnostics and an approved field path", async (t) => {
+  const warn = t.mock.method(appLogger, "warn", () => {})
+  const proxy = createCloudChatModelProxy({
+    modelId: () => id,
+    access: async () => ({ protocol: "anthropic", apiKey: "fixture-member-key", baseUrl }),
+    fetchGateway: async () => Response.json({
+      type: "error",
+      error: {
+        type: "invalid_request_error",
+        message: "messages.3.content.0: thinking blocks cannot be modified; sk-fixture-secret fixture@example.invalid",
+      },
+    }, { status: 400, headers: {
+      "x-openwork-request-id": "fixture-gateway-id", "request-id": "req_fixture", "x-extra": "fixture-private-header",
+    } }),
+  })
+  const response = await proxy(actor, request(body, "/messages"))
+  assert.equal(response.status, 400)
+  assert.equal(response.headers.get("x-openwork-request-id"), null)
+  assert.equal(response.headers.get("request-id"), null)
+  assert.equal(await response.text(), '{"error":{"code":"cloud_model_request_rejected","message":"The model rejected this request. Try a new chat or choose a different model."}}')
+  assert.deepEqual(warn.mock.calls.map(call => call.arguments), [["cloud_model_provider_rejected", {
+    protocol: "anthropic",
+    upstream_status: 400,
+    provider_error_type: "invalid_request_error",
+    reason: "thinking_block",
+    field_path: "messages.3.content.0",
+    organization_id: actor.organizationId,
+    stream: true,
+  }]])
+})
+
+test("provider types are exact matches against the route's allowlist", async (t) => {
+  const warn = t.mock.method(appLogger, "warn", (_event: string, _fields?: Readonly<Record<string, unknown>>) => {})
+  const cases = [
+    { protocol: "anthropic", path: "/messages", input: body, error: { type: "overloaded_error" }, expected: "overloaded_error" },
+    { protocol: "anthropic", path: "/messages", input: body, error: { type: "server_error" }, expected: "other" },
+    { protocol: "openai", path: "/chat/completions", input: body, error: { code: "model_not_found" }, expected: "model_not_found" },
+    { protocol: "openai-responses", path: "/responses", input: { model: id, input: "test" }, error: { type: "server_error" }, expected: "server_error" },
+    { protocol: "google", path: "/generate", input: { model: id, body: googleBody, stream: false }, error: { status: "INVALID_ARGUMENT", code: 400 }, expected: "INVALID_ARGUMENT" },
+    { protocol: "google", path: "/generate", input: { model: id, body: googleBody, stream: false }, error: { status: "INVALID_ARGUMENT sk-fixture-secret" }, expected: "other" },
+  ] as const
+  for (const fixture of cases) {
+    const proxy = createCloudChatModelProxy({
+      modelId: () => id,
+      access: async () => ({ protocol: fixture.protocol, apiKey: "fixture-member-key", baseUrl }),
+      fetchGateway: async () => Response.json({ error: { ...fixture.error, message: "messages.private_value: diagnostic" } }, { status: 422 }),
+    })
+    await proxy(actor, request(fixture.input, fixture.path))
+  }
+  assert.deepEqual(warn.mock.calls.map(call => call.arguments), cases.map(fixture => ["cloud_model_provider_rejected", {
+    protocol: fixture.protocol,
+    upstream_status: 422,
+    provider_error_type: fixture.expected,
+    reason: "other",
+    organization_id: actor.organizationId,
+    stream: fixture.protocol === "anthropic" || fixture.protocol === "openai",
+  }]))
+})
+
+test("provider messages map only to closed reason codes", async (t) => {
+  const warn = t.mock.method(appLogger, "warn", (_event: string, _fields?: Readonly<Record<string, unknown>>) => {})
+  const cases = [
+    ["thinking_block", "thinking blocks in the latest assistant message cannot be modified"],
+    ["tool_use_without_result", "tool_use ids were found without tool_result blocks immediately after"],
+    ["tool_result_without_use", "unexpected tool_use_id found in tool_result blocks"],
+    ["empty_content_block", "text content blocks must be non-empty"],
+    ["cache_control_limit", "a maximum of 4 blocks may have cache_control"],
+    ["max_tokens", "max_tokens must be greater than 0"],
+    ["context_length", "this model's maximum context length is exceeded"],
+    ["tool_schema", "invalid schema for function example"],
+    ["tool_name", "the function name is too long"],
+    ["unsupported_parameter", "the request contains an unsupported parameter"],
+    ["image_or_document", "unsupported document format"],
+    ["model_not_found", "the model was not found"],
+    ["other", "unrecognized diagnostic"],
+  ] as const
+  for (const [, message] of cases) {
+    const proxy = createCloudChatModelProxy({
+      modelId: () => id,
+      access: async () => ({ protocol: "anthropic", apiKey: "fixture-member-key", baseUrl }),
+      fetchGateway: async () => Response.json({ error: { message } }, { status: 400 }),
+    })
+    await proxy(actor, request(body, "/messages"))
+  }
+  assert.deepEqual(warn.mock.calls.map(call => call.arguments[1]?.reason), cases.map(([reason]) => reason))
+})
+
+test("non-JSON or oversized refusals log other without the response text", async (t) => {
+  const warn = t.mock.method(appLogger, "warn", () => {})
+  const encoder = new TextEncoder()
+  const oversized = encoder.encode(JSON.stringify({ type: "invalid_request_error", error: { message: "é".repeat(4096) } }))
+  let pulled = 0
+  let cancelled = false
+  const responses = [new Response("fixture-sensitive text", { status: 404 }), new Response(new ReadableStream({
+    pull(controller) {
+      pulled++
+      controller.enqueue(oversized)
+    },
+    cancel() { cancelled = true },
+  }, { highWaterMark: 0 }), { status: 404, headers: { "content-type": "application/json" } })]
+  const proxy = createCloudChatModelProxy({
+    modelId: () => id,
+    access: async () => ({ protocol: "openai", apiKey: "fixture-member-key", baseUrl }),
+    fetchGateway: async () => responses.shift() ?? assert.fail("Unexpected upstream request"),
+  })
+  for (let i = 0; i < 2; i++) {
+    const response = await proxy(actor, request({ ...body, stream: false }))
+    assert.equal(response.status, 502)
+    assert.equal(await response.text(), '{"error":{"code":"cloud_model_gateway_unavailable","message":"The Cloud chat model gateway could not complete the request."}}')
+  }
+  assert.equal(pulled, 1)
+  assert.equal(cancelled, true)
+  assert.deepEqual(warn.mock.calls.map(call => call.arguments), Array.from({ length: 2 }, () => ["cloud_model_provider_rejected", {
+    protocol: "openai",
+    upstream_status: 404,
+    provider_error_type: "other",
+    reason: "other",
+    organization_id: actor.organizationId,
+    stream: false,
+  }]))
+})
+
+test("managed inference preserves access refusals and throttling without exposing upstream details", async (t) => {
+  const warn = t.mock.method(appLogger, "warn", () => {})
   for (const [status, expected] of [[307, 502], [401, 401], [403, 403], [429, 429], [503, 502]]) {
     const proxy = createCloudChatModelProxy({
       modelId: () => id,
@@ -277,4 +410,5 @@ test("managed inference preserves access refusals and throttling without exposin
       assert.equal(payload.error.source, "openwork_gateway")
     }
   }
+  assert.equal(warn.mock.callCount(), 0)
 })
