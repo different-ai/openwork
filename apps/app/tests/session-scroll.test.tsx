@@ -58,6 +58,25 @@ function state(id = "a", owner?: string) {
   return getSessionScrollState(useSessionScrollStore.getState().sessions, id, owner);
 }
 
+test("a provider notice keeps the latest message pinned before resize delivery without moving a reader", async () => {
+  const view = fixture();
+  view.layout.stableMessages = true;
+  await view.render();
+  runFrames();
+  expect(view.container.scrollTop).toBe(800);
+  view.layout.providerNoticeVisible = true;
+  view.layout.viewportHeight -= 42;
+  await view.render();
+  expect(view.container.scrollTop).toBe(842);
+  view.wheel(320);
+  now += 1000;
+  view.layout.providerNoticeVisible = false;
+  view.layout.viewportHeight += 42;
+  await view.render();
+  expect(view.container.scrollTop).toBe(320);
+  expect(state().mode).toBe("manual");
+});
+
 test("a focused inline app holds its place through streaming and resize until Jump to latest", async () => {
   const view = fixture(undefined, {}, true);
   await view.render();
@@ -246,6 +265,8 @@ function fixture(geometryOwner?: string, pagination: Pick<Parameters<typeof useS
   const layout = {
     height: 1_000,
     roundScroll: false,
+    providerNoticeVisible: false,
+    stableMessages: false,
     viewportHeight: 200,
     complete: true,
     virtualized: false,
@@ -282,7 +303,9 @@ function fixture(geometryOwner?: string, pagination: Pick<Parameters<typeof useS
       });
     }, []);
     const scroll = useSessionScrollController({
-      selectedSessionId: sessionId, geometryOwner, submittedMessageId, historyReady: ready, renderedMessages: [...layout.messages], containerRef, contentRef, ...pagination,
+      selectedSessionId: sessionId, geometryOwner, submittedMessageId, historyReady: ready,
+      renderedMessages: layout.stableMessages ? layout.messages : [...layout.messages],
+      providerNoticeVisible: layout.providerNoticeVisible, containerRef, contentRef, ...pagination,
     });
     controls = scroll;
     return <div ref={setContainer} onScroll={scroll.handleScroll} onWheel={(event) => scroll.markScrollGesture(event.target)}

@@ -31,6 +31,7 @@ type SessionScrollControllerOptions = {
     load: (direction: "older" | "newer" | "latest") => Promise<void>;
   };
   renderedMessages: unknown;
+  providerNoticeVisible?: boolean;
   containerRef: RefObject<HTMLDivElement | null>;
   contentRef: RefObject<HTMLDivElement | null>;
 };
@@ -702,7 +703,7 @@ export function useSessionScrollController(options: SessionScrollControllerOptio
 
   useLayoutEffect(() => {
     visit.current?.update(options.historyReady, options.submittedMessageId);
-  }, [visit, containerRef, contentRef, options.historyReady, options.submittedMessageId, options.renderedMessages, options.historyComplete, options.historyPages?.version, options.historyPages?.loading]);
+  }, [visit, containerRef, contentRef, options.historyReady, options.submittedMessageId, options.renderedMessages, options.providerNoticeVisible, options.historyComplete, options.historyPages?.version, options.historyPages?.loading]);
 
   const handleScroll = useCallback<UIEventHandler<HTMLDivElement>>((event) => {
     visit.current?.handleScroll(event);

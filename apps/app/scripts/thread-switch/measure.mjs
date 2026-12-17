@@ -172,7 +172,10 @@ function observe() {
           rows().some((r) => /^[A-Z]+\d* message /.test(r.textContent) && !r.textContent.startsWith(id + " message "))
         )
           result.wrong++;
-        if (selected && visible) result.readable ??= time;
+        if (selected && visible) {
+          result.readable ??= time;
+          if (!manual) result.maxBottomGap = Math.max(result.maxBottomGap ?? 0, view.scrollHeight - view.clientHeight - view.scrollTop);
+        }
         if (selected && row && row.getBoundingClientRect().height > 0 && manual) {
           result.peak = Math.max(result.peak ?? 0, Math.abs(pos + 36));
           result.firstOffset ??= pos;
