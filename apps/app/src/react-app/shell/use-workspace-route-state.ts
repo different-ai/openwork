@@ -92,6 +92,7 @@ import {
 } from "./workspace-routes";
 
 export type UseWorkspaceRouteStateInput = {
+  desktopEarlyComposerEnabled?: boolean;
   preservePendingConversationRoute?: boolean;
   developerMode: boolean;
   workspaceRoute?: "session" | "automations" | "dashboard" | "apps" | "activity";
@@ -249,6 +250,8 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
     () => workspaces.find((workspace) => workspace.id === selectedWorkspaceId) ?? (selectedWorkspaceId ? null : workspaces[0] ?? null),
     [selectedWorkspaceId, workspaces],
   );
+  const publishDesktopWorkspaces = useRef(false);
+  publishDesktopWorkspaces.current = Boolean(input.desktopEarlyComposerEnabled);
   const workspaceServerClientResolverRef = useRef(
     createWorkspaceServerClientResolverState({ baseUrl: "", token: "" }),
   );
@@ -577,6 +580,13 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
         try {
           desktopList = await withRouteRefreshTimeout(workspaceBootstrap(), "Desktop workspace bootstrap") as WorkspaceList;
           desktopWorkspaces = (desktopList.workspaces ?? []).map(mapDesktopWorkspace);
+          if (attempt.isCurrent() && publishDesktopWorkspaces.current && !workspacesRef.current.length) {
+            const localWorkspaces = desktopWorkspaces.filter((workspace) => workspace.workspaceType === "local");
+            if (localWorkspaces.length) {
+              setWorkspaces(orderRouteWorkspaces(localWorkspaces, workspaceOrderIdsRef.current));
+              setLegacySelectedWorkspaceId((current) => current || resolveWorkspaceListSelectedId(desktopList) || localWorkspaces[0].id);
+            }
+          }
         } catch (error) {
           const message = describeRouteError(error);
           console.error("[session-route] workspaceBootstrap failed", error);
