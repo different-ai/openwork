@@ -16,7 +16,7 @@ import { classifyProtocolFamily, type ProtocolFamily } from "@openwork-ee/gatewa
 import type { GatewayMemberAccessRow } from "../provider-access.js"
 import type { GatewayContext } from "../middleware/gateway-auth.js"
 import type { ProviderCatalog } from "@openwork-ee/gateway-catalog"
-import { isEventStreamContentType, isJsonContentType } from "../relay.js"
+import { isEventStreamContentType, isJsonContentType, responseTransformationRejection, rewrittenResponseHeaders } from "../relay.js"
 import { isAwsEventStreamContentType, anthropicTranslator, bedrockTranslator, isJsonObject, openAiChatTranslator, readAutoPrompt, type AutoRouteInfo, type JsonObject, googleTranslator, openAiResponsesTranslator, chatToolCallIds, type AutoTranslator, type TranslateResponseInput } from "@openwork-ee/gateway-protocols"
 import type { ReasoningStore } from "@openwork-ee/gateway-protocols"
 import type { AutoRouterConfigModel, LoadAutoRouterConfig } from "./config.js"
@@ -148,8 +148,7 @@ export function forwardedHeaders(request: Request, extra: Record<string, string>
 }
 
 export function withRouteHeaders(response: Response, route: AutoRouteInfo, body: BodyInit | null, contentType?: string) {
-  const headers = new Headers(response.headers)
-  headers.delete("content-length")
+  const headers = contentType ? rewrittenResponseHeaders(response.headers) : new Headers(response.headers)
   headers.set(AUTO_ROUTER_RESPONSE_PROVIDER_HEADER, route.provider)
   headers.set(AUTO_ROUTER_RESPONSE_MODEL_HEADER, route.model)
   headers.set(AUTO_ROUTER_RESPONSE_THINKING_HEADER, route.thinking)
@@ -213,10 +212,6 @@ export function annotateChatStreamErrors(body: ReadableStream<Uint8Array>, route
   }))
 }
 
-async function readJson(response: Response): Promise<unknown> {
-  return response.json().catch(() => null)
-}
-
 async function readErrorBodyOfAnyContentType(response: Response): Promise<unknown> {
   const text = await response.text().catch(() => "")
   const parse = (value: string): unknown => { try { return JSON.parse(value) } catch { return null } }
@@ -233,30 +228,46 @@ async function readErrorBodyOfAnyContentType(response: Response): Promise<unknow
 export async function translateResponse(response: Response, translator: AutoTranslator, input: TranslateResponseInput, options: { smart: boolean } = { smart: true }): Promise<Response> {
   const contentType = response.headers.get("content-type")
   const { route } = input
-  const respond = (body: BodyInit | null, type?: string) => {
+  const passthrough = () => options.smart ? withRouteHeaders(response, route, response.body) : response
+  const rewritten = (body: BodyInit, type: string) => {
     if (options.smart) return withRouteHeaders(response, route, body, type)
-    const headers = new Headers(response.headers)
-    headers.delete("content-length")
-    if (type) headers.set("content-type", type)
+    const headers = rewrittenResponseHeaders(response.headers)
+    headers.set("content-type", type)
     return new Response(body, { status: response.status, statusText: response.statusText, headers })
+  }
+  const translateStream = response.body && (isEventStreamContentType(contentType) || isAwsEventStreamContentType(contentType) || (input.stream && !isJsonContentType(contentType)))
+    ? response.body : null
+  if (response.ok && !translateStream && !isJsonContentType(contentType)) return passthrough()
+  const fail = (message: string) => {
+    const failure = autoError(502, "upstream_error", message)
+    const requestId = response.headers.get("x-openwork-request-id")
+    if (requestId) failure.headers.set("x-openwork-request-id", requestId)
+    return options.smart ? withRouteHeaders(failure, route, failure.body) : failure
+  }
+  const rejection = responseTransformationRejection(response.headers)
+  if (rejection) {
+    await response.body?.cancel(rejection).catch(() => {})
+    return fail(rejection.message)
   }
   const error = (body: JsonObject) => options.smart ? annotateChatError(body, route) : body
   const stream = (body: ReadableStream<Uint8Array>) => options.smart ? annotateChatStreamErrors(body, route) : body
   if (!response.ok) {
     const body = await readErrorBodyOfAnyContentType(response)
-    return respond(JSON.stringify(error(translator.errorToChat(body, response.status))), "application/json")
+    return rewritten(JSON.stringify(error(translator.errorToChat(body, response.status))), "application/json")
   }
-  if (response.body && (isEventStreamContentType(contentType) || isAwsEventStreamContentType(contentType) || (input.stream && !isJsonContentType(contentType)))) {
-    return respond(stream(translator.streamToChat(response.body, input)), "text/event-stream; charset=utf-8")
+  if (translateStream) {
+    return rewritten(stream(translator.streamToChat(translateStream, input)), "text/event-stream; charset=utf-8")
   }
-  if (isJsonContentType(contentType)) {
-    const body = await readJson(response)
-    if (input.stream && Array.isArray(body)) {
-      return respond(stream(translator.streamToChat(new Response(`data: ${body.map((item) => JSON.stringify(item)).join("\n\ndata: ")}\n\n`).body ?? new ReadableStream(), input)), "text/event-stream; charset=utf-8")
-    }
-    return respond(JSON.stringify(translator.jsonToChat(body, input)), "application/json")
+  let body: unknown
+  try {
+    body = await response.json()
+  } catch {
+    return fail("The provider returned an unreadable JSON response.")
   }
-  return respond(response.body)
+  if (input.stream && Array.isArray(body)) {
+    return rewritten(stream(translator.streamToChat(new Response(`data: ${body.map((item) => JSON.stringify(item)).join("\n\ndata: ")}\n\n`).body ?? new ReadableStream(), input)), "text/event-stream; charset=utf-8")
+  }
+  return rewritten(JSON.stringify(translator.jsonToChat(body, input)), "application/json")
 }
 
 export async function handleAutoRequest(input: {

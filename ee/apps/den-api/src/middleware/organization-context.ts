@@ -5,7 +5,7 @@ import { getApiKeyScopedOrganizationId, isScopedApiKeyForOrganization } from "..
 import { getOrganizationContextForUser, resolveUserOrganizations, type OrganizationContext } from "../orgs.js"
 import { findSsoAccessBlock, ssoRequiredErrorBody } from "../organization-sso-access.js"
 import type { AuthContextVariables } from "../session.js"
-import { getRequestScopedOrganizationId, hydrateSessionActiveOrganization, shouldHydrateSessionActiveOrganization, type UserOrganizationsContext } from "./user-organizations.js"
+import { readOrganizationScope, hydrateSessionActiveOrganization, shouldHydrateSessionActiveOrganization, type UserOrganizationsContext } from "./user-organizations.js"
 
 export type OrganizationContextVariables = {
   organizationContext: OrganizationContext
@@ -21,7 +21,14 @@ export const resolveOrganizationContextMiddleware: MiddlewareHandler<{
 
   const apiKey = c.get("apiKey")
   const apiKeyScopedOrganizationId = getApiKeyScopedOrganizationId(apiKey)
-  const headerOrganizationId = getRequestScopedOrganizationId(c.req.raw.headers)
+  const { organizationId: headerOrganizationId, invalid } = readOrganizationScope(c.req.raw.headers)
+  if (!apiKeyScopedOrganizationId && invalid) {
+    return c.json({
+      error: "invalid_request",
+      message: "Provide one valid organization ID in the organization headers.",
+      details: [],
+    }, 400)
+  }
   const session = c.get("session")
   const sessionScopedOrganizationId = session?.organizationScopeId ?? null
   if (sessionScopedOrganizationId && headerOrganizationId && headerOrganizationId !== sessionScopedOrganizationId) {

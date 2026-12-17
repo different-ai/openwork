@@ -19,6 +19,10 @@ export const TOOL_PERMISSION_EVERY_TOOL = "*"
 export const TOOL_PERMISSION_WRITTEN_RULES_MAX_LENGTH = 4_000
 export const TOOL_PERMISSION_RULES_MAX_PER_ORGANIZATION = 5_000
 
+export function isToolPermissionsUnavailable(status: number, code: unknown): boolean {
+  return status === 404 && (code === "not_found" || code === "feature_disabled" || code === undefined || code === "request_failed")
+}
+
 const idSchema = z.string().trim().min(1).max(160)
 const timestampSchema = z.string().datetime({ offset: true })
 const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/

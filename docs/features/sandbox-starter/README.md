@@ -3,10 +3,10 @@
 ## What a new sandbox gets
 
 In addition to the model provider and sample connectors, a new sandbox
-organization gets the existing `personalAgents` and `toolPermissions` features
-turned on for that organization. Feature change history records each change
-as a platform organization override by the platform admin who created the
-sandbox. Both features are cloud only, so self-hosted deployments enable neither.
+organization on OpenWork Cloud gets `personalAgents` turned on. Feature change
+history records that platform organization override by the admin who created
+the sandbox. Shared tool permissions are already available to all Cloud
+organizations, including sandboxes; they don't need an override.
 
 The sandbox also starts with:
 
@@ -20,22 +20,23 @@ The sandbox also starts with:
   Den creates it only if `personalAgents` is on for the organization. It is
   there to look at. To run it, resume it and give it a routine.
 
-Without the corresponding features, `openwork agents ...` and scoped
-`openwork connectors tools ...` return `feature_disabled`. The starter data
-also gives admins something to see on their first visit to the dashboard.
+If Agents is off, `openwork agents ...` returns `feature_disabled`. Scoped
+`openwork connectors tools ...` remains available to Cloud organization admins,
+regardless of whether Agents is on. The starter data gives admins something
+to see on their first visit to the dashboard.
 
 ## Opt out at creation
 
 Both inputs default to `true` on `POST /v1/admin/sandbox-orgs` and on the
 `den_sandbox_create` admin tool:
 
-- Set `demoFeatures: false` to skip the feature overrides.
+- Set `demoFeatures: false` to skip turning on Agents.
 - Set `starterData: false` to skip creating the teams, limit, and agent.
 
-Den applies the feature overrides before it tries to create the starter data.
-This does not change existing sandboxes or add a feature flag. To turn either
-feature off for one sandbox, open that organization's Features in `/admin`, as
-you would for any organization. The default model list is unchanged. See
+Den applies the Agents override before it tries to create the starter data.
+This does not change existing sandboxes or add a feature flag. To turn Agents
+off for one sandbox, open that organization's Features in `/admin`, as you
+would for any organization. The default model list is unchanged. See
 [how to choose a sandbox's models](../sandbox-model-choice/README.md).
 
 ## What to watch

@@ -2,7 +2,7 @@ import { afterAll, beforeAll, beforeEach, expect, test } from "vitest";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { PRIVATE_VALUE_FILLS_ROUTE, type PrivateValueFillReport } from "@openwork/types/den/private-value-fills";
+import { PRIVATE_VALUE_EVENTS_ROUTE, PRIVATE_VALUE_FILLS_ROUTE, type PrivateValueFillReport } from "@openwork/types/den/private-value-fills";
 import { managedDesktopPolicy } from "../src/managed-desktop-policy.js";
 import { serve } from "../src/serve-node.js";
 import type { ServerConfig } from "../src/types.js";
@@ -30,10 +30,11 @@ beforeAll(async () => {
   const den = await serve({ hostname: "127.0.0.1", port: 0, fetch: async (request) => {
     const path = new URL(request.url).pathname;
     if (path === "/v1/me/desktop-config") return Response.json({});
-    if (path !== PRIVATE_VALUE_FILLS_ROUTE) return new Response(null, { status: 404 });
+    if (path !== PRIVATE_VALUE_FILLS_ROUTE && path !== PRIVATE_VALUE_EVENTS_ROUTE) return new Response(null, { status: 404 });
     const status = statuses.shift() ?? 200;
     const body: unknown = await request.json();
     requests.push({
+      path,
       method: request.method,
       auth: request.headers.get("authorization"),
       org: request.headers.get("x-openwork-org-id"),
@@ -66,8 +67,8 @@ afterAll(async () => {
   await rm(temp, { recursive: true, force: true });
 });
 
-async function post(body: unknown = REPORT, token = config.token) {
-  const response = await fetch(`${base}${ROUTE}`, {
+async function post(body: unknown = REPORT, { route = ROUTE, token = config.token }: { route?: string; token?: string } = {}) {
+  const response = await fetch(`${base}${route}`, {
     method: "POST",
     headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), "Content-Type": "application/json" },
     body: JSON.stringify(body),
@@ -80,13 +81,25 @@ async function post(body: unknown = REPORT, token = config.token) {
 test("forwards the validated report using the signed-in member's Den credentials", async () => {
   expect(await post({ ...REPORT, sessionId: "local-session-id", value: "fixture-private-value" })).toEqual({ status: 200, json: { ok: true, recorded: true } });
   expect(requests).toEqual([{
-    method: "POST", auth: "Bearer fixture-den-token", org: "org_fixture", legacyOrg: "org_fixture",
+    path: PRIVATE_VALUE_FILLS_ROUTE, method: "POST", auth: "Bearer fixture-den-token", org: "org_fixture", legacyOrg: "org_fixture",
     accept: "application/json", contentType: "application/json", body: REPORT,
   }]);
 });
 
+test("forwards who allowed an automatic fill without sending anything beyond the report", async () => {
+  const report = { ...REPORT, approval: "chat", secret: "DEPLOY_TOKEN", decidedBy: { layer: "chat", name: "This chat" }, automatic: true };
+  expect(await post(report)).toEqual({ status: 200, json: { ok: true, recorded: true } });
+  expect(requests).toEqual([expect.objectContaining({ path: PRIVATE_VALUE_FILLS_ROUTE, body: report })]);
+});
+
+test("forwards a hands-off event to the Den events endpoint", async () => {
+  const report = { id: "fixture-event-id", at: REPORT.at, kind: "hands_off_enabled", setting: "on" };
+  expect(await post(report, { route: "/managed-policy/private-values/event" })).toEqual({ status: 200, json: { ok: true, recorded: true } });
+  expect(requests).toEqual([expect.objectContaining({ path: PRIVATE_VALUE_EVENTS_ROUTE, body: report })]);
+});
+
 test("rejects unauthenticated local requests without forwarding", async () => {
-  expect((await post(REPORT, "")).status).toBe(401);
+  expect((await post(REPORT, { token: "" })).status).toBe(401);
   expect(requests).toEqual([]);
 });
 

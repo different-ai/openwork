@@ -1,5 +1,6 @@
 import fuzzysort from "fuzzysort";
 import type { SkillCard, SlashCommandOption } from "@/app/types";
+import { skillSlashCommandName } from "@/react-app/kernel/capability-draft";
 
 const SLASH_COMMAND_QUERY_RE = /^\/([A-Za-z0-9_-]*)$/;
 const SLASH_COMMAND_INVOCATION_RE = /^\/([A-Za-z0-9_-]+)(?:[ \t]+([\s\S]*))?$/;
@@ -8,16 +9,7 @@ export type ComposerSlashCommandOption = SlashCommandOption & {
   skill?: SkillCard;
 };
 
-export function skillSlashCommandName(skill: Pick<SkillCard, "name" | "trigger">) {
-  const trigger = skill.trigger?.trim();
-  if (trigger && /^[A-Za-z0-9_-]+$/.test(trigger)) return trigger;
-  const slug = skill.name
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9_-]+/g, "-")
-    .replace(/^-+|-+$/g, "");
-  return slug || "skill";
-}
+export { skillSlashCommandName };
 
 export function skillMenuSlashCommandName(skill: Pick<SkillCard, "name" | "trigger" | "origin">) {
   return skill.origin === "openwork-connect" ? skillSlashCommandName(skill) : skill.name;

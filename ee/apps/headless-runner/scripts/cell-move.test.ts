@@ -26,7 +26,13 @@ test("a cell serves, forwards or takes itself over depending on its marker and t
   assert.equal(moveStep(active, true, false), "serve")
   assert.equal(moveStep(moved, false, false), "forward")
   assert.equal(moveStep(moved, false, true), "moving")
-  assert.equal(moveStep(moved, true, true), "pull")
+  assert.equal(moveStep(moved, true, true), "moving")
+  assert.equal(moveStep(moved, true, false), "forward")
+  const mode = moveSettings({ CELL_MOVE_PULL: "canary" }).pull
+  assert.equal(mode, "canary")
+  assert.equal(moveStep(null, mode, false), "forward")
+  assert.equal(moveStep(null, mode, true), "moving")
+  assert.equal(moveStep(active, mode, false), "serve")
 })
 
 test("generations only move forward", () => {

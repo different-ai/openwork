@@ -4,6 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { z } from "zod";
 import type { DenClient } from "@/app/lib/den";
 
+import { readOrgFeatureSnapshot } from "@/react-app/infra/org-feature-query";
 import type { SessionExtensions } from "@/react-app/kernel/session-extensions";
 import {
   ORG_FEATURE_STALE_MS,
@@ -54,7 +55,7 @@ export function useStandingChatFeature(scope: AgentScope | null, client: DenClie
     queryKey,
     queryFn: async () => {
       if (!scope || !client) throw new Error("Organization is not ready");
-      const features = await client.getOrgFeatures(scope.organizationId);
+      const features = await readOrgFeatureSnapshot(client, scope.organizationId);
       saveAgentData(queryKey, features);
       return features;
     },

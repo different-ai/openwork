@@ -34,7 +34,7 @@ for (const [target, workflow] of workflows) {
     assert.match(changes, /runs-on: ubuntu-(?:latest|24\.04)/);
     assert.match(changes, /affected: \$\{\{ steps\.classify\.outputs\.affected \}\}/);
     assert.match(changes, /persist-credentials: false/);
-    assert.match(changes, /node-version: 24\.22\.1/);
+    assert.match(changes, /node-version: 24\.24\.0/);
     assert.match(changes, /BUILD_BASE: \$\{\{ github\.event\.before \}\}/);
     assert.match(changes, /BUILD_HEAD: \$\{\{ github\.sha \}\}/);
     assert.ok(changes.includes(`node .github/scripts/build-inputs.mjs --target ${target} --base "\${BUILD_BASE:-${"0".repeat(40)}}" --head "$BUILD_HEAD"`));

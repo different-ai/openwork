@@ -34,8 +34,13 @@ export function getLegacyProxyOrganizationId(headers: Headers) {
   return getHeaderOrganizationId(headers, LEGACY_ORG_PROXY_HEADER)
 }
 
-export function getRequestScopedOrganizationId(headers: Headers) {
-  return getHeaderOrganizationId(headers, ORG_SCOPE_HEADER) ?? getLegacyProxyOrganizationId(headers)
+export function readOrganizationScope(headers: Headers) {
+  const current = getHeaderOrganizationId(headers, ORG_SCOPE_HEADER)
+  const legacy = getLegacyProxyOrganizationId(headers)
+  const invalid = (headers.has(ORG_SCOPE_HEADER) && !current)
+    || (headers.has(LEGACY_ORG_PROXY_HEADER) && !legacy)
+    || (current !== null && legacy !== null && current !== legacy)
+  return { invalid, organizationId: current ?? legacy }
 }
 
 export function shouldHydrateSessionActiveOrganization(input: {
@@ -71,7 +76,7 @@ export const resolveUserOrganizationsMiddleware: MiddlewareHandler<{
   const session = c.get("session")
   const apiKey = c.get("apiKey")
   const apiKeyScopedOrganizationId = getApiKeyScopedOrganizationId(apiKey)
-  const headerOrganizationId = getRequestScopedOrganizationId(c.req.raw.headers)
+  const { organizationId: headerOrganizationId } = readOrganizationScope(c.req.raw.headers)
   const scopedOrganizationId = apiKeyScopedOrganizationId ?? session?.organizationScopeId ?? headerOrganizationId
   const resolved = await resolveUserOrganizations({
     activeOrganizationId: scopedOrganizationId ?? session?.activeOrganizationId ?? null,

@@ -1,29 +1,34 @@
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { randomBytes } from "node:crypto"
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { promisify } from "node:util"
 import test from "node:test"
+import { createDenTypeId } from "@openwork-ee/utils/typeid"
+import { eq } from "drizzle-orm"
 import mysql from "mysql2/promise"
 import { localConnectionConfig, migrateLocalDatabase } from "../scripts/dev-migrate.ts"
 import { loadUpgradePlan } from "../scripts/migration-0097-compat.ts"
 import { foundationSql, journalTable, record, stateTable } from "../scripts/migration-baseline.ts"
 import { runResumableMigrations } from "../src/resumable-migrate.ts"
-import type { Executor } from "../src/schema-repairs.ts"
+import { supplementaryTextColumnsWithoutUtf8mb4, type Executor } from "../src/schema-repairs.ts"
 
 const fixtureUrl = process.env.OPENWORK_MIGRATION_TEST_MYSQL_URL
+const restrictedOnly = process.env.OPENWORK_MIGRATION_TEST_RESTRICTED_ONLY === "1"
+const restrictedCase = "packaged repair and runtime honor separate MySQL account grants"
 const packageDir = fileURLToPath(new URL("../", import.meta.url))
 const bootstrap = fileURLToPath(new URL("../dist/scripts/bootstrap.js", import.meta.url))
 const run = promisify(execFile)
 const original0235 = { hash: "b8143a47aa2b65fd21c1a49059b2c3fbd7fb9a5315b53883c7a15e7c29a17461", created_at: 1796107266480 }
 
-test("resumable Helm and Cloud migrations on disposable native MySQL", { skip: !fixtureUrl, timeout: 240_000 }, async (t) => {
-  assert.ok(fixtureUrl)
+test("resumable Helm and Cloud migrations on disposable native MySQL", { skip: !fixtureUrl && !restrictedOnly, timeout: 480_000 }, async (t) => {
+  assert.ok(fixtureUrl, "Restricted MySQL conformance requires OPENWORK_MIGRATION_TEST_MYSQL_URL")
   const config = localConnectionConfig(fixtureUrl)
   assert.match(config.database, /^exp_/)
-  assert.notEqual(config.port, 3306, "fault-injection fixture requires a dedicated non-default port")
+  if (!restrictedOnly) assert.notEqual(config.port, 3306, "full fault-injection fixture requires a dedicated non-default port")
   assert.equal(config.socketPath, undefined, "fault-injection fixture requires an explicit loopback port")
   const folder = fileURLToPath(new URL("../drizzle", import.meta.url))
   const { journal, migrations } = loadUpgradePlan(folder)
@@ -38,23 +43,38 @@ test("resumable Helm and Cloud migrations on disposable native MySQL", { skip: !
   assert.deepEqual(expected[234], original0235, "must exercise the original five-packet .76 migration")
   assert.equal(plan[234].sql.length, 5)
   const admin = await mysql.createConnection({ ...config, database: undefined })
-  let sequence = 0
 
-  async function database(body: (db: Executor, env: NodeJS.ProcessEnv) => Promise<void>) {
-    const name = `exp_resumable_${process.pid}_${sequence++}`
-    await admin.query(`CREATE DATABASE \`${name}\``)
-    const conn = await mysql.createConnection({ ...config, database: name, multipleStatements: true })
+  async function database(body: (db: Executor, env: NodeJS.ProcessEnv, disconnect: () => Promise<void>) => Promise<void>, defaults = "") {
+    const name = `exp_resumable_${randomBytes(6).toString("hex")}`
+    const connect = () => mysql.createConnection({ ...config, database: name, multipleStatements: true })
+    let conn: mysql.Connection | undefined
+    let createdDb = false
+    async function disconnect() {
+      await conn?.end()
+      conn = undefined
+    }
     const url = new URL(fixtureUrl!)
     url.pathname = `/${name}`
     const env = { ...process.env, DATABASE_URL: url.href, DEN_DB_ENCRYPTION_KEY: "disposable-migration-test-key-1234567890",
-      DEN_ADMINISTRATOR_RECOVERY_MODE: "", DEN_DB_0097_WRITERS_STOPPED: "" }
+      DEN_ADMINISTRATOR_RECOVERY_MODE: "", DEN_DB_0097_WRITERS_STOPPED: "", DEN_DB_UTF8MB4_WRITERS_STOPPED: "", DEN_DB_UTF8MB4_DECODE_FOLDED: "" }
     const db: Executor = { query: async (sql, args = []) => {
-      const [rows] = await conn.query(sql, args)
-      return Array.isArray(rows) ? rows.filter(record) : []
+      const connection = conn ?? await connect()
+      try {
+        const [rows] = await connection.query(sql, args)
+        return Array.isArray(rows) ? rows.filter(record) : []
+      } finally {
+        if (!conn) await connection.end()
+      }
     } }
-    try { await body(db, env) } finally {
-      await conn.end()
-      await admin.query(`DROP DATABASE \`${name}\``)
+    try {
+      await admin.query(`CREATE DATABASE \`${name}\` ${defaults}`)
+      createdDb = true
+      conn = await connect()
+      await body(db, env, disconnect)
+    } finally {
+      try { await disconnect() } finally {
+        if (createdDb) await admin.query(`DROP DATABASE \`${name}\``)
+      }
     }
   }
 
@@ -105,15 +125,23 @@ test("resumable Helm and Cloud migrations on disposable native MySQL", { skip: !
 
   try {
     const [server] = await admin.query<mysql.RowDataPacket[]>("SELECT VERSION() AS version, @@session.time_zone AS tz, @@lower_case_table_names AS case_mode")
-    assert.match(String(server[0]?.version), /^8\.(?:0|4)\./)
-    assert.equal(server[0]?.tz, "+00:00")
+    assert.match(String(server[0]?.version), restrictedOnly ? /^8\.4\./ : /^8\.(?:0|4)\./)
+    if (!restrictedOnly) assert.equal(server[0]?.tz, "+00:00")
     t.diagnostic(`native MySQL ${server[0]?.version}; lower_case_table_names=${server[0]?.case_mode}; time_zone=${server[0]?.tz}`)
+    const [[peer]] = await admin.query<mysql.RowDataPacket[]>("SELECT SUBSTRING_INDEX(USER(), '@', -1) AS host")
+    const accountHost: unknown = peer?.host
+    assert.equal(typeof accountHost, "string")
+    if (restrictedOnly) {
+      await t.test(restrictedCase, () => database(restrictedAccounts))
+      return
+    }
 
     await t.test("packaged .75 upgrade preserves data, records canonical receipts, then no-ops", async () => database(async (db, env) => {
       await seed(db)
       await db.query("INSERT INTO dashboard (id, organization_id, name, elements_json, created_by_org_membership_id) VALUES ('preserve', 'fixture', 'original', JSON_ARRAY(), 'fixture')")
       assert.equal(skipped(await helm(env), 235).length, 0)
       await receipts(db)
+      assert.deepEqual(await db.query("SELECT instance_id AS state FROM den_instance WHERE singleton = 'text-repair'"), [{ state: "clear" }])
       assert.doesNotMatch(await helm(env), /"action":"(?:executed|skipped-verified|receipt-committed)"/)
       assert.equal((await db.query("SELECT name FROM dashboard WHERE id='preserve'"))[0]?.name, "original")
       await receipts(db)
@@ -261,6 +289,209 @@ test("resumable Helm and Cloud migrations on disposable native MySQL", { skip: !
       await db.query(`UPDATE \`${journalTable}\` SET hash=?, created_at=created_at+1 WHERE created_at=?`, [original0235.hash, original0235.created_at])
       await rejectHelm(env, /history is not an exact hash\/timestamp prefix at receipt 235/)
     }))
+
+    for (const [defaults, expectedCollation] of [
+      ["CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci", "utf8mb4_0900_ai_ci"],
+      ["CHARACTER SET utf8mb3", "utf8mb4_unicode_ci"],
+    ]) await t.test(`packaged fresh bootstrap and future migrations share the database collation: ${defaults}`, () => database(async (db, env) => {
+      await helm(env)
+      await db.query("CREATE TABLE future_check (id varchar(64), organization_id varchar(64))")
+      await db.query("INSERT INTO organization (id, name, slug) VALUES ('fixture', 'Fixture', 'fixture')")
+      await db.query("INSERT INTO future_check (id, organization_id) VALUES ('future', 'fixture')")
+      assert.deepEqual(await db.query("SELECT f.id FROM future_check f JOIN organization o ON f.organization_id = o.id"), [{ id: "future" }])
+      const tables = await db.query("SELECT DISTINCT table_collation AS collation FROM information_schema.TABLES WHERE table_schema = DATABASE()")
+      assert.deepEqual(tables, [{ collation: expectedCollation }])
+      await helm(env)
+    }, defaults))
+
+    await t.test("fresh legacy database with restricted ALTER privileges fails before creating any tables", () => database(async (db, env) => {
+      const url = new URL(env.DATABASE_URL!)
+      const user = `exp_utf8_${randomBytes(6).toString("hex")}`
+      const password = "fixture-restricted-migration"
+      await admin.query("CREATE USER ?@? IDENTIFIED BY ?", [user, accountHost, password])
+      try {
+        await admin.query(`GRANT CREATE, SELECT ON \`${url.pathname.slice(1)}\`.* TO ?@?`, [user, accountHost])
+        url.username = user
+        url.password = password
+        await rejectHelm({ ...env, DATABASE_URL: url.href }, /Ask the database administrator to run ALTER DATABASE CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci/)
+        assert.deepEqual(await db.query("SHOW TABLES"), [])
+      } finally {
+        await admin.query("DROP USER ?@?", [user, accountHost])
+      }
+    }, "CHARACTER SET utf8mb3"))
+
+    await t.test("packaged .76 upgrade gates pending migrations and converts without decoding literal private-use text", () => database(async (db, env) => {
+      await seed(db, 235)
+      const literal = "\uE03D\uE680"
+      await db.query("INSERT INTO plugin (id, organization_id, name, description, created_by_org_membership_id) VALUES ('literal', 'fixture', 'Literal', ?, 'fixture')", [literal])
+      const readLiteral = () => db.query("SELECT HEX(description) AS bytes, CHARSET(description) AS charset FROM plugin WHERE id = 'literal'")
+      const bytes = Buffer.from(literal).toString("hex").toUpperCase()
+      await rejectHelm(env, /--set migrations.writersStoppedForUtf8mb4=true/)
+      await receipts(db, 235)
+      assert.deepEqual(await readLiteral(), [{ bytes, charset: "utf8mb3" }])
+      await helm({ ...env, DEN_DB_UTF8MB4_WRITERS_STOPPED: "1" })
+      await receipts(db)
+      assert.deepEqual(await readLiteral(), [{ bytes, charset: "utf8mb4" }])
+    }, "CHARACTER SET utf8mb3"))
+
+    async function restrictedAccounts(db: Executor, env: NodeJS.ProcessEnv) {
+      const root = await import("../dist/index.js")
+      const { PluginTable } = await import("../dist/schema.js")
+      const url = new URL(env.DATABASE_URL!)
+      const schema = url.pathname.slice(1)
+      const migrator = `${schema}_m`
+      const runtime = `${schema}_r`
+      const createdUsers: string[] = []
+      try {
+        await admin.query("CREATE USER ?@? IDENTIFIED BY ?", [migrator, accountHost, "fixture-migration"])
+        createdUsers.push(migrator)
+        await admin.query("CREATE USER ?@? IDENTIFIED BY ?", [runtime, accountHost, "fixture-runtime"])
+        createdUsers.push(runtime)
+        await admin.query(`GRANT ALL ON \`${schema}\`.* TO ?@?`, [migrator, accountHost])
+        url.username = migrator
+        url.password = "fixture-migration"
+        const migrationEnv = { ...env, DATABASE_URL: url.href }
+        const migrationConnection = await mysql.createConnection(url.href)
+        try {
+          await helm(migrationEnv)
+          for (const table of ["config_object", "plugin", "marketplace", "den_instance"]) {
+            await admin.query(`GRANT SELECT, INSERT, UPDATE, DELETE ON \`${schema}\`.\`${table}\` TO ?@?`, [runtime, accountHost])
+          }
+          url.username = runtime
+          url.password = "fixture-runtime"
+          const { client, db: applicationDb } = root.createDenDb({ databaseUrl: url.href, mode: "mysql" })
+          assert.ok("end" in client)
+          const probe = () => root.probeSupplementaryTextStorage(client)
+          const marker = "`__openwork_supplementary_text_repair`"
+          try {
+            await assert.rejects(client.query(`SELECT 1 FROM ${marker} LIMIT 1`), { errno: 1142 })
+            assert.deepEqual(await probe(), [])
+            await admin.query(`REVOKE SELECT ON \`${schema}\`.den_instance FROM ?@?`, [runtime, accountHost])
+            await assert.rejects(probe, { errno: 1142, code: "ER_TABLEACCESS_DENIED_ERROR" })
+            await admin.query(`GRANT SELECT ON \`${schema}\`.den_instance TO ?@?`, [runtime, accountHost])
+
+            // Model an upgraded legacy column and verify the packaged schema's
+            // actual driver mapping, not a helper or a test-defined column.
+            await db.query("ALTER TABLE plugin MODIFY description text CHARACTER SET utf8mb3 NULL")
+            assert.deepEqual(await probe(), ["plugin.description"])
+            root.setSupplementaryTextFolding(true)
+            const emoji = "Launch 🚀"
+            const pluginId = createDenTypeId("plugin")
+            await applicationDb.insert(PluginTable).values({
+              id: pluginId, organizationId: createDenTypeId("organization"), name: "Launch", description: emoji,
+              createdByOrgMembershipId: createDenTypeId("member"),
+            })
+            const readHex = () => db.query("SELECT HEX(description) AS bytes FROM plugin WHERE id = ?", [pluginId])
+            const stored = [{ bytes: Buffer.from(root.foldSupplementaryCharacters(emoji)).toString("hex").toUpperCase() }]
+            assert.deepEqual(await readHex(), stored)
+
+            const interrupted: Executor = { async query(sql, args) {
+              if (sql.startsWith("CREATE TABLE") && sql.includes(marker)) {
+                await assert.rejects(probe, { code: "SUPPLEMENTARY_TEXT_REPAIR_INCOMPLETE" })
+                throw new Error("fixture interrupted before marker DDL")
+              }
+              const [rows] = await migrationConnection.query(sql, args)
+              return Array.isArray(rows) ? rows.filter(record) : []
+            } }
+            await assert.rejects(root.ensureSupplementaryTextColumns(interrupted, { writersStopped: true }), /could not record/)
+            await assert.rejects(probe, { code: "SUPPLEMENTARY_TEXT_REPAIR_INCOMPLETE" })
+            await helm({ ...migrationEnv, DEN_DB_UTF8MB4_WRITERS_STOPPED: "1" })
+            assert.deepEqual(await probe(), [])
+            root.setSupplementaryTextFolding(false)
+            assert.deepEqual(await readHex(), stored)
+            const [row] = await applicationDb.select({ description: PluginTable.description }).from(PluginTable).where(eq(PluginTable.id, pluginId))
+            assert.equal(row?.description, emoji)
+
+            // Simulate an interrupted upgrade from a build with only the old,
+            // empty marker. Neither its absence in filtered metadata nor an
+            // uninitialized control row can be accepted as clearance.
+            await db.query("DELETE FROM den_instance WHERE singleton = 'text-repair'")
+            await db.query(`CREATE TABLE ${marker} (id tinyint PRIMARY KEY, mode_charset_only tinyint NOT NULL DEFAULT 1)`)
+            assert.deepEqual(await db.query(`SELECT id FROM ${marker}`), [])
+            const [visible] = await client.query("SHOW TABLES LIKE '__openwork_supplementary_text_repair'")
+            assert.deepEqual(visible, [])
+            await assert.rejects(probe, { code: "SUPPLEMENTARY_TEXT_REPAIR_STATE_UNKNOWN" })
+            await rejectHelm(migrationEnv, /requires stopped writers/)
+            await assert.rejects(probe, { code: "SUPPLEMENTARY_TEXT_REPAIR_INCOMPLETE" })
+            await helm({ ...migrationEnv, DEN_DB_UTF8MB4_WRITERS_STOPPED: "1" })
+            assert.deepEqual(await probe(), [])
+            assert.deepEqual(await readHex(), stored)
+          } finally {
+            root.setSupplementaryTextFolding(false)
+            await client.end()
+          }
+        } finally {
+          await migrationConnection.end()
+        }
+      } finally {
+        for (const user of createdUsers) await admin.query("DROP USER IF EXISTS ?@?", [user, accountHost])
+      }
+    }
+    await t.test(restrictedCase, () => database(restrictedAccounts))
+
+    await t.test("packaged bootstrap refuses to convert without an explicit writer acknowledgement", async () => database(async (db, env) => {
+      await helm(env)
+      await db.query("ALTER TABLE plugin MODIFY description text CHARACTER SET utf8mb3 NULL")
+      await assert.rejects(helm(env), (error: unknown) => {
+        assert.ok(record(error))
+        assert.match(String(error.stderr), /requires stopped writers/)
+        return true
+      })
+      const metadata = "SELECT character_set_name AS charset, collation_name AS collation FROM information_schema.COLUMNS WHERE table_schema = DATABASE() AND table_name = 'plugin' AND column_name = 'description'"
+      assert.equal((await db.query(metadata))[0]?.charset, "utf8mb3")
+      await helm({ ...env, DEN_DB_UTF8MB4_WRITERS_STOPPED: "1" })
+      assert.deepEqual(await db.query(metadata), [{ charset: "utf8mb4", collation: "utf8mb4_0900_ai_ci" }])
+      await receipts(db)
+    }, "CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci"))
+
+    await t.test("packaged upgrade tolerates missing tables in preflight but rejects a target predating the repair control table", () => database(async (db, env, disconnect) => {
+      await seed(db, 10)
+      await receipts(db, 10)
+      assert.deepEqual(await db.query("SHOW TABLES LIKE 'marketplace'"), [])
+      await disconnect()
+      const fixtureDir = mkdtempSync(path.join(packageDir, "dist/.bootstrap-0097-"))
+      try {
+        const scripts = path.join(fixtureDir, "scripts")
+        const drizzle = path.join(fixtureDir, "drizzle")
+        const meta = path.join(drizzle, "meta")
+        mkdirSync(scripts)
+        mkdirSync(meta, { recursive: true })
+        const script = path.join(scripts, "bootstrap.js")
+        copyFileSync(bootstrap, script)
+        const entries = journal.entries.slice(0, 97)
+        for (const { tag } of entries) copyFileSync(path.join(folder, `${tag}.sql`), path.join(drizzle, `${tag}.sql`))
+        for (const name of ["0096_snapshot.json", "0097_snapshot.json"]) copyFileSync(path.join(folder, "meta", name), path.join(meta, name))
+        writeFileSync(path.join(meta, "_journal.json"), JSON.stringify({ ...journal, entries }))
+        await assert.rejects(run(process.execPath, [script], { cwd: packageDir, env: { ...env, DEN_DB_0097_WRITERS_STOPPED: "1" }, timeout: 60_000 }), (error: unknown) => {
+          assert.ok(record(error))
+          assert.equal(error.code, 1)
+          assert.match(String(error.stdout), /ensuring schema repairs/)
+          assert.match(String(error.stderr), /den_instance.*doesn.t exist/)
+          return true
+        })
+        await receipts(db, 97)
+        assert.equal((await db.query("SHOW TABLES LIKE 'marketplace'")).length, 1)
+        assert.deepEqual(await supplementaryTextColumnsWithoutUtf8mb4(db), [])
+      } finally {
+        rmSync(fixtureDir, { recursive: true, force: true })
+      }
+    }, "CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci"))
+
+    await t.test("empty local utf8mb3 database writes nothing without acknowledgement and succeeds on retry", () => database(async (db) => {
+      const comparisonSnapshots = new Set(["0078", "0146", "0147", plan.at(-1)?.tag.slice(0, 4)])
+      const localPlan = plan.map((entry) => {
+        const number = entry.tag.slice(0, 4)
+        return comparisonSnapshots.has(number)
+          ? { ...entry, snapshot: JSON.parse(readFileSync(path.join(folder, `meta/${number}_snapshot.json`), "utf8")) }
+          : entry
+      })
+      await assert.rejects(migrateLocalDatabase(db, localPlan), /DEN_DB_UTF8MB4_WRITERS_STOPPED=1.*no schema or migration state was written/)
+      assert.deepEqual(await db.query("SHOW TABLES"), [])
+      await migrateLocalDatabase(db, localPlan, false, { writersStopped: true })
+      await receipts(db)
+      assert.deepEqual(await db.query(`SELECT * FROM \`${stateTable}\``), [])
+      assert.deepEqual(await supplementaryTextColumnsWithoutUtf8mb4(db), [])
+    }, "CHARACTER SET utf8mb3"))
 
     await t.test("the local runner still refuses an interrupted upgrade rather than resume", async () => database(async (db) => {
       await seed(db)

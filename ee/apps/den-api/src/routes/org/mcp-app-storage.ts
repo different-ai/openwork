@@ -8,7 +8,7 @@ import { z } from "zod"
 import { INSUFFICIENT_SCOPE_CHALLENGE, requiresAdminError } from "../../agent-error-envelope.js"
 import { db } from "../../db.js"
 import { env } from "../../env.js"
-import { requireFeature } from "../../features.js"
+import { artifactStorageSupported } from "../../mcp-app-storage/index.js"
 import { exportMcpAppStorageCsv, exportMcpAppStorageSqlite, McpAppStorageCsvLimitError, readMcpAppStorageSummary } from "../../mcp-app-storage/export.js"
 import { orgMemberRoute, verifyOrgRole } from "../../middleware/index.js"
 import { denTypeIdSchema, forbiddenSchema, jsonResponse, notFoundSchema, unauthorizedSchema } from "../../openapi.js"
@@ -33,7 +33,7 @@ const tooLargeSchema = z.object({ error: z.literal("csv_export_too_large"), mess
 const commonResponses = {
   401: jsonResponse("The caller must be signed in.", unauthorizedSchema),
   403: jsonResponse("The caller must be an organization owner or admin.", forbiddenSchema),
-  404: jsonResponse("The artifact is not in this organization, has been deleted, or artifact storage is disabled.", notFoundSchema),
+  404: jsonResponse("The artifact is not in this organization, has been deleted, or artifact storage is not supported on this deployment.", notFoundSchema),
   503: jsonResponse("Artifact storage is unavailable.", unavailableSchema),
 }
 const appIdParameter = { in: "path", name: "appId", required: true, description: "The artifact's configuration object ID.", schema: { type: "string" } } as const
@@ -57,6 +57,11 @@ async function loadArtifact(organizationId: DenTypeId<"organization">, appId: st
 
 function filenameSlug(title: string): string {
   return title.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 80).replace(/^-|-$/g, "") || "artifact"
+}
+
+const requireCloudStorage: MiddlewareHandler = async (c, next) => {
+  if (!artifactStorageSupported) return c.json({ error: "artifact_storage_not_supported" }, 404)
+  await next()
 }
 
 const requireStorageAdmin: MiddlewareHandler<{ Variables: OrgRouteVariables }> = async (c, next) => {
@@ -84,7 +89,7 @@ export function registerOrgMcpAppStorageRoutes<T extends { Variables: OrgRouteVa
       responses: { ...commonResponses, 200: jsonResponse("The artifact's storage summary.", storageSummarySchema) },
     }),
     orgMemberRoute(),
-    requireFeature("artifactStorage"),
+    requireCloudStorage,
     requireStorageAdmin,
     async (c) => {
       const context = c.get("organizationContext")
@@ -126,12 +131,12 @@ export function registerOrgMcpAppStorageRoutes<T extends { Variables: OrgRouteVa
           "text/csv": { schema: { type: "string" } },
         } },
         400: jsonResponse("Invalid format or collection.", invalidExportSchema),
-        404: jsonResponse("The artifact is not accessible, storage is disabled, or there is no saved data.", notFoundSchema),
+        404: jsonResponse("The artifact is not accessible, storage is not supported on this deployment, or there is no saved data.", notFoundSchema),
         413: jsonResponse("The collection is too large for CSV. Use the SQLite export.", tooLargeSchema),
       },
     }),
     orgMemberRoute(),
-    requireFeature("artifactStorage"),
+    requireCloudStorage,
     requireStorageAdmin,
     async (c) => {
       const context = c.get("organizationContext")

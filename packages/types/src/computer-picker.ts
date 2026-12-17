@@ -1,4 +1,5 @@
 import { z } from "zod"
+import { COMPUTER_REFUSAL_CODES } from "@openwork/types/den/computers"
 import { REMOTE_DEVICE_PLATFORMS, REMOTE_DEVICE_PROVIDERS } from "@openwork/types/den/remote-devices"
 
 /** A computer counts as recently active for this long after it was last used or seen. */
@@ -12,6 +13,13 @@ export const LOCAL_SANDBOX_PROVIDER = "microsandbox"
 
 export const PICKER_COMPUTER_KINDS = ["this_computer", "desktop", "cloud_sandbox", "local_sandbox"] as const
 export type PickerComputerKind = (typeof PICKER_COMPUTER_KINDS)[number]
+
+export const PICKER_UNAVAILABLE_CODES = [...COMPUTER_REFUSAL_CODES, "offline", "connecting", "unsupported"] as const
+export type PickerUnavailableCode = (typeof PICKER_UNAVAILABLE_CODES)[number]
+export const PICKER_LOCK_CODES = ["local_sandbox", "local_sandbox_required"] as const
+export type PickerLockCode = (typeof PICKER_LOCK_CODES)[number]
+export const PICKER_SANDBOX_MODES = ["tools", "only"] as const
+export type PickerSandboxMode = (typeof PICKER_SANDBOX_MODES)[number]
 
 const timestampSchema = z.iso.datetime({ offset: true })
 
@@ -28,6 +36,8 @@ export const pickerComputerSchema = z.object({
   lastInteractedAt: timestampSchema.nullable(),
   selectable: z.boolean(),
   unavailableReason: z.string().nullable(),
+  unavailableCode: z.enum(PICKER_UNAVAILABLE_CODES).nullable().optional().catch(null),
+  canAllowAccess: z.boolean().optional().catch(false),
 })
 export type PickerComputer = z.infer<typeof pickerComputerSchema>
 
@@ -36,6 +46,8 @@ export const sessionComputerStateSchema = z.object({
   computers: z.array(pickerComputerSchema),
   selectedId: z.string().nullable(),
   lockedReason: z.string().nullable(),
+  lockedCode: z.enum(PICKER_LOCK_CODES).nullable().optional().catch(null),
+  sandboxMode: z.enum(PICKER_SANDBOX_MODES).nullable().optional().catch(null),
 })
 export type SessionComputerState = z.infer<typeof sessionComputerStateSchema>
 

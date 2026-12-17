@@ -388,18 +388,19 @@ uses the original alarm policy and waits only for the default runner.
   ([What keeps a cell in memory](#what-keeps-a-cell-in-memory)).
 - **A failed Pi storage transaction resets the cell** (`ctx.abort`). It then starts again from what the database
   holds, writes any transcript entries the read tables are missing, and resumes the turn like after a crash.
-- **One limit to close before turning it on for many people.** The runner writes through `storage.sql` while Pi
-  commits inside `storage.transaction`. A runner write that lands while a Pi transaction is open is rolled back with
-  it if that transaction fails. The reset above repairs the session itself; a write for another conversation in the
-  same owner cell that was already answered to its caller would be lost. Agent chats are sent without the owner
-  header, so each has its own cell and no such neighbour.
+- **Why standing chats use separate cells.** The runner writes through `storage.sql` while Pi commits inside
+  `storage.transaction`. A runner write that lands while a Pi transaction is open is rolled back with it if that
+  transaction fails. The reset above repairs the session itself; a write for another conversation in the same
+  owner cell that was already answered to its caller would be lost. Agent chats are sent without the owner header,
+  so each has its own cell and no such neighbour.
 - **Owner cells.** `POST /v1/owner/split` answers `409 owner_split_pi_session` and the split job waits while an owner
   cell holds a session on the engine: the split copies the runner's rows only and would leave the transcript behind.
 - **Memory.** Measured locally on celld v0.6.3 with a harness open in every cell: about 1.94 MB in use per resident
   cell against 1.70 MB before. The engine opens a harness only for a session with work and closes it when idle.
-- **Order of deploys.** Deploy the runner that supports the durable engine, then turn the `runnerDurableEngine`
-  feature on in `/admin`. An older runner rejects the unknown field with `400 invalid_request`, and Den retries
-  without it. Turning off the flag leaves existing durable chats on the same engine and only affects new chats.
+- **Runner compatibility.** Cloud Den requests the durable engine for Personal Agent standing chats wherever
+  `personalAgents` is enabled; there is no separate rollout switch. If an older runner returns `400 invalid_request`
+  or `400 engine_unavailable` for the preference, Den retries once without it. Chats that already have turns
+  keep their stored engine.
 
 ```sh
 pnpm exec tsx scripts/pi-cell-e2e.ts --runtime wrangler                       # Cloudflare's local runtime
@@ -508,7 +509,18 @@ switch it once. Everything here is off until `CELL_TRANSFER_TOKEN` is set.
 |---|---|
 | `CELL_TRANSFER_TOKEN` | This host's own bearer (32+ characters) for `/cell-transfer/v1/…` and `/cell-move/v1/…`. Unset: both return `404` |
 | `CELL_MOVE_PEER_URL`, `CELL_MOVE_PEER_TOKEN` | The other host's private origin and its `CELL_TRANSFER_TOKEN` |
-| `CELL_MOVE_PULL=1` | Take a cell over the first time it's used here. Turn it on for **one** host only |
+| `CELL_MOVE_PULL=canary` | Destination only: forward unmarked cells to the source and serve explicitly pulled cells here |
+| `CELL_MOVE_PULL=1` | Take unmarked cells over on first use. Turn it on for **one** host only |
+
+Leave the source unset. Start the destination in `canary` before moving any cells; an unset host treats unknown
+cells as its own. Check a moved owner with an unmoved side chat before switching to `1`. A refused export that
+explicitly confirms the source kept ownership is relayed there; an uncertain handoff returns a retryable error.
+Retry an interrupted manual pull by ID at the same destination. The frozen source reconstructs the original alarm
+and verifies the original digest before returning the snapshot again.
+
+For rollback, switch the destination back to `canary`, let outstanding transfers settle, route callers back to the
+source, then pull the latest copies back by ID. Verify ownership on both hosts. An explicit move back overrides
+lazy pulling; to migrate that cell again use a manual pull. Never reactivate a stale frozen copy.
 
 Both hosts need the same `HEADLESS_API_TOKEN`, callback token, grant key and files bucket: a forwarded request keeps
 its caller's bearer, and saved files stay where they are.

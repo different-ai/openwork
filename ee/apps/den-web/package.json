@@ -3,7 +3,7 @@
   "private": true,
   "version": "0.0.0",
   "engines": {
-    "node": ">=24.22.1 <25"
+    "node": ">=24.24.0 <25"
   },
   "scripts": {
     "dev": "OPENWORK_DEV_MODE=1 NEXT_PUBLIC_POSTHOG_KEY= NEXT_PUBLIC_POSTHOG_API_KEY= next dev --hostname 0.0.0.0 --port 3005",
@@ -50,6 +50,7 @@
     "zustand": "^5.0.12"
   },
   "devDependencies": {
+    "@happy-dom/global-registrator": "21.0.4",
     "@tailwindcss/postcss": "^4.3.3",
     "@types/node": "20.12.12",
     "@types/react": "19.2.14",

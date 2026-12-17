@@ -9,7 +9,7 @@ npm install -g openwork-server
 openwork-server --workspace /path/to/workspace --approval auto
 ```
 
-The npm package requires stable Node.js 24.x, version 24.22.1 or newer within that major, on macOS, Linux, and Windows (arm64 or x64); Bun is not required at runtime. Older Node releases and other majors (including 25+) are rejected by the runtime gate. This security baseline also replaces the previous Node.js 22.13 minimum.
+The npm package requires stable Node.js 24.x, version 24.24.0 or newer within that major, on macOS, Linux, and Windows (arm64 or x64); Bun is not required at runtime. Older Node releases and other majors (including 25+) are rejected by the runtime gate. This security baseline also replaces the previous Node.js 22.13 minimum.
 
 ### Self-hosted web UI
 
@@ -46,6 +46,15 @@ Browsers require a secure context for the UI on any non-localhost origin.
 Set `OPENWORK_OPENCODE_BIN` to use your own OpenCode install instead of the
 managed download; `/health` reports both the pinned `opencodeVersion` and the
 `opencodeInstalledVersion` actually running.
+
+For slow cold starts, set `OPENWORK_ENGINE_SPAWN_TIMEOUT_MS=120000` in the
+server or desktop process environment before launch. This allows two minutes
+per managed engine start, not per request. Use decimal whole milliseconds.
+Missing, malformed or unsafe integers keep the default. Values below 60000
+cannot shorten the wait; values above 300000 are capped at five minutes.
+V1 still allows up to 90 seconds when there is late output, or the configured
+minimum if longer. V2 uses the setting for its health wait. Explicit startup
+deadlines supplied by the caller take precedence. Unset it to restore defaults.
 
 Or from source:
 

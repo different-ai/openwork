@@ -50,6 +50,7 @@ export type MessageContentProps = {
   children: React.ReactNode
   markdown?: boolean
   isStreaming?: boolean
+  finalAssistantReply?: boolean
   sessionReferences?: boolean
   highlightQuery?: string
   githubReferences?: boolean
@@ -63,6 +64,7 @@ const MessageContent = ({
   markdown = false,
   className,
   isStreaming,
+  finalAssistantReply,
   sessionReferences,
   highlightQuery,
   githubReferences,
@@ -76,6 +78,7 @@ const MessageContent = ({
         className={cn(messageContentClassName, className)}
         text={children as string}
         streaming={isStreaming}
+        finalAssistantReply={finalAssistantReply}
         sessionReferences={sessionReferences}
         highlightQuery={highlightQuery}
         githubReferences={githubReferences}

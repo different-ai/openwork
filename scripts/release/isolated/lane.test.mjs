@@ -41,7 +41,7 @@ function fixture(t) {
 function release(version = iso1, sourceSha = "a".repeat(40)) {
   const pins = {
     "runtime/opencode-v1": "v1.18.33",
-    "runtime/opencode-v2": "2.4.3",
+    "runtime/opencode-v2": "2.4.6",
   };
   const objects = new Map();
   const components = requiredComponentIds().map((id) => {

@@ -42,7 +42,8 @@ function parseStart(value: unknown): RemoteThreadStart | null {
   const computerId = stringOrNull(value.computerId)
   if (!ref || !target || typeof value.key !== "string" || typeof value.toolCallId !== "string" || typeof value.title !== "string"
     || prompt === undefined || sessionId === undefined || workspaceId === undefined || computerId === undefined) return null
-  return { key: value.key, ref, toolCallId: value.toolCallId, title: value.title, prompt, target, sessionId, workspaceId, computerId }
+  return { key: value.key, ref, toolCallId: value.toolCallId, title: value.title, prompt, target, sessionId, workspaceId, computerId,
+    ...(target === "cloud" && value.cloudChat === true ? { cloudChat: true } : {}) }
 }
 
 export function parseRemoteHelperOrigin(value: unknown): RemoteHelperOrigin | null {

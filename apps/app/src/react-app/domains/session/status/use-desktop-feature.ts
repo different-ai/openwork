@@ -8,7 +8,15 @@ import { useAutomationsDenContext } from "@/react-app/domains/automations/use-au
 
 const FEATURE_STALE_MS = 30_000
 
-type DesktopFeatureKey = "remoteSessionLiveSync" | "sideQuestions" | "parentSideChats" | "sideChatActions" | "singleSlotSidePane" | "conversationMentions" | "dictationPushToTalk" | "assistantProseClipboard" | "composerPasteLinks" | "unifiedFileActions" | "computers"
+export function useCloudChatAccess(scope: string | null) {
+  const context = useAutomationsDenContext()
+  const identity = useDenAuth().verifiedIdentity
+  const active = !!scope && context.ready && identity?.organizationId === context.organizationId
+  const flag = useOrgFeatureState("cloudChats", { active, memberScope: scope ?? undefined })
+  return { ...context, enabled: active && flag.resolved && flag.enabled, checking: active && flag.isLoading }
+}
+
+type DesktopFeatureKey = "onboardingImprovement" | "providerAudience" | "compactChatActivity" | "remoteSessionLiveSync" | "sideQuestions" | "parentSideChats" | "sideChatActions" | "singleSlotSidePane" | "conversationMentions" | "dictationPushToTalk" | "assistantProseClipboard" | "composerPasteLinks" | "unifiedFileActions" | "officeVisualReview" | "computers"
 
 export function useDesktopFeature(key: DesktopFeatureKey): boolean {
   const denAuth = useDenAuth()

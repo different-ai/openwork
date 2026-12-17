@@ -97,7 +97,7 @@ function canonicalValue(value: unknown, seen: Set<object>): unknown {
   )
 }
 
-function snapshot(storage: Storage, id: string, alarm: number | null, max: number, keep: boolean) {
+function snapshot(storage: Storage, id: string, alarm: number | null, max: number, keep: boolean, omitKey?: string) {
   const whole = hash(),
     ddl = hash(),
     kvHash = hash()
@@ -133,6 +133,7 @@ function snapshot(storage: Storage, id: string, alarm: number | null, max: numbe
   }
   let entries = 0
   for (const [key, v] of storage.kv.list()) {
+    if (key === omitKey) continue
     let value
     try {
       value = canonicalValue(v, new Set())
@@ -329,14 +330,16 @@ export const cellTransfer = {
   isCellRequest(request: Request) {
     return new URL(request.url).pathname.startsWith(prefix)
   },
-  async snapshotCell(ctx: State, maxBytes = 32 * 1024 * 1024) {
-    const s = snapshot(ctx.storage, ctx.id.toString(), await ctx.storage.getAlarm(), maxBytes, true)
+  async snapshotCell(ctx: State, maxBytes = 32 * 1024 * 1024, frozen?: { omitKey: string; alarm: number | null }) {
+    const alarm = frozen ? frozen.alarm : await ctx.storage.getAlarm()
+    const s = snapshot(ctx.storage, ctx.id.toString(), alarm, maxBytes, true, frozen?.omitKey)
     return { body: Buffer.concat(s.chunks), digest: s.manifest.digest, bytes: s.bytes }
   },
-  async restoreCell(ctx: State, body: Uint8Array<ArrayBuffer>, options: { maxBytes?: number; afterImport?: () => void } = {}) {
+  async restoreCell(ctx: State, body: Uint8Array<ArrayBuffer>, options: { maxBytes?: number; expectedDigest?: string; afterImport?: () => void } = {}) {
     const max = options.maxBytes ?? 32 * 1024 * 1024
     const id = ctx.id.toString()
     const archive = await readArchive(new Request("https://cell.internal/import", { method: "PUT", body }), id, max)
+    if (options.expectedDigest !== undefined && archive.digest !== options.expectedDigest) throw mismatch()
     const imported = await importCell(ctx, archive, { token: null, afterImport: options.afterImport }, true, max)
     const manifest: { digest: string } = await imported.json()
     return manifest.digest

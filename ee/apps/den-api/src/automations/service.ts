@@ -51,7 +51,7 @@ import { personalAgentRepository } from "../personal-agents/repository.js"
 import { HTTPException } from "hono/http-exception"
 import { admitPersonalAgentRun } from "../personal-agents/run-admission.js"
 import { readPersonalAgentRunMemory, savePersonalAgentRoutineState } from "../personal-agents/memory.js"
-import { cachedOrganizationFeatureEnabled, organizationFeatureEnabled } from "../features.js"
+import { organizationFeatureEnabled } from "../features.js"
 import { automationRunScope } from "../mcp/workbot-turn-limits.js"
 import { readOrganizationWrittenToolRules } from "../tool-permissions/rules.js"
 import { markFeaturesUsed } from "../feature-usage.js"
@@ -90,6 +90,7 @@ export type AutomationCreateOptions = {
   initialState?: "inactive"
   agent?: { agentId: string }
   tx?: PersonalAgentTransaction
+  pausedConfigImport?: true
 }
 
 function requireAgentRoutineRunsAsCloudAgent(
@@ -410,11 +411,19 @@ export class AutomationService {
         "action" in definition ? definition.action : undefined,
       )
     }
+    if (options.pausedConfigImport) {
+      if (options.initialState !== "inactive" || !options.tx || options.agent || "action" in definition) {
+        throw new Error("invalid_paused_config_import")
+      }
+      const { ok } = await resolveAutomationModelAccess({ ...scope, ...definition.model, executionTarget: "desktop" })
+      if (!ok) throw new Error("config_import_model_unavailable")
+    }
     const created = await automationRepository.create({
       ...scope,
       definition,
       initialState: options.initialState,
       tx: options.tx,
+      pausedConfigImport: options.pausedConfigImport,
       ...(options.agent ? { agent: options.agent } : {}),
       now: Date.now(),
     })
@@ -1167,13 +1176,13 @@ export class AutomationService {
       const memory = agentId && await organizationFeatureEnabled(organizationId, "personalAgents")
         ? await readPersonalAgentRunMemory({ organizationId, agentId, routineId: claimed.automation.id, memberId })
         : undefined
-      const toolPermissions = !agentId && await cachedOrganizationFeatureEnabled(organizationId, "toolPermissions")
-      const preamble = toolPermissions ? organizationToolRuleInstructions(await readOrganizationWrittenToolRules(organizationId)) : []
+      const applyOrganizationToolRules = !agentId && env.features.deployment === "cloud"
+      const preamble = applyOrganizationToolRules ? organizationToolRuleInstructions(await readOrganizationWrittenToolRules(organizationId)) : []
       const runAction = agentRun ? { ...taskAction, instructions: personalAgentRunInstructions({
         agentName: agentRun.agentName, brief: agentRun.brief, instructions: taskAction.instructions,
         organizationRules: agentRun.organizationRules, memory,
       }) } : preamble.length ? { ...taskAction, instructions: [...preamble, taskAction.instructions].join("\n") } : taskAction
-      const mcpScopes = agentRun?.mcpScopes ?? (toolPermissions ? [automationRunScope(claimed.run.id)] : [])
+      const mcpScopes = agentRun?.mcpScopes ?? (applyOrganizationToolRules ? [automationRunScope(claimed.run.id)] : [])
       const state = await automationRepository.cloudRunState(claimed.run.id)
       if (agentRun) markFeaturesUsed({ organizationId, memberId, keys: eventOnly ? ["personalAgents", "eventListeners"] : ["personalAgents"] })
       result = await executor({

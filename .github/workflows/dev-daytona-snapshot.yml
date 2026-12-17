@@ -49,7 +49,7 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         if: github.event_name == 'push'
         with:
-          node-version: 24.22.1
+          node-version: 24.24.0
       - name: Compare runtime build inputs
         id: inputs
         if: github.event_name == 'push'

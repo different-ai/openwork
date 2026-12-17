@@ -2,6 +2,8 @@ import { env } from "../env.js"
 import type { McpAppStorageBackend } from "./backend.js"
 import { createMcpAppStorageBackend } from "./backends.js"
 
+export const artifactStorageSupported = env.features.deployment === "cloud"
+
 let configured: McpAppStorageBackend | null | undefined
 
 export function getMcpAppStorageBackend(): McpAppStorageBackend | null {

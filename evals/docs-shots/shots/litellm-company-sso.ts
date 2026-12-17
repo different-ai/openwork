@@ -12,7 +12,7 @@ import type { DenWebSurface } from "../surfaces.ts";
 import { shot } from "./shot.ts";
 
 /**
- * "Sign in to LiteLLM with your company SSO" docs (private alpha): the Add
+ * "Sign in to LiteLLM with your company SSO" docs: the Add
  * LiteLLM form, the provider's setup checklist after real sign-ins against
  * Acme's identity provider stand-in, and the pages a person sees in the
  * browser when they sign in.
@@ -43,21 +43,6 @@ function orgHeaders(admin: DenSession, orgId: string): Record<string, string> {
   return { authorization: `Bearer ${admin.token}`, "x-openwork-org-id": orgId };
 }
 
-/** The docs organization with the private-alpha flag on, as a platform administrator sets it. */
-const companySsoOrg = provider(async (ctx) => {
-  const organization = await ctx.use(org);
-  const admin = organization.den.admin;
-  const route = `/v1/admin/organizations/${encodeURIComponent(organization.orgId)}/capabilities`;
-  const result = await denFetch(admin, route, {
-    method: "PUT",
-    headers: { authorization: `Bearer ${admin.token}` },
-    body: JSON.stringify({ capabilities: { ssoModelSignIn: true } }),
-  });
-  if (!result.response.ok) {
-    throw new Error(`PUT ${route} failed: HTTP ${result.response.status} ${result.text.slice(0, 500)}`);
-  }
-  return organization;
-});
 
 async function signedInCookies(admin: DenSession): Promise<{ name: string; value: string }[]> {
   const result = await denFetch(admin, "/api/auth/sign-in/email", {
@@ -77,7 +62,7 @@ async function signedInCookies(admin: DenSession): Promise<{ name: string; value
 
 /** Acme's LiteLLM provider with Company SSO sign-in, saved through the API as the admin form does. */
 const companySso = provider(async (ctx): Promise<CompanySso> => {
-  const organization = await ctx.use(companySsoOrg);
+  const organization = await ctx.use(org);
   const idp = organization.world.idp;
   if (!idp) throw new Error("Company SSO docs need the local Acme identity provider stand-in.");
   const admin = organization.den.admin;
@@ -132,10 +117,7 @@ async function signInOnce(sso: CompanySso, answer: AcmeIdpAnswer): Promise<void>
 }
 
 /** The admin's browser, signed in to Den web and holding a Den session cookie as a browser that signed in does. */
-const browser = provider(async (ctx): Promise<DenWebSurface> => {
-  await ctx.use(companySsoOrg);
-  return ctx.use(denWeb({ org, as: "admin" }));
-});
+const browser = denWeb({ org, as: "admin" });
 
 const signedInBrowser = provider(async (ctx): Promise<DenWebSurface> => {
   const sso = await ctx.use(companySso);

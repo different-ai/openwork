@@ -24,8 +24,8 @@ const ENTERPRISE = ENTERPRISE_DESKTOP_DISTRIBUTION;
 
 async function setup(t, {
   distribution = ENTERPRISE,
-  fetcher = async () => Response.json({}),
-  confirmActivation = async () => true,
+  fetcher = async (url) => Response.json({ denApiUrl: new URL(url).origin }),
+  confirmActivation = async () => ({ status: "approved" }),
   onActivated = async () => {},
 } = {}) {
   const dir = await mkdtemp(join(tmpdir(), "openwork-activation-regressions-"));
@@ -58,7 +58,7 @@ function activationRequest(baseUrl) {
 }
 
 test("Cancelling the link keeps an Enterprise install locked", async (t) => {
-  const confirmActivation = t.mock.fn(async () => false);
+  const confirmActivation = t.mock.fn(async () => ({ status: "declined" }));
   const { file, store, setter, readFileConfig } = await setup(t, { confirmActivation });
   const initial = JSON.stringify({ baseUrl: A, requireSignin: true });
   await writeFile(file, initial);
@@ -66,14 +66,14 @@ test("Cancelling the link keeps an Enterprise install locked", async (t) => {
 
   await assert.rejects(setter(activationRequest(B)), { code: "activation_declined" });
 
-  assert.deepEqual(confirmActivation.mock.calls.map(({ arguments: args }) => args), [[{ origin: B, previousOrigin: null }]]);
+  assert.deepEqual(confirmActivation.mock.calls.map(({ arguments: args }) => args), [[{ origin: B, apiOrigin: null, previousOrigin: null, previousApiOrigin: null, reason: "initial" }]]);
   assert.equal(await readFile(file, "utf8"), initial);
   assert.equal((await readFileConfig()).enterpriseActivation, undefined);
   assert.equal(desktopActivationRequired(ENTERPRISE, store.readDesktopBootstrapConfigSync()), true);
 });
 
 test("Switching servers after sign-in moves activation to the new server", async (t) => {
-  const confirmActivation = t.mock.fn(async () => true);
+  const confirmActivation = t.mock.fn(async () => ({ status: "approved" }));
   const onActivated = t.mock.fn(async () => {});
   const { store, setter, readFileConfig } = await setup(t, {
     confirmActivation,
@@ -89,7 +89,7 @@ test("Switching servers after sign-in moves activation to the new server", async
   assert.equal(config.baseUrl, B);
   assert.equal(config.apiBaseUrl, B_API);
   assert.deepEqual(config.enterpriseActivation, { activatedAt: NOW, denBaseUrl: B, denApiBaseUrl: B_API });
-  assert.deepEqual(confirmActivation.mock.calls.map(({ arguments: args }) => args), [[{ origin: B, previousOrigin: A }]]);
+  assert.deepEqual(confirmActivation.mock.calls.map(({ arguments: args }) => args), [[{ origin: B, apiOrigin: B_API, previousOrigin: A, previousApiOrigin: null, reason: "server_switch" }]]);
   assert.equal(onActivated.mock.callCount(), 0);
 });
 
@@ -125,10 +125,10 @@ function deferRuntimeConfig() {
           rendererWrite.then(() => assert.fail("Activation saved without looking up runtime config")),
         ]);
         queued = setter.runExclusive(operation);
-        response.resolve(Response.json({}));
+        response.resolve(Response.json({ denApiUrl: X }));
         await Promise.all([rendererWrite, queued]);
       } finally {
-        response.resolve(Response.json({}));
+        response.resolve(Response.json({ denApiUrl: X }));
         await Promise.allSettled([rendererWrite, queued]);
       }
     },

@@ -35,7 +35,8 @@ mock.module("../src/app/lib/opencode-session-native", () => ({
   getNativeSessionMessages: async () => [],
 }));
 const { SessionSurface } = await import("../src/react-app/domains/session/surface/session-surface");
-const { transcriptKey } = await import("../src/react-app/domains/session/sync/session-sync");
+const { sessionHistoryCredential, sessionJobsKey, transcriptKey } = await import("../src/react-app/domains/session/sync/session-sync");
+const { sessionHistoryIdentity } = await import("../src/react-app/domains/session/surface/session-history");
 const { createSessionErrorUIMessage } = await import("../src/react-app/domains/session/sync/usechat-adapter");
 const { interruptedTaskRecoveryPrompt, presentOpencodeSessionError } = await import("../src/react-app/domains/session/sync/session-error");
 const { PromptAdmissionUnknownError } = await import("../src/app/lib/opencode");
@@ -70,7 +71,9 @@ async function openSurface() {
   globalThis.fetch = async () => Response.json({ pendingChanges: false });
   const sessionId = `ses_retry_surface_${++nextSession}`;
   const baseUrl = "https://fixture.example";
-  const client = createOpenworkServerClient({ baseUrl, token: "fixture-token" });
+  const openworkToken = "fixture-token";
+  const opencodeBaseUrl = `${baseUrl}/workspace/workspace_fixture/opencode`;
+  const client = createOpenworkServerClient({ baseUrl, token: openworkToken });
   const queries = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
   const host = document.createElement("div");
   document.body.append(host);
@@ -79,11 +82,11 @@ async function openSurface() {
   const attempts: ComposerDraft[] = [];
   type Sent = { outcome: "sent"; bypassed: boolean };
   const submissions: ReturnType<typeof Promise.withResolvers<Sent>>[] = [];
-  await act(async () => root.render(<MemoryRouter><QueryClientProvider client={queries}>
+  const render = (archived: boolean) => act(async () => root.render(<MemoryRouter><QueryClientProvider client={queries}>
     <PlatformProvider value={platform}><DenAuthProvider><DesktopConfigProvider><LocalProvider><ShellConfigProvider><TooltipProvider>
     <WorkspaceProvider client={null} workspaceId="workspace_fixture" selectedWorkspaceRoot="/fixture" openworkServerClient={client}>
       <SessionSurface client={client} workspaceId="workspace_fixture" workspaceRoot="/fixture" sessionId={sessionId} draftScope="fixture-scope"
-        isControlTarget={false} archived={false} opencodeBaseUrl={`${baseUrl}/workspace/workspace_fixture/opencode`} openworkToken="fixture-token"
+        isControlTarget={false} archived={archived} opencodeBaseUrl={opencodeBaseUrl} openworkToken={openworkToken}
         developerMode={false} modelLabel="Fixture model" modelPickerOpen={false} selectedModel={{ providerID: "fixture", modelID: "fixture" }}
         onModelClick={noop} onModelPickerOpenChange={noop} onModelChange={noop} onOpenConnect={noop} onDraftChange={noop}
         onSendDraft={(draft) => { attempts.push(draft); const request = Promise.withResolvers<Sent>(); submissions.push(request); return request.promise; }}
@@ -93,6 +96,16 @@ async function openSurface() {
     </WorkspaceProvider>
     </TooltipProvider></ShellConfigProvider></LocalProvider></DesktopConfigProvider></DenAuthProvider></PlatformProvider>
   </QueryClientProvider></MemoryRouter>));
+  await render(false);
+  const jobsKey = [...sessionJobsKey("workspace_fixture", sessionId), sessionHistoryIdentity({
+    draftScope: "fixture-scope", opencodeBaseUrl, runtimeWorkspaceId: "workspace_fixture", sessionId,
+  }).runtimeOwner, sessionHistoryCredential(openworkToken)];
+  const seedRunningJob = () => act(async () => {
+    queries.setQueryData(transcriptKey("workspace_fixture", sessionId), [{
+      id: "msg_job_owner", role: "user", parts: [{ type: "text", text: "Review notes" }],
+    }] satisfies UIMessage[]);
+    queries.setQueryData(jobsKey, [{ id: "job_helper", kind: "subagent", childSessionId: "ses_helper", agent: "general", label: "Review notes", startedAt: 1 }]);
+  });
   const edit = async (text: string) => { await act(async () => useComposerStateStore.getState().setDraft(sessionId, text)); };
   const click = async (selector: string) => {
     const button = host.querySelector<HTMLButtonElement>(selector);
@@ -116,8 +129,20 @@ async function openSurface() {
     const value = useComposerStateStore.getState();
     return { composer: value.sessions[sessionId]?.draft ?? "", failed: Object.values(value.failedDrafts).flat().map((entry) => entry.draft) };
   };
-  return { host, attempts, edit, click, finish, state, seedFailedTurn };
+  return { host, attempts, edit, click, finish, state, seedFailedTurn, seedRunningJob, render, cachedJobs: () => queries.getQueryData(jobsKey) };
 }
+
+test("archiving hides the transcript's background-agent banner without clearing cached jobs", async () => {
+  const surface = await openSurface();
+  await surface.seedRunningJob();
+  const banner = () => surface.host.querySelector("[data-background-agents]");
+  const jobs = surface.cachedJobs();
+  expect(banner()?.textContent).toContain("1 agent running");
+  await surface.render(true);
+  expect(surface.host.textContent).toContain("Review notes");
+  expect(surface.cachedJobs()).toBe(jobs);
+  expect(banner()).toBeNull();
+});
 
 for (const newerDraft of [false, true]) for (const retrySucceeds of [false, true]) {
   test(`session surface retries ${newerDraft ? "a stored failed draft" : "a restored composer"} with ${retrySucceeds ? "success" : "a second failure"}`, async () => {

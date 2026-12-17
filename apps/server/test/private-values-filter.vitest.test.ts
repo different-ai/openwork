@@ -225,14 +225,14 @@ test("the newer engine's plugin covers every call to a model and every finished 
   const { scrub } = held(PASSWORD);
   const { context, hooks, disposed } = engine();
   const dispose = await registerPrivateValues(context, scrub);
-  assert.deepEqual([...hooks.keys()].sort(), ["compaction", "context", "execute.after", "execute.before", "generate", "title"]);
+  assert.deepEqual([...hooks.keys()].sort(), ["compaction", "context", "execute.after", "generate", "title"]);
   for (const name of ["context", "compaction", "generate", "title"]) {
     const event = { system: [{ type: "text", text: `system ${PASSWORD}` }], messages: [{ role: "user", content: [{ type: "text", text: `user ${PASSWORD}` }] }] };
     await hooks.get(name)?.(event as never);
     assert.ok(!JSON.stringify(event).includes(PASSWORD), name);
   }
   await dispose();
-  assert.equal(disposed(), 6);
+  assert.equal(disposed(), 5);
 });
 
 test("the newer engine keeps a cleaned copy of a tool result, and the original when there was nothing to clean", async () => {
@@ -274,29 +274,4 @@ test("a finished tool is never failed by the check; the call to the model is wha
   await hooks.get("execute.after")?.(kept as never);
   assert.equal(kept.result, original);
   await assert.rejects(Promise.resolve(hooks.get("context")?.({ system: [], messages: [{ role: "user", content: [{ type: "text", text: PASSWORD }] }] } as never)), { message: UNCHECKED });
-});
-
-test("the newer engine refuses a program used for private values in the agent's terminal only while the app says the organization blocks it", async () => {
-  const { context, hooks } = engine();
-  let asked = 0;
-  let answer: { blocked: boolean; source: string; programs: string[] } | null = { blocked: true, source: "Everyone", programs: ["bw", "vault-cli"] };
-  await registerPrivateValues(context, async () => 0, async () => { asked += 1; return answer; });
-  const before = hooks.get("execute.before");
-  assert.ok(before);
-  const run = (tool: string, command: string) => before({ tool, input: { command } } as never);
-
-  await run("read", "bw get password billing");
-  assert.equal(asked, 0);
-  await run("shell", "echo hello");
-  await run("shell", "op read op://vault/item/password");
-  assert.equal(asked, 2);
-
-  await assert.rejects(run("shell", "/opt/homebrew/bin/bw get password billing"), (error: Error) => error.message.includes("Everyone") && error.message.includes("fill_from"));
-  await assert.rejects(run("shell", "echo $(vault-cli read prod/db)"));
-
-  answer = { blocked: false, source: "Everyone", programs: ["bw"] };
-  await run("shell", "bw get password billing");
-  answer = null;
-  await run("shell", "bw get password billing");
-  assert.equal(asked, 6);
 });

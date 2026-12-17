@@ -615,6 +615,7 @@ async function proxyToDenApi(input: {
       method: input.request.method,
       headers: denApiRequestHeaders(input.request),
       body: await requestBody(input.request),
+      signal: input.request.method === "GET" ? input.request.signal : undefined,
       redirect: "manual",
     })
   } catch {

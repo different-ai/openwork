@@ -1,6 +1,6 @@
 import { timingSafeEqual } from "node:crypto"
-import { and, eq, gt, inArray, isNotNull, isNull, or } from "@openwork-ee/den-db/drizzle"
-import { GatewayApiKeyTable, GatewayKeyTable, InferenceKeyTable, InferenceOrgUpstreamProviderKeyTable, MemberTable, OrganizationTable } from "@openwork-ee/den-db"
+import { and, eq, gt, inArray, isNull, or } from "@openwork-ee/den-db/drizzle"
+import { AuthUserTable, GatewayApiKeyTable, GatewayKeyTable, InferenceKeyTable, InferenceOrgUpstreamProviderKeyTable, MemberTable, OrganizationTable } from "@openwork-ee/den-db"
 import { readOrganizationAiGatewaySettings } from "@openwork/types/den/gateway-api-keys"
 import { assertManagedModelsAllowed, ManagedModelsPolicyError } from "@openwork/types/den/managed-models-policy"
 import { gatewayBearerKeyLookupDigest, type GatewayBearerKey } from "@openwork-ee/utils/gateway-bearer-key"
@@ -73,8 +73,9 @@ async function lookupGatewayKey(database: SelectDb, digest: string): Promise<Act
     org_membership_id: GatewayKeyTable.org_membership_id,
   }).from(GatewayKeyTable)
     .innerJoin(MemberTable, and(eq(MemberTable.id, GatewayKeyTable.org_membership_id), eq(MemberTable.organizationId, GatewayKeyTable.organization_id)))
+    .innerJoin(AuthUserTable, eq(MemberTable.userId, AuthUserTable.id))
     .where(and(eq(GatewayKeyTable.key_hash, digest), eq(GatewayKeyTable.status, "active"), isNull(GatewayKeyTable.revoked_at),
-      isNull(MemberTable.removedAt), isNotNull(MemberTable.userId)))
+      isNull(MemberTable.removedAt)))
     .limit(1)
   if (member) return { source: "member", ...member }
   const [apiKey] = await database.select({
@@ -84,9 +85,10 @@ async function lookupGatewayKey(database: SelectDb, digest: string): Promise<Act
     lastUsedAt: GatewayApiKeyTable.last_used_at,
   }).from(GatewayApiKeyTable)
     .innerJoin(MemberTable, and(eq(MemberTable.id, GatewayApiKeyTable.org_membership_id), eq(MemberTable.organizationId, GatewayApiKeyTable.organization_id)))
+    .innerJoin(AuthUserTable, eq(MemberTable.userId, AuthUserTable.id))
     .where(and(eq(GatewayApiKeyTable.key_hash, digest), eq(GatewayApiKeyTable.status, "active"), isNull(GatewayApiKeyTable.revoked_at),
       or(isNull(GatewayApiKeyTable.expires_at), gt(GatewayApiKeyTable.expires_at, new Date())),
-      isNull(MemberTable.removedAt), isNotNull(MemberTable.userId)))
+      isNull(MemberTable.removedAt)))
     .limit(1)
   return apiKey ? { source: "api_key", ...apiKey } : null
 }

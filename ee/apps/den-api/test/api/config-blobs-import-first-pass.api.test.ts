@@ -278,7 +278,7 @@ const people = { ada: ada.email, cal: cal.email, dee: deeEmail, eve: eve.email, 
 
 test("the export holds what the import has to deal with", () => {
   assert.deepEqual(areaItems(exportedA, "members.people").map((entry) => entry.spec.email), [people.ada, people.cal, people.eve, people.dee, people.zoe])
-  assert.deepEqual(areaItems(exportedA, "settings.features").map((entry) => entry.name).length, 1, "one feature on")
+  assert.deepEqual(areaItems(exportedA, "settings.features").map((entry) => entry.id), [FEATURE], "export the enabled flag, not standard Cloud features")
   const workbot = areaItems(exportedA, "workbot.settings")[0]
   assert.equal(workbot?.spec.model, orgModelA)
   // The alias is three row ids of A; what it names travels beside it.

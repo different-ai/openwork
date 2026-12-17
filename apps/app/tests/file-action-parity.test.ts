@@ -101,7 +101,12 @@ describe("file action policy", () => {
       ["slides", "a.ppt", false], ["slides", "a.odp", false], ["slides", "a.key", false], ["slides", "a.pot", false],
       ["external", "a.bin", false], ["browser", "https://example.com", false],
     ];
-    for (const [preview, path, supported] of cases) expect(canPreviewInPanel({ preview, path })).toBe(supported);
+    for (const [preview, path, supported] of cases) {
+      expect(canPreviewInPanel({ preview, path })).toBe(supported);
+      expect(canPreviewInPanel({ preview, path }, true)).toBe(supported);
+    }
+    expect(canPreviewInPanel({ preview: "slides", path: "deck.POTX" })).toBe(false);
+    expect(canPreviewInPanel({ preview: "slides", path: "deck.POTX" }, true)).toBe(true);
   });
 
   test("sandboxed loopback, Web/Den, and remote Desktop do not get local actions", () => {

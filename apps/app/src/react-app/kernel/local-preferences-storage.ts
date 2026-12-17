@@ -1,3 +1,7 @@
+import { readDenSettings } from "@/app/lib/den";
+import { orgFeaturesQueryKey } from "@/react-app/infra/org-feature-query";
+import { getReactQueryClient } from "@/react-app/infra/query-client";
+
 export const LOCAL_PREFERENCES_KEY = "openwork.preferences";
 export const DEFAULT_SHOW_THINKING = false;
 
@@ -31,4 +35,12 @@ export function readShowThinkingPreference(): boolean {
   } catch {
     return DEFAULT_SHOW_THINKING;
   }
+}
+
+export function readActivitySummaryPreference(): boolean {
+  const settings = readDenSettings();
+  const organizationId = settings.activeOrgId?.trim();
+  const features = getReactQueryClient().getQueryData<Record<string, boolean>>(
+    organizationId ? orgFeaturesQueryKey(organizationId) : ["den", "deployment-features", settings.baseUrl]);
+  return features?.compactChatActivity === true;
 }

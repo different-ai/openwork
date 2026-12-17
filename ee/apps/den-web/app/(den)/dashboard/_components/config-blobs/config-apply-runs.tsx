@@ -11,11 +11,11 @@ import {
   formatApplyStep,
   formatDuration,
   formatRelativeTime,
-  formatRunCounts,
   runDurationMs,
   runFailure,
   runIrreversible,
   runRequester,
+  summarizeApplyRun,
 } from "./config-blobs-model";
 
 const ITEM_ICONS: Record<ConfigApplyReportItem["status"], { icon: LucideIcon; className: string }> = {
@@ -37,36 +37,38 @@ export function ConfigApplyRuns({ runs, areaLabel, canRestore }: {
       <h2 id="config-apply-runs-title" className="text-[14px] font-semibold text-gray-950">Apply runs</h2>
       <div className="flex flex-col divide-y divide-gray-100 border-y border-gray-100">
         {runs.map((run, index) => (
-          <ApplyRun key={run.runId} run={run} areaLabel={areaLabel} canRestore={canRestore} defaultOpen={index === 0 && run.status !== "applied"} />
+          <ApplyRun key={run.runId} run={run} areaLabel={areaLabel} canRestore={canRestore} latest={index === 0} />
         ))}
       </div>
     </section>
   );
 }
 
-function ApplyRun({ run, areaLabel, canRestore, defaultOpen }: {
+function ApplyRun({ run, areaLabel, canRestore, latest }: {
   run: ConfigApplyReport;
   areaLabel: (area: ConfigAreaKey) => string;
   canRestore: boolean;
-  defaultOpen: boolean;
+  latest: boolean;
 }) {
   const status = CONFIG_RUN_STATUS_PRESENTATION[run.status];
   const duration = formatDuration(runDurationMs(run));
   const failure = runFailure(run, areaLabel);
   const irreversible = runIrreversible(run, areaLabel);
+  const { paused, omitted, reviewOmissions, alreadyImported, summary } = summarizeApplyRun(run);
   const warnings = [...run.warnings, ...run.items.flatMap((item) => item.warnings.map((warning) => `${item.name}: ${warning}`))];
   return (
-    <details className="group py-2" open={defaultOpen} data-testid="config-apply-run" data-status={run.status} data-attempt={run.attempt}>
+    <details className="group py-2" open={latest && (run.status !== "applied" || omitted > 0 || paused > 0)} data-testid="config-apply-run" data-status={run.status} data-attempt={run.attempt}>
       <summary className="flex min-h-9 cursor-pointer list-none flex-wrap items-center gap-x-3 gap-y-1 text-[13px]">
         <ChevronRight className="size-3.5 shrink-0 text-gray-400 transition-transform duration-150 ease-out group-open:rotate-90" strokeWidth={1.5} aria-hidden="true" />
         <span className="font-medium text-gray-900">Attempt {run.attempt}</span>
         <DenChip tone={status.tone} spinning={run.status === "running"}>{status.label}</DenChip>
-        <span className="text-gray-500">{formatRunCounts(run.counts)}</span>
-        <span className="ml-auto text-gray-500">
+        <span className="whitespace-nowrap text-gray-500">{summary}</span>
+        <span className="ml-auto hidden whitespace-nowrap text-gray-500 sm:inline">
           {formatRelativeTime(run.startedAt)}{duration ? `, took ${duration}` : ""}
         </span>
       </summary>
       <div className="flex flex-col gap-3 pb-1 pl-5 pt-2">
+        {paused > 0 ? <p className="text-[12px] text-gray-600">Imported paused. Owners turn them on in OpenWork Desktop.</p> : null}
         <p className="text-[12px] text-gray-500" data-testid="config-apply-run-who">
           Requested by {runRequester(run)}. Ran as {run.runsAs?.name ?? "the last approver"}.
         </p>
@@ -78,6 +80,18 @@ function ApplyRun({ run, areaLabel, canRestore, defaultOpen }: {
           <div className="text-[12px] text-gray-700" data-testid="config-apply-run-irreversible">
             <p className="font-medium text-gray-900">{RESTORE_ACTION_LABEL} can't undo:</p>
             <ul className="list-disc pl-4">{irreversible.map((line) => <li key={line}>{line}</li>)}</ul>
+          </div>
+        ) : null}
+        {reviewOmissions.length > 0 ? (
+          <div className="text-[12px] text-gray-600" data-testid="config-automation-review-skips">
+            <p className="font-medium text-gray-900">Desktop Automations left out in Review</p>
+            <ul className="list-disc pl-4">{reviewOmissions.map(({ reason, count }) => <li key={reason}>{count}: {reason}</li>)}</ul>
+          </div>
+        ) : null}
+        {alreadyImported > 0 ? (
+          <div className="text-[12px] text-gray-600" data-testid="config-automation-already-imported">
+            <p className="font-medium text-gray-900">Desktop Automations already imported</p>
+            <p>{alreadyImported === 1 ? "1 destination copy was" : `${alreadyImported} destination copies were`} left unchanged.</p>
           </div>
         ) : null}
         {warnings.length > 0 ? (

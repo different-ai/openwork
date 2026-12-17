@@ -1,4 +1,5 @@
 /** @jsxImportSource react */
+import { agentDisplayName } from "../kernel/capability-draft";
 import {
   useEffect,
   useMemo,
@@ -51,6 +52,7 @@ import {
   type PaletteItem,
   type PaletteResultGroup,
 } from "./command-palette-search";
+import { useOrganizationNavigation } from "@/react-app/infra/organization-navigation";
 import { buildCommandPaletteSettingsItems } from "./command-palette-settings";
 import { buildSessionGroupActions } from "@/react-app/domains/session/sidebar/session-menu-actions";
 import { sessionGroupActionsToPalette } from "./command-palette-session-actions";
@@ -338,8 +340,13 @@ export function CommandPalette(props: CommandPaletteProps) {
     },
   ], [accessibleTargetCount, canMoveCurrentSessionToGroup, hasNestedModelPicker, props, sessionGroupCount, currentModelTitle, modelControls, shortcutOs]);
 
+  const organization = useOrganizationNavigation();
   const settingsItems = useMemo(
     () => buildCommandPaletteSettingsItems({
+      onOpenOrganization: organization ? () => {
+        props.onClose();
+        organization.open();
+      } : undefined,
       developerMode: props.developerMode,
       capabilities: platform.capabilities,
       checkRestriction: checkDesktopRestriction,
@@ -353,6 +360,7 @@ export function CommandPalette(props: CommandPaletteProps) {
       },
     }),
     [
+      organization,
       checkDesktopRestriction,
       platform.capabilities,
       props.developerMode,
@@ -497,7 +505,7 @@ export function CommandPalette(props: CommandPaletteProps) {
       },
       ...agents.map((agent) => ({
         id: `agent:${agent.name}`,
-        title: agent.name.charAt(0).toUpperCase() + agent.name.slice(1),
+        title: agentDisplayName(agent),
         detail: agent.description,
         meta: props.selectedAgent === agent.name ? t("session.cmd_agent_active") : undefined,
         searchText: `agent ${agent.name} ${agent.description ?? ""}`.toLowerCase(),

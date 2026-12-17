@@ -58,6 +58,14 @@ test("rejects bundle features that cannot be represented rather than dropping th
   ]) assert.throws(() => deployment(patch), message)
 })
 
+test("WASM modules resolve next to the worker and reject paths outside the bundle", () => {
+  const wasm_modules = { SCRIPT_VM: "quickjs.wasm" }
+  const config = renderConfig({ kind: "deployment", bundle: { ...bundle, wasm_modules }, indexPath: "../bundle/index.js" })
+  assert.match(config, /name = "quickjs\.wasm", wasm = embed "\.\.\/bundle\/quickjs\.wasm"/)
+  assert.match(config, /Symbol\.for\('openwork\.cell\.wasm\.SCRIPT_VM'\)/)
+  assert.throws(() => deployment({ wasm_modules: { SCRIPT_VM: "../outside.wasm" } }), /local WASM filename/)
+})
+
 test("bundle loading needs index.js; replacing a world-readable config resets its mode", async t => {
   const dir = await mkdtemp(join(tmpdir(), "cell-host-config-"))
   t.after(() => rm(dir, { recursive: true, force: true }))

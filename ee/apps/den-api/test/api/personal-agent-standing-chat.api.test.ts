@@ -217,8 +217,12 @@ test("an agent keeps its own memory, name and brief from chat without approval, 
   assert.equal(field(result(throughOpenWork), "isError"), true, throughOpenWork.text)
   assert.deepEqual(await reply(ownerTurn.entry.token, "agent_remember", { note: "Invoices are due on Fridays." }), { isError: false, text: "Saved the note for future runs and chats." })
   assert.deepEqual(await reply(ownerTurn.entry.token, "agent_update_self", { name: "Invoice tracker", brief: "Track invoices and flag late ones." }), {
-    isError: false, text: "Renamed this agent to Invoice tracker. Saved the new brief. It applies from the next run or message.",
+    isError: false, text: "Renamed this agent to Invoice tracker. The new brief is waiting for the owner's approval. It has not been changed yet.",
   })
+  assert.notEqual((await detail()).revision.brief, "Track invoices and flag late ones.")
+  const [briefRequest] = await requests()
+  assert.equal(field(briefRequest, "change", "brief"), "Track invoices and flag late ones.")
+  assert.equal((await asOwner("POST", `${path}/requests/${field(briefRequest, "id")}/decision`, { decision: "approve" })).status, 200)
   const updated = await detail()
   assert.equal(updated.agent.name, "Invoice tracker")
   assert.equal(updated.revision.brief, "Track invoices and flag late ones.")
@@ -257,6 +261,16 @@ test("an agent keeps its own memory, name and brief from chat without approval, 
   assert.equal(next.prepared.title, "Invoice desk")
   assert.ok(next.prepared.instructions.includes("Agent brief:\nTrack invoices and flag late ones."), next.prepared.instructions)
   assert.ok(next.prepared.instructions.includes('<file name="memory/notes.md">\n- Invoices are due on Fridays.\n- Post in the finance channel.\n</file>'), next.prepared.instructions)
+  for (const part of [undefined, "memory"]) {
+    const grant = await asOwner("POST", "/v1/record-permissions", {
+      record: { kind: "agent", id: agentId, part }, who: { kind: "agent", id: agentId }, access: "write", asksFirst: true,
+    })
+    assert.equal(grant.status, 200, summary(grant))
+  }
+  assert.equal((await reply(next.entry.token, "agent_update_self", { name: "Needs review" })).isError, true)
+  assert.equal((await detail()).agent.name, "Invoice desk")
+  assert.match((await reply(next.entry.token, "agent_remember", { note: "Needs review" })).text, /waiting for the owner's approval/)
+  assert.equal(field((await asOwner("GET", `${path}/memory`)).body, "notes"), "- Invoices are due on Fridays.\n- Post in the finance channel.")
   await finish(asOwner, next.entry)
 })
 
@@ -603,7 +617,7 @@ test("standing chat artifacts enable runner files, expose turn outputs, and gate
   assert.equal((await asOwner("GET", chat)).status, 404)
 })
 
-test("standing chat turns and desktop viewers only request the durable engine when both features are on", async () => {
+test("Cloud standing chat turns and desktop viewers request the durable engine without a runner rollout", async () => {
   const { orgId, owner } = await den.createOrg(await den.signUp("Chat owner"), "Durable chat fixture")
   const asOwner = den.as(owner, orgId)
   await grantGatewayModels(den, owner, orgId, [owner])
@@ -618,27 +632,29 @@ test("standing chat turns and desktop viewers only request the durable engine wh
   const policy = await asOwner("PATCH", path, { toolPolicy: { connections: { computer: "allow" }, tools: {} } })
   assert.equal(policy.status, 200, summary(policy))
 
-  async function expectEngine(clientMessageId: string, engine: "pi-durable" | undefined) {
-    const before = sessionInputs.length
-    const opened = await asOwner("POST", viewerPath, viewer)
-    assert.equal(opened.status, 200, summary(opened))
-    assert.equal(sessionInputs.length, before + 1)
-    assert.equal(field(sessionInputs[before], "engine"), engine)
+  const org = await asOwner("GET", "/v1/org")
+  assert.equal(org.status, 200, summary(org))
+  assert.equal(field(org.body, "features", "runnerDurableEngine"), true)
+  const catalog = await den.asPlatformAdmin("GET", "/v1/admin/features")
+  assert.equal(catalog.status, 200, summary(catalog))
+  const features = field(catalog.body, "features")
+  assert.ok(Array.isArray(features), summary(catalog))
+  assert.equal(features.some((feature) => field(feature, "key") === "runnerDurableEngine"), false)
 
-    const sentBefore = sent.length
-    const result = await asOwner("POST", chat, { clientMessageId, message: "Check the notes." })
-    assert.equal(result.status, 202, summary(result))
-    assert.equal(sessionInputs.length, before + 2)
-    assert.equal(field(sessionInputs[before + 1], "engine"), engine)
-    const entry = sent[sentBefore]
-    assert.ok(entry)
-    entry.status = "completed"
-    assert.equal((await asOwner("GET", chat)).status, 200)
-  }
+  const beforeViewer = sessionInputs.length
+  const opened = await asOwner("POST", viewerPath, viewer)
+  assert.equal(opened.status, 200, summary(opened))
+  assert.deepEqual(sessionInputs.slice(beforeViewer).map((input) => field(input, "engine")), ["pi-durable"])
 
-  await expectEngine("flag-off", undefined)
-  assert.equal((await den.setFeature(orgId, "runnerDurableEngine", true)).status, 200)
-  await expectEngine("both-on", "pi-durable")
+  const beforeTurn = sessionInputs.length
+  const beforeSend = sent.length
+  const sentTurn = await asOwner("POST", chat, { clientMessageId: "durable-by-default", message: "Check the notes." })
+  assert.equal(sentTurn.status, 202, summary(sentTurn))
+  assert.deepEqual(sessionInputs.slice(beforeTurn).map((input) => field(input, "engine")), ["pi-durable"])
+  const entry = sent[beforeSend]
+  assert.ok(entry)
+  entry.status = "completed"
+  assert.equal((await asOwner("GET", chat)).status, 200)
 
   assert.equal((await den.setFeature(orgId, "personalAgents", false)).status, 200)
   const before = sessionInputs.length

@@ -8,20 +8,24 @@ import { gatewayProviderUrl, readProviderConfigNpm } from "../llm/inference-prov
 export type CloudAgentGatewayActor = { organizationId: string; userId: string }
 export type CloudAgentGatewayProtocol = HeadlessModelAccess["protocol"]
 export type CloudAgentGatewayAccess = HeadlessModelAccess
+export type CloudChatGatewayProtocol = CloudAgentGatewayProtocol | "google"
+export type CloudChatGatewayAccess = Omit<CloudAgentGatewayAccess, "protocol"> & { protocol: CloudChatGatewayProtocol }
 export type CloudAgentGatewaySummary = Pick<GatewayProviderSummary, "id" | "providerId" | "status" | "providerConfig" | "models"> & Partial<Pick<GatewayProviderSummary, "authorizationRequests">>
 export class CloudAgentGatewayAccessError extends Error {
   constructor(readonly reason: WorkbotAccessReason) {
     super("cloud_agent_gateway_model_unavailable")
   }
 }
-export type CloudAgentGatewayModel = {
+type GatewayModel<Protocol extends CloudChatGatewayProtocol> = {
   id: string
   name: string
   upstreamModelId: string
   provider: string
   baseUrl: string
-  protocol: CloudAgentGatewayProtocol
+  protocol: Protocol
 }
+export type CloudAgentGatewayModel = GatewayModel<CloudAgentGatewayProtocol>
+type CloudChatGatewayModel = GatewayModel<CloudChatGatewayProtocol>
 
 export function cloudAgentGatewayProtocol(config: Record<string, unknown>): CloudAgentGatewayProtocol | null {
   switch (readProviderConfigNpm(config)) {
@@ -34,11 +38,15 @@ export function cloudAgentGatewayProtocol(config: Record<string, unknown>): Clou
   }
 }
 
-export function projectCloudAgentGatewayModels(summaries: CloudAgentGatewaySummary[], gatewayBaseUrl: string): CloudAgentGatewayModel[] {
-  const models = new Map<string, CloudAgentGatewayModel>()
+function cloudChatGatewayProtocol(config: Record<string, unknown>): CloudChatGatewayProtocol | null {
+  return readProviderConfigNpm(config) === "@ai-sdk/google" ? "google" : cloudAgentGatewayProtocol(config)
+}
+
+function projectGatewayModels<Protocol extends CloudChatGatewayProtocol>(summaries: CloudAgentGatewaySummary[], gatewayBaseUrl: string, protocolFor: (config: Record<string, unknown>) => Protocol | null): GatewayModel<Protocol>[] {
+  const models = new Map<string, GatewayModel<Protocol>>()
   for (const summary of summaries) {
     if (summary.status !== "active") continue
-    const protocol = cloudAgentGatewayProtocol(summary.providerConfig)
+    const protocol = protocolFor(summary.providerConfig)
     if (!protocol) continue
     const baseUrl = gatewayProviderUrl(gatewayBaseUrl, summary.id)
     for (const model of summary.models) {
@@ -47,6 +55,10 @@ export function projectCloudAgentGatewayModels(summaries: CloudAgentGatewaySumma
     }
   }
   return [...models.values()].sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id))
+}
+
+export function projectCloudAgentGatewayModels(summaries: CloudAgentGatewaySummary[], gatewayBaseUrl: string): CloudAgentGatewayModel[] {
+  return projectGatewayModels(summaries, gatewayBaseUrl, cloudAgentGatewayProtocol)
 }
 
 export function cloudAgentGatewayCatalogProjection(models: CloudAgentGatewayModel[]): HeadlessModelCatalog {
@@ -58,7 +70,7 @@ export function cloudAgentGatewayCatalogProjection(models: CloudAgentGatewayMode
   }
 }
 
-function memberLiteLlmModel(models: CloudAgentGatewayModel[], model: string): CloudAgentGatewayModel | undefined {
+function memberLiteLlmModel<Model extends CloudChatGatewayModel>(models: Model[], model: string): Model | undefined {
   const requested = parseGatewayModelAlias(model)
   if (!requested) return undefined
   const matches = models.filter(entry => {
@@ -72,39 +84,47 @@ function memberLiteLlmModel(models: CloudAgentGatewayModel[], model: string): Cl
 
 export type CloudAgentGatewaySnapshot = { memberId: string; gatewayBaseUrl: string; summaries: CloudAgentGatewaySummary[]; memberModelAliases?: boolean }
 export type CloudAgentGatewayDeps = {
-  snapshot: (actor: CloudAgentGatewayActor) => Promise<CloudAgentGatewaySnapshot>
+  snapshot: (actor: CloudAgentGatewayActor, options?: { readOnly: true }) => Promise<CloudAgentGatewaySnapshot>
   memberKey: (actor: CloudAgentGatewayActor, memberId: string) => Promise<string>
   missingModelReason?: (actor: CloudAgentGatewayActor, memberId: string, model: string) => Promise<WorkbotAccessReason>
 }
 
 export function createCloudAgentGatewayModelService(deps: CloudAgentGatewayDeps) {
-  async function current(actor: CloudAgentGatewayActor) {
+  async function accessModel<Protocol extends CloudChatGatewayProtocol>(actor: CloudAgentGatewayActor, model: string, protocolFor: (config: Record<string, unknown>) => Protocol | null) {
     const snapshot = await deps.snapshot(actor)
-    return { ...snapshot, models: projectCloudAgentGatewayModels(snapshot.summaries, snapshot.gatewayBaseUrl) }
+    const models = projectGatewayModels(snapshot.summaries, snapshot.gatewayBaseUrl, protocolFor)
+    const selected = models.find((entry) => entry.id === model)
+      ?? (snapshot.memberModelAliases ? memberLiteLlmModel(models, model) : undefined)
+    if (!selected) {
+      const reason = !snapshot.summaries.some(provider => provider.status === "active") ? "gateway_provider_missing"
+        : !parseGatewayModelAlias(model) ? "gateway_model_unavailable"
+        : snapshot.summaries.some(provider => provider.authorizationRequests?.some(request => request.models?.some(entry => entry.id === model))) ? "gateway_authentication_required"
+        : await deps.missingModelReason?.(actor, snapshot.memberId, model) ?? "gateway_model_unavailable"
+      throw new CloudAgentGatewayAccessError(reason)
+    }
+    const apiKey = await deps.memberKey(actor, snapshot.memberId)
+    return { baseUrl: selected.baseUrl, apiKey, protocol: selected.protocol, ...(selected.id !== model ? { model: selected.id } : {}) }
   }
   return {
     async catalog(actor: CloudAgentGatewayActor): Promise<HeadlessModelCatalog> {
-      return cloudAgentGatewayCatalogProjection((await current(actor)).models)
+      const snapshot = await deps.snapshot(actor)
+      return cloudAgentGatewayCatalogProjection(projectCloudAgentGatewayModels(snapshot.summaries, snapshot.gatewayBaseUrl))
     },
-    async access(actor: CloudAgentGatewayActor, model: string): Promise<CloudAgentGatewayAccess> {
-      const snapshot = await current(actor)
-      const selected = snapshot.models.find((entry) => entry.id === model)
-        ?? (snapshot.memberModelAliases ? memberLiteLlmModel(snapshot.models, model) : undefined)
-      if (!selected) {
-        const reason = !snapshot.summaries.some(provider => provider.status === "active") ? "gateway_provider_missing"
-          : !parseGatewayModelAlias(model) ? "gateway_model_unavailable"
-          : snapshot.summaries.some(provider => provider.authorizationRequests?.some(request => request.models?.some(entry => entry.id === model))) ? "gateway_authentication_required"
-          : await deps.missingModelReason?.(actor, snapshot.memberId, model) ?? "gateway_model_unavailable"
-        throw new CloudAgentGatewayAccessError(reason)
-      }
-      const apiKey = await deps.memberKey(actor, snapshot.memberId)
-      return { baseUrl: selected.baseUrl, apiKey, protocol: selected.protocol, ...(selected.id !== model ? { model: selected.id } : {}) }
+    async catalogModels(actor: CloudAgentGatewayActor): Promise<CloudChatGatewayModel[]> {
+      const snapshot = await deps.snapshot(actor, { readOnly: true })
+      return projectGatewayModels(snapshot.summaries, snapshot.gatewayBaseUrl, cloudChatGatewayProtocol)
+    },
+    access(actor: CloudAgentGatewayActor, model: string): Promise<CloudAgentGatewayAccess> {
+      return accessModel(actor, model, cloudAgentGatewayProtocol)
+    },
+    cloudChatAccess(actor: CloudAgentGatewayActor, model: string): Promise<CloudChatGatewayAccess> {
+      return accessModel(actor, model, cloudChatGatewayProtocol)
     },
   }
 }
 
 const databaseDeps: CloudAgentGatewayDeps = {
-  async snapshot(actor) {
+  async snapshot(actor, options) {
     const [{ and, asc, eq, isNull }, { AuthUserTable, GatewayProviderTable, MemberTable, OrganizationTable }, { normalizeDenTypeId }, { db }, { env }, { gatewaySummary }, { scheduleLiteLlmProvisioning }, { isLiteLlmProviderId, isTrueFoundryProviderId }, { scheduleTrueFoundryProvisioning }] = await Promise.all([
       import("@openwork-ee/den-db/drizzle"), import("@openwork-ee/den-db/schema"), import("@openwork-ee/utils/typeid"),
       import("../db.js"), import("../env.js"), import("../llm/gateway-matrix.js"), import("../llm/litellm-issued.js"), import("@openwork-ee/gateway-catalog"),
@@ -125,14 +145,13 @@ const databaseDeps: CloudAgentGatewayDeps = {
     const summaries: CloudAgentGatewaySummary[] = []
     for (const provider of providers) {
       const summary = await gatewaySummary(provider, member.id, env.gatewayPublicBaseUrl, false)
-      if (isLiteLlmProviderId(provider.provider_id) && (summary.models.length || summary.authorizationRequests.length)) {
-        scheduleLiteLlmProvisioning(provider, member.id)
-      }
-      if (isTrueFoundryProviderId(provider.provider_id) && (summary.models.length || summary.authorizationRequests.length)) {
-        scheduleTrueFoundryProvisioning(provider, member.id)
+      if (!options?.readOnly && (summary.models.length || summary.authorizationRequests.length)) {
+        if (isLiteLlmProviderId(provider.provider_id)) scheduleLiteLlmProvisioning(provider, member.id)
+        if (isTrueFoundryProviderId(provider.provider_id)) scheduleTrueFoundryProvisioning(provider, member.id)
       }
       summaries.push(summary)
     }
+    if (options?.readOnly) return { memberId: member.id, gatewayBaseUrl: env.gatewayPublicBaseUrl, summaries }
     const { organizationFeatureEnabled } = await import("../features.js")
     const memberModelAliases = await organizationFeatureEnabled(organizationId, "workbotLitellmMemberModel", { userId })
     return { memberId: member.id, gatewayBaseUrl: env.gatewayPublicBaseUrl, summaries, memberModelAliases }
@@ -168,4 +187,6 @@ const databaseDeps: CloudAgentGatewayDeps = {
 
 const service = createCloudAgentGatewayModelService(databaseDeps)
 export const cloudAgentGatewayCatalog = service.catalog
+export const cloudAgentGatewayCatalogModels = service.catalogModels
 export const cloudAgentGatewayAccess = service.access
+export const cloudChatGatewayAccess = service.cloudChatAccess

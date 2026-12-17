@@ -4,6 +4,7 @@ import type { EnginePermissionRule } from "./managed-policy-rules.js";
 import { agentPermissionEngineV2Rules, type AgentPermissionRule, type EngineV2PermissionRule } from "./agent-permission-engine.js";
 import type { OrganizationMcpServers } from "./organization-mcp-names.js";
 import { nativeModelVariants } from "@openwork/types/cloud-model-fast";
+import { modelCompatibility as sharedModelCompatibility } from "@openwork/agent-rules/models/compatibility";
 import { gatewayBase } from "./gateway-quota.js";
 import { openworkAgentPermissionsV2PluginPath, openworkAutoRouteV2PluginPath, openworkContextV2PluginPath, openworkGatewayQuotaV2PluginPath, openworkMcpResultsV2PluginPath, openworkPrivateValuesV2PluginPath, openworkMcpReadinessV2PluginPath, openworkProviderFiltersV2PluginPath, openworkProviderKeysV2PluginPath, openworkProviderSyncV2PluginPath, openworkVisibleReasoningV2PluginPath } from "./openwork-extensions-plugin-path.js";
 import { DRIVE_UPLOAD_PERMISSION, GMAIL_DRAFT_PERMISSION, OUTLOOK_DRAFT_PERMISSION, SLACK_UPLOAD_PERMISSION } from "./extensions/cloud-upload-constants.js";
@@ -14,6 +15,7 @@ import { randomBytes } from "node:crypto";
 import { chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { appendEngineOutputTail, createEngineStartupLineReader } from "./engine-output.js";
+import { engineSpawnTimeoutMs } from "./engine-spawn-timeout.js";
 import { resolveOpencodeHistoryDatabase } from "./opencode-history.js";
 import { providerCredentialBrokerSource } from "./opencode-v2-provider-channel.js";
 import { MANAGED_OPENCODE_LOCK_CHECK_MS, managedOpencodeLock } from "./managed-opencode-lock.js";
@@ -189,28 +191,8 @@ export function engineListsModel(provider: OpencodeV2ProviderSpec, model: Openco
   return passesModelFilters(provider, model) && !isDeprecatedModel(model);
 }
 
-const OPENAI_COMPATIBLE_PACKAGE = "@opencode/ai/providers/openai-compatible";
-
-const THINKING_BLOCK_BINDING_PACKAGES = new Set([
-  "@opencode/ai/providers/anthropic",
-  "@opencode/ai/providers/google-vertex/messages",
-  "@opencode/ai/providers/amazon-bedrock",
-]);
-
 export function modelCompatibility(config: Record<string, unknown>, modelId: string, providerPackage: string): Record<string, unknown> | undefined {
-  const declared = isRecord(config.compatibility) && !Array.isArray(config.compatibility) ? config.compatibility : undefined;
-  const canonicalId = typeof config.canonical_model_id === "string" && config.canonical_model_id.trim()
-    ? config.canonical_model_id.trim() : undefined;
-  const upstreamId = canonicalId ?? (typeof config.id === "string" ? config.id : modelId);
-  const cacheModelId = typeof config.id === "string" ? config.id : modelId;
-  if (providerPackage === OPENAI_COMPATIBLE_PACKAGE && declared?.cacheFormat === undefined
-    && (/claude|anthropic/i.test(cacheModelId) || /claude|anthropic/i.test(modelId))) {
-    return { ...declared, cacheFormat: "anthropic" };
-  }
-  if (declared?.supportsThinkingBlockBinding !== undefined || !THINKING_BLOCK_BINDING_PACKAGES.has(providerPackage)) return declared;
-  const version = /(?:^|[./])claude-(?<family>[a-z]+)-(?<major>\d+)(?:[.-](?<minor>\d{1,2}))?(?:$|[-:@])/.exec(upstreamId.toLowerCase())?.groups;
-  if (!version || !(Number(version.major) > 5 || (Number(version.major) === 5 && Number(version.minor ?? 0) >= 1))) return declared;
-  return { ...declared, supportsThinkingBlockBinding: true };
+  return sharedModelCompatibility(config, modelId, providerPackage);
 }
 
 function isEngineV2PermissionRule(value: unknown): value is EngineV2PermissionRule {
@@ -346,7 +328,7 @@ export function renderOpencodeV2Config(input: {
   const managedSkills = Array.isArray(managed.skills) ? managed.skills.filter((entry): entry is string => typeof entry === "string") : [];
   const skillFolders = [...new Set([...input.skills, ...managedSkills])];
   const { $schema: _schema, providers: managedProviders, plugins: _plugins, permissions: _permissions, skills: _skills, ...managedRest } = managed;
-  const contextWrites = [DRIVE_UPLOAD_PERMISSION, "drive_pull_file", "drive_push_file", GMAIL_DRAFT_PERMISSION, OUTLOOK_DRAFT_PERMISSION, SLACK_UPLOAD_PERMISSION];
+  const contextWrites = [DRIVE_UPLOAD_PERMISSION, "drive_pull_file", "drive_push_file", GMAIL_DRAFT_PERMISSION, OUTLOOK_DRAFT_PERMISSION, SLACK_UPLOAD_PERMISSION, "read_audio", "read_video"];
   const permissions: EngineV2PermissionRule[] = [
     ...ENGINE_FEATURES_OPENWORK_REPLACES,
     ...(input.contextTools && input.contextPluginDirectory ? contextWrites.map(action => ({ action, resource: "*", effect: "ask" as const })) : []),
@@ -438,7 +420,7 @@ async function createManagedOpencodeV2ServerInner(
 ): Promise<ManagedOpencodeV2Server> {
   const hostname = options.hostname ?? "127.0.0.1";
   const port = options.port ?? 0;
-  const bootTimeoutMs = options.bootTimeoutMs ?? 60_000;
+  const bootTimeoutMs = options.bootTimeoutMs ?? engineSpawnTimeoutMs();
   const instanceRoot = options.instanceId ? join(options.rootDir, "instances", options.instanceId) : options.rootDir;
   const configDir = join(instanceRoot, "config");
   const providerSyncPluginDirectory = join(instanceRoot, "provider-sync-plugin");

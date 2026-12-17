@@ -16,6 +16,9 @@ export function newSessionDraftSlot(destination: NewSessionDestination): string 
 }
 
 export function newSessionDraftOwnerKey(scope: string | null | undefined, destination: NewSessionDestination) {
+  if (!destination.workspaceId && scope?.trim()) {
+    return JSON.stringify(["unassigned", scope, newSessionDraftSlot(destination)]);
+  }
   return sessionDraftScopeKey(scope, destination.workspaceId, newSessionDraftSlot(destination));
 }
 

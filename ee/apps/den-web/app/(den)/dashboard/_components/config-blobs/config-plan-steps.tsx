@@ -422,8 +422,13 @@ export function ReviewStep({ plan, decisions, editable, saving, onDecisions, con
 }) {
   const changed = plan.areas.filter((area) => area.items.some((item) => isDeletable(item, plan.mode) || !["unchanged", "untouched"].includes(item.op)));
   const quiet = plan.areas.filter((area) => !changed.includes(area));
+  const changesTeamAccess = changed.some((area) => area.items.some((item) =>
+    (area.area === "members.teams" && item.op === "delete") ||
+    (area.area === "members.people" && item.op === "update" && item.fields.some((field) => field.path === "teams" || field.path.startsWith("teams["))),
+  ));
   return (
     <div className="flex flex-col gap-8" data-testid="config-step-review">
+      {changesTeamAccess && !closed ? <p className="text-[13px] text-gray-600">This import changes team memberships.</p> : null}
       {changed.length === 0 ? <StepEmpty>Nothing in this file differs from what is here.</StepEmpty> : null}
       {changed.map((area) => (
         <ReviewArea
@@ -506,6 +511,7 @@ function ReviewArea({ plan, area, decisions, editable, saving, onDecisions, conf
   return (
     <section className="flex flex-col gap-3" aria-label={area.label} data-testid="config-review-area" data-area={area.area}>
       <h3 className="text-[14px] font-semibold text-gray-950">{area.label}</h3>
+      {!closed && area.reviewNote ? <p className="text-[13px] text-gray-600">{area.reviewNote}</p> : null}
       {loud.length === 0 && deletable.length === 0 ? <p className="text-[13px] text-gray-500">No changes.</p> : null}
       {loud.map((group) => (
         <div key={group.op} className="flex flex-col">
@@ -620,12 +626,13 @@ function ReviewItem({ item, overridden, onOverride, skipped, onSkip, renamedTo, 
   const destructive = item.flags.includes("destructive");
   const blocked = item.flags.includes("blocked");
   const collision = item.flags.includes("collision.unique") || renamedTo !== null;
-  const skippable = !closed && (skipped || blocked || drift || collision || item.flags.includes("ref_unresolved"));
+  const sharesWithEveryone = item.area === "members.automations" && item.op === "create" && item.fields.some((field) => field.path === "orgWide" && field.to === true);
+  const skippable = !closed && (skipped || blocked || drift || collision || sharesWithEveryone || item.flags.includes("ref_unresolved"));
   const tier = item.op === "create" ? null : matchTierLabel(item.matchedBy);
   const renamed = item.op === "rename" && item.target && item.blob && item.target.name !== item.blob.name;
   const irreversible = item.op === "skip" ? [] : item.irreversible ?? [];
   return (
-    <details className="group py-2" open={drift || destructive || blocked || collision || irreversible.length > 0} data-testid="config-review-item" data-op={item.op}>
+    <details className="group py-2" open={drift || destructive || blocked || collision || (!closed && sharesWithEveryone) || irreversible.length > 0} data-testid="config-review-item" data-op={item.op}>
       <summary className="flex min-h-8 cursor-pointer list-none items-center gap-2 text-[13px]">
         <ChevronRight className="size-3.5 shrink-0 text-gray-400 transition-transform duration-150 ease-out group-open:rotate-90" strokeWidth={1.5} aria-hidden="true" />
         <span className="min-w-0 truncate font-medium text-gray-900">
@@ -644,7 +651,11 @@ function ReviewItem({ item, overridden, onOverride, skipped, onSkip, renamedTo, 
       </summary>
       <div className="flex flex-col gap-2 pb-1 pl-5 pt-2">
         {item.fields.length > 0 ? <FieldDiff fields={item.fields} threeWay={drift} closed={closed} /> : item.op === "create" ? <p className="text-[12px] text-gray-500">New item.</p> : null}
-        {item.reasons && item.reasons.length > 0 ? <p className={`text-[12px] ${blocked ? "text-red-700" : "text-gray-500"}`}>{item.reasons.join(". ")}</p> : null}
+        {item.reasons && item.reasons.length > 0 ? (
+          <div className={`flex flex-col gap-1 text-[12px] ${blocked ? "text-red-700" : "text-gray-500"}`}>
+            {[...new Set(item.reasons.map((reason) => reason.replace(/^warning:\s*/i, "")))].map((reason) => <p key={reason}>{reason}</p>)}
+          </div>
+        ) : null}
         {irreversible.length > 0 ? (
           <div className="text-[12px] text-gray-700" data-testid="config-review-irreversible">
             <p className="font-medium text-gray-900">{closed ? "Restoring the previous config can't undo:" : "Applying this can't be undone by restoring the previous config:"}</p>

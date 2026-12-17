@@ -1,6 +1,6 @@
 import { z } from "zod"
 import { gatewaySpendCoverage, type GatewaySpendCoverage, type GatewayUsageResponse } from "@openwork/types/den/gateway-usage"
-import type { GatewayUsageBucket, GatewayUsageStatus } from "./gateway-usage-limits"
+import { gatewayExternalBudgetSchema, type GatewayUsageBucket, type GatewayUsageStatus } from "@openwork/types/den/gateway-usage-limits"
 
 /**
  * A member's own AI Gateway usage (`GET /v1/gateway/usage/me`): the same daily
@@ -87,6 +87,8 @@ export const gatewayMemberUsageResponseSchema = z.object({
   usage: gatewayMemberUsageReportSchema,
   tokenMix: z.array(gatewayMemberTokenMixSchema),
   models: z.array(gatewayMemberModelSchema),
+  providerManagedBudgets: z.array(z.object({ id: z.string().min(1), name: z.string().min(1) })).optional(),
+  externalBudgets: z.array(gatewayExternalBudgetSchema).optional(),
 })
 export type GatewayMemberUsageResponse = z.infer<typeof gatewayMemberUsageResponseSchema>
 
@@ -314,12 +316,13 @@ export type GatewayUsageLimitGroup = {
 
 /**
  * The member's limits as separate items: the default limit when one is set,
- * then one item per provider limit. Empty means no limit at all.
+ * then active local provider limits. External coverage is reported separately.
  */
-export function gatewayUsageLimitGroups(status: Pick<GatewayUsageStatus, "buckets" | "providers">): GatewayUsageLimitGroup[] {
+export function gatewayUsageLimitGroups(status: Pick<GatewayUsageStatus, "buckets" | "providers" | "externalBudgets">): GatewayUsageLimitGroup[] {
+  const excluded = new Set(status.externalBudgets?.filter((budget) => !budget.partial).map(({ providerId }) => providerId))
   return [
     ...(status.buckets.length ? [{ key: "default", providerName: null, buckets: status.buckets }] : []),
-    ...(status.providers ?? []).filter((provider) => provider.buckets.length)
+    ...(status.providers ?? []).filter((provider) => provider.buckets.length && !excluded.has(provider.providerId))
       .map((provider) => ({ key: provider.providerId, providerName: provider.providerName, buckets: provider.buckets })),
   ]
 }

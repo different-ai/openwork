@@ -55,7 +55,11 @@ function buildPath(template: string, values: Record<string, unknown>) {
     if (value === null || value === undefined) {
       throw new Error(`Missing path parameter: ${key}`)
     }
-    return encodeURIComponent(String(value))
+    const segment = String(value)
+    if (!segment || segment === "." || segment === ".." || segment.includes("/") || segment.includes("\\")) {
+      throw new Error(`Invalid path parameter: ${key}`)
+    }
+    return encodeURIComponent(segment)
   })
 }
 
@@ -67,7 +71,11 @@ function buildInternalRequest(input: {
   runAgentId?: string | null
 }) {
   const path = buildPath(input.operation.path, input.toolInput.path ?? {})
-  const url = new URL(path, "http://den-api.local")
+  const origin = "http://den-api.local"
+  const url = new URL(path, origin)
+  if (url.origin !== origin || url.pathname !== path) {
+    throw new Error("Invalid internal operation path")
+  }
 
   for (const [key, value] of Object.entries(input.toolInput.query ?? {})) {
     const encoded = encodeQueryValue(value)

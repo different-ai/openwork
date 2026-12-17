@@ -49,7 +49,7 @@ export function buildOpenAdditionalPaneAction(onSelect: () => void): MenuAction 
   };
 }
 
-export function buildSessionMenuActions(options: GroupActionsOptions & {
+export function buildSessionMenuActions(options: (GroupActionsOptions | { groups: null }) & {
   isPinned: boolean;
   isArchived: boolean;
   onTogglePin: () => void;
@@ -89,7 +89,7 @@ export function buildSessionMenuActions(options: GroupActionsOptions & {
   if (options.onRename) actions.push({
     type: "item", id: "rename", label: t("workspace_list.rename_session"), icon: <Pencil className="size-4" />, onSelect: options.onRename,
   });
-  actions.push({
+  if (options.groups !== null) actions.push({
     type: "item", id: "move-to-group", label: t("session_management.move_to_group"), icon: <Tag className="size-4" />,
     submenu: buildSessionGroupActions(options), submenuClassName: { dropdown: "w-52" },
   });

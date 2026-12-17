@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { featureAnalytics } from "@/app/lib/analytics";
 import { useNavigate } from "react-router";
 import { AppActionsMenu, getAppUpdatePrompt } from "./app-actions-menu";
@@ -14,6 +14,7 @@ import type { DashboardLaunchEndpoint } from "../dashboard/mcp-app-tile";
 import { loadSavedAppForDisplay, viewerLocalDate } from "./live-generated-app-model";
 import { LiveGeneratedApp, isLiveGeneratedApp, useViewerDay } from "./live-generated-app";
 import { GeneratedAppPreview } from "./generated-app-preview";
+import { ArtifactWindow } from "@/react-app/shell/artifact-window";
 import { DashboardConnectionCard } from "../dashboard/dashboard-connection-card";
 import { connectionCardPayloadFromChatToolResult } from "@/components/tools/error-attribution";
 
@@ -82,10 +83,10 @@ export function AppArtifact({ appId, revisionId, receiptId, onClose, onAsk, fall
   if (!client || !orgId) return <p className="p-6 text-sm text-muted-foreground">Sign in to open this artifact.</p>;
   if (query.isPending) return <p className="flex items-center gap-2 p-6 text-sm" role="status"><Loader2 className="size-4 animate-spin" />Preparing artifact preview…</p>;
   if (!app) return <div className="space-y-3 p-6"><p role="alert" className="text-sm">{query.error instanceof Error ? query.error.message : "This artifact could not be opened."}</p><Button variant="outline" onClick={() => void query.refetch()}>Try again</Button></div>;
-  return <section ref={recordOpenedApp} className="flex h-full min-h-0 flex-col bg-background" aria-label={`${app.view.title} app`}>
+  const renderPreview = (popOutControl: ReactNode, floating: boolean) => <section ref={recordOpenedApp} className="flex min-h-0 flex-1 flex-col bg-background" aria-label={`${app.view.title} app`}>
     <header className="flex items-center gap-2 border-b px-4 py-3" data-app-header>
       <div className="min-w-0 flex-1">
-        <h2 className="truncate text-sm font-medium" title={app.view.title}>{app.view.title}</h2>
+        {floating ? null : <h2 className="truncate text-sm font-medium" title={app.view.title}>{app.view.title}</h2>}
         <p className="mt-0.5 flex items-center gap-1 text-xs text-muted-foreground whitespace-nowrap">
           {saved ? <><Check className="size-3 shrink-0" />Saved artifact</> : app.view.activeRevisionId ? "Unsaved changes" : "Artifact draft"}
         </p>
@@ -98,7 +99,8 @@ export function AppArtifact({ appId, revisionId, receiptId, onClose, onAsk, fall
           busy={asking} onUpdate={onUpdate} onDeleted={onClose ?? (() => navigate("/dashboard"))}
           onRun={onAsk && saved ? () => void ask(`Run my saved artifact “${app.view.title}” with fresh data and show the new results in the saved artifact.`) : undefined}
           onEdit={onAsk ? () => void ask(`Help me improve my saved artifact “${app.view.title}”. Read its existing source, ask what I want to change, and show a draft preview for me to save.`) : undefined} />
-        {onClose ? <Button variant="ghost" size="icon-sm" className="text-muted-foreground" onClick={onClose} aria-label="Close artifact"><X className="size-4" /></Button> : null}
+        {popOutControl}
+        {onClose && !floating ? <Button variant="ghost" size="icon-sm" className="text-muted-foreground" onClick={onClose} aria-label="Close artifact"><X className="size-4" /></Button> : null}
       </div>
     </header>
     <div className="min-h-0 flex-1 space-y-4 overflow-auto p-4">
@@ -127,4 +129,7 @@ export function AppArtifact({ appId, revisionId, receiptId, onClose, onAsk, fall
       </DialogContent>
     </Dialog>
   </section>;
+  return <ArtifactWindow title={app.view.title} artifactKey={JSON.stringify([appId, revisionId, receiptId])}>
+    {renderPreview}
+  </ArtifactWindow>;
 }

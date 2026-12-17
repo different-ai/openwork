@@ -1,0 +1,54 @@
+---
+title: "Roll out self-hosted OpenWork in phases"
+description: "Deploy core self-hosted OpenWork with AI Gateway and Enterprise Desktop first, then expand to Workbot, Cloud Automations, and self-hosted sandboxes."
+---
+
+Roll out self-hosted OpenWork in phases: start with the proven core control plane and Enterprise Desktop in Phase 1, then expand to browser chat, Cloud Automations, and server-side sandboxes as your team grows.
+
+## Choose your deployment target
+
+Pick the target that fits your infrastructure and the phases you plan to run:
+
+| Target | Phase 1 (core Den, AI Gateway, Desktop) | Later phases (Workbot, Automations, sandboxes) | Guide |
+| --- | --- | --- | --- |
+| **Kubernetes with Helm** (recommended) | Production path (`openwork-ee` OCI chart on EKS, AKS, or GKE) | Supported opt-in for Workbot and Cloud Automations; self-hosted sandboxes available behind feature flags | [Deploy to your cloud](/self-host/deploy-to-your-cloud/overview) |
+| **AWS ECS Fargate Terraform (beta)** | Core Den and optional AI Gateway | Runner, Workbot, and Slack are experimental for direct Terraform installs | [Deploy on AWS](/self-host/deploy-to-your-cloud/aws) |
+| **Managed Installer (Deployments, by request)** | Customer-approved install in your AWS account (or Google Cloud project) launched from OpenWork Cloud | On AWS, **Add gateway runtime** adds AI Gateway, runner, Workbot, and Cloud Automations (cannot be removed once added) | [Install from OpenWork Cloud](/self-host/deploy-to-your-cloud/managed-installer) |
+
+The beta Google Cloud Run and Azure Container Apps Terraform modules cover core Den (and optional AI Gateway) without Kubernetes or Workbot.
+
+## Phase 1: Core control plane, AI Gateway, and Enterprise Desktop
+
+Phase 1 is the standard self-serve foundation. Deploy Den web (which serves the **OpenWork dashboard** for sign-in, organization settings, connectors, and AI Gateway management), Den API, managed MySQL, AI Gateway, and SSO/SCIM, then connect the Enterprise desktop app.
+
+1. **Deploy the core control plane.** Follow [Deploy to your cloud](/self-host/deploy-to-your-cloud/overview) to provision managed MySQL, Den API, and Den web over trusted HTTPS.
+2. **Create the first administrator.** Complete the one-time private setup flow in [Create the first administrator](/self-host/deploy-to-your-cloud/first-administrator) while keeping public signup disabled.
+3. **Enable AI Gateway and add a provider.** Follow [Enable OpenWork Gateway](/self-host/gateway), add at least one AI provider in **AI Gateway › AI Providers**, and grant model access to a test member. If you plan to add Workbot later, check [AI Gateway provider support](/ai-gateway/provider-support).
+4. **Configure SSO and provisioning.** Connect your identity provider using [SSO and SCIM](/cloud/auth-and-security).
+5. **Roll out Enterprise Desktop.** Distribute the Enterprise binary and optional `desktop-bootstrap.json` using [Enterprise desktop deployment](/start-here/enterprise-desktop-deployment). Members use the desktop app for local files, skills, scripts, document workflows, and connected MCP tools.
+
+### Phase 1 verification checkpoint
+
+Confirm all three checks before expanding to later phases:
+
+- The OpenWork dashboard (`Den web` `/api/ready`) and Den API (`/ready`) return healthy readiness responses over trusted HTTPS (see [Diagnostics](/self-host/diagnostics)).
+- A non-admin test member signs in through your organization's SSO provider.
+- That member signs in on the Enterprise desktop app, sees their granted models and connectors, and completes one model request and one connected MCP tool call.
+
+## Phase 2: Browser chat and Cloud Automations
+
+Once Phase 1 is stable on Kubernetes (published releases newer than `v0.18.73`), you can add the private headless runner and **Workbot** so members can chat in the browser and run scheduled Cloud Automations using their connected accounts and AI Gateway grants:
+
+- Follow [Set up Workbot on Kubernetes](/self-host/workbot-kubernetes) for storage, Secret, dedicated HTTPS hostname, streaming, and member verification details.
+- Follow [Run an Automation on your self-hosted runner](/start-here/do-work-with-it/automations#run-an-automation-on-your-self-hosted-runner) to enable Cloud Automations (which can also run on the headless runner without enabling browser Workbot).
+
+OpenWork Web is offered on OpenWork Cloud only and is not supported on self-hosted installations. Use Workbot for browser chat on self-hosted infrastructure.
+
+## Phase 3 and beyond: Sandboxes and custom infrastructure
+
+OpenWork is designed to meet teams on their own infrastructure, model gateways, and sandbox providers. As your rollout expands beyond core desktop and Workbot workflows:
+
+- **Self-hosted sandboxes:** To run server-side computers for Workbot, personal agents, Slack, or Cloud Automations on your own server (opt-in behind feature flags), see [Run sandboxes on your own server](/self-host/sandbox-link).
+- **Slack assistant:** To bring OpenWork into Slack channels and DMs using your headless runner, see [OpenWork in Slack](/slack/overview).
+
+Because later phases depend on your network boundary, sandbox provider, and compliance requirements, [talk to our team](/cloud/enterprise) to scope the architecture and rollout plan that fits your environment.

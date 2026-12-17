@@ -44,6 +44,7 @@ type GithubRepositorySummary = {
 export type GithubRepositoryTreeEntry = {
   id: string
   kind: "blob" | "tree"
+  mode?: string | null
   path: string
   sha: string | null
   size: number | null
@@ -587,6 +588,35 @@ export async function getGithubRepositoryTextFile(input: {
   return Buffer.from(response.body.content.replace(/\n/g, ""), "base64").toString("utf8")
 }
 
+export async function getGithubRepositoryBlobBytes(input: {
+  config: GithubConnectorAppConfig
+  fetchFn?: GithubFetch
+  installationId: number
+  organizationId: string
+  repositoryFullName: string
+  sha: string
+}): Promise<Uint8Array> {
+  const repositoryParts = splitRepositoryFullName(input.repositoryFullName)
+  if (!repositoryParts || !/^[0-9a-f]{40,64}$/i.test(input.sha)) {
+    throw new GithubConnectorRequestError("GitHub repository or file reference is invalid.", 400)
+  }
+
+  const token = await getGithubInstallationAccessToken(input)
+  const response = await requestGithubJson<{ content?: string; encoding?: string }>({
+    fetchFn: input.fetchFn,
+    headers: {
+      Authorization: `Bearer ${token}`,
+    },
+    path: `/repos/${encodeURIComponent(repositoryParts.owner)}/${encodeURIComponent(repositoryParts.repo)}/git/blobs/${encodeURIComponent(input.sha)}`,
+  })
+
+  if (response.body.encoding !== "base64" || typeof response.body.content !== "string") {
+    throw new GithubConnectorRequestError("GitHub file response was incomplete.", 502, response.body)
+  }
+
+  return new Uint8Array(Buffer.from(response.body.content.replace(/\n/g, ""), "base64"))
+}
+
 export type GithubImportFilePlan = {
   lastSeenSourceRevisionRef: string | null
   path: string
@@ -696,6 +726,7 @@ export async function getGithubRepositoryTree(input: {
   const treeResponse = await requestGithubJson<{
     truncated?: boolean
     tree?: Array<{
+      mode?: string
       path?: string
       sha?: string
       size?: number
@@ -718,6 +749,7 @@ export async function getGithubRepositoryTree(input: {
         return [{
           id: path,
           kind,
+          ...(typeof entry.mode === "string" ? { mode: entry.mode } : {}),
           path,
           sha: typeof entry.sha === "string" ? entry.sha : null,
           size: typeof entry.size === "number" ? entry.size : null,

@@ -82,6 +82,9 @@ test("chooses shared folders with their access, passes through refusals and expl
     const binding = await service.binding(root, "chat");
     if (!binding) throw new Error("Missing personal-computer binding");
     expect(binding).toMatchObject({ folder: "/notes", kind: "member_machine", provider: "openwork_desktop" });
+    const command = "git push origin main";
+    expect(service.permissions(binding, "shell", { command, background: true }).requests)
+      .toEqual(service.permissions(binding, "shell", { command }).requests);
     const { bindingId } = service.permissions(binding, "read", { path: "a.txt" });
     const signal = new AbortController().signal;
     expect((await service.execute(root, "chat", bindingId, "read", { path: "a.txt" }, signal)).content).toEqual([{ type: "text", text: "read notes" }]);

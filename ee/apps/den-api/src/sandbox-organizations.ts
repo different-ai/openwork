@@ -18,6 +18,7 @@ import {
   type SandboxModelOptions,
   type SandboxState,
 } from "@openwork/types/den/sandbox-organizations"
+import { isBillingPlanTier } from "@openwork/types/den/billing-plans"
 import { customAlphabet } from "nanoid"
 import { externalMcpOAuthConfigurationDefaults } from "./capability-sources/external-mcp-auth-policy.js"
 import { createExternalMcpConnection } from "./capability-sources/external-mcp-connections.js"
@@ -73,8 +74,8 @@ const ROLES_BELOW_JOIN_ROLE: Record<SandboxJoinRole, string[]> = {
 }
 
 function readPlanTier(metadata: unknown): NonNullable<Sandbox["planTier"]> {
-  const plan = metadataRecord(metadataRecord(metadata).plan)
-  return plan.tier === "team" || plan.tier === "enterprise" ? plan.tier : "free"
+  const tier = metadataRecord(metadataRecord(metadata).plan).tier
+  return isBillingPlanTier(tier) ? tier : "free"
 }
 
 async function setSandboxPlan(organizationId: DenTypeId<"organization">, memberLimit: number, expiresAt: Date) {

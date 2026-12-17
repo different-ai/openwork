@@ -2,7 +2,7 @@ import { and, asc, eq, inArray, isNull, or } from "@openwork-ee/den-db/drizzle"
 import { ComputerGrantTable, RemoteDeviceTable } from "@openwork-ee/den-db/schema"
 import { isDenTypeId, type DenTypeId } from "@openwork-ee/utils/typeid"
 import type { ComputerSourceAccess } from "@openwork/types/den/computer-inventory"
-import { COMPUTER_OWNER_WHOLE_VM_SOURCE_KEY } from "@openwork/types/den/computers"
+import { CLOUD_CHAT_SOURCE_ID, COMPUTER_OWNER_WHOLE_VM_SOURCE_KEY } from "@openwork/types/den/computers"
 import { db } from "../db.js"
 import { recordRemoteDeviceEvent, type RemoteDeviceDatabase } from "../remote-device-events.js"
 import type { RemoteDeviceActor } from "../remote-devices.js"
@@ -36,7 +36,7 @@ function groupSourceGrants(grants: Grant[]): Grant[] {
 export async function sourceViews(database: RemoteDeviceDatabase, viewer: Viewer, ownerName: string | null, rawGrants: Grant[]): Promise<ComputerSourceAccess[]> {
   const { organizationId, memberId } = viewer.actor
   const grants = groupSourceGrants(rawGrants)
-  const ids = grants.flatMap(({ sourceKey }) => isDenTypeId("remoteDevice", sourceKey) ? [sourceKey] : [])
+  const ids = grants.flatMap(({ sourceKey }) => sourceKey !== CLOUD_CHAT_SOURCE_ID && isDenTypeId("remoteDevice", sourceKey) ? [sourceKey] : [])
   const revokerIds = [...new Set(grants.flatMap(({ revokedAt, revokedByMemberId }) => revokedAt && revokedByMemberId ? [revokedByMemberId] : []))]
   const d = RemoteDeviceTable
   const rows = ids.length ? await database.select({ id: d.id, label: d.label }).from(d).where(and(
@@ -47,8 +47,9 @@ export async function sourceViews(database: RemoteDeviceDatabase, viewer: Viewer
   const revokers = await computerMemberNames(database, organizationId, revokerIds)
   return grants.map(({ sourceKey, folders, writableFolders, revokedAt, revokedByMemberId }) => {
     const whole = sourceKey === COMPUTER_OWNER_WHOLE_VM_SOURCE_KEY
-    const label = sourceKey === "workbot" ? "Workbot" : whole || sourceKey === "owner"
-      ? ownerName ? `${ownerName}'s OpenWork apps` : "The owner's OpenWork apps"
+    const label = sourceKey === CLOUD_CHAT_SOURCE_ID ? "Cloud chats"
+      : sourceKey === "workbot" ? "Workbot"
+      : whole || sourceKey === "owner" ? ownerName ? `${ownerName}'s OpenWork apps` : "The owner's OpenWork apps"
       : names.get(sourceKey) ?? "A removed computer"
     const revokedBy = revokedAt && revokedByMemberId ? revokers.get(revokedByMemberId) ?? null : null
     return { key: sourceKey, label, scope: whole ? "whole_computer" : "sandbox", folders, writableFolders: writableFolders ?? [], revokedAt: revokedAt?.toISOString() ?? null, revokedBy }

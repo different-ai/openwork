@@ -171,7 +171,7 @@ describe("message Copy", () => {
     expect(write).toHaveBeenCalledTimes(enabled ? 1 : 0);
     expect(plainWrites).toEqual(enabled ? [] : [r.markdown]);
     expect(recorded).toHaveBeenCalledTimes(enabled ? 1 : 0);
-    expect(host.querySelector('[aria-label="Copy message"] svg')).not.toBeNull();
+    expect(host.querySelector('[aria-label="Copy message"]')?.textContent).toBe("Copied");
   });
   test("real button falls back cleanly and skips rich telemetry when rendered DOM disappears or ClipboardItem rejects", async () => {
     const recorded = mock(() => {});

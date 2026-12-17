@@ -9,6 +9,7 @@ import { MessageListProvider } from "../src/components/chat/message-list-provide
 import { RemoteThreadRunLine } from "../src/components/chat/remote-thread-run-line"
 import { rowQuestionOptions } from "../src/lib/remote-session-answers"
 import type { RemoteThreadStart } from "../src/lib/remote-session-thread"
+import { PermissionApprovalPanel } from "../src/react-app/domains/session/chat/permission-approval-modal"
 import { answerRemoteThread } from "../src/react-app/domains/session/remote-threads/remote-thread-actions"
 import { RemoteThreadAnswerCard, RemoteThreadAnswerSlot } from "../src/react-app/domains/session/remote-threads/remote-thread-answer-card"
 import { beginRemoteAnswer, settleRemoteAnswer, useRemoteThreadStore, type RemoteThreadEntry } from "../src/react-app/domains/session/remote-threads/remote-thread-store"
@@ -88,6 +89,17 @@ function Slot({ pagePending }: { pagePending?: RemoteSessionPending }) {
   return <RemoteThreadAnswerSlot entry={entry} conversation={{ view: remoteThreadView(start, entry, Date.now()), page }} />
 }
 
+function CloudSlot({ pending, pendingDetail = pending, attempt }: {
+  pending: Extract<RemoteSessionPending, { kind: "permission" }>
+  pendingDetail?: RemoteSessionPending
+  attempt?: RemoteThreadEntry["answerAttempt"]
+}) {
+  const cloudStart: RemoteThreadStart = { ...start, target: "cloud", cloudChat: true }
+  const entry: RemoteThreadEntry = { ...current(), start: cloudStart, answerAttempt: attempt,
+    status: { ...permissionStatus, target: "cloud", pending, pendingDetail } }
+  return <RemoteThreadAnswerSlot entry={entry} conversation={{ view: remoteThreadView(cloudStart, entry, Date.now()), page: null }} />
+}
+
 function Row() {
   return <MessageListProvider workspaceId="workspace-1" sessionId="session-1"
     showThinking={false} developerMode={false} displaySuggestions={false} providerConnectedCount={1}
@@ -118,13 +130,13 @@ test("choosing and submitting from the question panel shares an immediate receip
     expect(form.textContent).toContain(question.questions[0]!.question)
     expect(container.textContent).toContain("Question from Studio Mac")
     expect(container.querySelector("a")).toBeNull()
-    expect(button(form, "Submit").disabled).toBe(true)
+    expect(button(form, "Send").disabled).toBe(true)
     const main = button(form, "main")
     await act(async () => { main.click() })
     expect(main.getAttribute("aria-checked")).toBe("true")
     expect(send).toHaveBeenCalledTimes(0)
     const rowButton = container.querySelector<HTMLButtonElement>("[data-remote-thread-answer-option=dev]")!
-    await act(async () => { button(form, "Submit").click(); rowButton.click() })
+    await act(async () => { button(form, "Send").click(); rowButton.click() })
     expect(send).toHaveBeenCalledTimes(1)
     expect(current().answerAttempt).toMatchObject({ phase: "sending", answer })
     expect(receipt(container, question.requestId)?.textContent).toBe("You answered: main")
@@ -174,6 +186,178 @@ test("double click and ⌘Enter + click send a permission only once", async () =
     expect(send).toHaveBeenCalledTimes(1)
     expect(receipt(container, permission.requestId)?.textContent).toBe("Allowed once")
     await act(async () => { reply.resolve({ state: "answered" }) })
+  })
+})
+
+test("Cloud connector action inputs are available as plain text via a keyboard-focusable disclosure", async () => {
+  seed(permissionStatus)
+  const payload = '{"id":"demo","fields":["<img src=x>",{"nested":"long output"}]}'
+  const pending = { ...permission, title: "Openwork cloud connector", detail: `Read connected account: get_issue\n${payload}`, command: undefined }
+  await render(<CloudSlot pending={pending} />, async (container) => {
+    const card = container.querySelector('[data-cloud-approval="pending"]')!
+    const details = button(card, "Request details")
+    expect(card.textContent).toContain("Read from a connected account: get issue?")
+    expect(card.textContent).not.toContain(payload)
+    expect(details.getAttribute("aria-expanded")).toBe("false")
+    details.focus()
+    expect(document.activeElement).toBe(details)
+    await act(async () => { details.click() })
+    expect(details.getAttribute("aria-expanded")).toBe("true")
+    expect(card.querySelector("dl")?.textContent).toContain(payload)
+    expect(card.querySelector("img")).toBeNull()
+    expect(card.querySelector("a")).toBeNull()
+  })
+})
+
+test("native Google Calendar and Gmail reads show exact inputs and submit a one-time decision", async () => {
+  const cases = [
+    ["getCapabilitiesGoogleWorkspaceCalendarEvents", { timeMin: "2026-12-01T00:00:00Z", timeMax: "2026-12-02T00:00:00Z" }],
+    ["getCapabilitiesGoogleWorkspaceGmailMessages", { q: "is:unread", maxResults: 5 }],
+  ] as const
+  for (const [operation, args] of cases) {
+    seed(permissionStatus)
+    const capability = `native:google-workspace:${operation}`
+    const payload = JSON.stringify(args)
+    const pending = { ...permission, title: "Openwork cloud connector", detail: `Read from a connected account: ${capability}\nArguments: ${payload}`, command: undefined }
+    await render(<CloudSlot pending={pending} />, async (container) => {
+      expect(container.textContent).toContain("Read from a connected account:")
+      expect(container.textContent).not.toContain(capability)
+      await act(async () => { button(container, "Request details").click() })
+      expect([...container.querySelectorAll("dd")].map(node => node.textContent)).toEqual([capability, payload])
+      const { send } = transport(async () => ({ state: "answered" }))
+      await act(async () => { button(container, "Allow once").click() })
+      expect(send).toHaveBeenCalledTimes(1)
+      expect(current().answerAttempt?.answer).toEqual({ kind: "permission", requestId: pending.requestId, decision: "once" })
+    })
+    mock.restore()
+  }
+})
+
+test("a connector invocation names the action, distinguishes writes, and shows the full account reference and arguments", async () => {
+  seed(permissionStatus)
+  const capability = "mcp:emc_unit:create_issue"
+  const payload = JSON.stringify({ title: "Test fixture", description: "First line\nSecond line", tags: ["demo"] })
+  const pending = { ...permission, title: "Openwork cloud connector", detail: `Run a connector action that may change your connected account: ${capability}\nArguments: ${payload}`, command: undefined }
+  await render(<CloudSlot pending={pending} />, async (container) => {
+    expect(container.textContent).toContain("Run “create issue” in a connected account? It may change data and can’t be undone here.")
+    expect(container.textContent).not.toContain(capability)
+    await act(async () => { button(container, "Request details").click() })
+    expect([...container.querySelectorAll("dd")].map(node => node.textContent)).toEqual([capability, payload])
+    expect(button(container, "Allow once").disabled).toBe(false)
+  })
+})
+
+test("a standalone Cloud search names its query and never presents persistent approval", async () => {
+  seed(permissionStatus)
+  const pending = { ...permission, title: "Openwork cloud connector", detail: 'Search connected accounts: "open issues"', command: undefined }
+  await render(<CloudSlot pending={pending} />, (container) => {
+    expect(container.textContent).toContain("Search available connector actions for “open issues”?")
+    expect(button(container, "Allow once").disabled).toBe(false)
+    expect(container.textContent).not.toContain("Always allow")
+  })
+})
+
+test("a Cloud Computer shell request names the target and shows the complete command when expanded", async () => {
+  seed(permissionStatus)
+  const command = "ls -la\nwc -l notes.txt"
+  const pending = { ...permission, title: "Shell", detail: "Studio Mac: /shared/projects", command }
+  await render(<CloudSlot pending={pending} />, async (container) => {
+    const card = container.querySelector('[data-cloud-approval="pending"]')!
+    expect(card.textContent).toContain("Run a shell command in projects on Studio Mac? It can change files.")
+    expect(card.textContent).not.toContain(command)
+    await act(async () => { button(card, "Request details").click() })
+    expect([...card.querySelectorAll("dd")].map(node => node.textContent)).toEqual(["Studio Mac", "/shared/projects", command])
+    const allow = button(card, "Allow once")
+    const { send } = transport(async () => ({ state: "answered" }))
+    await act(async () => {
+      key(allow, { key: "Enter", metaKey: true })
+      expect(send).toHaveBeenCalledTimes(0)
+      allow.click()
+      allow.click()
+    })
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(current().answerAttempt?.answer).toEqual({ kind: "permission", requestId: pending.requestId, decision: "once" })
+  })
+})
+
+test("actual Computer worker requests survive projection and show every argument on the consent card", async () => {
+  mock.module("@opencode/plugin", () => ({ Plugin: { define: <T,>(value: T) => value } }))
+  const { computerPlugin } = await import("../../../ee/apps/headless-runner/cloud-chats/tools.mjs")
+  const { permissionPending } = await import("../../../packages/headless-threads/src/pending")
+  const path = "/shared/notes.txt"
+  const cases = [
+    { tool: "shell", input: { cwd: "/shared", command: "  ls\nwc -l notes.txt  ", timeoutMs: 123 }, summary: "Run a shell command", details: ["/shared", "  ls\nwc -l notes.txt  ", "123"] },
+    { tool: "read", input: { path, offset: 2, limit: 5 }, summary: "Let the agent read notes.txt", details: [path, "2", "5"] },
+    { tool: "write", input: { path, content: "First line\nSecond line" }, summary: "Write notes.txt", details: [path, "First line\nSecond line"] },
+    { tool: "edit", input: { path, oldString: "alpha", newString: "", replaceAll: false }, summary: "Replace text in notes.txt", details: [path, "alpha", "Empty text", "No"] },
+    { tool: "glob", input: { path: "/shared", pattern: "*.txt", hidden: true, limit: 17 }, summary: "Let the agent find matching file names", details: ["/shared", "*.txt", "Yes", "17"] },
+    { tool: "grep", input: { path: "/shared", pattern: "needle", literal: true, include: "*.txt", caseSensitive: false, limit: 19 }, summary: "Let the agent search file contents", details: ["/shared", "needle", "Yes", "*.txt", "No", "19"] },
+  ]
+  type Tool = { name: string; execute: (input: object, context: object) => Promise<unknown> }
+  const tools = new Map<string, Tool>()
+  const approvals: RemoteSessionPending[] = []
+  const computer = "Desk: /shared machine"
+  const binding = { computerId: "cmp_unit", revision: "rev_unit", label: computer }
+  await computerPlugin({
+    get: async () => binding,
+    target: async () => ({ binding, adopted: false }),
+    approval: async () => "ask",
+    run: async () => "done",
+  }).setup({
+    session: { hook() {}, get: async () => ({ id: "ses_unit" }) },
+    permission: { hook() {}, assert(request: object) {
+      const pending = permissionPending({ id: permission.requestId, ...request })
+      if (pending) approvals.push(pending)
+    } },
+    tool: { transform(callback: (editor: { list: () => Tool[]; add: (tool: Tool) => void }) => void) {
+      callback({ list: () => [], add: tool => tools.set(tool.name, tool) })
+    } },
+  })
+  const context = { sessionID: "ses_unit", messageID: "msg_unit", id: "call_unit", agent: "build", signal: new AbortController().signal }
+  for (const { tool, input, summary, details } of cases) {
+    await tools.get(tool)!.execute(input, context)
+    const pending = approvals.shift()
+    if (pending?.kind !== "permission") throw new Error(`Missing projected approval for ${tool}`)
+    seed(permissionStatus)
+    await render(<CloudSlot pending={pending} />, async (container) => {
+      expect(container.textContent).toContain(summary)
+      expect(container.textContent).toContain(computer)
+      await act(async () => { button(container, "Request details").click() })
+      expect([...container.querySelectorAll("dd")].map(node => node.textContent)).toEqual([computer, ...details])
+      expect(button(container, "Allow once").disabled).toBe(false)
+    })
+  }
+})
+
+test("an existing local Computer read still shows its exact shared path and allows once", async () => {
+  seed(permissionStatus)
+  const path = "/shared/projects/notes.txt"
+  await render(<CloudSlot pending={{ ...permission, title: "Read files", detail: `Studio Mac: ${path}`, command: undefined }} />, async (container) => {
+    expect(container.textContent).toContain("Let the agent read notes.txt on Studio Mac?")
+    await act(async () => { button(container, "Request details").click() })
+    expect([...container.querySelectorAll("dd")].map(node => node.textContent)).toEqual(["Studio Mac", path])
+    expect(button(container, "Allow once").disabled).toBe(false)
+  })
+})
+
+test("Cloud approval hides Allow once when the active scope cannot be inspected", async () => {
+  const connector = { ...permission, title: "Openwork cloud connector", detail: 'Read connected account: get_issue\n{"id":"demo"', command: undefined }
+  const edit = { ...permission, title: "Edit files", detail: "Studio Mac: /shared/notes.txt", command: undefined }
+  const mismatched = { ...edit, title: "Read files", detail: `Computer action: ${JSON.stringify({
+    computer: "Studio Mac", call: { tool: "write", input: { path: "/shared/other.txt", content: "new" } },
+  })}` }
+  const command = { ...permission, title: "Shell", detail: "Studio Mac: /shared", command: "x".repeat(2000) }
+  for (const pending of [connector, edit, mismatched, command]) {
+    seed(permissionStatus)
+    await render(<CloudSlot pending={pending} />, (container) => {
+      expect(container.textContent).toContain("The full action isn’t available.")
+      expect(container.textContent).not.toContain("Allow once")
+      expect(button(container, "Deny").disabled).toBe(false)
+    })
+  }
+  await render(<CloudSlot pending={edit} pendingDetail={{ ...edit, requestId: "old" }} />, (container) => {
+    expect(container.querySelector('[data-cloud-approval="loading"]')).not.toBeNull()
+    expect(container.querySelector("button")).toBeNull()
   })
 })
 
@@ -276,3 +460,20 @@ for (const source of ["status", "bound"] as const) {
     }
   })
 }
+
+test("native Cloud shows the same complete connector action disclosure and approves only once", async () => {
+  const capability = "mcp:emc_fixture:create_issue"
+  const payload = String.raw`{"title":"First\u202eSecond","body":"<img src=x>"}`
+  const respondPermission = mock(() => {})
+  await render(<PermissionApprovalPanel permission={{ id: permission.requestId, sessionID: "ses_unit", protocol: "v2", receivedAt: 1,
+    permission: "openwork.cloud.connector", patterns: [capability], always: ["*"],
+    metadata: { description: `Run a connector action that may change your connected account: ${capability}\nArguments: ${payload}` },
+  }} permissionScope="once" respondPermission={respondPermission} />, async (container) => {
+    expect(container.textContent).toContain("It may change data and can’t be undone here.")
+    await act(async () => { button(container, "Request details").click() })
+    expect([...container.querySelectorAll("dd")].map(node => node.textContent)).toEqual([capability, payload])
+    expect(container.querySelector("img")).toBeNull()
+    await act(async () => { button(container, "Allow once").click() })
+    expect(respondPermission.mock.calls).toEqual([[permission.requestId, "once"]])
+  })
+})

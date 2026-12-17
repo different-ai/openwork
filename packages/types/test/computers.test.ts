@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import {
+  CLOUD_CHAT_SOURCE_ID,
   COMPUTER_COMMAND_PICKUP_MS,
   COMPUTER_EXECUTABLE_VM_PROVIDERS,
   COMPUTER_OUTPUT_MAX_BYTES,
@@ -14,13 +15,16 @@ import {
   computerAuthorizeRequestSchema,
   computerAuthorizeResponseSchema,
   computerCommandAssignmentSchema,
+  computerCommandClaimResponseSchema,
   computerCommandCompleteRequestSchema,
   computerDecisionSchema,
   computerExecutionSchema,
   computerFolderSchema,
+  computerGrantSchema,
   computerGrantScopeSchema,
   computerListResponseSchema,
   computerRunnerAccessResponseSchema,
+  computerSandboxScopeSchema,
   computerSourceCommandRequestSchema,
   computerSourceListResponseSchema,
   computerSourceRefSchema,
@@ -48,6 +52,54 @@ test("sandbox grants accept up to 32 unique folders", () => {
   assert.equal(computerGrantScopeSchema.safeParse({ ...scope, wholeMachine: true }).success, false)
   assert.equal(computerGrantScopeSchema.safeParse({ ...scope, folders: ["/a/logs", "/a/logs"] }).success, false)
   assert.equal(computerGrantScopeSchema.safeParse({ ...scope, folders: numberedFolders(33) }).success, false)
+})
+
+test("the Cloud workspace has one extra slot in scopes, access reports and command assignments", () => {
+  const folders = ["/shared", ...numberedFolders(32)]
+  const cloudScope = { surface: "sandbox", folders, writableFolders: folders }
+  const source = { kind: "computer", id: CLOUD_CHAT_SOURCE_ID }
+  const cloud = { id: CLOUD_CHAT_SOURCE_ID, kind: "cloud_sandbox", provider: "other", label: "Cloud chats", ownerMemberId: "member", availability: "online" }
+  const grant = { source, targetId: "studio", scope: cloudScope }
+  const report = (scope: { folders: string[]; writableFolders?: string[] }, from = source) => ({
+    choice: "allow", grants: [{ source: from, folders: scope.folders, writableFolders: scope.writableFolders }],
+  })
+  const assignment = { id: "command", source: cloud, scope: cloudScope, action: { type: "shell", command: "pwd", cwd: "/shared" }, expiresAt: "2026-11-26T18:00:00Z" }
+
+  for (const writableFolders of [folders, ["/shared"]]) {
+    const scope = { ...cloudScope, writableFolders }
+    assert.deepEqual(computerSandboxScopeSchema.parse(scope), scope)
+    assert.deepEqual(computerGrantSchema.parse({ ...grant, scope }), { ...grant, scope })
+    assert.deepEqual(computerAccessReportSchema.parse(report(scope)), report(scope))
+    const response = { assignment: { ...assignment, scope } }
+    assert.deepEqual(computerCommandClaimResponseSchema.parse(response), response)
+  }
+  for (const scope of [
+    { ...cloudScope, folders: numberedFolders(33), writableFolders: numberedFolders(33) },
+    { ...cloudScope, folders: [...numberedFolders(32), "/shared"] },
+    { ...cloudScope, writableFolders: undefined },
+    { ...cloudScope, writableFolders: numberedFolders(32) },
+    { ...cloudScope, writableFolders: [folders[1], "/shared"] },
+    { ...cloudScope, folders: ["/shared", "/shared/subfolder", ...numberedFolders(31)], writableFolders: ["/shared"] },
+    { ...cloudScope, folders: ["/shared", ...numberedFolders(31), "/shared"], writableFolders: ["/shared"] },
+    { ...cloudScope, folders: [...folders, "/extra"], writableFolders: ["/shared"] },
+  ]) {
+    assert.equal(computerGrantScopeSchema.safeParse(scope).success, false)
+    assert.equal(computerAccessReportSchema.safeParse(report(scope)).success, false)
+    assert.equal(computerCommandAssignmentSchema.safeParse({ ...assignment, scope }).success, false)
+  }
+  for (const from of [{ kind: "workbot" }, { kind: "owner" }, { kind: "computer", id: "another-desktop" }]) {
+    assert.equal(computerAccessReportSchema.safeParse({ choice: "allow", grants: [{ ...report(cloudScope).grants[0], source: from }] }).success, false)
+    assert.equal(computerGrantSchema.safeParse({ ...grant, source: from }).success, false)
+  }
+  for (const from of [{ id: "another-source" }, { kind: "member_machine" }, { provider: "workbot" }, { ownerMemberId: null }]) {
+    assert.equal(computerCommandAssignmentSchema.safeParse({ ...assignment, source: { ...cloud, ...from } }).success, false)
+  }
+
+  const personal = { surface: "sandbox", folders: numberedFolders(32), writableFolders: numberedFolders(32) }
+  const desktop = { kind: "computer", id: "studio" }
+  assert.deepEqual(computerAccessReportSchema.parse(report(personal, desktop)), report(personal, desktop))
+  const desktopAssignment = { ...assignment, scope: personal, source: { ...cloud, id: desktop.id, kind: "member_machine", provider: "openwork_desktop" } }
+  assert.deepEqual(computerCommandAssignmentSchema.parse(desktopAssignment), desktopAssignment)
 })
 
 test("sandbox writable folders must be unique and explicitly shared in both scopes and access reports", () => {

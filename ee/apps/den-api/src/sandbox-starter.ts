@@ -12,7 +12,7 @@ import { changeAdminPersonalAgent } from "./personal-agents/admin.js"
 import { personalAgentRepository } from "./personal-agents/repository.js"
 import { personalAgentService } from "./personal-agents/service.js"
 
-export const SANDBOX_DEMO_FEATURES: readonly FeatureKey[] = ["personalAgents", "toolPermissions"]
+export const SANDBOX_DEMO_FEATURES: readonly FeatureKey[] = ["personalAgents"]
 export const SANDBOX_STARTER_TEAMS: readonly string[] = ["Engineering", "Operations", "Reviewers"]
 export const SANDBOX_STARTER_WEEKLY_LIMIT_USD: number = 20
 export const SANDBOX_STARTER_LIMIT_NAME: string = "Starter weekly limit"

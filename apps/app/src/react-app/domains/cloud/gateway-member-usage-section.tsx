@@ -30,7 +30,7 @@ export function UsageSettingsSection({ title, detail, children, testId }: { titl
   );
 }
 
-function useGatewayMemberUsage() {
+export function useGatewayMemberUsage() {
   const auth = useDenAuth();
   const scope = useSyncExternalStore(subscribeGatewayUsageScope, readScope, readScope);
   const authorized = Boolean(auth.isSignedIn && scope.token && scope.organizationId && auth.verifiedIdentity?.organizationId === scope.organizationId);
@@ -76,9 +76,17 @@ function priceLine(price: GatewayListedPrice): string {
   return `${usd(price.input)} in, ${usd(price.output)} out per 1M tokens`;
 }
 
-export function GatewayMemberUsageSections() {
+export function GatewayMemberUsageSections({ memberUsage }: { memberUsage?: ReturnType<typeof useGatewayMemberUsage> } = {}) {
+  return memberUsage ? <MemberUsageSections memberUsage={memberUsage} /> : <StandaloneMemberUsageSections />;
+}
+
+function StandaloneMemberUsageSections() {
+  return <MemberUsageSections memberUsage={useGatewayMemberUsage()} />;
+}
+
+function MemberUsageSections({ memberUsage }: { memberUsage: ReturnType<typeof useGatewayMemberUsage> }) {
   const platform = usePlatform();
-  const { query, authorized, baseUrl } = useGatewayMemberUsage();
+  const { query, authorized, baseUrl } = memberUsage;
   if (!authorized || query.data === null) return null;
   const openWeb = <Button size="xs" variant="ghost" className="text-muted-foreground" onClick={() => platform.openLink(denDashboardUrl(baseUrl, "myUsage"))}>Open My Usage on the web</Button>;
   if (query.isPending) {
@@ -108,7 +116,7 @@ export function GatewayMemberUsageSections() {
     <>
       <UsageSettingsSection title="Past 30 days" detail={`UTC, ${usage.from} to ${usage.to}`} testId="gateway-member-usage">
         <div className="grid grid-cols-2 divide-x divide-border sm:grid-cols-4" data-testid="gateway-member-usage-metrics">
-          <Figure label={metrics.spendCoverage === "partial" ? "Partial spend" : "Spend"} value={metrics.spendMicroUsd === null ? "Unknown" : formatGatewaySpend(metrics.spendMicroUsd)}
+          <Figure label={metrics.spendCoverage === "partial" ? "Partial spend" : "Recorded spend"} value={metrics.spendMicroUsd === null ? "Unknown" : formatGatewaySpend(metrics.spendMicroUsd)}
             detail={metrics.unpricedRequests ? `${metrics.unpricedRequests.toLocaleString()} without a price yet` : metrics.spendCoverage === "complete" ? "Approximate" : "Some without a price yet"} />
           <Figure label="Requests" value={metrics.requests === null ? "—" : metrics.requests.toLocaleString()} />
           <Figure label="Tokens" value={metrics.tokens.toLocaleString()} />

@@ -19,6 +19,7 @@ import {
 import { isWebDeployment } from "../../app/lib/openwork-deployment";
 import { normalizeOpenworkServerUrl } from "../../app/lib/openwork-server";
 import { isDesktopRuntime } from "../../app/utils";
+import { useHostedWebRuntime } from "./hosted-web-runtime";
 import { initialServerState, serverReducer } from "./server-provider-state";
 
 export function normalizeServerUrl(input: string): string | undefined {
@@ -102,6 +103,7 @@ type ServerProviderProps = {
 export function ServerProvider({ children, defaultUrl }: ServerProviderProps) {
   const [{ list, active, healthy }, dispatchServer] = useReducer(serverReducer, initialServerState);
   const readyRef = useRef(false);
+  const workspaceRuntime = useHostedWebRuntime() === "workspace";
 
   useEffect(() => {
     if (readyRef.current) return;
@@ -146,7 +148,7 @@ export function ServerProvider({ children, defaultUrl }: ServerProviderProps) {
 
   useEffect(() => {
     if (!active) return;
-    if (isDesktopRuntime() && !active.includes("/opencode")) {
+    if (!workspaceRuntime || (isDesktopRuntime() && !active.includes("/opencode"))) {
       dispatchServer({ type: "healthy", healthy: undefined });
       return;
     }
@@ -175,7 +177,7 @@ export function ServerProvider({ children, defaultUrl }: ServerProviderProps) {
       cancelled = true;
       window.clearInterval(interval);
     };
-  }, [active]);
+  }, [active, workspaceRuntime]);
 
   const setActive = useCallback((input: string) => {
     const next = normalizeServerUrl(input);

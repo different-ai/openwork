@@ -1,12 +1,14 @@
+import { z } from "zod";
 import type {
+  BudgetAuthority,
   GatewayAwsSsoSettings,
   InferenceProviderCredentialKind,
   InferenceProviderCredentialMode,
   InferenceProviderCredentialStatus,
   InferenceProviderStatus,
-} from "./inference.js";
-import type { GatewayCustomProviderStatus } from "./gateway-custom-providers.js";
-import type { GatewayLiteLlmSignInCheck } from "./gateway-litellm-sign-in.js";
+} from "@openwork/types/den/inference";
+import type { GatewayCustomProviderStatus } from "@openwork/types/den/gateway-custom-providers";
+import type { GatewayLiteLlmSignInCheck } from "@openwork/types/den/gateway-litellm-sign-in";
 
 export {
   INFERENCE_PROVIDER_CREDENTIAL_KINDS as GATEWAY_PROVIDER_CREDENTIAL_KINDS,
@@ -25,7 +27,7 @@ export {
   inferenceGcpServiceAccountSecretSchema as gatewayGcpServiceAccountSecretSchema,
   inferenceOauthTokenSecretSchema as gatewayOauthTokenSecretSchema,
   parseInferenceProviderSecret as parseGatewayProviderSecret,
-} from "./inference.js";
+} from "@openwork/types/den/inference";
 export type {
   InferenceProviderCredentialKind as GatewayProviderCredentialKind,
   InferenceProviderCredentialMode as GatewayProviderCredentialMode,
@@ -42,7 +44,7 @@ export type {
   InferenceRequestRoute as GatewayRequestRoute,
   InferenceRollupGranularity as GatewayRollupGranularity,
   InferenceUsageSource as GatewayUsageSource,
-} from "./inference.js";
+} from "@openwork/types/den/inference";
 
 /**
  * Result of sending one test prompt to a provider configuration before it is
@@ -191,6 +193,7 @@ export interface GatewayProviderCredentialSummary {
   kind: InferenceProviderCredentialKind;
   status: InferenceProviderCredentialStatus;
   expiresAt: string | null;
+  externalId?: string;
 }
 
 export interface GatewayProviderSummary {
@@ -253,7 +256,7 @@ export interface GatewayLiteLlmStatus {
   signInCheck?: GatewayLiteLlmSignInCheck | null;
 }
 
-export * from "./gateway-litellm-sign-in.js";
+export * from "@openwork/types/den/gateway-litellm-sign-in";
 
 export interface GatewayLiteLlmSyncResult {
   modelCount: number;
@@ -267,6 +270,33 @@ export interface GatewayLiteLlmSyncResult {
 /** Why OpenWork has no working TrueFoundry token for an allowed person yet. */
 export type GatewayTrueFoundryAttentionReason = "not_in_truefoundry" | "user_inactive" | "token_limit" | "no_models" | "error";
 
+const trueFoundryBudgetCounts = {
+  enforce: z.number().int().nonnegative(), audit: z.number().int().nonnegative(), soft_enforce: z.number().int().nonnegative(),
+};
+export const trueFoundryBudgetPresenceSchema = z.discriminatedUnion("status", [
+  z.object({ status: z.literal("checked"), ...trueFoundryBudgetCounts }),
+  z.object({ status: z.literal("partial"), ...trueFoundryBudgetCounts, unverified: z.number().int().nonnegative(), completeList: z.boolean() }),
+  z.object({ status: z.literal("unavailable"), reason: z.enum(["denied", "timeout", "request_failed", "invalid_response", "key_missing"]) }),
+]);
+export type TrueFoundryBudgetPresence = z.infer<typeof trueFoundryBudgetPresenceSchema>;
+
+export const gatewayTrueFoundryModelPricingSchema = z.object({
+  modelId: z.string().min(1),
+  status: z.enum(["priced", "target_dependent", "unpriced"]),
+  source: z.enum(["public_catalog", "private_manifest", "mixed", "none"]),
+  freshness: z.enum(["current", "cached", "expired", "unknown"]),
+  reason: z.enum(["rate_missing", "private_unsupported", "route_unverified", "different_rates", "cache_expired"]).nullable(),
+});
+export type GatewayTrueFoundryModelPricing = z.infer<typeof gatewayTrueFoundryModelPricingSchema>;
+
+export const gatewayTrueFoundryOpenWorkLimitsSchema = z.object({
+  provider: z.boolean(),
+  organization: z.boolean(),
+  policies: z.array(z.object({ name: z.string().min(1), scope: z.enum(["provider", "organization"]) })).max(5).optional(),
+  totalCount: z.number().int().nonnegative().optional(),
+});
+export type GatewayTrueFoundryOpenWorkLimits = z.infer<typeof gatewayTrueFoundryOpenWorkLimitsSchema>;
+
 /**
  * TrueFoundry provider state for management views. Every person uses a
  * personal access token OpenWork created for their TrueFoundry user, so
@@ -278,9 +308,13 @@ export interface GatewayTrueFoundryStatus {
   gatewayBaseUrl: string | null;
   createMissingUsers: boolean;
   trackUsageCosts: boolean;
+  budgetAuthority: BudgetAuthority;
+  activeOpenWorkLimits: GatewayTrueFoundryOpenWorkLimits;
+  pricingCoverage?: GatewayTrueFoundryModelPricing[];
   hasAdminKey: boolean;
   lastSyncedAt: string | null;
   lastSyncError: string | null;
+  discoveryWarning?: string | null;
   modelCount: number;
   availableModels: Array<{ id: string; name: string }>;
   selectedModelIds: string[] | null;

@@ -53,7 +53,7 @@ export function sandboxExecutor(adapter: SandboxExecutorAdapter): ComputerExecut
     const acquired = await untilAborted(deadline, acquire).catch(() => { throw new Error(computerUnreachable(label)); });
     if (typeof acquired === "string") throw new Error(acquired);
     const { provider, handle } = acquired;
-    const host = createSandboxToolHost({ provider, acquire: async () => handle, cwd: folder, computerTools: true });
+    const host = createSandboxToolHost({ provider, acquire: async () => handle, cwd: folder });
     const execution = AbortSignal.any([signal, AbortSignal.timeout(125_000)]);
     if (execution.aborted) throw new Error(computerUnreachable(label));
     try {

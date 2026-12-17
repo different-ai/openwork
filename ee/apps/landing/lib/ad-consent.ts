@@ -1,4 +1,3 @@
-export const AD_CONSENT_FEATURE = "landingAdConsent";
 export const AD_CONSENT_COOKIE = "openwork_ad_consent";
 export const CONSENT_REGION_COOKIE = "openwork_consent_region";
 export const NO_CONSENT_NEEDED_REGION = "default";

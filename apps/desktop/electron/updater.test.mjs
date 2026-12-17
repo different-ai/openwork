@@ -646,6 +646,30 @@ describe("pre-activation guard", () => {
 });
 
 describe("downloaded update lifecycle", () => {
+  for (const platform of ["win32", "darwin"]) {
+    it(`disarms only the revoked staged version on ${platform} before normal quit`, async () => {
+      const { tempDir, handlers, updater, controls, shipItCacheDir } = await registerFakeUpdaterIpc({ version: "0.17.1", platform });
+      try {
+        await handlers.get("openwork:updater:check")(null, "stable");
+        assert.partialDeepStrictEqual(await handlers.get("openwork:updater:download")(), { ok: true });
+        if (platform === "darwin") {
+          await mkdir(shipItCacheDir, { recursive: true });
+          await writeFile(path.join(shipItCacheDir, "ShipItState.plist"), "staged");
+        }
+        const discard = handlers.get("openwork:updater:discardStaged");
+        await discard(null, "0.17.0");
+        assert.equal(updater.autoInstallOnAppQuit, true);
+        await discard(null, "0.17.1");
+        if (platform === "darwin") assert.equal(existsSync(shipItCacheDir), false);
+        await controls.prepareForQuit();
+        assert.equal(updater.autoInstallOnAppQuit, false);
+        assert.equal((await handlers.get("openwork:updater:installAndRestart")()).ok, false);
+      } finally {
+        await rm(tempDir, { recursive: true, force: true });
+      }
+    });
+  }
+
   it("does not start a staged Windows update while the session is ending", async () => {
     const { tempDir, handlers, updater, controls } = await registerFakeUpdaterIpc({
       version: "0.17.1",
@@ -2526,5 +2550,30 @@ it("device in-app mode does not let an unactivated install check, download, or i
     }
   } finally {
     await rm(fixture.tempDir, { recursive: true, force: true });
+  }
+});
+
+it("isolates retry progress and records only numeric download diagnostics", async () => {
+  const { handlers, updater, listeners, tempDir } = await registerFakeUpdaterIpc({ version: "0.17.1", platform: "win32" });
+  try {
+    await handlers.get("openwork:updater:check")(null, "stable");
+    let count = 0;
+    updater.downloadUpdate = async () => {
+      if (!count++) listeners.get("download-progress")({ transferred: 512 });
+      throw Object.assign(new Error("failed"), { statusCode: 503 });
+    };
+    const download = handlers.get("openwork:updater:download");
+    const first = await download();
+    const next = await download();
+    assert.equal(first.telemetry.transferred, 512);
+    assert.equal(next.telemetry.transferred, 0);
+    const events = [];
+    const analytics = createUpdateAnalytics(() => undefined, (_, props) => events.push(props));
+    analytics.failed("0.17.0", "download", analytics.attempt("manual"), next);
+    assert.equal(events[0].retry_index, 1);
+    assert.equal(events[0].http_status, 503);
+    assert.equal(events[0].bytes_transferred, 0);
+  } finally {
+    await rm(tempDir, { recursive: true, force: true });
   }
 });

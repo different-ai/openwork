@@ -11,7 +11,7 @@ import { resolvePublicOrigin } from "../../capability-sources/generic-oauth.js"
 import { resolveInstallerReleaseTag } from "../../desktop-releases.js"
 import { env } from "../../env.js"
 import { jsonValidator, orgMemberRoute, publicRoute } from "../../middleware/index.js"
-import { denTypeIdSchema, emptyResponse, invalidRequestSchema, jsonResponse, notFoundSchema, textResponse, unauthorizedSchema } from "../../openapi.js"
+import { denTypeIdSchema, emptyResponse, forbiddenSchema, invalidRequestSchema, jsonResponse, notFoundSchema, textResponse, unauthorizedSchema } from "../../openapi.js"
 import { normalizeOrganizationMetadata } from "../../organization-limits.js"
 import {
   cloudDesktopReleaseAssetName,
@@ -266,6 +266,11 @@ const setActiveOrganizationFromParam: MiddlewareHandler<{ Variables: OrgRouteVar
     return c.json({ error: "invalid_request", details: parsed.error.issues }, 400)
   }
 
+  const scope = c.get("session")?.organizationScopeId
+  if (scope && parsed.data !== scope) {
+    return c.json({ error: "forbidden", message: "This sign-in works in one organization only." }, 403)
+  }
+
   c.set("activeOrganizationId", parsed.data)
   await next()
 }
@@ -286,6 +291,7 @@ export function registerOrgInstallLinkRoutes<T extends { Variables: OrgRouteVari
         200: jsonResponse("Install page resolved successfully.", createInstallLinkResponseSchema),
         400: jsonResponse("The install-link request was invalid.", invalidRequestSchema),
         401: jsonResponse("The caller must be signed in to get the install page.", unauthorizedSchema),
+        403: jsonResponse("The sign-in is scoped to a different organization.", forbiddenSchema),
         404: jsonResponse("The organization could not be found.", notFoundSchema),
       },
     }),

@@ -101,7 +101,7 @@ class CellStore extends Store {
   }
 }
 
-type PullResult = { state: "active"; gen: number; digest: string | null } | { state: "busy" } | { state: "failed"; error: string }
+type PullResult = { state: "active"; gen: number; digest: string | null } | { state: "busy" } | { state: "failed"; error: string; retained?: boolean }
 const HOST_TABLES = /^(?:_cf_|_litestream_|sqlite_)/i
 const moving = () => json({ error: "cell_moving" }, 503, { "Retry-After": String(MOVE_RETRY_SECONDS), "Cache-Control": "no-store" })
 
@@ -179,7 +179,9 @@ export class HeadlessCell {
     if (step === "forward") return this.toPeer(request, settings)
     if (step === "pull") {
       const pulled = await this.pull(settings)
-      if (pulled.state === "busy") return this.toPeer(request, settings)
+      if (pulled.state === "busy" || (pulled.state === "failed" && pulled.retained)) {
+        return forwarded ? moving() : this.toPeer(request, settings)
+      }
       if (pulled.state === "failed") {
         console.warn("[headless-cells] cell move failed", { error: pulled.error })
         return json({ error: CELL_UNAVAILABLE, reason: "cell_move" }, 503, { "Retry-After": String(CELL_UNAVAILABLE_RETRY_SECONDS), "Cache-Control": "no-store" })
@@ -208,7 +210,8 @@ export class HeadlessCell {
       const headers = { "cache-control": "no-store", [MOVE_HEADERS.generation]: String(gen) }
       if (current?.state === "moved") {
         if (current.digest === null) return new Response(null, { status: 204, headers: { ...headers, [MOVE_HEADERS.repeat]: "1" } })
-        const again = await cellTransfer.snapshotCell(this.ctx, MOVE_MAX_BYTES)
+        const again = await cellTransfer.snapshotCell(this.ctx, MOVE_MAX_BYTES, { omitKey: MOVE_MARKER_KEY, alarm: current.alarm })
+        if (again.digest !== current.digest) return json({ error: "frozen_snapshot_changed" }, 503)
         return new Response(again.body, { headers: { ...headers, [MOVE_HEADERS.repeat]: "1", [MOVE_HEADERS.digest]: again.digest, "content-type": "application/x-ndjson" } })
       }
       const busy = this.busyReason()
@@ -221,10 +224,10 @@ export class HeadlessCell {
       }
       let snapshot: Awaited<ReturnType<typeof cellTransfer.snapshotCell>>
       try {
-        snapshot = await cellTransfer.snapshotCell(this.ctx, MOVE_MAX_BYTES)
+        snapshot = await cellTransfer.snapshotCell(this.ctx, MOVE_MAX_BYTES, { omitKey: MOVE_MARKER_KEY, alarm })
       } catch (error) {
         const code = error instanceof Error && "code" in error && typeof error.code === "string" ? error.code : "snapshot_failed"
-        return json({ error: code }, 422)
+        return json({ error: code, retained: true }, 422)
       }
       this.setMarker({ state: "moved", gen, at: Date.now(), digest: snapshot.digest, alarm })
       await storage.deleteAlarm()
@@ -266,6 +269,10 @@ export class HeadlessCell {
         await response.body?.cancel()
         return { state: "busy" }
       }
+      if (response.status === 422) {
+        const refusal = z.object({ retained: z.literal(true), error: z.string() }).safeParse(await response.json().catch(() => null))
+        return refusal.success ? { state: "failed", ...refusal.data } : { state: "failed", error: "peer_422" }
+      }
       if (!response.ok) {
         await response.body?.cancel()
         return { state: "failed", error: `peer_${response.status}` }
@@ -301,7 +308,7 @@ export class HeadlessCell {
       let digest: string
       try {
         const body = new Uint8Array(await response.arrayBuffer())
-        digest = await cellTransfer.restoreCell(this.ctx, body, { maxBytes: MOVE_MAX_BYTES, afterImport: () => this.dropRuntime() })
+        digest = await cellTransfer.restoreCell(this.ctx, body, { maxBytes: MOVE_MAX_BYTES, expectedDigest: expected, afterImport: () => this.dropRuntime() })
       } catch {
         return giveBack("import_failed")
       }

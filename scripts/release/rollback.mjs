@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const REPO = "different-ai/openwork";
+const RETIREMENT_JOURNAL_READER = "v0.18.80"
 const MAX_BUFFER = 128 * 1024 * 1024;
 
 const log = (message) => console.log(`  ${message}`);
@@ -216,20 +217,23 @@ function nextPatch(tag) {
   return `${major}.${minor}.${patch + 1}`;
 }
 
-function printGuidance(badTag, targetTag) {
+function checkDesktopRollback(badTag, targetTag, latestTag) {
+  const sourceTags = [badTag, latestTag].filter(parseSemver)
+  if (compareSemver(targetTag, RETIREMENT_JOURNAL_READER) < 0
+    && sourceTags.some(tag => compareSemver(tag, RETIREMENT_JOURNAL_READER) >= 0)) {
+    throw new Error(`${targetTag} cannot read remote session journals written by ${RETIREMENT_JOURNAL_READER} or later. Leave Latest and the published release in place. Publish a higher version that can read those journals.`)
+  }
+}
+
+function printGuidance(badTag) {
   const badVersion = badTag.slice(1);
   const nextVersion = nextPatch(badTag);
 
-  heading("Next steps — reissue from last-good code (not automated)");
-  log("Updaters never downgrade. Reissue the last-good code at a version higher than the bad release.");
-  log("Versions live in tags only — tag the last-good commit with the higher version (no commits needed):");
-  console.log("");
-  console.log(`    git tag v${nextVersion} ${targetTag}   # or any version higher than ${badTag}`);
-  console.log(`    git push origin v${nextVersion}        # admins only; triggers Release App`);
-  console.log("");
-  log(`After npm publish: npm deprecate openwork-server@${badVersion} "rolled back — use ${nextVersion}"`);
-  log("The org install door follows published GitHub releases at runtime: demoting the bad release to");
-  log("prerelease removes it from den-api's published list; the reissue becomes latest once published.");
+  heading("Next steps: publish a compatible recovery build")
+  log(`Release v${nextVersion} or higher from code that can read journals written by the newest shipped Desktop build.`)
+  log("Do not tag an older commit unless its reader supports that data. A higher version number does not make old code compatible.")
+  log("If the older reader is incompatible, leave Latest and the published release in place until a compatible successor is published.")
+  log(`After the recovery package is published: npm deprecate openwork-server@${badVersion} "rolled back, use the recovery release"`)
 }
 
 export function runRollback(args, dependencies = {}) {
@@ -254,6 +258,11 @@ export function runRollback(args, dependencies = {}) {
   log(`Bad release: ${badTag}`);
   log(`Last good: ${targetTag}`);
   log(`Mode: ${options.execute ? "EXECUTE" : "DRY RUN"}`);
+  log("Ordinary stable Desktop updates reject older versions before downloading.")
+  log("Explicit recovery downgrades, manual reinstalls, and MDM deployments can install older builds on existing profiles.")
+  log("This script blocks repointing Latest across the incompatible journal boundary so it does not recommend an installer that cannot read those journals.")
+  log("Before changing Latest or demoting a release, verify that the target can read data from newer Desktop installs.")
+  checkDesktopRollback(badTag, targetTag, releaseTag(latest))
 
   if (!hasUpdaterManifest(target)) {
     console.error(`\n  ⚠ WARNING: ${targetTag} is missing updater manifests (latest*.yml or latest.json).`);
@@ -280,12 +289,12 @@ export function runRollback(args, dependencies = {}) {
     }
   }
 
-  printGuidance(badTag, targetTag);
+  printGuidance(badTag)
 
   if (options.execute) {
     console.log("\n  ✓ Stop-the-bleed rollback complete. Reissue is still required for already-updated clients.");
   } else {
-    console.log(`\nDRY RUN — no changes made. Re-run with --bad ${badTag} --execute.`);
+    console.log(`\nDRY RUN: no changes made. After verifying Desktop data compatibility, re-run with --bad ${badTag} --to ${targetTag} --execute.`)
   }
 
   return { bad, target, plan, execute: options.execute };

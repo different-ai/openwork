@@ -6,7 +6,8 @@ import { dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { EVENTS_ENV, eventsPath } from "./events.ts";
 import { LEDGER_ENV, ledgerPath } from "./ledger.ts";
-import { formatOutputLines, type OutputMeta } from "./outputs.ts";
+import { isRecord, parseOutputMeta } from "./output-meta.ts";
+import { formatOutputLines } from "./outputs.ts";
 import { receiptName } from "./stage.ts";
 import { assertWorldName } from "./store.ts";
 import type { ScriptWorldSnapshot } from "./hold.ts";
@@ -18,32 +19,8 @@ const DEFAULT_START_TIMEOUT_MS = 10 * 60 * 1_000;
 const DOWN_TIMEOUT_MS = 60 * 1_000;
 const POLL_INTERVAL_MS = 500;
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 function isStringRecord(value: unknown): value is Record<string, string> {
   return isRecord(value) && Object.values(value).every((entry) => typeof entry === "string");
-}
-
-function parseOutputMeta(value: unknown): Record<string, OutputMeta> | false {
-  if (!isRecord(value)) return false;
-  const outputMeta: Record<string, OutputMeta> = {};
-  for (const [key, entry] of Object.entries(value)) {
-    if (
-      !isRecord(entry)
-      || Object.keys(entry).some((name) => name !== "secret" && name !== "group" && name !== "note")
-      || (entry.secret !== undefined && typeof entry.secret !== "boolean")
-      || (entry.group !== undefined && typeof entry.group !== "string")
-      || (entry.note !== undefined && typeof entry.note !== "string")
-    ) return false;
-    outputMeta[key] = {
-      ...(typeof entry.secret === "boolean" ? { secret: entry.secret } : {}),
-      ...(typeof entry.group === "string" ? { group: entry.group } : {}),
-      ...(typeof entry.note === "string" ? { note: entry.note } : {}),
-    };
-  }
-  return outputMeta;
 }
 
 function recordedPid(text: string): number | undefined {

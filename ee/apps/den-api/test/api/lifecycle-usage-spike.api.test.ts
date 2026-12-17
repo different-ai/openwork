@@ -28,13 +28,12 @@ async function setUser(person: Session, { verified = true, newAccount = false } 
   }).where(eq(AuthUserTable.id, normalizeDenTypeId("user", person.userId)))
 }
 
-async function organization(name: string, { enabled = true, newAccount = false } = {}) {
+async function organization(name: string, { newAccount = false } = {}) {
   const owner = await den.signUp(`${name} owner`)
   const org = await den.createOrg(owner, name)
   const organizationId = normalizeDenTypeId("organization", org.orgId)
   const memberId = normalizeDenTypeId("member", org.owner.memberId)
   await setUser(owner, { newAccount })
-  if (enabled) assert.equal((await den.setFeature(org.orgId, "usageAlertEmails", true)).status, 200)
   const dimensions = {
     organization_id: organizationId,
     org_membership_id: memberId,
@@ -153,9 +152,13 @@ test("no alert below either threshold or with fewer than three baseline spend da
 
 test("a page of ineligible high-spend workspaces does not starve later workspaces", async () => {
   for (const suffix of ["A", "B", "C", "D"]) {
-    const off = await organization(`Disabled high spend ${suffix}`, { enabled: false })
-    await off.baseline(["model", "model", "model"])
-    await off.spend("model", 1_000)
+    const capped = await organization(`Capped high spend ${suffix}`)
+    await db.insert(LifecycleEmailTable).values({
+      kind: "team_nudge", subjectKey: capped.organizationId, recipient: capped.owner.email,
+      status: "sent", sentAt: anHourBefore(NOW), createdAt: anHourBefore(NOW),
+    })
+    await capped.baseline(["model", "model", "model"])
+    await capped.spend("model", 1_000)
   }
   const due = await organization("Next page")
   await due.baseline(["model", "model", "model"])
@@ -165,8 +168,7 @@ test("a page of ineligible high-spend workspaces does not starve later workspace
   assert.equal(sentTo(due.owner).length, 1)
 })
 
-test("feature-off, topic opt-out, onboarding, and the two-day cap suppress delivery", async () => {
-  const off = await organization("Feature off", { enabled: false })
+test("topic opt-out, onboarding, and the two-day cap suppress delivery", async () => {
   const optedOut = await organization("Topic opt out")
   await recordLifecycleUnsubscribe(optedOut.owner.email, "usage_alerts")
   const onboarding = await organization("Onboarding", { newAccount: true })
@@ -174,11 +176,11 @@ test("feature-off, topic opt-out, onboarding, and the two-day cap suppress deliv
   await db.insert(LifecycleEmailTable).values({
     kind: "team_nudge", subjectKey: capped.organizationId, recipient: capped.owner.email, status: "sent", createdAt: anHourBefore(NOW),
   })
-  for (const org of [off, optedOut, onboarding, capped]) {
+  for (const org of [optedOut, onboarding, capped]) {
     await org.baseline(["model-a", "model-a", "model-a"])
     await org.spend("model-a", 75)
   }
 
   assert.equal(await run(), 0)
-  for (const org of [off, optedOut, onboarding, capped]) assert.equal(sentTo(org.owner).length, 0)
+  for (const org of [optedOut, onboarding, capped]) assert.equal(sentTo(org.owner).length, 0)
 })

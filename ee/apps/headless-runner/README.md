@@ -1,12 +1,11 @@
 # Headless runner
 
-Cheap headless agent sessions for OpenWork. There is no UI and no VM. Each session has:
+The headless runner is the backend for OpenWork agent sessions. It runs without a UI or VM by default.
 
-- a model reached through the **OpenWork AI Gateway**
-- tools from **OpenWork MCP** (`/mcp/agent`)
-- a small **scratch filesystem**
+- **Use the runner without a computer** for connector-only work, such as summarizing your Slack inbox through the Slack connector. For self-hosted chat, see [Set up Workbot on Kubernetes](../../../packages/docs/self-host/workbot-kubernetes.mdx).
+- **Add an optional computer** for work that needs a browser or shell rather than a connector. See [Run sandboxes on your own server](../../../packages/docs/self-host/sandbox-link.mdx).
 
-It is built as the backend for work that doesn't need a cloud computer: Slack replies, scheduled MCP-only automations, and a single-chat assistant.
+The runner uses a model reached through the **OpenWork AI Gateway**, tools from **OpenWork MCP** (`/mcp/agent`), and a small **scratch filesystem**.
 
 ```
 caller (Den / Slack worker / scheduler)
@@ -267,8 +266,9 @@ Saved steps are generally available; there is no organization rollout switch. De
 The runner has a second engine next to the loop described above, built on
 [`@earendil-works/pi-durable`](https://github.com/earendil-works/pi/tree/main/packages/durable) 1.8.0, which its
 authors mark experimental. A session uses it when its creator sends `engine: "pi-durable"` with
-`profile: "agent_chat"`. Every other session uses the default engine. Den sends the field for Personal Agent chats
-only when the `runnerDurableEngine` feature is on ([feature notes](../../../docs/features/runner-durable-engine/README.md)).
+`profile: "agent_chat"`. Every other session uses the default engine. Cloud Den sends the preference for Personal
+Agent standing chats wherever `personalAgents` is enabled, without a separate rollout control. Self-hosted feature
+configuration is unchanged ([feature notes](../../../docs/features/runner-durable-engine/README.md)).
 
 - **Choosing it.** `engine` is a preference for a new session or one with no turns yet. A session that has turns
   keeps the engine it was created with whatever a later `PUT` says, and a `PUT` without the field keeps the stored
@@ -423,7 +423,7 @@ production runner runs on celld instead (see [Run on celld](#run-on-celld-no-dis
 `HEADLESS_FILES=s3` or `off`**: it refuses `disk` (`cells_require_s3_files`); see
 [OWNER-CELLS.md](./OWNER-CELLS.md).
 
-On Render, create a **private service** so it has no public URL; only den-api and Workbot reach it. Use stable Node.js 24.x, version 24.22.1 or newer within that major.
+On Render, create a **private service** so it has no public URL; only den-api and Workbot reach it. Use stable Node.js 24.x, version 24.24.0 or newer within that major.
 
 | Setting | Value |
 |---|---|

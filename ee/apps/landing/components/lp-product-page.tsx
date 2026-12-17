@@ -1,5 +1,7 @@
 import type { ReactNode } from "react";
 
+import { workflowGuide } from "../lib/cowork-workflows";
+import { LpArrowLink } from "./lp-primitives";
 import { LP_PRODUCTS, type LpProductKey } from "./lp-products";
 import { SiteFooter } from "./site-footer";
 import { SiteNav, type ActivePage } from "./site-nav";
@@ -54,7 +56,7 @@ type LpProductHeroProps = {
 
 export function LpProductHero({ id, label, badge, lines, sub, actions, children }: LpProductHeroProps) {
   return (
-    <section aria-labelledby={id} className="pt-12 md:pt-[72px]">
+    <section aria-labelledby={id} className="pt-8 md:pt-12">
       <div className="flex items-center gap-2.5">
         <span className="text-[13px] text-[var(--lp-muted)]">{label}</span>
         {badge ? (
@@ -65,7 +67,7 @@ export function LpProductHero({ id, label, badge, lines, sub, actions, children 
       </div>
       <h1
         id={id}
-        className="mt-5 max-w-[880px] text-[40px] font-medium leading-[44px] tracking-[-0.045em] md:text-[60px] md:leading-[64px]"
+        className="mt-4 max-w-[940px] text-[36px] font-medium leading-[1.06] tracking-[-0.045em] md:text-[56px]"
       >
         {lines.map((line) => (
           <span key={line} className="block">
@@ -73,9 +75,14 @@ export function LpProductHero({ id, label, badge, lines, sub, actions, children 
           </span>
         ))}
       </h1>
-      <p className="mt-5 max-w-[620px] text-[17px] leading-[27px] text-[var(--lp-body)] md:text-lg md:leading-7">{sub}</p>
-      {actions ? <div className="mt-8">{actions}</div> : null}
-      {children ? <div className="mt-10">{children}</div> : null}
+      <p className="mt-4 max-w-[680px] text-[17px] leading-[27px] text-[var(--lp-body)] md:text-lg md:leading-7">{sub}</p>
+      {actions ? <div className="mt-6">{actions}</div> : null}
+      {children}
+      <div className="mt-6 flex flex-wrap items-center gap-x-6 gap-y-3">
+        <LpArrowLink href={workflowGuide}>Coming from Claude? Find your workflow</LpArrowLink>
+        {id === "desktop-heading" && <LpArrowLink href="/docs/start-here/migrate-from-claude-cowork">Bring your Cowork plugins</LpArrowLink>}
+        {id === "cloud-heading" && <LpArrowLink href="/workbot">Explore Workbot</LpArrowLink>}
+      </div>
     </section>
   );
 }
@@ -210,7 +217,7 @@ export function LpOtherProducts({ current }: { current: LpProductKey }) {
   return (
     <nav aria-label="Other OpenWork products" className="mt-16">
       <div className="text-[13px] text-[var(--lp-muted)]">More from OpenWork</div>
-      <ul className="mt-4 grid border-y border-[var(--lp-border)] md:grid-cols-3">
+      <ul className="mt-4 grid border-y border-[var(--lp-border)] md:grid-cols-4">
         {others.map((product, index) => (
           <li key={product.key} className={index === 0 ? "" : "border-t border-[var(--lp-border)] md:border-l md:border-t-0"}>
             <a

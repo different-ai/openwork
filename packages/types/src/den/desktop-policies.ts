@@ -432,6 +432,8 @@ export const desktopUpdatePolicySchema = z.object({
 export const desktopConfigSchema = desktopPolicyValueSchema
   .extend({
     desktopUpdatePolicy: desktopUpdatePolicySchema.optional(),
+    computerSharingIdentity: desktopUpdatePolicySchema.pick({ organizationId: true, memberId: true })
+      .extend({ principalId: z.string().trim().min(1).max(255) }).optional(),
     execution: effectiveDesktopExecutionPolicySchema.optional(),
     allowedDesktopVersions: z
       .array(z.string().trim().min(1).max(32))
@@ -451,6 +453,7 @@ export const desktopConfigSchema = desktopPolicyValueSchema
     onboardingPrompts: onboardingPromptsSchema.optional(),
     onboardingPromptDescriptions: onboardingPromptDescriptionsSchema.optional(),
     agentPermissions: desktopAgentPermissionsSchema.optional(),
+    privateValueLayers: z.unknown().optional(),
     browserUploadPermissions: desktopBrowserUploadPermissionsSchema.optional(),
     fileSendPermissions: desktopBrowserUploadPermissionsSchema.optional(),
     managedOpencodeConfig: desktopManagedOpencodeConfigSchema.optional(),
@@ -876,6 +879,7 @@ export function normalizeDesktopConfig(value: unknown): DesktopConfig {
     ...(typeof raw?.removeOpencodeZen === "boolean" ? { removeOpencodeZen: raw.removeOpencodeZen } : {}),
     ...(onboardingPromptConfig !== undefined ? onboardingPromptConfig : {}),
     ...(agentPermissions.success ? { agentPermissions: agentPermissions.data } : {}),
+    ...(raw && Object.hasOwn(raw, "privateValueLayers") ? { privateValueLayers: raw.privateValueLayers } : {}),
     ...(browserUploadPermissions.success ? { browserUploadPermissions: browserUploadPermissions.data } : {}),
     ...(fileSendPermissions.success ? { fileSendPermissions: fileSendPermissions.data } : {}),
     ...(defaultModel.success ? { defaultModel: defaultModel.data } : {}),

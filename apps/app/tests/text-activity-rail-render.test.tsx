@@ -86,6 +86,7 @@ async function click(element: Element | null | undefined) {
 
 test("one text-first summary, steps as sentences, a failure in the same ink, a timed thought and a marked PR link", async () => {
   const container = await render(turn())
+  await click(container.querySelector('[data-testid="completed-work-rail"]'))
   // No leading lane anywhere on the rail.
   expect(container.querySelector('[data-tool-aggregate] span.size-5[aria-hidden="true"]')).toBeNull()
   const summary = container.querySelector("[data-text-group-summary]")
@@ -131,6 +132,7 @@ function turnWithCapability(): UIMessage[] {
 
 test("every rail line starts on the reply's left edge, chevrons trail, marks sit after the verb", async () => {
   const container = await render(turnWithCapability())
+  await click(container.querySelector('[data-testid="completed-work-rail"]'))
 
   // No leading lane anywhere: no reserved 20px slot and no indented step list.
   expect(container.querySelector('span.size-5[aria-hidden="true"]')).toBeNull()

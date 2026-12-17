@@ -14,13 +14,14 @@ import { PLAY, shortDate } from "./admin-opportunity-labels";
 import { AdminOpportunityNav } from "./admin-opportunity-nav";
 import { requestAdmin, sendAdmin, withStoredBearer, type AdminResult } from "./admin-request";
 import { useAdminSessionCookie } from "./admin-shell";
+import { planName } from "../../app/(den)/_lib/plan-display";
 
 type Person = NonNullable<OutreachItem["contact"]>;
 type Outcome = "contacted" | "replied" | "dismissed" | "reopened";
 const FOLLOW_UP_DAYS = 7;
 const count = (value: number) => new Intl.NumberFormat().format(value);
 const personName = (person: Person) => person.name?.trim() || person.email;
-const planLabel = (billing: OutreachItem["billing"]) => `${billing.plan === "enterprise" ? "Enterprise" : billing.plan === "team" ? "Team" : "Free"}${billing.modelsAddOn ? " + Models" : ""}${billing.paying ? " · Paying" : ""}`;
+const planLabel = (billing: OutreachItem["billing"]) => `${planName(billing.plan)}${billing.modelsAddOn ? " + Models" : ""}${billing.paying ? " · Paying" : ""}`;
 
 export function outreachRowsAsText(items: OutreachItem[]) {
   const cell = (value: string) => value.replace(/[\t\n\r]+/g, " ");

@@ -56,6 +56,8 @@ export type DenLibraryMember = {
 
 export type DenLibraryOrgDirectory = {
   currentMemberId: string | null;
+  canSetUpConnectors?: boolean;
+  ownerName?: string;
   members: DenLibraryMember[];
   teams: DenLibraryTeam[];
 };
@@ -210,7 +212,14 @@ export function parseDenLibraryOrgDirectory(payload: unknown): DenLibraryOrgDire
       return [{ id: team.id, name: team.name, memberIds }];
     })
     : [];
-  return { currentMemberId: readString(currentMember?.id), members, teams };
+  const permissions = currentMember?.permissions;
+  const owner = isRecord(root.organization) && isRecord(root.organization.owner) ? root.organization.owner : null;
+  const ownerName = readString(owner?.name)?.trim();
+  return {
+    currentMemberId: readString(currentMember?.id), members, teams,
+    ...(Array.isArray(permissions) ? { canSetUpConnectors: permissions.includes("connections.manage") && permissions.includes("connections.view") } : {}),
+    ...(ownerName && owner?.memberId !== currentMember?.id ? { ownerName } : {}),
+  };
 }
 
 export function parseDenLibraryPluginFiles(payload: unknown): DenLibraryPluginFile[] {

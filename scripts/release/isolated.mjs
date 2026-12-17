@@ -252,7 +252,7 @@ function rehearsalRelease(version, sourceSha, stableVersion) {
   const objects = new Map();
   const components = requiredComponentIds().map((id) => {
     const group = componentGroup(id);
-    if (group === "runtime") return { id, pin: id === "runtime/opencode-v1" ? "v1.18.33" : "2.4.3" };
+    if (group === "runtime") return { id, pin: id === "runtime/opencode-v1" ? "v1.18.33" : "2.4.6" };
     const bytes = Buffer.from(`Synthetic ${id} for ${version} at ${sourceSha}\n`);
     objects.set(id, bytes);
     const repository = group === "images" || group === "chart" ? { repository: `registry.example/isolated/${id}` } : {};

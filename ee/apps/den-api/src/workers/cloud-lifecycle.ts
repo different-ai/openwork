@@ -5,6 +5,7 @@ import { env } from "../env.js"
 import { materializeCloudWorkerProviders } from "../llm/cloud-provider-materialization.js"
 import { appLogger } from "../observability/logger.js"
 import { captureException } from "../observability/runtime.js"
+import { cloudComputerPlacement, logCloudComputerPlacement } from "../sandbox-link/cloud-computers.js"
 import { CLOUD_INSTANCE_BACKEND } from "./cloud-constants.js"
 import { automationUpdateChangedRows } from "../automations/update-result.js"
 import {
@@ -275,7 +276,10 @@ async function runClaimedCloudWorkerRecovery(workerId: WorkerId, options: WakeCl
               }
 
               logger.warn("worker wake instance missing; reprovisioning", { worker_id: workerId, error })
-              return provisionWorker(wakeInput)
+              if (!worker.org_id) return provisionWorker(wakeInput)
+              const { provision, decision } = await cloudComputerPlacement(worker.org_id, provisionWorker)
+              logCloudComputerPlacement(logger, workerId, decision)
+              return provision(wakeInput)
             }
           })(),
           deadlineMs,

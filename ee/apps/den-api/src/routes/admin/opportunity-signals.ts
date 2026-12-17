@@ -2,6 +2,7 @@ import { inArray, sql, type SQL } from "@openwork-ee/den-db/drizzle"
 import { AccountFollowUpTable, AuthUserTable, MemberTable, OrgSubscriptionTable, OrganizationTable } from "@openwork-ee/den-db/schema"
 import { db } from "../../db.js"
 import { parseOrganizationPlan } from "../../entitlements.js"
+import type { BillingPlanTier } from "@openwork/types/den/billing-plans"
 
 export const PERSONAL_EMAIL_DOMAINS = [
   "gmail.com", "googlemail.com", "yahoo.com", "yahoo.co.uk", "yahoo.fr", "yahoo.de", "yahoo.co.jp", "ymail.com", "rocketmail.com",
@@ -34,7 +35,7 @@ export function contactedSql(organizationId: OrganizationIdColumn) {
     and (${AccountFollowUpTable.lastContactedAt} is not null or ${AccountFollowUpTable.stage} in ('contacted', 'engaged')))`
 }
 
-type Billing = { plan: "free" | "team" | "enterprise", paying: boolean, modelsAddOn: boolean }
+type Billing = { plan: BillingPlanTier, paying: boolean, modelsAddOn: boolean }
 type Outreach = { status: "not_contacted" | "contacted", lastContactedAt: string | null }
 
 export async function readOrganizationSignals(ids: string[], now: Date) {
