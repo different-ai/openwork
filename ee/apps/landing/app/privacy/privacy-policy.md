@@ -70,7 +70,7 @@ We collect Personal Data about you from the following categories of sources:
 - **Directly from you:** when you create an account, subscribe to a paid plan, subscribe to our newsletter, submit a bug report, or otherwise contact us.
 - **Automatically:** when you visit our Website, through cookies and similar technologies (PostHog analytics and the LinkedIn Insight Tag), and through operational telemetry in the Cloud Service.
 - **Third-party authentication providers:** when you sign in using Google or GitHub, we receive profile information (name, email, profile identifier) in accordance with the permissions you grant.
-- **Third-party payment processors:** when you subscribe to a paid plan, we receive transaction confirmation data from Polar.
+- **Third-party payment processors:** when you subscribe to a paid plan, we receive transaction confirmation data from Stripe.
 
 ## How Do We Use The Information We Collect?
 
@@ -107,7 +107,7 @@ We do not sell, rent, or trade your personal information to third parties for th
 We engage trusted third-party service providers ("sub-processors") to perform functions and provide services to us. Our current sub-processors are:
 
 - **PostHog** (analytics): collects website usage data on our behalf. This data is anonymous unless you allow analytics cookies and then sign in to the Cloud Service after visiting the Website from the same browser.
-- **Polar Software, Inc.** (payments): processes subscription billing and credit card transactions.
+- **Stripe Software, Inc.** (payments): processes subscription billing and credit card transactions.
 - **Google** (authentication): provides OAuth sign-in services.
 - **GitHub** (authentication): provides OAuth sign-in services.
 - **Daytona** (infrastructure): provides virtual sandbox environments for the Cloud Service.
@@ -139,7 +139,7 @@ If at any time you would like to unsubscribe from receiving future emails, we in
 We retain personal information only as long as necessary to fulfill the purposes outlined in this policy or as required by applicable law. Specific retention periods are as follows:
 
 - **Customer account data** (name, email, authentication data): retained for the duration of your account. Upon account deletion, personal data is deleted within thirty (30) days, except where retention is required for fraud prevention, legal compliance, or legal defense.
-- **Payment information:** retained by our third-party payment processor (Polar) for the duration of your subscription and as required by applicable financial regulations.
+- **Payment information:** retained by our third-party payment processor (Stripe) for the duration of your subscription and as required by applicable financial regulations.
 - **Bug report diagnostic data:** retained temporarily and deleted once the related issue is resolved.
 - **Website analytics data:** retained by PostHog in accordance with PostHog's data retention policies.
 - **Cloud Service operational telemetry:** retained only as long as necessary for monitoring and reliability purposes.
