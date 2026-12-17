@@ -212,6 +212,18 @@ function YourConnectionRow({
   const state = connectorReadinessState(connection, readinessView);
   const adminSignIn = state === "Sign in" && !isPerMember;
   const note = connectorReadinessNote(connection, readinessView);
+  if (state && apiKeyStatus && state !== "Set up" && !needsAdminSetup && !needsAdminRecovery) {
+    const adding = apiKeyStatus === "missing";
+    return (
+      <div data-connector-row={connection.name} ref={rowRef}>
+        <ItemRow href={getLibraryConnectorRoute(orgSlug, connection.id)} logo={<ConnectorLogo name={connection.name} url={connection.url} size="sm" />} title={connection.name}
+          description={apiKeyStatus === "ready" || apiKeyStatus === "saved_unverified" ? note : undefined}
+          status={personalApiKeyStatusLabel(apiKeyStatus)} statusOnNarrow wideAction wrapDescription
+          action={<DenButton size="xs" variant="secondary" onClick={onConnect} data-testid={adding ? `connect-my-mcp-account-${connection.id}` : `replace-my-mcp-key-${connection.id}`}>{adding ? "Add key" : "Replace key"}</DenButton>}
+        />
+      </div>
+    );
+  }
   if (state) return (
     <div data-connector-row={connection.name} ref={rowRef}>
       <ItemRow href={getLibraryConnectorRoute(orgSlug, connection.id)} logo={<ConnectorLogo name={connection.name} url={connection.url} size="sm" />} title={connection.name}
