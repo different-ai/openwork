@@ -560,7 +560,7 @@ Render service (nodes load a new version only when they restart). On `celld-prod
 | `WORKERD_R2_ENDPOINT`, `WORKERD_R2_ACCESS_KEY_ID`, `WORKERD_R2_SECRET_ACCESS_KEY` | variable, secrets | Shared with the artifact fleet |
 | `CELLD_RUNNER_TRANSFER_TOKEN`, `WORKERD_RUNNER_TRANSFER_TOKEN` | secrets | Each host's own `CELL_TRANSFER_TOKEN`: different, 32+ characters |
 | `CELLD_RUNNER_PRIVATE_URL`, `WORKERD_RUNNER_PRIVATE_URL` | variables | Each host's private origin, given to the other as its peer |
-| `WORKERD_RUNNER_PULL` | variable | `on` makes workerd take cells over on first use. Celld never pulls |
+| `WORKERD_RUNNER_PULL` | variable | `off` by default. `canary` forwards unknown cells to celld. `on` takes them over on first use. Celld never pulls |
 
 The four move settings come together or not at all; the deploy refuses a partial set. In order:
 
@@ -569,15 +569,16 @@ The four move settings come together or not at all; the deploy refuses a partial
 2. **Start the service** from the blueprint with the bucket, R2 credentials, a new `WORKERD_CLUSTER_KEY` and
    `WORKERD_PRIVATE_NETWORK_HOST` (the service's own private host name), then set
    `WORKERD_RUNNER_RENDER_SERVICE_ID`. Nothing calls it yet.
-3. **Connect the hosts.** Set the two tokens and the two private URLs with pulling off, and deploy. Both hosts now
+3. **Connect the hosts.** Set both tokens, both private URLs and `WORKERD_RUNNER_PULL=canary`, then deploy. Both hosts now
    answer `/cell-move/v1/…`; nothing moves on its own.
 4. **Canary.** `pnpm cell-move pull` chosen cells by id (commands below). Their callers still reach celld, which
-   forwards.
+   forwards. Verify that a moved owner can read a side chat still on celld.
 5. **Enable.** Set `WORKERD_RUNNER_PULL=on` and deploy, then point `DEN_HEADLESS_RUNNER_URL` (den-api) and
    `WORKBOT_RUNNER_URL` (workbot) at the workerd service. Each cell moves the first time it's used.
 6. **Sweep** the cells left on celld with `pnpm cell-move pull --ids-file`.
 
-To go back, point the two URLs at celld again: cells on workerd keep serving through celld's forwarding, and
+To go back, deploy `WORKERD_RUNNER_PULL=canary`, let transfers settle and route both URLs back to celld.
+Cells on workerd keep serving through forwarding, and
 `pnpm cell-move pull --to <celld>` returns any of them. A workerd restart cuts turns that aren't in step mode, like a
 celld switch does.
 

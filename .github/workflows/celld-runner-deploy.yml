@@ -335,6 +335,12 @@ jobs:
             "$RUNNER_TEMP/vars.json" > "$RUNNER_TEMP/vars.merged.json"
           mv "$RUNNER_TEMP/vars.merged.json" "$RUNNER_TEMP/vars.json"
           cp "$RUNNER_TEMP/vars.json" "$RUNNER_TEMP/vars-workerd.json"
+          case "${WORKERD_RUNNER_PULL:-off}" in
+            off) pull="" ;;
+            canary) pull=canary ;;
+            on) pull=1 ;;
+            *) echo "::error::WORKERD_RUNNER_PULL must be off, canary or on"; exit 1 ;;
+          esac
           moves="disabled"
           if [ -n "${CELLD_TRANSFER_TOKEN:-}" ] && [ -n "${WORKERD_TRANSFER_TOKEN:-}" ] && [ -n "${CELLD_RUNNER_PRIVATE_URL:-}" ] && [ -n "${WORKERD_RUNNER_PRIVATE_URL:-}" ]; then
             if [ "${#CELLD_TRANSFER_TOKEN}" -lt 32 ] || [ "${#WORKERD_TRANSFER_TOKEN}" -lt 32 ] || [ "$CELLD_TRANSFER_TOKEN" = "$WORKERD_TRANSFER_TOKEN" ]; then
@@ -345,16 +351,13 @@ jobs:
               "$RUNNER_TEMP/vars.json" > "$RUNNER_TEMP/vars.merged.json"
             mv "$RUNNER_TEMP/vars.merged.json" "$RUNNER_TEMP/vars.json"
             jq --arg own "$WORKERD_TRANSFER_TOKEN" --arg url "$CELLD_RUNNER_PRIVATE_URL" --arg peer "$CELLD_TRANSFER_TOKEN" \
-              --arg pull "$([ "${WORKERD_RUNNER_PULL:-}" = "on" ] && echo 1 || echo "")" \
+              --arg pull "$pull" \
               '. + { CELL_TRANSFER_TOKEN: $own, CELL_MOVE_PEER_URL: $url, CELL_MOVE_PEER_TOKEN: $peer } + (if $pull != "" then { CELL_MOVE_PULL: $pull } else {} end)' \
               "$RUNNER_TEMP/vars-workerd.json" > "$RUNNER_TEMP/vars.merged.json"
             mv "$RUNNER_TEMP/vars.merged.json" "$RUNNER_TEMP/vars-workerd.json"
             moves="enabled, workerd pulls: ${WORKERD_RUNNER_PULL:-off}"
-          elif [ -n "${CELLD_TRANSFER_TOKEN:-}${WORKERD_TRANSFER_TOKEN:-}${CELLD_RUNNER_PRIVATE_URL:-}${WORKERD_RUNNER_PRIVATE_URL:-}" ]; then
-            echo "::error::Set all of CELLD_RUNNER_TRANSFER_TOKEN, WORKERD_RUNNER_TRANSFER_TOKEN (secrets), CELLD_RUNNER_PRIVATE_URL and WORKERD_RUNNER_PRIVATE_URL (variables) on celld-production, or none"; exit 1
-          fi
-          if [ -n "${WORKERD_RUNNER_PULL:-}" ] && [ "$WORKERD_RUNNER_PULL" != "on" ] && [ "$WORKERD_RUNNER_PULL" != "off" ]; then
-            echo "::error::WORKERD_RUNNER_PULL must be on or off"; exit 1
+          elif [ -n "$pull" ] || [ -n "${CELLD_TRANSFER_TOKEN:-}${WORKERD_TRANSFER_TOKEN:-}${CELLD_RUNNER_PRIVATE_URL:-}${WORKERD_RUNNER_PRIVATE_URL:-}" ]; then
+            echo "::error::Set all of CELLD_RUNNER_TRANSFER_TOKEN, WORKERD_RUNNER_TRANSFER_TOKEN (secrets), CELLD_RUNNER_PRIVATE_URL and WORKERD_RUNNER_PRIVATE_URL (variables) on celld-production, or leave all unset with pulling off"; exit 1
           fi
           echo "Moving cells between hosts: $moves"
           # What the bundle is configured with, without any value: every value above is masked, so settings are named,
