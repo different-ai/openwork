@@ -3873,8 +3873,6 @@ export function createClientV2(
       mutation(request("DELETE", integrationPath(ref) + "/connections" + (locationQuery ? locationQuery + "&" : "?") + "single=true", undefined, options?.signal)),
   };
 
-  // MCP names are workspace-local. Resolve the engine's integration instead of
-  // treating the display name as an OAuth provider ID.
   const mcpOAuthMethod = async (name: string, signal?: AbortSignal) => {
     const catalog = await integrationRequest("GET", "/api/mcp", undefined, { signal });
     const server = responseItems(catalog.payload).find(item => readString(item, "name") === name);

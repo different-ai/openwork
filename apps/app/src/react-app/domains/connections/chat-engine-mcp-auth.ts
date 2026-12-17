@@ -42,7 +42,6 @@ export async function authenticateChatMcp(
     if (!completed) await integration.cancelOAuth(attempt).catch(() => undefined);
   }
 
-  // A successful browser callback can precede the server's MCP handshake.
   for (let retry = 0; ; retry++) {
     signal.throwIfAborted();
     const status = unwrap(await client.mcp.status({ directory }, { signal }))[name];

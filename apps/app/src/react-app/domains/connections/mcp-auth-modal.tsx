@@ -73,7 +73,6 @@ export function McpAuthModal(props: McpAuthModalProps) {
   const [forceStopBusySessionID, setForceStopBusySessionID] = useState<string | null>(null);
 
   const currentAttempt = useRef<AbortController | null>(null);
-  useEffect(() => () => currentAttempt.current?.abort(), [props.open, props.entry, props.client]);
 
   const previousOpenRef = useRef(false);
   const previousEntryNameRef = useRef<string | null>(null);
@@ -323,10 +322,10 @@ export function McpAuthModal(props: McpAuthModalProps) {
 
     if (props.reloadRequired && !reloadSatisfied) {
       setAwaitingReload(true);
-      return;
+    } else {
+      void startAuth(false);
     }
-
-    void startAuth(false);
+    return () => currentAttempt.current?.abort();
   }, [props.open, props.entry, props.client, props.reloadRequired]);
 
   useEffect(() => {
