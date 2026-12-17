@@ -238,7 +238,10 @@ test("cold managed chat returns partial replies and keeps private context off pu
     await response.body?.cancel()
   }
 
-  const turn = { id: messageId, text: "Fixture user message", promptContext: userContext }
+  const turn = { id: messageId, text: "Fixture user message", promptContext: userContext, showReasoning: false }
+  const invalidReasoning = await request(`${sessionPath}/prompt`, { ...turn, showReasoning: "false" })
+  assert.equal(invalidReasoning.status, 400)
+  await invalidReasoning.body?.cancel()
   const denied = await request(`${sessionPath}/prompt`, turn)
   assert.equal(denied.status, 503)
   await denied.body?.cancel()
@@ -287,7 +290,9 @@ test("cold managed chat returns partial replies and keeps private context off pu
     }, "Native turn did not complete")
   }
   const messages = await transcript()
-  assert.equal(messages.filter(message => message.type === "user" && message.id === messageId).length, 1)
+  const userMessages = messages.filter(message => message.type === "user" && message.id === messageId)
+  assert.equal(userMessages.length, 1)
+  assert.equal(userMessages[0].metadata?.openwork?.showReasoning, false)
   assert.equal(modelRequests.length, 1)
   const messagesForModel = modelRequests[0].messages
   assert.ok(messagesForModel.some(message => message.role === "system" && JSON.stringify(message.content).includes(serverContext)))

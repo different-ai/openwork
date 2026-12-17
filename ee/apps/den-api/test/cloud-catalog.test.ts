@@ -4,7 +4,7 @@ import { createGatewayModelAlias, parseGatewayModelAlias } from "@openwork-ee/ga
 import { cloudChatComposerSchema } from "@openwork/types/den/remote-sessions"
 import { createDenTypeId } from "@openwork-ee/utils/typeid"
 import { buildManagedProviderConfig } from "@openwork/types/managed-provider-config"
-import { modelCompatibility } from "../../../../apps/server/src/managed-opencode-v2.js"
+import { modelCompatibility } from "@openwork/agent-rules/models/compatibility"
 import { createCloudChatCatalog } from "../src/remote-sessions/cloud-catalog.js"
 import { CloudAgentGatewayAccessError, createCloudAgentGatewayModelService, type CloudAgentGatewaySummary } from "../src/workbot/gateway-model.js"
 
@@ -134,7 +134,7 @@ test("projects only catalog facts and allowlisted effort variants; composer rece
   }
 })
 
-test("Anthropic catalog aliases match Desktop's thinking block binding rule", async () => {
+test("Anthropic catalog aliases match the managed thinking block binding rule", async () => {
   const sdkPackage = "@opencode/ai/providers/anthropic"
   const npm = "@ai-sdk/anthropic"
   const supported = [

@@ -399,7 +399,7 @@ export class ChatCell {
     return publicNativeResponse(await cell.host.fetch(nativeRequest(`${path}/model`, "POST", "", { model })), cell.catalog !== undefined ? "session" : undefined)
   }
 
-  async #prompt(cell, sessionId, { id, text, expectedBindingRevision, files, agent, documentText, promptContext, modelId, delivery }, attachments) {
+  async #prompt(cell, sessionId, { id, text, expectedBindingRevision, files, agent, documentText, promptContext, modelId, delivery, showReasoning }, attachments) {
     const { bindings, catalog, conversations, host, runs } = cell
     const path = `/api/session/${sessionId}`
     const session = await nativeData(host, path, "record", true)
@@ -430,7 +430,7 @@ export class ChatCell {
         // does not prove a match for newer request options.
         if (message.id !== id || message.type !== "user" || (!existing && (
           files !== undefined || agent !== undefined || promptContext !== undefined || modelId !== undefined ||
-          original?.files?.length || original?.text !== text
+          showReasoning !== undefined || original?.files?.length || original?.text !== text
         ))) {
           return error(409, "cloud_run_message_conflict", "This message ID belongs to a different Cloud run request.")
         }
@@ -464,7 +464,7 @@ export class ChatCell {
     const payload = {
       text, agent: agent ?? (busy ? session.agent ?? "build" : undefined), model,
       context: [promptContext, documentText].filter(Boolean).join("\n\n"),
-      inline: attachments.inline, manifest: attachments.manifest,
+      inline: attachments.inline, manifest: attachments.manifest, showReasoning,
       visibleFiles: attachments.inline?.map(({ name }, index) => ({ name, mime: files[index].mime })) ?? [],
       originalBytes: attachments.originals?.reduce((sum, file) => sum + file.data.length, 0),
     }
@@ -500,15 +500,16 @@ export class ChatCell {
     })
   }
 
-  async #turnMetadata(cell, { context, manifest }) {
+  async #turnMetadata(cell, { context, manifest, showReasoning }) {
     const { catalog, owner, hasAgentTools } = cell
     await this.#chat.ensureModels(cell)
     const agentTools = await hasAgentTools()
     const cloudContext = catalog || agentTools ? await currentCloudContext(this.env, owner, agentTools) : undefined
     const currentTime = cloudContext === undefined ? undefined : `Current time (UTC): ${new Date().toISOString()}`
     const promptContext = [context, currentTime].filter(Boolean).join("\n")
-    return promptContext || cloudContext || manifest ? {
+    return promptContext || cloudContext || manifest || typeof showReasoning === "boolean" ? {
       openworkPromptContext: promptContext || undefined, openworkServerContext: cloudContext || undefined, openworkStoredFiles: manifest,
+      ...(typeof showReasoning === "boolean" ? { openwork: { showReasoning } } : {}),
     } : undefined
   }
 
@@ -806,7 +807,8 @@ export class ChatCell {
         })
       }
       if (kind === "prompt") {
-        const body = await jsonBody(request, ["id", "text", "expectedBindingRevision", "files", "agent", "documentText", "promptContext", "modelId", "delivery"], maxPromptBodyBytes)
+        const body = await jsonBody(request, ["id", "text", "expectedBindingRevision", "files", "agent", "documentText", "promptContext", "modelId", "delivery", "showReasoning"], maxPromptBodyBytes)
+        if (body.showReasoning !== undefined && typeof body.showReasoning !== "boolean") throw invalidBody()
         if (body.delivery !== undefined && (!body.id || !["queue", "steer"].includes(body.delivery))) throw invalidBody()
         if (body.modelId !== undefined && (!body.id || !isModelId(body.modelId))) throw invalidBody()
         if (body.promptContext !== undefined && (!body.id || typeof body.promptContext !== "string" || body.promptContext.length > 100_000)) throw invalidBody()

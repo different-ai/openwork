@@ -73,6 +73,16 @@ export const CHECKS = [
     fix: "Review changed installation settings. Only regenerate fixtures with env:parity:write for intentional changes.",
   },
   {
+    name: "agent-rules",
+    command: ["pnpm", "--dir", "packages/agent-rules", "test"],
+    fix: "Keep shared rules free of computer imports, and say in plugin-parity.ts what Cloud does with every Desktop plugin.",
+  },
+  {
+    name: "cloud-agent-rules",
+    command: ["pnpm", "--filter", "@openwork-ee/den-api", "test:cloud-agent-rules"],
+    fix: "Give every agent tool a Cloud policy and keep the tool definitions served to Cloud chats provider-safe.",
+  },
+  {
     name: "den-remote-session-report",
     command: ["pnpm", "--filter", "@openwork-ee/den-api", "test:remote-session-report"],
     fix: "Classify report replays, stale progress and retirement without exposing another runner's command state.",

@@ -70,7 +70,7 @@ test("brands the Desktop engine prefix and injects only the latest actual user c
   for (let step = 0; step < 2; step++) {
     const request = makeRequest()
     await handle(request)
-    assert.deepEqual(request.system, expected)
+    assert.deepEqual(Buffer.from(JSON.stringify(request.system)), Buffer.from(JSON.stringify(expected)))
     assert.deepEqual(messages, original)
   }
   assert.deepEqual(reads, ["session_one", "session_one"])

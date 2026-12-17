@@ -1,8 +1,9 @@
 import { fromJSONSchema } from "zod"
+import { decideToolCall } from "@openwork/agent-rules/approvals/decide"
 import { commandCaution } from "./caution.mjs"
 import { isConnectorDiscovery } from "./connector-approval.mjs"
 
-const effects = new Set(["read", "write", "external"])
+const effects = new Set(["read", "write", "external", "script", "delegation"])
 const targets = new Set(["computer", "connector", "none"])
 const origins = new Set(["model", "code", "child"])
 const agents = new Set(["build", "plan"])
@@ -10,6 +11,18 @@ function permittedOrigin(tool, { origin, rootID, sessionID }) {
   if (origin === "model") return rootID === sessionID
   return (origin === "code" || origin === "child") && Array.isArray(tool.origins) && tool.origins.includes(origin) &&
     (rootID === sessionID || tool.origins.includes("child"))
+}
+
+function cloudDecision(tool, scope, approvalMode, caution = null) {
+  return decideToolCall({
+    agentMode: scope.agent,
+    approvalMode,
+    effect: isConnectorDiscovery(tool) ? "discovery" : tool.effect,
+    origin: scope.origin,
+    originAllowed: permittedOrigin(tool, scope),
+    remembered: false,
+    requireApproval: !!caution || tool.approval === "always",
+  })
 }
 
 function freezeInput(value) {
@@ -61,8 +74,7 @@ export function createToolRegistry({ bindings, descriptors = [], providers = [],
     const origin = context.origin ?? "model"
     const scope = { ...context, rootID, origin }
     const agent = boundedAgent(scope)
-    if (!agent || !permittedOrigin(tool, scope) ||
-        (agent === "plan" && tool.effect !== "read") ||
+    if (cloudDecision(tool, { ...scope, agent }, "auto") === "refuse" ||
         (tool.available && tool.available({ ...scope, agent }) !== true)) return []
     return [tool]
   })
@@ -107,10 +119,14 @@ export function createToolRegistry({ bindings, descriptors = [], providers = [],
       const execution = { ...scope, agent,
         ...(origin !== "code" && context.nativeContext ? { nativeContext: context.nativeContext } : {}),
       }
-      reason = "origin_blocked"
-      if (!permittedOrigin(tool, scope)) throw new Error("This tool can't run from here.")
-      reason = "agent_blocked"
-      if (agent === "plan" && tool.effect !== "read") throw new Error(tool.planReadOnly ?? "Plan is read-only. Switch to Build to make changes or run commands.")
+      if (cloudDecision(tool, execution, "auto") === "refuse") {
+        if (!permittedOrigin(tool, scope)) {
+          reason = "origin_blocked"
+          throw new Error("This tool can't run from here.")
+        }
+        reason = "agent_blocked"
+        throw new Error(tool.planReadOnly ?? "Plan is read-only. Switch to Build to make changes or run commands.")
+      }
       reason = "unavailable"
       if (tool.available && tool.available(execution) !== true) throw new Error("That tool is not available in this chat.")
       signal.throwIfAborted()
@@ -131,8 +147,7 @@ export function createToolRegistry({ bindings, descriptors = [], providers = [],
       if (!Array.isArray(action?.resources) || !action.resources.length || action.resources.some(resource => typeof resource !== "string") ||
           !action.metadata || typeof action.metadata !== "object" || Array.isArray(action.metadata) ||
           typeof action.detail !== "string" || !action.detail.trim()) throw new Error("Could not describe the complete tool action.")
-      const asks = !!caution || tool.effect === "external" || tool.approval === "always" ||
-        (mode === "ask" && !isConnectorDiscovery(tool))
+      const asks = cloudDecision(tool, execution, mode, caution) === "ask"
       if (asks) {
         reason = "action_too_long"
         if (action.detail.length >= 2_000 || /[\p{Cc}\p{Cf}\p{Cs}\u2028\u2029]/u.test(action.detail.replace(/[\n\t]/g, ""))) {
@@ -167,12 +182,12 @@ export function createToolRegistry({ bindings, descriptors = [], providers = [],
         signal.throwIfAborted()
         await emit("allowed")
       }
-      if (origin !== "model" && resolveContext) {
+      let currentAgent = agent
+      if (resolveContext) {
         reason = "scope_changed"
         const current = await resolveContext({ ...context, origin })
-        const currentAgent = boundedAgent({ ...scope, rootAgent: current?.rootAgent })
-        if (current?.rootID !== rootID || !currentAgent || (currentAgent === "plan" && tool.effect !== "read") ||
-            (!asks && await bindings.approval(rootID) !== mode)) {
+        currentAgent = boundedAgent({ ...scope, rootAgent: current?.rootAgent })
+        if (current?.rootID !== rootID || !currentAgent) {
           throw new Error("The chat's permissions changed. Request the tool again.")
         }
       }
@@ -183,9 +198,21 @@ export function createToolRegistry({ bindings, descriptors = [], providers = [],
           throw new Error("The selected computer changed during approval. Request the tool again.")
         }
       }
-      signal.throwIfAborted()
-      reason = "execute"
-      result = await tool.execute(call, Object.freeze(execution))
+      reason = "scope_changed"
+      const dispatch = async () => {
+        const currentMode = await bindings.approval(rootID)
+        const currentDecision = cloudDecision(tool, { ...execution, agent: currentAgent }, currentMode, caution)
+        if (currentDecision === "refuse" || (!asks && (currentDecision !== "run" || (origin !== "model" && currentMode !== mode)))) {
+          throw new Error("The chat's permissions changed. Request the tool again.")
+        }
+        execution.agent = currentAgent
+        signal.throwIfAborted()
+        reason = "execute"
+        return tool.execute(call, Object.freeze(execution))
+      }
+      if (bindings.withApprovalDispatch) result = await bindings.withApprovalDispatch(rootID, dispatch)
+      else if (!bindings.setApproval) result = await dispatch()
+      else throw new Error("Could not verify the chat's approval mode at dispatch.")
     } catch (error) {
       if (reason === "execute") {
         const unknown = error?.code === "computer_outcome_unknown" || error?.code === "outcome_unknown"

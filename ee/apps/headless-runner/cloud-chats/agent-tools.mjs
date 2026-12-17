@@ -1,3 +1,5 @@
+import { anthropicSafeToolSchema } from "@openwork/agent-rules/models/anthropic-tool-schema"
+import { providerSchemaProblems } from "@openwork/agent-rules/models/provider-safe-tool-schema"
 import { fromJSONSchema } from "zod"
 import { assertConnectorApproval } from "./connector-approval.mjs"
 import { callbackHeaders } from "./den-callback.mjs"
@@ -30,13 +32,14 @@ function checkedManifest(value) {
         !nonempty(title) || !nonempty(description) || !record(inputSchema) ||
         (effect !== "read" && effect !== "write")) continue
     try {
-      // The registry must be able to parse inputs while the SDK sees the original schema.
-      fromJSONSchema(inputSchema)
+      const safeSchema = anthropicSafeToolSchema(inputSchema)
+      if (providerSchemaProblems(safeSchema).length) continue
+      fromJSONSchema(safeSchema)
+      seen.add(name)
+      tools.push({ name, title, description, inputSchema: safeSchema, effect })
     } catch {
       continue
     }
-    seen.add(name)
-    tools.push({ name, title, description, inputSchema, effect })
   }
   return { version: value.version, tools }
 }

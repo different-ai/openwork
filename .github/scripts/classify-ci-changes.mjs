@@ -36,6 +36,7 @@ const desktopBootInputs = [
   /^apps\/app\/src\/app\/lib\/(den|den-handoff|den-device-login|enterprise-activation)\.ts$/,
   /^apps\/app\/src\/react-app\/domains\/cloud\/(enterprise-activation|forced-signin)[^/]*\.tsx?$/,
   /^packages\/types\/src\/desktop-ipc\.ts$/,
+  /^packages\/agent-rules\//,
   /^evals\/(core|worlds)\/(enterprise-first-launch-activation|packaged-first-launch|app-smoke)(\.e2e\.test)?\.ts$/,
   /^\.github\/(workflows\/(packaged-smoke|quick-check)\.yml|scripts\/classify-ci-changes\.mjs)$/,
 ];

@@ -1,4 +1,5 @@
 import { parseGatewayModelAlias, type GatewayModelSelection } from "@openwork-ee/gateway-catalog"
+import { catalogThinkingBlockBinding } from "@openwork/agent-rules/models/compatibility"
 import { cloudChatModelIdSchema, cloudChatModelSchema, cloudChatVariantIdSchema, type CloudChatModel } from "@openwork/types/den/remote-sessions"
 import { cloudAgentGatewayCatalogModels, type CloudAgentGatewayActor } from "../workbot/gateway-model.js"
 
@@ -65,19 +66,10 @@ function catalogVariants(protocol: CloudChatModel["protocol"], config: ModelConf
   return [...variants].slice(0, maxVariants).map(([id, effort]) => ({ id, effort }))
 }
 
-function thinkingBlockBinding(config: ModelConfig, upstreamId?: string): boolean | undefined {
-  const declared = record(config.compatibility).supportsThinkingBlockBinding
-  if (declared !== undefined) return typeof declared === "boolean" ? declared : undefined
-  const canonicalId = typeof config.canonical_model_id === "string" ? config.canonical_model_id.trim() : ""
-  const id = upstreamId?.trim() || canonicalId || (typeof config.id === "string" ? config.id.trim() : "")
-  const version = /(?:^|[./])claude-(?<family>[a-z]+)-(?<major>\d+)(?:[.-](?<minor>\d{1,2}))?(?:$|[-:@])/.exec(id.toLowerCase())?.groups
-  return version && (Number(version.major) > 5 || (Number(version.major) === 5 && Number(version.minor ?? 0) >= 1)) ? true : undefined
-}
-
 function modelMetadata(protocol: CloudChatModel["protocol"], config: ModelConfig = {}, upstreamId?: string) {
   const limit = record(config.limit)
   const media = record(config.modalities)
-  const supportsThinkingBlockBinding = protocol === "anthropic" ? thinkingBlockBinding(config, upstreamId) : undefined
+  const supportsThinkingBlockBinding = catalogThinkingBlockBinding(config, protocol, upstreamId)
   return {
     ...(supportsThinkingBlockBinding !== undefined ? { compatibility: { supportsThinkingBlockBinding } } : {}),
     limit: { context: tokenLimit(limit.context), output: tokenLimit(limit.output) },

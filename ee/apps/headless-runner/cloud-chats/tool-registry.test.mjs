@@ -1,7 +1,10 @@
 import assert from "node:assert/strict"
+import { registerHooks } from "node:module"
+import { delimiter, join } from "node:path"
 import { test } from "node:test"
+import { pathToFileURL } from "node:url"
 import { createToolRegistry, registerRegistryTools } from "./tool-registry.mjs"
-import { matrixAgents, matrixModes, matrixOrigins, permissionMatrix } from "./tool-registry-matrix.mjs"
+import { matrixAgents, matrixModes, matrixOrigins, matrixTools, permissionMatrix } from "./tool-registry-matrix.mjs"
 
 const input = { type: "object", required: ["value"], additionalProperties: false, properties: { value: { type: "string" } } }
 const descriptor = {
@@ -56,27 +59,29 @@ test("unknown tools, incomplete descriptors and invalid inputs are refused befor
 
 const computerBinding = { revision: "rev_root", computerId: "computer_root" }
 const receipt = request => ({ requestId: "per_test", approvedAt: "2026-12-15T12:00:00.000Z", detail: request.metadata.description })
-const matrixDescriptors = {
-  read: { effect: "read", target: "computer" },
-  glob: { effect: "read", target: "computer" },
-  grep: { effect: "read", target: "computer" },
-  write: { effect: "write", target: "computer", permission: "edit" },
-  edit: { effect: "write", target: "computer" },
-  shell: { effect: "write", target: "computer", permission: "shell" },
-  cautiousShell: { effect: "write", target: "computer", permission: "shell" },
-  cloud_connector_search: { effect: "read", target: "connector" },
-  cloud_connector_read: { effect: "read", target: "connector" },
-  cloud_connector_act: { effect: "external", target: "connector", origins: ["code"] },
-  subagent: { effect: "read", target: "none", origins: [] },
-  execute: { effect: "write", target: "none", origins: [] },
-}
+test("the shared defaults preserve the existing Cloud fixture cells", () => {
+  assert.deepEqual(permissionMatrix, {
+    read: ["RARA", "RARA", "RARA"],
+    glob: ["RARA", "RARA", "RARA"],
+    grep: ["RARA", "RARA", "RARA"],
+    write: ["RAFF", "RAFF", "RAFF"],
+    edit: ["RAFF", "RAFF", "RAFF"],
+    shell: ["RAFF", "RAFF", "RAFF"],
+    cautiousShell: ["AAFF", "AAFF", "AAFF"],
+    cloud_connector_search: ["RRRR", "RRRR", "RRRR"],
+    cloud_connector_read: ["RARA", "RARA", "RARA"],
+    cloud_connector_act: ["AAFF", "AAFF", "FFFF"],
+    subagent: ["RARA", "FFFF", "FFFF"],
+    execute: ["RAFF", "FFFF", "FFFF"],
+  })
+})
 
 for (const [name, cells] of Object.entries(permissionMatrix)) {
   test(`permission parity: ${name}`, async () => {
     const command = name === "cautiousShell" ? "rm -rf dist" : "ls dist"
     const raw = { value: "action", command }
     let executions = 0
-    const tool = { ...descriptor, name, permission: name, origins: ["code", "child"], ...matrixDescriptors[name],
+    const tool = { ...descriptor, name, permission: name, origins: ["code", "child"], ...matrixTools[name],
       input: { ...input, properties: { ...input.properties, command: { type: "string" } } },
       async execute() { executions += 1; return "done" },
     }
@@ -158,6 +163,51 @@ test("a nested action is refused if its inherited scope narrows before dispatch"
     assert.equal(records.at(-1).reason, "scope_changed")
     assert.ok(!records.some(record => record.decision === "executed"))
   }
+})
+
+test("a root model action cannot dispatch on stale Auto after a switch to Ask", async () => {
+  let mode = "auto"
+  const { registry, requests, records } = setup({ descriptors: [{ ...descriptor, effect: "write", target: "computer" }], bindings: {
+    approval: async () => mode,
+    target: async () => ({ binding: computerBinding }),
+    get: async () => { mode = "ask"; return computerBinding },
+  } })
+  await assert.rejects(registry.run("lookup", { value: "x" }, model()), /permissions changed/)
+  assert.equal(records.at(-1).reason, "scope_changed")
+  assert.deepEqual(requests, [])
+  assert.ok(!records.some(record => record.decision === "executed"))
+  assert.equal(await registry.run("lookup", { value: "x" }, model()), "x")
+  assert.equal(requests.length, 1)
+})
+
+test("Library reads without a verified approval resolver never reach Den", async () => {
+  const hook = registerHooks({ resolve(specifier, context, nextResolve) {
+    try { return nextResolve(specifier, context) } catch (error) {
+      if (specifier !== "@opencode/plugin" || error.code !== "ERR_MODULE_NOT_FOUND") throw error
+      for (const directory of (process.env.NODE_PATH ?? "").split(delimiter).filter(Boolean)) {
+        try { return nextResolve(specifier, { ...context, parentURL: pathToFileURL(join(directory, "package.json")).href }) }
+        catch (failure) { if (failure.code !== "ERR_MODULE_NOT_FOUND") throw failure }
+      }
+      throw error
+    }
+  } })
+  const { skillPlugin } = await import("./skills.mjs").finally(() => hook.deregister())
+  const denied = new Error("Approval storage unavailable")
+  const env = { OPENWORK_CHAT_DEN_URL: "http://127.0.0.1:1234", OPENWORK_CHAT_DEN_TOKEN: "fixture-token" }
+  let dispatched = 0
+  for (const approvalMode of [undefined, async () => { throw denied }]) {
+    const tools = new Map()
+    const plugin = skillPlugin(env, "org_fixture:member_fixture", { approvalMode, fetcher: async () => {
+      dispatched++
+      return Response.json({ name: "fixture", content: "fixture" })
+    } })
+    await plugin.setup({ permission: { hook: async () => {} }, tool: {
+      transform: async install => install({ add: tool => tools.set(tool.name, tool) }),
+    } })
+    await assert.rejects(tools.get("cloud_skill_get").execute({ name: "fixture" }, model()),
+      approvalMode ? denied : /Could not verify the chat's Library approval mode/)
+  }
+  assert.equal(dispatched, 0)
 })
 
 test("feature availability is enforced even by a direct call to run", async () => {

@@ -77,7 +77,8 @@
     "minimatch": "^11.0.13",
     "undici": "6.29.1",
     "yaml": "^2.9.0",
-    "zod": "^4.6.6"
+    "zod": "^4.6.6",
+    "@openwork/agent-rules": "workspace:*"
   },
   "devDependencies": {
     "@hono/node-server": "2.1.6",

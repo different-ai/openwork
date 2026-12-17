@@ -29,6 +29,7 @@
     "start": "sh scripts/start.sh",
     "typecheck": "pnpm --filter @openwork/mcp-apps build && tsc -p tsconfig.json --noEmit",
     "test:remote-session-report": "node --conditions=development --import tsx --test test/remote-session-report-result.test.ts",
+    "test:cloud-agent-rules": "node --conditions=development --experimental-test-module-mocks --import tsx --test test/cloud-agent-parity.test.ts test/cloud-agent-tool-schemas.test.ts",
     "pretest:api:security": "node --conditions=development --import tsx --test test/audit-gating-and-noise.test.ts test/isolated-release-guards.test.ts test/api/free-*.api.test.ts test/api/scim-pagination.api.test.ts test/api/automation-once-schedule.api.test.ts",
     "test:slack-uploads": "node --conditions=development --import tsx --test --test-force-exit test/slack-upload-*.test.ts",
     "test:api": "node --conditions=development --import tsx --test test/api/*.api.test.ts",
@@ -119,7 +120,8 @@
     "undici": "7.30.1",
     "unpdf": "1.9.1",
     "zod": "^4.6.6",
-    "@openwork/documents": "workspace:*"
+    "@openwork/documents": "workspace:*",
+    "@openwork/agent-rules": "workspace:*"
   },
   "devDependencies": {
     "@modelcontextprotocol/client": "^2.3.1",

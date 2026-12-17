@@ -83,6 +83,25 @@ test("manifest validates entries and does not shadow registry or native tools", 
   assert.equal(createAgentTools({ ...env, OPENWORK_CHAT_DEN_URL: undefined }, owner), null)
 })
 
+test("manifest normalizes repairable schemas and skips tools that still have provider problems", async () => {
+  const combined = {
+    type: "object", anyOf: [inputSchema, { type: "object", properties: { count: { type: "integer" } }, required: ["count"] }],
+  }
+  const { loaded, registry, calls } = await fixture({ payload: manifest([
+    entry("combined", "read", { inputSchema: combined }),
+    entry("nested_ref", "read", { inputSchema: { type: "object", properties: { title: { $ref: "#/$defs/title" } }, $defs: { title: { type: "string" } } } }),
+    entry("large_bound", "read", { inputSchema: { type: "object", properties: { title: { type: "string", maxLength: 32_001 } } } }),
+    entry("read_app"),
+  ]) })
+  assert.deepEqual(loaded.tools.map(tool => tool.name), ["combined", "read_app"])
+  const safe = registry.get("combined").input
+  assert.equal(safe.type, "object")
+  assert.equal(Object.hasOwn(safe, "anyOf"), false)
+  assert.deepEqual(safe.properties, { title: { type: "string" }, count: { type: "integer" } })
+  assert.equal(text(await registry.run("combined", { count: 3 }, context("build"))), "Done")
+  assert.deepEqual(calls[0].arguments, { count: 3 })
+})
+
 test("a manifest load times out after its own five-second deadline even with an unresponsive transport", async t => {
   const timeout = new AbortController()
   t.mock.method(AbortSignal, "timeout", ms => {

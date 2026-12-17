@@ -10,7 +10,8 @@ test("pre-push checks outgoing boot commits once, ignoring tags and deleted bran
   const push = `refs/heads/topic ${head} refs/heads/topic ${base}`;
   for (const path of ["apps/desktop/electron/main.mjs", "apps/desktop/electron/desktop-bootstrap-ipc.mjs",
     "apps/app/src/react-app/domains/cloud/activation/use-activation.ts", "apps/app/src/react-app/shell/desktop-runtime-boot.ts",
-    "apps/app/src/app/lib/den-handoff.ts", "evals/worlds/enterprise-first-launch-activation.ts", ".github/workflows/packaged-smoke.yml"]) {
+    "apps/app/src/app/lib/den-handoff.ts", "evals/worlds/enterprise-first-launch-activation.ts", ".github/workflows/packaged-smoke.yml",
+    "packages/agent-rules/src/models/compatibility.ts"]) {
     assert.deepEqual(smokeCommits(`${push}\n${push}`, () => `${path}\0${landing}\0`), [head], path);
   }
   assert.deepEqual(smokeCommits(push, () => landing), []);

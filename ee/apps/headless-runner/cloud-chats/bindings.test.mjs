@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { createBindingStore } from "./bindings.mjs"
+import { createToolRegistry } from "./tool-registry.mjs"
 
 const owner = "org_fixture:member_fixture"
 const session = "ses_fixture"
@@ -101,6 +102,50 @@ test("a chat starts in Auto, remembers Ask before actions across restarts and re
   assert.equal(await open().approval("ses_other"), "auto")
   for (const mode of ["always", "", null, undefined]) await assert.rejects(store.setApproval(session, mode), { status: 400 })
   assert.equal(await store.approval(session), "ask")
+})
+
+test("invalid persisted approval values recover to Ask; only a missing value defaults to Auto", async t => {
+  const { store, storage } = fixture(t)
+  assert.equal(await store.approval(session), "auto")
+  for (const invalid of [null, "", "always", false, {}]) {
+    await storage.put(`cloud-chat:approval:${session}`, invalid)
+    assert.equal(await store.approval(session), "ask")
+  }
+  await store.setApproval(session, "auto")
+  assert.equal(await store.approval(session), "auto")
+})
+
+test("a switch to Ask cannot land between registry authorization and Computer dispatch", async t => {
+  const { select, store, executes } = fixture(t)
+  await select()
+  const { promise: authorized, resolve: markAuthorized } = Promise.withResolvers()
+  const { promise: dispatch, resolve: release } = Promise.withResolvers()
+  const requests = []
+  const registry = createToolRegistry({ bindings: store, permission: { assert: request => requests.push(request) }, descriptors: [{
+    name: "read", effect: "read", target: "computer", permission: "read", input: { type: "object" },
+    describe: () => ({ detail: "Read a shared file", resources: [call.input.path], metadata: {} }),
+    async execute(_, { binding, signal, callID }) {
+      if (callID === "first") { markAuthorized(); await dispatch }
+      return store.run(session, binding.revision, call, signal, callID)
+    },
+  }] })
+  const context = { sessionID: session, messageID: "msg_fixture", callID: "first", agent: "build", origin: "model",
+    signal: new AbortController().signal }
+  const first = registry.run("read", {}, context)
+  await authorized
+  try {
+    assert.deepEqual(executes(), [])
+    await assert.rejects(store.setApproval(session, "ask"), { status: 409, code: "cloud_run_busy" })
+    assert.equal(await store.approval(session), "auto")
+  } finally {
+    release()
+    await first
+  }
+  assert.equal(requests.length, 0)
+  assert.equal(await store.setApproval(session, "ask"), "ask")
+  assert.equal(await registry.run("read", {}, { ...context, callID: "second" }), "note")
+  assert.equal(requests.length, 1)
+  assert.equal(executes().length, 2)
 })
 
 test("exact revision CAS rejects a concurrent selection after it has checked the directory", async t => {
