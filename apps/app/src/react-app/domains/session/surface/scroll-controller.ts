@@ -19,6 +19,10 @@ type SessionScrollControllerOptions = {
   pageForAnchor?: (messageId: string) => SessionHistoryPagePosition | undefined;
   historyPages?: {
     version: unknown;
+    firstPageBefore?: string | null;
+    lastPageBefore?: string | null;
+    leadingHeight?: number;
+    trailingHeight?: number;
     hasOlder: boolean;
     hasNewer: boolean;
     loading: boolean;
@@ -176,6 +180,8 @@ export function useSessionScrollController(options: SessionScrollControllerOptio
     const currentReadingAnchor = () => {
       const anchor = readingAnchor(container, restoredPageAnchorId);
       if (anchor?.messageId !== restoredPageAnchorId) restoredPageAnchorId = undefined;
+      if (anchor && visitAnchor?.messageId === anchor.messageId && !hasScrollGesture()
+        && Math.abs(anchor.offset - visitAnchor.offset) <= SCROLL_TOLERANCE_PX) return visitAnchor;
       return anchor;
     };
     const rememberGeometry = () => {
@@ -212,12 +218,15 @@ export function useSessionScrollController(options: SessionScrollControllerOptio
       const first = nearby[0];
       const last = nearby.at(-1);
       if (!first || !last) return;
+      const pages = optionsRef.current.historyPages;
+      const prefix = page && pages?.firstPageBefore === page.before ? pages.leadingHeight : undefined;
+      const suffix = page && pages?.lastPageBefore === page.before ? pages.trailingHeight : undefined;
       store.setGeometry(scrollKey, {
         owner: geometryOwner,
         scrollHeight: container.scrollHeight,
         viewportWidth: container.clientWidth,
-        before: Math.max(0, container.scrollTop + first.getBoundingClientRect().top - viewport.top),
-        after: Math.max(0, container.scrollHeight - container.scrollTop - last.getBoundingClientRect().bottom + viewport.top),
+        before: prefix ?? Math.max(0, container.scrollTop + first.getBoundingClientRect().top - viewport.top),
+        after: suffix ?? Math.max(0, container.scrollHeight - container.scrollTop - last.getBoundingClientRect().bottom + viewport.top),
         messageIds: nearby.flatMap((message) => { const id = messageIdForElement(message); return id ? [id] : []; }),
         ...(page ? { page } : {}),
       });

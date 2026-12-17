@@ -339,8 +339,6 @@ export function useSessionPrefetchIntent(intent: boolean, prefetch: () => void |
 
 type CachedPage = { snapshot?: OpenworkSessionHistory; messages: UIMessage[] };
 
-// An older page may have been read through scrolling rather than opening.
-// Reuse only the saved, non-tail window while the opening read revalidates it.
 function cachedReadingPage(client: QueryClient, input: OpeningHistoryInput, saved: SessionScrollState,
   latestKey: readonly unknown[], opening: CachedPage | undefined) {
   const page = saved.geometry?.page;
@@ -357,7 +355,7 @@ function cachedReadingPage(client: QueryClient, input: OpeningHistoryInput, save
 }
 
 function unavailableHistory(error: Error | null) {
-  return error && ("code" in error && error.code === "session_not_found"
+  return error && typeof error === "object" && ("code" in error && error.code === "session_not_found"
     || "status" in error && (error.status === 401 || error.status === 403 || error.status === 404));
 }
 

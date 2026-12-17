@@ -342,6 +342,25 @@ describe("explicit navigation cancels saved-page recovery", () => {
     expect(view.pages.hasNewer).toBe(false);
   });
 
+  test("an old saved-page refresh cannot swallow a failed jump's retry", async () => {
+    saveAnchor("middle");
+    const view = fixture();
+    await view.render();
+    await view.resolve(0, page(["saved-anchor"], "middle", "older"));
+    await view.render("b");
+    await act(async () => { jest.advanceTimersByTime(2_001); });
+    await view.render("a");
+    const jump = await demand(view, "latest");
+    await view.resolve(2, page(["saved-anchor", "update"], "middle", "older"));
+    await act(async () => view.reads[3].reject(new Error("Offline")));
+    await jump.settled;
+    expect(view.pages.failed).toBe(true);
+    await act(async () => { void view.pages.retry(); });
+    expect(view.reads[4].window).toEqual({ limit: 24 });
+    await view.resolve(4, page(["latest"], null, "middle"));
+    expect(visibleIds(view)).toEqual(["latest"]);
+  });
+
   test("denied revalidation cannot keep a cached reading page on screen", async () => {
     saveAnchor("middle");
     const view = fixture();

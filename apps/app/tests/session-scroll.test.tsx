@@ -367,6 +367,28 @@ describe("session reading position", () => {
     expect(state()).toMatchObject({ mode: "manual", anchor: { messageId: "reading", offset: -36 } });
   });
 
+  test("a saved page excludes its own virtual spacers and preserves the intended fractional anchor after native scrolling", async () => {
+    const page = { before: "older", limit: 24, lineage: [null, "older"] };
+    const historyPages = { firstPageBefore: "older", lastPageBefore: "older", leadingHeight: 800, trailingHeight: 1200,
+      version: {}, hasOlder: true, hasNewer: true, loading: false, failed: false, load: async () => {} };
+    const view = fixture("owner", { historyPages, windowReady: true, pageForAnchor: () => page });
+    const key = sessionScrollKey("a", "owner");
+    useSessionScrollStore.getState().setManualScroll(key, 1536, null, { messageId: "reading", offset: -36 });
+    view.layout.complete = false;
+    view.layout.virtualized = true;
+    view.layout.height = 4000;
+    view.layout.messages = [{ id: "reading", top: 1500, height: 400 }];
+    view.layout.placeholders = [
+      { id: "history-prefix", before: "reading", top: 0, height: 800 },
+      { id: "placeholder:hidden", before: "reading", top: 800, height: 700 },
+    ];
+    await view.render();
+    view.layout.messages[0].top += 99.875;
+    view.scroll(1636);
+    expect(state("a", "owner")).toMatchObject({ scrollTop: 1636, anchor: { messageId: "reading", offset: -36 },
+      geometry: { before: 800, after: 1200, page } });
+  });
+
   test.each(["b", "bc"])("a previous visit cannot move the current one after switching through %s", async (away) => {
     const view = fixture();
     await view.render();
