@@ -38,7 +38,7 @@ app
       process.exitCode = 1;
     } finally {
       window.destroy();
-      rmSync(profile, { recursive: true, force: true });
+      rmSync(profile, { recursive: true, force: true, maxRetries: 5 });
       app.exit(process.exitCode || 0);
     }
   })

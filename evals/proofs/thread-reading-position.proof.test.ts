@@ -15,6 +15,14 @@ test("a reader returns to the same lines after switching conversations", async (
     await probe.eventually(() => probe.hash(), {
       within: 15_000, label: "The selected conversation opens", until: hash => hash.includes(id),
     });
+    await probe.eventually(() => probe.dom(`[data-session-surface-id="${id}"]`), {
+      within: 15_000, label: "The selected conversation is on screen", until: result => result.elements.length === 1,
+    });
+    const menuOpen = async () => (await probe.dom('[data-composer-menu-open="true"]')).elements.length > 0;
+    if (await menuOpen()) {
+      await user.press("Escape");
+      await probe.eventually(menuOpen, { within: 5_000, label: "The model picker closes", until: open => !open });
+    }
   };
   const viewport = `[data-session-surface-id="${world.session.sessionId}"] [data-thread-scroll]`;
   const read = async () => {
@@ -40,7 +48,7 @@ test("a reader returns to the same lines after switching conversations", async (
     const end = await atEnd();
     if (!end) throw new Error("Missing conversation");
     const { left, top, width, height } = end.frame;
-    await user.wheelAt({ x: left + width / 2, y: top + height / 2, deltaY: -520 });
+    await user.wheelAt({ x: left + width * 0.8, y: top + height / 4, deltaY: -520 });
     await user.see(jump);
     const reading = await probe.eventually(read, {
       within: 10_000, label: "Earlier messages fill the window", until: value => Boolean(value?.line && !value.latest),
