@@ -3873,6 +3873,22 @@ export function createClientV2(
       mutation(request("DELETE", integrationPath(ref) + "/connections" + (locationQuery ? locationQuery + "&" : "?") + "single=true", undefined, options?.signal)),
   };
 
+  const mcpOAuthMethod = async (name: string, signal?: AbortSignal) => {
+    const catalog = await integrationRequest("GET", "/api/mcp", undefined, { signal });
+    const server = responseItems(catalog.payload).find(item => readString(item, "name") === name);
+    const integrationID = readString(server, "integrationID");
+    if (!catalog.response.ok || !integrationID) throw new Error("MCP server not found: " + name);
+    const detail = await integrationRequest("GET", integrationPath({ integrationID }), undefined, { signal });
+    const item = responseData(detail.payload);
+    const methods = isRecord(item) && Array.isArray(item.methods) ? item.methods : [];
+    const methodID = readString(methods.find(method => readString(method, "type") === "oauth"), "id");
+    if (!detail.response.ok || readString(item, "id") !== integrationID ||
+        readString(readRecord(item, "metadata"), "source") !== "mcp" || !methodID) {
+      throw new Error("This MCP server does not support OAuth.");
+    }
+    return { integrationID, methodID };
+  };
+
   const providerTarget = { client: compatibilityClient, baseUrl, integration };
   const forProviderWorkspace = (workspaceID: string | null): typeof providerTarget | null => {
     if (cloudEngine || !isOpencodeV2BaseUrl(baseUrl)) return providerTarget;
@@ -3887,7 +3903,7 @@ export function createClientV2(
   const client = Object.assign(compatibilityClient, {
     discoverPluginAgents,
     refreshPluginAgents,
-    integration, forProviderWorkspace,
+    integration, forProviderWorkspace, mcpOAuthMethod,
     listRunningJobs,
     listRunningWorkspaceJobs,
     cancelRunningJob,
