@@ -22,6 +22,7 @@ imagePullSecrets: []
 # Optional chart-managed companions. Independent opt-ins, both OFF by default.
 # Older saved values also keep both companions default-off. See companions.md
 # for the complete interface and staged lifecycle.
+# headlessRunner.runtime defaults to node. See companions.md for workerd-staging and workerd.
 headlessRunner: {}
 workbot:
   httpRoute:

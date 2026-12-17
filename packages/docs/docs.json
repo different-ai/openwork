@@ -437,6 +437,7 @@
               "self-host/gateway",
               "self-host/gateway-upgrade",
               "self-host/workbot-kubernetes",
+              "self-host/runner-workerd",
               "self-host/sandbox-link",
               "self-host/scale-kubernetes",
               "self-host/declarative-configuration",

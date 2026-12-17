@@ -182,6 +182,8 @@ try {
   assert.ok(stream.body)
   const drained = (async () => { for await (const chunk of stream.body ?? []) void chunk })()
   const pulled = await exec(bin("tsx"), ["scripts/cell-move-cli.ts", "pull", "--to", destUrl, "--to-token-env", "DEST_TOKEN", "--json", ownerId, sideId], { cwd: app, env: { ...process.env, DEST_TOKEN: destToken } })
+  const verified = await exec(bin("tsx"), ["scripts/cell-move-cli.ts", "verify", "--at", sourceUrl, "--token-env", "SOURCE_TOKEN", "--to", destUrl, "--to-token-env", "DEST_TOKEN", "--json", ownerId, sideId], { cwd: app, env: { ...process.env, SOURCE_TOKEN: sourceToken, DEST_TOKEN: destToken } })
+  assert.equal(JSON.parse(verified.stdout).verified, 2)
   const report = z.object({ moved: z.number(), busy: z.number(), failed: z.number(), cells: z.array(z.object({ id: z.string(), state: z.string() }).loose()) }).parse(JSON.parse(pulled.stdout))
   assert.deepEqual([report.moved, report.busy, report.failed], [2, 0, 0], pulled.stdout)
   await Promise.race([drained, sleep(10_000).then(() => assert.fail("the event stream stayed open after its cell moved"))])

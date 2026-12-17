@@ -3,6 +3,7 @@ import { parseArgs } from "node:util"
 
 const usage = `usage:
   cell-move pull   --to <origin> --to-token-env <NAME> [--ids-file cells.txt] [--concurrency 4] [--json] [id ...]
+  cell-move verify --at <source> --token-env <NAME> --to <destination> --to-token-env <NAME> --ids-file cells.txt
   cell-move status --at <origin> --token-env <NAME> [--ids-file cells.txt] [--json] [id ...]
 
 pull asks the host at --to to take each cell over from its peer. Ids are 64-hex HeadlessCell ids, one per line in
@@ -20,7 +21,8 @@ const [command, ...rest] = positionals
 const origin = command === "pull" ? values.to : values.at
 const tokenName = command === "pull" ? values["to-token-env"] : values["token-env"]
 const token = tokenName ? process.env[tokenName] : undefined
-if ((command !== "pull" && command !== "status") || !origin || !token || token.length < 32) {
+const destinationToken = values["to-token-env"] && process.env[values["to-token-env"]]
+if ((command === "verify" && (!values.to || !destinationToken || destinationToken.length < 32)) || (command !== "verify" && command !== "pull" && command !== "status") || !origin || !token || token.length < 32) {
   console.error(usage)
   process.exit(64)
 }
@@ -28,7 +30,7 @@ const base = new URL(origin).origin
 const fromFile = values["ids-file"] ? (await readFile(values["ids-file"], "utf8")).split("\n") : []
 const ids = [...new Set([...fromFile, ...rest].map((line) => line.trim().replace(/^HeadlessCell:/, "").toLowerCase()).filter((line) => line && !line.startsWith("#")))]
 const invalid = ids.filter((id) => !/^[0-9a-f]{64}$/.test(id))
-if (invalid.length) {
+if (!ids.length || invalid.length) {
   console.error(`not a 64-hex cell id: ${invalid.slice(0, 3).join(", ")}`)
   process.exit(64)
 }
@@ -51,7 +53,21 @@ async function one(id: string): Promise<Row> {
   try {
     const response = await fetch(path, { method: command === "pull" ? "POST" : "GET", headers: { authorization: `Bearer ${token}` }, redirect: "error", signal: AbortSignal.timeout(90_000) })
     const body: unknown = await response.json().catch(() => null)
-    if (command !== "status") return pullResult(id, response.status, body)
+    if (command === "verify" && response.ok && body && typeof body === "object" && "marker" in body) {
+      const source = body.marker
+      const target = await fetch(new URL(new URL(path).pathname, values.to), {
+        headers: { authorization: `Bearer ${destinationToken}` }, redirect: "error", signal: AbortSignal.timeout(90000),
+      })
+      const active = target.ok ? (await target.json()).marker : null
+      if (source && typeof source === "object" && "state" in source && source.state === "moved" &&
+        "gen" in source && typeof source.gen === "number" && "digest" in source && (typeof source.digest === "string" || source.digest === null) &&
+        active?.state === "active" && active.gen === source.gen && active.digest === source.digest) {
+        return { id, state: "verified", gen: source.gen, digest: source.digest }
+      }
+      return { id, state: "failed", error: "handoff_mismatch" }
+    }
+    if (command === "verify") return { id, state: "failed", error: "source_unavailable" }
+    if (command === "pull") return pullResult(id, response.status, body)
     if (response.ok && typeof body === "object" && body !== null && "marker" in body) return { id, state: "read", marker: body.marker }
     return { id, state: "failed", error: `http_${response.status}` }
   } catch {
@@ -68,7 +84,7 @@ await Promise.all(Array.from({ length: Math.min(concurrency, ids.length) }, asyn
   }
 }))
 const count = (state: string) => rows.filter((row) => row.state === state).length
-const summary = { cells: rows, moved: count("moved"), busy: count("busy"), failed: count("failed") }
+const summary = { cells: rows, verified: count("verified"), moved: count("moved"), busy: count("busy"), failed: count("failed") }
 const print = (line: string) => process.stdout.write(`${line}\n`)
 if (values.json) print(JSON.stringify(summary))
 else {

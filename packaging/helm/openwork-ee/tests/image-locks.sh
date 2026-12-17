@@ -96,6 +96,19 @@ all_values=(--set gateway.enabled=true --set gateway.retention.enabled=true
   --set workbot.enabled=true --set workbot.publicUrl=https://workbot.example.com
   --set workbot.secret.existingSecret=image-lock-workbot-fixture)
 
+fleet=(--set headlessRunner.workerd.bucket=s3://runner/fleet --set headlessRunner.workerd.existingSecret=fleet)
+stage=$(render "${all_values[@]}" "${fleet[@]}" --set headlessRunner.runtime=workerd-staging --show-only templates/companions.yaml)
+for expected in 'replicas: 2' 'openwork.io/serve: "paused"' 'kind: PersistentVolumeClaim' 'containerPort: 7000' 'self-host-workerd.mjs'; do
+  grep -q "$expected" <<< "$stage"
+done
+if grep -Eq 'claimName:|HEADLESS_DB_PATH|HEADLESS_FILES_DIR' <<< "$stage"; then exit 1; fi
+live=(--set headlessRunner.runtime=workerd --set headlessRunner.workerd.activate=true)
+active=$(render "${all_values[@]}" "${fleet[@]}" "${live[@]}" --set headlessRunner.persistence.enabled=false --show-only templates/companions.yaml)
+if grep -Eq 'openwork.io/serve|PersistentVolumeClaim' <<< "$active"; then exit 1; fi
+for invalid in workerd.activate=false workerd.replicas=1 workerd.bucket=s3://runner workerd.existingSecret=image-lock-runner-fixture runtime=typo; do
+  if render "${all_values[@]}" "${fleet[@]}" "${live[@]}" --set "headlessRunner.$invalid" >/dev/null 2>&1; then exit 1; fi
+done
+
 assert_images 'absent locks (appVersion fallback)' "$(core_images "$api:$app_version" "$web:$app_version")"
 assert_images 'absent locks (global tag, mirrored Gateway, all jobs and companions)' \
   "$(all_images "$api:$release_tag" "$web:$release_tag" "$gateway:$release_tag" "$runner:$release_tag" "$workbot:$release_tag")" \

@@ -434,3 +434,7 @@ real provider credentials or paid inference are needed.
 Publish exact commands, statuses, before/after resource inventories, member-turn
 witnesses and failures/skips. Until these steps run, lifecycle/runtime coverage
 is incomplete even if every offline check passes.
+
+## Self-hosted workerd
+
+See [stage, migrate and activate a private fleet](../../../packages/docs/self-host/runner-workerd.mdx). Node remains the default.
