@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process"
+import { readFileSync } from "node:fs"
 import { createHash, randomBytes } from "node:crypto"
 import { once } from "node:events"
 import { copyFile, mkdir, mkdtemp, rm } from "node:fs/promises"
@@ -28,6 +29,9 @@ const signed = part => (part.type === "thinking" && typeof part.signature === "s
   (part.type === "redacted_thinking" && typeof part.data === "string" && part.data)
 const turns = prompts.map((text, index) => ({ text, context: contexts[index], requests: [], calls: 0 }))
 const args = process.argv.slice(2)
+const agentManifest = process.env.LIVE_CLAUDE_MANIFEST
+  ? JSON.parse(readFileSync(process.env.LIVE_CLAUDE_MANIFEST, "utf8"))
+  : { version: `sha256:${"0".repeat(64)}`, tools: [] }
 const unstableSystem = args.includes("--unstable-system")
 let selectedModel
 let diagnosticStarted = false
@@ -215,7 +219,18 @@ async function forwardMessages(request, response, config, turn, observation) {
     .map(part => part.tool_use_id)).size
   observation.reasoning = ["adaptive", "enabled"].includes(body.thinking?.type)
   observation.binding = body.thinking?.block_binding?.prefix_mismatch_behavior === "drop_block"
-  const beta = request.headers["anthropic-beta"]
+  if (process.env.LIVE_CLAUDE_GATEWAY_CACHE === "1") {
+    const { applyClaudePromptCache } = await import("../../../packages/gateway-protocols/src/prompt-cache.ts")
+    const marked = applyClaudePromptCache(body, "anthropic_messages", body.model)
+    if (process.env.LIVE_CLAUDE_TRACE === "1") process.stdout.write(`GATEWAY_CACHE marked=${marked} markers=${(JSON.stringify(body).match(/"cache_control"/g) ?? []).length}\n`)
+  }
+  const sentBeta = request.headers["anthropic-beta"]
+  const beta = process.env.LIVE_CLAUDE_DROP_BETA === "1" ? undefined : sentBeta
+  if (process.env.LIVE_CLAUDE_TRACE === "1") {
+    process.stdout.write(`REQUEST beta=${JSON.stringify(sentBeta ?? null)} forwarded=${beta !== undefined} thinking=${JSON.stringify(body.thinking ?? null)} ` +
+      `output_config=${JSON.stringify(body.output_config ?? null)} max_tokens=${body.max_tokens} keys=${Object.keys(body).sort().join(",")} ` +
+      `tools=${(body.tools ?? []).map(tool => tool.name).join(",")}\n`)
+  }
   const upstream = await fetch(config.endpoint, {
     method: "POST", redirect: "manual", signal: AbortSignal.timeout(120_000),
     headers: { "x-api-key": config.key, "anthropic-version": anthropicVersion, "content-type": "application/json",
@@ -227,6 +242,7 @@ async function forwardMessages(request, response, config, turn, observation) {
   if (upstream.status !== 200 || !contentType.startsWith("text/event-stream")) {
     const payload = await upstream.json().catch(() => null)
     observation.error = diagnostic(payload?.error, redactions)
+    if (process.env.LIVE_CLAUDE_TRACE === "1") process.stdout.write(`RESPONSE status=${upstream.status} ${observation.error.type}: ${observation.error.message}\n`)
     response.writeHead(upstream.ok || upstream.status < 400 ? 502 : upstream.status, { "content-type": "application/json" })
       .end(JSON.stringify({ type: "error", error: observation.error }))
     return
@@ -250,7 +266,7 @@ async function startCallbacks(config, owner, denToken, currentTurn) {
       case `GET ${prefix}/computers`: return json(200, { computers: [] })
       case `GET ${prefix}/context`:
         return json(200, { context: turn?.systemClock ? `${serverContext}\n${turn.systemClock}` : serverContext })
-      case `GET ${prefix}/agent/manifest`: return json(200, { version: `sha256:${"0".repeat(64)}`, tools: [] })
+      case `GET ${prefix}/agent/manifest`: return json(200, agentManifest)
       case `POST ${prefix}/changed`:
         request.resume()
         return response.writeHead(204).end()
@@ -366,7 +382,7 @@ async function main() {
       }
       const id = `msg_${token()}`
       await request(`/api/session/${sessionId}/prompt`, { id, text: turn.text, promptContext: turn.context,
-        expectedBindingRevision: null, showReasoning: true })
+        expectedBindingRevision: null, ...(process.env.LIVE_CLAUDE_SHOW_REASONING === "0" ? {} : { showReasoning: true }) })
       const deadline = performance.now() + 240_000
       for (;;) {
         const { runs } = await request(`/runs/${sessionId}`)

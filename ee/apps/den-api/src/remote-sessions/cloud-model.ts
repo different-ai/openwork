@@ -64,6 +64,7 @@ const diagnosticFields = new Set([
   "messages", "input", "contents", "content", "parts", "role", "type", "text", "thinking", "redacted_thinking",
   "signature", "tools", "tool_calls", "tool_use_id", "tool_choice", "function", "name", "input_schema", "parameters",
   "cache_control", "max_tokens", "max_output_tokens", "max_completion_tokens", "model", "image", "document", "source",
+  "adaptive", "enabled", "block_binding", "budget_tokens", "display", "output_config", "effort",
 ])
 
 async function readProviderError(response: Response): Promise<Record<string, unknown> | undefined> {
