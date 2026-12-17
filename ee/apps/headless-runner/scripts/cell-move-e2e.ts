@@ -340,6 +340,37 @@ try {
   await open("f", undefined)
   pass("new owners and chats follow the selected Workbot organization only")
 
+  const cloudPort = await freePort()
+  const cloudTargetPort = await freePort()
+  const cloud = `http://127.0.0.1:${cloudPort}`
+  const target = `http://127.0.0.1:${cloudTargetPort}`
+  await host(sourceKind, await bundle("cloud", { CELL_MOVE_WORKBOT: "1", CELL_TRANSFER_TOKEN: sourceToken, CELL_MOVE_PEER_URL: target, CELL_MOVE_PEER_TOKEN: destToken }), cloudPort)
+  await host("workerd", await bundle("target", { CELL_TRANSFER_TOKEN: destToken, CELL_MOVE_PEER_URL: cloud, CELL_MOVE_PEER_TOKEN: sourceToken, CELL_MOVE_PULL: "canary" }), cloudTargetPort)
+  const category = async (host: string, token: string, id: string) => (await control(host, token, id, "status", "GET")).body.workbot
+  assert.equal(await category(old, sourceToken, otherId), "chat")
+  assert.equal(await category(old, sourceToken, sideId), null)
+  assert.equal(await category(old, sourceToken, names[`owner:${pilot}`]), "owner")
+  assert.equal((await control(canary, destToken, otherId, "pull")).status, 200)
+  assert.equal(await category(canary, destToken, otherId), "chat")
+  for (const key of ["1", "2", "3"]) {
+    const member = key === "3" ? "other:example" : "wb:" + key.repeat(40)
+    const session = "hs_c_" + key.repeat(32)
+    const auth = { ...headers(member), "x-openwork-workbot-org": "org_" + key.repeat(26) }
+    const list = await fetch(cloud + "/v1/sessions?owner=" + encodeURIComponent(member), { headers: auth })
+    assert.equal(list.status, 200)
+    const put = await fetch(cloud + "/v1/sessions/" + session, { method: "PUT", headers: auth, body: JSON.stringify({ memoryScope: "owner" }) })
+    assert.equal(put.status, 201)
+    const ids = await idsOf(["owner:" + member, "session:" + session])
+    for (const [name, id] of Object.entries(ids)) {
+      assert.equal((await marker(target, destToken, id))?.state, key === "3" ? undefined : "active")
+      assert.equal(await category(key === "3" ? cloud : target, key === "3" ? sourceToken : destToken, id), key === "3" ? null : name.startsWith("owner:") ? "owner" : "chat")
+    }
+  }
+  await ok(cloud, chatPath(slack), { method: "PUT", body: {} }, 201)
+  assert.equal(await category(cloud, sourceToken, slackId), null)
+  assert.equal(await marker(target, destToken, slackId), null)
+  pass("cloud placement selects Workbot across organizations and excludes unrelated owners and Slack")
+
   const refusalPort = await freePort()
   const refusal = `http://127.0.0.1:${refusalPort}`
   await host("workerd", await bundle("refusal", { CELL_TRANSFER_TOKEN: destToken, CELL_MOVE_PEER_URL: modelUrl, CELL_MOVE_PEER_TOKEN: sourceToken, CELL_MOVE_PULL: "1" }), refusalPort)

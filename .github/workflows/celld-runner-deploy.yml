@@ -285,6 +285,7 @@ jobs:
           CELLD_RUNNER_PRIVATE_URL: ${{ vars.CELLD_RUNNER_PRIVATE_URL }}
           WORKERD_RUNNER_PRIVATE_URL: ${{ vars.WORKERD_RUNNER_PRIVATE_URL }}
           WORKERD_RUNNER_PULL: ${{ vars.WORKERD_RUNNER_PULL }}
+          WORKBOT_PLACEMENT: ${{ vars.WORKERD_RUNNER_WORKBOT }}
           CANARY_ORG: ${{ secrets.WORKERD_RUNNER_CANARY_ORG }}
           CANARY_OWNER: ${{ secrets.WORKERD_RUNNER_CANARY_OWNER }}
         run: |
@@ -333,7 +334,7 @@ jobs:
           mv "$RUNNER_TEMP/vars.merged.json" "$RUNNER_TEMP/vars.json"
           # Moving cells between hosts: each host gets its own transfer token and the other host's origin and token.
           # Only workerd ever pulls. The four settings come together or not at all.
-          jq 'del(.CELL_TRANSFER_TOKEN, .CELL_MOVE_PEER_URL, .CELL_MOVE_PEER_TOKEN, .CELL_MOVE_PULL, .CELL_MOVE_CANARY_OWNER, .CELL_MOVE_CANARY_ORG)' \
+          jq 'del(.CELL_TRANSFER_TOKEN, .CELL_MOVE_PEER_URL, .CELL_MOVE_PEER_TOKEN, .CELL_MOVE_PULL, .CELL_MOVE_CANARY_OWNER, .CELL_MOVE_CANARY_ORG, .CELL_MOVE_WORKBOT)' \
             "$RUNNER_TEMP/vars.json" > "$RUNNER_TEMP/vars.merged.json"
           mv "$RUNNER_TEMP/vars.merged.json" "$RUNNER_TEMP/vars.json"
           cp "$RUNNER_TEMP/vars.json" "$RUNNER_TEMP/vars-workerd.json"
@@ -348,6 +349,12 @@ jobs:
             if [ "${#CELLD_TRANSFER_TOKEN}" -lt 32 ] || [ "${#WORKERD_TRANSFER_TOKEN}" -lt 32 ] || [ "$CELLD_TRANSFER_TOKEN" = "$WORKERD_TRANSFER_TOKEN" ]; then
               echo "::error::CELLD_RUNNER_TRANSFER_TOKEN and WORKERD_RUNNER_TRANSFER_TOKEN must be different and at least 32 characters"; exit 1
             fi
+            case "${WORKBOT_PLACEMENT:-off}" in
+              off) workbot="" ;;
+              on) workbot=1 ;;
+              *) echo "::error::WORKERD_RUNNER_WORKBOT must be off or on"; exit 1 ;;
+            esac
+            if [ "$pull" != canary ]; then workbot=""; fi
             org=""
             if [ "$pull" = canary ] && [ -n "${CANARY_ORG:-}" ]; then
               [[ "$CANARY_ORG" =~ ^org_[0-9a-hjkmnp-tv-z]{26}$ ]] || { echo "::error::Invalid Workbot canary organization"; exit 1; }
@@ -358,8 +365,11 @@ jobs:
               [[ "$CANARY_OWNER" =~ ^wb:[a-f0-9]{40}$ ]] || { echo "::error::Invalid Workbot canary owner"; exit 1; }
               owner="$CANARY_OWNER"
             fi
-            jq --arg org "$org" --arg owner "$owner" --arg own "$CELLD_TRANSFER_TOKEN" --arg url "$WORKERD_RUNNER_PRIVATE_URL" --arg peer "$WORKERD_TRANSFER_TOKEN" \
-              '. + { CELL_TRANSFER_TOKEN: $own, CELL_MOVE_PEER_URL: $url, CELL_MOVE_PEER_TOKEN: $peer } + (if $owner != "" then { CELL_MOVE_CANARY_OWNER: $owner } else {} end) + (if $org != "" then { CELL_MOVE_CANARY_ORG: $org } else {} end)' \
+            jq --arg workbot "$workbot" --arg org "$org" --arg owner "$owner" --arg own "$CELLD_TRANSFER_TOKEN" --arg url "$WORKERD_RUNNER_PRIVATE_URL" --arg peer "$WORKERD_TRANSFER_TOKEN" \
+              '. + { CELL_TRANSFER_TOKEN: $own, CELL_MOVE_PEER_URL: $url, CELL_MOVE_PEER_TOKEN: $peer }
+                + (if $owner != "" then { CELL_MOVE_CANARY_OWNER: $owner } else {} end)
+                + (if $org != "" then { CELL_MOVE_CANARY_ORG: $org } else {} end)
+                + (if $workbot != "" then { CELL_MOVE_WORKBOT: $workbot } else {} end)' \
               "$RUNNER_TEMP/vars.json" > "$RUNNER_TEMP/vars.merged.json"
             mv "$RUNNER_TEMP/vars.merged.json" "$RUNNER_TEMP/vars.json"
             jq --arg own "$WORKERD_TRANSFER_TOKEN" --arg url "$CELLD_RUNNER_PRIVATE_URL" --arg peer "$CELLD_TRANSFER_TOKEN" \
