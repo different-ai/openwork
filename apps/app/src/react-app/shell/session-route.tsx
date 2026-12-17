@@ -185,7 +185,7 @@ import { useRestrictionNotice } from "@/react-app/domains/cloud/restriction-noti
 import { ReactSessionRuntime } from "@/react-app/domains/session/sync/runtime-sync";
 import { carryDraftBrowser } from "@/react-app/domains/session/panel/use-browser-presentation";
 import { createSessionChildIdsSelector, useSessionActivityStore, type SessionWaitingKind } from "@/react-app/domains/session/status/session-activity-store";
-import { useCloudChatAccess, useDesktopFeature } from "@/react-app/domains/session/status/use-desktop-feature";
+import { useCloudChatAccess, useDesktopFeature, useDesktopFeatureState } from "@/react-app/domains/session/status/use-desktop-feature";
 import { buildParentSideChatIndex, buildParentSideChats, enqueueSideChatOwnershipWrite, returnToParentEligibility, returnToParentMenuProps, rollUpParentSideChatAttention, sideChatExclusionsFor } from "@/react-app/domains/session/sidebar/parent-side-chats";
 import { canLinkSessionTo } from "@/react-app/domains/session/sidebar/session-tree";
 import { SessionReportBridge } from "@/react-app/domains/session/links/session-report-bridge";
@@ -645,6 +645,7 @@ export function SessionRoute() {
     navigateToWorkspaceSession,
     routeWorkspaceId,
     selectedSessionId,
+    startupSessionPending,
     remoteThreadKey,
     loading,
     effectiveLoading,
@@ -698,6 +699,7 @@ export function SessionRoute() {
     handleRuntimeSessionDeleted,
   } = useWorkspaceRouteState({
     desktopEarlyComposerEnabled,
+    resumeDesktopSession: useDesktopFeatureState("resumeDesktopSession"),
     preservePendingConversationRoute: cloudChatRoute || Boolean(requestedPendingId && pendingConversations[requestedPendingId]?.scope === sessionDraftScope),
     developerMode,
     workspaceRoute: activityRouteActive ? "activity" : appsRouteActive ? "apps" : automationsRouteActive ? "automations" : dashboardWorkspaceRoute ? "dashboard" : "session",
@@ -4397,7 +4399,7 @@ export function SessionRoute() {
   const workspaceTakeover = cloudChatRoute ? null : cloudWorkspaceMainContentTakeover;
   const startupComposerRef = useStartupComposer(
     desktopEarlyComposerEnabled && isElectronRuntime() &&
-    !selectedSessionId && !routeSessionId &&
+    !startupSessionPending && !selectedSessionId && !routeSessionId &&
     !cloudEngine && !cloudChatRoute && !workspaceTakeover &&
     Boolean(selectedWorkspaceId && selectedWorkspaceRoot && sessionDraftScope) &&
     selectedWorkspace?.workspaceType === "local" &&
