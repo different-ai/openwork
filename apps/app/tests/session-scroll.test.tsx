@@ -245,6 +245,7 @@ function fixture(geometryOwner?: string, pagination: Pick<Parameters<typeof useS
   const root = createRoot(host);
   const layout = {
     height: 1_000,
+    roundScroll: false,
     viewportHeight: 200,
     complete: true,
     virtualized: false,
@@ -274,7 +275,7 @@ function fixture(geometryOwner?: string, pagination: Pick<Parameters<typeof useS
         clientWidth: { configurable: true, get: () => 500 },
         scrollTop: { configurable: true, get: () => scrollTop, set: (top: number) => {
           scrollWrites.push(top);
-          scrollTop = Math.max(0, Math.min(top, node.scrollHeight - layout.viewportHeight));
+          scrollTop = Math.max(0, Math.min(layout.roundScroll ? Math.round(top) : top, node.scrollHeight - layout.viewportHeight));
         } },
         scrollTo: { configurable: true, value: (options: ScrollToOptions) => { node.scrollTop = options.top ?? scrollTop; } },
         getBoundingClientRect: { configurable: true, value: () => new DOMRect(0, 40, 500, layout.viewportHeight) },
@@ -347,6 +348,117 @@ function fixture(geometryOwner?: string, pagination: Pick<Parameters<typeof useS
 }
 
 describe("session reading position", () => {
+  test("fractional layout changes cannot accumulate scroll rounding across 50 revisits", async () => {
+    const view = fixture(undefined, { windowReady: true });
+    view.layout.roundScroll = true;
+    await view.render();
+    view.wheel(336);
+    let peakDrift = 0;
+    for (let visit = 0; visit < 50; visit++) {
+      await view.render("b");
+      view.layout.messages[1].top -= 0.125;
+      await view.render("a");
+      view.resize();
+      runFrames();
+      const offset = view.layout.messages[1].top - view.container.scrollTop;
+      peakDrift = Math.max(peakDrift, Math.abs(offset + 36));
+    }
+    expect(peakDrift).toBeLessThanOrEqual(0.5);
+    expect(state()).toMatchObject({ mode: "manual", anchor: { messageId: "reading", offset: -36 } });
+  });
+
+  test.each(["b", "bc"])("a previous visit cannot move the current one after switching through %s", async (away) => {
+    const view = fixture();
+    await view.render();
+    const previous = view.controls;
+    view.wheel(336);
+    for (const id of away) await view.render(id);
+    await view.render("a");
+    expect(view.container.scrollTop).toBe(336);
+    view.scrollWrites.length = 0;
+    const navigation = mock(() => {});
+    view.container.addEventListener(SESSION_SCROLL_NAVIGATION_EVENT, navigation);
+    previous.jumpToLatest("auto");
+    previous.refresh();
+    runFrames();
+    expect(view.scrollWrites).toEqual([]);
+    expect(navigation).not.toHaveBeenCalled();
+    expect(state()).toMatchObject({ mode: "manual", anchor: { messageId: "reading", offset: -36 } });
+    view.controls.jumpToLatest("auto");
+    runFrames();
+    expect(view.container.scrollTop).toBe(800);
+  });
+
+  test("preserves the restored row across late resizes above it without double-counting a native adjustment", async () => {
+    const view = fixture();
+    await view.render();
+    view.wheel(336);
+    await view.render("b");
+    await view.render("a");
+    const grow = (delta: number) => {
+      view.layout.messages[0].height += delta;
+      view.layout.messages[1].top += delta;
+      view.layout.messages[2].top += delta;
+      view.layout.height += delta;
+    };
+    view.scrollWrites.length = 0;
+    grow(240);
+    view.resize();
+    runFrames();
+    expect(view.scrollWrites).toEqual([576]);
+    expect(view.container.scrollTop).toBe(576);
+    grow(120);
+    view.container.scrollTop += 120;
+    view.scrollWrites.length = 0;
+    view.resize();
+    view.container.dispatchEvent(new Event("scroll"));
+    runFrames();
+    expect(view.scrollWrites).toEqual([]);
+    expect(state()).toMatchObject({ mode: "manual", scrollTop: 696, anchor: { messageId: "reading", offset: -36 } });
+    view.wheel(180);
+    grow(160);
+    view.resize();
+    runFrames();
+    expect(view.container.scrollTop).toBe(180);
+  });
+
+  test("a resize cannot apply another pane's newer position for the same session", async () => {
+    const first = fixture();
+    const second = fixture();
+    await first.render();
+    first.wheel(336);
+    await second.render();
+    first.wheel(125);
+    now += 1_000;
+    second.scrollWrites.length = 0;
+    second.resize();
+    expect(second.scrollWrites).toEqual([]);
+    expect(second.container.scrollTop).toBe(336);
+  });
+
+  test("a short preview clamped during wheel momentum cannot turn manual reading into live following", async () => {
+    const view = fixture();
+    await view.render();
+    view.wheel(336);
+    const messages = view.layout.messages;
+    view.layout.complete = false;
+    view.layout.messages = [{ id: "latest", top: 0, height: 100 }];
+    view.layout.height = view.layout.viewportHeight;
+    await view.render();
+    view.scroll(0);
+    expect(state()).toMatchObject({ mode: "manual", anchor: { messageId: "reading", offset: -36 } });
+    now += 1_000;
+    view.layout.complete = true;
+    view.layout.messages = messages;
+    view.layout.height = 1_000;
+    view.scrollWrites.length = 0;
+    await view.render();
+    view.resize();
+    runFrames();
+    expect(view.scrollWrites).toEqual([336]);
+    expect(view.container.scrollTop).toBe(336);
+  });
+
   test("start-of-message supersedes pending top navigation even when its history completes late", async () => {
     let finish = () => {};
     const cancelRestore = mock(() => {});
