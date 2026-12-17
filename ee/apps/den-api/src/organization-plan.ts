@@ -73,6 +73,7 @@ export type OrganizationPlanInput = {
 
 export function resolveOrganizationPlanState(input: OrganizationPlanInput): OrganizationPlanState {
   const users = normalizeUserCount(input.users)
+  const suspended = input.plan.source === "stripe" && input.plan.tier === "free" && isRecord(input.metadata.plan) && input.metadata.plan.paymentSuspended === true
   const contracted = input.plan.source === "stripe" && input.plan.tier === "enterprise" && isRecord(input.metadata.plan) && typeof input.metadata.plan.contractRef === "string"
   const adminSet = contracted || isAdminSetPlan(input.plan)
   const details = readStoredPlanDetails(input.metadata)
@@ -84,7 +85,7 @@ export function resolveOrganizationPlanState(input: OrganizationPlanInput): Orga
   return {
     tier: input.plan.tier,
     source: input.plan.source,
-    ...(contracted ? { contracted: true } : {}),
+    ...(contracted || suspended ? { contracted: true } : {}),
     paidBy: input.paidBy,
     users,
     userLimit,
@@ -119,7 +120,7 @@ export type AdminPlanInput = {
 
 export function applyAdminPlan(current: MetadataRecord, input: AdminPlanInput, now: Date): MetadataRecord {
   const users = Math.min(MAX_PLAN_USERS, Math.max(FREE_PLAN_USER_LIMIT, Math.floor(input.seatLimit)))
-  const stored = isRecord(current.plan) ? current.plan : {}
+  const stored = isRecord(current.plan) ? without(current.plan, ["paymentGrace", "paymentSuspended", "contractRef"]) : {}
   const limits = isRecord(current.limits) ? current.limits : {}
   const next: MetadataRecord = { ...current, limits: { ...limits, members: users } }
   if (input.tier === "free") {
