@@ -4,6 +4,7 @@ import { describeRoute, type DescribeRouteOptions } from "hono-openapi"
 import { z } from "zod"
 import { requireFeature } from "../../features.js"
 import { orgMemberRoute, paramValidator, type OrganizationContextVariables } from "../../middleware/index.js"
+import { appLogger } from "../../observability/logger.js"
 import { invalidRequestSchema, jsonResponse, notFoundSchema, unauthorizedSchema } from "../../openapi.js"
 import { openWorkWebAccessRequiredPayload } from "../../openwork-web-access-error.js"
 import type { OpenWorkWebRuntimeAccessResolver } from "../../openwork-web-runtime-access.js"
@@ -17,6 +18,8 @@ const fileParamsSchema = z.object({
   index: z.string().regex(/^(?:0|[1-9][0-9]*)$/).refine(index => Number(index) < CLOUD_CHAT_MAX_FILES, "Attachment index is out of range."),
 })
 const errorSchema = z.object({ error: z.string(), message: z.string(), retryable: z.boolean().optional() })
+const composerErrorSchema = errorSchema.required({ retryable: true })
+const composerRoute = "/v1/cloud/chats/composer"
 const noStore: MiddlewareHandler = async (c, next) => {
   c.header("Cache-Control", "no-store")
   await next()
@@ -32,7 +35,7 @@ export function registerCloudComposerRoutes<T extends { Variables: Partial<Organ
   }
 
   app.get(
-    "/v1/cloud/chats/composer",
+    composerRoute,
     describeMemberRoute({
       tags: ["Cloud"], summary: "Read the Cloud chat composer options", "x-mcp": false,
       description: "Returns the default model, available Cloud chat models, and supported Build and Plan modes for a signed-in member with Cloud chat access.",
@@ -40,7 +43,8 @@ export function registerCloudComposerRoutes<T extends { Variables: Partial<Organ
         200: jsonResponse("The Cloud chat composer options.", cloudChatComposerSchema),
         ...accessResponses,
         404: jsonResponse("The organization was not found, or Cloud chats are disabled.", notFoundSchema),
-        503: jsonResponse("Cloud chat composer options are unavailable.", errorSchema),
+        409: jsonResponse("No Cloud chat models are available to this member (no_models_available).", composerErrorSchema),
+        503: jsonResponse("No Cloud chat model is configured (cloud_model_not_configured), or the model catalog could not be loaded (cloud_catalog_unavailable).", composerErrorSchema),
       },
     }),
     noStore, orgMemberRoute(), requireFeature("cloudChats"),
@@ -52,14 +56,26 @@ export function registerCloudComposerRoutes<T extends { Variables: Partial<Organ
       const access = await getOpenWorkWebAccess(organizationId, { userId })
       if (!access.hasAccess) return c.json(openWorkWebAccessRequiredPayload(), 403)
 
-      const catalog = await cloudChatCatalog({ organizationId, userId }).catch(() => null)
-      const options = cloudChatComposerSchema.safeParse(catalog && {
-        modelId: catalog.modelId,
-        agents: ["build", "plan"],
-        ...(catalog.modelId.startsWith("gwm_") ? { models: catalog.models } : {}),
-      })
-      if (!options.success) return c.json({ error: "cloud_not_available", message: "Cloud chat models are unavailable." }, 503)
-      return c.json(options.data, 200)
+      try {
+        const catalog = await cloudChatCatalog({ organizationId, userId })
+        const options = cloudChatComposerSchema.parse({
+          modelId: catalog.modelId,
+          agents: ["build", "plan"],
+          ...(catalog.modelId.startsWith("gwm_") ? { models: catalog.models } : {}),
+        })
+        return c.json(options, 200)
+      } catch (error) {
+        const code = error instanceof Error && "code" in error ? error.code : undefined
+        const errorCode = code === "no_models_available" || code === "cloud_model_not_configured" ? code : "cloud_catalog_unavailable"
+        appLogger.warn("cloud_chat_composer_failed", { route: composerRoute, error_code: errorCode, organization_id: organizationId })
+        if (errorCode === "no_models_available") {
+          return c.json({ error: errorCode, message: "No models are available to you for Cloud chats. Ask an admin for model access.", retryable: false }, 409)
+        }
+        if (errorCode === "cloud_model_not_configured") {
+          return c.json({ error: errorCode, message: "Cloud chats have no model configured on this deployment.", retryable: false }, 503)
+        }
+        return c.json({ error: errorCode, message: "Couldn’t load the Cloud chat models. Try again.", retryable: true }, 503)
+      }
     },
   )
 

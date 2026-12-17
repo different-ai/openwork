@@ -45,7 +45,7 @@ for (const v2 of [false, true]) {
         const request = new Request(input, init);
         const path = new URL(request.url).pathname;
         requests.push(`${request.method} ${path}`);
-        if (path === `${basePath}/info`) return Response.json({ version: "2.4.3" });
+        if (path === `${basePath}/info`) return Response.json({ version: "2.4.6" });
         if (path === `${basePath}/path`) return Response.json({ directory });
         if (path === sessionPath) return Response.json(v2 ? { id: sessionID, location: { directory } } : { id: sessionID, directory });
         if (path === `${sessionPath}/message`) return Response.json([]);

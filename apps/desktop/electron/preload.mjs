@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer, webFrame, webUtils } from "electron";
 import { installBrowserShortcutFocusTracking } from "./browser-shortcut-focus.mjs";
+import { DESKTOP_STREAM_FETCH_CHANNEL } from "./stream-http-fetch.mjs";
 
 const NATIVE_DEEP_LINK_EVENT = "openwork:deep-link-native";
 const NATIVE_MENU_OPEN_SETTINGS_EVENT = "openwork:native-menu:open-settings";
@@ -162,7 +163,38 @@ ipcRenderer.on("openwork:analytics:mode", (_event, enabled) => {
   durableAnalyticsEnabled = enabled === true;
 });
 
+function openDesktopFetchStream(url, init, notify) {
+  const { port1, port2 } = new MessageChannel();
+  let closed = false;
+  const cancel = () => {
+    if (closed) return;
+    closed = true;
+    port1.close();
+  };
+  const disconnected = () => {
+    if (closed) return;
+    cancel();
+    notify({ type: "error", message: "Desktop stream disconnected." });
+  };
+  port1.onmessage = ({ data }) => {
+    if (closed) return;
+    if (data.type === "error" || data.type === "end" || (data.type === "headers" && !data.hasBody)) cancel();
+    notify(data);
+  };
+  port1.onmessageerror = disconnected;
+  port1.addEventListener("close", disconnected);
+  try {
+    ipcRenderer.postMessage(DESKTOP_STREAM_FETCH_CHANNEL, [url, init], [port2]);
+  } catch (error) {
+    cancel();
+    port2.close();
+    throw error;
+  }
+  return { pull: () => { if (!closed) port1.postMessage("pull"); }, cancel };
+}
+
 contextBridge.exposeInMainWorld("__OPENWORK_ELECTRON__", {
+  ...(process.isMainFrame ? { openFetchStream: openDesktopFetchStream } : {}),
   invokeDesktop(command, ...args) {
     return ipcRenderer.invoke("openwork:desktop", command, ...args);
   },
@@ -278,6 +310,9 @@ contextBridge.exposeInMainWorld("__OPENWORK_ELECTRON__", {
     },
     download() {
       return ipcRenderer.invoke("openwork:updater:download");
+    },
+    discardStaged(version) {
+      return ipcRenderer.invoke("openwork:updater:discardStaged", version);
     },
     installAndRestart() {
       return ipcRenderer.invoke("openwork:updater:installAndRestart");

@@ -1,6 +1,6 @@
 /** @jsxImportSource react */
 import { useSessionExtensions } from "@/react-app/kernel/session-extensions";
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 import type { Agent } from "@opencode-ai/sdk/v2/client";
 import type { PickerComputer } from "@openwork/types/computer-picker";
@@ -20,6 +20,7 @@ import {
   type ComposerSettingsSection,
 } from "@/react-app/domains/settings/library";
 import { ModelSelect } from "@/components/model-select";
+import { CloudEngineCatalogContext, type CloudCatalogControls } from "@/react-app/kernel/cloud-catalog-state";
 import { ImageLightbox } from "@/components/chat/image-lightbox";
 import {
   DropdownMenu,
@@ -30,6 +31,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { LexicalPromptEditor, syncAttachmentChipStatus, type ComposerAttachmentToken, type LexicalPromptEditorHandle } from "./editor";
+import { readDrop, type FolderSource } from "./folder-attachments";
 import { isHtmlTextPaste, isOfficeTextPaste } from "./html-paste-links";
 import type { ComposerMentionKind } from "./mention-encoding";
 import {
@@ -92,7 +94,7 @@ import {
   type PersonalAgentMentionCandidate,
 } from "./mention-suggestions";
 
-type ComposerProps = {
+type ComposerProps = CloudCatalogControls & {
   draft: string;
   mentions: Record<string, ComposerMentionKind>;
   onDraftChange: (value: string, options?: { preserveAttachments?: boolean }) => void;
@@ -132,6 +134,7 @@ type ComposerProps = {
   onModelChange: (model: ModelRef, variant?: string | null) => void;
   attachments: ComposerAttachment[];
   onAttachFiles: (files: File[], draftOffset?: number) => void;
+  onAttachFolder?: (source: FolderSource) => void;
   onRemoveAttachment: (id: string) => void;
   attachmentsEnabled: boolean;
   attachmentsUploading?: boolean;
@@ -259,9 +262,13 @@ function hasUnreferencedAttachments(draft: string, attachments: ComposerAttachme
 }
 
 export const ReactSessionComposer = memo(function ReactSessionComposer(props: ComposerProps) {
+  const engineCatalog = useContext(CloudEngineCatalogContext);
+  const catalog = props.cloudCatalogState ? props : engineCatalog;
+  const catalogUnavailable = catalog?.cloudCatalogState === "empty" || catalog?.cloudCatalogState === "error";
   const latestProps = useRef(props);
   latestProps.current = props;
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const folderInputRef = useRef<HTMLInputElement | null>(null);
   const orgMcp = useOrgMcpConnections();
   const [agents, setAgents] = useState<Agent[]>([]);
   const [agentMenuOpen, setAgentMenuOpen] = useState(false);
@@ -444,10 +451,14 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
       followUpDefault: current.followUpDefault,
       answeringQuestion: current.answeringQuestion,
     });
+    if (catalogUnavailable && !current.answeringQuestion && (action === "send" || action === "queue" || action === "steer")) {
+      toast.error(catalog.cloudCatalogMessage || "Couldn’t load models. Try again.");
+      return;
+    }
     if (action === "send") void current.onSend();
     else if (action === "steer") void current.onSteer();
     else if (action === "queue") void current.onQueue();
-  }, [dictation, props.childConversation, props.busy, props.disabled, props.editing, props.draft, props.attachments, props.onSend, props.onSteer, props.onQueue, props.submissionPreparing, props.stopping]);
+  }, [catalog, catalogUnavailable, dictation, props.childConversation, props.busy, props.disabled, props.editing, props.draft, props.attachments, props.onSend, props.onSteer, props.onQueue, props.submissionPreparing, props.stopping]);
 
   const showStop = props.busy && !props.editing;
 
@@ -866,6 +877,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
       previewUrl: attachment.previewUrl,
       mime: attachment.mimeType,
       bytes: attachment.size,
+      path: attachment.path,
     })),
     [props.attachments],
   );
@@ -1111,6 +1123,22 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
       return;
     }
     fileInputRef.current?.click();
+  };
+
+  const openFolderPicker = () => {
+    if (!props.attachmentsEnabled) {
+      toast.warning(props.attachmentsDisabledReason ?? t("composer.attachments_unavailable"));
+      return;
+    }
+    folderInputRef.current?.click();
+  };
+
+  const attachFolder = (source: FolderSource) => {
+    if (!props.attachmentsEnabled) {
+      toast.warning(props.attachmentsDisabledReason ?? t("composer.attachments_unavailable"));
+      return;
+    }
+    props.onAttachFolder?.(source);
   };
 
   const applyConnectorSelection = (name: string) => {
@@ -1734,6 +1762,11 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
     </ComposerSuggestionMenu>
   );
 
+  const hasTaskPickers = Boolean(props.contextControl || props.cloudModelCatalog);
+  const agentLabel = props.selectedAgent?.startsWith(PLUGIN_AGENT_PREFIX)
+    ? plusMenuAgents.find(agent => agent.selected)?.label ?? t("composer.agent_label")
+    : props.agentLabel;
+
   return (
     <DevProfiler id="SessionComposer">
     <div
@@ -1819,11 +1852,18 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
                 setDropzoneActive(false);
               }}
               onDrop={(event) => {
-                const files = Array.from(event.dataTransfer?.files ?? []);
+                const dropped = props.onAttachFolder ? readDrop(event.dataTransfer) : null;
+                const files = dropped?.folders.length ? dropped.files : Array.from(event.dataTransfer?.files ?? []);
                 setDropzoneActive(false);
-                if (!files.length) return;
+                if (!files.length && !dropped?.folders.length) return;
                 event.preventDefault();
+                if (dropped && dropped.folders.length > 1) {
+                  toast.warning(t("composer.one_folder_at_a_time"));
+                  return;
+                }
                 void addAttachments(files);
+                const [entry] = dropped?.folders ?? [];
+                if (entry) attachFolder({ kind: "dropped", entry });
               }}
             />
 
@@ -1839,9 +1879,8 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
                 {t("composer.escape_to_stop")}
               </div>
             ) : null}
-            <div data-composer-toolbar className={`mt-2 grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-1.5 gap-y-2 @min-[560px]/composer:flex ${props.cloudModelCatalog ? "@min-[430px]/composer:max-lg:flex" : "max-lg:flex"}`}>
-              <div className="contents">
-                <div className="col-start-1 row-start-2 flex shrink-0 items-center gap-1.5">
+            <div data-composer-toolbar className={`mt-2 grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-1.5 gap-y-2 ${hasTaskPickers ? "@min-[430px]/composer:flex" : "@min-[560px]/composer:flex max-lg:flex"}`}>
+              <div className="col-start-1 row-start-2 flex shrink-0 items-center">
                 <input
                   ref={fileInputRef}
                   type="file"
@@ -1853,6 +1892,23 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
                     event.currentTarget.value = "";
                   }}
                 />
+                {props.onAttachFolder ? (
+                  <input
+                    ref={(node) => {
+                      folderInputRef.current = node;
+                      node?.setAttribute("webkitdirectory", "");
+                    }}
+                    type="file"
+                    multiple
+                    className="hidden"
+                    data-composer-folder-input=""
+                    onChange={(event) => {
+                      const files = Array.from(event.currentTarget.files ?? []);
+                      if (files.length) attachFolder({ kind: "picked", files });
+                      event.currentTarget.value = "";
+                    }}
+                  />
+                ) : null}
                 {!props.registeredSession && <ComposerPlusMenu
                   open={toolMenuOpen}
                   onOpenChange={(open) => {
@@ -1873,6 +1929,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
                   attachmentsEnabled={props.attachmentsEnabled}
                   attachmentsDisabledReason={props.attachmentsDisabledReason}
                   onAttach={openFilePicker}
+                  onAttachFolder={props.onAttachFolder ? openFolderPicker : undefined}
                   onPick={handlePlusMenuPick}
                   onConnect={(connector) => {
                     if (!connector.signIn) return;
@@ -1882,61 +1939,65 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
                   onQueryChange={setPlusMenuQuery}
                   returnFocus={() => rootRef.current?.querySelector<HTMLElement>("[contenteditable='true']") ?? null}
                 />}
-                {props.runModeControl}
-                </div>
+              </div>
 
-                <div data-composer-settings className="col-span-2 row-start-1 flex min-w-0 flex-wrap items-center gap-1 border-b border-dls-border pb-2 max-lg:flex-1 max-lg:flex-nowrap max-lg:border-0 max-lg:pb-0 @min-[560px]/composer:flex-1 @min-[560px]/composer:border-0 @min-[560px]/composer:pb-0">
-                <div className={showAgentPicker ? "relative min-w-0 max-w-full shrink-0 max-lg:max-w-[40%] max-lg:shrink" : "hidden"}>
-                  <DropdownMenu open={agentMenuOpen} onOpenChange={setAgentMenuOpen}>
-                    <DropdownMenuTrigger
-                      className="flex h-9 max-h-9 max-w-full items-center gap-1 rounded-md px-1.5 text-[12px] font-medium text-gray-10 transition-colors hover:bg-gray-3 hover:text-gray-12"
-                      title={t("composer.agent_label")}
-                    >
-                      <span className="max-w-[140px] truncate">{props.selectedAgent?.startsWith(PLUGIN_AGENT_PREFIX)
-                        ? plusMenuAgents.find(agent => agent.selected)?.label ?? t("composer.agent_label")
-                        : props.agentLabel}</span>
-                      <ChevronDown size={13} />
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent side="top" align="start" sideOffset={8} className="w-64">
-                      <DropdownMenuGroup>
-                        <DropdownMenuLabel>{t("composer.agent_label")}</DropdownMenuLabel>
-                        {plusMenuAgents.map(({ name, label, description }) => (
-                          <DropdownMenuItem key={name ?? ""} title={description} onClick={() => applyAgentSelection(name)}>
-                            <span className="min-w-0 flex-1 truncate">{label}</span>
-                            {props.selectedAgent === name ? <Check aria-hidden="true" /> : null}
-                          </DropdownMenuItem>
-                        ))}
-                      </DropdownMenuGroup>
-                    </DropdownMenuContent>
-                  </DropdownMenu>
-                </div>
+              <div data-composer-settings className={`col-span-2 row-start-1 flex min-w-0 flex-1 flex-wrap items-center gap-1 border-dls-border ${hasTaskPickers ? "@max-[430px]/composer:border-b @max-[430px]/composer:pb-2" : "@max-[560px]/composer:lg:border-b @max-[560px]/composer:lg:pb-2"}`}>
+                <div className="flex min-w-0 items-center gap-1">
+                  {props.runModeControl}
+                  <div className={showAgentPicker ? "relative min-w-0 max-w-[40%]" : "hidden"}>
+                    <DropdownMenu open={agentMenuOpen} onOpenChange={setAgentMenuOpen}>
+                      <DropdownMenuTrigger
+                        className="flex h-9 max-h-9 max-w-full items-center gap-1 rounded-md px-1.5 text-[12px] font-medium text-gray-10 transition-colors hover:bg-gray-3 hover:text-gray-12"
+                        title={agentLabel}
+                      >
+                        <span className="max-w-[140px] truncate">{agentLabel}</span>
+                        <ChevronDown size={13} className="shrink-0" />
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent side="top" align="start" sideOffset={8} className="w-64">
+                        <DropdownMenuGroup>
+                          <DropdownMenuLabel>{t("composer.agent_label")}</DropdownMenuLabel>
+                          {plusMenuAgents.map(({ name, label, description }) => (
+                            <DropdownMenuItem key={name ?? ""} title={description} onClick={() => applyAgentSelection(name)}>
+                              <span className="min-w-0 flex-1 truncate">{label}</span>
+                              {props.selectedAgent === name ? <Check aria-hidden="true" /> : null}
+                            </DropdownMenuItem>
+                          ))}
+                        </DropdownMenuGroup>
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                  </div>
 
-                {!props.registeredSession && <ModelSelect
-                  cloudCatalog={props.cloudModelCatalog}
-                  open={props.modelPickerOpen}
-                  value={props.selectedModel}
-                  hideValue={props.organizationModelsEmpty}
-                  onOpenChange={props.onModelPickerOpenChange}
-                  onChange={(model, variant) => {
-                    if (!props.steering && !props.modelSelectionPending) {
-                      props.onModelChange(model, variant);
-                      if (props.modelRecoveryScope) useModelRecoveryStore.getState().clear(modelRecoveryChatKey(props.modelRecoveryScope, props.sessionId));
-                    }
-                  }}
-                  disabled={props.steering || props.modelSelectionPending}
-                  sessionId={props.sessionId}
-                  openWorkModelsEntitled={props.openWorkModelsEntitled}
-                  openWorkModelsSyncing={props.openWorkModelsSyncing}
-                  fallbackOptions={props.modelOptions}
-                  behaviorValue={props.modelVariant}
-                  behaviorLabel={props.modelVariantLabel}
-                  behaviorOptions={props.modelBehaviorOptions}
-                  onBehaviorChange={(value) => {
-                    if (!props.steering && !props.modelSelectionPending) props.onModelVariantChange(value);
-                  }}
-                />}
+                  {!props.registeredSession && <ModelSelect
+                    cloudCatalog={props.cloudModelCatalog}
+                    cloudCatalogState={catalog?.cloudCatalogState}
+                    cloudCatalogMessage={catalog?.cloudCatalogMessage}
+                    onRetryCloudCatalog={catalog?.onRetryCloudCatalog}
+                    open={props.modelPickerOpen}
+                    value={props.selectedModel}
+                    hideValue={props.organizationModelsEmpty}
+                    onOpenChange={props.onModelPickerOpenChange}
+                    onChange={(model, variant) => {
+                      if (!props.steering && !props.modelSelectionPending) {
+                        props.onModelChange(model, variant);
+                        if (props.modelRecoveryScope) useModelRecoveryStore.getState().clear(modelRecoveryChatKey(props.modelRecoveryScope, props.sessionId));
+                      }
+                    }}
+                    disabled={props.steering || props.modelSelectionPending}
+                    sessionId={props.sessionId}
+                    openWorkModelsEntitled={props.openWorkModelsEntitled}
+                    openWorkModelsSyncing={props.openWorkModelsSyncing}
+                    fallbackOptions={catalog?.cloudCatalogState === "loading" ? undefined : props.modelOptions}
+                    behaviorValue={props.modelVariant}
+                    behaviorLabel={props.modelVariantLabel}
+                    behaviorOptions={props.modelBehaviorOptions}
+                    onBehaviorChange={(value) => {
+                      if (!props.steering && !props.modelSelectionPending) props.onModelVariantChange(value);
+                    }}
+                  />}
+                  {props.contextControl}
+                </div>
                 {props.sandboxModeControl}
-                {props.modelUnavailable ? props.onRefreshOrganizationModels ? (
+                {props.modelUnavailable && !catalogUnavailable ? props.onRefreshOrganizationModels ? (
                   <button
                     type="button"
                     className="inline-flex h-7 min-w-0 max-w-full items-center gap-1.5 px-2 text-xs text-dls-secondary transition-colors hover:text-foreground disabled:cursor-wait disabled:opacity-70 sm:max-w-80"
@@ -1957,9 +2018,6 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
                     {props.modelUnavailableMessage ?? t("models.model_unavailable_short")}
                   </span>
                 ) : null}
-                {props.contextControl}
-                </div>
-
               </div>
 
               <div data-composer-actions className="col-start-2 row-start-2 ml-auto flex shrink-0 items-center gap-1.5">

@@ -16,6 +16,17 @@ function input(model = "local-test") {
   return { method: "POST", body: JSON.stringify({ model, stream: true }), headers: { authorization: "Bearer untrusted", cookie: "untrusted" } }
 }
 
+test("Anthropic native variants retain explicit effort and summarized display across catalog IDs", () => {
+  const ids = ["gwm_anthropic_fixture", "claude-opus-4-6", "claude-fable-5-2"]
+  const efforts = ["none", "low", "medium", "high", "xhigh", "max"]
+  const { config } = modelOptions({ OPENWORK_CHAT_DEN_URL: "http://127.0.0.1:8789/", OPENWORK_CHAT_CELL_DIGEST: "fixture" }, "org_fixture:usr_fixture", {
+    modelId: ids[0], models: ids.map(id => ({ id, name: "Fixture", protocol: "anthropic", variants: efforts.map(effort => ({ id: effort, effort })) })),
+  })
+  for (const id of ids) assert.deepEqual(config.providers["openwork-anthropic"].models[id].variants, efforts.map(effort => ({
+    id: effort, settings: effort === "none" ? { thinking: { type: "disabled" } } : { thinking: { type: "adaptive", display: "summarized" }, effort },
+  })))
+})
+
 test("the workerd model adapter uses only the configured model endpoint and key", async t => {
   const adapter = modelOptions(env)
   const { providers, model } = adapter.config
@@ -115,8 +126,9 @@ test("loads only the configured owner's Den catalog and fails closed", async t =
   })
   assert.equal(await loadModelCatalog({ ...den, OPENWORK_CHAT_CATALOG: "0" }, owner), undefined)
   assert.equal(await loadModelCatalog({ ...den, ...env }, owner), undefined)
-  await assert.rejects(loadModelCatalog({ ...den, OPENWORK_CHAT_DEN_URL: "http://localhost:8789/" }, owner), /configuration is incomplete/)
-  await assert.rejects(loadModelCatalog(den, "invalid"), /configuration is incomplete/)
+  const unavailable = { code: "cloud_catalog_unavailable", status: 503, retryable: true }
+  await assert.rejects(loadModelCatalog({ ...den, OPENWORK_CHAT_DEN_URL: "http://localhost:8789/" }, owner), unavailable)
+  await assert.rejects(loadModelCatalog(den, "invalid"), unavailable)
   assert.throws(() => modelOptions(den, owner), /configuration is incomplete/)
   assert.equal(outbound.mock.callCount(), 0)
   assert.deepEqual(await loadModelCatalog(den, owner), catalog)
@@ -126,14 +138,46 @@ test("loads only the configured owner's Den catalog and fails closed", async t =
     () => Response.redirect("https://untrusted.invalid/catalog", 307),
     () => new Response(null, { status: 403 }),
     () => new Response("invalid JSON"),
-    () => Response.json({ ...catalog, modelId: "gwm_not_granted" }),
-    () => Response.json({ ...catalog, models: [...catalog.models, { ...catalog.models[0], protocol: "anthropic" }] }),
-    () => Response.json({ ...catalog, models: [{ id: catalog.modelId, name: "Unsupported", protocol: "unknown" }] }),
-    () => Response.json({ modelId: "__proto__", models: [{ id: "__proto__", name: "Invalid", protocol: "openai" }] }),
+    () => Response.json({ models: null }),
+    () => Response.json({ error: "different_error" }, { status: 409 }),
+    () => Response.json({ error: "no_models_available" }, { status: 503 }),
+    () => { throw new Error("Connection reset") },
   ]) {
     outbound.mock.mockImplementation(async () => failure())
-    await assert.rejects(loadModelCatalog(den, owner), /Cloud chat model catalog/)
+    await assert.rejects(loadModelCatalog(den, owner), unavailable)
   }
+
+  for (const response of [
+    Response.json({ error: "no_models_available" }, { status: 409 }),
+    Response.json({ models: [] }),
+    Response.json({ modelId: "__proto__", models: [
+      { id: "__proto__", name: "Invalid", protocol: "openai" },
+      { id: "gwm_bad", name: "Unsupported", protocol: "unknown" },
+    ] }),
+  ]) {
+    outbound.mock.mockImplementation(async () => response)
+    await assert.rejects(loadModelCatalog(den, owner), { code: "no_models_available", status: 409, retryable: false })
+  }
+})
+
+test("drops only invalid models, keeping the first valid entry for each ID and falling back to the first usable model", async t => {
+  const model = catalog.models[0]
+  const mixed = { ...catalog, models: [null, { ...model, name: "" }, model,
+    { ...model, protocol: "anthropic" }, { ...catalog.models[2], limit: { context: -1 } }, catalog.models[4]] }
+  const outbound = t.mock.method(globalThis, "fetch", async () => Response.json(mixed))
+  assert.deepEqual(await loadModelCatalog(den, owner), { modelId: model.id, models: [model, catalog.models[4]] })
+  assert.deepEqual(modelOptions(den, owner, mixed).config.model, { providerID: "openwork", model: model.id })
+  outbound.mock.mockImplementation(async () => Response.json({ ...mixed, models: [...mixed.models, catalog.models[2]] }))
+  assert.equal((await loadModelCatalog(den, owner)).modelId, catalog.modelId)
+})
+
+test("providerless mode cannot send inference or fall back to a default provider", async t => {
+  const outbound = t.mock.method(globalThis, "fetch", () => assert.fail("Unexpected model request"))
+  const adapter = modelOptions(den, owner, null)
+  assert.deepEqual(adapter.config, { providers: {}, policies: [{ action: "provider.use", resource: "*", effect: "deny" }] })
+  assert.deepEqual(adapter.models, { snapshot: false, fetch: false })
+  assert.equal((await adapter.fetch(`${callback}/chat/completions`, input("gwm_legacy"))).status, 403)
+  assert.equal(outbound.mock.callCount(), 0)
 })
 
 test("registers authorized aliases behind four native provider transports", async t => {
@@ -194,6 +238,94 @@ test("registers authorized aliases behind four native provider transports", asyn
   }
   assert.equal((await adapter.fetch(`${callback}/responses`, input("gwm_legacy"))).status, 403)
   assert.equal(outbound.mock.callCount(), routes.size)
+})
+
+test("uses Desktop's thinking-block compatibility for opaque Claude aliases and relays only Anthropic's beta header", async t => {
+  const [openai, , , anthropic] = catalog.models
+  const scoped = { modelId: anthropic.id, models: [
+    { ...anthropic, compatibility: { supportsThinkingBlockBinding: true, unrelated: "ignored" } },
+    { ...anthropic, id: "gwm_disabled", compatibility: { supportsThinkingBlockBinding: false } },
+    { ...anthropic, id: "gwm_unspecified" },
+    { ...openai, compatibility: { supportsThinkingBlockBinding: true } },
+  ] }
+  const outbound = t.mock.method(globalThis, "fetch", async () => Response.json(scoped))
+  const adapter = modelOptions(den, owner, await loadModelCatalog(den, owner))
+  const { models } = adapter.config.providers["openwork-anthropic"]
+  assert.deepEqual(models[anthropic.id].compatibility, { supportsThinkingBlockBinding: true })
+  assert.deepEqual(models.gwm_disabled.compatibility, { supportsThinkingBlockBinding: false })
+  assert.equal(models.gwm_unspecified.compatibility, undefined)
+  assert.equal(adapter.config.providers.openwork.models[openai.id].compatibility, undefined)
+
+  const beta = "interleaved-thinking-2025-05-14,thinking-binding-controls-2026-08-01"
+  outbound.mock.mockImplementation(async () => Response.json({}))
+  for (const [model, path, expectedBeta] of [[anthropic, "/messages", beta], [openai, "/chat/completions", null]]) {
+    const init = input(model.id)
+    Object.assign(init.headers, { "Anthropic-Beta": beta, "anthropic-version": "untrusted", "x-api-key": "untrusted" })
+    assert.equal((await adapter.fetch(callback + path, init)).status, 200)
+    const sent = new Headers(outbound.mock.calls.at(-1).arguments[1].headers)
+    assert.equal(sent.get("anthropic-beta"), expectedBeta)
+    for (const name of ["authorization", "cookie", "x-api-key", "anthropic-version"]) assert.equal(sent.get(name), null)
+  }
+})
+
+test("registers catalog capabilities, limits, and provider-native variant settings", async t => {
+  const enriched = {
+    ...catalog,
+    models: catalog.models.map(model => ({
+      ...model,
+      limit: model.id === "gwm_chat_second" ? { output: 8_192 } : { context: 200_000, output: null },
+      capabilities: model.id === "gwm_chat_second" ? { attachment: false } : {
+        tools: false, temperature: false, attachment: true, reasoning: true, input: ["text", "pdf", "image"], output: ["text"],
+      },
+      variants: model.id === "gwm_chat_second" ? [] : [{ id: "high_effort", effort: "high" }],
+    })),
+  }
+  t.mock.method(globalThis, "fetch", async () => Response.json(enriched))
+  assert.deepEqual(await loadModelCatalog(den, owner), enriched)
+  const { providers } = modelOptions(den, owner, enriched).config
+  for (const [providerID, id, settings] of [
+    ["openwork", "gwm_chat", { reasoningEffort: "high" }],
+    ["openwork-responses", "gwm_responses", { reasoningEffort: "high", reasoningSummary: "auto", include: ["reasoning.encrypted_content"] }],
+    ["openwork-anthropic", "gwm_messages", { effort: "high", thinking: { type: "adaptive", display: "summarized" } }],
+    ["openwork-google", "gwm_gemini", { thinkingConfig: { includeThoughts: true, thinkingLevel: "high" } }],
+  ]) {
+    const model = providers[providerID].models[id]
+    assert.deepEqual(model.limit, { context: 200_000, output: 1_024 })
+    assert.deepEqual(model.capabilities, { tools: false, temperature: false, reasoning: { supported: true }, input: ["text", "pdf", "image"], output: ["text", "reasoning"] })
+    assert.deepEqual(model.variants, [{ id: "high_effort", settings }])
+  }
+  assert.deepEqual(providers.openwork.models.gwm_chat_second, {
+    name: "Chat Second", capabilities: { tools: true, input: ["text"] }, limit: { context: 32_000, output: 8_192 }, variants: [],
+  })
+  assert.deepEqual(modelOptions(den, owner, catalog).config.providers.openwork.models.gwm_chat, {
+    name: "Chat", capabilities: { tools: true }, limit: { context: 32_000, output: 1_024 },
+  })
+})
+
+test("validates new metadata without forwarding unexpected model or variant fields", async t => {
+  const model = catalog.models[0]
+  const payload = metadata => ({ modelId: model.id, models: [{ ...model, ...metadata }] })
+  const response = t.mock.method(globalThis, "fetch", async () => Response.json(payload({
+    limit: { context: 128_000, futureLimit: "unused" },
+    capabilities: { tools: true, unknown: "unused" },
+    variants: [{ id: "low", effort: "low", settings: { apiKey: "unused" }, body: { model: "unused" } }],
+  })))
+  assert.deepEqual(await loadModelCatalog(den, owner), payload({ limit: { context: 128_000 }, capabilities: { tools: true }, variants: [{ id: "low", effort: "low" }] }))
+  for (const metadata of [
+    { limit: [] }, { limit: { context: -1 } }, { limit: { output: 0 } }, { limit: { output: 1.5 } },
+    { limit: { context: 100_000_001 } }, { limit: { context: "128000" } },
+    { capabilities: { tools: 0 } }, { capabilities: [] },
+    { capabilities: { input: ["text", "url"] } }, { capabilities: { output: ["text", "text"] } },
+    { variants: {} }, { variants: [{ id: "bad/id", effort: "low" }] },
+    { variants: [{ id: "x".repeat(41), effort: "low" }] },
+    { variants: [{ id: "low", effort: "unsupported" }] },
+    { variants: [{ id: "low", effort: "low" }, { id: "low", effort: "high" }] },
+    { capabilities: { reasoning: false }, variants: [{ id: "low", effort: "low" }] },
+  ]) {
+    response.mock.mockImplementation(async () => Response.json(payload(metadata)))
+    await assert.rejects(loadModelCatalog(den, owner), { code: "no_models_available" })
+    assert.throws(() => modelOptions(den, owner, payload(metadata)), { code: "no_models_available" })
+  }
 })
 
 test("Gemini only wraps the authorized model URL for the private generation callback", async t => {

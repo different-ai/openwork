@@ -63,7 +63,7 @@ function runProbe(version, overrides = {}) {
   return { status, output: output.join("\n"), errors: errors.join("\n") };
 }
 
-for (const version of ["24.22.1", "24.22.2", "24.22.10", "24.23.0", "24.100.0"]) {
+for (const version of ["24.24.0", "24.24.1", "24.24.10", "24.25.0", "24.100.0"]) {
   test(`rendered probe accepts stable Node.js ${version}`, () => {
     const result = runProbe(version);
     assert.equal(result.status, 0, result.errors);
@@ -73,13 +73,13 @@ for (const version of ["24.22.1", "24.22.2", "24.22.10", "24.23.0", "24.100.0"])
 }
 
 for (const version of [
-  "20.20.0", "22.22.1", "23.22.1", "24.0.0", "24.9.9", "24.21.99", "24.22.0",
-  "24.22.1-rc.1", "24.23.0-nightly20261021", "24.22.1+custom", "25.0.0", "26.22.1", "invalid",
+  "20.20.0", "22.22.1", "23.22.1", "24.0.0", "24.9.9", "24.21.99", "24.22.0", "24.22.1", "24.23.0", "24.23.99",
+  "24.24.0-rc.1", "24.23.0-nightly20261021", "24.24.0+custom", "25.0.0", "26.22.1", "invalid",
 ]) {
   test(`rendered probe rejects Node.js ${version}`, () => {
     const result = runProbe(version);
     assert.equal(result.status, 1);
-    assert.match(result.errors, /expected stable 24\.x >=24\.22\.1/);
+    assert.match(result.errors, /expected stable 24\.x >=24\.24\.0/);
     assert.ok(result.errors.includes(`actual v${version}`));
     assert.match(result.errors, /deploy a new OpenWork application image release/);
     assert.ok(result.output.includes(`Node.js runtime: v${version} (linux/arm64)`));
@@ -89,7 +89,7 @@ for (const version of [
 }
 
 test("runtime check retains environment checks and redacted diagnostics", () => {
-  const result = runProbe("24.22.1", { OPENWORK_ENV_PROBE_EXPECTED_DB_MODE: "planetscale" });
+  const result = runProbe("24.24.0", { OPENWORK_ENV_PROBE_EXPECTED_DB_MODE: "planetscale" });
   assert.equal(result.status, 1);
   assert.match(result.errors, /DB_MODE: expected "planetscale", actual "mysql"/);
   assert.match(result.errors, /DATABASE_URL: <set>/);
@@ -110,7 +110,7 @@ test("existing test hook uses the same image tag precedence as Den API", () => {
     assert.ok(hook?.includes(`image: "ghcr.io/different-ai/openwork-den-api:${tag}"`));
     assert.ok(api?.includes(`image: "ghcr.io/different-ai/openwork-den-api:${tag}"`));
     assert.match(hook, /"helm.sh\/hook": test/);
-    assert.match(hook, /expected stable 24\.x >=24\.22\.1/);
+    assert.match(hook, /expected stable 24\.x >=24\.24\.0/);
     assert.match(hook, /Node\.js runtime:/);
   }
 });

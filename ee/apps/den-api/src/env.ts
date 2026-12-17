@@ -123,6 +123,16 @@ export function parseScimRateLimitMax(value: string | undefined): number {
   return parsed
 }
 
+function parseShutdownDrainMs(value: string | undefined): number {
+  if (value === undefined) return 240_000
+  const trimmed = value.trim()
+  const parsed = Number(trimmed)
+  if (!/^\d+$/.test(trimmed) || parsed < 1_000 || parsed > 3_600_000) {
+    throw new Error("DEN_SHUTDOWN_DRAIN_MS must be a whole number from 1000 to 3600000")
+  }
+  return parsed
+}
+
 function normalizeOrigin(origin: string) {
   const value = origin.trim()
   if (value === "*") {
@@ -426,6 +436,7 @@ const sandboxDefaultModels = sandboxGatewayProvider === "openrouter"
 const sandboxCreditUsd = Number.parseInt(optionalString(parsed.DEN_SANDBOX_CREDIT_USD) ?? "50", 10)
 
 export const env = {
+  shutdownDrainMs: parseShutdownDrainMs(parsed.DEN_SHUTDOWN_DRAIN_MS),
   databaseUrl: parsed.DATABASE_URL,
   dbEncryptionKey: optionalString(parsed.DEN_DB_ENCRYPTION_KEY),
   secretsBrokerPublicKey: optionalString(parsed.DEN_SECRETS_BROKER_PUBLIC_KEY),
@@ -700,6 +711,7 @@ export const env = {
     teamSlug: parsed.VERCEL_TEAM_SLUG,
     dnsDomain: parsed.VERCEL_DNS_DOMAIN,
   },
+  ...(parsed.CLOUD_CHAT_FREESTYLE_API_KEY?.trim() ? { cloudChatFreestyleApiKey: parsed.CLOUD_CHAT_FREESTYLE_API_KEY.trim() } : {}),
   daytona: {
     envPath: optionalString(parsed.OPENWORK_DAYTONA_ENV_PATH),
     apiUrl: optionalString(parsed.DAYTONA_API_URL) ?? "https://app.daytona.io/api",
@@ -707,7 +719,7 @@ export const env = {
     target: optionalString(parsed.DAYTONA_TARGET),
     snapshot: optionalString(parsed.DAYTONA_SNAPSHOT),
     sandboxClass: parsed.DAYTONA_SANDBOX_CLASS,
-    image: optionalString(parsed.DAYTONA_SANDBOX_IMAGE) ?? "node:24.22.1-bookworm",
+    image: optionalString(parsed.DAYTONA_SANDBOX_IMAGE) ?? "node:24.24.0-bookworm",
     resources: {
       cpu: Number(parsed.DAYTONA_SANDBOX_CPU ?? "2"),
       memory: Number(parsed.DAYTONA_SANDBOX_MEMORY ?? "4"),

@@ -97,7 +97,7 @@ jobs:
       - name: Set up Node
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version: 24.22.1
+          node-version: 24.24.0
 
       - name: Compare each image with its successfully published dev inputs
         id: inputs
@@ -120,7 +120,7 @@ jobs:
       - name: Set up Node
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version: 24.22.1
+          node-version: 24.24.0
 
       - name: Select Helm inputs independently of image builds
         id: inputs
@@ -275,7 +275,7 @@ jobs:
       - name: Set up Node
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version: 24.22.1
+          node-version: 24.24.0
 
       # GitHub retains only one pending job. If an older selector evicted a
       # newer one, this lock holder must build the newest desired source instead

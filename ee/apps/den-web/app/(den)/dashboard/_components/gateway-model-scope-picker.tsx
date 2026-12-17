@@ -63,7 +63,7 @@ export function GatewayModelScopePicker({
                     <input type="checkbox" checked={checked} disabled={disabled} onChange={() => onSelectedChange(checked ? selected.filter((id) => id !== model.id) : [...selected, model.id])} className="h-4 w-4 accent-emerald-600" data-testid={`gateway-model-${model.id}`} />
                     {icon(model)}
                     <span className="min-w-0 flex-1 truncate text-[13px] text-gray-900" title={model.id}>{model.name}</span>
-                    <span className="text-[11px] text-gray-400">{model.source}</span>
+                    <span className="text-[11px] text-gray-500">{model.source}</span>
                   </label>
                 </li>
               );

@@ -1,5 +1,6 @@
 "use client";
 
+import { openDashboardUrl } from "../../_lib/dashboard-host";
 import type { DesktopUpdateMode } from "@openwork/types/den/desktop-policies"
 import {
   createContext,
@@ -134,15 +135,19 @@ function stringField(value: unknown, key: string): string | null {
 
 export function OrgDashboardProvider({
   children,
+  fixed,
 }: {
   children: React.ReactNode;
+  fixed?: { context: DenOrgContext; organization: DenOrgSummary; refresh: () => Promise<void>; previewName: (name: string | null) => void };
 }) {
   const router = useRouter();
   const queryClient = useQueryClient();
   const pathname = usePathname();
   const { user, sessionHydrated, signOut, runtimeConfig, runtimeConfigLoaded, setupPending, setupOrganizationId } = useDenFlow();
-  const [orgDirectory, setOrgDirectory] = useState<DenOrgSummary[]>([]);
-  const [orgContext, setOrgContext] = useState<DenOrgContext | null>(null);
+  const [directory, setOrgDirectory] = useState<DenOrgSummary[]>([]);
+  const [context, setOrgContext] = useState<DenOrgContext | null>(null);
+  const orgDirectory = useMemo(() => fixed ? [fixed.organization] : directory, [directory, fixed]);
+  const orgContext = fixed?.context ?? context;
   const [orgSelectionOpen, setOrgSelectionOpen] = useState(false);
   const [orgBusy, setOrgBusy] = useState(true);
   const [orgError, setOrgError] = useState<string | null>(null);
@@ -292,6 +297,7 @@ export function OrgDashboardProvider({
   }
 
   async function refreshOrgData() {
+    if (fixed) return fixed.refresh();
     if (!orgLoadRef.current.mounted || orgLoadRef.current.userId !== (user?.id ?? null)) return;
     if (user && orgLoadRef.current.switching) {
       return;
@@ -493,6 +499,7 @@ export function OrgDashboardProvider({
   }
 
   async function runReauthableAction(label: string, action: () => Promise<void>, prompt?: ReauthPrompt) {
+    if (fixed) return executeReauthableAction(label, action);
     const organizationId = orgContext?.organization.id;
     const userId = user?.id;
     const scopedAction = async () => {
@@ -598,6 +605,7 @@ export function OrgDashboardProvider({
   }
 
   async function createOrganization(name: string) {
+    if (fixed) throw new Error("Open Den to create an organization.");
     if (isSingleOrgMode) {
       throw new Error("This deployment uses one managed organization.");
     }
@@ -640,6 +648,7 @@ export function OrgDashboardProvider({
   }
 
   function switchOrganization(nextSlug: string) {
+    if (fixed) return;
     if (!orgLoadRef.current.mounted || !user || orgLoadRef.current.userId !== user.id) return;
     if (isSingleOrgMode) {
       return;
@@ -770,21 +779,27 @@ export function OrgDashboardProvider({
       body.brandAccentColor = input.brandAccentColor;
     }
 
-    await runMutation("update-organization-settings", async () => {
-      ensureActiveOrganizationSelected();
-      const { response, payload } = await requestJson(
-        "/v1/org",
-        {
-          method: "PATCH",
-          body: JSON.stringify(body),
-        },
-        12000,
-      );
+    const preview = fixed && body.name && body.name !== orgContext?.organization.name;
+    if (preview) fixed?.previewName(body.name ?? null);
+    try {
+      await runMutation("update-organization-settings", async () => {
+        ensureActiveOrganizationSelected();
+        const { response, payload } = await requestJson(
+          "/v1/org",
+          {
+            method: "PATCH",
+            body: JSON.stringify(body),
+          },
+          12000,
+        );
 
-      if (!response.ok) {
-        throw getRequestError(payload, response, `Failed to update organization (${response.status}).`);
-      }
-    });
+        if (!response.ok) {
+          throw getRequestError(payload, response, `Failed to update organization (${response.status}).`);
+        }
+      });
+    } finally {
+      if (preview) fixed?.previewName(null);
+    }
 
     if (shouldPublishOrgSettingsCompletion && pathnameRef.current === ORG_SETTINGS_PATH) {
       publishOrgSettingsCompletion();
@@ -890,7 +905,7 @@ export function OrgDashboardProvider({
           throw new Error("Seat billing checkout response did not include a URL.");
         }
 
-        window.location.href = url;
+        openDashboardUrl(url);
       });
     } finally {
       setMutationBusy(null);
@@ -1099,9 +1114,10 @@ export function OrgDashboardProvider({
     });
   }
 
+  const fixedScope = Boolean(fixed);
   useEffect(() => {
     orgLoadRef.current.mounted = true;
-    if (!sessionHydrated && shouldStartOrgBootRequests(window.location.href, getRequestOrgScope())) {
+    if (!fixedScope && !sessionHydrated && shouldStartOrgBootRequests(window.location.href, getRequestOrgScope())) {
       bootRequestsRef.current = startOrgBootRequests();
     }
     return () => {
@@ -1109,9 +1125,9 @@ export function OrgDashboardProvider({
       orgLoadRef.current.mounted = false;
       orgLoadRef.current.generation += 1;
       orgLoadRef.current.switching = false;
-      setRequestOrgScope(null);
+      if (!fixedScope) setRequestOrgScope(null);
     };
-  }, []);
+  }, [fixedScope]);
 
   useEffect(() => {
     pathnameRef.current = pathname;
@@ -1121,7 +1137,7 @@ export function OrgDashboardProvider({
   }, [pathname]);
 
   useEffect(() => {
-    if (!sessionHydrated) {
+    if (fixed || !sessionHydrated) {
       return;
     }
 
@@ -1151,7 +1167,7 @@ export function OrgDashboardProvider({
       orgLoadRef.current.generation += 1;
       orgLoadRef.current.switching = false;
     };
-  }, [router, sessionHydrated, user?.id, isSingleOrgMode, setupPending, setupOrganizationId]);
+  }, [router, sessionHydrated, user?.id, isSingleOrgMode, setupPending, setupOrganizationId, fixed]);
 
   const value: OrgDashboardContextValue = {
     orgSlug: activeOrg?.slug ?? null,
@@ -1160,7 +1176,7 @@ export function OrgDashboardProvider({
     activeOrg,
     orgContext,
     orgSelectionOpen,
-    orgBusy: orgBusy || !sessionHydrated || !user || orgLoadRef.current.userId !== user.id,
+    orgBusy: (!fixed && orgBusy) || !sessionHydrated || !user || orgLoadRef.current.userId !== user.id,
     orgError,
     mutationBusy,
     reauthDialogOpen,
@@ -1197,14 +1213,14 @@ export function OrgDashboardProvider({
           {!orgBusy ? <button type="button" onClick={() => void refreshOrgData()} className="font-medium text-gray-900 underline underline-offset-4">Retry setup workspace</button> : null}
         </div>
       ) : children}
-      <ReauthDialog
+      {!fixed ? <ReauthDialog
         open={reauthDialogOpen}
         user={user}
         orgContext={orgContext}
         onCancel={cancelReauth}
         onVerified={retryReauthMutation}
         {...(reauthPrompt ?? {})}
-      />
+      /> : null}
     </OrgDashboardContext.Provider>
   );
 }

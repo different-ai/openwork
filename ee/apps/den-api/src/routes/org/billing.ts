@@ -40,8 +40,8 @@ import {
   billingInvoicesResponseSchema,
 } from "@openwork/types/den/billing-invoices"
 import { checkoutReturnUrls, defaultCheckoutReturnPageUrl } from "../../billing-plans.js"
-import { orgMemberRoute, orgPermissionRoute } from "../../middleware/index.js"
-import { forbiddenSchema, jsonResponse, notFoundSchema, unauthorizedSchema } from "../../openapi.js"
+import { orgMemberRoute, orgPermissionRoute, queryValidator } from "../../middleware/index.js"
+import { forbiddenSchema, invalidRequestSchema, jsonResponse, notFoundSchema, unauthorizedSchema } from "../../openapi.js"
 import { getRequiredUserEmail } from "../../user.js"
 import { env } from "../../env.js"
 import { isOpenWorkWebAvailableForOrganization } from "../../openwork-web-availability.js"
@@ -51,6 +51,9 @@ import { orgAccessFailureStatus, permissionFailureHeaders, requirePermission } f
 
 const INFERENCE_SUBSCRIPTION_EXISTS_PORTAL_REQUIRED_MESSAGE = "OpenWork Models is already subscribed for this organization. Updating its payment method needs the “Open the billing portal” permission, so ask someone who has it, such as the owner."
 
+const billingSummaryQuerySchema = z.object({
+  includePortalUrl: z.literal("false").optional(),
+})
 const stripeBillingResponseSchema = z.object({}).passthrough().meta({ ref: "OrgStripeBillingResponse" })
 const stripeCheckoutResponseSchema = checkoutStartResponseSchema.meta({ ref: "OrgStripeCheckoutResponse" })
 const billingNotConfiguredSchema = billingNotConfiguredErrorSchema.meta({ ref: "BillingNotConfiguredError" })
@@ -246,18 +249,22 @@ export function registerOrgBillingRoutes<T extends { Variables: OrgRouteVariable
       summary: "Get organization billing status",
       responses: {
         200: jsonResponse("Organization billing status returned successfully.", stripeBillingResponseSchema),
+        400: jsonResponse("The requested billing summary option is invalid.", invalidRequestSchema),
         401: jsonResponse("The caller must be signed in to read billing settings.", unauthorizedSchema),
       },
     }),
     orgPermissionRoute("billing.view"),
+    queryValidator(billingSummaryQuerySchema),
     async (c) => {
       const user = c.get("user")
       const payload = c.get("organizationContext")
       const email = getRequiredUserEmail(user)
-      const portal = await requirePermission(c, "billing_portal.use")
+      const includePortalUrl = c.req.valid("query").includePortalUrl !== "false"
+        && (await requirePermission(c, "billing_portal.use")).ok
+      c.header("Cache-Control", "private, no-store")
       const billing = await getOrgBillingSummary({
         organizationId: payload.organization.id,
-        includePortalUrl: portal.ok,
+        includePortalUrl,
         returnUrl: billingReturnUrl(c),
       })
       const polar = email ? retiredPolarBillingStatus : null
@@ -325,6 +332,9 @@ export function registerOrgBillingRoutes<T extends { Variables: OrgRouteVariable
           return c.json({ error: "stripe_subscription_exists" as const, message: PLAN_CHANGE_MESSAGES[result.reason] }, 409)
         }
         if (result instanceof PlanSubscriptionExistsError) {
+          if (result.reason === "checkout_pending") {
+            return c.json({ error: "stripe_subscription_exists" as const, message: "We couldn't confirm a single checkout for this workspace. Check Billing before starting another payment." }, 409)
+          }
           return c.json({
             error: "stripe_subscription_exists" as const,
             message: result.reason === "same_plan"

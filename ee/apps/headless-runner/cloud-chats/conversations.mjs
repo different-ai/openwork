@@ -16,6 +16,7 @@ export function createConversationStore(storage, owner) {
     return await storage.transaction(async tx => {
       const key = sessionKey(sessionId)
       const existing = await tx.get(key)
+      if (existing?.deleted) throw Object.assign(new Error("This chat was deleted."), { status: 404 })
       if (existing) return Object.freeze(existing)
       const id = `conv_${crypto.randomUUID()}`
       const reverse = conversationKey(id)
@@ -43,5 +44,18 @@ export function createConversationStore(storage, owner) {
     return conversation?.id === id ? Object.freeze(conversation) : null
   }
 
-  return { ensure, lookup }
+  async function reserved(sessionId) {
+    return await storage.get(sessionKey(sessionId)) !== undefined
+  }
+
+  async function retire(sessionId) {
+    await storage.transaction(async tx => {
+      const key = sessionKey(sessionId)
+      const conversation = await tx.get(key)
+      if (conversation?.id) await tx.delete(conversationKey(conversation.id))
+      await tx.put(key, { deleted: true })
+    })
+  }
+
+  return { ensure, lookup, reserved, retire }
 }

@@ -9,6 +9,7 @@ import { MessageListProvider } from "../src/components/chat/message-list-provide
 import { RemoteThreadRunLine } from "../src/components/chat/remote-thread-run-line"
 import { rowQuestionOptions } from "../src/lib/remote-session-answers"
 import type { RemoteThreadStart } from "../src/lib/remote-session-thread"
+import { PermissionApprovalPanel } from "../src/react-app/domains/session/chat/permission-approval-modal"
 import { answerRemoteThread } from "../src/react-app/domains/session/remote-threads/remote-thread-actions"
 import { RemoteThreadAnswerCard, RemoteThreadAnswerSlot } from "../src/react-app/domains/session/remote-threads/remote-thread-answer-card"
 import { beginRemoteAnswer, settleRemoteAnswer, useRemoteThreadStore, type RemoteThreadEntry } from "../src/react-app/domains/session/remote-threads/remote-thread-store"
@@ -296,8 +297,11 @@ test("actual Computer worker requests survive projection and show every argument
   const tools = new Map<string, Tool>()
   const approvals: RemoteSessionPending[] = []
   const computer = "Desk: /shared machine"
+  const binding = { computerId: "cmp_unit", revision: "rev_unit", label: computer }
   await computerPlugin({
-    get: async () => ({ computerId: "cmp_unit", revision: "rev_unit", label: computer }),
+    get: async () => binding,
+    target: async () => ({ binding, adopted: false }),
+    approval: async () => "ask",
     run: async () => "done",
   }).setup({
     session: { hook() {}, get: async () => ({ id: "ses_unit" }) },
@@ -456,3 +460,20 @@ for (const source of ["status", "bound"] as const) {
     }
   })
 }
+
+test("native Cloud shows the same complete connector action disclosure and approves only once", async () => {
+  const capability = "mcp:emc_fixture:create_issue"
+  const payload = String.raw`{"title":"First\u202eSecond","body":"<img src=x>"}`
+  const respondPermission = mock(() => {})
+  await render(<PermissionApprovalPanel permission={{ id: permission.requestId, sessionID: "ses_unit", protocol: "v2", receivedAt: 1,
+    permission: "openwork.cloud.connector", patterns: [capability], always: ["*"],
+    metadata: { description: `Run a connector action that may change your connected account: ${capability}\nArguments: ${payload}` },
+  }} permissionScope="once" respondPermission={respondPermission} />, async (container) => {
+    expect(container.textContent).toContain("It may change data and can’t be undone here.")
+    await act(async () => { button(container, "Request details").click() })
+    expect([...container.querySelectorAll("dd")].map(node => node.textContent)).toEqual([capability, payload])
+    expect(container.querySelector("img")).toBeNull()
+    await act(async () => { button(container, "Allow once").click() })
+    expect(respondPermission.mock.calls).toEqual([[permission.requestId, "once"]])
+  })
+})

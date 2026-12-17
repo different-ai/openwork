@@ -1,7 +1,7 @@
 import type { PrivateValueReceipt } from "@openwork/types/desktop-ipc"
 import { desktopBridge } from "@/app/lib/desktop"
 import { Button } from "@/components/ui/button"
-import { usePrivateValueAction, usePrivateValueChat } from "./private-value-chat"
+import { usePrivateValueAction } from "./private-value-chat"
 import { revealHidden } from "./private-value-why"
 
 const actionLabels = { stop: "Stop allowing", ask_next_time: "Ask me next time", request_access: "Request access", undo: "Undo" }
@@ -26,12 +26,6 @@ function ReceiptRow({ sessionId, receipt }: { sessionId: string; receipt: Privat
   </li>
 }
 
-export function PrivateValueReceipts({ sessionId }: { sessionId: string }) {
-  const { data } = usePrivateValueChat(sessionId)
-  if (!data?.enabled || !data.receipts.length) return null
-  return <PrivateValueReceiptList sessionId={sessionId} receipts={data.receipts} />
-}
-
 export function PrivateValueReceiptList({ sessionId, receipts }: { sessionId: string; receipts: readonly PrivateValueReceipt[] }) {
   const groups: PrivateValueReceipt[][] = []
   for (const receipt of receipts) {
@@ -46,7 +40,7 @@ export function PrivateValueReceiptList({ sessionId, receipts }: { sessionId: st
     } else groups.push([receipt])
   }
   const row = (receipt: PrivateValueReceipt) => <ReceiptRow key={receipt.id} sessionId={sessionId} receipt={receipt} />
-  return <ul data-testid="session-private-value-receipts" aria-label="Private value activity" className="mx-auto w-full min-w-0 max-w-3xl space-y-1 px-2 md:px-10">
+  return <ul data-testid="session-private-value-receipts" aria-label="Private value activity" className="w-full min-w-0 space-y-3 [&_li]:text-xs [&_button]:text-xs">
     {groups.map((group) => {
       const [latest, ...earlier] = group.toSorted((a, b) => b.at - a.at)
       if (!latest) return null

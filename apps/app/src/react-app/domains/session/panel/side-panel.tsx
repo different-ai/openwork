@@ -37,6 +37,7 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/comp
 import { ArtifactIcon } from "../artifacts/artifact-icon";
 import { AppArtifact } from "../../apps/app-artifact";
 import { ArtifactPanel } from "../artifacts/artifact-panel";
+import type { ArtifactFileService } from "../artifacts/artifact-file-service";
 import { RemoteThreadPanel } from "../remote-threads/remote-thread-panel";
 import {
   type BrowserPanelTab,
@@ -75,6 +76,8 @@ type SidePanelProps = OpenTargetFileActions & {
   workspaceRoot: string;
   onOpenTarget?: (target: OpenTarget, options?: OpenTargetOptions) => void;
   isLocalWorkspace?: boolean;
+  runPages?: boolean;
+  fileService?: ArtifactFileService | null;
   onClose: () => void;
   onOpenExtensions?: () => void;
   emptyView: EmptyPanelView;
@@ -592,6 +595,8 @@ export function SidePanel({
   workspaceRoot,
   onOpenTarget,
   isLocalWorkspace,
+  runPages,
+  fileService,
   unifiedFileActionsEnabled,
   fileActionController,
   onClose,
@@ -912,11 +917,14 @@ export function SidePanel({
             <ArtifactPanel
               sessionId={sessionId}
               tab={activeTab}
-              client={client}
+              client={fileService ?? client}
+              readOnly={Boolean(fileService)}
               workspaceId={workspaceId}
               workspaceRoot={workspaceRoot}
               onOpenTarget={onOpenTarget}
               isLocalWorkspace={isLocalWorkspace}
+              runPages={runPages}
+              tabNamesFile={Boolean(titlebar && fileService)}
               unifiedFileActionsEnabled={unifiedFileActionsEnabled}
               fileActionController={fileActionController}
               onClose={onClose}

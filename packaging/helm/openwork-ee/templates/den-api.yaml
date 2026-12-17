@@ -1,6 +1,11 @@
 {{- include "openwork-ee.gateway.validate" . }}
 {{- include "openwork-ee.customCa.validate" . }}
 {{- include "openwork-ee.denAuditUsage.validate" . }}
+{{- $graceSeconds := int64 .Values.denApi.terminationGracePeriodSeconds }}
+{{- $preStopSeconds := int64 .Values.denApi.preStopSleepSeconds }}
+{{- if ge $preStopSeconds $graceSeconds }}
+{{- fail "denApi.preStopSleepSeconds must be less than denApi.terminationGracePeriodSeconds" }}
+{{- end }}
 apiVersion: v1
 kind: Service
 metadata:
@@ -52,6 +57,7 @@ spec:
         {{- toYaml . | nindent 8 }}
         {{- end }}
     spec:
+      terminationGracePeriodSeconds: {{ .Values.denApi.terminationGracePeriodSeconds }}
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
@@ -85,6 +91,12 @@ spec:
         - name: den-api
           image: {{ include "openwork-ee.image" (dict "root" . "image" .Values.denApi.image) | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
+          {{- if gt (int .Values.denApi.preStopSleepSeconds) 0 }}
+          lifecycle:
+            preStop:
+              exec:
+                command: ["/bin/sh", "-c", "sleep {{ .Values.denApi.preStopSleepSeconds }}"]
+          {{- end }}
           ports:
             - name: http
               containerPort: {{ .Values.denApi.containerPort }}
@@ -107,6 +119,11 @@ spec:
           env:
             - name: PORT
               value: {{ .Values.denApi.containerPort | quote }}
+            {{- if not (hasKey .Values.denApi.env "DEN_SHUTDOWN_DRAIN_MS") }}
+            {{- $drainSeconds := sub (sub $graceSeconds $preStopSeconds) 20 }}
+            - name: DEN_SHUTDOWN_DRAIN_MS
+              value: {{ mul (min 3600 (max 1 $drainSeconds)) 1000 | quote }}
+            {{- end }}
             {{- if not (hasKey .Values.denApi.env "NODE_OPTIONS") }}
             # Keep this as a direct value so upgrades from legacy denApi.env.NODE_OPTIONS
             # do not leave both value and valueFrom in Kubernetes' strategic merge patch.

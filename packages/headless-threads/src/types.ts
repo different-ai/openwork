@@ -39,6 +39,7 @@ export interface HeadlessThreadMessagePart {
 /** The display metadata of an attachment; its contents stay in the native session. */
 export interface HeadlessThreadFile {
   name: string;
+  path?: string;
   mime: string;
 }
 

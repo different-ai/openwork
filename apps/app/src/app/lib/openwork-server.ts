@@ -665,6 +665,25 @@ export function normalizeMcpAppHostOrigin(hostOrigin: string): string {
   return hostOrigin === "file://" ? "null" : hostOrigin;
 }
 
+export function mcpAppSandbox(baseUrl: string, app: OpenworkMcpAppResource, hostOrigin: string, separateLoopback = true): OpenworkMcpAppSandbox {
+  const messageOrigin = normalizeMcpAppHostOrigin(hostOrigin);
+  const url = new URL(`${baseUrl}/mcp-apps/sandbox.html`);
+  if (separateLoopback && url.origin === hostOrigin) {
+    if (url.hostname === "localhost") url.hostname = "127.0.0.1";
+    else if (url.hostname === "127.0.0.1") url.hostname = "localhost";
+  }
+  const version = String(import.meta.env.VITE_OPENWORK_MCP_APP_SANDBOX_VERSION ?? "").trim();
+  if (version) url.searchParams.set("v", version);
+  url.searchParams.set("csp", JSON.stringify(app.csp));
+  url.searchParams.set("hostOrigin", messageOrigin);
+  const sameOrigin = url.origin === messageOrigin;
+  return {
+    url: url.toString(),
+    expectedOrigin: sameOrigin ? "null" : url.origin,
+    sandbox: sameOrigin ? "allow-scripts" : "allow-scripts allow-same-origin",
+  };
+}
+
 export type OpenworkManagedMcpConnection = {
   name: string;
   serverUrl: string;
@@ -2163,22 +2182,7 @@ export function createOpenworkServerClient(options: { baseUrl: string; token?: s
           signal: options?.signal,
         },
       ),
-    mcpAppSandbox: (app: OpenworkMcpAppResource, hostOrigin: string): OpenworkMcpAppSandbox => {
-      const messageOrigin = normalizeMcpAppHostOrigin(hostOrigin);
-      const url = new URL(`${baseUrl}/mcp-apps/sandbox.html`);
-      if (url.origin === hostOrigin && url.hostname === "localhost") url.hostname = "127.0.0.1";
-      else if (url.origin === hostOrigin && url.hostname === "127.0.0.1") url.hostname = "localhost";
-      const version = String(import.meta.env.VITE_OPENWORK_MCP_APP_SANDBOX_VERSION ?? "").trim();
-      if (version) url.searchParams.set("v", version);
-      url.searchParams.set("csp", JSON.stringify(app.csp));
-      url.searchParams.set("hostOrigin", messageOrigin);
-      const sameOrigin = url.origin === messageOrigin;
-      return {
-        url: url.toString(),
-        expectedOrigin: sameOrigin ? "null" : url.origin,
-        sandbox: sameOrigin ? "allow-scripts" : "allow-scripts allow-same-origin",
-      };
-    },
+    mcpAppSandbox: (app: OpenworkMcpAppResource, hostOrigin: string) => mcpAppSandbox(baseUrl, app, hostOrigin),
     callMcpAppTool: (
       workspaceId: string,
       payload: {

@@ -1,5 +1,8 @@
+import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { expect, test, vi } from "vitest";
-import { CLOUD_CHAT_SOURCE_ID } from "@openwork/types/den/computers";
+import { CLOUD_CHAT_SOURCE_ID, computerAccessReportSchema } from "@openwork/types/den/computers";
 import { createComputerSharing } from "../src/computers/sharing.js";
 import { computersFixture } from "./fixtures/computers.js";
 
@@ -31,7 +34,8 @@ test("only the verified origin, org, member and runner that opted in can see or 
   let active = original;
   let accessVerified = true;
   const reports: unknown[] = [];
-  const service = createComputerSharing(computersFixture("/scope-test-in-memory"), {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "cloud-sharing-scope-")));
+  const service = createComputerSharing(computersFixture(root), {
     signedIn: () => signedIn, platform: async () => {}, allowed: async () => true,
     verifyMember: async (a, o, m) => {
       const verified = active;
@@ -46,9 +50,14 @@ test("only the verified origin, org, member and runner that opted in can see or 
       return accessVerified ? Response.json({ organizationAllows: true, choice: "allow", grants: [oldRevocation] }) : new Response(null, { status: 503 });
     },
   });
-  const grants = (includeCloud: boolean) => (includeCloud ? requested.sources : settings.sources).map(source => ({ source, folders: [], writableFolders: [] }));
-  async function checkReport(includeCloud: boolean) {
-    await vi.waitFor(() => expect(reports.at(-1)).toEqual({ choice: "allow", grants: grants(includeCloud) }));
+  async function checkReport(includeCloud: boolean, shared: { path: string; access: string }[] = []) {
+    const folders = shared.map(({ path }) => path);
+    const writableFolders = shared.filter(({ access }) => access === "edit").map(({ path }) => path);
+    const grants = (includeCloud ? requested.sources : settings.sources).map(source => source === cloud
+      ? { source, folders: ["/shared", ...folders], writableFolders: ["/shared", ...writableFolders] }
+      : { source, folders, writableFolders });
+    await vi.waitFor(() => expect(reports.at(-1)).toEqual({ choice: "allow", grants }));
+    expect(computerAccessReportSchema.safeParse(reports.at(-1)).success).toBe(true);
   }
   try {
     await service.updateSettings(requested);
@@ -86,5 +95,28 @@ test("only the verified origin, org, member and runner that opted in can see or 
     await service.updateSettings({ ...settings, cloudChatScope: cloudChatScope.key });
     expect((await service.state()).settings).toEqual(settings);
     await checkReport(false);
-  } finally { await service.close(); }
+
+    const folders = await Promise.all(Array.from({ length: 32 }, async (_, index) => {
+      const path = join(root, `folder-${index}`);
+      await mkdir(path);
+      return { path, access: "edit" };
+    }));
+    await service.updateSettings({ ...requested, folders, cloudChatScope: cloudChatScope.key });
+    await checkReport(true, folders);
+    const reordered = [...folders].reverse().map((folder, index) => index === 0 ? { ...folder, access: "read" } : folder);
+    await service.updateSettings({ ...requested, folders: reordered, cloudChatScope: cloudChatScope.key });
+    await checkReport(true, reordered);
+    active = { ...original, m: "member-two" };
+    service.updateCredential(credential(active));
+    const other = (await service.state()).cloudChatScope;
+    if (!other) throw new Error("Missing second verified scope");
+    await service.updateSettings({ ...requested, folders, cloudChatScope: other.key });
+    await checkReport(true, folders);
+    active = original;
+    service.updateCredential(credential(active, 100_000));
+    expect((await service.state()).settings.sources).toEqual(settings.sources);
+    await checkReport(false, folders);
+    await service.updateSettings({ ...requested, folders: [], cloudChatScope: cloudChatScope.key });
+    await checkReport(true);
+  } finally { await service.close(); await rm(root, { recursive: true, force: true }); }
 });

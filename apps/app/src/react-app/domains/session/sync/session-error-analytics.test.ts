@@ -116,3 +116,28 @@ test("provider error types are kept only from a fixed list, so free text never r
   assert.doesNotMatch(JSON.stringify(leaky), /test@example.org|private\/path/);
   assert.equal(analytics(apiError(400), "direct-provider").provider_error_type, null);
 });
+
+test("Groq request size wins over a shared throttle code, not a real 429", () => {
+  const large = apiError(413, "rate_limit_exceeded");
+  assert.equal(analytics(large, "groq").reason, "request_rejected");
+  assert.match(presentOpencodeSessionError(large).description ?? "", /shorter/);
+  assert.equal(analytics(apiError(429, "rate_limit_exceeded"), "groq").reason, "rate_limited");
+});
+
+test("Google daily quota is not a per-minute throttle", () => {
+  const error = apiError(429);
+  error.data.responseBody = JSON.stringify({ error: { details: [{ "@type": "type.googleapis.com/google.rpc.QuotaFailure", violations: [{ quotaId: "GenerateRequestsPerDayPerProjectPerModel-FreeTier" }] }] } });
+  assert.equal(analytics(error, "google").reason, "allowance_exhausted");
+  assert.match(presentOpencodeSessionError(error).description ?? "", /reset/);
+  error.data.responseBody = error.data.responseBody.replace("PerDay", "PerMinute");
+  assert.equal(analytics(error, "google").reason, "rate_limited");
+});
+
+test("HTTP 200 alone does not diagnose a stream failure", () => {
+  const error = apiError(200);
+  assert.equal(analytics(error, "lmstudio").reason, "unknown");
+  error.data.message = "No output generated. Check the stream for errors.";
+  assert.equal(analytics(error, "lmstudio").reason, "provider_incomplete");
+  error.data.message = "JSON parsing failed: malformed event";
+  assert.equal(analytics(error, "lmstudio").reason, "output_invalid");
+});

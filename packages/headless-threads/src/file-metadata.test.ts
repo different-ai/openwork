@@ -43,6 +43,25 @@ test("v2 snapshots and transcripts keep attachment-only turns with ordered, meta
   assert.doesNotMatch(JSON.stringify({ snapshot, transcript }), /REDACT_ME|private\/path/);
 });
 
+test("v2 reads a folder file back with its path and plain file name", async () => {
+  const thread = v2Client([{
+    id: "msg_folder",
+    type: "user",
+    text: "Review this",
+    files: [validFile, { ...validFile, name: "site/css/style.css", mime: "text/plain" }],
+    metadata: { openworkStoredFiles: [null, { name: "site/css/style.css", mime: "text/css", length: 9000 }] },
+  }]);
+  const transcript = await thread.exportTranscript("ses_fixture");
+  assert.deepEqual(transcript.messages[0]?.files, [
+    { name: "notes.txt", mime: "text/plain" },
+    { name: "style.css", mime: "text/css", path: "site/css/style.css" },
+  ]);
+  for (const name of ["site/../style.css", "/site/style.css", "site//style.css", "site\\style.css", `${"d/".repeat(16)}style.css`]) {
+    const unsafe = await v2Client([{ id: "msg_unsafe", type: "user", text: "Hello", files: [{ ...validFile, name }] }]).exportTranscript("ses_fixture");
+    assert.ok(unsafe.messages.every((message) => !("files" in message)), name);
+  }
+});
+
 test("v2 keeps the prompt but omits malformed lists rather than changing file indexes", async () => {
   const thread = v2Client([
     { id: "msg_bad_name", type: "user", text: "Hello", files: [{ ...validFile, name: "../notes.txt" }, mediaFile] },

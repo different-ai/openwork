@@ -16,7 +16,6 @@ import {
   isPlanCheckoutTier,
   peopleLabel,
   PLAN_MAX_ADD_PEOPLE,
-  quotePlan,
   type BillingPlans,
   type BillingPlanSummary,
   type PlanCheckoutTier,
@@ -44,13 +43,12 @@ function PlanOffer({
   onStart: () => void;
 }) {
   const offer = plans[plan];
-  const quote = quotePlan({ plan, people });
   return (
     <div className="flex flex-wrap items-center justify-between gap-3 py-3" data-testid={`billing-plan-offer-${plan}`}>
       <div className="grid gap-1">
         <p className="text-[14px] font-medium text-gray-950">{planName(plan)}</p>
         <p className="text-[13px] text-gray-500" data-testid={`billing-plan-quote-${plan}`}>
-          {quote.people} {quote.people === 1 ? "person" : "people"} × {formatMoneyMinor(quote.unitAmount, offer.currency)} = {formatMoneyMinor(quote.monthlyTotal, offer.currency)} per {offer.interval}
+          {people} {people === 1 ? "person" : "people"} × {formatMoneyMinor(offer.unitAmount, offer.currency)} = {formatMoneyMinor(people * offer.unitAmount, offer.currency)} per {offer.interval}
         </p>
       </div>
       <DenButton
@@ -118,7 +116,7 @@ export function BillingPlanCard({
   const sold = (tier: PlanCheckoutTier) => plans[tier].available && !notSold.includes(tier);
   const teamSold = sold("team");
   const enterpriseSold = sold("enterprise");
-  const paidByStripe = plan.source === "stripe" && isPlanCheckoutTier(plan.tier);
+  const paidByStripe = !plan.contracted && plan.source === "stripe" && isPlanCheckoutTier(plan.tier);
   const currentTier = isPlanCheckoutTier(plan.tier) ? plan.tier : null;
   const currentOffer = plans[currentTier ?? "team"];
   const billedPeople = seatQuantity ?? plan.people;
@@ -141,7 +139,9 @@ export function BillingPlanCard({
       />
 
       <div className="mt-4 border-t border-gray-200">
-        {plan.tier !== "free" ? (
+        {plan.contracted ? (
+          <DenLineItemRow title="Enterprise agreement" description="Billed under your contract" value="See invoices" />
+        ) : plan.tier !== "free" ? (
           <DenLineItemRow
             leading={<DenMarkTile label={`${billedPeople}x`} active />}
             title={planName(plan.tier)}

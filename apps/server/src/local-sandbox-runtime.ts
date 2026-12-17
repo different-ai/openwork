@@ -6,6 +6,7 @@ import type { ComputerToolCall } from "@openwork/types/den/computers";
 import type { ServerConfig } from "./types.js";
 import { managedDesktopPolicy } from "./managed-desktop-policy.js";
 import { runtimeDbPath } from "./runtime-db.js";
+import { sandboxResources } from "./sandbox-resources.js";
 import { isEngineGlobalRuntimeConfigId, onRuntimeOpencodeConfigWrite, readGlobalRuntimeOpencodeConfig, runtimeExternalDirectory } from "./runtime-opencode-config-store.js";
 import { protectedMountPaths, resolveSandboxMounts, SandboxFolderError, sandboxMountFingerprint, sandboxMountFingerprintForWrite, sandboxMountGrants } from "./sandbox-mounts.js";
 import { createSandboxToolHost, SANDBOX_TOOL_NAMES, sandboxToolSchemas, type SandboxToolCall } from "./sandbox-tool-host.js";
@@ -96,17 +97,18 @@ export function createLocalSandboxRuntime(config: ServerConfig, deps: LocalSandb
     if (!epoch) { epoch = { generation: 0 }; mountEpochs.set(directory, epoch); }
     return epoch;
   }
-  async function admission() {
+  async function admission(computer = false) {
     const [permission, local] = await Promise.all([access(), settings()]);
     const mode: SandboxStatusResponse["mode"] = closed ? "off"
       : local.forceSandbox || permission.hostDenied || permission.hostPolicyVerified === false ? "force"
       : permission.enabled && (local.useSandbox || permission.useRequired) ? "use" : "off";
-    const scope = createHash("sha256").update(`${installScope}\n${permission.scope}`).digest("hex");
-    return { mode, scope, enabled: permission.enabled };
+    const egress: "all" | "none" = computer && mode === "off" ? "all" : "none";
+    const scope = createHash("sha256").update(`${installScope}\n${permission.scope}${egress === "all" ? "\nlocal-computer" : ""}`).digest("hex");
+    return { mode, scope, enabled: permission.enabled, egress };
   }
   const disabled = () => new Error("Sandbox tools are disabled or OpenWork couldn't verify that they are available. Nothing ran on this computer.");
 
-  async function prepareNow(directory: string, workspaceId: string, reason: string) {
+  async function prepareNow(directory: string, workspaceId: string, reason: string, computer = false) {
     if (closed) return;
     const previous = statuses.get(directory);
     let mode = previous?.mode ?? "off";
@@ -160,7 +162,7 @@ export function createLocalSandboxRuntime(config: ServerConfig, deps: LocalSandb
     };
     let cleanup: Entry | undefined;
     try {
-      const authority = await bounded("authority", admission());
+      const authority = await bounded("authority", admission(computer));
       mode = authority.mode;
       setMode(directory, mode);
       if (closed) return;
@@ -241,7 +243,7 @@ export function createLocalSandboxRuntime(config: ServerConfig, deps: LocalSandb
           const adapter = "@openwork/sandbox-microsandbox";
           const load: () => Promise<typeof import("@openwork/sandbox-microsandbox")> = () => import(adapter);
           const { createMicrosandboxProvider } = await bounded("adapter", load());
-          provider = createMicrosandboxProvider({ image, network: { egress: "none" }, mounts });
+          provider = createMicrosandboxProvider({ image, network: { egress: authority.egress }, mounts });
         }
         const existing = await bounded("find", provider.find({ idempotencyKey: key }));
         if (existing) {
@@ -271,7 +273,7 @@ export function createLocalSandboxRuntime(config: ServerConfig, deps: LocalSandb
         const creation = provider.create({
           idempotencyKey: key, image: provider.currentImage(),
           labels: { "openwork.sandbox.scope": authority.scope, "openwork.sandbox.mounts": fingerprint },
-          env: {}, storage: [], exposePorts: [], lifecycle: { autoStopMinutes: 15 },
+          env: {}, storage: [], exposePorts: [], resources: sandboxResources(), lifecycle: { autoStopMinutes: 15 },
         }, { timeoutMs: Math.min(OPERATION_TIMEOUT.timeoutMs, Math.max(1, timeoutMs - Math.round(performance.now() - attemptStarted))), onProgress });
         let handle: SandboxHandle;
         try { handle = await bounded("create", creation); }
@@ -302,7 +304,7 @@ export function createLocalSandboxRuntime(config: ServerConfig, deps: LocalSandb
         throw new SandboxFolderError(mounts[index]?.guestPath ?? directory);
       }
       if (reason === "tool" || reason === "prompt" || preparing.has(directory)) {
-        const verified = await bounded("finalAuthority", admission());
+        const verified = await bounded("finalAuthority", admission(computer));
         if (!verified.enabled || verified.scope !== authority.scope) throw disabled();
         if (verified.mode !== mode) { mode = verified.mode; setMode(directory, mode); }
       }
@@ -370,16 +372,15 @@ export function createLocalSandboxRuntime(config: ServerConfig, deps: LocalSandb
     }
   });
 
-  async function executeTool(directory: string, name: string, input: unknown, call?: SandboxToolCall, computerTools = false) {
+  async function executeTool(directory: string, name: string, input: unknown, call?: SandboxToolCall, computer = false) {
     directory = resolve(directory);
     const project = workspace(directory);
-    if (!computerTools) {
-      const tool = SANDBOX_TOOL_NAMES.find(tool => tool === name);
-      if (!tool) throw new Error("Unknown sandbox tool.");
-      sandboxToolSchemas[tool].parse(input);
-    }
+    const tool = SANDBOX_TOOL_NAMES.find(tool => tool === name);
+    if (!tool) throw new Error("Unknown sandbox tool.");
+    sandboxToolSchemas[tool].parse(input);
     if (closed) throw disabled();
-    const pending = schedule(directory, project.id, "tool");
+    const prepare = () => prepareNow(directory, project.id, "tool", computer);
+    const pending = computer ? undefined : schedule(directory, project.id, "tool");
     let dispatched = false;
     let expired = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -387,21 +388,20 @@ export function createLocalSandboxRuntime(config: ServerConfig, deps: LocalSandb
       timer = setTimeout(() => { expired = true; reject(sandboxPreparationTimeout()); }, timeoutMs);
     });
     const command = serial(directory, async () => {
-      let entry = await pending;
       if (expired) throw sandboxPreparationTimeout();
-      if (consumed.has(pending)) entry = await prepareNow(directory, project.id, "tool");
-      consumed.add(pending);
+      let entry = await (pending && !consumed.has(pending) ? pending : prepare());
+      if (pending) consumed.add(pending);
       const epoch = mountEpoch(directory);
       while (entry && (entry.generation !== epoch.generation || entry.fingerprint !== epoch.fingerprint)) {
         if (expired) throw sandboxPreparationTimeout();
-        entry = await prepareNow(directory, project.id, "tool");
+        entry = await prepare();
       }
       if (closed || !entry) throw disabled();
       if (expired) throw sandboxPreparationTimeout();
       if (call?.signal?.aborted) throw new Error("The sandbox command was canceled. Nothing ran.");
       clearTimeout(timer);
       dispatched = true;
-      const host = createSandboxToolHost({ provider: entry.provider, acquire: async () => entry.handle, cwd: directory, computerTools });
+      const host = createSandboxToolHost({ provider: entry.provider, acquire: async () => entry.handle, cwd: directory });
       const start = performance.now();
       const result = await host.execute(name, input, call);
       deps.onTiming?.("command", { dispatch: Math.round(performance.now() - start) });

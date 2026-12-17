@@ -116,7 +116,7 @@ function MemberUsageSections({ memberUsage }: { memberUsage: ReturnType<typeof u
     <>
       <UsageSettingsSection title="Past 30 days" detail={`UTC, ${usage.from} to ${usage.to}`} testId="gateway-member-usage">
         <div className="grid grid-cols-2 divide-x divide-border sm:grid-cols-4" data-testid="gateway-member-usage-metrics">
-          <Figure label={metrics.spendCoverage === "partial" ? "Partial spend" : "Spend"} value={metrics.spendMicroUsd === null ? "Unknown" : formatGatewaySpend(metrics.spendMicroUsd)}
+          <Figure label={metrics.spendCoverage === "partial" ? "Partial spend" : "Recorded spend"} value={metrics.spendMicroUsd === null ? "Unknown" : formatGatewaySpend(metrics.spendMicroUsd)}
             detail={metrics.unpricedRequests ? `${metrics.unpricedRequests.toLocaleString()} without a price yet` : metrics.spendCoverage === "complete" ? "Approximate" : "Some without a price yet"} />
           <Figure label="Requests" value={metrics.requests === null ? "—" : metrics.requests.toLocaleString()} />
           <Figure label="Tokens" value={metrics.tokens.toLocaleString()} />

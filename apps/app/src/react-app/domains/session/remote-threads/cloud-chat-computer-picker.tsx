@@ -3,11 +3,13 @@ import { DenApiError, type DenClient } from "@/app/lib/den"
 import { useCloudChatAccess, useDesktopFeature } from "../status/use-desktop-feature"
 import { CloudComputerControl, type CloudDirectoryClient } from "../surface/composer/cloud-computer-control"
 import { useRemoteHelperScope } from "./use-remote-helper-scope"
+import { cloudComputerDirectory, rememberCloudComputer } from "../chat/cloud-computer-preference"
 
 type PickerProps = { sessionId: string; busy: boolean; unreachable: boolean }
 type PickerClient = CloudDirectoryClient & Pick<DenClient, "getCloudChatBinding" | "setCloudChatBinding">
 
 const bindingKeyFor = (org: string | null, scope: string | null, sessionId: string | null) => ["den", "cloud-chat-binding", org, scope, sessionId]
+export const cloudChatBindingKey = bindingKeyFor
 const changeKeyFor = (org: string | null, scope: string | null, sessionId: string | null) => ["den", "cloud-chat-binding-change", org, scope, sessionId]
 
 type BindingTarget = { client: PickerClient; org: string; scope: string; sessionId: string }
@@ -40,7 +42,8 @@ export function useCloudChatComputerSelection(sessionId: string | null, organiza
   const expectedBindingRevision = !active || changing ? undefined
     : !computersEnabled ? null
     : binding.isError ? undefined : binding.data?.revision
-  return { target, binding, expectedBindingRevision, refreshBinding: target ? binding.refetch : undefined }
+  const loadingInitialBinding = !!target && !changing && binding.isLoading
+  return { target, binding, expectedBindingRevision, loadingInitialBinding, refreshBinding: target ? binding.refetch : undefined }
 }
 
 export function CloudChatComputerPicker({ selection, busy, unreachable }: {
@@ -67,29 +70,24 @@ export function CloudChatComputerMenu({ client, org, scope, sessionId, binding, 
   binding: ReturnType<typeof useCloudChatBinding>
 }) {
   const cache = useQueryClient()
-  const directoryKey = ["den", "cloud-chat-computers", org, scope]
+  const options = cloudComputerDirectory(client, org, scope)
   const bindingKey = bindingKeyFor(org, scope, sessionId)
-  const directory = useQuery({
-    queryKey: directoryKey,
-    queryFn: ({ signal }) => client.listCloudChatComputers(org, signal),
-    retry: false,
-    networkMode: "always",
-    gcTime: 0,
-  })
+  const directory = useQuery(options)
   const refresh = () => Promise.all([directory.refetch(), binding.refetch()])
   const change = useMutation({
     mutationKey: changeKeyFor(org, scope, sessionId),
     mutationFn: (selection: { computerId: string | null; revision: string | null }) => client.setCloudChatBinding(org, sessionId, selection),
     retry: false,
     networkMode: "always",
-    onSettled: async (saved) => {
+    onSettled: async (saved, _error, requested) => {
       if (saved) {
+        if (saved.revision && saved.computerId === requested.computerId) rememberCloudComputer(scope, saved.computerId)
         await cache.cancelQueries({ queryKey: bindingKey, exact: true })
         cache.setQueryData(bindingKey, saved)
       }
       await Promise.all([
         cache.invalidateQueries({ queryKey: bindingKey, exact: true }),
-        cache.invalidateQueries({ queryKey: directoryKey, exact: true }),
+        cache.invalidateQueries({ queryKey: options.queryKey, exact: true }),
       ])
     },
   })
@@ -99,15 +97,16 @@ export function CloudChatComputerMenu({ client, org, scope, sessionId, binding, 
   const refreshing = binding.isFetching || directory.isFetching
   const selected = binding.data
   const computers = directory.data?.computers ?? []
-  const current = computers.find(computer => computer.id === selected?.computerId)
-  const needsSelection = current && current.folder !== selected?.folder
+  const fallback = selected?.revision === null ? computers.find(computer => computer.id === "managed" && computer.kind === "cloud_sandbox" && computer.online) : undefined
+  const current = computers.find(computer => computer.id === (selected?.computerId ?? fallback?.id))
+  const needsSelection = Boolean(selected?.computerId && current && current.folder !== selected.folder)
   const blockedReason = locked ? "Computer access is restricted. Ask your admin."
     : unreachable ? "Can’t reach this chat."
     : busy ? "Wait for this turn to finish before changing computers."
     : null
   const label = locked ? "Computer access restricted"
     : !selected ? "Computer unavailable"
-    : selected.computerId === null ? "No computer"
+    : selected.computerId === null ? fallback?.label ?? "No computer"
     : selected.label ?? current?.label ?? "Selected computer"
   const status = locked ? null
     : unreachable ? "Chat unreachable"
@@ -121,7 +120,7 @@ export function CloudChatComputerMenu({ client, org, scope, sessionId, binding, 
   function choose(value: string) {
     if (disabled || !selected) return
     const computerId = value || null
-    if (computerId === selected.computerId && !needsSelection) return
+    if (computerId === selected.computerId && !needsSelection && !fallback) return
     if (computerId && !computers.some(computer => computer.id === computerId && computer.online)) return
     change.mutate({ computerId, revision: selected.revision })
   }
@@ -129,7 +128,7 @@ export function CloudChatComputerMenu({ client, org, scope, sessionId, binding, 
   return (
     <div className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-0.5">
       <CloudComputerControl client={client} org={org} scope={scope} computers={queryError ? [] : computers}
-        label={label} status={status} selectedId={selected?.computerId ?? null} reselect={Boolean(needsSelection)}
+        label={label} status={status} selectedId={selected?.computerId ?? fallback?.id ?? null} reselect={needsSelection}
         pending={change.isPending || loading} loading={loading} lockedReason={blockedReason}
         error={queryError ? "Couldn’t verify the available computers." : null}
         refresh={() => { if (!change.isPending && !refreshing) void refresh() }}

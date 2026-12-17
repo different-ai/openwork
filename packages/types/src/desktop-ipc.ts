@@ -410,8 +410,7 @@ export type PrivateValueSwitch = "commands" | "paste" | "keep";
  * organization set and they cannot change: `blocked`, `limited` to some websites, commands or programs, or `ask`
  * every time. Each `always` holds for one chat until OpenWork quits (`chat`) or is kept for the signed-in member
  * until removed (`always`). `remembered` are the source commands the person asked to remember; none grants
- * anything. `terminal` is what the agent's own terminal refuses while `kept`: programs whatever their arguments,
- * and commands with exactly the arguments shown; `general` marks a general-purpose program kept out whole.
+ * anything.
  */
 export type PrivateValueSettings = {
   enabled: boolean;
@@ -426,12 +425,6 @@ export type PrivateValueSettings = {
   always: Array<{ id: string; scope: "chat" | "always"; sessionId: string; site: string; field: string; command?: string; kept?: true; at?: number; blocked: boolean }>;
   kept: Array<{ id: string; sessionId: string; site?: string; program?: string; label: string }>;
   remembered: Array<{ id: string; label: string; command: string; at: number; blocked: boolean }>;
-  terminal: {
-    kept: boolean;
-    setBy?: string;
-    programs: Array<{ id: string; program: string; general?: true; removable: boolean }>;
-    commands: Array<{ id: string; command: string; removable: boolean }>;
-  };
   recent: Array<{ at: number; sessionId: string; site: string; field: string; source: "command" | "paste" | "kept"; program?: string; result: string; approval?: "once" | "chat" | "always" }>;
 };
 
@@ -603,7 +596,7 @@ export type DesktopCommandMap = {
   computerPrivateValueReceiptAction: { args: [sessionId: string, receiptId: string, action: "stop" | "ask_next_time" | "request_access" | "undo"]; result: { ok: boolean } };
   computerStopPrivateValueKey: { args: [sessionId: string, keyId: string]; result: { ok: boolean } };
   computerSetPrivateValueAsk: { args: [dial: PrivateValueMemberDial]; result: { ok: boolean } };
-  computerRemovePrivateValue: { args: [kind: "always" | "kept" | "remembered" | "source" | "grant" | "ask_anyway", id: string]; result: { ok: boolean } };
+  computerRemovePrivateValue: { args: [kind: "always" | "kept" | "remembered" | "grant" | "ask_anyway", id: string]; result: { ok: boolean } };
   computerSetRemoteEnabled: { args: [enabled: boolean]; result: boolean };
   computerRecordableOverlay: { args: []; result: boolean };
   computerSetRecordableOverlay: { args: [enabled: boolean]; result: boolean };

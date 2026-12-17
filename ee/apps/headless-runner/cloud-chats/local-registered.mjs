@@ -1,8 +1,9 @@
-import { randomUUID } from "node:crypto"
+import { randomBytes, randomUUID } from "node:crypto"
 import { mkdir, mkdtemp, realpath, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { COMPUTER_SHELL_RUNNER_CAPABILITY, CLOUD_CHAT_SOURCE_ID } from "../../../../packages/types/src/den/computers.ts"
 import { createIncomingRunner } from "../../../../apps/server/src/computers/incoming-runner.ts"
+import { incomingFolderGrant } from "../../../../apps/server/src/computers/sharing-settings.ts"
 import { createIncomingSandbox, IncomingSandboxUnavailable } from "../../../../apps/server/src/computers/incoming-sandbox.ts"
 import { loadSandboxImageSdk, sandboxImagePin } from "../../../../apps/server/src/packaged-sandbox-assets.ts"
 
@@ -33,9 +34,10 @@ export async function startRegisteredTestComputer({ root, denUrl, den, request, 
   const folder = join(directory, "shared")
   const runtime = join(directory, "runtime")
   await Promise.all([mkdir(folder, { mode: 0o700 }), mkdir(runtime, { mode: 0o700 })])
-  await writeFile(join(folder, "notes.txt"), `${note}\n`, { mode: 0o600, flag: "wx" })
+  await writeFile(join(folder, "notes.txt"), `Read-only fixture\n`, { mode: 0o600, flag: "wx" })
   const source = { kind: "computer", id: CLOUD_CHAT_SOURCE_ID }
-  const settings = { enabled: true, sources: [source], folders: [{ path: folder, access: "read" }] }
+  const workspaceKey = randomBytes(32).toString("hex")
+  const settings = { enabled: true, sources: [source], folders: [{ path: folder, access: "read" }], workspaceKey }
   expectOk(await request("PATCH", "/v1/org/computer-rules", { runCode: true }), "Enable code on Computers in the test organization")
   const runnerId = `cloud-fixture-${randomUUID()}`
   const platform = process.platform
@@ -50,22 +52,23 @@ export async function startRegisteredTestComputer({ root, denUrl, den, request, 
   }), "Mint the test runner credential")
   if (typeof token !== "string" || !token) throw new Error("Den did not issue a test runner credential.")
   expectOk(await den.request(token, "PUT", "/v1/computer-runners/access", {
-    body: { choice: "allow", grants: [{ source, folders: [folder], writableFolders: [] }] },
-  }), "Apply read-only consent for Cloud chats")
+    body: { choice: "allow", grants: [{ source, ...incomingFolderGrant(settings.folders, true) }] },
+  }), "Apply private workspace and read-only folder consent for Cloud chats")
   expectOk(await den.request(token, "GET", "/v1/computer-runners/commands"), "Check in the test Computer")
 
   let enabled = true
   const sandbox = createIncomingSandbox({ configPath: join(runtime, "server.json") }, {
     admit: async () => enabled && !process.env.OPENWORK_RUNTIME_DB?.trim(),
   })
+  try {
+    await readyImage()
+    await sandbox.run({ tool: "write", input: { path: "/shared/notes.txt", content: `${note}\n` } }, settings.folders, AbortSignal.timeout(60_000), workspaceKey)
+  } catch (error) {
+    await sandbox.close()
+    throw error
+  }
   const runner = createIncomingRunner({
-    sandbox: {
-      stop: sandbox.stop,
-      async run(call, folders, signal) {
-        await readyImage()
-        return sandbox.run(call, folders, signal)
-      },
-    },
+    sandbox,
     settings: async () => ({ ...settings, enabled }),
     available: async () => enabled,
     rejected: () => { enabled = false },
@@ -74,7 +77,7 @@ export async function startRegisteredTestComputer({ root, denUrl, den, request, 
   runner.update({ baseUrl: denUrl, token })
   let closing
   return {
-    id: device.id, label: device.label,
+    id: device.id, label: device.label, readOnlyNote: join(folder, "notes.txt"),
     close() {
       enabled = false
       runner.close()

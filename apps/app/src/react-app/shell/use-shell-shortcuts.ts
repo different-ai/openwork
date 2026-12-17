@@ -54,10 +54,11 @@ export function useCommandPaletteShortcut(enabled = true) {
   });
 
   useEffect(() => {
+    if (!enabled) return;
     const handler = (event: KeyboardEvent) => handleCommandPaletteShortcut(event);
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, []);
+  }, [enabled]);
 
   return { commandPaletteOpen, setCommandPaletteOpen };
 }

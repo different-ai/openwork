@@ -373,3 +373,47 @@ test("a blocked Return to parent remains visible with its reason", () => {
   expect(returnToParentMenuProps({ eligible: false, parentId: "main", parentTitle: "Plan", disabledReason: "parent_archived" }, () => {}))
     .toMatchObject({ returnToParentLabel: "Return to Plan", returnToParentDisabledReason: "Parent chat is archived" });
 });
+
+test("returning from Settings restores the unassigned composer only to its owner", () => {
+  const pending = { workspaceId: "" };
+  const owner = newSessionDraftOwnerKey("person-a/org-a", pending);
+  expect(owner).toBeTruthy();
+  const store = useComposerStateStore.getState();
+  store.setDraft(owner, "Unsent");
+  const read = (scope: string | null, workspaceId = "") =>
+    useComposerStateStore.getState().sessions[newSessionDraftOwnerKey(scope, { workspaceId })]?.draft;
+  expect(read("person-a/org-a")).toBe("Unsent");
+  expect(read("person-b/org-a")).toBeUndefined();
+  expect(read("person-a/org-b")).toBeUndefined();
+  expect(read("local")).toBeUndefined();
+  expect(newSessionDraftOwnerKey(null, pending)).toBe("");
+  expect(read("person-a/org-a", "unassigned")).toBeUndefined();
+  expect(getSessionDraft("person-a/org-a", "", "new")).toBeFalsy();
+  store.clearSession(owner);
+  expect(read("person-a/org-a")).toBeUndefined();
+});
+
+test("assigning the first workspace moves the draft once and refuses to overwrite an existing draft", async () => {
+  const { moveNewSessionDraft } = await import("../src/react-app/domains/session/chat/move-new-session-draft");
+  const { newSessionDraftSlot } = await import("../src/react-app/domains/session/chat/new-session-destination");
+  const { clearSessionDraft } = await import("../src/react-app/domains/session/sync/draft-store");
+  const source = { workspaceId: "" };
+  const target = { workspaceId: "studio" };
+  const scope = "person-a/org-a";
+  const from = newSessionDraftOwnerKey(scope, source);
+  const to = newSessionDraftOwnerKey(scope, target);
+  const store = useComposerStateStore.getState();
+  store.setDraft(from, "First draft");
+  store.setDraft(to, "Already here");
+  const move = () => moveNewSessionDraft(scope, source, target, useComposerStateStore.getState().sessions[from]!);
+  expect(move).toThrow("Destination already has a draft");
+  expect(useComposerStateStore.getState().sessions[from]?.draft).toBe("First draft");
+  expect(useComposerStateStore.getState().sessions[to]?.draft).toBe("Already here");
+  store.clearSession(to);
+  move();
+  expect(useComposerStateStore.getState().sessions[from]).toBeUndefined();
+  expect(useComposerStateStore.getState().sessions[to]?.draft).toBe("First draft");
+  expect(getSessionDraft(scope, target.workspaceId, newSessionDraftSlot(target))?.text).toBe("First draft");
+  store.clearSession(to);
+  clearSessionDraft(scope, target.workspaceId, newSessionDraftSlot(target));
+});

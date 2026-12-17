@@ -1,11 +1,16 @@
+import { clearPrefix } from "./clear-prefix.mjs"
 import { callbackHeaders } from "./den-callback.mjs"
 
 const emptyBinding = Object.freeze({ computerId: null, revision: null, label: null, folder: null })
 const bindingKey = sessionId => `cloud-chat:binding:${sessionId}`
+const approvalKey = sessionId => `cloud-chat:approval:${sessionId}`
+const approvals = ["auto", "ask"]
 const receiptKey = (sessionId, callId) => `cloud-chat:receipt:${JSON.stringify([sessionId, callId])}`
 const isId = value => typeof value === "string" && value.trim().length > 0 && value.length <= 512
 const isRevision = value => value === null || isId(value)
-const isRegistered = id => id.startsWith("rdv_")
+const managedId = "managed"
+const isSandbox = id => /^sandbox_[a-f0-9]{64}(?:_rdv_[0-9a-z]{26})?$/.test(id)
+const isRegistered = id => id.startsWith("rdv_") || id === managedId || isSandbox(id)
 const denPath = "/v1/internal/cloud-chats"
 
 function fail(status, message, code) {
@@ -25,6 +30,16 @@ function unknownOutcome() {
   return fail(409, "The Computer did not confirm this call. It may have run and will not be sent again.", "computer_outcome_unknown")
 }
 
+function executionResult(result) {
+  if (typeof result?.output !== "string" || (result.truncated !== undefined && typeof result.truncated !== "boolean")
+    || (result.exitCode !== undefined && !Number.isSafeInteger(result.exitCode))) throw unknownOutcome()
+  return {
+    output: result.output,
+    truncated: result.truncated === true,
+    ...(result.exitCode === undefined ? {} : { exitCode: result.exitCode }),
+  }
+}
+
 async function fingerprint(computerId, revision, call) {
   const text = JSON.stringify([computerId, revision, call], (_, value) =>
     value && typeof value === "object" && !Array.isArray(value)
@@ -37,7 +52,9 @@ async function fingerprint(computerId, revision, call) {
 export function createBindingStore(ctx, env, owner) {
   const { storage } = ctx
   const running = new Map()
+  const changingApproval = new Set()
   const changing = new Set()
+  const adopting = new Map()
 
   async function request(registered, path, { body, signal } = {}) {
     const token = env.OPENWORK_CHAT_COMPUTER_TOKEN
@@ -52,6 +69,7 @@ export function createBindingStore(ctx, env, owner) {
         method: body === undefined ? "GET" : "POST",
         headers: {
           ...headers,
+          ...(registered && path === "/computers" ? { "x-openwork-chat-sandboxes": "1" } : {}),
           ...(body === undefined ? {} : { "Content-Type": "application/json" }),
         },
         body,
@@ -85,10 +103,13 @@ export function createBindingStore(ctx, env, owner) {
     return result.computers.map(computer => {
       if (!isId(computer?.id) || typeof computer.label !== "string" || typeof computer.online !== "boolean"
         || typeof computer.folder !== "string" || ids.has(computer.id) || isRegistered(computer.id) !== registered
-        || (registered && (computer.kind !== "member_machine" || !/^\/shared\/[a-f0-9]{64}$/.test(computer.folder)))) throw invalid()
-      const { id, label, online, folder } = computer
+        || (registered && !(computer.id === managedId || isSandbox(computer.id)
+          ? computer.kind === "cloud_sandbox" && computer.folder === "/shared"
+          : computer.kind === "member_machine" && /^\/shared\/[a-f0-9]{64}$/.test(computer.folder)))) throw invalid()
+      const { id, label, online, folder, kind } = computer
       ids.add(id)
-      return registered ? { id, label, online, folder, kind: "member_machine" } : { id, label, online, folder }
+      return registered ? { id, label, online, folder, kind,
+        ...(isSandbox(id) && computer.startsWhenNeeded === true ? { startsWhenNeeded: true } : {}) } : { id, label, online, folder }
     })
   }
 
@@ -148,13 +169,60 @@ export function createBindingStore(ctx, env, owner) {
     }
   }
 
-  async function run(sessionId, revision, call, signal, callId) {
+  async function adopt(sessionId, signal) {
+    if (env.OPENWORK_CHAT_DEN_URL === undefined && env.OPENWORK_CHAT_DEN_TOKEN === undefined) return null
+    const computer = (await directory(true, signal)).find(candidate => candidate.id === managedId && candidate.online)
+    if (!computer) return null
+    if (changing.has(sessionId)) throw fail(409, "The Computer selection is changing.", "binding_changed")
+    changing.add(sessionId)
+    try {
+      const next = { computerId: managedId, revision: crypto.randomUUID(), label: computer.label, folder: computer.folder, automatic: true }
+      return await storage.transaction(async tx => {
+        const key = bindingKey(sessionId)
+        if (await tx.get(key)) return null
+        await tx.put(key, next)
+        return next
+      })
+    } finally {
+      changing.delete(sessionId)
+    }
+  }
+
+  async function target(sessionId, signal) {
+    const binding = await get(sessionId)
+    if (binding.revision !== null) return { binding, adopted: false }
+    let pending = adopting.get(sessionId)
+    if (!pending) {
+      pending = adopt(sessionId, signal).finally(() => adopting.delete(sessionId))
+      adopting.set(sessionId, pending)
+      const adopted = await pending
+      if (adopted) return { binding: adopted, adopted: true }
+    } else {
+      await pending
+    }
+    return { binding: await get(sessionId), adopted: false }
+  }
+
+  async function withApprovalDispatch(sessionId, dispatch) {
+    if (changingApproval.has(sessionId)) {
+      throw fail(409, "The chat's approval mode is changing. Request the tool again.", "cloud_run_busy")
+    }
+    running.set(sessionId, (running.get(sessionId) ?? 0) + 1)
+    try {
+      return await dispatch()
+    } finally {
+      const remaining = running.get(sessionId) - 1
+      if (remaining === 0) running.delete(sessionId)
+      else running.set(sessionId, remaining)
+    }
+  }
+
+  async function execute(sessionId, revision, call, signal, callId, keep) {
     if (!isId(sessionId) || !isRevision(revision) || !isId(callId) || !call || typeof call !== "object") {
       throw fail(400, "A valid chat ID, binding revision, and Computer call ID are required.")
     }
     if (changing.has(sessionId)) throw fail(409, "The Computer selection is changing.", "binding_changed")
-    running.set(sessionId, (running.get(sessionId) ?? 0) + 1)
-    try {
+    return withApprovalDispatch(sessionId, async () => {
       const binding = await get(sessionId)
       assertRevision(binding, revision)
       if (binding.computerId === null) throw fail(409, "No Computer selected.", "computer_not_selected")
@@ -166,7 +234,7 @@ export function createBindingStore(ctx, env, owner) {
       }
       const hash = await fingerprint(binding.computerId, revision, call)
       const key = receiptKey(sessionId, callId)
-      const receipt = await storage.transaction(async tx => {
+      const receipt = keep && await storage.transaction(async tx => {
         const existing = await tx.get(key)
         if (existing) return existing
         if (signal?.aborted) throw fail(409, "The Computer call was canceled.")
@@ -175,7 +243,7 @@ export function createBindingStore(ctx, env, owner) {
       })
       if (receipt) {
         if (receipt.hash !== hash) throw fail(409, "This Computer call ID belongs to another request.", "computer_call_conflict")
-        if (receipt.state === "done") return receipt.output
+        if (receipt.state === "done") return executionResult(receipt)
         if (receipt.state === "failed") throw fail(receipt.status, receipt.message, receipt.code)
         throw unknownOutcome()
       }
@@ -189,22 +257,48 @@ export function createBindingStore(ctx, env, owner) {
           }), signal,
         })
       } catch (error) {
-        if (error.code !== "computer_outcome_unknown") {
+        if (keep && error.code !== "computer_outcome_unknown") {
           await storage.put(key, { hash, state: "failed", status: error.status, message: error.message, code: error.code })
         }
         throw error
       }
-      if (typeof result?.output !== "string" || (result.truncated !== undefined && typeof result.truncated !== "boolean")) {
-        throw unknownOutcome()
-      }
-      await storage.put(key, { hash, state: "done", output: result.output })
-      return result.output
+      const completed = executionResult(result)
+      if (keep) await storage.put(key, { hash, state: "done", ...completed })
+      return completed
+    })
+  }
+
+  async function approval(sessionId) {
+    if (!isId(sessionId)) throw fail(400, "A valid chat ID is required.")
+    const saved = await storage.get(approvalKey(sessionId))
+    return saved === undefined || saved === "auto" ? "auto" : "ask"
+  }
+
+  async function setApproval(sessionId, mode) {
+    if (!isId(sessionId) || !approvals.includes(mode)) throw fail(400, "Choose Auto or Ask before actions.")
+    if (running.has(sessionId) || changingApproval.has(sessionId)) {
+      throw fail(409, "Wait for the current turn to finish before changing approval mode.", "cloud_run_busy")
+    }
+    changingApproval.add(sessionId)
+    try {
+      await storage.put(approvalKey(sessionId), mode)
+      return mode
     } finally {
-      const remaining = running.get(sessionId) - 1
-      if (remaining === 0) running.delete(sessionId)
-      else running.set(sessionId, remaining)
+      changingApproval.delete(sessionId)
     }
   }
 
-  return { list: () => list(), get, set, run }
+  const runResult = (sessionId, revision, call, signal, callId) => execute(sessionId, revision, call, signal, callId, true)
+  const run = async (...args) => (await runResult(...args)).output
+  const look = async (sessionId, revision, call, signal) => {
+    const { output, truncated } = await execute(sessionId, revision, call, signal, `look-${crypto.randomUUID()}`, false)
+    return { output, truncated }
+  }
+
+  async function remove(sessionId) {
+    await storage.delete([bindingKey(sessionId), approvalKey(sessionId)])
+    await clearPrefix(storage, `cloud-chat:receipt:[${JSON.stringify(sessionId)},`)
+  }
+
+  return { list: () => list(), get, set, target, run, runResult, look, approval, setApproval, withApprovalDispatch, assertIdle, remove }
 }

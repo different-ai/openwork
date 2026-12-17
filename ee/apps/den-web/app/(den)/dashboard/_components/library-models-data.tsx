@@ -3,6 +3,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { getErrorMessage, requestJson } from "../../_lib/den-flow";
+import { isAppDashboard, openDashboardPopup } from "../../_lib/dashboard-host";
 import { ORG_SCOPE_HEADER } from "../../_lib/org-scope";
 import { useOrgDashboard } from "../_providers/org-dashboard-provider";
 import { useDenToast } from "./den-toast";
@@ -93,7 +94,7 @@ export function useModelSignIn() {
     const current = new AbortController();
     controller.current = current;
     setState({ kind: "waiting", providerId: provider.id });
-    const tab = window.open("", "_blank");
+    const tab = isAppDashboard() ? null : window.open("", "_blank");
     try {
       const authUrl = await startGatewayMemberConnection(orgId, set, current.signal);
       if (current.signal.aborted) {
@@ -101,11 +102,21 @@ export function useModelSignIn() {
         return;
       }
       if (tab) tab.location.href = authUrl;
-      else window.open(authUrl, "_blank", "noopener,noreferrer");
+      else openDashboardPopup(authUrl);
       const startedAt = Date.now();
       const key = gatewayMemberConnectionKey(set);
       while (!current.signal.aborted) {
-        await new Promise((resolve) => setTimeout(resolve, SIGN_IN_POLL_MS));
+        await new Promise<void>((resolve) => {
+          const resume = () => {
+            clearTimeout(timer);
+            window.removeEventListener("focus", resume);
+            current.signal.removeEventListener("abort", resume);
+            resolve();
+          };
+          const timer = setTimeout(resume, SIGN_IN_POLL_MS);
+          if (isAppDashboard()) window.addEventListener("focus", resume);
+          current.signal.addEventListener("abort", resume, { once: true });
+        });
         if (current.signal.aborted) return;
         if (Date.now() - startedAt > SIGN_IN_WAIT_MS) {
           setState({ kind: "failed", providerId: provider.id, message: `${signInBrand(provider)} did not confirm the sign-in.` });
@@ -113,6 +124,7 @@ export function useModelSignIn() {
         }
         const tabClosed = tab?.closed ?? false;
         const latest = await loadGatewayMemberConnections(orgId, current.signal).catch(() => null);
+        if (current.signal.aborted) return;
         const row = latest?.find((entry) => gatewayMemberConnectionKey(entry) === key);
         if (!row) {
           if (tabClosed) {

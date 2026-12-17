@@ -194,7 +194,8 @@ import { findManagedEngineWorkspace, hasExternalOpencode, managedEngineRootWorks
 import { startThreadApprovalReplayer, type ThreadApprovalReplayer } from "./thread-approvals.js";
 import { CloudProviderSync, parseCloudProviderDenSession } from "./cloud-provider-sync.js";
 import { shareDeviceProvider } from "./device-provider-share.js";
-import { readLocalProviderApiKeys } from "./opencode-v2-local-auth.js";
+import { changeProviderAccount } from "./provider-account.js";
+import { readLocalProviderApiKeys, removeSkippedLocalKey } from "./opencode-v2-local-auth.js";
 import { createEngineV2Preview, shouldSyncLiveProviderOwnerTransition, type EngineV2Preview } from "./engine-v2-preview.js";
 import { MACHINE_PROVIDER_TEMPLATE_OWNERSHIP, providerConfigFingerprint } from "./provider-config-templates.js";
 import { hasReadyFileBackedProviderEndpoint } from "./file-backed-provider-endpoint.js";
@@ -1033,6 +1034,7 @@ export async function startServer(
             workspace,
             proxyPath: mount.restPath,
             connection,
+            providerMirror: engineV2Preview,
             resolveConnection: () => engineV2Preview.connection(),
             currentTaskAccess,
             assertAdmission: currentTaskAccess ? undefined : () => engineV2Preview.assertProjectConfigReady(),
@@ -1406,6 +1408,7 @@ async function forwardOpencodeV2Request(input: {
   workspace: WorkspaceInfo;
   proxyPath: string;
   connection: { url: string; username: string; password: string };
+  providerMirror?: Pick<EngineV2Preview, "status" | "refreshProviders">;
   resolveConnection?: () => { url: string; username: string; password: string } | undefined;
   currentTaskAccess?: boolean;
   assertAdmission?: () => Promise<void>;
@@ -1427,8 +1430,9 @@ async function forwardOpencodeV2Request(input: {
   const forwardedPath = withoutPrefix || "/";
   const decodedPath = decodeURIComponent(forwardedPath);
   const disconnectIntegration = method === "DELETE" ? /^\/api\/integration\/([^/]+)\/connections$/.exec(decodedPath)?.[1] : undefined;
-  if (disconnectIntegration && input.actor.type !== "host" && input.actor.scope !== "owner") {
-    throw new ApiError(403, "forbidden", "Only a workspace owner can remove provider credentials");
+  const accountAction = /^\/api\/integration\/([^/]+)\/connections\/([^/]+)(?:\/(replace|activate))?$/.exec(decodedPath);
+  if ((disconnectIntegration || accountAction) && input.actor.type !== "host" && input.actor.scope !== "owner") {
+    throw new ApiError(403, "forbidden", "Only a workspace owner can change provider credentials");
   }
   const credentialDelete = method === "DELETE" ? /^\/api\/credential\/([^/]+)$/.exec(decodedPath) : null;
   if (/^\/api\/(?:experimental\/)?credential(?:\/|$)/.test(decodedPath) && !credentialDelete) {
@@ -1500,11 +1504,44 @@ async function forwardOpencodeV2Request(input: {
       throw new ApiError(504, "engine_read_timeout", "The engine took too long to respond. Try again.");
     }
   };
+  if (accountAction) {
+    const [, provider, account, operation] = accountAction;
+    const action = operation ?? (method === "PATCH" ? "rename" : "remove");
+    if (input.providerMirror?.status().skippedProviders?.some(entry => entry.id === provider && entry.reason === "policy")) {
+      throw new ApiError(403, "provider_account_private", "This provider is managed by your organization.");
+    }
+    return changeProviderAccount({
+      provider, account, action, request: input.request, read: readNative,
+      send: (path, verb, body) => {
+        const url = new URL(path, input.connection.url);
+        url.searchParams.set("location[directory]", input.workspace.path);
+        return engineFetch(url.toString(), {
+          method: verb, signal: AbortSignal.timeout(15_000), redirect: "error",
+          headers: { authorization: headers.get("authorization") ?? "", "content-type": "application/json" },
+          body: body === undefined ? undefined : JSON.stringify(body),
+        });
+      },
+    });
+  }
   if (disconnectIntegration) {
-    const payload = await readNative(`/api/integration/${encodeURIComponent(disconnectIntegration)}`);
+    let payload: unknown;
+    try {
+      payload = await readNative(`/api/integration/${encodeURIComponent(disconnectIntegration)}`);
+    } catch (error) {
+      if (!(error instanceof ApiError) || error.status !== 404 || error.code !== "provider_unavailable"
+        || input.workspace.workspaceType !== "local" || !input.providerMirror) throw error;
+      const status = input.providerMirror.status();
+      if (!status.chatRouting || !await removeSkippedLocalKey(input.config, disconnectIntegration, status.skippedProviders)) throw error;
+      await input.providerMirror.refreshProviders();
+      return new Response(null, { status: 204 });
+    }
     const integration = isRecord(payload) && isRecord(payload.data) ? payload.data : null;
     if (integration?.id !== disconnectIntegration || !Array.isArray(integration.connections)) {
       throw new ApiError(502, "invalid_engine_response", "The engine did not return the requested provider connections");
+    }
+    if (input.url.searchParams.get("single") === "true" && integration.connections.filter(item =>
+      isRecord(item) && item.type === "credential" && (item.method === "key" || item.method === "oauth")).length > 1) {
+      throw new ApiError(409, "provider_account_changed", "Choose one account to disconnect.");
     }
     for (const connection of integration.connections) {
       if (!isRecord(connection) || connection.type !== "credential" || (connection.method !== "key" && connection.method !== "oauth")) continue;

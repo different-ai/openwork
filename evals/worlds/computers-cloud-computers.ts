@@ -44,7 +44,7 @@ async function provision(kind: LiveProvider, stack: AsyncDisposableStack) {
       if (!apiKey) throw new Error("DAYTONA_API_KEY is required.");
       return createDaytonaProvider({
         apiKey, apiUrl: process.env.DAYTONA_API_URL ?? "https://app.daytona.io/api", target: process.env.DAYTONA_TARGET,
-        snapshot: snapshot ?? "openwork-0.18.55", image: "node:24.22.1-bookworm",
+        snapshot: snapshot ?? "openwork-0.18.55", image: "node:24.24.0-bookworm",
         resources: { cpu: 1, memoryGb: 1, diskGb: 4 }, pollIntervalMs: 100, helperCreateTimeoutMs: 60_000,
         platform: { os: "linux", isolation: "container" },
       });

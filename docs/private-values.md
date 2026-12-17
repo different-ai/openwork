@@ -162,10 +162,9 @@ longer approval is available, "Allow once" is the only approval button.
 Receipts record the last 50 decisions in this chat during this app session.
 They are not saved with the conversation. A receipt names what was used and
 where, or says the value was not used. A reported failure adds "(it did not
-finish)". The end of the transcript lists only the receipts that still need
-the member: a use under an admin rule, a block, a decline, or one whose action
-was taken. A use the member approved adds no line there; the keys pill counts
-it.
+finish)". Open the key beside the composer for recent decisions and their
+controls. Neither the transcript nor expanded steps show private input rows.
+A one-time approval or decline alone leaves no pill. The count is active access, not the number of requests.
 
 | Decision | What the receipt says | Action |
 | --- | --- | --- |
@@ -175,7 +174,7 @@ it.
 | Blocked by an admin rule | "Engineering blocks this", for example. | "Request access" records the request. The receipt then says "Access requested." and offers "Undo". |
 | Turned off or declined by the member | "Turned off by you" or "You said no". | None. |
 
-After private-value activity, open the keys pill in the composer to see the
+With active access or a pending action, open the keys pill in the composer to see the
 secrets allowed here, where they can go, who allowed them and the use count.
 "Stop" removes a member approval. "Don't ask in this chat" turns on hands-off
 mode for programs, even without a prior program approval. It starts off. The
@@ -183,7 +182,18 @@ switch is available only when the rules for programs allow at least a chat
 approval. Each use is checked again. Hands-off never covers a new website,
 hidden characters or a needed paste. It does not approve page fills or requests.
 
-![Receipts at the end of the transcript and the keys pill showing hands-off mode](private-values/receipts-and-keys.png)
+![Active access and recent private input activity under the composer key](private-values/input-pill.png)
+
+## Private input
+
+Use the ordinary signed-in command, project environment or connector when it
+can do the work without revealing a value. When a missing sensitive input
+would otherwise reach the model, supply it directly from a trusted CLI to
+the receiving program or website, subject to existing rules. Do not target
+`env` with private input. If the person needs to enter a value, a simple
+manual request uses it once and clears the masked field.
+
+![One-time verification code for a website](private-values/input-page.png)
 
 ## Pasting a value
 
@@ -198,7 +208,7 @@ choose "Paste it instead" on a command row. That command is not run.
   that needs a pasted value has one.
 - **The agent learns the outcome, not the value.** Its steps say `verified`
   or `failed` for each field, as with a command.
-- **Allow for this chat.** For a value asked for by name, this choice keeps
+- **Allow for this chat.** On an authorization card that offers it, this choice keeps
   the paste in memory. A page fill finds it under the same name on the same
   origin in this chat. If the use is still allowed, no card is needed. If a
   card does appear, "Paste a different one" replaces the kept value for this
@@ -415,9 +425,6 @@ The lists below show names and decisions, never the values:
   approval; "Forget" removes a kept paste or remembered source. If the person
   used "Ask me next time" on a receipt, "Stop asking every time" clears that
   exception. The person cannot remove an organization's rule here.
-- **Kept out of the agent's terminal** lists the programs and commands the
-  agent named as sources. See [Keeping private-value programs out of the
-  agent's own terminal](#keeping-private-value-programs-out-of-the-agents-own-terminal).
 - **Activity** shows the last 50 decisions across chats since OpenWork
   started. It shows the time, secret, place, who decided and whether the use
   was automatic. The results are "Used", "You said no", "Blocked", "Turned
@@ -485,7 +492,6 @@ allow here does not override a stricter rule. A block still stops the use.
 | Fill private values on websites | Member decides, Ask first, Block, and lists of websites | With Member decides, the rules above decide when to ask. Ask first requires a card for each use it covers. With Block, only websites in "Always allow" can receive values. A blocked website is refused whatever the source. |
 | Get private values from commands | Allow, Block, and lists of commands | With Block, "Always allow" lists the only source commands that may run, for example `op read *`. A blocked source is refused even if the member approved it before. |
 | Paste private values in the chat | On or off | Off stops pasting a value or an unlock key and forgets values kept for reuse. |
-| Let the agent run its private-value programs in its own terminal | On or off, starts off | Off keeps source programs out of the agent's terminal. They can still supply values through the private-value tools. See the terminal rules below for general-purpose programs. |
 | Give private values to programs | Allow, Block, and lists of commands | With Block, "Always allow" lists the only programs that may get a value in their environment or a private file, for example `deploy *`. Requests use "Fill private values on websites" instead. |
 
 A command rule is compared with the command as the card shows it, and again
@@ -515,92 +521,32 @@ permissions still enforced. Missing rules are different from unreadable rules:
 if a desktop receives layered rules it cannot read, nothing is used. A desktop
 that predates the private-value tools does not receive these permissions.
 
-### Keeping private-value programs out of the agent's own terminal
+### Moving to private input only
 
-The agent decides which values are private: passwords, one-time codes, API
-keys, tokens, account numbers, personal details, or anything the person would
-not want it to read. Its instructions say to use `fill_from` for a page or
-`use_private_values` for a program or request, never to run a source command
-in its own terminal.
+If a permitted tool can do the work without OpenWork supplying a sensitive
+input, use it directly. Do not extract a credential to repeat the operation.
+A private fill, approval or refusal never classifies a program or command.
+Both engines still redact held values. Normal action permissions and private
+transfer rules are independent. Use explicit command rules to constrain shell
+access; private input is not a sandbox.
 
-Every program the agent names in a `fill_from` or `use_private_values`
-command, or as the program a pasted key unlocks, becomes fill-only. Naming it
-is enough, even when the person declines the card. With the feature on, the
-agent's own terminal then refuses that program unless an admin turns on "Let
-the agent run its private-value programs in its own terminal". OpenWork never
-checks a list of known secret stores: a vault CLI with any name is covered
-once it has been used this way. The agent is told which team's setting refused
-it, to use `fill_from` or `use_private_values` instead, where it never sees
-what the program prints, and that the person can review the list in Settings.
+Deploy Den first. Desktops sending `X-OpenWork-Private-Input-Only: 1` receive
+no synthetic terminal rule. Older clients keep their existing default. Before
+updating desktops, review Everyone and team overrides with this read-only check:
 
-**A general-purpose program is fill-only with its arguments, not whole.** A
-shell, a language runtime, a text or file utility, or a transport tool
-(`sh`, `bash`, `node`, `python3`, `cat`, `curl`, `ssh`, `openssl`,
-`git` and the like) prints a private value only because of the arguments it
-was given. Naming `cat ~/.config/tool/token` as a source keeps that command
-out of the terminal, with those arguments, and leaves every other use of
-`cat` alone. Refusing the whole program would take the agent's terminal
-away. Any program not on that short list is taken to hold private values
-itself and is refused whatever its arguments.
+```sql
+SELECT decision, COUNT(DISTINCT organization_id) AS orgs
+FROM agent_permission_setting WHERE permission_key='privateValueTerminal'
+GROUP BY decision;
+```
 
-**The line is read the way a shell reads it.** A program is refused where the
-line runs it: on its own, with or without its folder, inside `$(...)` or
-backticks, after `&&`, `;` or `|`, behind `env`, `sudo`, `xargs` or
-`timeout`, in the text handed to `sh -c` or `eval`, and in a here-document
-fed to a shell. Its name inside quoted text, a comment, or a here-document
-that is only data is not a command: `git commit -m "fix: cat and node"` and a
-script passed to another language's `-e` are not refused. A line whose
-program is computed, or that cannot be read to the end (an unclosed quote), is
-read loosely instead: a fill-only name anywhere in it refuses the line.
-
-The desktop keeps what is fill-only in its private app data, so a restart does
-not let one back in: programs by file name only, and for a general-purpose
-program the command with its arguments. It applies to every chat and
-workspace on this computer.
-
-An earlier version recorded every source as a program name alone. Those
-entries are kept as they were written. A general-purpose one among them, such
-as `cat` or `python3`, is no longer refused whole: only an exact command it
-is named with from now on is refused.
-
-Settings › Permissions lists all of it under "Kept out of the agent's
-terminal", and says who set the block and which entries are not refused.
-While the organization keeps these programs out, only a general-purpose
-program recorded whole can be removed there. Every other entry stays until an
-admin allows these programs in the terminal. Each removal is reported to the
-audit log.
-
-The switch alone decides: a Commands permission that allows a program does not
-lift the refusal, and turning the switch on removes only these refusals.
-
-Den sends this as one setting, not as command rules. Command rules of the
-organization's own turn the OpenWork Sandbox off for the member; this setting
-does not.
-
-Limits:
-
-- A program is fill-only only after it is named as a private-value source.
-  Before then, its output in the agent's terminal can reach the model like
-  any other. This is why the agent's instructions put the choice on it.
-- A program copied under another name, or a script that calls it, is not
-  recognized. A value it prints is still replaced once OpenWork holds that
-  value.
-- Commands that run inside the OpenWork Sandbox are not checked.
-- A command whose program name is computed, such as `$TOOL get`, is refused
-  only when a fill-only program's name appears as a word in the line.
-- Both engines ask the desktop before each terminal command, so a change in Den
-  applies without a restart. If the desktop cannot confirm its organization's
-  rules, the command runs: the block is part of this feature, and a feature the
-  desktop cannot confirm is off.
-- A general-purpose program is matched by the arguments it was named with. The
-  same file read another way, or the same script under another name, is not
-  recognized.
-- Which programs count as general-purpose is a fixed list in OpenWork. A
-  cloud or developer CLI that also prints credentials, such as `gh`, `aws`
-  or `kubectl`, is not on it and is refused whole once named.
-- An entry recorded by an earlier version is a program name alone. For a
-  general-purpose one the exact command is not known, so nothing of it is
-  refused until the agent names a command with it again.
+Hold rollout for explicit denies. An admin must first replace the restriction
+with reviewed command rules and retire the legacy deny. If a new desktop still
+receives a deny (including an older Den's indistinguishable default), it stops
+shell execution until policy is updated. No stored admin settings are rewritten.
+The old local `private-value-sources.json` is neither read, updated nor deleted;
+it is not a policy or an approval. Retain it for rollback only. Reverting to an
+older client restores its own behavior; no new history is backfilled.
 
 ### Audit
 
@@ -724,8 +670,7 @@ Values already typed stay in the page. Redaction material for every value a
 command printed or a person pasted stays in the main process until OpenWork
 quits, so a later observation cannot expose an earlier echo. No value is
 saved with an approval. Turning the feature off does not delete saved rules,
-member approvals, remembered sources or the list kept out of the agent's
-terminal. Turning the feature back on finds them again.
+member approvals or explicitly remembered sources.
 
 ## What to watch
 
@@ -819,16 +764,14 @@ terminal. Turning the feature back on finds them again.
   manager in its own terminal before OpenWork has fetched that value, the
   output goes to the model like any other. Once OpenWork holds the value, the
   same output is replaced. The same holds for a value the person types into a
-  chat message before ever pasting it into a card. By default the agent's
-  terminal refuses every program already named as a source; see "Keeping
-  private-value programs out of the agent's own terminal".
+  chat message before ever pasting it into a card.
 - **Receipts and chat choices do not survive a restart.** Chat approvals,
   hands-off, kept pastes and Activity are in memory. The Ask dial, the three
-  switches and the terminal list stay on this computer. The verified member's
+  switches stay on this computer. The verified member's
   always approvals, earlier remembered commands and per-secret choices to be
   asked also stay. These records hold no secret value.
 - **Saved source commands can be shown to the model.** A new chat can be
-  given source commands from always approvals and earlier remembered sources,
+  given commands explicitly remembered by the person in an earlier version,
   including their arguments. Name a command that fetches a value, not one
   whose arguments contain it.
 - **A fill's report can be lost.** If reporting fails after the use was

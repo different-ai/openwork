@@ -2,7 +2,7 @@ import { and, eq, gt, isNull, sql } from "@openwork-ee/den-db/drizzle"
 import { AuthAccountTable, AuthUserTable, InvitationTable, MemberTable, OrganizationTable, RateLimitTable } from "@openwork-ee/den-db/schema"
 import { createDenTypeId, normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import { MANAGED_OPENCODE_CONFIG_APPLIED_HEADER, MANAGED_OPENCODE_CONFIG_CAPABILITY_HEADER, MANAGED_OPENCODE_CONFIG_RESTORED_HEADER } from "@openwork/types/den/managed-opencode-config"
-import { AGENT_MCP_SKILLS_CAPABILITY_HEADER, AGENT_PRIVATE_VALUES_CAPABILITY_HEADER, AGENT_SANDBOX_MODES_CAPABILITY_HEADER, AGENT_SANDBOX_ONLY_CAPABILITY_HEADER, agentPermissionRulesForClient } from "@openwork/types/den/agent-permissions"
+import { AGENT_MCP_SKILLS_CAPABILITY_HEADER, AGENT_PRIVATE_VALUES_CAPABILITY_HEADER, PRIVATE_INPUT_ONLY_HEADER, AGENT_SANDBOX_MODES_CAPABILITY_HEADER, AGENT_SANDBOX_ONLY_CAPABILITY_HEADER, agentPermissionRulesForClient } from "@openwork/types/den/agent-permissions"
 import { BILLING_PLAN_TIERS } from "@openwork/types/den/billing-plans"
 import { PRIVATE_VALUE_LAYERS_CAPABILITY_HEADER } from "@openwork/types/den/private-value-layers"
 import { PRIVATE_VALUE_EVENTS_ROUTE, PRIVATE_VALUE_FILLS_ROUTE, privateValueEventReportSchema, privateValueFillReportResponseSchema, privateValueFillReportSchema } from "@openwork/types/den/private-value-fills"
@@ -640,7 +640,7 @@ export function registerMeRoutes<T extends { Variables: AuthContextVariables & P
         })
       }
       const supportsMcpSkills = c.req.header(AGENT_MCP_SKILLS_CAPABILITY_HEADER) === "1"
-      const clientRules = agentPermissionRulesForClient(managedConfig ? withoutManagedOpencodeConfigActions(rules) : rules, { browserUploads: supportsBrowserUploads, fileSends: supportsFileSends, sandboxOnly: supportsSandboxOnly, sandboxModes: supportsSandboxModes, privateValues: supportsPrivateValues, mcpSkills: supportsMcpSkills })
+      const clientRules = agentPermissionRulesForClient(managedConfig ? withoutManagedOpencodeConfigActions(rules) : rules, { browserUploads: supportsBrowserUploads, fileSends: supportsFileSends, sandboxOnly: supportsSandboxOnly, sandboxModes: supportsSandboxModes, privateValues: supportsPrivateValues, privateInputOnly: c.req.header(PRIVATE_INPUT_ONLY_HEADER) === "1", mcpSkills: supportsMcpSkills })
       const agentPermissions = { rules: privateValueLayers && !supportsLayers ? withLegacyPrivateValueRules(clientRules, privateValueLayers) : clientRules }
       const automations = automationAvailabilityFor({
         metadata: organization.metadata,
@@ -650,6 +650,7 @@ export function registerMeRoutes<T extends { Variables: AuthContextVariables & P
       return c.json({
         ...desktopPolicy,
         desktopUpdatePolicy: { mode: metadata.desktopUpdateMode === "managed" ? "managed" : "in_app", organizationId: organization.id, memberId: currentMember.id },
+        computerSharingIdentity: { organizationId: organization.id, memberId: currentMember.id, principalId: currentMember.userId },
         allowLocalModels: desktopPolicy.allowLocalModels,
         automationsEnabled: env.automations.enabled && (automations.desktop || automations.cloud),
         desktopAutomationsEnabled: automations.desktop,

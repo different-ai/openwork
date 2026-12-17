@@ -1,4 +1,5 @@
 {
+  "shutdownDrainMs": 240000,
   "databaseUrl": "mysql://openwork:placeholder-database-password@ow-managed.abcdefghijkl.us-east-1.rds.amazonaws.com:3306/openwork?sslaccept=accept",
   "dbEncryptionKey": "placeholderDbEncryptionKey0123456789abcdefABCDEF0",
   "secretsBrokerPublicKey": "<undefined>",
@@ -282,7 +283,7 @@
     "target": "<undefined>",
     "snapshot": "<undefined>",
     "sandboxClass": "container",
-    "image": "node:24.22.1-bookworm",
+    "image": "node:24.24.0-bookworm",
     "resources": {
       "cpu": 2,
       "memory": 4,

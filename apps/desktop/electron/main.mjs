@@ -49,7 +49,7 @@ import { runValueCommand } from "@openwork/computer-use/value-command";
 import { createPrivateValueUse } from "@openwork/computer-use/private-value-use";
 import { createComputerAgentPermissions } from "./computer-agent-permissions.mjs";
 import { createBrowserUploadGrantStore, createBrowserUploadPermissions } from "./browser-upload-permissions.mjs";
-import { createPrivateValues, createPrivateValueSourceStore, createPrivateValueSwitchStore, privateValueEventReport, privateValueReport } from "./private-values.mjs";
+import { createPrivateValues, createPrivateValueSwitchStore, privateValueEventReport, privateValueReport } from "./private-values.mjs";
 import { createPrivateValueStandingStore } from "./private-value-standing.mjs";
 import { installComputerHelper } from "./computer-helper-install.mjs";
 import { createLocalComputerAdapter } from "./computer-local.mjs";
@@ -84,6 +84,7 @@ const resolveMacAppIcons = createMacAppIconResolver();
 import { resolveAppIdentifier, resolveUserDataPath } from "./dev-profile.mjs";
 import { fetchAgentContextDiagnosticsResponse } from "./agent-context-diagnostics-fetch.mjs";
 import { fetchFiniteDesktopHttp } from "./finite-http-fetch.mjs";
+import { createDesktopStreamFetch, DESKTOP_STREAM_FETCH_CHANNEL } from "./stream-http-fetch.mjs";
 import { createDesktopBootstrapSetter } from "./desktop-bootstrap-ipc.mjs";
 import { ACTIVATION_CONFIRM_UNAVAILABLE_MESSAGE, createEnterpriseActivationConfirm } from "./enterprise-activation-confirm.mjs";
 import { createEnterpriseActivationConfirmWindow } from "./enterprise-activation-confirm-window.mjs";
@@ -408,7 +409,6 @@ const uiControlServer = createUiControlServer({
   getWindow: () => createMainWindow(),
   browserTask: (args, options) => browserPanel?.browserTask(args, options) ?? { ok: false, code: "browser_unavailable" },
   redactPrivate: (texts) => redactPrivateTexts(texts),
-  terminalBlock: () => privateValues.terminal(),
   privateValueUse: (request, options) => privateValueUse.request(request, options),
   privateValuesOn: () => privateValues.enabled(),
   privateValueSources: () => privateValues.remembered(),
@@ -1436,7 +1436,6 @@ const privateValues = createPrivateValues({
     })().catch(() => undefined);
   },
   switches: createPrivateValueSwitchStore({ file: path.join(app.getPath("userData"), "private-values.json") }),
-  sources: createPrivateValueSourceStore({ file: path.join(app.getPath("userData"), "private-value-sources.json") }),
   // Each "Always" and each remembered command, per signed-in member, on this computer only. No value is in it.
   standing: createPrivateValueStandingStore({ directory: path.join(app.getPath("userData"), "private-value-standing") }),
   approveValues: (sessionId, request, signal) => computerControl.approveValues({ sessionId, site: request.site, use: request.use, fills: request.fills, limits: request.limits }, { signal }),
@@ -1976,7 +1975,7 @@ function assertOpenworkServerReady(info) {
   return info;
 }
 
-async function bootRuntimeForSelectedWorkspace() {
+async function bootRuntimeForSelectedWorkspace(attempt) {
   if (typeof process.env.OPENWORK_EVAL_FATAL_DESKTOP_BOOTSTRAP_FAILURE === "string") {
     throw new Error(process.env.OPENWORK_EVAL_FATAL_DESKTOP_BOOTSTRAP_FAILURE);
   }
@@ -1997,6 +1996,7 @@ async function bootRuntimeForSelectedWorkspace() {
   }
   if (!workspacePaths.includes(workspaceRoot)) workspacePaths.unshift(workspaceRoot);
 
+  attempt.failureReason = "engine_start_failed";
   let bootWorkspace = workspace;
   let bootWorkspaceRoot = workspaceRoot;
   let engine;
@@ -2036,12 +2036,14 @@ async function bootRuntimeForSelectedWorkspace() {
       watchedId: String(fallback.id ?? ""),
     }).catch(() => undefined);
   }
+  attempt.failureReason = "server_start_failed";
   const openworkServer = assertOpenworkServerReady(await runtimeManager.openworkServerInfo());
   return { ok: true, skipped: false, engine, openworkServer, workspaceId: bootWorkspace.id ?? null };
 }
 
 function startRuntimeBootstrap() {
-  runtimeBootstrapPromise = withStartupPhase("runtime.start", bootRuntimeForSelectedWorkspace).catch(async (error) => {
+  const attempt = { failureReason: "workspace_bootstrap_failed" };
+  runtimeBootstrapPromise = withStartupPhase("runtime.start", () => bootRuntimeForSelectedWorkspace(attempt)).catch(async (error) => {
     // Startup diagnostics only carry "engine_failed"; Sentry gets the real
     // error, with the member's workspace folders redacted.
     const list = await workspaceStore.readWorkspaceState().catch(() => null);
@@ -2050,6 +2052,7 @@ function startRuntimeBootstrap() {
       .filter(Boolean);
     captureStartupException(error, { surface: "desktop-boot", route: "runtime.start" }, { workspacePaths });
     return {
+      failureReason: attempt.failureReason,
       ok: false,
       error: error instanceof Error ? error.message : String(error),
     };
@@ -3097,10 +3100,12 @@ function assertDesktopActivation() {
   }
 }
 
+function assertDesktopCommandAvailable(command) {
+  if (!enterprisePreactivationCommandAllowed(command)) assertDesktopActivation();
+}
+
 async function handleDesktopInvoke(event, command, ...args) {
-  if (!enterprisePreactivationCommandAllowed(command)) {
-    assertDesktopActivation();
-  }
+  assertDesktopCommandAvailable(command);
   const handler = desktopCommandHandlers[command];
   if (!handler) {
     throw new Error(`Electron desktop bridge method is not implemented yet: ${command}`);
@@ -3417,6 +3422,24 @@ ipcMain.on("openwork:analytics:ready", (event) => {
 });
 
 ipcMain.handle("openwork:desktop", handleDesktopInvoke);
+const desktopStreamFetch = createDesktopStreamFetch((url, init) => fetchFiniteDesktopHttp(url, init, electronNet.fetch));
+ipcMain.on(DESKTOP_STREAM_FETCH_CHANNEL, (event, payload) => {
+  const [port] = event.ports;
+  if (!port || event.ports.length !== 1 || !Array.isArray(payload) || event.sender !== mainWindow?.webContents
+    || event.senderFrame !== event.sender.mainFrame) {
+    for (const rejected of event.ports) rejected.close();
+    return;
+  }
+  try {
+    assertDesktopCommandAvailable("__fetch");
+  } catch (error) {
+    port.postMessage({ type: "error", message: desktopErrorMessageWithCauses(error) });
+    port.close();
+    return;
+  }
+  const [url, init] = payload;
+  void desktopStreamFetch(event.sender, port, url, init);
+});
 ipcMain.handle("openwork:shell:openExternal", async (_event, url) => {
   if (typeof url !== "string" || url.trim().length === 0) {
     return { ok: false, error: "empty url" };

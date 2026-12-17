@@ -9,7 +9,7 @@ import type { GatewayMemberUsageResponse } from "@openwork/types/den/gateway-mem
 const ownedDom = !GlobalRegistrator.isRegistered && typeof document === "undefined";
 let createRoot: typeof import("react-dom/client")["createRoot"];
 let GatewayUsageSettingsView: typeof import("../src/react-app/domains/cloud/gateway-usage-panel")["GatewayUsageSettingsView"];
-let providerManaged = false;
+let externalMode: "delegated" | "untracked" | null = null;
 let GatewayMemberUsageSections: typeof import("../src/react-app/domains/cloud/gateway-member-usage-section")["GatewayMemberUsageSections"];
 let root: Root | null = null;
 let host: HTMLDivElement;
@@ -55,12 +55,12 @@ mock.module("../src/app/lib/den", () => ({
   DenApiError,
   denOriginComparisonKey: (origin: string) => origin,
   createDenClient: () => ({
-    getGatewayUsageStatus: async () => ({ state: "unlimited", buckets: [], coverage: { complete: true, unpricedRequests: 0 } }),
+    getGatewayUsageStatus: async () => ({ state: "unlimited", buckets: [], coverage: { complete: true, unpricedRequests: 0 }, externalBudgets: externalMode ? [{ providerId: "ipr_fixture", providerName: "Fixture connection", providerKind: "truefoundry", mode: externalMode }] : [] }),
     getGatewayMemberUsage: async (orgId: string) => {
       requests += 1;
       expect(orgId).toBe("org_test");
       if (missingRoute) throw new DenApiError(404);
-      return { ...usage, ...(providerManaged ? { providerManagedBudgets: [{ id: "ipr_fixture", name: "Fixture connection" }] } : {}), usage: { ...usage.usage, unpricedRequests: unpriced } };
+      return { ...usage, usage: { ...usage.usage, unpricedRequests: unpriced } };
     },
   }),
 }));
@@ -86,7 +86,7 @@ beforeEach(() => {
   previousAct = Reflect.get(globalThis, "IS_REACT_ACT_ENVIRONMENT");
   Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
   missingRoute = false;
-  providerManaged = false;
+  externalMode = null;
   unpriced = 0;
   requests = 0;
   opened.length = 0;
@@ -148,14 +148,19 @@ test("a spend total that leaves out unpriced requests says it is partial", async
 });
 
 
-test("Desktop Usage names provider-managed budgets instead of saying no limit", async () => {
-  providerManaged = true;
-  const client = new QueryClient();
-  await act(async () => root?.render(<QueryClientProvider client={client}><GatewayUsageSettingsView onOpenAccount={() => {}} /></QueryClientProvider>));
-  for (let attempt = 0; attempt < 20 && !host.querySelector('[data-testid="gateway-provider-managed-budgets"]'); attempt++) {
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)); });
-  }
-  expect(host.querySelector('[data-testid="gateway-provider-managed-budgets"]')?.textContent).toContain("Hard budgets for Fixture connection are managed by the provider");
-  expect(host.textContent).not.toContain("No limit");
-  expect(requests).toBe(1);
-});
+for (const mode of ["delegated", "untracked"] as const) {
+  test(`Desktop Usage labels ${mode} budgets even if activity is unavailable`, async () => {
+    externalMode = mode;
+    missingRoute = true;
+    const client = new QueryClient();
+    await act(async () => root?.render(<QueryClientProvider client={client}><GatewayUsageSettingsView onOpenAccount={() => {}} /></QueryClientProvider>));
+    for (let attempt = 0; attempt < 20 && !host.querySelector('[data-testid="gateway-provider-managed-budgets"]'); attempt++) {
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)); });
+    }
+    const budget = host.querySelector('[data-testid="gateway-provider-managed-budgets"]');
+    expect(budget?.textContent).toContain("Fixture connection");
+    expect(budget?.textContent).toContain(mode === "delegated" ? "Budgets managed in TrueFoundry" : "Not limited by OpenWork");
+    expect(host.textContent).not.toContain("No limit");
+    expect(requests).toBe(1);
+  });
+}

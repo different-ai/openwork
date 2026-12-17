@@ -22,6 +22,11 @@ export const CHECKS = [
     fix: "Fix the type errors above. Do not silence them with `any`, `as` or @ts-ignore.",
   },
   {
+    name: "node-runtime-baseline",
+    command: ["node", "--test", "scripts/tests/node-runtime-baseline.test.mjs"],
+    fix: "Align Node runtime pins with the release baseline before publishing images and charts.",
+  },
+  {
     name: "den-skill-presentation",
     command: ["node", "--test", "ee/apps/den-web/synced-skill-presentation.test.mjs"],
     fix: "Keep discovery outcomes, disabled menu entries and skill shortcuts truthful.",
@@ -66,6 +71,16 @@ export const CHECKS = [
     name: "den-env-parity",
     command: ["pnpm", "--filter", "@openwork-ee/den-api", "test:env"],
     fix: "Review changed installation settings. Only regenerate fixtures with env:parity:write for intentional changes.",
+  },
+  {
+    name: "agent-rules",
+    command: ["pnpm", "--dir", "packages/agent-rules", "test"],
+    fix: "Keep shared rules free of computer imports, and say in plugin-parity.ts what Cloud does with every Desktop plugin.",
+  },
+  {
+    name: "cloud-agent-rules",
+    command: ["pnpm", "--filter", "@openwork-ee/den-api", "test:cloud-agent-rules"],
+    fix: "Give every agent tool a Cloud policy and keep the tool definitions served to Cloud chats provider-safe.",
   },
   {
     name: "den-remote-session-report",

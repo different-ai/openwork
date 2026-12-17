@@ -23,6 +23,8 @@ export type AuditedServiceAction = Readonly<{
   action: string
   resource: Readonly<{ type: string; id: string | null }>
   class: TenantAuditClass
+  relatedResources?: AuditEventInput["resources"]
+  outcomeForStatus?: (status: number) => ReturnType<typeof auditRequestOutcome>
 }>
 
 const logger = appLogger.child({ component: "audit_service" })
@@ -50,7 +52,9 @@ export async function runAuditedServiceAction<T>(input: AuditedServiceAction, fn
   let capture: AuditChangeCapture | null = null
   let category: ReturnType<typeof auditClassCategory> | null = null
   const resourceId = input.resource.id
-  const resources: AuditEventInput["resources"] = auditTargetResources(input.resource.type, resourceId, organizationId)
+  const resources: AuditEventInput["resources"] = [
+    ...auditTargetResources(input.resource.type, resourceId, organizationId), ...input.relatedResources ?? [],
+  ]
   let intentRecorded = false
   try {
     const policy = await readEffectiveAuditPolicyWithRetry(organizationId)
@@ -75,7 +79,7 @@ export async function runAuditedServiceAction<T>(input: AuditedServiceAction, fn
   const activeCapture = capture
   const changeCapture = activeCapture.policy.categories.includes("change") ? activeCapture : null
   const outcome = async (status: number) => {
-    const mapped = auditRequestOutcome(input.class, status)
+    const mapped = input.outcomeForStatus?.(status) ?? auditRequestOutcome(input.class, status)
     const eventCategory = mapped.denied && activeCapture.policy.categories.includes("security") ? "security" : category
     if (!eventCategory) return true
     try {

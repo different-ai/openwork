@@ -1,5 +1,6 @@
 "use client";
 
+import { dashboardLocation } from "../../../_lib/dashboard-host";
 import { LockKeyhole } from "lucide-react";
 import { useId, useState } from "react";
 import { DenButton } from "../../../_components/ui/button";
@@ -70,9 +71,9 @@ function RunCodeRule({ orgId, canEdit, focused }: { orgId: string; canEdit: bool
 }
 
 function scrollToComputersAnchor(node: HTMLDivElement | null) {
-  if (!node || window.location.hash !== "#computers") return;
+  if (!node || dashboardLocation().hash !== "#computers") return;
   requestAnimationFrame(() => {
-    if (node.isConnected && window.location.hash === "#computers") node.scrollIntoView({ block: "start" });
+    if (node.isConnected && dashboardLocation().hash === "#computers") node.scrollIntoView({ block: "start" });
   });
 }
 

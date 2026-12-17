@@ -32,7 +32,13 @@ export function latestCloudRunModel(runs: readonly Pick<CloudRun, "createdAt" | 
 
 export function cloudModelChoice(options: readonly ModelOption[], defaultId: string | undefined,
   explicitId: string | undefined, sessionModelId: string | null | undefined) {
-  const modelId = explicitId ?? (sessionModelId === null ? defaultId : sessionModelId);
-  const option = options.find((model) => model.modelID === modelId);
-  return { option, unavailable: Boolean(modelId && options.length && !option) };
+  const empty = options.length === 0;
+  const findOption = (id: string | undefined) => options.find((model) => model.modelID === id);
+  if (sessionModelId === null) {
+    const option = findOption(explicitId) ?? findOption(defaultId) ?? options[0];
+    return { option, unavailable: false, empty };
+  }
+  const modelId = explicitId ?? sessionModelId;
+  const option = findOption(modelId);
+  return { option, unavailable: Boolean(modelId && !empty && !option), empty };
 }

@@ -15,6 +15,7 @@ import { mcpAppToolRepairPrompt } from "@/components/chat/mcp-app-tool-change";
 import { BuiltAppShareDialog } from "../apps/built-app-share-button";
 import { ArtifactWindow } from "@/react-app/shell/artifact-window";
 import { useSavedApps } from "../apps/use-apps";
+import { useCloudArtifactHost } from "@/react-app/kernel/cloud-artifact-host";
 import { useBuiltDashboardApps } from "./built-dashboard-apps";
 import { SavedDashboardApp, type CreateDashboardApp } from "./dashboard-apps";
 import { McpAppTile, type DashboardLaunchEndpoint } from "./mcp-app-tile";
@@ -34,6 +35,7 @@ export function ArtifactsPage({ onCreateApp, fallbackEndpoints, headerActionsTar
   const surfaceActive = useArtifactSurfaceActive();
   const active = routeActive && surfaceActive;
   const built = useBuiltDashboardApps();
+  const cloudHost = useCloudArtifactHost(built);
   const saved = useSavedApps();
   const cache = useQueryClient();
   const { workspaceId } = useWorkspace();
@@ -168,7 +170,7 @@ export function ArtifactsPage({ onCreateApp, fallbackEndpoints, headerActionsTar
             <LocalTrackerDetail key={`${trackerScope}:${selected.id}`} tracker={selected.tracker} />
           </> : <ArtifactWindow title={selected.title} artifactKey={`${scope}:${selected.id}`}
             controlContainer={chromeSlot} active={active && (selected.kind === "built" ? built.ready && !built.query.isError : !saved.query.isError)}>
-            {(_, floating) => selected.kind === "built" ? <McpAppTile key={`${scope}:${selected.id}`} cacheScopeKey={built.cacheScopeKey} fallbackEndpoints={fallbackEndpoints}
+            {(_, floating) => selected.kind === "built" ? <McpAppTile key={`${scope}:${selected.id}`} cacheScopeKey={built.cacheScopeKey} fallbackEndpoints={cloudHost ? [cloudHost] : fallbackEndpoints}
               entry={{ ...selected.app, kind: "mcp", id: selected.id, launchArguments: { input: {} }, autoLaunch: true }}
               chromeTarget={floating ? undefined : chromeSlot}
               onFixChangedTool={selected.app.canDelete ? async (tool) => {

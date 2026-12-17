@@ -336,6 +336,8 @@ installerArtifacts:
 
 denApi:
   replicaCount: 1
+  terminationGracePeriodSeconds: 270
+  preStopSleepSeconds: 10
   image:
     repository: ghcr.io/different-ai/openwork-den-api
     tag: ""

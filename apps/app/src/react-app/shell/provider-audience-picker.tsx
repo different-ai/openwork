@@ -8,7 +8,7 @@ import { emptyLibraryAudience, libraryAudienceName } from "../domains/settings/l
 import { providerAccess, type ModelSelection } from "../domains/settings/provider-share/provider-access";
 import { ProviderModelPicker } from "../domains/settings/provider-share/provider-model-picker";
 import { createDenClient, DenApiError, isDenSessionSnapshotCurrent, readDenSettings } from "@/app/lib/den";
-import { denDashboardUrl } from "@/app/lib/den-dashboard-links";
+import { useOpenOrganizationPage } from "@/react-app/infra/organization-navigation";
 import { usePlatform } from "@/react-app/kernel/platform";
 import { useDenAuth } from "@/react-app/kernel/den-auth-context";
 import { Button } from "@/components/ui/button";
@@ -50,7 +50,7 @@ function ChatSignIn({ returnPath }: { returnPath: string }) {
 }
 
 export function ProviderAudiencePicker(props: Props) {
-  const platform = usePlatform();
+  const manage = useOpenOrganizationPage(usePlatform().openLink);
   const auth = useDenAuth();
   const { activeOrgId: orgId, activeOrgName, baseUrl, apiBaseUrl, authToken } = readDenSettings();
   const org = activeOrgName?.trim() ?? "";
@@ -184,7 +184,7 @@ export function ProviderAudiencePicker(props: Props) {
                   </Button>
                 ) : null}
                 {team && (all || !choices.items.length) ? (
-                  <Button variant="link" onClick={() => platform.openLink(denDashboardUrl(baseUrl, "gatewayProviders"))}>
+                  <Button variant="link" onClick={() => manage(baseUrl, "gatewayProviders", close)}>
                     Advanced setup in AI Gateway
                   </Button>
                 ) : null}
@@ -276,7 +276,7 @@ function TeamProviderForm({
   const [verification, setVerification] = useState(verify);
   const [hasKey, setHasKey] = useState(false);
   const [error, setError] = useState("");
-  const platform = usePlatform();
+  const manage = useOpenOrganizationPage(usePlatform().openLink);
   const field = useRef<SecretFieldHandle>(null);
   const testedKey = useRef<string | null>(null);
   const [testedModel, setTestedModel] = useState<{ id: string; name: string } | null>(null);
@@ -409,7 +409,7 @@ function TeamProviderForm({
           </p>
           <Button
             className="mt-5 self-end"
-            onClick={() => platform.openLink(denDashboardUrl(initial.baseUrl, "gatewayProviders"))}
+            onClick={() => manage(initial.baseUrl, "gatewayProviders", onClose)}
           >
             Check AI Gateway
           </Button>

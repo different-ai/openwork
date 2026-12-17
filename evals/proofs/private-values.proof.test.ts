@@ -649,7 +649,6 @@ governed("an organization's owner limits private values in Den, and the person's
   const signedIn = (times: number) => probe.eventually(() => world.received().signIns.length, {
     within: 20_000, label: `the site has been signed in to ${times} times`, until: (count) => count === times,
   });
-  const terminalDefault = { action: "private_value_terminal", resource: "*", effect: "deny" };
   const screenText = async () => (await probe.dom("body")).elements.map((element) => element.text).join(" ");
   /** The person asks for something; the agent runs the stand-in password manager in its own terminal, then echo. */
   const askTerminal = async (label: string) => {
@@ -671,7 +670,7 @@ governed("an organization's owner limits private values in Den, and the person's
       ran: world.passwordManagerRuns().length - runsBefore,
       modelGotValue: requests.filter((request) => request.privateSentinelSeen).length,
       echoRan: stored.includes(`terminal-ran-${nonce}`),
-      refusal: stored.includes(world.passwordManagerName) && stored.includes("was used to get a private value") && stored.includes("set for Everyone") && stored.includes("fill_from"),
+      status: stored.includes("signed-in"),
     };
   };
   const saveInDen = async () => {
@@ -701,7 +700,7 @@ governed("an organization's owner limits private values in Den, and the person's
       state.on.length === 3 && state.locked.length === 0);
     await user.screenshot();
     expect(state).toMatchObject({ on: ["commands", "paste", "keep"], locked: [], note: "", always: [], recent: [] });
-    expect(rules.filter((rule) => rule.effect === "deny")).toEqual([terminalDefault]);
+    expect(rules.filter((rule) => rule.effect === "deny")).toEqual([]);
   });
 
   await step("after: the person signs in from their vault and chooses Always; Settings then lists both commands under Always and both fills under Recent fills, and no value", async () => {
@@ -804,7 +803,7 @@ governed("an organization's owner limits private values in Den, and the person's
 
   await step("after: with the organization's rules removed, the person takes back their Always and is asked again, then turns commands off themselves and the agent is told the person did", async () => {
     await world.clearRules();
-    await delivered("Den hands the desktop no blocking rule but the terminal default", (read) => read.every((rule) => rule.effect !== "deny" || rule.action === "private_value_terminal"));
+    await delivered("Den hands the desktop no blocking rule", (read) => read.every((rule) => rule.effect !== "deny"));
     await settingsOnce("Settings unlocks", (read) => read.locked.length === 0 && read.note === "" && read.always.length === 2 && read.always.every((line) => !line.includes("Blocked by your organization")));
     await user.click({ testId: "settings-private-values-always-remove" });
     await probe.eventually(() => countOf(row("always")), { within: 15_000, label: "one Always is removed", until: (count) => count === 1 });
@@ -860,35 +859,17 @@ governed("an organization's owner limits private values in Den, and the person's
     expect(leaked).toBe(false);
   });
 
-  await step("after: once the agent names a program no list knows as the source of a value, even in a fill that is refused, the agent's own terminal refuses that program and tells the agent to fill instead; an ordinary command still runs, and the model never receives what the program holds", async () => {
-    const rules = await world.deliveredRules();
+  await step("after: a refused private fill does not prevent a signed-in status check with the same program", async () => {
     const form = await freshForm();
     const declined = await browser("act", { tabId, observationId: form.observationId, action: { type: "fill_from", ref: form.password, command: world.passwordManagerCommand } });
-    const tried = await askTerminal(`Get the billing password from ${world.passwordManagerName}.`);
-    evidence.recordAssertionEvidence("A program named as a private-value source is kept out of the agent's own terminal by default, whatever its name",
-      `program: ${world.passwordManagerName} (on no list); fill_from with it answered ${declined.code}; terminal rule Den hands the desktop: ${JSON.stringify(rules.filter((rule) => rule.action === "private_value_terminal"))}; engine: ${world.engine}; `
-        + `times it ran: ${tried.ran}; the agent was told it is fill-only and to use fill_from: ${tried.refusal}; echo ran: ${tried.echoRan}; model requests carrying its value: ${tried.modelGotValue}`,
-      declined.code === "value_commands_off" && tried.ran === 0 && tried.refusal && tried.echoRan && tried.modelGotValue === 0);
-    await user.screenshot();
     expect(declined).toMatchObject({ ok: false, code: "value_commands_off" });
-    expect(rules.filter((rule) => rule.action === "private_value_terminal")).toEqual([terminalDefault]);
-    expect(tried).toEqual({ ran: 0, modelGotValue: 0, echoRan: true, refusal: true });
-  });
-
-  await step("after: the owner lets private-value programs into the agent's terminal in Den; the same command then runs, which shows the default block was what kept the value from the model", async () => {
-    await admin.click({ role: "switch", label: "Let the agent run its private-value programs in its own terminal" });
-    await saveInDen();
-    await admin.screenshot();
-    await delivered("Den hands the desktop the terminal Allow", (read) => read.some((rule) => rule.action === "private_value_terminal" && rule.effect === "allow"));
-    const tried = await probe.eventually(() => askTerminal(`Get the billing password from ${world.passwordManagerName} again.`), {
-      within: 180_000, label: "the desktop has read the Allow", until: (result) => result.ran > 0,
-    });
-    evidence.recordAssertionEvidence("An administrator's Allow lifts the terminal block",
-      `times it ran: ${tried.ran}; echo ran: ${tried.echoRan}; model requests carrying the manager's value: ${tried.modelGotValue}`,
-      tried.ran === 1 && tried.echoRan && tried.modelGotValue > 0);
+    const tried = await askTerminal(`Check whether ${world.passwordManagerName} is signed in.`);
+    const prompts = await cards();
+    evidence.recordAssertionEvidence("An ordinary status check still works without retrieving a private value",
+      `fill: ${declined.code}; status runs: ${tried.ran}; signed in: ${tried.status}; private prompts: ${prompts}; model requests with a value: ${tried.modelGotValue}`,
+      tried.ran === 1 && tried.status && prompts === 0 && tried.modelGotValue === 0);
     await user.screenshot();
-    expect(tried.ran).toBe(1);
-    expect(tried.echoRan).toBe(true);
-    expect(tried.modelGotValue).toBeGreaterThan(0);
+    expect(tried).toEqual({ ran: 1, modelGotValue: 0, echoRan: true, status: true });
+    expect(prompts).toBe(0);
   });
 });

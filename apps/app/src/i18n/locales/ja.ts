@@ -706,6 +706,8 @@ export default {
   "status.limited_mode": "制限モード",
   "status.providers_connected": "{count}件のプロバイダーが接続済み",
   "status.ready_for_tasks": "新しいタスクの準備完了",
+  "status.organization_setting": "組織設定",
+  "status.organization_settings": "組織設定",
   "status.settings": "設定",
   "system.reload_body_agents": "OpenCodeは起動時にエージェントを読み込みます。更新されたエージェントを利用可能にするにはエンジンをリロードしてください。",
   "system.reload_body_commands": "OpenCodeは起動時にコマンドを読み込みます。更新されたコマンドを利用可能にするにはエンジンをリロードしてください。",

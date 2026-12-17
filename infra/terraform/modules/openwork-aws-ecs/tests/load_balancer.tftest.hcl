@@ -94,6 +94,53 @@ run "creates_load_balancer_by_default" {
   }
 }
 
+run "den_api_shutdown_budget" {
+  command = plan
+
+  assert {
+    condition     = one(jsondecode(aws_ecs_task_definition.api_v1.container_definitions)).stopTimeout == 120
+    error_message = "The API container must have 120 seconds to stop."
+  }
+  assert {
+    condition = [
+      for entry in one(jsondecode(aws_ecs_task_definition.api_v1.container_definitions)).environment :
+      entry.value if entry.name == "DEN_SHUTDOWN_DRAIN_MS"
+    ] == ["105000"]
+    error_message = "The API must set exactly one drain budget of 105 seconds."
+  }
+  assert {
+    condition = length([
+      for entry in one(jsondecode(aws_ecs_task_definition.web_v1.container_definitions)).environment :
+      entry if entry.name == "DEN_SHUTDOWN_DRAIN_MS"
+    ]) == 0
+    error_message = "The web container must not set the API drain budget."
+  }
+  assert {
+    condition     = tostring(aws_lb_target_group.api.deregistration_delay) == "30"
+    error_message = "The API target group's deregistration delay must remain 30 seconds."
+  }
+}
+
+run "rejects_shutdown_budget_in_extra_environment" {
+  command = plan
+
+  variables {
+    extra_environment = { DEN_SHUTDOWN_DRAIN_MS = "99000" }
+  }
+
+  expect_failures = [var.extra_environment]
+}
+
+run "rejects_shutdown_budget_in_extra_secrets" {
+  command = plan
+
+  variables {
+    extra_secrets = { DEN_SHUTDOWN_DRAIN_MS = "arn:aws:ssm:us-east-1:123456789012:parameter/den-shutdown-drain-ms" }
+  }
+
+  expect_failures = [var.extra_secrets]
+}
+
 run "custom_security_group_on_created_alb" {
   command = apply
 

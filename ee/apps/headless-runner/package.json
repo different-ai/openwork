@@ -4,7 +4,7 @@
   "type": "module",
   "description": "Cheap headless agent sessions: OpenWork AI Gateway for the model, OpenWork MCP for tools, a small scratch filesystem, and optional kept files and a computer per conversation.",
   "engines": {
-    "node": ">=24.22.1 <25"
+    "node": ">=24.24.0 <25"
   },
   "scripts": {
     "dev": "NODE_OPTIONS=\"${NODE_OPTIONS:-} --conditions=development\" tsx watch src/server.ts",
@@ -41,6 +41,7 @@
     "test:saved-files": "tsx --test scripts/saved-file-reading.test.ts"
   },
   "dependencies": {
+    "quickjs-wasi": "3.6.2",
     "@earendil-works/chord": "1.8.0",
     "@earendil-works/pi-ai": "1.8.0",
     "@earendil-works/pi-durable": "1.8.0",
@@ -54,7 +55,8 @@
     "aws4fetch": "1.0.20",
     "hono": "4.13.16",
     "zod": "^4.6.6",
-    "axios": "1.20.0"
+    "axios": "1.20.0",
+    "@openwork/agent-rules": "workspace:*"
   },
   "devDependencies": {
     "@openwork-ee/cell-host": "workspace:*",

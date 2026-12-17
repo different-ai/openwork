@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto"
-import { mkdirSync, writeFileSync, statSync } from "node:fs"
+import { copyFileSync, mkdirSync, writeFileSync, statSync } from "node:fs"
 import { readFile } from "node:fs/promises"
 import { resolve } from "node:path"
-import { pathToFileURL } from "node:url"
+import { fileURLToPath, pathToFileURL } from "node:url"
 import { relayOrigin } from "../den-callback.mjs"
 
 export const script = "openwork-cloud-chats"
@@ -12,6 +12,7 @@ export function fleetConfig({ OPENWORK_CHAT_ORG_ID: org, OPENWORK_CHAT_MODEL_ID:
   }
   return {
     name: script, main: "index.js", compatibility_date: "2026-09-24",
+    wasm_modules: { OPENWORK_CHAT_SCRIPT_VM: "quickjs.wasm" },
     durable_objects: { bindings: [{ name: "CHATS", class_name: "ChatCell" }] },
     migrations: [{ tag: "v1", new_sqlite_classes: ["ChatCell"] }],
     vars: {
@@ -55,7 +56,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
         },
       }],
     })
-    const bytes = statSync(outfile).size
+    const wasm = resolve(out, "quickjs.wasm")
+    copyFileSync(fileURLToPath(import.meta.resolve("quickjs-wasi/quickjs.wasm")), wasm)
+    const bytes = statSync(outfile).size + statSync(wasm).size
     checkBundleSize(bytes)
     console.log(`Hosted chat worker: ${bytes} bytes`)
   } else if (action === "configure") {

@@ -5,8 +5,9 @@ import type { ModelOption } from "../src/app/types";
 
 const ownedDom = typeof window === "undefined";
 if (ownedDom) GlobalRegistrator.register({ url: "http://localhost/" });
-const { act } = await import("react");
+const { act, useState } = await import("react");
 const { createRoot } = await import("react-dom/client");
+const { ModelSelect } = await import("../src/components/model-select");
 const features = await import("../src/react-app/domains/session/status/use-desktop-feature");
 const { ModelPickerList } = await import("../src/react-app/domains/models/model-picker-list");
 const { TooltipProvider } = await import("../src/components/ui/tooltip");
@@ -51,6 +52,92 @@ async function mount(query: string, options = [claude, sol, unrelated], mediaCap
   await render(query);
   return { host, render, onQueryChange };
 }
+
+type CloudCatalogProps = Pick<Parameters<typeof ModelSelect>[0], "cloudCatalogState" | "cloudCatalogMessage" | "onRetryCloudCatalog" | "fallbackOptions">;
+
+async function mountCloudCatalog(props: CloudCatalogProps, initiallyOpen = false) {
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const onChange = mock(() => {});
+  function CloudCatalog(catalog: CloudCatalogProps) {
+    const [open, setOpen] = useState(initiallyOpen);
+    return <ModelSelect {...catalog} cloudCatalog open={open} onOpenChange={setOpen} value={sol} onChange={onChange} />;
+  }
+  const render = async (catalog: CloudCatalogProps) => {
+    await act(async () => root.render(<PlatformProvider value={createDefaultPlatform()}>
+      <TooltipProvider><CloudCatalog {...catalog} /></TooltipProvider>
+    </PlatformProvider>));
+  };
+  cleanups.push(async () => { await act(async () => root.unmount()); host.remove(); });
+  await render(props);
+  const trigger = host.querySelector<HTMLButtonElement>('[data-slot="popover-trigger"]');
+  if (!trigger) throw new Error("Model trigger is missing");
+  return { trigger, onChange, render };
+}
+
+const cloudPicker = () => document.querySelector('[data-testid="composer-model-picker"]');
+const catalogNotice = (state: string) => cloudPicker()?.querySelector(`[data-testid="model-catalog-${state}"]`);
+
+test.each(["loading", undefined] as const)("cloud catalog %s keeps the disabled trigger and skeleton with no options", async (cloudCatalogState) => {
+  const { trigger } = await mountCloudCatalog({ cloudCatalogState }, true);
+  expect(trigger.disabled).toBe(true);
+  expect(trigger.textContent).toBe("Select model");
+  expect(catalogNotice("loading")?.getAttribute("role")).toBe("status");
+  expect(catalogNotice("error")).toBeNull();
+  expect(catalogNotice("empty")).toBeNull();
+});
+
+test("ready cloud catalog allows choosing a model", async () => {
+  const { trigger, onChange } = await mountCloudCatalog({ cloudCatalogState: "ready", fallbackOptions: [sol, claude] });
+  expect(trigger.disabled).toBe(false);
+  expect(trigger.textContent).toBe(sol.title);
+  await act(async () => trigger.click());
+  expect(catalogNotice("loading")).toBeNull();
+  const row = cloudPicker()?.querySelector<HTMLElement>(`[data-testid="model-option-${claude.providerID}-${claude.modelID}"]`);
+  expect(row).toBeDefined();
+  await act(async () => row?.click());
+  expect(onChange).toHaveBeenCalledWith({ providerID: claude.providerID, modelID: claude.modelID });
+});
+
+test("cloud catalog error shows recovery and retries", async () => {
+  const onRetryCloudCatalog = mock(() => {});
+  const { trigger, render } = await mountCloudCatalog({ cloudCatalogState: "error", onRetryCloudCatalog });
+  expect(trigger.disabled).toBe(false);
+  expect(trigger.textContent).toBe("Models unavailable");
+  expect(trigger.getAttribute("aria-label")).toBe("Models unavailable");
+  await act(async () => trigger.click());
+  expect(catalogNotice("error")?.getAttribute("role")).toBe("alert");
+  expect(catalogNotice("error")?.textContent).toContain("Couldn’t load models. Try again.");
+  expect(catalogNotice("loading")).toBeNull();
+  await render({ cloudCatalogState: "error", cloudCatalogMessage: "Models are temporarily unavailable.", onRetryCloudCatalog });
+  const notice = catalogNotice("error");
+  expect(notice?.textContent).toContain("Models are temporarily unavailable.");
+  const retry = notice?.querySelector<HTMLButtonElement>("button");
+  expect(retry?.textContent).toBe("Retry");
+  await act(async () => retry?.click());
+  expect(onRetryCloudCatalog).toHaveBeenCalledTimes(1);
+});
+
+test("empty cloud catalog explains model access and optionally checks again", async () => {
+  const onRetryCloudCatalog = mock(() => {});
+  const { trigger, render } = await mountCloudCatalog({ cloudCatalogState: "empty" });
+  expect(trigger.disabled).toBe(false);
+  expect(trigger.textContent).toBe("No models available");
+  expect(trigger.getAttribute("aria-label")).toBe("No models available");
+  await act(async () => trigger.click());
+  expect(catalogNotice("empty")?.getAttribute("role")).toBe("status");
+  expect(catalogNotice("empty")?.textContent).toContain("No models are available to you for Cloud chats. Ask an admin for model access.");
+  expect(catalogNotice("empty")?.querySelector("button")).toBeNull();
+  expect(catalogNotice("loading")).toBeNull();
+  await render({ cloudCatalogState: "empty", cloudCatalogMessage: "Your admin manages model access.", onRetryCloudCatalog });
+  const notice = catalogNotice("empty");
+  expect(notice?.textContent).toContain("Your admin manages model access.");
+  const checkAgain = notice?.querySelector<HTMLButtonElement>("button");
+  expect(checkAgain?.textContent).toBe("Check again");
+  await act(async () => checkAgain?.click());
+  expect(onRetryCloudCatalog).toHaveBeenCalledTimes(1);
+});
 
 test("only supported Gateway models show accessible media hints while the flag is on", async () => {
   const astra = model("ipr_media", "gwm_astra", "Astra", "Gateway");

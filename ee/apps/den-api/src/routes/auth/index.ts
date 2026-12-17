@@ -602,12 +602,12 @@ async function getLoginOptionAccounts(email: string) {
   }))
 }
 
-async function hasPendingInvitationForEmail(invitationIdOrToken: string | undefined, email: string) {
-  return (await findPendingInvitationOrganizationForEmail(invitationIdOrToken, email)) !== null
+async function hasPendingInvitationForEmail(inviteToken: string | undefined, email: string) {
+  return (await findPendingInvitationOrganizationForEmail(inviteToken, email)) !== null
 }
 
-async function findPendingInvitationOrganizationForEmail(invitationIdOrToken: string | undefined, email: string) {
-  if (!invitationIdOrToken) {
+async function findPendingInvitationOrganizationForEmail(inviteToken: string | undefined, email: string) {
+  if (!inviteToken) {
     return null
   }
 
@@ -615,7 +615,7 @@ async function findPendingInvitationOrganizationForEmail(invitationIdOrToken: st
     .select({ organizationId: InvitationTable.organizationId })
     .from(InvitationTable)
     .where(and(
-      sql`(${InvitationTable.id} = ${invitationIdOrToken} or ${InvitationTable.inviteToken} = ${invitationIdOrToken})`,
+      eq(InvitationTable.inviteToken, inviteToken),
       eq(InvitationTable.status, "pending"),
       gt(InvitationTable.expiresAt, new Date()),
       sql`lower(${InvitationTable.email}) = ${email}`,

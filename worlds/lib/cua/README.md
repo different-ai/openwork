@@ -4,7 +4,7 @@
 
 ## Start a world
 
-Use Node 24.22.1+ (24.x) and the repo's pnpm. On a local Mac, put `cua` on PATH. For a remote Mac, use an existing trusted SSH login with `~/.local/bin/cua` installed there. The host needs `cua runtime doctor` to show `vz` as ready, 6 CPUs, 10 GB of guest RAM, disk headroom for a 16 GB guest plus runtime caches, and Internet access. Only use a dedicated host or an account approved for this. A developer with shell access is not restricted to the sandbox by the MCP gateway.
+Use Node 24.24.0+ (24.x) and the repo's pnpm. On a local Mac, put `cua` on PATH. For a remote Mac, use an existing trusted SSH login with `~/.local/bin/cua` installed there. The host needs `cua runtime doctor` to show `vz` as ready, 6 CPUs, 10 GB of guest RAM, disk headroom for a 16 GB guest plus runtime caches, and Internet access. Only use a dedicated host or an account approved for this. A developer with shell access is not restricted to the sandbox by the MCP gateway.
 
 ```sh
 export OPENWORK_CUA_SSH=dev@studio  # omit for a local Cua host

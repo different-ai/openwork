@@ -5,8 +5,8 @@ import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { constants } from 'node:fs'
-import { mkdir, open, readFile } from 'node:fs/promises'
-import { join, resolve } from 'node:path'
+import { mkdir, open, readFile, writeFile } from 'node:fs/promises'
+import { isAbsolute, join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 
@@ -152,7 +152,9 @@ async function runFixture() {
 // trusted click before React; all timing stays in the page's monotonic clock.
 function armMeasurement(chat, maxWait) {
   const rowSelector = `[data-cloud-chats] button[title="${CSS.escape(chat.title)}"]`
-  const replySelector = `[data-remote-session-surface="cloud:${CSS.escape(chat.sessionId)}"] [data-remote-thread-transcript] `
+  const id = CSS.escape(chat.sessionId)
+  const replySelector = `[data-remote-session-surface="cloud:${id}"][data-cloud-native-session] `
+    + `[data-cloud-native-surface] [data-session-surface-id="${id}"] `
     + `[data-message-role="assistant"][data-message-id="${CSS.escape(chat.assistantId)}"] [data-assistant-reply-prose]`
   const selected = () => new URLSearchParams(location.search).get('chat')
   const readable = () => {
@@ -354,6 +356,22 @@ async function runBrowser() {
       cold: summarize(cold), warm: summarize(warm),
     }
     process.stdout.write(`BENCH_OPEN ${JSON.stringify(report)}\n`)
+  } catch (error) {
+    if (surface && typeof evidenceDir === 'string' && isAbsolute(evidenceDir)) {
+      const { client } = surface
+      try {
+        const signedIn = await evaluate(client, browserScript(origin => location.origin === origin && location.pathname === '/cloud-chats'
+          && !document.querySelector('input[type="password"], a#desktop[href^="openwork:"]'), [webOrigin]))
+        if (signedIn) {
+          await mkdir(evidenceDir, { recursive: true, mode: 0o700 })
+          const { data } = await client.send('Page.captureScreenshot', { format: 'png' })
+          await writeFile(join(evidenceDir, `failed-${process.argv[3]?.slice(2) ?? 'open'}.png`), Buffer.from(data, 'base64'), { mode: 0o600 })
+        }
+      } catch {
+        process.stderr.write('BENCH_OPEN failed to capture the signed-in failure screen.\n')
+      }
+    }
+    throw error
   } finally {
     process.off('SIGINT', stop)
     process.off('SIGTERM', stop)

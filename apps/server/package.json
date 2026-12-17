@@ -74,13 +74,16 @@
     "drizzle-orm": "^0.45.2",
     "htmlparser2": "8.0.2",
     "jsonc-parser": "^3.2.1",
-    "minimatch": "^11.0.8",
+    "minimatch": "^11.0.13",
     "undici": "6.29.1",
     "yaml": "^2.9.0",
-    "zod": "^4.6.6"
+    "zod": "^4.6.6",
+    "@openwork/agent-rules": "workspace:*"
   },
   "devDependencies": {
+    "@hono/node-server": "2.1.6",
     "@hyzyla/pdfium": "2.1.13",
+    "@modelcontextprotocol/server": "^2.3.1",
     "@openwork/paths": "workspace:*",
     "@openwork/workbook": "workspace:*",
     "@types/better-sqlite3": "^7.6.13",
@@ -94,7 +97,7 @@
     "typescript": "^5.6.3"
   },
   "engines": {
-    "node": ">=24.22.1 <25"
+    "node": ">=24.24.0 <25"
   },
   "packageManager": "pnpm@10.27.0"
 }

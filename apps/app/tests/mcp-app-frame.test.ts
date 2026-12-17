@@ -5,7 +5,11 @@ import { createRoot } from "react-dom/client"
 import { AppBridge } from "@modelcontextprotocol/ext-apps/app-bridge"
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js"
 import type { JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js"
-import type { DynamicToolUIPart } from "ai"
+import type { DynamicToolUIPart, UIMessage } from "ai"
+import type { ToolPart } from "@opencode-ai/sdk/v2/client"
+import { createClientV2, createV2EventTranslationState, translateV2Event } from "../src/app/lib/opencode-v2-adapter"
+import { parseDynamicToolUIPart } from "../src/react-app/domains/session/sync/parse-tool-parts"
+import { CLOUD_ENGINE_PATH, registerCloudEngine } from "../src/react-app/kernel/cloud-engine"
 import { mcpAppResourceUri } from "@openwork/types/mcp-app"
 
 import {
@@ -49,6 +53,7 @@ const { cachedMcpAppResult, forgetMcpAppResult, rememberMcpAppResult } = await i
 const { createMcpAppPresentationCache, mcpAppPresentationScope } = await import("../src/app/lib/mcp-app-presentation-cache")
 const {
   buildMcpAppCsp,
+  cloudArtifactReference,
   hasPreservedMcpAppResult,
   gatewayMcpAppLaunch,
   isActionableMcpAppResolutionError,
@@ -58,6 +63,94 @@ const {
   McpAppSandboxView,
   secureMcpAppHtml,
 } = await import("../src/components/chat/mcp-app-frame")
+
+const cloudArtifactId = `cob_${"0".repeat(26)}`
+const cloudRevisionId = `cov_${"0".repeat(26)}`
+const cloudLaunch = {
+  connectionId: cloudArtifactId,
+  toolName: "open_app",
+  resourceUri: mcpAppResourceUri(cloudArtifactId, cloudRevisionId),
+  arguments: { input: { period: "weekly" } },
+}
+const cloudToolText = [{ type: "text", text: "Fixture result" }]
+const cloudToolInput = { title: "Weekly report" }
+
+function translateCloudArtifact(tool: string, terminal: Record<string, unknown>, failed = false) {
+  const state = createV2EventTranslationState(true)
+  const sessionID = "ses_cloud_artifact"
+  const callID = "call_cloud_artifact"
+  const send = (type: string, extra = {}) => translateV2Event({ type, data: { sessionID,
+    assistantMessageID: "msg_cloud_artifact", callID, name: tool, ...extra },
+  }, state)
+  send("session.next.tool.input.started")
+  const started = send("session.next.tool.called", { input: cloudToolInput })
+  const ended = send(failed ? "session.next.tool.failed" : "session.next.tool.success", terminal)
+  const isTranslatedTool = (part: unknown): part is ToolPart =>
+    part !== null && typeof part === "object" && Reflect.get(part, "type") === "tool"
+  const partFrom = (events: typeof started) => {
+    for (const event of events ?? []) {
+      if (event.type !== "message.part.updated" || !event.properties || typeof event.properties !== "object") continue
+      const part: unknown = Reflect.get(event.properties, "part")
+      if (isTranslatedTool(part)) return parseDynamicToolUIPart(part)
+    }
+    return null
+  }
+  return { sessionID, running: partFrom(started), completed: partFrom(ended) }
+}
+
+test.each(["create_app", "update_app", "execute_capability"])("Cloud %s preserves its live launch and its reloaded history launch", async tool => {
+  const metadata = { "openwork/mcpApp": cloudLaunch }
+  const wire = { metadata, content: cloudToolText }
+  const live = translateCloudArtifact(tool, wire)
+  if (!live.completed) throw new Error("Missing completed Cloud tool")
+  expect(cloudArtifactReference(live.completed)).toEqual({ appId: cloudArtifactId, revisionId: cloudRevisionId })
+  expect(live.completed.callProviderMetadata?.openwork?.mcpResult).toEqual({
+    content: cloudToolText, _meta: { "openwork/cloudArtifact": true, "openwork/mcpApp": cloudLaunch },
+  })
+
+  const baseUrl = `https://den.example.test${CLOUD_ENGINE_PATH}`
+  const dispose = registerCloudEngine({ baseUrl, orgId: "org-fixture", token: "fixture" })
+  const history = { id: "msg_cloud_artifact", sessionID: live.sessionID, role: "assistant", content: [{
+    type: "tool", tool, callID: live.completed.toolCallId, state: { status: "completed", input: cloudToolInput, ...wire },
+  }] }
+  const fetch = spyOn(globalThis, "fetch").mockImplementation(async request => {
+    expect(request).toMatchObject({ method: "GET" })
+    return Response.json({ data: [history] })
+  })
+  try {
+    const result = await createClientV2(baseUrl, undefined, {}).session.messages({ sessionID: live.sessionID })
+    const saved = result.data?.[0]?.parts[0]
+    if (saved?.type !== "tool") throw new Error("Missing Cloud tool history")
+    const restored = parseDynamicToolUIPart(saved)
+    if (!restored) throw new Error("Missing restored Cloud tool")
+    expect(cloudArtifactReference(restored)).toEqual(cloudArtifactReference(live.completed))
+    expect(restored.callProviderMetadata?.openwork?.mcpResult).toEqual(live.completed.callProviderMetadata?.openwork?.mcpResult)
+    expect(fetch).toHaveBeenCalledTimes(1)
+  } finally { fetch.mockRestore(); dispose() }
+})
+
+test("Cloud tools never infer, accept a malformed launch, or render a refused artifact", () => {
+  for (const launch of [undefined, { ...cloudLaunch, arguments: { input: [] } },
+    { ...cloudLaunch, toolName: "read" }, { ...cloudLaunch, connectionId: "unrelated" },
+    { ...cloudLaunch, resourceUri: "https://outside.example/view" }, { ...cloudLaunch, resourceUri: "ui://outside/view" }]) {
+    const { completed } = translateCloudArtifact("create_app", {
+      content: [{ type: "text", text: JSON.stringify({ "openwork/mcpApp": cloudLaunch }) }],
+      ...(launch ? { metadata: { "openwork/mcpApp": launch } } : {}),
+    })
+    if (!completed) throw new Error("Missing Cloud tool result")
+    expect(completed.state).toBe("output-available")
+    expect(hasPreservedMcpAppResult(completed)).toBe(false)
+    expect(cloudArtifactReference(completed)).toBeNull()
+  }
+  for (const failure of [{ isError: true, content: cloudToolText }, { result: { isError: true, content: cloudToolText } },
+    { error: "Plan is read-only." }, { error: "The user rejected this tool call." }]) {
+    const { completed } = translateCloudArtifact("update_app", { ...failure, metadata: { "openwork/mcpApp": cloudLaunch } }, "error" in failure)
+    if (!completed) throw new Error("Missing Cloud tool error")
+    expect(completed).toMatchObject({ state: "output-error", errorText: failure.error ?? "Fixture result" })
+    expect(cloudArtifactReference(completed)).toBeNull()
+    expect(hasPreservedMcpAppResult(completed)).toBe(false)
+  }
+})
 
 function fixture(overrides: Partial<OpenworkMcpAppResource> = {}): OpenworkMcpAppResource {
   return {
@@ -226,6 +319,77 @@ describe("MCP App connection diagnostics", () => {
       expect(host.container.querySelector("button")?.textContent).toBe("Retry")
     } finally { await host.dispose() }
   })
+})
+
+test("a workspace-less Cloud result opens a panel live and keeps the explicit preview action on reopen", async () => {
+  const host = await startupFixture()
+  const { sessionID, running, completed } = translateCloudArtifact("create_app", {
+    content: cloudToolText, metadata: { "openwork/mcpApp": cloudLaunch },
+  })
+  if (!running || !completed) throw new Error("Missing fixture tool parts")
+  const cloudHostModule = await import("../src/react-app/kernel/cloud-artifact-host")
+  const runtimeModule = await import("../src/react-app/kernel/hosted-web-runtime")
+  const identityModule = await import("../src/react-app/domains/apps/use-apps")
+  const { BuiltAppChatPreview, BuiltAppPreviewSync } = await import("../src/react-app/domains/apps/built-app-chat-preview")
+  const resolve = jest.fn(async (_org: string, _app: string, _revision: string) => {
+    const { html, csp, serverName } = fixture()
+    return { html, csp, serverName }
+  })
+  const endpoint = cloudHostModule.cloudArtifactHost({ resolveCloudArtifact: resolve,
+    async callCloudArtifact() { throw new Error("Unexpected tool call") },
+  }, "org-fixture", "https://web.example")
+  endpoint.client.mcpAppSandbox = host.client.mcpAppSandbox
+  const spies = [spyOn(runtimeModule, "useHostedWebRuntime").mockReturnValue("cloud"),
+    spyOn(identityModule, "useAppsIdentity").mockReturnValue({ client: null, identityVerified: true,
+      orgId: "org-fixture", orgName: undefined, principalId: undefined, scope: [],
+    }), spyOn(cloudHostModule, "useCloudArtifactHost").mockReturnValue(endpoint)]
+  const render = async (part: DynamicToolUIPart, active: boolean, key = "live") => {
+    const messages: UIMessage[] = [{ id: "assistant_fixture", role: "assistant", parts: [part] }]
+    await host.renderElement(createElement(MessageListProvider, {
+      key, workspaceId: "no-connected-workspace", sessionId: sessionID,
+      showThinking: false, developerMode: false, displaySuggestions: false, providerConnectedCount: 0,
+      dispatchAction: () => {}, setPrompt: () => {}, onRevertToUserMessage: () => {}, onEditUserMessage: () => {},
+      onMcpReconnect: async () => { throw new Error("Unexpected reconnect") }, onMcpReopenAuthorization: async () => {},
+      children: createElement(BuiltAppPreviewSync, { messages, active,
+        children: createElement(BuiltAppChatPreview, { part }),
+      }),
+    }))
+  }
+  const panel = () => usePanelTabStore.getState().sessions[sessionID]?.tabs.find(tab => tab.type === "mcp-app")
+  try {
+    await render(running, true)
+    expect(panel()).toBeUndefined()
+    await render(completed, false)
+    const tab = panel()
+    if (tab?.type !== "mcp-app") throw new Error("Cloud artifact did not open beside chat")
+    expect(tab).toMatchObject({ appId: cloudArtifactId, origin: { workspaceId: "cloud:org-fixture", sessionId: null } })
+    const { SidePanel } = await import("../src/react-app/domains/session/panel/side-panel")
+    const { DenAuthContext } = await import("../src/react-app/kernel/den-auth-context")
+    const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query")
+    await host.renderElement(createElement(QueryClientProvider, { client: new QueryClient(), children:
+      createElement(DenAuthContext.Provider, { value: { status: "signed_out", isSignedIn: false,
+        verifiedIdentity: null, user: null, error: null, refresh: async () => {} }, children:
+        createElement(SidePanel, { sessionId: sessionID, client: null, workspaceId: null, workspaceRoot: "",
+          onClose: () => {}, emptyView: "chooser", onShowEmptyChooser: () => {}, onOpenFiles: () => {} }),
+      }),
+    }))
+    expect(resolve).toHaveBeenCalledTimes(1)
+    expect(resolve).toHaveBeenCalledWith("org-fixture", cloudArtifactId, cloudRevisionId, undefined)
+    expect(host.container.querySelector("iframe")?.getAttribute("src")).toBe("about:blank#open_app")
+
+    usePanelTabStore.getState().clearSession(sessionID)
+    await render(completed, false, "reopened")
+    expect(panel()).toBeUndefined()
+    const open = host.container.querySelector<HTMLButtonElement>('button[aria-label="Open preview"]')
+    expect(open?.disabled).toBe(false)
+    await act(async () => open?.click())
+    expect(panel()).toMatchObject({ appId: cloudArtifactId })
+    expect(resolve).toHaveBeenCalledTimes(1)
+  } finally {
+    await host.dispose()
+    usePanelTabStore.getState().clearSession(sessionID)
+    for (const spy of spies) spy.mockRestore()
+  }
 })
 
 describe("MCP App startup scheduling", () => {

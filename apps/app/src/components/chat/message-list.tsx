@@ -1,7 +1,7 @@
 "use memo";
 
 import { appBuildActivity, appBuildInProgress, appCreationRuns } from "@/react-app/domains/apps/app-creation-progress"
-import { BuiltAppPreviewSync } from "@/react-app/domains/apps/built-app-chat-preview"
+import { BuiltAppChatPreview, BuiltAppPreviewSync } from "@/react-app/domains/apps/built-app-chat-preview"
 import { builtAppSummary } from "@/react-app/domains/apps/built-mcp-app-model"
 import { AppBuilderStep } from "./app-builder-step"
 import * as React from "react"
@@ -125,7 +125,7 @@ import { codeModeSummary } from "@/lib/code-mode-summary"
 import { skillShareRequest } from "@/lib/created-skill"
 import { codeModeCallsWithResults, remoteThreadStartsInParts } from "@/lib/remote-thread-starts"
 import { dedupeRenderedTurnErrors, joinRecoveredReplies } from "@/react-app/domains/session/sync/transcript-reconcile"
-import { builtMcpAppId, inlineMcpAppLaunch, hasPreservedMcpAppResult, isNativeConnectionAppLaunch, McpAppFrame } from "@/components/chat/mcp-app-frame"
+import { builtMcpAppId, cloudArtifactReference, inlineMcpAppLaunch, hasPreservedMcpAppResult, isNativeConnectionAppLaunch, McpAppFrame } from "@/components/chat/mcp-app-frame"
 import { ReasoningBlock } from "@/components/chat/reasoning-block"
 import { SubagentRunLine, useRunningSubagentIds } from "@/components/chat/subagent-run-line"
 import type { RunningJob } from "@/app/lib/background-shell-tasks"
@@ -164,7 +164,6 @@ import { formatElapsedSeconds, formatToolCallDuration } from "@/lib/tool-call-du
 import { collectLatestAssistantToolParts } from "@/lib/latest-assistant-tool-parts"
 import { isToolPartInFlight } from "@/lib/tool-activity"
 import { markFeatureUsed } from "@/app/lib/den"
-import type { PrivateValueReceipt } from "@openwork/types/desktop-ipc"
 import { faviconUrlForHref } from "@/lib/favicon"
 import { useOpenArtifactPath } from "@/lib/artifacts"
 import { cn } from "@/lib/utils"
@@ -180,22 +179,17 @@ import { resolveConnectorToolIdentity } from "@/react-app/kernel/connector-tool-
 const SEARCH_HIGHLIGHT_MARK_CLASS = "rounded px-0.5 bg-amber-4/70 text-current"
 
 const COLLAPSED_STEP_RUN_MIN_ROWS = 1
-export const NO_RECEIPTS: readonly PrivateValueReceipt[] = []
 const NO_NOTICES: UIMessageWithIndex[] = []
 const NO_SEGMENTS: UIMessageWithIndex[][] = []
 const NO_EARLIER: { key: string; bundle: { steps: AnyToolPart[]; visible: UIMessageWithIndex[]; count: number; label: string | undefined }; notices: UIMessageWithIndex[] }[] = []
 export const ActivityLayoutContext = React.createContext<{
   commandGroup: (input: unknown) => string | null
-  receiptsByTurn: (items: ReturnType<typeof groupMessages>, receipts: readonly PrivateValueReceipt[]) => {
-    turns: Map<string, PrivateValueReceipt[]>; unassigned: PrivateValueReceipt[]
-  }
-  compactLiveSteps: (items: UIMessageWithIndex[], tracked: ReadonlySet<string>, canFold: (part: AnyToolPart) => boolean, receiptCount: number, describe: (part: AnyToolPart) => string, failed: (part: AnyToolPart) => boolean) => {
+  compactLiveSteps: (items: UIMessageWithIndex[], tracked: ReadonlySet<string>, canFold: (part: AnyToolPart) => boolean, describe: (part: AnyToolPart) => string, failed: (part: AnyToolPart) => boolean) => {
     steps: AnyToolPart[]; visible: UIMessageWithIndex[]; count: number; label: string | undefined; current: string | undefined
   }
   turnSegments: (items: UIMessageWithIndex[]) => UIMessageWithIndex[][]
   latestThought: (items: UIMessageWithIndex[]) => string | undefined
   describeCommand: (command: string) => string | null
-  ReceiptList: React.ComponentType<{ sessionId: string; receipts: readonly PrivateValueReceipt[] }>
 } | null>(null)
 
 const InlineResultsContext = React.createContext<ReadonlyMap<string, DynamicToolUIPart>>(new Map())
@@ -482,7 +476,7 @@ function withoutSilentSteps(messages: UIMessage[]): UIMessage[] {
   const next = messages.flatMap((message) => {
     if (message.role !== "assistant") return [message]
     const parts = message.parts.filter((part) => !(part.type === "dynamic-tool"
-      && (isSilentCodeModePart(part) || isSilentAppLookup(part) || isRemoteThreadStatusCheck(part))))
+      && (part.toolName === "use_private_values" || isSilentCodeModePart(part) || isSilentAppLookup(part) || isRemoteThreadStatusCheck(part))))
     if (parts.length === message.parts.length) return [message]
     changed = true
     return parts.length > 0 ? [{ ...message, parts }] : []
@@ -1608,24 +1602,20 @@ function plainStepLabel(label: string, running: boolean): string {
   return looked ? `${running ? "Checking" : "Checked"} ${looked}` : label
 }
 
-function StepRun({ label: recap, current, thought, progress, count, duration, children, compact = false, live = false, standaloneTask, receipts = NO_RECEIPTS, sessionId, opened }: {
+function StepRun({ label: recap, current, thought, progress, count, duration, children, compact = false, live = false, standaloneTask, opened }: {
   label: string; current?: string; thought?: string; progress?: string; count?: string | null; duration?: string | null; children: React.ReactNode; compact?: boolean; live?: boolean
-  standaloneTask?: boolean; receipts?: readonly PrivateValueReceipt[]; sessionId: string; opened?: { key: string; rows: Set<string> }
+  standaloneTask?: boolean; opened?: { key: string; rows: Set<string> }
 }) {
-  const ReceiptList = React.useContext(ActivityLayoutContext)?.ReceiptList
   const [open, setOpenState] = React.useState(() => Boolean(opened?.rows.has(opened.key)))
   const setOpen = (next: boolean) => {
     if (next) opened?.rows.add(opened.key)
     else opened?.rows.delete(opened.key)
     setOpenState(next)
   }
-  if (compact && live && !count && !receipts.length) return null
+  if (compact && live && !count) return null
   const clock = compact && live && !standaloneTask ? React.use(LiveClockContext) : null
   const label = compact && live ? current ?? (clock ? thought ?? progress ?? "Working" : recap) : recap
-  const unfinished = receipts.filter(receipt => receipt.failed).length
-  const receiptLabel = receipts.length ? `Private values used${unfinished ? ` · ${unfinished} unfinished` : ""}` : null
-  const summary = clock ? `${label}, in progress${unfinished ? `, ${unfinished} unfinished` : ""}`
-    : compact ? [label, count, duration, receiptLabel].filter(Boolean).join(" · ") : label
+  const summary = clock ? `${label}, in progress` : compact ? [label, count, duration].filter(Boolean).join(" · ") : label
 
   return (
     <Collapsible open={open} onOpenChange={setOpen} className={cn("flex w-full flex-col gap-2", compact && live && "-mt-1")}>
@@ -1640,7 +1630,6 @@ function StepRun({ label: recap, current, thought, progress, count, duration, ch
           {compact ? <>
             {clock && <DotMatrixLoader label="Working" aria-hidden="true" className="size-3 text-muted-foreground" />}
             <span data-activity-label="" className={cn("min-w-0 text-start wrap-anywhere leading-5", clock && "truncate")}>{label}</span>
-            {unfinished > 0 && <span className="shrink-0 text-muted-foreground">({unfinished} unfinished)</span>}
             {clock && <span role="timer" aria-live="off" title={clock.model?.label} className="shrink-0 tabular-nums text-muted-foreground/80">{formatElapsedSeconds(clock.elapsed)}</span>}
           </> : <span className="text-start">{summary}</span>}
           <TrailingChevron open={open} />
@@ -1653,7 +1642,6 @@ function StepRun({ label: recap, current, thought, progress, count, duration, ch
             {count}{!live && duration ? ` · ${duration}` : null}
           </div>}
           {children}
-          {ReceiptList && receipts.length > 0 && <ReceiptList sessionId={sessionId} receipts={receipts} />}
         </div>
       </CollapsibleContent>
     </Collapsible>
@@ -1661,7 +1649,6 @@ function StepRun({ label: recap, current, thought, progress, count, duration, ch
 }
 
 interface AssistantMessageGroupProps {
-  activityReceipts?: readonly PrivateValueReceipt[]
   items: UIMessageWithIndex[]
   notices?: UIMessageWithIndex[]
   isLastGroup: boolean
@@ -1727,7 +1714,6 @@ function newestBuiltAppCallIds(messages: UIMessage[]): string {
 }
 
 function MessageGroup({
-  activityReceipts,
   items,
   notices = NO_NOTICES,
   isLastGroup,
@@ -1775,7 +1761,7 @@ function MessageGroup({
   const inlineResults = React.useMemo(() => {
     const results = new Map<string, DynamicToolUIPart>()
     for (const part of mcpAppParts) {
-      if (part.state !== "output-available" || !inlineMcpAppLaunch(part) || creationParts.has(part.toolCallId)
+      if (part.state !== "output-available" || !inlineMcpAppLaunch(part) || cloudArtifactReference(part) || creationParts.has(part.toolCallId)
         || connectionCardParts.has(part.toolCallId) || builtAppSummary(part) || isFailedStep(part) || credentialPromptCall(part)
         || (builtMcpAppId(part) && !newestAppCalls.has(part.toolCallId))) continue
       results.set(part.toolCallId, part)
@@ -1805,7 +1791,7 @@ function MessageGroup({
   const resolvedReplyModel = replyModelMessage ? replyModelLabel(replyModelMessage, resolveReplyModelTitle, autoRoutes, resolveAutoRouteName) : null
   const replyModelProviderId = replyModelMessage ? replyModelProvider(replyModelMessage, autoRoutes) : undefined
   const latestStep = layout ? items.flatMap(({ message }) => message.parts).findLast(part => isToolUIPart(part) || (part.type === "text" && part.text.trim().length > 0)) : undefined
-  const segments = layout && activityReceipts ? layout.turnSegments(items) : NO_SEGMENTS
+  const segments = layout ? layout.turnSegments(items) : NO_SEGMENTS
   const current = segments.at(-1) ?? items
   const folds = (live: boolean) => (part: AnyToolPart) => {
     if (computerHistory?.toolCallIds.has(part.toolCallId) || creationParts.has(part.toolCallId)) return false
@@ -1818,20 +1804,20 @@ function MessageGroup({
     return !nested || ((passed || !codeModeScriptError(part)) && !nested.some(call => needsLiveRow(call, passed)))
   }
   const describeStep = (part: AnyToolPart) => liveStepLabel(part, connectorIdentities)
-  const earlier = layout && activityReceipts ? segments.slice(0, -1).map((segment, index) => {
+  const earlier = layout ? segments.slice(0, -1).map((segment, index) => {
     const from = segment[0]?.index ?? 0
     const until = segments[index + 1]?.[0]?.index ?? Infinity
     return {
       key: segment[0]?.message.id ?? String(index),
-      bundle: layout.compactLiveSteps(segment, composerSubagentToolCallIds, folds(false), 0, describeStep, failedStep),
+      bundle: layout.compactLiveSteps(segment, composerSubagentToolCallIds, folds(false), describeStep, failedStep),
       notices: notices.filter(notice => notice.index > from && notice.index < until),
     }
   }) : NO_EARLIER
-  const rowOpened = layout && activityReceipts ? { key: current[0]?.message.id ?? "activity", rows: openedRows } : undefined
+  const rowOpened = layout ? { key: current[0]?.message.id ?? "activity", rows: openedRows } : undefined
   const currentFrom = current[0]?.index ?? 0
   const currentNotices = earlier.length ? notices.filter(notice => notice.index > currentFrom) : notices
-  const liveBundle = layout && activityReceipts
-    ? layout.compactLiveSteps(current, composerSubagentToolCallIds, folds(isLiveGroup), activityReceipts.filter(receipt => receipt.action !== "fill").length, describeStep, failedStep) : null
+  const liveBundle = layout
+    ? layout.compactLiveSteps(current, composerSubagentToolCallIds, folds(isLiveGroup), describeStep, failedStep) : null
   const transcript = liveBundle?.visible ?? items
   const standaloneTask = Boolean(liveBundle && isLiveGroup && transcript.some(({ message }) => message.parts.some(part =>
     isToolUIPart(part) && isTaskToolPart(part) && isToolPartInFlight(part) && resolveLifecycle(part.toolCallId, true) === "running")))
@@ -1858,6 +1844,7 @@ function MessageGroup({
     >
       {builtMcpAppId(part) && !newestAppCalls.has(part.toolCallId)
         ? <p className="mt-2 text-xs text-muted-foreground">This artifact has a newer version below.</p>
+        : cloudArtifactReference(part) ? creationParts.has(part.toolCallId) ? null : <BuiltAppChatPreview part={part} />
         : builtAppSummary(part) ? null : <McpAppFrame part={part} />}
     </Message>
   )
@@ -1982,7 +1969,7 @@ function MessageGroup({
   const completedActivity = collapseSteps ? (
     <StepRun
       key="activity"
-      sessionId={sessionId} compact={Boolean(activityReceipts)} receipts={activityReceipts} opened={rowOpened}
+      compact={Boolean(layout)} opened={rowOpened}
       label={liveBundle?.label ?? (resolvedReplyModel ? replyWorkedLabel : null) ?? stepRunLabel}
       duration={liveBundle?.label ? replyWorkedLabel : null}
       count={liveBundle?.label || ((resolvedReplyModel ? replyWorkedLabel : null) ?? stepRunLabel).startsWith("Worked for") ? stepCountLabel : null}
@@ -2030,7 +2017,7 @@ function MessageGroup({
           {renderItems(bundle.visible, 0, true)}
           {!bundle.count && updates.length > 0 && updates.length < 3
             ? <div className="mx-auto flex w-full max-w-3xl flex-col px-2 md:px-10"><ActivityNotices notices={updates} /></div>
-            : steps && <StepRun compact sessionId={sessionId} opened={{ key, rows: openedRows }} label={bundle.label ?? steps} count={steps}>
+            : steps && <StepRun compact opened={{ key, rows: openedRows }} label={bundle.label ?? steps} count={steps}>
               <RoutineHistory steps={bundle.steps} notices={updates} />
             </StepRun>}
         </React.Fragment>
@@ -2054,12 +2041,12 @@ function MessageGroup({
       ))}
       {renderItems(proseItems, stepItems.length, collapseSteps || panelLive, !isLiveGroup)}
       {trailingActivity && (completedActivity ?? replyDuration)}
-      {!collapseSteps && liveBundle && (isLiveGroup || liveBundle.count || activityReceipts?.length || currentNotices.length) ? (
+      {!collapseSteps && liveBundle && (isLiveGroup || liveBundle.count || currentNotices.length) ? (
         <StepRun
           key="activity"
-          compact live={isLiveGroup} standaloneTask={standaloneTask} sessionId={sessionId} receipts={activityReceipts}
+          compact live={isLiveGroup} standaloneTask={standaloneTask}
           opened={rowOpened}
-          label={liveBundle.label ?? (currentNotices.length ? noticeUpdates(currentNotices.length) : "Private value activity")}
+          label={liveBundle.label ?? (currentNotices.length ? noticeUpdates(currentNotices.length) : "Working")}
           current={liveBundle.current} thought={isLiveGroup ? layout?.latestThought(current) : undefined} progress={liveBundle.label}
           count={liveBundle.count ? `${liveBundle.count} ${liveBundle.count === 1 ? "step" : "steps"}` : currentNotices.length ? noticeUpdates(currentNotices.length) : null}
         >
@@ -2144,8 +2131,7 @@ function MessageGroup({
 }
 
 function sameMessageGroupProps(left: AssistantMessageGroupProps, right: AssistantMessageGroupProps): boolean {
-  return left.activityReceipts === right.activityReceipts
-    && left.isLastGroup === right.isLastGroup
+  return left.isLastGroup === right.isLastGroup
     && left.isStreaming === right.isStreaming
     && left.newestAppCallIds === right.newestAppCallIds
     && left.items.length === right.items.length
@@ -2176,7 +2162,6 @@ export interface RunSyncHealth {
 }
 
 interface MessageListProps {
-  activityReceipts?: readonly PrivateValueReceipt[]
   messages: UIMessage[]
   messageIdReplacements?: ReadonlyMap<string, string>
   runningJobs?: readonly RunningJob[]
@@ -2201,7 +2186,7 @@ export function shouldShowRunReconnecting(status: ThreadStatus, syncDegraded: bo
   return status === "submitted" || status === "streaming" || status === "retrying"
 }
 
-export function MessageList({ activityReceipts, messages, messageIdReplacements, status, activityStatus, retryStatus, syncHealth, viewport, sessionErrorHandled = false, trailing, trailingWaitsForPerson = false, fallbackRunStartedAt = null, runningJobs, hideBackgroundAgentsBanner = false }: MessageListProps) {
+export function MessageList({ messages, messageIdReplacements, status, activityStatus, retryStatus, syncHealth, viewport, sessionErrorHandled = false, trailing, trailingWaitsForPerson = false, fallbackRunStartedAt = null, runningJobs, hideBackgroundAgentsBanner = false }: MessageListProps) {
   const { workspaceId, sessionId, onStopSubagentSession, resolveReplyModelTitle, autoRoutes, resolveAutoRouteName } = useMessageList()
   const workingModel = React.useMemo<WorkingModel | null>(() => {
     const lastUser = messages.findLastIndex((message) => message.role === "user")
@@ -2241,7 +2226,7 @@ export function MessageList({ activityReceipts, messages, messageIdReplacements,
   const runActive = status === "streaming" || status === "retrying"
   const appRunActive = runActive || activityStatus === "thinking" || activityStatus === "responding" || activityStatus === "compacting" || activityStatus === "waiting"
   const layout = React.useContext(ActivityLayoutContext)
-  const compact = Boolean(layout && activityReceipts)
+  const compact = Boolean(layout)
   const appPanelLive = React.useMemo(() => (appRunActive || status === "submitted") && appBuildInProgress(messages, { runningOnly: compact }), [appRunActive, status, messages, compact])
   const syncDegraded = syncHealth?.degraded === true
   const activityActive = runActive || tasks.length > 0
@@ -2276,7 +2261,6 @@ export function MessageList({ activityReceipts, messages, messageIdReplacements,
   const latestUserMessageId = React.useMemo(() => messages.findLast((message) => message.role === "user")?.id, [messages])
   const visibleMessages = React.useMemo(() => dedupeRenderedTurnErrors(joinRecoveredReplies(withoutSilentSteps(messages))), [messages]);
   const items = React.useMemo(() => groupMessages(visibleMessages, status, compact ? isActivityNotice : undefined), [visibleMessages, status, compact]);
-  const activity = React.useMemo(() => activityReceipts && layout?.receiptsByTurn(items, activityReceipts), [items, activityReceipts, layout])
   const lastVisibleIndex = visibleMessages.length - 1;
   const error = useSessionErrorMessage();
   const hasSessionErrorMessage = React.useMemo(() => messages.some(isSessionErrorMessage), [messages])
@@ -2313,13 +2297,13 @@ export function MessageList({ activityReceipts, messages, messageIdReplacements,
       activityStatus={activityStatus}
       currentToolCallIds={currentToolCallIds}
     >
-      <LiveClockContext.Provider value={activity && showLoading && !appPanelLive ? { elapsed: runElapsedSeconds, model: workingModel } : null}>
+      <LiveClockContext.Provider value={compact && showLoading && !appPanelLive ? { elapsed: runElapsedSeconds, model: workingModel } : null}>
       <ProgressiveMessageList
         groups={items}
         groupKeyReplacements={messageIdReplacements}
         priorityMessageId={latestUserMessageId}
         viewport={viewport}
-        className={cn("@container/message-list", activity && "[&:has([data-compact-live])>[data-working-fallback]]:hidden [&:has([data-compact-task]_[data-subagent-activity=shimmer])>[data-working-fallback]]:hidden")}
+        className={cn("@container/message-list", compact && "[&:has([data-compact-live])>[data-working-fallback]]:hidden [&:has([data-compact-task]_[data-subagent-activity=shimmer])>[data-working-fallback]]:hidden")}
         getGroupKey={(item) => isMessageGroup(item) ? item.messages[0]?.message.id ?? "empty-assistant-group" : item.message.id}
         getMessageIds={(item) => isMessageGroup(item) ? [...item.messages.flatMap(({ message }) => [message.id, `${message.id}:steps`]), ...(item.notices ?? NO_NOTICES).map(({ message }) => message.id)] : [item.message.id]}
         header={messages.length === 0 && <TaskSuggestions className="mx-auto w-full max-w-3xl shrink-0 px-3 pb-3 md:px-5 md:pb-5 grow" />}
@@ -2329,7 +2313,6 @@ export function MessageList({ activityReceipts, messages, messageIdReplacements,
           return (
             <MemoizedMessageGroup
               key={item.messages[0]?.message.id ?? "empty-assistant-group"}
-              activityReceipts={activity ? activity.turns.get(item.messages[0]?.message.id ?? "") ?? NO_RECEIPTS : undefined}
               items={item.messages}
               notices={item.notices}
               isLastGroup={isLastGroup}
@@ -2375,7 +2358,6 @@ export function MessageList({ activityReceipts, messages, messageIdReplacements,
         {showReconnecting && <ReconnectingMessage lastConfirmedAt={syncHealth?.lastConfirmedAt ?? null} />}
         {retryStatus ? <RetryMessage status={retryStatus} /> : null}
         {error && !hasSessionErrorMessage && !sessionErrorHandled ? <ErrorMessage error={error} /> : null}
-        {layout && activity && activity.unassigned.length > 0 && <layout.ReceiptList sessionId={sessionId} receipts={activity.unassigned} />}
         {trailing}
         {trailing && trailingWaitsForPerson ? null : <LiveTurnReserve key={sessionId} active={runActive || status === "submitted"} />}
       </ProgressiveMessageList>

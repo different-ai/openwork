@@ -31,7 +31,7 @@ function refusedExecution({ layer, code, message, changeableBy }: ComputerRefusa
   return { state: "refused", layer, code, message, changeableBy }
 }
 
-export async function runComputerTool(caller: ComputerCaller, computerId: string, call: ComputerToolCall, waitMs: number, signal?: AbortSignal, expectedScope?: ComputerGrantScope): Promise<ComputerExecution | { error: string; message: string; retryable: false }> {
+export async function runComputerTool(caller: ComputerCaller, computerId: string, call: ComputerToolCall, waitMs: number, signal?: AbortSignal, expectedScope?: ComputerGrantScope, preview = false): Promise<ComputerExecution | { error: string; message: string; retryable: false }> {
   const { source } = caller
   const cloudChat = source?.id === CLOUD_CHAT_SOURCE_ID
   if (cloudChat && !isCloudChatSource(source, caller.memberId)) {
@@ -68,7 +68,7 @@ export async function runComputerTool(caller: ComputerCaller, computerId: string
       }
       const command = await enqueueComputerCommand({
         organizationId: caller.organizationId, createdByUserId: caller.userId,
-        sourceDeviceId: source.id, targetDeviceId: target.row.id, call, scope,
+        sourceDeviceId: source.id, targetDeviceId: target.row.id, call, scope, preview,
       })
       const result = await followComputerCommand(caller, command.id, waitMs, signal)
       return result ?? { state: "failed", id: command.id, error: { code: "unknown_command", message: "That computer command could not be found." } }

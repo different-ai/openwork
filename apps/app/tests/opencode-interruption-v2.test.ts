@@ -14,7 +14,7 @@ test.each([200, 404])("V2 Stop withdraws only the interrupted tree's requests (c
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
     const path = new URL(request.url).pathname;
     requests.push(`${request.method} ${path}`);
-    if (path === "/opencode2/api/info") return Response.json({ version: "2.4.3" });
+    if (path === "/opencode2/api/info") return Response.json({ version: "2.4.6" });
     if (path === "/opencode2/api/session/active") return Response.json({});
     const [, sessionID, resource, requestID] = path.match(/^\/opencode2\/api\/session\/([^/]+)(?:\/([^/]+))?(?:\/([^/]+)(?:\/reply)?)?$/) ?? [];
     if (ids.includes(sessionID)) {
@@ -80,7 +80,7 @@ function serveStoppableSession(inbox: { status: number; items: unknown[] }) {
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
     const path = new URL(request.url).pathname;
     requests.push(`${request.method} ${path}`);
-    if (path === "/opencode2/api/info") return Response.json({ version: "2.4.3" });
+    if (path === "/opencode2/api/info") return Response.json({ version: "2.4.6" });
     if (path === "/opencode2/api/session/active") return Response.json({});
     if (path === `/opencode2/api/session/${sessionID}`) return Response.json({ id: sessionID, location: { directory } });
     if (path === `/opencode2/api/session/${sessionID}/message`) return Response.json([]);

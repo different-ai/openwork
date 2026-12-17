@@ -8,7 +8,6 @@ import type { QueryClient as Client } from "@tanstack/react-query"
 let createRoot: typeof import("react-dom/client")["createRoot"]
 let queries: typeof import("@tanstack/react-query")
 let PrivateValueKeysPill: typeof import("../src/react-app/domains/session/computer/private-value-keys-pill")["PrivateValueKeysPill"]
-let PrivateValueReceipts: typeof import("../src/react-app/domains/session/computer/private-value-receipts")["PrivateValueReceipts"]
 let ComputerBridge: typeof import("../src/react-app/domains/session/computer/computer-store")["ComputerBridge"]
 const ownedDom = !GlobalRegistrator.isRegistered && typeof document === "undefined"
 let root: Root | null
@@ -26,7 +25,6 @@ beforeAll(async () => {
   createRoot = (await import("react-dom/client")).createRoot
   queries = await import("@tanstack/react-query")
   PrivateValueKeysPill = (await import("../src/react-app/domains/session/computer/private-value-keys-pill")).PrivateValueKeysPill
-  PrivateValueReceipts = (await import("../src/react-app/domains/session/computer/private-value-receipts")).PrivateValueReceipts
   ComputerBridge = (await import("../src/react-app/domains/session/computer/computer-store")).ComputerBridge
 })
 afterAll(async () => { restoreBrowserLayout?.(); if (ownedDom) await GlobalRegistrator.unregister() })
@@ -73,7 +71,7 @@ async function mount(initial: PrivateValueChatState = base, options: { fail?: bo
   document.body.append(el)
   root = createRoot(el)
   await act(async () => root?.render(<QueryClientProvider client={client}>
-    {options.subscribe && <ComputerBridge />}<PrivateValueReceipts sessionId="example" /><PrivateValueKeysPill sessionId="example" />
+    {options.subscribe && <ComputerBridge />}<PrivateValueKeysPill sessionId="example" />
   </QueryClientProvider>))
   await settle()
   return { calls, push: (sessionId: string) => notify?.({ sessionId }), cleanups: () => cleanups }
@@ -81,6 +79,8 @@ async function mount(initial: PrivateValueChatState = base, options: { fail?: bo
 
 test("receipts say what happened and who decided; their single action changes the same row", async () => {
   const { calls } = await mount()
+  expect(id("receipts")).toBeNull()
+  await click(id("pill"))
   const rows = [...id("receipts")?.querySelectorAll<HTMLElement>('[data-testid="session-private-value-receipt"]') ?? []]
   expect(rows.map((row) => row.dataset.state)).toEqual(["used", "used", "approved", "blocked", "declined"])
   const sentences = ["Used DEPLOY_TOKEN to run deploy.sh", "Used DEPLOY_TOKEN to send a request to api.example.com (it did not finish)", "Used DEPLOY_TOKEN to fill a field on api.example.com", "DEPLOY_TOKEN was not used", "DEPLOY_TOKEN was not used"]
@@ -102,15 +102,10 @@ test("receipts say what happened and who decided; their single action changes th
   expect(rows[3]?.querySelector("button")?.textContent).toBe("Request access")
 })
 
-test("the thread keeps only the receipts that still need the person", async () => {
-  const { staysInThread } = await import("../src/react-app/domains/session/surface/compact-activity")
-  expect(base.receipts.filter(staysInThread).map((r) => r.id)).toEqual(["two", "four", "five"])
-  expect(staysInThread({ ...base.receipts[0]!, done: "stopped" })).toBe(true)
-})
-
 test("matching uses keep the newest visible and different outcomes stay separate", async () => {
   const first = receipt("first", "used", "run", "stop", "Allowed for this chat")
   await mount({ ...base, receipts: [first, { ...first, id: "next", at: 2000 }, { ...first, id: "failed", failed: true }] })
+  await click(id("pill"))
   expect(id("receipts")?.querySelector("summary")?.textContent).toBe("1 earlier use")
   expect(id("receipts")?.querySelector("time")?.dateTime).toBe(new Date(2000).toISOString())
   expect(id("receipts")?.querySelector<HTMLTimeElement>("details time")?.dateTime).toBe(new Date(1000).toISOString())
@@ -119,6 +114,7 @@ test("matching uses keep the newest visible and different outcomes stay separate
 
 test("a refused action reports a failure without claiming the change was saved", async () => {
   await mount(base, { fail: true })
+  await click(id("pill"))
   await click(id("receipt-action"))
   expect(id("receipt")?.querySelector('[role="alert"]')?.textContent).toBe("That wasn't saved.")
   expect(id("receipt-action")?.textContent).toBe("Stop allowing")
@@ -139,7 +135,19 @@ test("the composer pill lists keys, stops the selected one, and changes hands-of
   await click(id("hands-off"))
   expect(calls).toContainEqual(["computerSetPrivateValueHandsOff", "example", true])
   expect(id("hands-off")?.getAttribute("aria-checked")).toBe("true")
-  expect(id("pill")?.textContent).toBe("Hands-off")
+  expect(id("pill")?.textContent).toBe("1 key · Hands-off")
+})
+
+test("one-time approvals and declines leave no composer controls", async () => {
+  await mount({ ...base, keys: [], receipts: [base.receipts[2]!, base.receipts[4]!] })
+  expect(id("pill")).toBeNull()
+  expect(id("receipts")).toBeNull()
+})
+
+test("a pending access request remains reachable without a key", async () => {
+  await mount({ ...base, keys: [], receipts: [base.receipts[3]!] })
+  await click(id("pill"))
+  expect(id("receipt-action")).not.toBeNull()
 })
 
 test("a locked hands-off switch stays visible, off, and disabled, with the reason", async () => {

@@ -37,6 +37,10 @@ export async function authorizeCloudActor(headers: Headers, needsComputer: boole
     return { status: 400, payload: { error: "invalid_request", message: "A valid Cloud chat owner is required." } }
   }
 
+  return resolveCloudActor(organizationId, userId, needsComputer)
+}
+
+export function resolveCloudActor(organizationId: CloudActor["organizationId"], userId: CloudActor["userId"], needsComputer: boolean) {
   return withPrimaryReads<CloudActorResolution>(async () => {
     const [member] = await db.$primary.select({ id: MemberTable.id, web: MemberTable.openworkWeb })
       .from(MemberTable)

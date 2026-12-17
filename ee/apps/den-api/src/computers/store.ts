@@ -9,7 +9,7 @@ import { getOrganizationFeatures } from "../features.js"
 import { getOpenWorkWebRuntimeAccess } from "../openwork-web-runtime-access.js"
 import { withPrimaryReads } from "../read-routing.js"
 import { latestDeviceContact, syncDesktopsFromRunners, type RemoteDeviceActor } from "../remote-devices.js"
-import { createSignalWaiter, onComputerCommandAvailable, signalComputerCommandAvailable } from "../remote-sessions/work-signal.js"
+import { createSignalWaiter, deliverComputerFile, onComputerCommandAvailable, signalComputerCommandAvailable } from "../remote-sessions/work-signal.js"
 import { withDeadlockRetry } from "../utils/deadlock-retry.js"
 import { recordAcceptedComputerWork } from "./activity.js"
 import { cloudChatSource, cloudChatSourceId, sameCloudChatScope, widensCloudChatGrant, type ComputerCommandSource } from "./cloud-chat-source.js"
@@ -63,11 +63,13 @@ export async function readComputerAccess(device: DeviceRow): Promise<ComputerRun
 }
 
 export async function replaceComputerAccess(device: DeviceRow, runner: AuthenticatedComputerRunner | string, report: ComputerAccessReport) {
-  const grants = report.grants.flatMap(({ source, folders, writableFolders }) => source.kind === "owner" ? [] : [{
+  const incoming = report.grants.filter(({ source }) => source.kind !== "computer" || source.id !== device.id)
+  if (!incoming.length && report.grants.length) return false
+  const grants = incoming.flatMap(({ source, folders, writableFolders }) => source.kind === "owner" ? [] : [{
     sourceKey: source.kind === "computer" ? source.id : source.kind, folders, writableFolders: writableFolders ?? [],
   }])
   return storeComputerAccess(device, typeof runner === "string" ? runner : runner.runnerId, report.choice, grants, {
-    sources: report.grants.flatMap(({ source }) => source.kind === "computer" && source.id !== CLOUD_CHAT_SOURCE_ID ? [source.id] : []),
+    sources: incoming.flatMap(({ source }) => source.kind === "computer" && source.id !== CLOUD_CHAT_SOURCE_ID ? [source.id] : []),
     runner: typeof runner === "string" ? undefined : runner,
   })
 }
@@ -146,12 +148,18 @@ export async function enqueueComputerCommand(input: {
   targetDeviceId: DenTypeId<"remoteDevice">
   call: ComputerToolCall
   scope: ComputerGrantScope
+  preview?: boolean
 }) {
   await pruneComputerCommands(eq(ComputerCommandTable.organizationId, input.organizationId))
   const now = Date.now()
-  const action = computerActionForToolCall(input.call)
+  const { preview, ...request } = input
+  const action = computerActionForToolCall(request.call)
+  if (preview) {
+    if (action.type !== "read" || request.sourceDeviceId !== CLOUD_CHAT_SOURCE_ID) throw new Error("Invalid file request")
+    action.preview = true
+  }
   const timeoutMs = action.type === "shell" ? action.timeoutMs : undefined
-  const command = { ...input, id: createDenTypeId("computerCommand"), action, createdAt: new Date(now), expiresAt: new Date(now + 120_000 + (timeoutMs ?? 30_000)) }
+  const command = { ...request, call: preview ? null : request.call, id: createDenTypeId("computerCommand"), action, createdAt: new Date(now), expiresAt: new Date(now + 120_000 + (timeoutMs ?? 30_000)) }
   await db.insert(ComputerCommandTable).values(command)
   signalComputerCommandAvailable(input.targetDeviceId)
   return command
@@ -319,11 +327,19 @@ function sameCompletion(command: ComputerCommand, body: ComputerCommandCompleteR
   }
 }
 
-export async function completeComputerCommand(runner: ComputerRunner, device: DeviceRow, id: DenTypeId<"computerCommand">, body: ComputerCommandCompleteRequest) {
+export async function completeComputerCommand(runner: ComputerRunner, device: DeviceRow, id: DenTypeId<"computerCommand">, body: ComputerCommandCompleteRequest | Uint8Array) {
   return db.transaction(async (tx) => {
     const command = await commandForUpdate(tx, device, id)
     if (!command) return "command_not_found"
     if (command.claimedByRunnerId !== runner.runnerId) return "command_conflict"
+    const preview = command.sourceDeviceId === CLOUD_CHAT_SOURCE_ID && command.action.type === "read" && command.action.preview && !command.call
+    if (body instanceof Uint8Array) {
+      if (!preview || command.status !== "claimed" || command.expiresAt.getTime() <= Date.now()) return "command_conflict"
+      await deliverComputerFile(id, body)
+      await tx.update(ComputerCommandTable).set({ status: "done", completedAt: new Date() }).where(eq(ComputerCommandTable.id, id))
+      return "done"
+    }
+    if (preview && body.status === "done") return "command_conflict"
     if (command.status !== "claimed") return sameCompletion(command, body) ? body.status : "command_conflict"
     await tx.update(ComputerCommandTable).set({ ...completionFields(body), completedAt: new Date() }).where(eq(ComputerCommandTable.id, id))
     return body.status

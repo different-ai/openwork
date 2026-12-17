@@ -453,7 +453,12 @@ export async function main(argv: string[], io: Io = processIo()): Promise<number
       serverVersion: textOption(values, "server-version"),
       promptKey: values["prompt-key"] === true,
     }
-    const exitCode = await command.run({ io, flags, json, args })
+    const exitCode = await command.run({ io, flags, json, args }).catch((error: unknown) => {
+      if (command.run === config.diff || command.run === config.deploy) {
+        io.out(JSON.stringify({ status: "failed", summary: null, skipped: [], blocked: [], errors: [error instanceof Error ? error.message : "Configuration failed."], warnings: [], changeRequestId: null }))
+      }
+      throw error
+    })
     return typeof exitCode === "number" ? exitCode : 0
   } catch (error) {
     report(io, json, error)

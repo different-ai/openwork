@@ -432,6 +432,8 @@ export const desktopUpdatePolicySchema = z.object({
 export const desktopConfigSchema = desktopPolicyValueSchema
   .extend({
     desktopUpdatePolicy: desktopUpdatePolicySchema.optional(),
+    computerSharingIdentity: desktopUpdatePolicySchema.pick({ organizationId: true, memberId: true })
+      .extend({ principalId: z.string().trim().min(1).max(255) }).optional(),
     execution: effectiveDesktopExecutionPolicySchema.optional(),
     allowedDesktopVersions: z
       .array(z.string().trim().min(1).max(32))

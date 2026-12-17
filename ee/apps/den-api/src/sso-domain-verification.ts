@@ -12,6 +12,7 @@ import {
 } from "@openwork-ee/den-sso"
 import { auth } from "./auth.js"
 import { db } from "./db.js"
+import { deploymentSsoTrust } from "./sso-deployment-trust.js"
 import { appLogger } from "./observability/logger.js"
 import { parseSsoDomains } from "./sso-domains.js"
 import { checkRateLimit } from "./utils/rate-limit.js"
@@ -28,6 +29,7 @@ const MISPLACED_DOMAINS_PER_REQUEST = 3
 const CONNECTION_CHECKS_PER_MINUTE = 6
 const ORGANIZATION_CHECKS_PER_MINUTE = 20
 const RATE_WINDOW_MS = 60_000
+const SEEDED_CHALLENGE_TTL_MS = 15 * 60_000
 
 export type SsoDomainTxtLookup = (name: string) => Promise<string[][]>
 
@@ -40,6 +42,10 @@ export function setSsoDomainTxtLookupForTest(lookup: SsoDomainTxtLookup | null) 
 function systemTxtLookup(): SsoDomainTxtLookup {
   const resolver = new Resolver({ timeout: LOOKUP_TIMEOUT_MS, tries: LOOKUP_TRIES })
   return (name) => resolver.resolveTxt(name)
+}
+
+export function ssoDomainTxtLookup(): SsoDomainTxtLookup {
+  return txtLookupOverride ?? systemTxtLookup()
 }
 
 export function ssoDomainVerificationLabelFor(providerId: string) {
@@ -65,6 +71,26 @@ async function readChallenge(connection: Pick<SsoConnection, "providerId" | "dom
   const expiresAt = new Date(row.expiresAt)
   if (!(expiresAt > now)) return null
   return { token: row.value, expiresAt, issuedUnderChallengeKeyName: connection.domainVerificationToken === row.value }
+}
+
+export function validSsoDomainVerificationToken(token: string): boolean {
+  return token.length >= 32 && token.length <= 255 && !/[^A-Za-z0-9._=-]/.test(token)
+}
+
+export async function seedSsoDomainChallenge(connection: Pick<SsoConnection, "providerId">, token: string, now = new Date()): Promise<SsoDomainChallenge> {
+  if (!deploymentSsoTrust()) throw new Error("An operator-supplied SSO domain challenge is accepted only from the deployment job.")
+  if (!validSsoDomainVerificationToken(token)) throw new Error("Invalid SSO domain verification token.")
+
+  const identifier = getSsoDomainVerificationChallengeKey(connection.providerId)
+  const expiresAt = new Date(now.getTime() + SEEDED_CHALLENGE_TTL_MS)
+  const { internalAdapter } = await auth.$context
+  await internalAdapter.deleteVerificationByIdentifier(identifier)
+  try {
+    await internalAdapter.createVerificationValue({ identifier, value: token, expiresAt })
+  } catch {
+    throw new Error("Could not store the SSO domain verification challenge.")
+  }
+  return { token, expiresAt, issuedUnderChallengeKeyName: false }
 }
 
 export type SsoDomainChallengeOutcome =
@@ -179,6 +205,15 @@ export async function checkSsoDomains(input: { providerId: string; domains: read
   }))
 }
 
+export async function previewSsoDomainRecords(input: { providerId: string; domains: readonly string[]; token: string; lookup?: SsoDomainTxtLookup }): Promise<SsoDomainCheck[]> {
+  return checkSsoDomains({
+    providerId: input.providerId,
+    domains: input.domains,
+    challenge: { token: input.token, expiresAt: new Date("9999-12-31T23:59:59.999Z"), issuedUnderChallengeKeyName: false },
+    lookup: input.lookup ?? ssoDomainTxtLookup(),
+  })
+}
+
 export type SsoDomainVerificationOutcome =
   | { ok: true }
   | { ok: false; reason: "rate_limited"; retryAfterSeconds: number; message: string }
@@ -226,7 +261,7 @@ export async function verifySsoConnectionDomains(connection: SsoConnection, head
   }
 
   const domains = parseSsoDomains(provider.domain)
-  const checks = await checkSsoDomains({ providerId: provider.providerId, domains, challenge, lookup: txtLookupOverride ?? systemTxtLookup() })
+  const checks = await checkSsoDomains({ providerId: provider.providerId, domains, challenge, lookup: ssoDomainTxtLookup() })
   logger.info("sso domain check", {
     organization_id: connection.organizationId,
     sso_connection_id: connection.id,
