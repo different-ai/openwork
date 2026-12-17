@@ -58,13 +58,13 @@ export function bearerMatches(header: string | null, token: string) {
   return timingSafeEqual(digestOf(header ?? ""), digestOf(`Bearer ${token}`))
 }
 
-export type MoveAction = "release" | "reclaim" | "pull" | "status"
-const CONTROL = /^\/cell-move\/v1\/cells\/([0-9a-f]{64})\/(release|reclaim|pull|status)$/
+export type MoveAction = "release" | "release-empty" | "reclaim" | "pull" | "claim" | "status"
+const CONTROL = /^\/cell-move\/v1\/cells\/([0-9a-f]{64})\/(release|release-empty|reclaim|pull|claim|status)$/
 
 export function moveControl(pathname: string): { id: string; action: MoveAction } | null {
   const match = CONTROL.exec(pathname)
   if (!match) return null
-  const action = z.enum(["release", "reclaim", "pull", "status"]).parse(match[2])
+  const action = z.enum(["release", "release-empty", "reclaim", "pull", "claim", "status"]).parse(match[2])
   return { id: match[1], action }
 }
 

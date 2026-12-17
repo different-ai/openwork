@@ -168,9 +168,10 @@ export class HeadlessCell {
       if (!bearerMatches(request.headers.get("authorization"), settings.token)) return json({ error: "unauthorized" }, 401)
       if (control.id !== this.ctx.id.toString() || request.method !== moveControlMethod(control.action)) return json({ error: "invalid_request" }, 400)
       if (control.action === "status") return json({ marker: this.marker(), pristine: this.pristine() }, 200)
-      if (control.action === "release") return this.release()
+      if (control.action === "release" || control.action === "release-empty") return this.release(control.action === "release-empty")
+      if (control.action === "claim" && settings.pull !== "canary") return moving()
       if (control.action === "reclaim") return this.reclaim(Number(new URL(request.url).searchParams.get("gen")))
-      const pulled = await this.pull(settings)
+      const pulled = await this.pull(settings, control.action === "claim")
       return json(pulled, pulled.state === "failed" ? 502 : pulled.state === "busy" ? 409 : 200)
     }
     const forwarded = request.headers.get(MOVE_HEADERS.forwarded) === "1"
@@ -202,10 +203,13 @@ export class HeadlessCell {
     return fetch(peerRequest(request, settings.peer, cell, CELL_HEADER), { signal: request.signal })
   }
 
-  private release(): Promise<Response> {
+  private release(onlyEmpty: boolean): Promise<Response> {
     return this.ctx.blockConcurrencyWhile(async () => {
       const storage = this.ctx.storage
       const current = this.marker()
+      if (onlyEmpty && (current?.state === "active" || !this.pristine() || (await storage.getAlarm()) !== null)) {
+        return json({ error: "already_placed", retained: true }, 422)
+      }
       const gen = releaseGeneration(current)
       const headers = { "cache-control": "no-store", [MOVE_HEADERS.generation]: String(gen) }
       if (current?.state === "moved") {
@@ -249,17 +253,19 @@ export class HeadlessCell {
     })
   }
 
-  private pull(settings: MoveSettings): Promise<PullResult> {
+  private pull(settings: MoveSettings, onlyEmpty = false): Promise<PullResult> {
     return this.ctx.blockConcurrencyWhile(async (): Promise<PullResult> => {
       const current = this.marker()
       if (current?.state === "active") return { state: "active", gen: current.gen, digest: current.digest }
       const peer = settings.peer
       if (!peer) return { state: "failed", error: "no_peer" }
       const id = this.ctx.id.toString()
+      if (onlyEmpty && current?.state === "moved") return { state: "failed", retained: true, error: "already_placed" }
       const holdsData = !this.pristine()
+      if (onlyEmpty && holdsData) return { state: "failed", error: "cell_not_empty" }
       let response: Response
       try {
-        response = await fetch(`${peer.url}/cell-move/v1/cells/${id}/release`, {
+        response = await fetch(`${peer.url}/cell-move/v1/cells/${id}/${onlyEmpty ? "release-empty" : "release"}`, {
           method: "POST", headers: { authorization: `Bearer ${peer.token}` }, redirect: "manual", signal: AbortSignal.timeout(MOVE_TIMEOUT_MS),
         })
       } catch {
@@ -779,14 +785,34 @@ router.post("/v1/model-probe", bodyLimit({ maxSize: 8192 }), (c) => {
   return modelProbeResponse(c.req.raw, probe)
 })
 router.post("/v1/sessions/:id/import", (c) => c.json({ error: "import_not_supported" }, 405))
-router.all("/v1/*", (c) => {
+async function claimCanaryChat(env: CellEnv, sessionId: string) {
+  const { peer, pull } = moveSettings(env)
+  if (!peer || pull !== false) return false
+  const id = env.HEADLESS_CELL.idFromName(sessionCellName(sessionId)).toString()
+  try {
+    const response = await fetch(`${peer.url}/cell-move/v1/cells/${id}/claim`, {
+      method: "POST", headers: { authorization: `Bearer ${peer.token}` }, redirect: "error", signal: AbortSignal.timeout(MOVE_TIMEOUT_MS),
+    })
+    const result = z.object({ state: z.string(), error: z.string().optional(), retained: z.boolean().optional() }).parse(await response.json())
+    return (response.ok && result.state === "active") ||
+      (result.state === "failed" && result.retained === true && result.error === "already_placed")
+  } catch {
+    return false
+  }
+}
+
+router.all("/v1/*", async (c) => {
   const rawOwner = c.req.header(OWNER_HEADER)
   const path = new URL(c.req.url).pathname
   const pathSession = SESSION_PATH.exec(path)?.[1]
   if (rawOwner !== undefined) {
     const owner = ownerSchema.safeParse(rawOwner)
     if (!owner.success) return c.json({ error: "invalid_owner" }, 400)
-    if (pathSession && SESSION_CELL_ID.test(pathSession)) return forward(c.env, c.req.raw, { kind: "session", sessionId: pathSession })
+    if (pathSession && SESSION_CELL_ID.test(pathSession)) {
+      if (c.req.method === "PUT" && path === `/v1/sessions/${pathSession}` && owner.data === c.env.CELL_MOVE_CANARY_OWNER &&
+          /^wb:[a-f0-9]{40}$/.test(owner.data) && !(await claimCanaryChat(c.env, pathSession))) return moving()
+      return forward(c.env, c.req.raw, { kind: "session", sessionId: pathSession })
+    }
     return forward(c.env, c.req.raw, { kind: "owner", owner: owner.data })
   }
   if ((pathSession && SESSION_CELL_ID.test(pathSession)) || path.startsWith("/v1/owner/")) return c.json({ error: "owner_required" }, 400)

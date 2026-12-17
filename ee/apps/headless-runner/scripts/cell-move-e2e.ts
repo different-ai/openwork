@@ -276,7 +276,9 @@ try {
   const oldPort = await freePort()
   const canary = `http://127.0.0.1:${canaryPort}`
   const old = `http://127.0.0.1:${oldPort}`
-  await host(sourceKind, await bundle("old", { CELL_TRANSFER_TOKEN: sourceToken, CELL_MOVE_PEER_URL: canary, CELL_MOVE_PEER_TOKEN: destToken }), oldPort)
+  const pilot = "wb:" + "a".repeat(40)
+  const other = "wb:" + "b".repeat(40)
+  await host(sourceKind, await bundle("old", { CELL_MOVE_CANARY_OWNER: pilot, CELL_TRANSFER_TOKEN: sourceToken, CELL_MOVE_PEER_URL: canary, CELL_MOVE_PEER_TOKEN: destToken }), oldPort)
   await host("workerd", await bundle("canary", { CELL_TRANSFER_TOKEN: destToken, CELL_MOVE_PEER_URL: old, CELL_MOVE_PEER_TOKEN: sourceToken, CELL_MOVE_PULL: "canary" }), canaryPort)
   await ok(old, chatPath(main), { owner, method: "PUT", body: { title: "main" } }, 201)
   await ok(old, chatPath(side), { owner, method: "PUT", body: { title: "side", memoryScope: "owner" } }, 201)
@@ -290,6 +292,33 @@ try {
   assert.equal(await marker(canary, destToken, sideId), null)
   assert.equal(await marker(old, sourceToken, sideId), null)
   pass("manual canary: the owner moved; side chat history and new turns stay on the original host")
+
+  const pilotChat = { owner: pilot, id: "hs_c_" + "a".repeat(32) }
+  const controlChat = { owner: other, id: "hs_c_" + "b".repeat(32) }
+  const names = await idsOf([`owner:${pilot}`, `session:${pilotChat.id}`, `session:${controlChat.id}`])
+  const pilotChatId = names[`session:${pilotChat.id}`]
+  const otherId = names[`session:${controlChat.id}`]
+  const put = (chat: Chat) => call(old, chatPath(chat), { owner: chat.owner, method: "PUT", body: { memoryScope: "owner" } })
+  await ok(old, "/v1/sessions/hs_pilot_main", { owner: pilot, method: "PUT", body: {} }, 201)
+  assert.equal((await control(canary, destToken, names[`owner:${pilot}`], "pull")).status, 200)
+  assert.equal((await call(old, chatPath(pilotChat), { owner: pilot })).status, 404)
+  assert.equal(await marker(canary, destToken, pilotChatId), null)
+  assert.equal((await put(controlChat)).status, 201)
+  assert.equal((await put({ ...controlChat, owner: pilot })).status, 404)
+  assert.equal(await marker(old, sourceToken, otherId), null)
+  assert.equal(await marker(canary, destToken, otherId), null)
+  assert.equal((await put(pilotChat)).status, 201)
+  assert.equal((await marker(canary, destToken, pilotChatId))?.state, "active")
+  assert.equal((await marker(old, sourceToken, pilotChatId)).state, "moved")
+  assert.equal((await put(pilotChat)).status, 200)
+  await turn(old, pilotChat, "new_chat")
+  assert.deepEqual(await view(canary, pilotChat), await view(old, pilotChat))
+  assert.ok((await listed(old, pilot)).includes(pilotChat.id))
+  assert.equal((await control(old, sourceToken, pilotChatId, "pull")).status, 200)
+  assert.equal((await put(pilotChat)).status, 200)
+  assert.equal((await marker(old, sourceToken, pilotChatId)).state, "active")
+  assert.equal((await marker(canary, destToken, pilotChatId)).state, "moved")
+  pass("only the selected owner's new chat starts on workerd and a manual move back sticks")
 
   const refusalPort = await freePort()
   const refusal = `http://127.0.0.1:${refusalPort}`
