@@ -3,6 +3,8 @@ import { test } from "node:test"
 import { createGatewayModelAlias, parseGatewayModelAlias } from "@openwork-ee/gateway-catalog"
 import { cloudChatComposerSchema } from "@openwork/types/den/remote-sessions"
 import { createDenTypeId } from "@openwork-ee/utils/typeid"
+import { buildManagedProviderConfig } from "@openwork/types/managed-provider-config"
+import { modelCompatibility } from "../../../../apps/server/src/managed-opencode-v2.js"
 import { createCloudChatCatalog } from "../src/remote-sessions/cloud-catalog.js"
 import { CloudAgentGatewayAccessError, createCloudAgentGatewayModelService, type CloudAgentGatewaySummary } from "../src/workbot/gateway-model.js"
 
@@ -130,6 +132,43 @@ test("projects only catalog facts and allowlisted effort variants; composer rece
     const { catalog } = fixture(model.id, [provider("anthropic", "@ai-sdk/anthropic", [candidate])])
     assert.deepEqual((await catalog(actor)).models[0]?.variants, [])
   }
+})
+
+test("Anthropic catalog aliases match Desktop's thinking block binding rule", async () => {
+  const sdkPackage = "@opencode/ai/providers/anthropic"
+  const npm = "@ai-sdk/anthropic"
+  const supported = [
+    "claude-fable-5-2", "claude-mythos-5-1", "claude-mythos-5-2", "claude-fable-5-1",
+    "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-opus-6",
+    "global.anthropic.claude-opus-5-5", "us.anthropic.claude-fable-5-2",
+    "claude-fable-5-2@20261101", "anthropic/CLAUDE-MYTHOS-5.1:0",
+    "claude-opus-5-1-20260724", "global.anthropic.claude-opus-5-5-20260901-v1:0",
+  ]
+  const unsupported = [
+    "claude-opus-5", "claude-opus-5-0", "claude-sonnet-4-6", "claude-opus-4-6", "gpt-6", "gemini-3.5-flash",
+    "not-claude-opus-5-5", "claude-opus-5-123", "claude-opus-5-20260724", "anthropic.claude-opus-5-20260724-v1:0",
+  ]
+  const cases = [
+    ...supported.map(upstreamModelId => ({ upstreamModelId, config: {}, expected: true })),
+    ...unsupported.map(upstreamModelId => ({ upstreamModelId, config: {}, expected: undefined })),
+    { upstreamModelId: "claude-fable-5-2", config: { compatibility: { supportsThinkingBlockBinding: false, requireReasoning: true } }, expected: false },
+    { upstreamModelId: "claude-opus-5", config: { compatibility: { supportsThinkingBlockBinding: true } }, expected: true },
+    { upstreamModelId: "claude-opus-5", config: { canonical_model_id: "claude-fable-5-2" }, expected: undefined },
+    { upstreamModelId: "", config: { canonical_model_id: "claude-fable-5-2" }, expected: true },
+    { upstreamModelId: "", config: { id: "claude-fable-5-2" }, expected: true },
+  ]
+  for (const { upstreamModelId, config, expected } of cases) {
+    const model = { ...fixtureModel("Binding fixture"), upstreamModelId, config }
+    const { catalog } = fixture(model.id, [provider("anthropic", npm, [model])])
+    const desktop = buildManagedProviderConfig({ providerId: "ipr_binding", name: "Fixture", source: "cloud",
+      providerConfig: { npm, options: { baseURL: "https://gateway.example/v1", apiKey: "fixture" } }, models: [model] })
+    assert.equal(modelCompatibility(desktop.models?.[model.id] ?? {}, model.id, sdkPackage)?.supportsThinkingBlockBinding, expected, upstreamModelId)
+    assert.deepEqual((await catalog(actor)).models[0]?.compatibility,
+      expected === undefined ? undefined : { supportsThinkingBlockBinding: expected }, upstreamModelId)
+  }
+  const notAnthropic = { ...fixtureModel("OpenAI fixture"), upstreamModelId: "claude-fable-5-2" }
+  const { catalog } = fixture(notAnthropic.id, [provider("litellm", "@ai-sdk/openai-compatible", [notAnthropic])])
+  assert.equal((await catalog(actor)).models[0]?.compatibility, undefined)
 })
 
 test("Gemini execution requires a current grant in the requesting member's organization", async () => {

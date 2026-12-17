@@ -39,6 +39,9 @@ async function fixture(t, catalog) {
           const [status, body] = catalog()
           return json(status, body)
         }
+        case "/v1/internal/cloud-chats/agent/manifest":
+          assert.equal(request.method, "GET")
+          return json(503, { error: "cloud_agent_tools_unavailable", retryable: true })
         case "/v1/internal/cloud-chats/computers":
           return json(200, { computers: [] })
         case "/v1/internal/cloud-chats/changed":

@@ -20,7 +20,7 @@ function request(input: unknown = body, path = "/chat/completions") {
       "x-goog-api-key": "fixture-input-google-key",
       "x-goog-user-project": "fixture-input-project",
       "anthropic-version": "fixture-input-version",
-      "anthropic-beta": "fixture-input-beta",
+      "anthropic-beta": "interleaved-thinking-2025-05-14,thinking-binding-controls-2026-08-01",
       "x-forwarded-host": "example.invalid",
     },
     body: JSON.stringify(input),
@@ -109,8 +109,10 @@ for (const route of [
         assert.equal(headers.get("authorization"), anthropic ? null : "Bearer fixture-member-key")
         assert.equal(headers.get("x-api-key"), anthropic ? "fixture-member-key" : null)
         assert.equal(headers.get("anthropic-version"), anthropic ? "2023-06-01" : null)
-        assert.equal(headers.get("anthropic-beta"), null)
-        assert.equal(headers.get("x-forwarded-host"), null)
+        assert.equal(headers.get("anthropic-beta"), anthropic ? input.headers.get("anthropic-beta") : null)
+        for (const name of ["cookie", "x-openwork-chat-owner", "x-goog-api-key", "x-goog-user-project", "x-forwarded-host"]) {
+          assert.equal(headers.get(name), null)
+        }
         assert.deepEqual(JSON.parse(String(init?.body)), { ...outgoing, model: "canonical-alias" })
         return new Response(frame, { headers: { "Content-Type": "text/event-stream; charset=utf-8" } })
       },

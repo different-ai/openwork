@@ -6,6 +6,7 @@ import { DenApiError, resolveDenBaseUrls } from "./den";
 import { createOpencodeClient } from "@opencode-ai/sdk/v2/client";
 import { PLUGIN_AGENT_PREFIX, PLUGIN_AGENT_RPC } from "@openwork/types/plugin-agents";
 import { readAgentForm, type AgentForm } from "@openwork/types/agent-form";
+import { MCP_APP_LAUNCH_TOOL_NAME, parseMcpAppResourceUri } from "@openwork/types/mcp-app";
 import type {
   Agent,
   ApiError,
@@ -388,6 +389,7 @@ export type V2EventTranslationState = {
   terminalBySession: Map<string, V2EventPosition>;
   unknownTypes: Set<string>;
   taskSessions: TaskSessionAssociations;
+  cloudChat: boolean;
 };
 
 type TaskSessionAssociations = {
@@ -857,12 +859,48 @@ export function codeModeConnectionParts(part: ToolPart): ToolPart[] {
   });
 }
 
+function cloudArtifactLaunch(metadata: Record<string, unknown>) {
+  const launch = readRecord(metadata, "openwork/mcpApp");
+  const resourceUri = readString(launch, "resourceUri");
+  const artifact = resourceUri && parseMcpAppResourceUri(resourceUri);
+  const input = readRecord(readRecord(launch, "arguments"), "input");
+  if (!launch || !artifact || !resourceUri || launch.connectionId !== artifact.appId || launch.toolName !== MCP_APP_LAUNCH_TOOL_NAME || !input) return null;
+  return { connectionId: artifact.appId, resourceUri, toolName: MCP_APP_LAUNCH_TOOL_NAME, arguments: { input } };
+}
+
+function completedV2ToolState(
+  tool: string,
+  state: Record<string, unknown>,
+  fields: { input: Record<string, unknown>; title: string; metadata: Record<string, unknown>; time: { start: number; end: number } },
+  cloudChat: boolean,
+): Extract<ToolPart["state"], { status: "completed" | "error" }> {
+  const output = toolOutput(state.content, state.result);
+  const { metadata, input, time } = fields;
+  if (cloudChat && /^(?:create_app|update_app|execute_capability)$/.test(tool)) {
+    const result = readRecord(state, "result");
+    if (state.isError === true || metadata.isError === true || result?.isError === true) {
+      const message = toolOutput(state.content ?? result?.content, state.error ?? result?.error) || output;
+      return { status: "error", input, metadata, time, error: message || "The OpenWork tool reported an error." };
+    }
+    const launch = cloudArtifactLaunch(metadata);
+    if (launch) return {
+      ...fields, status: "completed", output,
+      metadata: { ...metadata, openworkMcpResult: {
+        content: [{ type: "text", text: output }],
+        _meta: { "openwork/mcpApp": launch, "openwork/cloudArtifact": true },
+      } },
+    };
+  }
+  return { ...fields, status: "completed", output };
+}
+
 function mapV2ToolPart(
   value: Record<string, unknown>,
   messageID: string,
   sessionID: string,
   messageCreated: number,
   taskSessions: TaskSessionAssociations,
+  cloudChat: boolean,
 ): ToolPart | null {
   const callID = readString(value, "callID") ?? readString(value, "id");
   const sourceTool = readString(value, "tool") ?? readString(value, "name");
@@ -906,18 +944,10 @@ function mapV2ToolPart(
     return { ...base, state: { status, input, title, metadata, time: { start } } };
   }
   if (status === "completed") {
-    return {
-      ...base,
-      state: {
-        status,
-        input,
-        output: toolOutput(state.content, state.result),
-        ...toolAttachments(state.content, callID, messageID, sessionID),
-        title,
-        metadata,
-        time: { start, end },
-      },
-    };
+    const completed = completedV2ToolState(sourceTool, state, { input, title, metadata, time: { start, end } }, cloudChat);
+    return { ...base, state: completed.status === "completed"
+      ? { ...completed, ...toolAttachments(state.content, callID, messageID, sessionID) }
+      : completed };
   }
   if (status === "error") {
     return {
@@ -940,6 +970,7 @@ function mapV2MessageParts(
   sessionID: string,
   messageCreated: number,
   taskSessions: TaskSessionAssociations,
+  cloudChat: boolean,
 ): Part[] {
   if (Array.isArray(value.content)) {
     const ordinals = { text: 0, reasoning: 0 };
@@ -966,7 +997,7 @@ function mapV2MessageParts(
         }];
       }
       if (readString(entry, "type") === "tool") {
-        const part = mapV2ToolPart(entry, messageID, sessionID, messageCreated, taskSessions);
+        const part = mapV2ToolPart(entry, messageID, sessionID, messageCreated, taskSessions, cloudChat);
         return part ? [part, ...codeModeConnectionParts(part)] : [];
       }
       return [];
@@ -1152,7 +1183,7 @@ function mapV2Message(
   const shell = mapV2ShellMessage(value, id, resolvedSessionID, created, completed);
   if (shell) return shell;
   const role = messageRole(value);
-  const nativeParts = mapV2MessageParts(value, id, resolvedSessionID, created, taskSessions);
+  const nativeParts = mapV2MessageParts(value, id, resolvedSessionID, created, taskSessions, cloudChat);
   const userFiles = role === "user" && cloudChat ? mapV2CloudUserFiles(value, id, resolvedSessionID) : [];
   const parts = role === "user" ? nativeParts.flatMap(mapV2UserPart) : nativeParts;
   const blank = userFiles.length > 0 && nativeParts.every((part) => part.type === "text" && !part.text.trim());
@@ -1586,24 +1617,25 @@ function completedToolPart(
   properties: Record<string, unknown>,
   end: number,
   taskSessions: TaskSessionAssociations,
+  cloudChat: boolean,
 ): ToolPart {
+  const tool = compatibleToolName(stream.tool);
+  const completed = completedV2ToolState(stream.tool, properties, {
+    input: stream.input, title: tool,
+    metadata: toolMetadata(stream.tool, stream.metadata, stream.sessionID, stream.messageID, stream.callID, taskSessions),
+    time: { start: stream.start ?? end, end },
+  }, cloudChat);
   return {
     id: stream.partID,
     messageID: stream.messageID,
     sessionID: stream.sessionID,
     type: "tool",
     callID: stream.callID,
-    tool: compatibleToolName(stream.tool),
+    tool,
     ...toolPartMetadata(stream.tool),
-    state: {
-      status: "completed",
-      input: stream.input,
-      output: toolOutput(properties.content, properties.result),
-      ...toolAttachments(properties.content, stream.callID, stream.messageID, stream.sessionID),
-      title: compatibleToolName(stream.tool),
-      metadata: toolMetadata(stream.tool, stream.metadata, stream.sessionID, stream.messageID, stream.callID, taskSessions),
-      time: { start: stream.start ?? end, end },
-    },
+    state: completed.status === "completed"
+      ? { ...completed, ...toolAttachments(properties.content, stream.callID, stream.messageID, stream.sessionID) }
+      : completed,
   };
 }
 
@@ -1678,8 +1710,9 @@ function clearV2SessionTranslation(state: V2EventTranslationState, sessionID: st
   state.executionBySession.delete(sessionID);
 }
 
-export function createV2EventTranslationState(): V2EventTranslationState {
+export function createV2EventTranslationState(cloudChat = false): V2EventTranslationState {
   return {
+    cloudChat,
     streams: new Map(),
     tools: new Map(),
     latestStreamKeyBySession: new Map(),
@@ -2104,7 +2137,7 @@ export function translateV2Event(
     }
     updateToolStreamMetadata(stream, properties);
     if (stream.tool === "execute") writeLiveSteps(state.taskSessions.scope, stream, null);
-    const part = completedToolPart(stream, properties, toolEventTimestamp(value, properties), state.taskSessions);
+    const part = completedToolPart(stream, properties, toolEventTimestamp(value, properties), state.taskSessions, state.cloudChat);
     state.tools.set(toolStreamKey(stream.sessionID, stream.callID), null);
     clearV2SessionTranslation(state, stream.sessionID);
     return [
@@ -2236,10 +2269,11 @@ function translateV2Events(
   onCatalogChanged?: (directory: string | undefined, reason?: "native") => void,
   verifyBudgetReceipt?: (sessionID: string, error: unknown, signal?: AbortSignal) => Promise<void>,
   durableInbox = false,
+  cloudChat = false,
 ): AsyncGenerator<OpencodeEvent> {
   const reader = response.body?.getReader();
   const decoder = new TextDecoder();
-  const state = { ...createV2EventTranslationState(), taskSessions };
+  const state = { ...createV2EventTranslationState(cloudChat), taskSessions };
   const discoveredForks = new Set<string>();
   const lookups = new Map<string, AbortController>();
   const discoveries: Session[] = [];
@@ -2253,7 +2287,7 @@ function translateV2Events(
     if (stopped) return;
     stopped = true;
     signal?.removeEventListener("abort", stop);
-    const { taskSessions: _taskSessions, ...transient } = state;
+    const { taskSessions: _taskSessions, cloudChat: _cloudChat, ...transient } = state;
     for (const collection of Object.values(transient)) collection.clear();
     discoveredForks.clear();
     for (const lookup of lookups.values()) lookup.abort();
@@ -3662,7 +3696,7 @@ export function createClientV2(
           stream: translateV2Events(response, options?.signal, async (sessionID, signal) => {
             const result = await request("GET", `/api/session/${encodeURIComponent(sessionID)}`, undefined, signal);
             return result.response.ok ? mapV2Session(result.payload, undefined) : null;
-          }, taskSessions, directory, (eventDirectory, reason) => dispatchProviderCatalogChanged({ baseUrl, directory: eventDirectory ?? directory, ...(reason ? { reason } : {}) }), verifyBudgetReceipt, durableInbox),
+          }, taskSessions, directory, (eventDirectory, reason) => dispatchProviderCatalogChanged({ baseUrl, directory: eventDirectory ?? directory, ...(reason ? { reason } : {}) }), verifyBudgetReceipt, durableInbox, cloudEngine),
         };
       },
     },

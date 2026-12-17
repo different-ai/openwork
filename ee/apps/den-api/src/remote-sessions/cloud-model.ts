@@ -85,11 +85,13 @@ export function createCloudChatModelProxy({ modelId, access, fetchGateway }: {
       ? { "x-api-key": granted.apiKey, "anthropic-version": "2023-06-01" }
       : google ? { "x-goog-api-key": granted.apiKey }
       : { authorization: `Bearer ${granted.apiKey}` }
+    const anthropicBeta = route.protocol === "anthropic" ? request.headers.get("anthropic-beta") : null
     try {
       const response = await fetchGateway(endpoint, {
         method: "POST",
         headers: {
           ...credentialHeaders,
+          ...(anthropicBeta !== null ? { "anthropic-beta": anthropicBeta } : {}),
           "content-type": "application/json",
           accept: "text/event-stream, application/json",
         },

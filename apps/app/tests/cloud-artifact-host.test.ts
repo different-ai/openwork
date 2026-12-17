@@ -22,6 +22,9 @@ test("Cloud artifact actions stay with the resolved viewer, document and live la
   for (const invalid of [{ ...launch, connectionId: second }, { ...launch, toolName: "storage_write" }]) {
     expect((await client.resolveMcpApp(workspaceId, "fixture_open_app", invalid, context)).app).toBeNull()
   }
+  const { app: preview } = await client.resolveMcpApp(workspaceId, "fixture_open_app", launch, { ...context, readOnly: true })
+  expect(preview?.resourceUri).toBe(resourceUri)
+  expect(preview?.launchId).toBeUndefined()
   const { app } = await client.resolveMcpApp(workspaceId, "fixture_open_app", launch, context)
   if (!app?.launchId) throw new Error("Missing interactive launch")
   const actions = createMcpAppActions({ ...endpoint, ...context }, app)

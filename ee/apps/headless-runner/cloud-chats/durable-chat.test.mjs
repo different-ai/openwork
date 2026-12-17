@@ -21,11 +21,18 @@ const userContext = "User fixture context"
 const callbackPrefix = "/v1/internal/cloud-chats/"
 const cellToken = "fixture-cell-token"
 const denToken = "fixture-den-token"
+const appLaunch = { connectionId: "fixture_artifact", toolName: "open_app", resourceUri: "ui://fixture/app", arguments: { input: {} } }
+const publishedTool = { name: "create_app", title: "Create an artifact", description: "Publish a fixture artifact.", effect: "write",
+  inputSchema: { type: "object", required: ["title"], properties: { title: { type: "string" } }, additionalProperties: false } }
 
-function reply(request) {
+function reply(request, callTool) {
   const event = (delta, finish_reason = null) => `data: ${JSON.stringify({ id: "completion", object: "chat.completion.chunk",
     model: request.model, created: 1, choices: [{ index: 0, delta, finish_reason }] })}\n\n`
-  return [event({ role: "assistant" }) + event({ content: "Fixture reply" }), event({}, "stop") + "data: [DONE]\n\n"]
+  const first = event({ role: "assistant" })
+  if (callTool) return [first + event({ tool_calls: [{ index: 0, id: "call_fixture_artifact", type: "function",
+    function: { name: publishedTool.name, arguments: JSON.stringify({ title: "A fixture calculator" }) },
+  }] }), event({}, "tool_calls") + "data: [DONE]\n\n"]
+  return [first + event({ content: "Fixture reply" }), event({}, "stop") + "data: [DONE]\n\n"]
 }
 
 async function publicJSON(response) {
@@ -36,7 +43,7 @@ async function publicJSON(response) {
 }
 
 test("cold managed chat returns partial replies and keeps private context off public views across restart", {
-  skip: !process.env.WORKERD_BIN || !process.env.NODE_PATH, timeout: 90_000,
+  skip: !process.env.WORKERD_BIN || !process.env.NODE_PATH, timeout: 105_000,
 }, async t => {
   const root = await mkdtemp(join(tmpdir(), "ow-durable-chat-"))
   const disk = join(root, "disk")
@@ -47,13 +54,21 @@ test("cold managed chat returns partial replies and keeps private context off pu
   let error
   const callbacks = []
   const modelRequests = []
+  const contextHeaders = []
+  const agentCalls = []
+  let manifestAvailable = false
+  let ownerManifestAt
+  let invokeArtifact = false
   const finishReply = Promise.withResolvers()
   const den = createServer(async (request, response) => {
     try {
       assert.equal(request.headers.authorization, `Bearer ${denToken}`)
-      assert.match(request.headers["x-openwork-chat-owner"], /^org_fixture:usr_(fixture|other|empty)$/)
-      assert.ok(request.url.startsWith(callbackPrefix))
-      const route = request.url.slice(callbackPrefix.length)
+      const directModel = request.url === "/fixture-model/chat/completions"
+      if (!directModel) {
+        assert.match(request.headers["x-openwork-chat-owner"], /^org_fixture:usr_(fixture|other|empty)$/)
+        assert.ok(request.url.startsWith(callbackPrefix))
+      }
+      const route = directModel ? "chat/completions" : request.url.slice(callbackPrefix.length)
       callbacks.push(route)
       if (route === "catalog") {
         if (request.headers["x-openwork-chat-owner"] === "org_fixture:usr_empty") {
@@ -67,7 +82,23 @@ test("cold managed chat returns partial replies and keeps private context off pu
         }
       } else if (route === "computers") {
         response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ computers: [] }))
+      } else if (route === "agent/manifest") {
+        assert.equal(request.method, "GET")
+        if (request.headers["x-openwork-chat-owner"] === owner) ownerManifestAt = Date.now()
+        const status = manifestAvailable ? 200 : 503
+        const data = manifestAvailable ? { version: `sha256:${"1".repeat(64)}`, tools: [publishedTool] }
+          : { error: "cloud_agent_tools_unavailable", retryable: true }
+        response.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(data))
+      } else if (route === "agent/call") {
+        assert.equal(request.method, "POST")
+        const chunks = []
+        for await (const chunk of request) chunks.push(chunk)
+        agentCalls.push(JSON.parse(Buffer.concat(chunks).toString("utf8")))
+        response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ text: "Fixture artifact published",
+          meta: { "openwork/mcpApp": appLaunch },
+        }))
       } else if (route === "context") {
+        contextHeaders.push(request.headers["x-openwork-chat-agent-tools"])
         if (redirectContext) response.writeHead(302, { location: `${callbackPrefix}unexpected` }).end()
         else response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ context: serverContext }))
       } else if (route === "changed") {
@@ -78,7 +109,9 @@ test("cold managed chat returns partial replies and keeps private context off pu
         for await (const chunk of request) chunks.push(chunk)
         const body = JSON.parse(Buffer.concat(chunks).toString("utf8"))
         modelRequests.push(body)
-        const [partial, end] = reply(body)
+        const callTool = invokeArtifact
+        invokeArtifact = false
+        const [partial, end] = reply(body, callTool)
         response.writeHead(200, { "content-type": "text/event-stream" }).write(partial)
         await finishReply.promise
         response.end(end)
@@ -112,11 +145,13 @@ test("cold managed chat returns partial replies and keeps private context off pu
     "--bundle", "--conditions=workerd,browser", "--main-fields=module,main", "--platform=node", "--format=esm",
     "--external:cloudflare:*", `--outfile=${indexPath}`], { discard: true })
   const config = join(root, "chat.capnp")
-  async function boot(catalogMode = "1") {
+  async function boot(catalogMode = "1", directModel = false) {
     await writeConfig(config, renderConfig({ kind: "standalone", outbound: "127.0.0.1/32", bundle: {
       name: "durable-chat-test", main: "index.js", compatibility_date: "2026-09-24",
       vars: { OPENWORK_CHAT_CATALOG: catalogMode, OPENWORK_CHAT_CELL_TOKEN: cellToken, OPENWORK_CHAT_DEN_TOKEN: denToken,
-        OPENWORK_CHAT_DEN_URL: `http://127.0.0.1:${den.address().port}`, OPENWORK_CHAT_MODEL_ID: "gwm_fixture_deployment_default" },
+        OPENWORK_CHAT_DEN_URL: `http://127.0.0.1:${den.address().port}`, OPENWORK_CHAT_MODEL_ID: "gwm_fixture_deployment_default",
+        ...(directModel ? { OPENWORK_CHAT_MODEL_URL: `http://127.0.0.1:${den.address().port}/fixture-model`, OPENWORK_CHAT_MODEL_KEY: denToken } : {}),
+      },
       durable_objects: { bindings: [{ name: "CHATS", class_name: "ChatCell" }] },
       migrations: [{ tag: "v1", new_sqlite_classes: ["ChatCell"] }],
     } }))
@@ -141,6 +176,7 @@ test("cold managed chat returns partial replies and keeps private context off pu
   const history = { ...create, id: "ses_historyFixture" }
   assert.equal((await publicJSON(await request("/api/session", history))).data.model.id, create.model.id)
   assert.ok(!callbacks.includes("catalog"))
+  assert.ok(callbacks.includes("agent/manifest"), "The manifest loads even with catalog mode off")
   await stop()
   request = await boot()
 
@@ -228,17 +264,27 @@ test("cold managed chat returns partial replies and keeps private context off pu
     redirectContext = false
     const { data: inbox } = await publicJSON(await request(`${sessionPath}/inbox`))
     assert.ok(!inbox.some(item => item.id === steer.id))
+    assert.deepEqual(contextHeaders, [undefined, undefined, undefined])
+    assert.ok(!modelRequests[0].tools?.some(tool => tool.function?.name === publishedTool.name))
+    assert.ok(ownerManifestAt, "The cell attempted a manifest read before starting the host")
+
   } finally {
     finishReply.resolve()
   }
-  async function transcript() {
+  async function untilObserved(check, why) {
     const until = Date.now() + 15_000
     for (;;) {
-      const { data } = await publicJSON(await request(`${sessionPath}/message`))
-      if (data.some(message => message.type === "idle" && message.outcome === "succeeded")) return data
-      assert.ok(Date.now() < until, error?.message ?? "Native turn did not complete")
+      const value = await check()
+      if (value) return value
+      assert.ok(Date.now() < until, error?.message ?? why)
       await delay(100)
     }
+  }
+  function transcript(turns = 1, path = sessionPath) {
+    return untilObserved(async () => {
+      const { data } = await publicJSON(await request(`${path}/message`))
+      return data.filter(message => message.type === "idle" && message.outcome === "succeeded").length >= turns && data
+    }, "Native turn did not complete")
   }
   const messages = await transcript()
   assert.equal(messages.filter(message => message.type === "user" && message.id === messageId).length, 1)
@@ -251,14 +297,62 @@ test("cold managed chat returns partial replies and keeps private context off pu
   await publicJSON(await request(`${sessionPath}/inbox`))
   assert.equal(callbacks.filter(route => route === "context").length, 3)
 
+  // A healthy manifest replaces the running host without replacing its sessions.
+  manifestAvailable = true
+  const previousManifests = callbacks.filter(route => route === "agent/manifest").length
+  await delay(Math.max(0, ownerManifestAt + 60_100 - Date.now()))
+  assert.equal((await publicJSON(await request(historyPath))).data.title, history.title)
+  assert.equal(callbacks.filter(route => route === "agent/manifest").length, previousManifests + 1)
+  await publicJSON(await request(`/binding/${sessionId}`, { computerId: null, revision: null, approval: "auto" }, owner, { method: "PUT" }))
+  invokeArtifact = true
+  await publicJSON(await request(`${sessionPath}/prompt`, { id: "msg_createArtifact", text: "Build the fixture calculator" }))
+  const approval = await untilObserved(async () => {
+    const { data } = await publicJSON(await request(`${sessionPath}/permission`))
+    return data.find(item => item.action === "openwork.cloud.agent_tool")
+  }, "The artifact write did not ask in Auto")
+  assert.equal(approval.metadata.description, "Create an artifact: A fixture calculator\nIt uses no connected tools.")
+  assert.equal(agentCalls.length, 0)
+  const allowed = await request(`${sessionPath}/permission/${approval.id}/reply`, { decision: "once" })
+  assert.equal(allowed.ok, true, await allowed.text())
+  const afterPublish = await transcript(2)
+  assert.ok(afterPublish.some(message => message.type === "user" && message.id === messageId))
+  assert.ok(modelRequests[1].tools.some(tool => tool.function?.name === publishedTool.name))
+  assert.equal(contextHeaders.at(-1), "1")
+  assert.equal(agentCalls.length, 1)
+  assert.deepEqual(agentCalls[0], { name: publishedTool.name, arguments: { title: "A fixture calculator" }, agent: "build",
+    idempotencyKey: agentCalls[0].idempotencyKey, approval: { requestId: approval.id, approvedAt: agentCalls[0].approval?.approvedAt },
+  })
+  assert.ok(Number.isFinite(Date.parse(agentCalls[0].approval.approvedAt)))
+  assert.match(agentCalls[0].idempotencyKey, /^[a-f0-9]{64}$/)
+  const artifactPart = afterPublish.flatMap(message => message.content ?? []).find(part =>
+    part.type === "tool" && part.name === publishedTool.name)
+  assert.equal(artifactPart?.state.status, "completed", JSON.stringify(artifactPart))
+  assert.deepEqual(artifactPart.state.metadata?.["openwork/mcpApp"], appLaunch)
+
   await stop()
   failCatalog = true
+  manifestAvailable = false
   request = await boot()
-  await transcript()
+  await transcript(2)
   assert.equal(failCatalog, false, "The restarted host tried the live catalog before recovering stored model IDs")
+  const sentCount = modelRequests.length
+  const contextCount = contextHeaders.length
   assert.equal((await publicJSON(await request(`${sessionPath}/prompt`, turn))).alreadyPresent, true)
-  await transcript()
-  assert.equal(modelRequests.length, 1)
-  assert.equal(callbacks.filter(route => route === "context").length, 3)
+  assert.equal(modelRequests.length, sentCount)
+  assert.equal(contextHeaders.length, contextCount)
+  await publicJSON(await request(`${sessionPath}/prompt`, { id: "msg_snapshot", text: "A turn using the saved manifest" }))
+  await transcript(3)
+  assert.equal(contextHeaders.at(-1), "1", "A failed manifest read used the previously saved tools")
+  assert.ok(modelRequests.at(-1).tools.some(tool => tool.function?.name === publishedTool.name))
+  assert.equal(agentCalls.length, 1)
+
+  await stop()
+  const catalogCount = callbacks.filter(route => route === "catalog").length
+  request = await boot("0", true)
+  await publicJSON(await request(`${historyPath}/prompt`, { id: "msg_directModel", text: "A turn using the direct model URL" }))
+  await transcript(1, historyPath)
+  assert.equal(contextHeaders.at(-1), "1")
+  assert.ok(modelRequests.at(-1).tools.some(tool => tool.function?.name === publishedTool.name))
+  assert.equal(callbacks.filter(route => route === "catalog").length, catalogCount)
   assert.ifError(error)
 })

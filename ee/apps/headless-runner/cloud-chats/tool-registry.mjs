@@ -110,7 +110,7 @@ export function createToolRegistry({ bindings, descriptors = [], providers = [],
       reason = "origin_blocked"
       if (!permittedOrigin(tool, scope)) throw new Error("This tool can't run from here.")
       reason = "agent_blocked"
-      if (agent === "plan" && tool.effect !== "read") throw new Error("Plan is read-only. Switch to Build to make changes or run commands.")
+      if (agent === "plan" && tool.effect !== "read") throw new Error(tool.planReadOnly ?? "Plan is read-only. Switch to Build to make changes or run commands.")
       reason = "unavailable"
       if (tool.available && tool.available(execution) !== true) throw new Error("That tool is not available in this chat.")
       signal.throwIfAborted()
@@ -199,8 +199,9 @@ export function createToolRegistry({ bindings, descriptors = [], providers = [],
     return result
   }
 
-  const registry = Object.freeze({ list, get, run })
-  for (const group of [descriptors, ...providers.map(provider => provider(registry))]) {
+  const registry = Object.freeze({ list, get, has: name => entries.has(name), run })
+  for (const provide of [() => descriptors, ...providers]) {
+    const group = provide(registry)
     for (const descriptor of group) {
       const tool = Object.freeze({ ...descriptor,
         ...(Array.isArray(descriptor.origins) ? { origins: Object.freeze([...descriptor.origins]) } : {}),

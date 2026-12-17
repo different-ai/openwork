@@ -16,6 +16,12 @@ function text(content) {
   return content.filter(part => part?.type === "text").map(part => part.text).join("")
 }
 
+export function testModelPrompt(content) {
+  return text(content)
+    .replace(/^You are a subagent spawned by another session\.\n/, "")
+    .replace(/\s*Current time \(UTC\): \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/, "")
+}
+
 function completion({ messages, tools }, extend) {
   const latestUser = messages.findLastIndex(message => message?.role === "user")
   const last = messages.at(-1)
@@ -31,7 +37,7 @@ function completion({ messages, tools }, extend) {
     return { delta: { content: text(last.content) }, finish: "stop" }
   }
 
-  const prompt = text(messages[latestUser]?.content).replace(/^You are a subagent spawned by another session\.\n/, "")
+  const prompt = testModelPrompt(messages[latestUser]?.content)
   const notice = [...text(last?.content).matchAll(/<background-result kind="subagent"[\s\S]*?<\/background-result>/g)].map(match => match[0])
   if (notice.length && last?.role !== "tool") return { delta: { content: [...new Set(notice)].join("\n") }, finish: "stop" }
   const slow = /^slow (\d{1,2}): ([\s\S]+)$/.exec(prompt)

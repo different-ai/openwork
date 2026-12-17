@@ -2,6 +2,7 @@ import { expect, test } from "bun:test"
 import type { DynamicToolUIPart } from "ai"
 import { skillDisplayName } from "../src/lib/build-in-tools"
 import { getCapabilityCallSentence } from "../src/lib/capability-call"
+import { getToolActivityLabel } from "../src/lib/tool-activity"
 
 function call(toolName: string, input: unknown): DynamicToolUIPart {
   return { type: "dynamic-tool", toolCallId: "c1", toolName, input, state: "output-available", output: "{}" }
@@ -129,6 +130,35 @@ test("OpenWork management capabilities format readable verbs instead of falling 
     past: "Remembered for personal agent",
     failure: "Couldn't remember for personal agent",
   })
+})
+
+test.each([
+  ["prepare_app", "Preparing", "Prepared", "Couldn't prepare"],
+  ["create_app", "Creating", "Created", "Couldn't create"],
+  ["update_app", "Updating", "Updated", "Couldn't update"],
+  ["read_app", "Reading", "Read", "Couldn't read"],
+])("%s shares artifact activity with Desktop in every state", (name, present, past, failure) => {
+  for (const title of [undefined, "  Team tracker  "]) {
+    const target = title ? "“Team tracker”" : "an artifact"
+    const done = call(name, { title, appId: "private-artifact-id" })
+    expect(getToolActivityLabel({ ...done, state: "input-available" })).toBe(`${present} ${target}`)
+    expect(getToolActivityLabel(done)).toBe(`${past} ${target}`)
+    expect(getToolActivityLabel({ ...done, state: "output-error", errorText: "Not available" })).toBe(`${failure} ${target}`)
+    expect(getCapabilityCallSentence(done)).toEqual(getCapabilityCallSentence({ ...done, toolName: `openwork-cloud_${name}` }))
+  }
+})
+
+test.each([
+  ["search_capabilities", "Searching your connections for “team tracker”", "Searched your connections for “team tracker”", "Couldn't search your connections"],
+  ["execute_capability", "Running an action for “team tracker”", "Ran an action for “team tracker”", "Couldn't run the action"],
+])("%s shares Desktop activity without showing an action identifier", (name, present, past, failure) => {
+  for (const title of [undefined, "Team tracker"]) {
+    const done = call(name, { title, query: "team tracker", name: "internal_fixture_identifier" })
+    expect(getToolActivityLabel({ ...done, state: "input-available" })).toBe(present)
+    expect(getToolActivityLabel(done)).toBe(past)
+    expect(getToolActivityLabel({ ...done, state: "output-error", errorText: "Not available" })).toBe(failure)
+    expect(getCapabilityCallSentence(done)).toEqual(getCapabilityCallSentence({ ...done, toolName: `openwork-cloud_${name}` }))
+  }
 })
 
 test("Cloud connector action rows report completed, denied, blocked and unconfirmed writes", () => {

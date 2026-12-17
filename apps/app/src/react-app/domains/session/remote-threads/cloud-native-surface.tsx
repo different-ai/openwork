@@ -7,7 +7,11 @@ import { TooltipProvider } from "@/components/ui/tooltip"
 import { cloudEngineFetchFor } from "@/react-app/kernel/cloud-engine"
 import { useCloudEngine } from "@/react-app/kernel/cloud-engine-registration"
 import { usePlatform } from "@/react-app/kernel/platform"
+import { PanelSessionProvider } from "@/react-app/kernel/panel-session-context"
+import { getSidePanelState, useUiStateStore } from "@/react-app/shell/ui-state-store"
 import { ArtifactPanel } from "../artifacts/artifact-panel"
+import { useActivePanelTab } from "../panel/panel-tab-store"
+import { SidePanel } from "../panel/side-panel"
 import type { OpenTarget } from "../artifacts/open-target"
 import { ConfirmCloudFiles } from "../chat/cloud-workspace-files"
 import { SessionHeaderComputerContent } from "../surface/composer/session-computer-header"
@@ -71,13 +75,22 @@ function ConnectedCloudSurface({ engine, sessionId, ...props }: CloudNativeSurfa
   const { surface, selection, busy, unavailable, fileReview, finishReview, folderDialog, mount } = useCloudSurfaceProps({ ...props, workspaceId, baseUrl, sessionId, client })
   const platform = usePlatform()
   const [openFile, setOpenFile] = useState<OpenTarget | null>(null)
+  const panelSessionForChat = useCallback((id: string) => JSON.stringify([props.scope, baseUrl, id]), [props.scope, baseUrl])
+  const panelSessionId = panelSessionForChat(sessionId)
+  const artifactTab = useActivePanelTab(panelSessionId)
+  const panel = useUiStateStore(state => getSidePanelState(state, panelSessionId))
+  const artifactOpen = panel === "panel" && artifactTab?.type === "mcp-app"
+  const closeArtifact = useCallback(() => useUiStateStore.getState().setSidePanelState(panelSessionId, null), [panelSessionId])
   const openTarget = useCallback((target: OpenTarget) => {
     if (target.kind === "url") platform.openLink(target.value)
-    else if (target.kind === "file") setOpenFile(target)
-  }, [platform])
+    else if (target.kind === "file") {
+      closeArtifact()
+      setOpenFile(target)
+    }
+  }, [platform, closeArtifact])
   return (
     <div className="flex h-full min-h-0 min-w-0">
-    <div ref={mount} className={openFile ? "hidden h-full min-h-0 min-w-0 flex-1 flex-col md:flex" : "flex h-full min-h-0 min-w-0 flex-1 flex-col"} data-cloud-native-surface={sessionId}>
+    <div ref={mount} className={openFile || artifactOpen ? "hidden h-full min-h-0 min-w-0 flex-1 flex-col md:flex" : "flex h-full min-h-0 min-w-0 flex-1 flex-col"} data-cloud-native-surface={sessionId}>
       <CloudFileRenderer.Provider value={CloudFileChip}>
         <SessionHeaderComputerContent>
           <CloudChatComputerPicker selection={selection} busy={busy} unreachable={unavailable} />
@@ -85,11 +98,18 @@ function ConnectedCloudSurface({ engine, sessionId, ...props }: CloudNativeSurfa
         {fileReview ? <ConfirmCloudFiles paths={fileReview.paths} close={() => finishReview(false)} send={() => finishReview(true)} /> : null}
         {folderDialog}
         <ReactSessionRuntime workspaceId={workspaceId} sessionId={sessionId} opencodeBaseUrl={baseUrl} openworkToken={token} onSessionUpdated={props.onSessionUpdated} />
-        <SessionSurface client={null} permissionScope="once" cloudRunModeControl={<CloudChatApprovalMenu selection={selection} />} workspaceId={workspaceId} workspaceRoot="" sessionId={sessionId}
-          opencodeBaseUrl={baseUrl} openworkToken={token} {...surface} {...interactions} onOpenTarget={openTarget} />
+        <PanelSessionProvider value={panelSessionForChat}>
+          <SessionSurface client={null} permissionScope="once" cloudRunModeControl={<CloudChatApprovalMenu selection={selection} />} workspaceId={workspaceId} workspaceRoot="" sessionId={sessionId}
+            opencodeBaseUrl={baseUrl} openworkToken={token} {...surface} {...interactions} onOpenTarget={openTarget} />
+        </PanelSessionProvider>
       </CloudFileRenderer.Provider>
     </div>
-    {openFile ? (
+    {artifactOpen ? (
+      <aside className="h-full min-h-0 w-full min-w-0 border-border md:w-1/2 md:max-w-[760px] md:border-s" aria-label="Artifact preview">
+        <SidePanel sessionId={panelSessionId} client={null} workspaceId={workspaceId} workspaceRoot=""
+          onClose={closeArtifact} emptyView="chooser" onShowEmptyChooser={closeArtifact} onOpenFiles={closeArtifact} />
+      </aside>
+    ) : openFile ? (
       <CloudFilePanel files={selection} target={openFile} workspaceId={workspaceId} sessionId={sessionId} onClose={() => setOpenFile(null)} />
     ) : null}
     </div>

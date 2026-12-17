@@ -4,24 +4,41 @@ import { PanelRightOpen } from "lucide-react";
 import { useMessageList } from "@/components/chat/message-list-provider";
 import { Button } from "@/components/ui/button";
 import { usePanelSessionFor } from "@/react-app/kernel/panel-session-context";
+import { useCloudArtifactHost } from "@/react-app/kernel/cloud-artifact-host";
+import { useHostedWebRuntime } from "@/react-app/kernel/hosted-web-runtime";
+import { cloudArtifactReference } from "@/components/chat/mcp-app-frame";
+import type { McpAppOrigin } from "@/components/chat/mcp-app-origin";
+import { useAppsIdentity } from "./use-apps";
 import { usePanelTabStore } from "../session/panel/panel-tab-store";
 import { useUiStateStore } from "@/react-app/shell/ui-state-store";
 import { appCreationRuns, appRead } from "./app-creation-progress";
 import { BuiltAppCatalogSync } from "./built-app-catalog-sync";
 import {
-  builtAppSummary,
+  builtAppPreview,
   isAppBuilderPart,
   latestBuiltAppParts,
 } from "./built-mcp-app-model";
 
 const LatestBuiltAppPartsContext = createContext<DynamicToolUIPart[]>([]);
+const CloudArtifactOriginContext = createContext<McpAppOrigin | null>(null);
+
+function HostedArtifactOrigin({ children }: { children: ReactNode }) {
+  const host = useCloudArtifactHost(useAppsIdentity());
+  const { readOnly } = useMessageList();
+  const origin = useMemo(() => host ? { ...host, sessionId: null, readOnly } : null, [host, readOnly]);
+  return <CloudArtifactOriginContext.Provider value={origin}>{children}</CloudArtifactOriginContext.Provider>;
+}
 
 export function BuiltAppChatPreview({ part, compact = false }: { part: DynamicToolUIPart; compact?: boolean }) {
   const { sessionId, mcpAppOrigin } = useMessageList();
   const panelSessionId = usePanelSessionFor(sessionId);
   const latestParts = useContext(LatestBuiltAppPartsContext);
-  const app = builtAppSummary(part);
+  const cloudOrigin = useContext(CloudArtifactOriginContext);
+  const app = builtAppPreview(part);
   if (!app) return null;
+  const currentPart = latestParts.find(candidate => builtAppPreview(candidate)?.appId === app.appId) ?? part;
+  const currentApp = builtAppPreview(currentPart) ?? app;
+  const origin = cloudArtifactReference(currentPart) ? cloudOrigin : mcpAppOrigin;
   return (
     <div
       className={compact ? "flex shrink-0 items-center" : "mt-2 flex items-center gap-2 text-sm"}
@@ -32,11 +49,9 @@ export function BuiltAppChatPreview({ part, compact = false }: { part: DynamicTo
         variant="ghost"
         size={compact ? "xs" : "sm"}
         aria-label="Open preview"
-        disabled={!mcpAppOrigin}
+        disabled={!origin}
         onClick={() => {
-          if (!mcpAppOrigin) return;
-          const currentPart = latestParts.find(candidate => builtAppSummary(candidate)?.appId === app.appId) ?? part;
-          const currentApp = builtAppSummary(currentPart) ?? app;
+          if (!origin) return;
           usePanelTabStore
             .getState()
             .openTab(panelSessionId, {
@@ -45,7 +60,7 @@ export function BuiltAppChatPreview({ part, compact = false }: { part: DynamicTo
               appId: app.appId,
               label: currentApp.title,
               part: currentPart,
-              origin: mcpAppOrigin,
+              origin,
             });
           useUiStateStore.getState().setSidePanelState(panelSessionId, "panel");
         }}
@@ -59,16 +74,17 @@ export function BuiltAppChatPreview({ part, compact = false }: { part: DynamicTo
 
 const autoOpened = new Set<string>();
 
-export function BuiltAppPreviewSync({
-  messages,
-  active,
-  children,
-}: {
-  messages: UIMessage[];
-  active: boolean;
-  children?: ReactNode;
-}) {
+type BuiltAppPreviewSyncProps = { messages: UIMessage[]; active: boolean; children?: ReactNode };
+
+export function BuiltAppPreviewSync(props: BuiltAppPreviewSyncProps) {
+  const runtime = useHostedWebRuntime();
+  const sync = <SyncBuiltAppPreviews {...props} />;
+  return runtime === "cloud" ? <HostedArtifactOrigin>{sync}</HostedArtifactOrigin> : sync;
+}
+
+function SyncBuiltAppPreviews({ messages, active, children }: BuiltAppPreviewSyncProps) {
   const { sessionId, mcpAppOrigin, readOnly } = useMessageList();
+  const cloudOrigin = useContext(CloudArtifactOriginContext);
   const panelSessionId = usePanelSessionFor(sessionId);
   const seen = useRef<Set<string> | null>(null);
   const pending = useRef(new Set<string>());
@@ -97,29 +113,30 @@ export function BuiltAppPreviewSync({
         if (
           active &&
           part.type === "dynamic-tool" &&
-          isAppBuilderPart(part) &&
+          (isAppBuilderPart(part) || (cloudOrigin && part.toolName === "execute_capability")) &&
           (part.state === "input-streaming" || part.state === "input-available")
         )
           pending.current.add(part.toolCallId);
       }
-    if (!mcpAppOrigin) return;
-    const parts = latestBuiltAppParts(messages);
+    if (!mcpAppOrigin && !cloudOrigin) return;
+    const parts = latestParts.filter(part => cloudArtifactReference(part) ? cloudOrigin : mcpAppOrigin);
     const previous = seen.current;
     const current = new Set(
       parts.map(
-        (part) => `${part.toolCallId}:${builtAppSummary(part)?.revisionId}`,
+        (part) => `${part.toolCallId}:${builtAppPreview(part)?.revisionId}`,
       ),
     );
     seen.current = new Set([...(previous ?? []), ...current]);
     const turnCalls = new Set(latestTurn.flatMap(message => message.parts.flatMap(part => part.type === "dynamic-tool" ? [part.toolCallId] : [])));
     for (const part of parts) {
-      const app = builtAppSummary(part);
-      if (!app) continue;
+      const app = builtAppPreview(part);
+      const origin = cloudArtifactReference(part) ? cloudOrigin : mcpAppOrigin;
+      if (!app || !origin) continue;
       const id = `mcp-app:${app.appId}`;
       const tab = usePanelTabStore
         .getState()
         .sessions[panelSessionId]?.tabs.find((tab) => tab.id === id);
-      const buildKey = `${sessionId}:${part.toolCallId}:${app.revisionId}`;
+      const buildKey = JSON.stringify([panelSessionId, part.toolCallId, app.revisionId]);
       const fresh =
         !autoOpened.has(buildKey) &&
         (((active || pending.current.has(part.toolCallId)) &&
@@ -139,7 +156,7 @@ export function BuiltAppPreviewSync({
             updating: updating.has(app.appId),
             label: app.title,
             part,
-            origin: mcpAppOrigin,
+            origin,
           });
         if (!fresh)
           usePanelTabStore.getState().selectTab(panelSessionId, activeTabId);
@@ -149,7 +166,7 @@ export function BuiltAppPreviewSync({
         }
       }
     }
-  }, [messages, mcpAppOrigin, readOnly, sessionId, panelSessionId, active]);
+  }, [messages, latestParts, mcpAppOrigin, cloudOrigin, readOnly, sessionId, panelSessionId, active]);
   return <LatestBuiltAppPartsContext.Provider value={latestParts}>
     {mcpAppOrigin ? <BuiltAppCatalogSync messages={messages} /> : null}
     {children}

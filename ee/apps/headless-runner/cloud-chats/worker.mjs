@@ -225,12 +225,12 @@ function selectedModel(value, env, catalog, creating = false) {
   return nativeModel(env, catalog, id)
 }
 
-async function currentCloudContext(env, owner) {
+async function currentCloudContext(env, owner, agentTools) {
   const headers = callbackHeaders(env, owner)
   if (!headers) throw new Error("Cloud chat context is not configured.")
   const endpoint = new URL("/v1/internal/cloud-chats/context", env.OPENWORK_CHAT_DEN_URL)
   const response = await fetch(endpoint, {
-    method: "GET", headers: { ...headers, accept: "application/json" },
+    method: "GET", headers: { ...headers, accept: "application/json", ...(agentTools ? { "x-openwork-chat-agent-tools": "1" } : {}) },
     redirect: "manual", signal: AbortSignal.timeout(8_000),
   })
   if (!response.ok) {
@@ -278,7 +278,9 @@ export class ChatCell {
     this.#chat = new DurableChat(ctx, env, {
       engineStorage: this.#queueAlarm.sdkStorage,
       settled: sessionId => {
-        if (sessionPattern.test(sessionId ?? "")) this.ctx.waitUntil(this.#drainSession(sessionId).catch(() => {}))
+        if (sessionPattern.test(sessionId ?? "")) {
+          this.ctx.waitUntil(this.#chat.hold(() => this.#drainSession(sessionId)).catch(() => {}))
+        }
       },
     })
   }
@@ -499,11 +501,14 @@ export class ChatCell {
   }
 
   async #turnMetadata(cell, { context, manifest }) {
-    const { catalog, owner } = cell
+    const { catalog, owner, hasAgentTools } = cell
     await this.#chat.ensureModels(cell)
-    const cloudContext = catalog ? await currentCloudContext(this.env, owner) : undefined
-    return context || cloudContext || manifest ? {
-      openworkPromptContext: context || undefined, openworkServerContext: cloudContext || undefined, openworkStoredFiles: manifest,
+    const agentTools = await hasAgentTools()
+    const cloudContext = catalog || agentTools ? await currentCloudContext(this.env, owner, agentTools) : undefined
+    const currentTime = cloudContext === undefined ? undefined : `Current time (UTC): ${new Date().toISOString()}`
+    const promptContext = [context, currentTime].filter(Boolean).join("\n")
+    return promptContext || cloudContext || manifest ? {
+      openworkPromptContext: promptContext || undefined, openworkServerContext: cloudContext || undefined, openworkStoredFiles: manifest,
     } : undefined
   }
 
@@ -739,8 +744,7 @@ export class ChatCell {
     const cursor = url.searchParams.get("cursor") ?? "0"
     if (route.kind === "live" && !liveCursorPattern.test(cursor)) return error(400, "invalid_query", "Invalid Cloud chat query.")
 
-    try {
-      const cell = await this.#chat.get(owner)
+    return this.#chat.use(owner, async cell => {
       if (!cell) return unauthorized()
       const { host, bindings, catalog, conversations, runs } = cell
       const { kind, sessionId, view } = route
@@ -870,14 +874,16 @@ export class ChatCell {
         return await this.#chat.serialize(sessionId, async () => publicNativeResponse(await this.#cancelInbox(cell, sessionId, route.messageId)))
       }
       return await publicNativeResponse(await forward(), catalog !== undefined ? view : undefined)
-    } catch (cause) {
-      return Number.isInteger(cause?.status) && cause.status >= 400 && cause.status < 500
-        ? error(cause.status, cause.code ?? "chat_request_refused", cause.message)
-        : unavailable()
-    }
+    }).catch(cause => Number.isInteger(cause?.status) && cause.status >= 400 && cause.status < 500
+      ? error(cause.status, cause.code ?? "chat_request_refused", cause.message)
+      : unavailable())
   }
 
-  async alarm() {
+  alarm() {
+    return this.#chat.hold(() => this.#processAlarm())
+  }
+
+  async #processAlarm() {
     const { queueDue, sdkDue } = await this.#queueAlarm.tick()
     const cell = await this.#chat.reopen()
     if (!cell) return

@@ -68,9 +68,50 @@ If the member doesn't have access to the deployment's default model, their chats
 
 Den logs the route, error code and organization ID, but no chat content. The cell retries loading the model list no more than once every 15 seconds and recovers without losing chats.
 
+## Tools shared with Desktop
+
+Cloud chats get OpenWork tools from the same server code as Desktop. Each tool is shared, covered by a Cloud tool, or excluded for a stated reason. A test fails if a tool has no classification. An asterisk stands for the ID of a saved Workflow view.
+
+| Tool | In Cloud chats | Why |
+| --- | --- | --- |
+| `search_capabilities` | Shared | Search finds artifact launch tools; connected accounts use the Cloud connector tools. |
+| `prepare_app` | Shared | Prepare a starter for building an artifact. |
+| `read_app` | Shared | Read an artifact's source before editing. |
+| `execute_capability` | Shared | Artifact launches only in this release; connected accounts use the Cloud connector tools. |
+| `create_app` | Shared | Create a private artifact from a chat. |
+| `update_app` | Shared | Save a new revision of an artifact from a chat. |
+| `list_skills`, `get_skill` | Covered by `cloud_skill_list`, `cloud_skill_get` | Cloud chats use their own Library tools to list and read skills. |
+| `create_skill` | Excluded | Creating skills from a Cloud chat is not available yet. |
+| `update_skill` | Excluded | Publishing new skill versions from a Cloud chat is not available yet. |
+| `execute_capability_script` | Excluded | Cloud chats do not run capability scripts that compose multiple actions. |
+| `harness_feedback` | Excluded | Reporting harness problems is outside the artifact tool bridge. |
+| `agent_remember`, `agent_note_progress`, `agent_update_self` | Excluded | Saving personal agent state requires an active personal agent run. |
+| `request_agent_connector_access` | Excluded | Requesting access on behalf of a personal agent requires that agent's run. |
+| `request_check` | Excluded | Extra background checks belong to the personal agent schedule. |
+| `list_mcp_events` | Excluded | This tool finds events for the hosted-thread watch system, which the Cloud chat bridge does not expose. |
+| `list_mcp_event_subscriptions` | Excluded | This tool lists watches bound to a hosted MCP thread, not a Cloud chat. |
+| `subscribe_mcp_event` | Excluded | This tool schedules follow-up turns in a hosted MCP thread, not a Cloud chat. |
+| `unsubscribe_mcp_event` | Excluded | This tool stops watches bound to a hosted MCP thread, not a Cloud chat. |
+| `connection_action`, `connection_action_intent` | Excluded | This tool is only called by the connection action card. |
+| `read_app_data` | Excluded | Reading stored artifact rows directly from the chat is not enabled in this release. |
+| `write_app_data` | Excluded | Changing stored artifact rows directly from the chat is not enabled in this release. |
+| `remote_session_targets`, `remote_session_stop`, `remote_session_create`, `remote_session_send`, `remote_session_read`, `remote_session_status`, `remote_session_answer`, `remote_session_attach`, `remote_session_list` | Excluded | Cloud chats can select a Computer for tool calls but do not control separate sessions. |
+| `render_workflow_artifact` | Excluded | This tool renders retained Workflow results rather than launching a built artifact. |
+| `read_artifact_view`, `save_artifact_view`, `activate_artifact_view_revision`, `retire_artifact_view` | Excluded | This tool manages legacy Workflow views, not artifacts built in Cloud chats. |
+| `render_artifact_*` | Excluded | This tool is generated for a saved Workflow view and renders its retained data. |
+| `preview_artifact_*` | Excluded | This tool is generated for a saved Workflow view to preview its draft revision. |
+| `run_artifact_*` | Excluded | This tool is generated for a live Workflow view and runs its Workflow. |
+
+**Known differences in this release:**
+- Connected-account reads and changes use the Cloud connector tools. `search_capabilities` finds existing artifacts and saved Workflows only.
+- Creating or updating an artifact always asks for approval first, and the card names what the artifact can use.
+- Make an artifact public from the Artifacts page. A public artifact cannot be updated from a Cloud chat.
+- An artifact made in a Cloud chat cannot load a tool without a click.
+- Creating skills from a Cloud chat is not available yet.
+
 ## Shared server behavior
 
-Desktop and Cloud share the OpenWork identity and working rules in `packages/types/src/openwork-agent-guidance.ts`. Den builds the current member's organization instructions, UTC clock, connection inventory and skill index on a new turn. The worker adds this to the system context for that turn only. User selections and attachment previews remain user input. Neither context field is displayed in the public transcript.
+Desktop and Cloud share the OpenWork identity and working rules in `packages/types/src/openwork-agent-guidance.ts`. Den builds the current member's organization instructions, UTC date, connection inventory and skill index on a new turn. The worker adds this to the system context for that turn only, and it stays identical within a day while those inventories are unchanged. The worker adds the exact UTC time to the user's turn, as Desktop keeps the time out of its system prompt. User selections and attachment previews remain user input. Neither context field is displayed in the public transcript.
 
 `DurableChat` in `ee/apps/headless-runner/cloud-chats/durable-chat.mjs` owns the OpenCode host lifecycle, serializes changes per session and reopens the same stores after a restart. The HTTP adapter does not own the conversation. Each message has an admission receipt and a separate dispatch marker. If a receipt survives without any native evidence, the server checks for pending questions, permissions, suspended work, inbox entries and transcript messages before releasing the chat. It never automatically resends a turn with an uncertain outcome.
 

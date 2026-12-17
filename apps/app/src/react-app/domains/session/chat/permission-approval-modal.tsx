@@ -325,6 +325,18 @@ function cloudComputerApproval(permission: PendingPermission) {
   };
 }
 
+function cloudAgentToolApproval(permission: PendingPermission) {
+  if (permission.permission !== "openwork.cloud.agent_tool") return null;
+  const name = permission.patterns.length === 1 ? permission.patterns[0] : null;
+  const action = name === "create_app" ? "Create an artifact" : name === "update_app" ? "Update an artifact" : null;
+  const title = action ? `${action}?` : "Allow this OpenWork request?";
+  const description = permission.metadata?.description;
+  if (typeof description !== "string" || !description.trim() || description.length >= 2000) {
+    return { title, message: "The full action isn’t available. Deny it and ask for a more specific request.", incomplete: true };
+  }
+  return { title, message: description, incomplete: false };
+}
+
 export function PermissionApprovalPanel(props: PermissionApprovalModalProps) {
   const local = "permission" in props ? props : null;
   const remote = "remotePermission" in props ? props : null;
@@ -342,9 +354,10 @@ export function PermissionApprovalPanel(props: PermissionApprovalModalProps) {
     ? connectorApprovalDescription(typeof metadata.description === "string" ? metadata.description : "",
       typeof metadata.command === "string" ? metadata.command : undefined, permission.patterns)
     : null;
-  const incomplete = connector?.incomplete || computerApproval?.incomplete;
+  const agentTool = onceOnly && permission ? cloudAgentToolApproval(permission) : null;
+  const incomplete = connector?.incomplete || computerApproval?.incomplete || agentTool?.incomplete;
   const titleId = useId();
-  const title = connector?.title ?? computerApproval?.title ?? (permission && presentation ? permissionTitle(permission, presentation.title) : remote?.remotePermission.title);
+  const title = connector?.title ?? computerApproval?.title ?? agentTool?.title ?? (permission && presentation ? permissionTitle(permission, presentation.title) : remote?.remotePermission.title);
   const Icon = incomplete ? Lock : connector?.external ? ShieldAlert : presentation?.isDoomLoop ? RefreshCcw : ShieldCheck;
   const disabled = props.busy || !(remote || local?.respondPermission);
   const respond = (decision: "once" | "reject") => {
@@ -387,7 +400,8 @@ export function PermissionApprovalPanel(props: PermissionApprovalModalProps) {
         {connector ? <>
           {incomplete ? <p>The full action isn’t available. Ask for a shorter or more specific request.</p> : null}
           <ApprovalRequestDetails details={connector.details} />
-        </> : <div>{computerApproval?.message ?? presentation?.message ?? remote?.remotePermission.detail}</div>}
+        </> : agentTool ? <p className="whitespace-pre-wrap wrap-anywhere">{agentTool.message}</p>
+          : <div>{computerApproval?.message ?? presentation?.message ?? remote?.remotePermission.detail}</div>}
               {local?.sourceTitle ? (
                 <div
                   data-permission-source="child-session"
@@ -428,7 +442,7 @@ export function PermissionApprovalPanel(props: PermissionApprovalModalProps) {
             ))}
           </dl>
         ) : null}
-        {presentation && !computerApproval && !connector ? (
+        {presentation && !computerApproval && !connector && !agentTool ? (
         <div className="border-t border-dls-border px-4 py-3">
           <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
             <div>

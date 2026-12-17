@@ -120,7 +120,7 @@ function computerDescriptors(bindings) {
 
 const assertionKey = ({ sessionID, source, action, resources }) => JSON.stringify([sessionID, source?.messageID, source?.id, action, resources])
 
-export function computerPlugin(bindings, runs, { descriptors = [], providers = [], resolveContext, assertApproval, audit, codeMode, delegation } = {}) {
+export function computerPlugin(bindings, runs, { descriptors = [], providers = [], resolveContext, assertApproval, audit, codeMode, delegation, inventory } = {}) {
   const inherited = resolveContext ?? (delegation
     ? context => delegation.executionContext(context.sessionID, { agent: context.agent, signal: context.signal })
     : undefined)
@@ -198,6 +198,7 @@ export function computerPlugin(bindings, runs, { descriptors = [], providers = [
         }
         registerRegistryTools(editor, registry)
       })
+      inventory?.(() => ctx.tool.list())
       return cleanup
     },
   })
