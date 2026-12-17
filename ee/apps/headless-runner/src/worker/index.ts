@@ -112,7 +112,7 @@ export class HeadlessCell {
   private inFlight = 0
 
   constructor(private readonly ctx: DurableObjectState, private readonly env: CellEnv) {
-    this.active = this.marker()?.state === "moved" ? null : new CellRuntime(ctx, env)
+    this.active = env.HEADLESS_STAGE_FLEET || this.marker()?.state === "moved" ? null : new CellRuntime(ctx, env)
   }
 
   private runtime() {
@@ -688,6 +688,20 @@ const router = new Hono<{ Bindings: CellEnv }>()
 router.use("*", async (c, next) => {
   await next()
   if (c.res.status !== 101) c.header("X-Robots-Tag", "noindex, nofollow, noarchive")
+})
+router.use("*", async (c, next) => {
+  if (!c.env.HEADLESS_STAGE_FLEET || c.req.path === "/health") return next()
+  if (c.req.path.startsWith("/cell-transfer/") && !new URL(c.req.url).search) return next()
+  if (c.req.method === "GET" && moveControl(c.req.path)?.action === "status") return next()
+  return c.json({ error: "migration_staging" }, 503)
+})
+router.get("/cell-transfer/v1/stage", (c) => {
+  const { token, peer } = moveSettings(c.env)
+  if (!c.env.HEADLESS_STAGE_FLEET || !token || peer) return c.json({ error: "not_found" }, 404)
+  if (!bearerMatches(c.req.header("authorization") ?? null, token)) return c.json({ error: "unauthorized" }, 401)
+  const { files } = configFor(c.env)
+  if (files.kind !== "s3") return c.json({ error: "invalid_storage" }, 409)
+  return c.json({ fleet: c.env.HEADLESS_STAGE_FLEET, bucket: files.bucket, endpoint: files.endpoint, region: files.region })
 })
 router.use("/cell-transfer/*", (c, next) => {
   const { token } = moveSettings(c.env)

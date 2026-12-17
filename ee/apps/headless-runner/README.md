@@ -485,3 +485,8 @@ HEADLESS_COMPUTER=freestyle FREESTYLE_API_KEY=… pnpm --filter @openwork-ee/hea
 ## Self-hosted workerd
 
 See [stage, migrate and activate a private fleet](../../../packages/docs/self-host/runner-workerd.mdx). Node remains the default.
+
+Run `pnpm test:self-host` in this package. Set `WORKERD_BIN` and `RUSTFS_BIN`
+to executable paths to include the two-node conversion and restart. The offline
+tests run without external executables. For the peer rehearsal set `CELLD_BIN`
+as well and run `pnpm worker:e2e:cell-move`. Use isolated test storage.

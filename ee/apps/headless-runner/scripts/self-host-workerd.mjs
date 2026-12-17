@@ -16,6 +16,7 @@ if (new URL(bucket).hostname === env.HEADLESS_S3_BUCKET) throw new Error("Use se
 if (env.CELL_TRANSFER_TOKEN && env.CELL_TRANSFER_TOKEN.length < 32) throw new Error("Invalid transfer token")
 const vars = Object.fromEntries(Object.entries(env).filter(([key]) => /^(HEADLESS_|CELL_MOVE_|CELL_TRANSFER_TOKEN$)/.test(key) && key !== "HEADLESS_DB_PATH" && key !== "HEADLESS_PORT").sort(([a], [b]) => a.localeCompare(b)))
 Object.assign(vars, {
+  HEADLESS_STAGE_FLEET: env.RUNNER_STAGE === "1" && !env.CELL_MOVE_PEER_URL ? bucket : "",
   HEADLESS_FILES: "s3",
   HEADLESS_S3_ENDPOINT: env.AWS_ENDPOINT_URL,
   HEADLESS_S3_REGION: env.AWS_REGION,
