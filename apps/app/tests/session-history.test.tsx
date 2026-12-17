@@ -285,6 +285,109 @@ describe("explicit navigation cancels saved-page recovery", () => {
       messageIds: ["saved-anchor"], page: { before, limit: 24, lineage: before ? [null, before] : [null] } });
   }
 
+  test("returning to the saved page keeps the anchor visible through delayed revalidation", async () => {
+    saveAnchor("middle");
+    const view = fixture();
+    await view.render();
+    await view.resolve(0, page(["before", "saved-anchor"], "middle", "older"));
+    await view.render("b");
+    await view.render("c");
+    await act(async () => { jest.advanceTimersByTime(2_001); });
+    await view.render("a");
+    expect(view.reads[3].window).toEqual({ limit: 24, before: "middle" });
+    expect(visibleIds(view)).toEqual(["before", "saved-anchor"]);
+    await act(async () => { jest.advanceTimersByTime(2_000); });
+    expect(visibleIds(view)).toEqual(["before", "saved-anchor"]);
+    await view.resolve(3, page(["corrected", "saved-anchor"], "middle", "older"));
+    expect(visibleIds(view)).toEqual(["corrected", "saved-anchor"]);
+    expect(view.pages.hasNewer).toBe(true);
+    expect(view.pages.pageForAnchor("saved-anchor")?.lineage).toEqual([null, "middle"]);
+  });
+
+  test("the first return to a page loaded by scrolling reuses only the matching saved window", async () => {
+    const view = fixture();
+    await view.render();
+    await view.resolve(0, page(["latest"], null, "middle"));
+    const older = await demand(view, "older");
+    await view.resolve(1, page(["before", "saved-anchor"], "middle", "older"));
+    await older.settled;
+    await view.render("b");
+    // Model gcTime: 0 for the unmounted pane independently of scheduler timing.
+    view.client.removeQueries({ type: "inactive", predicate: ({ queryKey }) => queryKey.at(-1) === "pages" });
+    saveAnchor("middle");
+    await view.render("a");
+    expect(view.reads[3].window).toEqual({ limit: 24, before: "middle" });
+    expect(visibleIds(view)).toEqual(["before", "saved-anchor"]);
+    expect(view.pages.hasNewer).toBe(true);
+    await view.resolve(3, page(["before", "saved-anchor", "after"], "middle", "older"));
+    expect(visibleIds(view)).toEqual(["before", "saved-anchor", "after"]);
+  });
+
+  test("revalidating a cached middle page cannot cancel an explicit jump to latest", async () => {
+    saveAnchor("middle");
+    const view = fixture();
+    await view.render();
+    await view.resolve(0, page(["saved-anchor"], "middle", "older"));
+    await view.render("b");
+    await act(async () => { jest.advanceTimersByTime(2_001); });
+    await view.render("a");
+    expect(visibleIds(view)).toEqual(["saved-anchor"]);
+    const jump = await demand(view, "latest");
+    expect(view.reads[3].window).toEqual({ limit: 24 });
+    await view.resolve(2, page(["saved-anchor", "update"], "middle", "older"));
+    expect(view.reads[3].signal.aborted).toBe(false);
+    await view.resolve(3, page(["latest"], null, "middle"));
+    await jump.settled;
+    expect(visibleIds(view)).toEqual(["latest"]);
+    expect(view.pages.hasNewer).toBe(false);
+  });
+
+  test("an old saved-page refresh cannot swallow a failed jump's retry", async () => {
+    saveAnchor("middle");
+    const view = fixture();
+    await view.render();
+    await view.resolve(0, page(["saved-anchor"], "middle", "older"));
+    await view.render("b");
+    await act(async () => { jest.advanceTimersByTime(2_001); });
+    await view.render("a");
+    const jump = await demand(view, "latest");
+    await view.resolve(2, page(["saved-anchor", "update"], "middle", "older"));
+    await act(async () => view.reads[3].reject(new Error("Offline")));
+    await jump.settled;
+    expect(view.pages.failed).toBe(true);
+    await act(async () => { void view.pages.retry(); });
+    expect(view.reads[4].window).toEqual({ limit: 24 });
+    await view.resolve(4, page(["latest"], null, "middle"));
+    expect(visibleIds(view)).toEqual(["latest"]);
+  });
+
+  test("denied revalidation cannot keep a cached reading page on screen", async () => {
+    saveAnchor("middle");
+    const view = fixture();
+    await view.render();
+    await view.resolve(0, page(["saved-anchor"], "middle", "older"));
+    await view.render("b");
+    await act(async () => { jest.advanceTimersByTime(2_001); });
+    await view.render("a");
+    expect(visibleIds(view)).toEqual(["saved-anchor"]);
+    await act(async () => view.reads[2].reject(Object.assign(new Error("Access denied"), { status: 403 })));
+    await settle();
+    expect(view.openingError?.message).toBe("Access denied");
+    expect(visibleIds(view)).toEqual([]);
+  });
+
+  test("a different credential cannot preview the same thread and cursor", async () => {
+    saveAnchor("middle");
+    const view = fixture();
+    await view.render("a", "first");
+    await view.resolve(0, page(["saved-anchor"], "middle", "older"));
+    await view.render("b");
+    await view.render("a", "replacement");
+    expect(visibleIds(view)).toEqual([]);
+    await view.resolve(2, page(["from-other-runtime"], "middle", null));
+    expect(visibleIds(view)).toEqual(["from-other-runtime"]);
+  });
+
   test.each(["scrollToBottom", "jumpToLatest"])("%s does not restart an abandoned older anchor after latest replaces its IDs", async (action) => {
     saveAnchor("middle");
     const view = fixture(true);

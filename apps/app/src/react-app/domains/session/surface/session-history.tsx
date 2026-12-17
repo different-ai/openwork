@@ -337,6 +337,28 @@ export function useSessionPrefetchIntent(intent: boolean, prefetch: () => void |
   return () => { committed.current = true; };
 }
 
+type CachedPage = { snapshot?: OpenworkSessionHistory; messages: UIMessage[] };
+
+function cachedReadingPage(client: QueryClient, input: OpeningHistoryInput, saved: SessionScrollState,
+  latestKey: readonly unknown[], opening: CachedPage | undefined) {
+  const page = saved.geometry?.page;
+  if (input.ignoreCached || saved.mode !== "manual" || !saved.anchor || !page?.before
+    || saved.geometry?.owner !== input.owner || client.getQueryState(input.snapshotQueryKey)?.isInvalidated
+    || input.metadataQueryKey && client.getQueryData<OpenworkSessionHistory["session"]>(input.metadataQueryKey)?.revert) return null;
+  const read = client.getQueryState<CachedPage>([...latestKey, "page-read", page.before, page.limit]);
+  const cached = opening ?? (read?.status === "success" && !read.isInvalidated ? read.data : undefined);
+  const snapshot = cached?.snapshot;
+  if (!snapshot || snapshot.session.id !== input.sessionId || snapshot.session.revert || snapshot.pagination?.before !== page.before
+    || snapshot.pagination.limit !== page.limit || snapshot.pagination.nextCursor === page.before) return null;
+  const anchor = saved.anchor.messageId;
+  return cached.messages.some(({ id }) => id === anchor || `${id}:steps` === anchor) ? snapshot : null;
+}
+
+function unavailableHistory(error: Error | null) {
+  return error && typeof error === "object" && ("code" in error && error.code === "session_not_found"
+    || "status" in error && (error.status === 401 || error.status === 403 || error.status === 404));
+}
+
 export function useOpeningSessionHistory(input: OpeningHistoryInput & {
   transcriptQueryKey?: readonly unknown[];
   readLatest?: (signal: AbortSignal, options?: { desktopTransport: "main" }) => Promise<Pick<OpenworkSessionHistory, "session" | "messages">>;
@@ -350,11 +372,14 @@ export function useOpeningSessionHistory(input: OpeningHistoryInput & {
   const options = openingSessionHistoryOptions(input, saved, client);
   const query = useQuery({ ...options, enabled: !hasFullSnapshot });
   const credential = options.queryKey[2];
-  const openingRead = client.getQueryData<{ snapshot?: OpenworkSessionHistory }>([
-    "react-session-latest", ...input.snapshotQueryKey, input.owner, credential, "opening-read", openingHistoryWindow(saved),
-  ]);
-  const openingSnapshot = !query.isFetching && openingRead?.snapshot === query.data?.snapshot ? query.data?.snapshot ?? null : null;
   const latestKey = useMemo(() => ["react-session-latest", ...input.snapshotQueryKey, input.owner, credential], [input.owner, input.sessionId, credential]);
+  const openingRead = client.getQueryState<CachedPage>([...latestKey, "opening-read", openingHistoryWindow(saved)]);
+  const unavailable = unavailableHistory(query.error ?? openingRead?.error ?? null);
+  const matching = openingRead?.data?.snapshot === query.data?.snapshot ? openingRead?.data : undefined;
+  const canPreview = query.isFetching && !openingRead?.error && !openingRead?.isInvalidated
+    && !client.getQueryState(options.queryKey)?.isInvalidated;
+  const openingSnapshot = canPreview ? cachedReadingPage(client, input, saved, latestKey, matching)
+    : query.isFetching || unavailable ? null : matching?.snapshot ?? null;
   const entry = useMemo<{
     warm: boolean;
     fullRead: { baseline: UIMessage[]; updateCount: number } | null;
@@ -556,7 +581,7 @@ export function useOpeningSessionHistory(input: OpeningHistoryInput & {
     if (snapshot.session.id !== input.sessionId) throw new Error("Conversation history belongs to another session.");
     await action(snapshot);
   }, [client, credential, entry, ensureFullSnapshot, fullReader, input.owner, input.sessionId]);
-  const paginated = Boolean(query.data?.snapshot?.pagination);
+  const paginated = Boolean(openingSnapshot?.pagination || pages.snapshot?.pagination || query.data?.snapshot?.pagination);
   const needsRevertHistory = Boolean((pages.snapshot ?? query.data?.snapshot)?.session.revert) && !pages.complete;
   const [backgroundOwner, setBackgroundOwner] = useState<typeof entry | null>(null);
   useEffect(() => {
@@ -570,7 +595,7 @@ export function useOpeningSessionHistory(input: OpeningHistoryInput & {
       if (second !== undefined) window.cancelAnimationFrame(second);
     };
   }, [entry, query.isSuccess, query.isFetching, hasFullSnapshot, paginated, needsRevertHistory]);
-  const snapshot = hasFullSnapshot ? null : pages.snapshot ?? openingSnapshot;
+  const snapshot = hasFullSnapshot || unavailable ? null : pages.snapshot ?? openingSnapshot;
   const limit = openingHistoryWindow(saved).limit;
   const recovery = useMemo(() => ({ attempted: false }), [client, hashKey(options.queryKey)]);
   const transitionError = query.error instanceof CancelledError || query.error?.name === "AbortError";
@@ -611,7 +636,7 @@ export function useOpeningSessionHistory(input: OpeningHistoryInput & {
     pages,
     complete: hasFullSnapshot || pages.complete,
     paginated,
-    pageMessages: !hasFullSnapshot && paginated ? needsRevertHistory ? EMPTY_HISTORY
+    pageMessages: !hasFullSnapshot && paginated ? needsRevertHistory || unavailable ? EMPTY_HISTORY
       : pages.messages ?? (snapshot ? snapshotToUIMessages(snapshot) : EMPTY_HISTORY) : undefined,
     ensureFullSnapshot,
     refreshFullSnapshot,
