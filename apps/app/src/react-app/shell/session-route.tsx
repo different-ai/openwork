@@ -1767,8 +1767,14 @@ export function SessionRoute() {
 
     autoOpenedUnavailableModelRef.current = selectedModelUnavailableKey;
     const targetSessionId = selectedSessionId;
-    if (!organizationRemovalConfirmed) {
+    const openPicker = () => {
+      const editor = document.activeElement;
+      if (desktopEarlyComposerEnabled && isElectronRuntime() && !targetSessionId
+        && editor?.matches("[data-composer-editor]") && editor.textContent?.trim()) return;
       window.dispatchEvent(new CustomEvent(openComposerModelPickerEvent, { detail: { sessionId: targetSessionId ?? undefined, focusAlternative: true } }));
+    };
+    if (!organizationRemovalConfirmed) {
+      openPicker();
       return;
     }
     const collections = useModelCollectionsStore.getState();
@@ -1784,13 +1790,13 @@ export function SessionRoute() {
     const replacement = previous ? closestAvailableModel(candidates, collections.favorites, collections.recent, previous,
       (option) => resolveModelAvailability(option).status === "available") : null;
     if (!replacement) {
-      window.dispatchEvent(new CustomEvent(openComposerModelPickerEvent, { detail: { sessionId: targetSessionId ?? undefined, focusAlternative: true } }));
+      openPicker();
       return;
     }
     if (targetSessionId) useSessionModelStore.getState().setModel(targetSessionId, replacement, null);
     else changeNewTaskModel(replacement, null);
     if (previous) useModelRecoveryStore.getState().record(recoveryChatKey, { previous, replacement });
-  }, [activityRouteActive, activeComposerModel, activeComposerTargetsSession, changeNewTaskModel, cloudProviderList, cloudProviderSyncReady, denAuth.isSignedIn, entitledModelOptions, entitledOrgDefaultModel, providerListQuery.data, organizationModelsEmpty, resolveModelAvailability, selectedModelUnavailableKey, selectedSessionId, workspaceDefault, organizationRemovalConfirmed, recoveryChatKey, modelPicker.actionOptions, rememberedModelTitles, modelRemovalConfirmation.assignedModels]);
+  }, [desktopEarlyComposerEnabled, activityRouteActive, activeComposerModel, activeComposerTargetsSession, changeNewTaskModel, cloudProviderList, cloudProviderSyncReady, denAuth.isSignedIn, entitledModelOptions, entitledOrgDefaultModel, providerListQuery.data, organizationModelsEmpty, resolveModelAvailability, selectedModelUnavailableKey, selectedSessionId, workspaceDefault, organizationRemovalConfirmed, recoveryChatKey, modelPicker.actionOptions, rememberedModelTitles, modelRemovalConfirmation.assignedModels]);
 
   const hasUsableModel = Boolean(activeComposerModel && !selectedModelUnavailable);
   const canCreateTask = Boolean(
