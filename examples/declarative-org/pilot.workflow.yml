@@ -1,0 +1,86 @@
+name: OpenWork pilot
+on:
+  pull_request:
+    branches: [main]
+    paths: [openwork/pilot.config.json, .github/workflows/openwork-pilot.yml]
+  push:
+    branches: [main]
+    paths: [openwork/pilot.config.json]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check the pilot scope and audience without credentials
+        run: |
+          jq -e '
+            .format == "openwork.config-blob" and .formatVersion == 1 and
+            .scope == ["members.teams", "connectors.mcp"] and
+            (.areas.members.teams.items | length == 1) and
+            (.areas.members.teams.items[0] | .key == "operations" and .spec.grantsOrganizationAdmin == false) and
+            (.areas.connectors.mcp.items | length == 1) and
+            (.areas.connectors.mcp.items[0] | .key == "runbooks" and
+              .spec.access == {orgWide:false, teams:[{"$ref":"members.teams/operations"}], members:[]} and
+              .spec.apiKey.env == "OPENWORK_IMPORT_RUNBOOKS_KEY")
+          ' openwork/pilot.config.json
+
+  deploy:
+    needs: check
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: openwork-pilot
+    concurrency: openwork-pilot
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Plan, apply and check the result
+        env:
+          DEN_API_URL: ${{ vars.DEN_API_URL }}
+          RUNBOOKS_URL: ${{ vars.RUNBOOKS_URL }}
+          OPENWORK_CONFIG_TOKEN: ${{ secrets.OPENWORK_CONFIG_TOKEN }}
+        run: |
+          set -euo pipefail
+          file=openwork/pilot.config.json
+          [[ "$DEN_API_URL" == https://* && "$RUNBOOKS_URL" == https://* ]]
+          jq -e --arg url "$RUNBOOKS_URL" \
+            '.areas.connectors.mcp.items[0].spec.url == $url' "$file" >/dev/null
+          api() {
+            curl -fsS --max-time 30 -H "x-api-key: $OPENWORK_CONFIG_TOKEN" \
+              -H 'Content-Type: application/json' "$@"
+          }
+          requests="${DEN_API_URL%/}/v1/config-blobs/change-requests"
+          id=$(jq -n --slurpfile blob "$file" --arg sha "$GITHUB_SHA" \
+            '{blob:$blob[0], mode:"merge", title:("Pilot " + $sha), autoApply:false}' |
+            api --data-binary @- "$requests" | jq -er '.changeRequest.id')
+          echo "Den change request: $id"
+          request="$requests/$id"
+          wait_for() {
+            for _ in {1..60}; do
+              detail=$(api "$request")
+              status=$(jq -er '.changeRequest.status' <<<"$detail")
+              if [[ "$status" == "$1" ]]; then return 0; fi
+              case "$1:$status" in
+                needs_review:uploaded|needs_review:analyzing|applied:queued|applied:applying) sleep 3 ;;
+                *) echo "Stopped at $status. Inspect Settings > Config."; return 1 ;;
+              esac
+            done
+            echo "Timed out. Check Den before retrying."
+            return 1
+          }
+          wait_for needs_review
+          approval=$(api "$request/plan" | jq -ec '
+            .plan | select(.mode == "merge" and .summary.blocking == 0 and
+              .summary.delete == 0 and .summary.skip == 0 and
+              (.planHash | type == "string" and length > 0)) | {planHash}
+          ')
+          api --data-binary "$approval" "$request/apply" >/dev/null
+          wait_for applied
+          jq -e '.report.counts | .failed == 0 and .not_reached == 0 and .skipped == 0' <<<"$detail"
