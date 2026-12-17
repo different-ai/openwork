@@ -21,6 +21,10 @@ export type ReadJsoncFileOptions = {
 
 const BOUNDED_READ_CHUNK_BYTES = 64 * 1024;
 
+function stripUtf8Bom(value: string): string {
+  return value.startsWith("\uFEFF") ? value.slice(1) : value;
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -116,8 +120,9 @@ export async function readJsoncFile<T>(
     }
     raw = await readFile(path, { encoding: "utf8", signal: options?.signal });
   }
+  const normalizedRaw = stripUtf8Bom(raw);
   const errors: { error: number; offset: number; length: number }[] = [];
-  const data = parse(raw, errors, { allowTrailingComma: true }) as T;
+  const data = parse(normalizedRaw, errors, { allowTrailingComma: true }) as T;
   if (errors.length > 0) {
     if (options?.allowInvalid === true) return { data: fallback, raw, invalid: true };
     const details = errors.map((error) => ({
@@ -139,7 +144,7 @@ export async function updateJsoncTopLevel(path: string, updates: Record<string, 
     return;
   }
 
-  let content = await readFile(path, "utf8");
+  let content = stripUtf8Bom(await readFile(path, "utf8"));
   const formattingOptions = { insertSpaces: true, tabSize: 2, eol: "\n" };
   for (const [key, value] of Object.entries(updates)) {
     const edits = modify(content, [key], value, { formattingOptions });
@@ -160,7 +165,7 @@ export async function updateJsoncPath(path: string, jsonPath: (string | number)[
     return;
   }
 
-  let content = await readFile(path, "utf8");
+  let content = stripUtf8Bom(await readFile(path, "utf8"));
   const edits = modify(content, jsonPath, value, { formattingOptions });
   content = applyEdits(content, edits);
   await writeFile(path, content.endsWith("\n") ? content : content + "\n", "utf8");
