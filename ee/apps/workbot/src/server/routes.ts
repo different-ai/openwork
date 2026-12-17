@@ -147,7 +147,11 @@ export function registerWorkbotRoutes(app: Hono<AppEnv>, input: { config: Config
   const runnerClientFor = (member: Member) =>
     createHeadlessRunnerClient({
       config: runnerFor(member),
-      fetch: runnerFetch,
+      fetch: (input, init) => {
+        const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined))
+        headers.set("x-openwork-workbot-org", member.den.organization.id)
+        return runnerFetch(input, { ...init, headers })
+      },
       modelAccessRequired: () => member.den.gatewayModels,
       mintToken: ({ readOnly, sessionId, messageId, model, modelAccessRequired }) => den.runToken(member.accessToken, { readOnly, sessionId, messageId, model, modelAccessRequired, gatewayModels: member.den.gatewayModels }),
       maxTokenTtlMs: RUN_TOKEN_TTL_MS,

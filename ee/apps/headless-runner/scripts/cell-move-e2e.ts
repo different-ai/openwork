@@ -276,9 +276,10 @@ try {
   const oldPort = await freePort()
   const canary = `http://127.0.0.1:${canaryPort}`
   const old = `http://127.0.0.1:${oldPort}`
+  const org = "org_" + "a".repeat(26)
   const pilot = "wb:" + "a".repeat(40)
   const other = "wb:" + "b".repeat(40)
-  await host(sourceKind, await bundle("old", { CELL_MOVE_CANARY_OWNER: pilot, CELL_TRANSFER_TOKEN: sourceToken, CELL_MOVE_PEER_URL: canary, CELL_MOVE_PEER_TOKEN: destToken }), oldPort)
+  await host(sourceKind, await bundle("old", { CELL_MOVE_CANARY_OWNER: pilot, CELL_MOVE_CANARY_ORG: org, CELL_TRANSFER_TOKEN: sourceToken, CELL_MOVE_PEER_URL: canary, CELL_MOVE_PEER_TOKEN: destToken }), oldPort)
   await host("workerd", await bundle("canary", { CELL_TRANSFER_TOKEN: destToken, CELL_MOVE_PEER_URL: old, CELL_MOVE_PEER_TOKEN: sourceToken, CELL_MOVE_PULL: "canary" }), canaryPort)
   await ok(old, chatPath(main), { owner, method: "PUT", body: { title: "main" } }, 201)
   await ok(old, chatPath(side), { owner, method: "PUT", body: { title: "side", memoryScope: "owner" } }, 201)
@@ -319,6 +320,25 @@ try {
   assert.equal((await marker(old, sourceToken, pilotChatId)).state, "active")
   assert.equal((await marker(canary, destToken, pilotChatId)).state, "moved")
   pass("only the selected owner's new chat starts on workerd and a manual move back sticks")
+
+  const open = async (key: string, organization: string | undefined) => {
+    const member = "wb:" + key.repeat(40)
+    const session = "hs_c_" + key.repeat(32)
+    const auth = { ...headers(member), ...(organization ? { "x-openwork-workbot-org": organization } : {}) }
+    assert.equal((await fetch(old + "/v1/sessions?owner=" + encodeURIComponent(member), { headers: auth })).status, 200)
+    const put = await fetch(old + "/v1/sessions/" + session, { method: "PUT", headers: auth, body: JSON.stringify({ memoryScope: "owner" }) })
+    assert.equal(put.status, 201)
+    const ids = await idsOf(["owner:" + member, "session:" + session])
+    for (const id of Object.values(ids)) {
+      assert.equal((await marker(canary, destToken, id))?.state, organization === org ? "active" : undefined)
+      assert.equal((await marker(old, sourceToken, id))?.state, organization === org ? "moved" : undefined)
+    }
+  }
+  await open("c", org)
+  await open("d", org)
+  await open("e", "org_" + "b".repeat(26))
+  await open("f", undefined)
+  pass("new owners and chats follow the selected Workbot organization only")
 
   const refusalPort = await freePort()
   const refusal = `http://127.0.0.1:${refusalPort}`
