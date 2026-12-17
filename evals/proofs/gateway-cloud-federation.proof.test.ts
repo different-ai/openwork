@@ -29,9 +29,10 @@ test("an owner replaces shared Bedrock keys with a cross-account role", async ({
     const credentials = body.inferenceProvider.credentials;
     const role = Array.isArray(credentials) ? credentials.find(row => isRecord(row) && row.kind === "aws_assume_role" && row.status === "active") : undefined;
     const externalId = isRecord(role) && typeof role.externalId === "string" ? role.externalId : "";
-    expect(externalId).toMatch(/^owx_[a-z0-9]{32}$/);
+    const generatedId = /^owx_[a-z0-9]{32}$/;
+    expect(externalId).toMatch(generatedId);
     await user.see({ text: externalId });
-    evidence.recordAssertionEvidence("The saved role has its own external ID", "The reopened editor shows the provider's generated external ID, not the organization ID.", externalId);
+    evidence.recordAssertionEvidence("The saved role has its own external ID", "The reopened editor shows the provider's generated external ID, not the organization ID.", generatedId.test(externalId));
     await user.screenshot();
   });
 });
