@@ -7,6 +7,7 @@ const OWNER = "owner@example.test"
 const SETUP_CODE = randomBytes(18).toString("base64url")
 const SECRET_BINDING = "OPENWORK_IMPORT_SSO_CLIENT_SECRET"
 const CLIENT_ID_BINDING = "OPENWORK_IMPORT_SSO_COMPANY_CLIENT_ID"
+const DOMAIN_BINDING = "OPENWORK_IMPORT_SSO_COMPANY_DOMAIN_TOKEN"
 const CLIENT_SECRET = randomBytes(24).toString("hex")
 const CLIENT_ID = "dashboard-client"
 const ISSUER = "https://idp.example.test"
@@ -55,6 +56,7 @@ let connectionId: string
 let providerId: string
 let redirectUrl: string
 let exportedItem: Record<string, unknown>
+let dashboardRecord: { name: string; value: string }
 
 function asOwner(method: Method, path: string, body?: unknown) {
   assert.ok(owner && orgId, "the setup-code owner is signed in")
@@ -95,6 +97,7 @@ async function verifyAndEnable(saved: Call) {
   const path = connectionPath()
   const challenge = text(field(saved.body, "domainVerificationToken"), "server-issued DNS value")
   const dnsName = text(field(saved.body, "connection", "domainVerificationDnsName"), "DNS record name")
+  dashboardRecord = { name: dnsName, value: challenge }
   const queried: string[] = []
   setSsoDomainTxtLookupForTest(async (name) => {
     queried.push(name)
@@ -117,8 +120,8 @@ async function verifyAndEnable(saved: Call) {
   await assertReady()
 }
 
-async function job(blob: unknown, dryRun: boolean, clientId?: string) {
-  const bindings = { [SECRET_BINDING]: CLIENT_SECRET, [CLIENT_ID_BINDING]: clientId }
+async function job(blob: unknown, dryRun: boolean, clientId?: string, dnsValue?: string) {
+  const bindings = { [SECRET_BINDING]: CLIENT_SECRET, [CLIENT_ID_BINDING]: clientId, [DOMAIN_BINDING]: dnsValue }
   const previous = new Map(Object.keys(bindings).map((name) => [name, process.env[name]]))
   try {
     for (const [name, value] of Object.entries(bindings)) {
@@ -221,19 +224,36 @@ test("5. the organization-ID callback is not a deployment ID", () => {
   assert.equal(isDeploymentSsoProviderId("openwork-sso-default"), true)
 })
 
-test("6. a keyed client ID override is blocked after someone has signed in", async () => {
+function keyedContents() {
   assert.ok(exportedItem, "the job uses a copy of the dashboard export")
-  assert.ok((await db.$primary.select({ id: AuthSessionTable.id }).from(AuthSessionTable).limit(1)).length, "a human sign-in is recorded")
-  assert.equal(await storedClientId(), CLIENT_ID)
-  const contents = { areas: { settings: { "auth-security": { specVersion: 1, items: [
+  return { areas: { settings: { "auth-security": { specVersion: 1, items: [
     { ...exportedItem, key: "company", name: UPDATED_NAME },
   ] } } } }
-  const blocked = await job(contents, false, "rotated-dashboard-client")
+}
+
+test("6. a keyed client ID override is blocked while the job has no DNS value for the domain", async () => {
+  assert.ok((await db.$primary.select({ id: AuthSessionTable.id }).from(AuthSessionTable).limit(1)).length, "a human sign-in is recorded")
+  assert.equal(await storedClientId(), CLIENT_ID)
+  const blocked = await job(keyedContents(), false, "rotated-dashboard-client")
   assert.equal(await storedClientId(), CLIENT_ID)
   await assertReady()
   assert.equal(blocked.status, "blocked", JSON.stringify(blocked))
   assert.equal(blocked.changeRequestId, null)
   const refusal = blocked.blocked.find((entry) => entry.area === AREA && entry.name === UPDATED_NAME)
   assert.ok(refusal, JSON.stringify(blocked))
-  assert.ok(refusal.why.split("; ").some((reason) => reason.startsWith("People have already signed in")), JSON.stringify(blocked))
+  assert.ok(refusal.why.includes(`${DOMAIN_BINDING} is not set`), JSON.stringify(blocked))
+})
+
+test("7. with the operator's own DNS value published and bound, the client ID is replaced on the same enabled dashboard connection", async () => {
+  const operatorValue = randomBytes(24).toString("hex")
+  setSsoDomainTxtLookupForTest(async (name) => {
+    if (name === dashboardRecord.name) return [[dashboardRecord.value], [operatorValue]]
+    throw Object.assign(new Error("TXT record not found"), { code: "ENOTFOUND" })
+  })
+  const applied = await job(keyedContents(), false, "rotated-dashboard-client", operatorValue)
+  assert.equal(JSON.stringify(applied).includes(operatorValue), false, "the job result does not contain the DNS value")
+  assert.equal(applied.status, "applied", JSON.stringify(applied))
+  assert.equal(await storedClientId(), "rotated-dashboard-client")
+  await assertReady()
+  assert.equal((await job(keyedContents(), true, "rotated-dashboard-client", operatorValue)).status, "unchanged")
 })

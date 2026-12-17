@@ -121,7 +121,7 @@ CLI uses the API service's credentials and secret policy, not the job's environm
 
 On a self-hosted, single-organization installation, the deployment job can enable organization SSO before anyone opens the dashboard. The job can do this only if nobody has signed in yet. This is separate from the model-provider sign-in above.
 
-If people have already signed in, the job refuses to enable a connection or replace its configuration with `enabled: true` and reports why. Change, test, and enable the connection in Settings > Auth & Security instead. Once the connection matches the file, rerunning the job reports no changes. Declarative rotation is not yet supported on installations where people have signed in.
+If people have already signed in, the job still updates the credentials of a connection that is already enabled: see [Rotate credentials after people have signed in](#rotate-credentials-after-people-have-signed-in). It refuses to enable a connection, or to change its identity provider, protocol, or email domains, and reports why. Make those changes in Settings > Auth & Security, where a test sign-in is required. Once the connection matches the file, rerunning the job reports no changes.
 
 **Before you apply**
 
@@ -135,7 +135,7 @@ For `https://openwork.example.test` and organization slug `default`:
 
 The label after `_openwork-sso-v1-` is the first 24 hex characters of `sha256("openwork:sso-domain-verification:v1:openwork-sso-<slug>")`. In HCL, use `substr(sha256("openwork:sso-domain-verification:v1:openwork-sso-${var.org_slug}"), 0, 24)`. OpenWork keeps the connection's callback on later updates, even if the slug changes.
 
-Keep the TXT record after activation. Remove it only if you will never need the job to enable the connection again.
+Keep the TXT record after activation. The job checks it again each time it enables the connection or updates its credentials.
 
 This example uses Google Cloud DNS, but any DNS provider works. Add the three `env` blocks to the same job `containers` block shown above. Declare the resources outside that block.
 
@@ -252,6 +252,24 @@ The job requires a TXT record for new or re-verified connections with every IdP,
 **Still manual:** Registering the callback at the IdP, publishing the DNS record, generating a SCIM token, and turning on "Require SSO".
 
 **If sign-in fails:** Once SSO is enabled and verified on a single-organization server, password and one-time-code sign-in are refused for everyone. A listed owner can still use the [setup-code path](/self-host/deploy-to-your-cloud/first-administrator) until any person has an account. While nobody has signed in, fix the binding or IdP registration and run the job again.
+
+### Rotate credentials after people have signed in
+
+Change the value at your identity provider, change the binding, and run the job. The job replaces the stored value in one step. Sign-in stays on, the domain stays verified, the callback address does not change, and people who are signed in stay signed in.
+
+The job updates these in place, for OIDC and SAML:
+
+- The client ID and client secret.
+- The endpoints and scopes.
+- The SAML entry point and signing certificate.
+
+Three things must be true:
+
+- The connection is already enabled.
+- The file keeps the same `protocol`, `issuer`, and `domains`.
+- The TXT record still carries the value of `OPENWORK_IMPORT_SSO_<KEY>_DOMAIN_TOKEN`. If the connection was created in the dashboard, publish a value of your own as a second TXT value at the record name the job reports, and bind it.
+
+The job cannot test a new value. A wrong secret or certificate is found at the next sign-in: new sign-ins fail, people who are already signed in keep working, and running the job with the correct value repairs it. Change the identity provider first, or accept both values there during the change, to avoid a gap.
 
 ## The file
 
