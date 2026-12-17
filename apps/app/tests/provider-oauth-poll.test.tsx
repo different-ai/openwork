@@ -1,7 +1,8 @@
 /** @jsxImportSource react */
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { afterAll, afterEach, expect, mock, spyOn, test } from "bun:test";
-import { act } from "react";
+import { act, useState } from "react";
+import type { ProviderAnswers } from "../src/react-app/domains/connections/provider-auth/provider-methods";
 import type { Root } from "react-dom/client";
 import type { ProviderAuthModalProps } from "../src/react-app/domains/connections/provider-auth/provider-auth-modal";
 
@@ -155,6 +156,49 @@ test("leaving a native sign-in cancels its listener and ignores a late poll resu
   expect(onConnected).not.toHaveBeenCalled();
 });
 
+async function selectChoice(trigger: HTMLElement, text: string) {
+  await act(async () => {
+    trigger.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+  });
+  const popup = document.getElementById(trigger.getAttribute("aria-controls") ?? "");
+  if (!popup) throw new Error("Missing open choice list");
+  const item = [...popup.querySelectorAll<HTMLElement>('[role="option"]')].find(option => option.textContent === text);
+  if (!item) throw new Error(`Missing choice ${text}`);
+  await act(async () => {
+    item.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerType: "touch" }));
+  });
+  await act(async () => item.click());
+}
+
+test("provider choices keep labels, boolean values, clearing and ordered multiselect answers", async () => {
+  const { ProviderMethodFields } = await import("../src/react-app/domains/connections/provider-auth/provider-method-fields");
+  host = document.body.appendChild(document.createElement("div"));
+  root = createRoot(host);
+  const changes: ProviderAnswers = {};
+  const options = [{ value: "eu", label: "Europe" }, { value: "us", label: "United States" }];
+  function Form() {
+    const [answer, setAnswer] = useState<ProviderAnswers>({ managed: false, region: "us", regions: ["us"] });
+    return <ProviderMethodFields fields={[
+      { key: "managed", title: "Managed", type: "boolean", required: true, description: "Choose yes or no" },
+      { key: "region", title: "Region", type: "string", options },
+      { key: "regions", title: "Regions", type: "multiselect", options },
+    ]} answer={answer} onChange={(key, value) => {
+      changes[key] = value;
+      setAnswer(previous => ({ ...previous, [key]: value }));
+    }} />;
+  }
+  await act(async () => root?.render(<Form />));
+  const triggers = [...host.querySelectorAll<HTMLElement>('[role="combobox"]')];
+  expect(triggers.map(trigger => trigger.querySelector('[data-slot="select-value"]')?.textContent)).toEqual(["No", "United States", "United States"]);
+  expect([...host.querySelectorAll("label")].map(label => label.htmlFor)).toEqual(triggers.map(trigger => trigger.id));
+  expect(triggers[0].getAttribute("aria-required")).toBe("true");
+  expect(document.getElementById(triggers[0].getAttribute("aria-describedby") ?? "")?.textContent).toBe("Choose yes or no");
+  await selectChoice(triggers[0], "Yes");
+  await selectChoice(triggers[1], "Select an option");
+  await selectChoice(triggers[2], "Europe");
+  expect(changes).toEqual({ managed: true, region: "", regions: ["eu", "us"] });
+});
+
 test("provider sign-in collects the conditional enterprise address before it starts OAuth", async () => {
   const onSelect = mock(async () => ({
     methodIndex: 0, attemptID: "con_enterprise", authorization: { method: "code" as const, url: "", instructions: "Enter the code." },
@@ -171,9 +215,11 @@ test("provider sign-in collects the conditional enterprise address before it sta
   });
   const button = Array.from(document.querySelectorAll("button")).find(button => button.textContent === "Continue to sign in")!;
   expect(button.disabled).toBe(true);
-  const select = document.querySelector("select")!;
-  await act(async () => { select.value = "enterprise"; select.dispatchEvent(new Event("change", { bubbles: true })); });
-  const address = document.querySelector<HTMLInputElement>("form input")!;
+  const select = document.querySelector<HTMLElement>('form [role="combobox"]');
+  if (!select) throw new Error("Missing deployment selector");
+  await selectChoice(select, "Enterprise");
+  const address = [...document.querySelectorAll("form label")].find(label => label.textContent?.includes("Enterprise address"))?.querySelector("input");
+  if (!address) throw new Error("Missing enterprise address");
   expect(button.disabled).toBe(true);
   await act(async () => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(address, "example.test");

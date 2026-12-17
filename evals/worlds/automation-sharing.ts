@@ -75,9 +75,8 @@ export async function automationSharingWorld(seed: Seed) {
   await advertiseDesktop(owner, "sharing-owner-desktop");
   await advertiseDesktop(teammate, "sharing-teammate-desktop");
 
-  const viewport = { width: 1280, height: 860 };
-  const ownerApp = await signedInAppWeb(seed, { den, webPort, as: "owner", workspacePath: seed.tmpPath("sharing-owner"), headless: true, viewport });
-  const teammateApp = await signedInAppWeb(seed, { den, webPort: teammatePort, as: "teammate", workspacePath: seed.tmpPath("sharing-teammate"), headless: true, viewport });
+  const ownerApp = await signedInAppWeb(seed, { den, webPort, as: "owner", workspacePath: seed.tmpPath("sharing-owner"), headless: true });
+  const teammateApp = await signedInAppWeb(seed, { den, webPort: teammatePort, as: "teammate", workspacePath: seed.tmpPath("sharing-teammate"), headless: true });
 
   /** What Den lists as shared with one person: names and who shared them. */
   async function sharedWith(member: Member) {
