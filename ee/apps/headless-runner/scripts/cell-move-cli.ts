@@ -1,6 +1,5 @@
 import { readFile } from "node:fs/promises"
 import { parseArgs } from "node:util"
-import { z } from "zod"
 
 const usage = `usage:
   cell-move pull   --to <origin> --to-token-env <NAME> [--ids-file cells.txt] [--concurrency 4] [--json] [id ...]
@@ -35,22 +34,26 @@ if (invalid.length) {
 }
 const concurrency = Math.min(16, Math.max(1, Number(values.concurrency) || 4))
 
-const pulled = z.discriminatedUnion("state", [
-  z.object({ state: z.literal("active"), gen: z.number(), digest: z.string().nullable() }),
-  z.object({ state: z.literal("busy") }),
-  z.object({ state: z.literal("failed"), error: z.string() }),
-])
 type Row = { id: string; state: string; gen?: number; digest?: string | null; error?: string; marker?: unknown }
+
+function pullResult(id: string, status: number, body: unknown): Row {
+  if (typeof body !== "object" || body === null || !("state" in body)) return { id, state: "failed", error: `http_${status}` }
+  if (body.state === "busy") return { id, state: "busy" }
+  if (body.state === "failed" && "error" in body && typeof body.error === "string") return { id, state: "failed", error: body.error }
+  if (body.state === "active" && "gen" in body && typeof body.gen === "number" && "digest" in body && (typeof body.digest === "string" || body.digest === null)) {
+    return { id, state: "moved", gen: body.gen, digest: body.digest }
+  }
+  return { id, state: "failed", error: `http_${status}` }
+}
 
 async function one(id: string): Promise<Row> {
   const path = `${base}/cell-move/v1/cells/${id}/${command === "pull" ? "pull" : "status"}`
   try {
     const response = await fetch(path, { method: command === "pull" ? "POST" : "GET", headers: { authorization: `Bearer ${token}` }, redirect: "error", signal: AbortSignal.timeout(90_000) })
     const body: unknown = await response.json().catch(() => null)
-    if (command === "status") return response.ok ? { id, state: "read", marker: z.object({ marker: z.unknown() }).parse(body).marker } : { id, state: "failed", error: `http_${response.status}` }
-    const parsed = pulled.safeParse(body)
-    if (!parsed.success) return { id, state: "failed", error: `http_${response.status}` }
-    return parsed.data.state === "active" ? { id, state: "moved", gen: parsed.data.gen, digest: parsed.data.digest } : { id, ...parsed.data }
+    if (command !== "status") return pullResult(id, response.status, body)
+    if (response.ok && typeof body === "object" && body !== null && "marker" in body) return { id, state: "read", marker: body.marker }
+    return { id, state: "failed", error: `http_${response.status}` }
   } catch {
     return { id, state: "failed", error: "unreachable" }
   }
