@@ -18,3 +18,10 @@ test("shared agent rules import nothing that needs a computer", () => {
   const offenders = sources(root).filter(path => forbidden.test(readFileSync(path, "utf8")))
   assert.deepEqual(offenders.map(path => path.slice(root.length)), [])
 })
+
+test("shared agent rules import their neighbours with a .js extension", () => {
+  // The Desktop server compiles these files with its own settings, which accept "./x.js" and reject "./x.ts".
+  const tsExtension = /from "\.{1,2}\/[^"]+\.ts"/
+  const offenders = sources(root).filter(path => tsExtension.test(readFileSync(path, "utf8")))
+  assert.deepEqual(offenders.map(path => path.slice(root.length)), [])
+})
