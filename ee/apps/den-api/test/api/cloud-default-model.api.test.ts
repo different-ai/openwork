@@ -39,6 +39,17 @@ async function runAndRead(request: ReturnType<typeof den.as>, path: string) {
   throw new Error("Cloud run did not finish")
 }
 
+test("a cloud Automation created without a model runs on the organization's cloud model", async () => {
+  const { orgId, owner } = await den.createOrg(await den.signUp("Scheduler"), "Cloud model omitted")
+  const request = den.as(owner, orgId)
+  const created = await request("POST", "/v1/cloud-automations", { name: "Report", schedule, action: { kind: "agent", instructions } })
+  assert.equal(created.status, 201, summary(created))
+  const { revision } = automationDetailSchema.parse(created.body)
+  assert.equal(revision.executionTarget, "cloud")
+  assert.equal(revision.model.providerId, AUTOMATION_CLOUD_DEFAULT_MODEL.providerId)
+  assert.equal(revision.model.modelId, AUTOMATION_CLOUD_DEFAULT_MODEL.modelId)
+})
+
 test("a cloud Automation and agent routine report a removed default without switching to an assigned alternative", async () => {
   const { orgId, owner } = await den.createOrg(await den.signUp("Owner"), "Cloud model fixture")
   const request = den.as(owner, orgId)
