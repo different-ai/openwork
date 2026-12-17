@@ -14,6 +14,7 @@ const ACS_URL = `${AUTH_BASE}/api/auth/sso/saml2/sp/acs/${PROVIDER_ID}`
 const TXT_NAME = "_openwork-sso-v1-5988f7d8954b66deaddd6481.example.test"
 const txtValue = randomBytes(24).toString("hex")
 const idp = samlIdentityProvider()
+const renewedIdp = samlIdentityProvider()
 
 const den = await bootDen({ env: {
   BETTER_AUTH_URL: AUTH_BASE,
@@ -57,10 +58,10 @@ const contents = JSON.stringify({ areas: {
   }] } },
 } })
 
-async function runJob(dryRun: boolean, includeCert = true) {
+async function runJob(dryRun: boolean, includeCert = true, cert = idp.cert) {
   const bindings = {
     OPENWORK_IMPORT_SSO_COMPANY_ENTRY_POINT: ENTRY_POINT,
-    OPENWORK_IMPORT_SSO_COMPANY_CERT: includeCert ? idp.cert.trim() : undefined,
+    OPENWORK_IMPORT_SSO_COMPANY_CERT: includeCert ? cert.trim() : undefined,
     OPENWORK_IMPORT_SSO_COMPANY_DOMAIN_TOKEN: txtValue,
   }
   const previous = Object.keys(bindings).map((name) => [name, process.env[name]] as const)
@@ -153,35 +154,72 @@ test("deployment enables SAML from its bindings and exports the configured ACS U
   assert.deepEqual({ accounts: rows.accounts, sessions: rows.sessions }, { accounts: 0, sessions: 0 })
 })
 
-test("the first SAML sign-in grants the invited admin role", async () => {
+let adminSession = ""
+
+async function signIn(provider: ReturnType<typeof samlIdentityProvider>) {
   const callbackURL = `${AUTH_BASE}/`
   const started = await den.request(null, "POST", "/api/auth/sign-in/sso", { body: { providerId: PROVIDER_ID, callbackURL } })
   assert.equal(started.status, 200, String(field(started.body, "code") ?? field(started.body, "error") ?? "SAML sign-in start"))
   const authorize = new URL(text(field(started.body, "url"), "IdP login URL"))
   assert.equal(`${authorize.origin}${authorize.pathname}`, ENTRY_POINT)
-  const response = idp.respond({ authorizationUrl: authorize.href, issuer: ISSUER, audience: AUTH_BASE, email: ADMIN_EMAIL, acs: ACS_URL })
+  const response = provider.respond({ authorizationUrl: authorize.href, issuer: ISSUER, audience: AUTH_BASE, email: ADMIN_EMAIL, acs: ACS_URL })
   assert.ok(response.RelayState.length > 0, "the AuthnRequest includes RelayState")
 
   const finished = await den.request(null, "POST", ACS_URL, {
     headers: { "content-type": "application/x-www-form-urlencoded", origin: authorize.origin, cookie: cookies(started) },
     rawBody: new URLSearchParams(response).toString(),
   })
-  assert.equal(finished.status, 302, `SAML ACS: ${field(finished.body, "code") ?? field(finished.body, "error") ?? "no error code"}`)
-  const redirect = new URL(text(finished.headers.get("location"), "post-sign-in redirect"), AUTH_BASE)
-  assert.equal(redirect.searchParams.get("error"), null, `SAML ACS HTTP ${finished.status}: ${redirect.searchParams.get("error_description") ?? "no error description"}`)
-  assert.equal(redirect.href, callbackURL)
-  const cookie = cookies(finished)
-  assert.ok(cookie, "the ACS sets a session cookie")
+  return { finished, callbackURL, cookie: cookies(finished) }
+}
 
+async function adminRoles(cookie: string) {
   const [org] = await db.$primary.select({ id: OrganizationTable.id }).from(OrganizationTable)
   const orgs = await den.request(null, "GET", "/v1/me/orgs", { headers: { cookie } })
   assert.equal(orgs.status, 200)
   assert.deepEqual(list(field(orgs.body, "orgs")).map(({ id, slug, role }) => ({ id, slug, role })),
     [{ id: org?.id, slug: "default", role: "admin" }])
+}
+
+test("the first SAML sign-in grants the invited admin role", async () => {
+  const { finished, callbackURL, cookie } = await signIn(idp)
+  assert.equal(finished.status, 302, `SAML ACS: ${field(finished.body, "code") ?? field(finished.body, "error") ?? "no error code"}`)
+  const redirect = new URL(text(finished.headers.get("location"), "post-sign-in redirect"), AUTH_BASE)
+  assert.equal(redirect.searchParams.get("error"), null, `SAML ACS HTTP ${finished.status}: ${redirect.searchParams.get("error_description") ?? "no error description"}`)
+  assert.equal(redirect.href, callbackURL)
+  assert.ok(cookie, "the ACS sets a session cookie")
+  await adminRoles(cookie)
+  adminSession = cookie
 })
 
 test("planning the same SAML deployment configuration again is unchanged", async () => {
   const repeat = await runJob(true)
   assert.equal(repeat.status, "unchanged", JSON.stringify(repeat))
   assert.equal(repeat.changeRequestId, null)
+})
+
+test("a renewed SAML signing certificate is applied while people are signed in", async () => {
+  const accountsBefore = await db.$primary.select({ id: AuthAccountTable.id, providerId: AuthAccountTable.providerId }).from(AuthAccountTable)
+  const plan = await runJob(true, true, renewedIdp.cert)
+  assert.equal(plan.status, "planned", JSON.stringify(plan))
+
+  const applied = await runJob(false, true, renewedIdp.cert)
+  assert.equal(applied.status, "applied", JSON.stringify(applied))
+  const [connection] = await db.$primary.select({ status: SsoConnectionTable.status, providerId: SsoConnectionTable.providerId }).from(SsoConnectionTable)
+  assert.deepEqual(connection, { status: "enabled", providerId: PROVIDER_ID })
+  const providers = await db.$primary.select({ providerId: SsoProviderTable.providerId, domainVerified: SsoProviderTable.domainVerified, samlConfig: SsoProviderTable.samlConfig }).from(SsoProviderTable)
+  assert.deepEqual(providers.map(({ providerId, domainVerified }) => ({ providerId, domainVerified })), [{ providerId: PROVIDER_ID, domainVerified: true }])
+  assert.ok(field(JSON.parse(text(providers[0]?.samlConfig, "stored SAML configuration")), "cert") === renewedIdp.cert.trim(), "the renewed certificate is stored")
+
+  await adminRoles(adminSession)
+  const renewed = await signIn(renewedIdp)
+  assert.equal(renewed.finished.status, 302)
+  assert.equal(new URL(text(renewed.finished.headers.get("location"), "post-sign-in redirect"), AUTH_BASE).href, renewed.callbackURL)
+  await adminRoles(renewed.cookie)
+  assert.deepEqual(await db.$primary.select({ id: AuthAccountTable.id, providerId: AuthAccountTable.providerId }).from(AuthAccountTable), accountsBefore, "the same person keeps the same account link")
+
+  const retired = await signIn(idp)
+  const retiredRedirect = retired.finished.status === 302 ? new URL(text(retired.finished.headers.get("location"), "redirect"), AUTH_BASE) : null
+  assert.ok(retired.finished.status >= 400 || retiredRedirect?.searchParams.get("error"), "an assertion signed with the retired certificate is refused")
+
+  assert.equal((await runJob(true, true, renewedIdp.cert)).status, "unchanged")
 })

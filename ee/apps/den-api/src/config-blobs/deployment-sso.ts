@@ -1,4 +1,5 @@
-import type { SsoConnectionTable } from "@openwork-ee/den-db/schema"
+import { eq } from "@openwork-ee/den-db/drizzle"
+import { SsoConnectionTable } from "@openwork-ee/den-db/schema"
 import type { AuditChangeCapture } from "../audit/request-capture.js"
 import { createGuardedFetch, createRealmSafeFetch } from "../capability-sources/url-guard.js"
 import { db } from "../db.js"
@@ -90,6 +91,20 @@ export async function checkDeploymentSsoActivation(input: {
     ? `The OIDC redirect URL must already be registered at your identity provider: ${redirectUrl}`
     : `The SAML ACS URL must already be registered at your identity provider: ${acsUrl}`]
   return { ok: true, providerId, redirectUrl, acsUrl, warnings }
+}
+
+export async function checkDeploymentSsoRotation(connection: SsoConnection): Promise<{ ok: true } | { ok: false; message: string }> {
+  const trust = deploymentSsoTrust()
+  if (!trust) return { ok: false, message: TRUST_REQUIRED }
+  const [current] = await db.$primary.select().from(SsoConnectionTable).where(eq(SsoConnectionTable.id, connection.id)).limit(1)
+  const provider = current ? await getSsoProviderForConnection(current, db.$primary) : null
+  if (!current || current.status !== "enabled" || provider?.domainVerified !== true) {
+    return { ok: false, message: "This SSO connection is not enabled and verified, so its credentials can't be updated in place. Enable it in Settings › Auth & Security, then run the job again." }
+  }
+  const domainToken = requireDomainToken(trust, current)
+  if (!domainToken.ok) return domainToken
+  const failure = await lookUpDomainRecords(current.providerId, parseSsoDomains(current.domain), domainToken.token, domainToken.binding)
+  return failure ? { ok: false, message: failure } : { ok: true }
 }
 
 export async function activateDeploymentSso(connection: SsoConnection, capture: AuditChangeCapture | null): Promise<{ ok: true } | { ok: false; message: string }> {

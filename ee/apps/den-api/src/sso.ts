@@ -390,6 +390,83 @@ async function domainsVerifiedByOtherConnection(input: { organizationId: Organiz
 
 export type SsoRegistrationTarget = SsoConnection | null | undefined
 
+export class SsoConnectionMustStayActiveError extends Error {
+  constructor() {
+    super("This SSO connection can't be updated while it stays enabled: its identity provider, protocol or domains differ, or it is no longer enabled and verified.")
+    this.name = "SsoConnectionMustStayActiveError"
+  }
+}
+
+export async function replaceActiveDeploymentSsoCredentials(input: OrganizationSsoRegistrationInput & {
+  target?: SsoRegistrationTarget
+  name?: string | null
+}) {
+  if (input.kind === "oidc") input = { ...input, issuer: oidcIssuerFromInput(input.issuer) }
+  const existing = input.target
+  if (!existing) throw new SsoConnectionMustStayActiveError()
+  const sortedDomains = (value: string) => [...parseSsoDomains(value)].sort().join(",")
+  const provider = await getSsoProviderByProviderId(existing.providerId)
+  if (!deploymentSsoTrust() || existing.organizationId !== input.organizationId || provider?.organizationId !== input.organizationId
+    || existing.status !== "enabled" || provider.domainVerified !== true
+    || existing.kind !== input.kind || existing.issuer !== input.issuer || sortedDomains(existing.domain) !== sortedDomains(input.domain)) {
+    throw new SsoConnectionMustStayActiveError()
+  }
+
+  const draftProviderId = `${existing.providerId}-draft-${createDenTypeId("ssoConnection")}`
+  await registerBetterAuthSsoProvider(input, draftProviderId, existing.providerId)
+  const removeDraft = (writer: Pick<typeof db, "delete">) => writer.delete(SsoProviderTable).where(eq(SsoProviderTable.providerId, draftProviderId))
+  try {
+    const draftProvider = await getSsoProviderByProviderId(draftProviderId)
+    if (!draftProvider) throw new Error("Draft SSO provider was not created.")
+    await db.transaction(async (tx) => {
+      const [current] = await tx
+        .select({ status: SsoConnectionTable.status, configRevision: SsoConnectionTable.configRevision, providerId: SsoConnectionTable.providerId })
+        .from(SsoConnectionTable)
+        .where(eq(SsoConnectionTable.id, existing.id))
+        .limit(1)
+        .for("update")
+      const [verified] = await tx
+        .select({ domainVerified: SsoProviderTable.domainVerified })
+        .from(SsoProviderTable)
+        .where(eq(SsoProviderTable.providerId, existing.providerId))
+        .limit(1)
+        .for("update")
+      if (current?.status !== "enabled" || current.configRevision !== existing.configRevision || current.providerId !== existing.providerId || verified?.domainVerified !== true) {
+        throw new SsoConnectionMustStayActiveError()
+      }
+      await tx
+        .update(SsoProviderTable)
+        .set({ issuer: draftProvider.issuer, oidcConfig: draftProvider.oidcConfig, samlConfig: draftProvider.samlConfig })
+        .where(eq(SsoProviderTable.providerId, existing.providerId))
+      await tx
+        .update(SsoConnectionTable)
+        .set({
+          configRevision: getConfigRevision(input, draftProvider),
+          testStatus: "untested",
+          lastTestedAt: null,
+          lastTestedRevision: null,
+          lastError: null,
+          activeTestIntentId: null,
+          activeTestUserId: null,
+          activeTestProviderId: null,
+          activeTestConfigRevision: null,
+          activeTestExpiresAt: null,
+          activeTestStartedAt: null,
+          ...(input.name === undefined ? {} : { name: input.name }),
+        })
+        .where(eq(SsoConnectionTable.id, existing.id))
+      await removeDraft(tx)
+    })
+  } catch (error) {
+    await removeDraft(db)
+    throw error
+  }
+
+  const connection = await getOrganizationSsoConnectionById(input.organizationId, existing.id, db.$primary)
+  if (!connection) throw new Error("SSO connection was updated, but could not be loaded.")
+  return connection
+}
+
 export async function registerOrganizationSsoConnection(input: OrganizationSsoRegistrationInput & {
   target?: SsoRegistrationTarget
   name?: string | null
