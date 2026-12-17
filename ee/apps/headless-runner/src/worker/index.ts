@@ -785,10 +785,10 @@ router.post("/v1/model-probe", bodyLimit({ maxSize: 8192 }), (c) => {
   return modelProbeResponse(c.req.raw, probe)
 })
 router.post("/v1/sessions/:id/import", (c) => c.json({ error: "import_not_supported" }, 405))
-async function claimCanaryChat(env: CellEnv, sessionId: string) {
+async function claimCanaryCell(env: CellEnv, cell: Cell) {
   const { peer, pull } = moveSettings(env)
   if (!peer || pull !== false) return false
-  const id = env.HEADLESS_CELL.idFromName(sessionCellName(sessionId)).toString()
+  const id = env.HEADLESS_CELL.idFromName(cellName(cell)).toString()
   try {
     const response = await fetch(`${peer.url}/cell-move/v1/cells/${id}/claim`, {
       method: "POST", headers: { authorization: `Bearer ${peer.token}` }, redirect: "error", signal: AbortSignal.timeout(MOVE_TIMEOUT_MS),
@@ -808,12 +808,17 @@ router.all("/v1/*", async (c) => {
   if (rawOwner !== undefined) {
     const owner = ownerSchema.safeParse(rawOwner)
     if (!owner.success) return c.json({ error: "invalid_owner" }, 400)
-    if (pathSession && SESSION_CELL_ID.test(pathSession)) {
-      if (c.req.method === "PUT" && path === `/v1/sessions/${pathSession}` && owner.data === c.env.CELL_MOVE_CANARY_OWNER &&
-          /^wb:[a-f0-9]{40}$/.test(owner.data) && !(await claimCanaryChat(c.env, pathSession))) return moving()
-      return forward(c.env, c.req.raw, { kind: "session", sessionId: pathSession })
-    }
-    return forward(c.env, c.req.raw, { kind: "owner", owner: owner.data })
+    const cell: Cell = pathSession && SESSION_CELL_ID.test(pathSession)
+      ? { kind: "session", sessionId: pathSession }
+      : { kind: "owner", owner: owner.data }
+    const org = c.req.header("x-openwork-workbot-org")
+    const selectedOrg = !!org && org === c.env.CELL_MOVE_CANARY_ORG
+    const creating = c.req.method === "PUT" && pathSession && path === `/v1/sessions/${pathSession}`
+    const select = cell.kind === "session"
+      ? creating && (selectedOrg || owner.data === c.env.CELL_MOVE_CANARY_OWNER)
+      : selectedOrg && (creating || path === "/v1/sessions" || path === "/v1/owner/split")
+    if (select && /^wb:[a-f0-9]{40}$/.test(owner.data) && !(await claimCanaryCell(c.env, cell))) return moving()
+    return forward(c.env, c.req.raw, cell)
   }
   if ((pathSession && SESSION_CELL_ID.test(pathSession)) || path.startsWith("/v1/owner/")) return c.json({ error: "owner_required" }, 400)
   if (c.req.method === "POST" && path === "/v1/sessions") {
