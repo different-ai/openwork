@@ -2,6 +2,7 @@ import test from "node:test"
 import assert from "node:assert/strict"
 import { once } from "node:events"
 import { randomBytes } from "node:crypto"
+import { readFileSync } from "node:fs"
 import { request as httpRequest } from "node:http"
 import { BRANCH, REPOSITORY, RENDER_OWNER_ID, TARGETS } from "../../../../../.github/scripts/production-deploy.mjs"
 import { checkBundleSize, fleetConfig, withoutPublicCatalog } from "./bundle.mjs"
@@ -211,4 +212,13 @@ test("relay flushes native model SSE before completion and aborts upstream on di
   assert.equal(new TextDecoder().decode(chunk.value), event)
   await reader.cancel()
   await aborted
+})
+
+test("the rollout checks answer every callback the chat worker reads at startup", () => {
+  const source = name => readFileSync(new URL(name, import.meta.url), "utf8")
+  const reads = [...source("./relay.mjs").match(/const routes = new Set\(\[([^]*?)\]\)/)[1].matchAll(/"(GET \/[a-z/-]+)"/g)].map(([, route]) => route)
+  assert.ok(reads.includes("GET /catalog") && reads.includes("GET /agent/manifest"))
+  for (const fixture of ["./continuity.mjs", "./preflight.mjs"]) {
+    for (const route of reads) assert.ok(source(fixture).includes(`"${route}"`), `${fixture} has no answer for ${route}`)
+  }
 })

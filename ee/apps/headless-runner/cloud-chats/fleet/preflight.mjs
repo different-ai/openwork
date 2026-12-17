@@ -109,6 +109,7 @@ const den = async (url, init) => {
   if (route === "GET /computers") return Response.json({ computers: [] })
   if (route === "GET /catalog") return Response.json({ modelId: defaultModel.id, models })
   if (route === "GET /context") return Response.json({ context: currentTurn.context })
+  if (route === "GET /agent/manifest") return Response.json({ version: `sha256:${"0".repeat(64)}`, tools: [] })
   const input = await new Response(init.body).json()
   if (route === "POST /changed") {
     assert.deepEqual(input, { sessionId })
