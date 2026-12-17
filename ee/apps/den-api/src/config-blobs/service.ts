@@ -1,3 +1,4 @@
+import { maskedClientSecret } from "./deployment-bindings.js"
 import { and, eq, getTableConfig, MySqlTable, sql } from "@openwork-ee/den-db/drizzle"
 import * as denSchema from "@openwork-ee/den-db/schema"
 import { AuditEventResourceTable, AuthApiKeyTable, AuthUserTable, InvitationTable, MemberTable, OrganizationTable } from "@openwork-ee/den-db/schema"
@@ -1473,10 +1474,6 @@ async function jobCapture(input: { organizationId: OrganizationId; changeRequest
     logger.warn("config apply audit capture unavailable; domain emitters fall back to legacy rows", { change_request_id: input.changeRequestId, error_name: error instanceof Error ? error.name : typeof error })
     return null
   }
-}
-
-function maskedClientSecret(value: string) {
-  return /^(?:\[redacted\]|\[secret\]|<redacted>|x{8,})$|[*•●]{4,}/i.test(value.trim())
 }
 
 function resolveSecretValues(execution: ExecutionPlan, inputs: readonly ConfigSecretInput[]): { secrets: Map<string, ResolvedConfigSecret>; missing: string[] } {

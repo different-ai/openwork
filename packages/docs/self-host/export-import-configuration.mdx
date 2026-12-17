@@ -30,37 +30,86 @@ run `den-config plan --file /config/org.json` or `den-config apply --file /confi
 Plan stores nothing. Apply uses a non-login deployment identity and a change request
 in merge mode. It cannot provide a second approval. Only allow trusted operators to edit the file or run the job.
 
-In an existing Cloud Run job with a GCS volume named `config`, use this container.
-Set `var.action` to `plan` or `apply`. The shell translates exit 2 into successful
-job completion so Cloud Run does not retry a successful change.
+Keep your existing database access, runtime settings and GCS mount at `/config`.
+Here is the change inside the job’s `containers` block. Use `plan` or `apply` for
+`var.action`. Cloud Run treats nonzero exits as failures, so the shell accepts 2
+as success; use the JSON status to distinguish it from 0. Run the command directly
+when your CI understands exit 2.
 
 ```hcl
-containers {
-  image   = var.den_api_image
-  command = ["/bin/sh", "-c"]
-  args    = ["den-config \"$1\" --file /config/org.json || test $? -eq 2", "den-config", var.action]
-  volume_mounts {
-    name       = "config"
-    mount_path = "/config"
-  }
-  env {
-    name = "OPENWORK_IMPORT_ENTRA_SECRET"
-    value_source {
-      secret_key_ref {
-        secret  = var.entra_secret_id
-        version = var.entra_secret_version
-      }
+command = ["/bin/sh", "-c"]
+args    = ["den-config \"$1\" --file /config/org.json || test $? -eq 2", "den-config", var.action]
+env {
+  name  = "OPENWORK_IMPORT_PROVIDERS_COMPANY_OAUTH_CLIENT_ID"
+  value = var.client_id
+}
+env {
+  name = "OPENWORK_IMPORT_PROVIDERS_COMPANY_OAUTH_SECRET"
+  value_source {
+    secret_key_ref {
+      secret  = var.oauth_secret_id
+      version = var.oauth_secret_version
     }
   }
 }
 ```
 
-Set `oauthClientSecret` to `{ "env": "OPENWORK_IMPORT_ENTRA_SECRET" }` in the member
-credential set. Use `oauthTenantId` and `oauthClientId` there, and `keySource: "entra"`
-with `entraScope` in `litellm`. For OIDC use `keySource: "oidc"`, `oidcIssuer` and `oidcScope`.
-The job derives the secret path from the field position and allows only its own
-`OPENWORK_IMPORT_` variables. Keep explicit `$secret` paths for stable references across
-reordering. Job imports need no import secrets or allowlist on the API service.
+Use the same file on each installation. The first `env` block is optional if the
+file already specifies the local client ID. The second references an existing
+Secret Manager version, not its value. For a Cloud SQL socket, keep your existing
+socket setup: the production URL must use a non-loopback hostname even when
+`socket` points at `/cloudsql/…`. Enable the gateway and company model sign-in.
+
+### A portable provider file
+
+This is the complete job input for a single member OIDC provider. Replace the
+example URLs, model and scope with your deployment's values. The job infers the
+format, version and scope from `areas`. No prior export is needed.
+
+```json
+{
+  "areas": { "ai-gateway": { "providers": { "specVersion": 1, "items": [{
+    "key": "company", "name": "Company LiteLLM",
+    "spec": {
+      "providerId": "litellm", "status": "active",
+      "settings": { "upstreamBaseUrl": "https://litellm.example.test/v1" },
+      "litellm": { "mode": "member", "keySource": "oidc", "issueStrategy": null,
+        "mirrorFallback": null, "oidcIssuer": "https://login.example.test/oauth2/default", "oidcScope": "litellm.access" },
+      "modelIds": [], "pinnedModelIds": [],
+      "models": [{ "id": "model-1", "modelId": "gpt-fixture", "name": "gpt-fixture" }],
+      "modelGroups": [{ "id": "group-1", "name": "All LiteLLM models", "description": "Every model on this provider's list.", "status": "active", "models": ["gpt-fixture"] }],
+      "credentialSets": [{ "id": "set-1", "name": "Company sign-in", "credentialMode": "member", "status": "active",
+        "credentialKind": null, "oauthClientId": "example-client", "oauthTenantId": null, "awsSso": null }],
+      "access": [{ "id": "grant-1", "modelGroup": "group-1", "credentialSet": "set-1", "audience": "organization" }]
+    }
+  }] } } }
+}
+```
+
+For dedicated Microsoft sign-in, use `keySource: "entra"`, `entraScope` instead of
+`oidcIssuer` and `oidcScope`, and a directory GUID in `oauthTenantId`. Name the set
+`Microsoft sign-in`. An OIDC issuer hosted by Microsoft can also be configured as
+generic OIDC; the secret's origin does not select the mode.
+
+Only `den-config` looks up these two fields automatically. It uses the provider's
+file `key`, uppercases it and replaces runs of dots, dashes and underscores with
+one underscore. Use a unique lowercase key; collisions fail. It is a binding name,
+not a stored provider ID. The existing engine still matches providers by their
+identity or provider and upstream address. Both modes require exactly one member
+credential set, so the environment names never depend on array positions.
+
+- An explicit secret `env`, `keep` or `unset` takes precedence. A missing explicit
+  binding is an error. A redacted export placeholder is not an explicit keep.
+- Next, the conventional environment value overrides the file. Without it, the
+  file's client ID applies. An omitted secret keeps the existing credential. A new
+  or changed client needs a matching secret. Plaintext secrets are rejected.
+- Only `OPENWORK_IMPORT_` names are eligible. If you set
+  `DEN_CONFIG_BLOB_SECRET_ENV_ALLOWLIST`, include both names in it. Other areas
+  and unkeyed exports still use explicit bindings such as `{ "env": "OPENWORK_IMPORT_MODEL_SECRET" }`.
+  Job imports need no import secrets or allowlist on the API service.
+- The job reports binding names in `warnings`. A requested skip blocks the job
+  before apply with exit 1; omit unmanaged areas from the file. Omitted resources
+  are untouched in merge mode.
 
 Both commands and `openwork config diff FILE` / `openwork config deploy FILE` emit one
 JSON line with `status`, `summary`, `blocked`, `skipped`, `errors`, `warnings` and
