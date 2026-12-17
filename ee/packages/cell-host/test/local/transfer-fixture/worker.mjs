@@ -40,6 +40,12 @@ export class Sample {
         untouched: () => [...sql.exec("SELECT name FROM sqlite_schema WHERE name='fresh'")].length === 1,
       })
     switch (url.pathname) {
+      case "/large-message":
+        sql.exec(
+          "CREATE TABLE messages(session_id TEXT NOT NULL, seq INTEGER NOT NULL, body TEXT NOT NULL, PRIMARY KEY(session_id,seq))",
+        )
+        sql.exec("INSERT INTO messages VALUES('s',2,?),('s',1,'first')", "x".repeat(1_200_000))
+        break
       case "/seed":
         s.transactionSync(() => {
           sql.exec("CREATE TABLE sample(k TEXT PRIMARY KEY, v, big INTEGER, payload BLOB) WITHOUT ROWID")
