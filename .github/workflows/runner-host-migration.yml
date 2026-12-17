@@ -31,9 +31,9 @@ jobs:
         run: |
           set -euo pipefail
           curl --proto '=https' -fsSL https://github.com/denoland/celld/releases/download/v0.6.3/celld-x86_64-unknown-linux-gnu.gz -o celld.gz
-          curl --proto '=https' -fsSL https://github.com/cloudflare/workerd/releases/download/v1.20261202.1/workerd-linux-64.gz -o workerd.gz
+          curl --proto '=https' -fsSL https://github.com/cloudflare/workerd/releases/download/v1.20261205.1/workerd-linux-64.gz -o workerd.gz
           echo '5084a083472cf036551a7eac63fa24d22bb9a56323c517f63205724c12783047  celld.gz' | sha256sum -c -
-          echo 'a018d27096bb20770b3bef24dfd4d9e6d8cca3859390423b7353e4946af5c3e5  workerd.gz' | sha256sum -c -
+          echo '4110a861ef9cf1b5757349fb329ec6537266a64b70c83aa717836ac44e6072a1  workerd.gz' | sha256sum -c -
           gunzip celld.gz workerd.gz
           chmod 700 celld workerd
           echo "CELLD_BIN=$PWD/celld" >> "$GITHUB_ENV"
