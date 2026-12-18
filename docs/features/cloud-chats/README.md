@@ -228,7 +228,7 @@ Requires workspace dependencies, Node 24.24.0, loopback MySQL with local test sc
 From the repo root, install isolated SDK dependencies once if not already present:
 
 ```sh
-npm install --prefix "$HOME/Library/Application Support/OpenWork Local Cloud/sdk" --ignore-scripts --no-audit --no-fund --no-package-lock --workspaces=false --save-exact @opencode/sdk@2.4.3 @opencode/plugin@2.4.3 @cloudflare/workerd-darwin-arm64@1.20261202.1
+npm install --prefix "$HOME/Library/Application Support/OpenWork Local Cloud/sdk" --ignore-scripts --no-audit --no-fund --no-package-lock --workspaces=false --save-exact @opencode/sdk@2.4.3 @opencode/plugin@2.4.3 @cloudflare/workerd-darwin-arm64@1.20261205.1
 ```
 
 Start or resume the local profile:
