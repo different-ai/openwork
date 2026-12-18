@@ -55,6 +55,7 @@ export { default as sideQuestions } from "@openwork/features/flags/side-question
 export { default as singleSlotSidePane } from "@openwork/features/flags/single-slot-side-pane"
 export { default as slackFileUploads } from "@openwork/features/flags/slack-file-uploads"
 export { default as slackRichMessages } from "@openwork/features/flags/slack-rich-messages"
+export { default as smartRouterModelOrder } from "@openwork/features/flags/smart-router-model-order"
 export { default as ssoModelSignIn } from "@openwork/features/flags/sso-model-sign-in"
 export { default as teamsAssistant } from "@openwork/features/flags/teams-assistant"
 export { default as teamsMessaging } from "@openwork/features/flags/teams-messaging"

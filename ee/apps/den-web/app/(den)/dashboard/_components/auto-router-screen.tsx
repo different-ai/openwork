@@ -21,6 +21,7 @@ import { DenChipsCombobox } from "../../_components/ui/chips-combobox";
 import { DenCombobox, type DenComboboxOption } from "../../_components/ui/combobox";
 import { DenInput } from "../../_components/ui/input";
 import { DenNotice } from "../../_components/ui/notice";
+import { DenSelect } from "../../_components/ui/select";
 import { DenSkeleton } from "../../_components/ui/skeleton";
 import { DenStickyActionBar } from "../../_components/ui/sticky-action-bar";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../../_components/ui/tooltip";
@@ -29,6 +30,7 @@ import {
   getAiGatewaySmartRouterRoute,
   getNewAiGatewaySmartRouterRoute,
   getOrgAccessFlags,
+  orgFeatureEnabled,
   permissionLockReason,
   type DenOrgMember,
   type DenOrgTeam,
@@ -44,6 +46,7 @@ import {
   membersWithoutAccess,
   mergeTasks,
   modelValue,
+  moveRouterModel,
   reachedMemberIds,
   routerToDraft,
   sameModel,
@@ -110,7 +113,7 @@ function AccessGapChip({ sentence }: { sentence: string }) {
   );
 }
 
-function ModelRowEditor({ row, index, options, takenValues, taskOptions, reached, directory, disabled, canRemove, onChange, onRemove, onTasksCreated }: {
+function ModelRowEditor({ row, index, options, takenValues, taskOptions, reached, directory, disabled, modelCount, onMove, onChange, onRemove, onTasksCreated }: {
   row: RouterModelDraft;
   index: number;
   options: readonly AutoRouterModelOption[];
@@ -119,7 +122,8 @@ function ModelRowEditor({ row, index, options, takenValues, taskOptions, reached
   reached: readonly string[];
   directory: RouterDirectory;
   disabled: boolean;
-  canRemove: boolean;
+  modelCount: number;
+  onMove?: (position: number) => void;
   onChange: (next: RouterModelDraft) => void;
   onRemove: () => void;
   onTasksCreated: (tasks: string[]) => void;
@@ -143,6 +147,22 @@ function ModelRowEditor({ row, index, options, takenValues, taskOptions, reached
   return (
     <li data-testid="auto-router-model-row" className="flex flex-col gap-2 py-3 first:pt-0 last:pb-0">
       <div className="flex items-center gap-2">
+        {onMove && modelCount > 1 ? (
+          <div className="w-16 shrink-0">
+            <DenSelect
+              aria-label={`Position for ${label}${option ? ` from ${option.providerName}` : ""}, ${index + 1} of ${modelCount}`}
+              data-testid={`auto-router-position-${index + 1}`}
+              className="pl-3! pr-8! tabular-nums"
+              value={index}
+              disabled={disabled}
+              onChange={(event) => onMove(Number(event.target.value))}
+            >
+              {Array.from({ length: modelCount }, (_, position) => (
+                <option key={position} value={position}>{position + 1}</option>
+              ))}
+            </DenSelect>
+          </div>
+        ) : null}
         <div className="min-w-0 flex-1">
           <DenCombobox
             ariaLabel={`Model ${index + 1}`}
@@ -165,12 +185,12 @@ function ModelRowEditor({ row, index, options, takenValues, taskOptions, reached
           size="xs"
           icon={X}
           aria-label={`Remove ${label}`}
-          disabled={disabled || !canRemove}
+          disabled={disabled || modelCount === 1}
           onClick={onRemove}
         />
       </div>
       <div className="flex items-start gap-3">
-        <span className="w-12 shrink-0 pt-3 text-[13px] text-gray-500" aria-hidden="true">Tasks</span>
+        <span className={`${onMove && modelCount > 1 ? "w-[60px]" : "w-12"} shrink-0 pt-3 text-[13px] text-gray-500`} aria-hidden="true">Tasks</span>
         <div className="min-w-0 flex-1">
           <DenChipsCombobox
             ariaLabel={`Tasks for ${label}`}
@@ -209,6 +229,8 @@ function DetailsCards({ draft, setDraft, options, optionsPending, optionsError, 
   directory: RouterDirectory;
   disabled: boolean;
 }) {
+  const { orgContext } = useOrgDashboard();
+  const reorder = orgFeatureEnabled(orgContext, "smartRouterModelOrder");
   const nameId = useId();
   const nextKey = useRef(0);
   const [sessionTasks, setSessionTasks] = useState<string[]>([]);
@@ -240,7 +262,7 @@ function DetailsCards({ draft, setDraft, options, optionsPending, optionsError, 
       <section className={`${CARD} mt-3`} aria-labelledby={`${nameId}-models`}>
         <div className="flex items-baseline justify-between gap-3">
           <h2 id={`${nameId}-models`} className={CARD_TITLE}>Models and tasks</h2>
-          <span className="text-[12px] text-gray-500">If tasks tie, the first model answers.</span>
+          <span className="text-[12px] text-gray-500">{reorder ? "If models tie, the one listed first wins." : "If tasks tie, the first model answers."}</span>
         </div>
         <p className="mt-1 text-[12px] text-gray-500">Each prompt goes to the model whose tasks fit it best. A task can be on more than one model.</p>
         {optionsError ? <div className="mt-3">{optionsError}</div> : null}
@@ -262,7 +284,8 @@ function DetailsCards({ draft, setDraft, options, optionsPending, optionsError, 
                 reached={reached}
                 directory={directory}
                 disabled={disabled}
-                canRemove={draft.models.length > 1}
+                modelCount={draft.models.length}
+                onMove={reorder ? (position) => setDraft((current) => moveRouterModel(current, row.key, position)) : undefined}
                 onChange={(next) => setDraft((current) => ({ ...current, models: current.models.map((entry) => (entry.key === row.key ? next : entry)) }))}
                 onRemove={() => setDraft((current) => ({ ...current, models: current.models.filter((entry) => entry.key !== row.key) }))}
                 onTasksCreated={(created) => setSessionTasks((current) => mergeTasks(current, created))}
