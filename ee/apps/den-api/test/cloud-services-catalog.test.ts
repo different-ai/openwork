@@ -36,6 +36,7 @@ mock.module(new URL("../src/remote-sessions/cloud-context.ts", import.meta.url),
   exports: { cloudChatContext: async () => { throw Object.assign(new Error(privateDetail), { code: privateDetail }) } },
 })
 for (const [file, name] of [
+  ["cloud-gateway-token", "issueCloudChatGatewayToken"],
   ["cloud-mcp", "cloudChatMcp"], ["cloud-model", "proxyChatModel"],
   ["cloud-skills", "cloudChatSkills"], ["work-signal", "signalCloudChatChanged"],
 ]) {

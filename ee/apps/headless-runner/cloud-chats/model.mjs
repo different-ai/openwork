@@ -14,8 +14,17 @@ const outputModalities = new Set([...inputModalities, "reasoning"])
 const capabilityFlags = ["tools", "reasoning", "attachment", "temperature"]
 const capabilityKeys = [...capabilityFlags, "input", "output"]
 const reasoningEfforts = new Set(["none", "minimal", "low", "medium", "high", "xhigh", "max"])
+const gatewayProviderIdPattern = /^ipr_[0-9a-z]{26}$/
+const cloudChatTokenPrefix = "ow_gw_cc_"
+const tokenRefreshBufferMs = 60_000
 const maxTokens = 100_000_000
 const maxVariants = 40
+const strippedGatewayHeaders = new Set([
+  "host", "connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
+  "te", "trailer", "transfer-encoding", "upgrade", "content-length", "expect",
+  "cookie", "origin", "authorization", "x-api-key", "x-goog-api-key", "api-key",
+  "x-openwork-chat-owner", "x-openwork-chat-relay",
+])
 
 function isRecord(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value)
@@ -71,7 +80,8 @@ function usesCatalog(env) {
 function denRoute(env, owner) {
   const headers = callbackHeaders(env, owner)
   if (!headers) throw new Error("Cloud chat model configuration is incomplete")
-  return { baseURL: `${new URL(env.OPENWORK_CHAT_DEN_URL).origin}/v1/internal/cloud-chats`, headers }
+  const origin = new URL(env.OPENWORK_CHAT_DEN_URL).origin
+  return { origin, baseURL: `${origin}/v1/internal/cloud-chats`, headers }
 }
 
 function validModelId(id) {
@@ -99,9 +109,10 @@ function checkedCatalog(catalog) {
   const models = []
   for (const model of catalog.models) {
     if (!isRecord(model)) continue
-    const { id, name, protocol, provider, limit, capabilities, variants, compatibility } = model
+    const { id, name, protocol, provider, gatewayProviderId, limit, capabilities, variants, compatibility } = model
     if (!validModelId(id) || ids.has(id) || typeof name !== "string" || !name.trim() ||
-        !transports.has(protocol) || (provider !== undefined && typeof provider !== "string")) continue
+        !transports.has(protocol) || (provider !== undefined && typeof provider !== "string") ||
+        (gatewayProviderId !== undefined && (typeof gatewayProviderId !== "string" || !gatewayProviderIdPattern.test(gatewayProviderId)))) continue
     try {
       const limits = optionalFacts(limit, ["context", "output"], (_, tokens) => Number.isInteger(tokens) && tokens > 0 && tokens <= maxTokens, invalid)
       const flags = optionalFacts(capabilities, capabilityKeys, validCapability, invalid)
@@ -112,7 +123,9 @@ function checkedCatalog(catalog) {
       if (flags.reasoning === false && choices?.length) continue
       ids.add(id)
       models.push({
-        id, name, protocol, ...(provider === undefined ? {} : { provider }),
+        id, name, protocol,
+        ...(provider === undefined ? {} : { provider }),
+        ...(gatewayProviderId === undefined ? {} : { gatewayProviderId }),
         ...(typeof supportsThinkingBlockBinding === "boolean" ? { compatibility: { supportsThinkingBlockBinding } } : {}),
         ...(limit === undefined ? {} : { limit: limits }),
         ...(capabilities === undefined ? {} : { capabilities: flags }),
@@ -170,10 +183,43 @@ function modelRoute(env, owner) {
         (base.protocol !== "https:" && !(base.protocol === "http:" && loopback.has(base.hostname)))) {
       throw new Error("Invalid Cloud chat model URL")
     }
-    return { baseURL: base.href.replace(/\/+$/, ""), headers: { authorization: `Bearer ${apiKey}` } }
+    return { origin: null, baseURL: base.href.replace(/\/+$/, ""), headers: { authorization: `Bearer ${apiKey}` } }
   }
 
   return denRoute(env, owner)
+}
+
+function gatewayAuthHeader(protocol, token) {
+  switch (protocol) {
+    case "anthropic": return ["x-api-key", token]
+    case "google": return ["x-goog-api-key", token]
+    default: return ["authorization", `Bearer ${token}`]
+  }
+}
+
+function forwardGatewayHeaders(requestHeaders, relayHeaders, protocol, token) {
+  const outgoing = new Headers()
+  for (const [name, value] of requestHeaders.entries()) {
+    if (!strippedGatewayHeaders.has(name.toLowerCase())) outgoing.append(name, value)
+  }
+  if (!outgoing.has("content-type")) outgoing.set("content-type", "application/json")
+  if (!outgoing.has("accept")) outgoing.set("accept", "text/event-stream, application/json")
+  for (const name of ["x-openwork-chat-owner", "x-openwork-chat-relay"]) {
+    if (relayHeaders[name] !== undefined) outgoing.set(name, relayHeaders[name])
+  }
+  const [authName, authValue] = gatewayAuthHeader(protocol, token)
+  outgoing.set(authName, authValue)
+  return outgoing
+}
+
+async function isExpiredTokenResponse(response) {
+  if (response.status !== 401) return false
+  try {
+    const payload = await response.clone().json()
+    return payload?.error?.code === "invalid_api_key"
+  } catch {
+    return false
+  }
 }
 
 export function modelOptions(env, owner, catalog) {
@@ -186,7 +232,7 @@ export function modelOptions(env, owner, catalog) {
   if (catalog === undefined && (usesCatalog(env) || !env.OPENWORK_CHAT_MODEL_ID?.trim())) throw new Error("Cloud chat model configuration is incomplete")
   if (catalog !== undefined) catalog = checkedCatalog(catalog)
   const { providerID, id } = nativeModel(env, catalog)
-  const { baseURL, headers } = modelRoute(env, owner)
+  const { origin, baseURL, headers } = modelRoute(env, owner)
   const models = catalog?.models ?? [{ id, name: id, protocol: "openai" }]
   const providers = {}
   const routes = new Map()
@@ -215,12 +261,59 @@ export function modelOptions(env, owner, catalog) {
     }
     if (model.protocol === "google") {
       // Gemini puts the model and streaming mode in the URL, not the JSON body.
-      routes.set(`${baseURL}/models/${model.id}:streamGenerateContent?alt=sse`, { endpoint, model: model.id, stream: true })
-      routes.set(`${baseURL}/models/${model.id}:generateContent`, { endpoint, model: model.id, stream: false })
+      const streamPath = `/models/${model.id}:streamGenerateContent?alt=sse`
+      const unaryPath = `/models/${model.id}:generateContent`
+      routes.set(`${baseURL}${streamPath}`, {
+        endpoint, protocol: "google", model: model.id, stream: true,
+        gatewayProviderId: model.gatewayProviderId ?? null, gatewayPath: streamPath,
+      })
+      routes.set(`${baseURL}${unaryPath}`, {
+        endpoint, protocol: "google", model: model.id, stream: false,
+        gatewayProviderId: model.gatewayProviderId ?? null, gatewayPath: unaryPath,
+      })
     } else {
-      if (!routes.has(endpoint)) routes.set(endpoint, { endpoint, protocol: model.protocol, models: new Set() })
-      routes.get(endpoint).models.add(model.id)
+      if (!routes.has(endpoint)) {
+        routes.set(endpoint, { endpoint, protocol: model.protocol, gatewayPath: transport.path, models: new Map() })
+      }
+      routes.get(endpoint).models.set(model.id, model.gatewayProviderId ?? null)
     }
+  }
+
+  let cachedToken = null
+  let inflightToken = null
+
+  async function obtainGatewayToken(forceRefresh, signal) {
+    if (!forceRefresh && cachedToken && Date.now() < cachedToken.expiresAt - tokenRefreshBufferMs) {
+      return { token: cachedToken.token, fresh: false }
+    }
+    if (forceRefresh) cachedToken = null
+    if (!inflightToken) {
+      inflightToken = (async () => {
+        const response = await globalThis.fetch(`${baseURL}/gateway-token`, {
+          method: "POST",
+          headers: { ...headers, accept: "application/json" },
+          redirect: "manual",
+          signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(8_000)]) : AbortSignal.timeout(8_000),
+        })
+        if (response.status !== 200) {
+          await response.body?.cancel()
+          return null
+        }
+        let payload
+        try {
+          payload = await response.json()
+        } catch {
+          return null
+        }
+        const token = typeof payload?.token === "string" && payload.token.startsWith(cloudChatTokenPrefix) ? payload.token : null
+        const expiresAt = typeof payload?.expiresAt === "number" && Number.isFinite(payload.expiresAt) ? payload.expiresAt : null
+        if (!token || !expiresAt || expiresAt <= Date.now()) return null
+        cachedToken = { token, expiresAt }
+        return token
+      })().finally(() => { inflightToken = null })
+    }
+    const token = await inflightToken
+    return token ? { token, fresh: true } : null
   }
 
   return {
@@ -237,19 +330,57 @@ export function modelOptions(env, owner, catalog) {
       const route = routes.get(request.url)
       if (request.method !== "POST" || !route) return new Response(null, { status: 403 })
 
+      let rawBody
       let body
       try {
-        body = await request.json()
+        rawBody = await request.text()
+        body = JSON.parse(rawBody)
       } catch {
         return new Response(null, { status: 400 })
       }
+
+      let gatewayProviderId = null
       if (route.models) {
         if (!route.models.has(body?.model)) return new Response(null, { status: 403 })
+        gatewayProviderId = route.models.get(body.model)
       } else {
         if (!body || typeof body !== "object" || Array.isArray(body)) return new Response(null, { status: 400 })
-        body = { model: route.model, body, stream: route.stream }
+        gatewayProviderId = route.gatewayProviderId
       }
 
+      if (gatewayProviderId && origin) {
+        const target = `${origin}/gateway/api/v1/providers/${gatewayProviderId}${route.gatewayPath}`
+        let grant
+        try {
+          grant = await obtainGatewayToken(false, request.signal)
+        } catch {
+          return new Response(null, { status: 503 })
+        }
+        if (!grant) return new Response(null, { status: 503 })
+
+        const send = (token) => globalThis.fetch(target, {
+          method: "POST",
+          headers: forwardGatewayHeaders(request.headers, headers, route.protocol, token),
+          body: rawBody,
+          redirect: "manual",
+          signal: request.signal,
+        })
+
+        let response = await send(grant.token)
+        if (!grant.fresh && await isExpiredTokenResponse(response)) {
+          await response.body?.cancel()
+          const refreshed = await obtainGatewayToken(true, request.signal).catch(() => null)
+          if (!refreshed) return new Response(null, { status: 503 })
+          response = await send(refreshed.token)
+        }
+        if (response.status >= 300 && response.status < 400) {
+          await response.body?.cancel()
+          return new Response(null, { status: 502 })
+        }
+        return response
+      }
+
+      if (!route.models) body = { model: route.model, body, stream: route.stream }
       const anthropicBeta = route.protocol === "anthropic" ? request.headers.get("anthropic-beta") : null
       const response = await globalThis.fetch(route.endpoint, {
         method: "POST",

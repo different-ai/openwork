@@ -21,6 +21,7 @@ type GatewayModel<Protocol extends CloudChatGatewayProtocol> = {
   name: string
   upstreamModelId: string
   provider: string
+  gatewayProviderId: string
   baseUrl: string
   protocol: Protocol
 }
@@ -51,7 +52,7 @@ function projectGatewayModels<Protocol extends CloudChatGatewayProtocol>(summari
     const baseUrl = gatewayProviderUrl(gatewayBaseUrl, summary.id)
     for (const model of summary.models) {
       if (!parseGatewayModelAlias(model.id)) continue
-      models.set(model.id, { id: model.id, name: model.name, upstreamModelId: model.upstreamModelId, provider: summary.providerId, baseUrl, protocol })
+      models.set(model.id, { id: model.id, name: model.name, upstreamModelId: model.upstreamModelId, provider: summary.providerId, gatewayProviderId: summary.id, baseUrl, protocol })
     }
   }
   return [...models.values()].sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id))
