@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { smokeResult, smokeView } from "./celld-smoke-result.js"
+import { smokeResult, smokeView } from "./worker-smoke-result.js"
 
 test("a terminal authorization failure reports its code, not its content", () => {
   const result = smokeResult(smokeView.parse({ status: "idle", turns: [{ status: "failed", error: "model_http_403", errorDetail: "private provider detail" }], finalAssistantText: "private conversation" }))

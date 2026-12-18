@@ -18,12 +18,18 @@ const cli = resolve(import.meta.dirname, "../../../../packages/cell-host/bin/cel
 const key = () => randomBytes(32).toString("hex")
 const token = key(), callback = key(), org = `org_${"1".repeat(26)}`, owner = `${org}:usr_${"2".repeat(26)}`
 const configuredModel = `gwm_${"a".repeat(26)}`
-const defaultModel = { id: `gwm_${"b".repeat(26)}`, name: "Fixture Standard", protocol: "openai" }
-const messagesModel = { id: `gwm_${"c".repeat(26)}`, name: "Fixture Messages", protocol: "anthropic" }
-const responsesModel = { id: `gwm_${"d".repeat(26)}`, name: "Fixture Responses", protocol: "openai-responses" }
-const geminiModel = { id: `gwm_${"e".repeat(26)}`, name: "Fixture Gemini", protocol: "google" }
+const gatewayToken = `ow_gw_cc_${"A".repeat(32)}.${"B".repeat(43)}`
+const defaultModel = { id: `gwm_${"b".repeat(26)}`, name: "Fixture Standard", protocol: "openai", gatewayProviderId: `ipr_${"1".repeat(26)}` }
+const messagesModel = { id: `gwm_${"c".repeat(26)}`, name: "Fixture Messages", protocol: "anthropic", gatewayProviderId: `ipr_${"2".repeat(26)}` }
+const responsesModel = { id: `gwm_${"d".repeat(26)}`, name: "Fixture Responses", protocol: "openai-responses", gatewayProviderId: `ipr_${"3".repeat(26)}` }
+const geminiModel = { id: `gwm_${"e".repeat(26)}`, name: "Fixture Gemini", protocol: "google", gatewayProviderId: `ipr_${"4".repeat(26)}` }
 const models = [defaultModel, messagesModel, responsesModel, geminiModel]
-const protocolPaths = { openai: "/chat/completions", anthropic: "/messages", "openai-responses": "/responses", google: "/generate" }
+const protocolPaths = {
+  openai: "/chat/completions",
+  anthropic: "/messages",
+  "openai-responses": "/responses",
+  google: `/models/${geminiModel.id}:streamGenerateContent?alt=sse`,
+}
 const sessionId = `ses_${randomBytes(16).toString("hex")}`
 const marker = randomBytes(10).toString("hex")
 const turns = [...models, defaultModel].map((model, index) => ({
@@ -98,17 +104,74 @@ function geminiStream(turn) {
 }
 
 const prefix = "/v1/internal/cloud-chats"
+const gatewayFixtureOrigin = "http://inference-private-fixture:10000"
 const den = async (url, init) => {
+  const parsed = new URL(url)
+  if (parsed.origin === gatewayFixtureOrigin) {
+    const turn = currentTurn
+    const { protocol, gatewayProviderId } = turn.model
+    const isMessages = protocol === "anthropic"
+    const isResponses = protocol === "openai-responses"
+    const isGemini = protocol === "google"
+    assert.equal(init.method, "POST")
+    assert.equal(`${parsed.pathname}${parsed.search}`, `/api/v1/providers/${gatewayProviderId}${protocolPaths[protocol]}`)
+    assert.equal(init.headers["x-openwork-chat-owner"], undefined)
+    assert.equal(init.headers["x-openwork-chat-relay"], undefined)
+    if (isMessages) assert.equal(init.headers["x-api-key"], gatewayToken)
+    else if (isGemini) assert.equal(init.headers["x-goog-api-key"], gatewayToken)
+    else assert.equal(init.headers.authorization, `Bearer ${gatewayToken}`)
+    const body = await new Response(init.body).json()
+    if (!isGemini) {
+      assert.equal(body.model, turn.model.id)
+      assert.equal(body.stream, true)
+    }
+    const conversation = isGemini ? body.contents : isResponses ? body.input : body.messages
+    assert.ok(Array.isArray(conversation), `${protocol} request is missing its conversation array.`)
+    const userContent = message => JSON.stringify(isGemini ? message.parts : message.content)
+    const userIndex = conversation.findLastIndex(message => message.role === "user" && userContent(message)?.includes(turn.input.text))
+    assert.ok(userIndex >= 0, `${protocol} request is missing the current user prompt.`)
+    const instructions = JSON.stringify(isGemini ? body.systemInstruction : isMessages ? body.system
+      : conversation.filter(message => message.role === (isResponses ? "developer" : "system")))
+    assert.ok(instructions?.includes(turn.context), `${protocol} request is missing server-owned system context.`)
+    assert.ok(!conversation.some(message => message.role === "user" && userContent(message)?.includes(turn.context)),
+      "Server guidance became user-authored text.")
+    for (const other of turns) if (other !== turn) assert.ok(!JSON.stringify(body).includes(other.context), "Historical server instructions leaked into the new turn.")
+    assert.ok(!JSON.stringify(body).includes(token) && !JSON.stringify(body).includes(callback) && !JSON.stringify(body).includes(gatewayToken))
+    const names = isGemini ? body.tools.flatMap(tool => tool.functionDeclarations?.map(declaration => declaration.name) ?? [])
+      : body.tools.map(tool => tool.function?.name ?? tool.name)
+    assert.ok(!names.includes("cloud_connector_call"), "A connector write tool was advertised without a write grant.")
+    for (const name of ["cloud_skill_list", "cloud_skill_get", "cloud_connector_search", "cloud_connector_read", "question"]) {
+      assert.ok(names.includes(name), `Native model request is missing ${name}.`)
+    }
+    const step = requests.filter(request => request === turn).length
+    requests.push(turn)
+    let stream
+    if (turn === turns[0] && step === 0) {
+      stream = chatStream(turn.model.id, turn, "cloud_skill_list", listArgs)
+    } else if (turn === turns[0] && step === 1) {
+      assert.ok(JSON.stringify(body.messages.slice(userIndex + 1)).includes(skills[0].capability), "Skill listing did not reach the model.")
+      stream = chatStream(turn.model.id, turn, "cloud_skill_get", getArgs)
+    } else {
+      assert.equal(step, turn === turns[0] ? 2 : 0, "Unexpected extra model request.")
+      if (turn === turns[0]) assert.ok(JSON.stringify(body.messages.slice(userIndex + 1)).includes(skillText), "Skill content did not reach the model.")
+      stream = isGemini ? geminiStream(turn) : isResponses ? responsesStream(turn.model.id, turn)
+        : isMessages ? messagesStream(turn.model.id, turn) : chatStream(turn.model.id, turn)
+    }
+    return new Response(stream, { headers: { "content-type": "text/event-stream" } })
+  }
+
   assert.equal(init.headers["x-openwork-chat-owner"], owner)
   assert.equal(init.headers.authorization, `Bearer ${callback}`)
   assert.equal(init.headers["x-openwork-chat-relay"], undefined)
-  const path = new URL(url).pathname
+  const path = parsed.pathname
   const route = `${init.method} ${path.slice(prefix.length)}`
   assert.ok(path.startsWith(`${prefix}/`))
   callbacks.push(route)
   if (route === "GET /computers") return Response.json({ computers: [] })
   if (route === "GET /catalog") return Response.json({ modelId: defaultModel.id, models })
   if (route === "GET /context") return Response.json({ context: currentTurn.context })
+  if (route === "GET /agent/manifest") return Response.json({ version: `sha256:${"0".repeat(64)}`, tools: [] })
+  if (route === "POST /gateway-token") return Response.json({ token: gatewayToken, expiresAt: Date.now() + 300_000 })
   const input = await new Response(init.body).json()
   if (route === "POST /changed") {
     assert.deepEqual(input, { sessionId })
@@ -122,56 +185,9 @@ const den = async (url, init) => {
     assert.deepEqual(input, { action: "get", ...getArgs })
     return Response.json({ name: getArgs.name, content: skillText })
   }
-
-  const turn = currentTurn
-  const { protocol } = turn.model
-  const isMessages = protocol === "anthropic"
-  const isResponses = protocol === "openai-responses"
-  const isGemini = protocol === "google"
-  assert.equal(route, `POST ${protocolPaths[protocol]}`)
-  assert.equal(input.model, turn.model.id)
-  assert.equal(input.stream, true)
-  if (isGemini) {
-    assert.deepEqual(Object.keys(input).sort(), ["body", "model", "stream"])
-    assert.equal(input.body?.model, undefined)
-    assert.equal(input.body?.stream, undefined)
-  }
-  const body = isGemini ? input.body : input
-  const conversation = isGemini ? body.contents : isResponses ? body.input : body.messages
-  assert.ok(Array.isArray(conversation), `${protocol} request is missing its conversation array.`)
-  const userContent = message => JSON.stringify(isGemini ? message.parts : message.content)
-  const userIndex = conversation.findLastIndex(message => message.role === "user" && userContent(message)?.includes(turn.input.text))
-  assert.ok(userIndex >= 0, `${protocol} request is missing the current user prompt.`)
-  const instructions = JSON.stringify(isGemini ? body.systemInstruction : isMessages ? body.system
-    : conversation.filter(message => message.role === (isResponses ? "developer" : "system")))
-  assert.ok(instructions?.includes(turn.context), `${protocol} request is missing server-owned system context.`)
-  assert.ok(!conversation.some(message => message.role === "user" && userContent(message)?.includes(turn.context)),
-    "Server guidance became user-authored text.")
-  for (const other of turns) if (other !== turn) assert.ok(!JSON.stringify(input).includes(other.context), "Historical server instructions leaked into the new turn.")
-  assert.ok(!JSON.stringify(input).includes(token) && !JSON.stringify(input).includes(callback))
-  const names = isGemini ? body.tools.flatMap(tool => tool.functionDeclarations?.map(declaration => declaration.name) ?? [])
-    : body.tools.map(tool => tool.function?.name ?? tool.name)
-  assert.ok(!names.includes("cloud_connector_call"), "A connector write tool was advertised without a write grant.")
-  for (const name of ["cloud_skill_list", "cloud_skill_get", "cloud_connector_search", "cloud_connector_read", "question"]) {
-    assert.ok(names.includes(name), `Native model request is missing ${name}.`)
-  }
-  const step = requests.filter(request => request === turn).length
-  requests.push(turn)
-  let stream
-  if (turn === turns[0] && step === 0) {
-    stream = chatStream(input.model, turn, "cloud_skill_list", listArgs)
-  } else if (turn === turns[0] && step === 1) {
-    assert.ok(JSON.stringify(input.messages.slice(userIndex + 1)).includes(skills[0].capability), "Skill listing did not reach the model.")
-    stream = chatStream(input.model, turn, "cloud_skill_get", getArgs)
-  } else {
-    assert.equal(step, turn === turns[0] ? 2 : 0, "Unexpected extra model request.")
-    if (turn === turns[0]) assert.ok(JSON.stringify(input.messages.slice(userIndex + 1)).includes(skillText), "Skill content did not reach the model.")
-    stream = isGemini ? geminiStream(turn) : isResponses ? responsesStream(input.model, turn)
-      : isMessages ? messagesStream(input.model, turn) : chatStream(input.model, turn)
-  }
-  return new Response(stream, { headers: { "content-type": "text/event-stream" } })
+  assert.fail(`Unexpected Den callback: ${route}`)
 }
-const relay = callbackRelay({ origin: "http://127.0.0.1", token: callback, org, request: async (url, init) => {
+const relay = callbackRelay({ origin: "http://127.0.0.1", gatewayOrigin: gatewayFixtureOrigin, token: callback, org, request: async (url, init) => {
   try {
     return await den(url, init)
   } catch (error) {

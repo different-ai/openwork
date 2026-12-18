@@ -27,7 +27,12 @@ export function isChatOwner(owner) {
 async function saveCatalog(storage, owner, catalog) {
   const snapshot = JSON.stringify(catalog).length < 110_000
     ? catalog
-    : { modelId: catalog.modelId, models: catalog.models.map(({ id, protocol }) => ({ id, protocol })) }
+    : {
+        modelId: catalog.modelId,
+        models: catalog.models.map(({ id, protocol, gatewayProviderId }) => ({
+          id, protocol, ...(gatewayProviderId ? { gatewayProviderId } : {}),
+        })),
+      }
   if (JSON.stringify(snapshot).length < 110_000) await storage.put(catalogKey(owner), snapshot)
 }
 

@@ -1600,7 +1600,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
         if (event.detail === 0) applyPersonalAgentSelection(agent);
       }}
     >
-      <AgentFace name={agent.name} size="sm" className="mt-0.5 size-4 text-[9px]" />
+      <AgentFace name={agent.name} size="sm" className="mt-0.5 size-4" />
       <span className="min-w-0 flex-1">
         <span className="block truncate text-xs font-semibold">{agent.name}</span>
         <span className="block truncate text-xs text-gray-10">
@@ -1722,7 +1722,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
         }}
       >
         {owner ? (
-          <AgentFace name={owner.name} size="sm" className="mt-0.5 size-4 text-[9px]" />
+          <AgentFace name={owner.name} size="sm" className="mt-0.5 size-4" />
         ) : (
           <img src={resolveExtensionIconSrc("/openwork-sidebar-mark.svg")} alt="" aria-hidden="true" className="mt-0.5 size-3.5 shrink-0 object-contain opacity-80 dark:invert" />
         )}

@@ -11,6 +11,7 @@ import { authorizeCloudActor, type CloudActor } from "../../remote-sessions/clou
 import { cloudAgentToolCallSchema, cloudAgentToolsUnavailable, denCloudAgentTools } from "../../remote-sessions/cloud-agent-tools.js"
 import { cloudChatCatalog } from "../../remote-sessions/cloud-catalog.js"
 import { cloudChatContext } from "../../remote-sessions/cloud-context.js"
+import { issueCloudChatGatewayToken } from "../../remote-sessions/cloud-gateway-token.js"
 import { cloudChatMcp } from "../../remote-sessions/cloud-mcp.js"
 import { proxyChatModel } from "../../remote-sessions/cloud-model.js"
 import { cloudChatSkills } from "../../remote-sessions/cloud-skills.js"
@@ -46,7 +47,7 @@ function unavailable() {
   return json({ error: "cloud_chat_unavailable", message: "The Cloud chat service could not be reached." }, 503)
 }
 
-function reportFailure(route: "/catalog" | "/computers" | "/context" | "/agent/manifest" | "/agent/call", actor: CloudActor, error: unknown, fallback: string) {
+function reportFailure(route: "/catalog" | "/computers" | "/context" | "/gateway-token" | "/agent/manifest" | "/agent/call", actor: CloudActor, error: unknown, fallback: string) {
   const code = error instanceof Error && "code" in error ? error.code : undefined
   const errorCode = typeof code === "string" && /^[a-z][a-z0-9_]{0,63}$/i.test(code) ? code : fallback
   appLogger.warn("cloud_chat_service_failed", { route: `${prefix}${route}`, error_code: errorCode, organization_id: actor.organizationId })
@@ -78,12 +79,19 @@ function requireCloudActor(method: "GET" | "POST", path: string, needsComputer =
   }
 }
 
-async function forward(actor: CloudActor, request: Request, handler: (actor: CloudActor, request: Request) => Promise<Response>) {
+const anthropicBetaPattern = /^[a-z0-9][a-z0-9-]*(?:,\s?[a-z0-9][a-z0-9-]*)*$/
+
+async function forward(actor: CloudActor, request: Request, handler: (actor: CloudActor, request: Request) => Promise<Response>,
+  { anthropicBeta = false } = {}) {
   try {
     const headers = new Headers()
     for (const name of ["accept", "content-type"]) {
       const value = request.headers.get(name)
       if (value) headers.set(name, value)
+    }
+    const betasForRequestedFields = anthropicBeta ? request.headers.get("anthropic-beta") : null
+    if (betasForRequestedFields && betasForRequestedFields.length <= 1024 && anthropicBetaPattern.test(betasForRequestedFields)) {
+      headers.set("anthropic-beta", betasForRequestedFields)
     }
     const response = await handler(actor, new Request(request, { headers }))
     const outgoing = new Headers(response.headers)
@@ -187,6 +195,15 @@ export function registerCloudServices<T extends Env>(app: Hono<T>) {
       return agentUnavailable("/agent/call", actor)
     }
   })
+  internal.post("/gateway-token", describeRoute({ hide: true }), requireCloudActor("POST", "/gateway-token"), async (c) => {
+    const actor = c.get("cloudActor")
+    try {
+      return json(await issueCloudChatGatewayToken(actor))
+    } catch (error) {
+      const code = reportFailure("/gateway-token", actor, error, "cloud_gateway_token_unavailable")
+      return json({ error: code, message: "The Cloud chat model gateway token could not be issued." }, 503)
+    }
+  })
   internal.post("/skills", describeRoute({ hide: true }), requireCloudActor("POST", "/skills"), skillBodyLimit,
     (c) => forward(c.get("cloudActor"), c.req.raw, cloudChatSkills))
   internal.post("/chat/completions", describeRoute({ hide: true }), requireCloudActor("POST", "/chat/completions"), modelBodyLimit,
@@ -194,7 +211,7 @@ export function registerCloudServices<T extends Env>(app: Hono<T>) {
   internal.post("/responses", describeRoute({ hide: true }), requireCloudActor("POST", "/responses"), modelBodyLimit,
     (c) => forward(c.get("cloudActor"), c.req.raw, proxyChatModel))
   internal.post("/messages", describeRoute({ hide: true }), requireCloudActor("POST", "/messages"), modelBodyLimit,
-    (c) => forward(c.get("cloudActor"), c.req.raw, proxyChatModel))
+    (c) => forward(c.get("cloudActor"), c.req.raw, proxyChatModel, { anthropicBeta: true }))
   internal.post("/generate", describeRoute({ hide: true }), requireCloudActor("POST", "/generate"), modelBodyLimit,
     (c) => forward(c.get("cloudActor"), c.req.raw, proxyChatModel))
   internal.post("/mcp", describeRoute({ hide: true }), requireCloudActor("POST", "/mcp"),

@@ -430,3 +430,121 @@ test("test model emits deterministic SSE and relays the supplied read result", a
   assert.deepEqual(await request(echo, { model: "different" }), { status: 404 })
   assert.deepEqual(await request(echo, { stream: false }), { status: 400 })
 })
+
+test("gateway models forward natively to /gateway/api/v1/providers/:providerId/* with a cached short-lived token and all protocol headers", async t => {
+  const providerAnthropic = `ipr_${"a".repeat(26)}`
+  const providerOpenAi = `ipr_${"b".repeat(26)}`
+  const providerGoogle = `ipr_${"c".repeat(26)}`
+  const gwCatalog = {
+    modelId: "gwm_messages",
+    models: [
+      { id: "gwm_chat", name: "Chat", protocol: "openai", gatewayProviderId: providerOpenAi },
+      { id: "gwm_responses", name: "Responses", protocol: "openai-responses", gatewayProviderId: providerOpenAi },
+      { id: "gwm_messages", name: "Messages", protocol: "anthropic", gatewayProviderId: providerAnthropic },
+      { id: "gwm_gemini", name: "Gemini", protocol: "google", gatewayProviderId: providerGoogle },
+    ],
+  }
+  const token1 = `ow_gw_cc_${"A".repeat(32)}.${"B".repeat(43)}`
+  const token2 = `ow_gw_cc_${"C".repeat(32)}.${"D".repeat(43)}`
+  let tokenCount = 0
+  let failNextOnce = false
+  const gatewayCalls = []
+  const outbound = t.mock.method(globalThis, "fetch", async (address, options) => {
+    if (address === `${callback}/catalog`) return Response.json(gwCatalog)
+    if (address === `${callback}/gateway-token`) {
+      assert.equal(options.method, "POST")
+      assert.equal(options.headers["x-openwork-chat-owner"], owner)
+      assert.equal(options.headers["x-openwork-chat-relay"], "1")
+      tokenCount++
+      return Response.json({ token: tokenCount === 1 ? token1 : token2, expiresAt: Date.now() + 300_000 })
+    }
+    const headers = new Headers(options.headers)
+    gatewayCalls.push({ address, headers: Object.fromEntries(headers), body: options.body })
+    if (failNextOnce) {
+      failNextOnce = false
+      return Response.json({ error: { code: "invalid_api_key", message: "Expired" } }, { status: 401 })
+    }
+    return new Response("data: ok\n\n", { headers: { "content-type": "text/event-stream" } })
+  })
+
+  const loaded = await loadModelCatalog(den, owner)
+  assert.deepEqual(loaded, gwCatalog)
+  const adapter = modelOptions(den, owner, loaded)
+
+  // Anthropic forwards all protocol headers (anthropic-beta, anthropic-version, x-stainless-*) and raw body untouched
+  const beta = "interleaved-thinking-2025-05-14,thinking-binding-controls-2026-08-01"
+  const anthropicRaw = '{"model":"gwm_messages","thinking":{"type":"adaptive","block_binding":{"prefix_mismatch_behavior":"drop_block"}},"messages":[]}'
+  const anthropicRes = await adapter.fetch(`${callback}/messages`, {
+    method: "POST",
+    headers: {
+      "anthropic-beta": beta,
+      "anthropic-version": "2023-06-01",
+      "x-stainless-os": "Linux",
+      "x-api-key": "openwork-chat",
+      cookie: "untrusted",
+    },
+    body: anthropicRaw,
+  })
+  assert.equal(anthropicRes.status, 200)
+  assert.equal(tokenCount, 1)
+
+  // OpenAI Responses reuses cached token
+  const responsesRes = await adapter.fetch(`${callback}/responses`, {
+    method: "POST",
+    headers: { authorization: "Bearer openwork-chat", "openai-beta": "responses=v1" },
+    body: '{"model":"gwm_responses","input":"hi"}',
+  })
+  assert.equal(responsesRes.status, 200)
+  assert.equal(tokenCount, 1)
+
+  // Google Gemini sends raw body directly to :streamGenerateContent?alt=sse without envelope wrapping
+  const geminiRaw = '{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}'
+  const geminiRes = await adapter.fetch(`${callback}/models/gwm_gemini:streamGenerateContent?alt=sse`, {
+    method: "POST",
+    headers: { "x-goog-api-key": "openwork-chat" },
+    body: geminiRaw,
+  })
+  assert.equal(geminiRes.status, 200)
+  assert.equal(tokenCount, 1)
+
+  // Cached token returning 401 invalid_api_key refreshes once and retries
+  failNextOnce = true
+  const retriedRes = await adapter.fetch(`${callback}/chat/completions`, {
+    method: "POST",
+    headers: { authorization: "Bearer openwork-chat" },
+    body: '{"model":"gwm_chat","messages":[]}',
+  })
+  assert.equal(retriedRes.status, 200)
+  assert.equal(tokenCount, 2)
+
+  // Upstream provider 401 (provider_authentication_failed) is NOT retried
+  outbound.mock.mockImplementation(async (address) => {
+    if (address === `${callback}/gateway-token`) assert.fail("Must not refresh token for upstream provider 401")
+    return Response.json({ error: { code: "provider_authentication_failed" } }, { status: 401 })
+  })
+  const provider401 = await adapter.fetch(`${callback}/messages`, {
+    method: "POST",
+    body: '{"model":"gwm_messages","messages":[]}',
+  })
+  assert.equal(provider401.status, 401)
+  assert.equal(tokenCount, 2)
+
+  assert.equal(gatewayCalls[0].address, `http://127.0.0.1:8789/gateway/api/v1/providers/${providerAnthropic}/messages`)
+  assert.equal(gatewayCalls[0].headers["x-api-key"], token1)
+  assert.equal(gatewayCalls[0].headers["anthropic-beta"], beta)
+  assert.equal(gatewayCalls[0].headers["anthropic-version"], "2023-06-01")
+  assert.equal(gatewayCalls[0].headers["x-stainless-os"], "Linux")
+  assert.equal(gatewayCalls[0].headers.cookie, undefined)
+  assert.equal(gatewayCalls[0].body, anthropicRaw)
+
+  assert.equal(gatewayCalls[1].address, `http://127.0.0.1:8789/gateway/api/v1/providers/${providerOpenAi}/responses`)
+  assert.equal(gatewayCalls[1].headers.authorization, `Bearer ${token1}`)
+  assert.equal(gatewayCalls[1].headers["openai-beta"], "responses=v1")
+
+  assert.equal(gatewayCalls[2].address, `http://127.0.0.1:8789/gateway/api/v1/providers/${providerGoogle}/models/gwm_gemini:streamGenerateContent?alt=sse`)
+  assert.equal(gatewayCalls[2].headers["x-goog-api-key"], token1)
+  assert.equal(gatewayCalls[2].body, geminiRaw)
+
+  assert.equal(gatewayCalls[3].headers.authorization, `Bearer ${token1}`)
+  assert.equal(gatewayCalls[4].headers.authorization, `Bearer ${token2}`)
+})

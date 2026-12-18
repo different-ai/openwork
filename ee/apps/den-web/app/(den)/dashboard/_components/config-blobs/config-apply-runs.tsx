@@ -20,10 +20,10 @@ import {
 
 const ITEM_ICONS: Record<ConfigApplyReportItem["status"], { icon: LucideIcon; className: string }> = {
   applied: { icon: CircleCheck, className: "text-emerald-600" },
-  noop: { icon: CircleMinus, className: "text-gray-400" },
+  noop: { icon: CircleMinus, className: "text-[color:var(--dls-text-secondary)]" },
   failed: { icon: CircleAlert, className: "text-red-600" },
-  not_reached: { icon: CircleDashed, className: "text-gray-400" },
-  skipped: { icon: CircleDashed, className: "text-gray-400" },
+  not_reached: { icon: CircleDashed, className: "text-[color:var(--dls-text-secondary)]" },
+  skipped: { icon: CircleDashed, className: "text-[color:var(--dls-text-secondary)]" },
 };
 
 export function ConfigApplyRuns({ runs, areaLabel, canRestore }: {
@@ -59,7 +59,7 @@ function ApplyRun({ run, areaLabel, canRestore, latest }: {
   return (
     <details className="group py-2" open={latest && (run.status !== "applied" || omitted > 0 || paused > 0)} data-testid="config-apply-run" data-status={run.status} data-attempt={run.attempt}>
       <summary className="flex min-h-9 cursor-pointer list-none flex-wrap items-center gap-x-3 gap-y-1 text-[13px]">
-        <ChevronRight className="size-3.5 shrink-0 text-gray-400 transition-transform duration-150 ease-out group-open:rotate-90" strokeWidth={1.5} aria-hidden="true" />
+        <ChevronRight className="size-3.5 shrink-0 text-[color:var(--dls-text-secondary)] transition-transform duration-150 ease-out group-open:rotate-90" strokeWidth={1.5} aria-hidden="true" />
         <span className="font-medium text-gray-900">Attempt {run.attempt}</span>
         <DenChip tone={status.tone} spinning={run.status === "running"}>{status.label}</DenChip>
         <span className="whitespace-nowrap text-gray-500">{summary}</span>

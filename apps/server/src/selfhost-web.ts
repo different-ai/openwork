@@ -257,6 +257,10 @@ export function opencodePluginDepsArchive(packageRoot: string, opencodeVersion: 
 
 const OPENCODE_INSTALL_STATE = ["node_modules", "package.json", "package-lock.json"] as const;
 
+function hasOpencodeInstallState(configDir: string): boolean {
+  return OPENCODE_INSTALL_STATE.some(name => existsSync(join(configDir, name)));
+}
+
 export type PluginDepsSeedResult =
   | { seeded: true; durationMs: number }
   | { seeded: false; reason: "no-archive" | "already-set-up" | "failed"; error?: string };
@@ -277,9 +281,7 @@ async function seedOpencodePluginDepsInner(input: {
   const now = input.now ?? Date.now;
   const startedAt = now();
   if (!await isFile(input.archive)) return { seeded: false, reason: "no-archive" };
-  for (const name of OPENCODE_INSTALL_STATE) {
-    if (existsSync(join(input.configDir, name))) return { seeded: false, reason: "already-set-up" };
-  }
+  if (hasOpencodeInstallState(input.configDir)) return { seeded: false, reason: "already-set-up" };
   let staging: string | null = null;
   try {
     await mkdir(input.configDir, { recursive: true });
@@ -298,6 +300,8 @@ async function seedOpencodePluginDepsInner(input: {
 }
 
 export async function seedManagedOpencodePluginDeps(input: {
+  bin: string;
+  expectedVersion: string;
   archive: string;
   cwd: string;
   workspaceDirs?: readonly string[];
@@ -315,8 +319,11 @@ export async function seedManagedOpencodePluginDeps(input: {
     const configDir = resolve(input.cwd, directory, ".opencode");
     if (await isDirectory(configDir)) configDirs.add(configDir);
   }
+  const pending = [...configDirs].filter(dir => !hasOpencodeInstallState(dir));
+  if (!pending.length || readBinaryVersion(input.bin) !== input.expectedVersion) return [];
+
   const results: Array<{ configDir: string; result: PluginDepsSeedResult }> = [];
-  for (const configDir of configDirs) {
+  for (const configDir of pending) {
     results.push({ configDir, result: await seedOpencodePluginDeps({ archive: input.archive, configDir }) });
   }
   return results;

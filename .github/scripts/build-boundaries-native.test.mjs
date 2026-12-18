@@ -7,7 +7,7 @@ import { buildInputPatterns, isBuildAffected } from "./build-inputs.mjs";
 
 const workflows = new Map([
   ["desktop", "alpha-macos-aarch64.yml"],
-  ["headless-runner", "celld-runner-deploy.yml"],
+  ["headless-runner", "workerd-runner-deploy.yml"],
   ["artifact-storage-cell", "workerd-artifact-deploy.yml"],
   ["review", "review-app-deploy.yml"],
 ].map(([target, name]) => [target, readFileSync(new URL(`../workflows/${name}`, import.meta.url), "utf8")]));
@@ -115,7 +115,7 @@ test("deployment scope gates retain repository, environment and authentication c
     assert.match(deploy, /github\.repository == 'different-ai\/openwork'/);
     assert.match(deploy, /needs\.changes\.outputs\.affected == 'true'/);
   }
-  assert.match(runner, /concurrency:\n      group: celld-runner-deploy\n      cancel-in-progress: false/);
+  assert.match(runner, /concurrency:\n      group: workerd-runner-deploy\n      cancel-in-progress: false/);
   assert.match(review, /concurrency:\n      group: review-app-deploy\n      cancel-in-progress: false/);
   assert.match(runner, /environment: celld-production/);
   assert.match(runner, /name: Check the live runner and this one can serve each other/);
@@ -123,7 +123,9 @@ test("deployment scope gates retain repository, environment and authentication c
   assert.match(runner, /name: Wait for every node to adopt it/);
   assert.match(storage, /concurrency:\n      group: workerd-artifact-deploy\n      cancel-in-progress: false/);
   assert.match(storage, /environment: celld-production/);
-  assert.match(runner, /releases\/download\/\$\{CELLD_VERSION\}\/celld-/);
+  assert.match(runner, /workerd-install-linux\.sh/);
+  assert.doesNotMatch(runner, /denoland\/celld|celld deploy|CELL_MOVE_PULL|RUNNER_TRANSFER_TOKEN/);
+  assert.match(runner, /unique \| length >= 2/);
   assert.doesNotMatch(runner, /install\.sh \| sh/);
   const steps = [
     "Verify writes survive an empty-disk restart on R2",
@@ -206,9 +208,9 @@ test("review follows all evidence dependencies and its external shared-color imp
   }
 });
 
-test("celld includes the runner's transitive dependencies and desktop-image cross-file edge", () => {
+test("workerd includes the runner's transitive dependencies and desktop-image cross-file edge", () => {
   for (const path of [
-    "ee/apps/headless-runner/scripts/celld-bundle.ts",
+    "ee/apps/headless-runner/scripts/worker-bundle.ts",
     "ee/packages/headless-protocol/src/index.ts",
     "ee/packages/headless-computer/scripts/desktop-identity.mjs",
     "packages/workbook/src/index.ts",
@@ -219,7 +221,7 @@ test("celld includes the runner's transitive dependencies and desktop-image cros
     "packages/codemode/src/index.ts",
     "packages/types/src/browser-demonstration.ts",
     "ee/apps/den-worker-runtime/scripts/cloud-desktop.sh",
-    ".github/workflows/celld-runner-deploy.yml",
+    ".github/workflows/workerd-runner-deploy.yml",
   ]) {
     assert.equal(isBuildAffected("headless-runner", [path]), true, path);
   }

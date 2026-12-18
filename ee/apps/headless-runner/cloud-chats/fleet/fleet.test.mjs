@@ -2,11 +2,12 @@ import test from "node:test"
 import assert from "node:assert/strict"
 import { once } from "node:events"
 import { randomBytes } from "node:crypto"
+import { readFileSync } from "node:fs"
 import { request as httpRequest } from "node:http"
 import { BRANCH, REPOSITORY, RENDER_OWNER_ID, TARGETS } from "../../../../../.github/scripts/production-deploy.mjs"
 import { checkBundleSize, fleetConfig, withoutPublicCatalog } from "./bundle.mjs"
 import { assertFleet, provisionSpec } from "./render.mjs"
-import { callbackRelay, denOrigin } from "./relay.mjs"
+import { callbackRelay, denOrigin, gatewayOrigin } from "./relay.mjs"
 
 const key = () => randomBytes(32).toString("hex")
 const org = `org_${"1".repeat(26)}`
@@ -19,6 +20,10 @@ const env = {
 const den = {
   id: TARGETS["api-private"].id, name: "api-private", type: "private_service", repo: REPOSITORY, suspended: "not_suspended",
   ownerId: RENDER_OWNER_ID, environmentId: "evm-test", branch: BRANCH, serviceDetails: { url: "api-private-test:10000", region: "virginia" },
+}
+const gateway = {
+  id: TARGETS["inference-private"].id, name: "inference-private", type: "private_service", repo: REPOSITORY, suspended: "not_suspended",
+  ownerId: RENDER_OWNER_ID, environmentId: "evm-test", branch: BRANCH, serviceDetails: { url: "inference-private-test:10000", region: "virginia" },
 }
 
 test("omit only the hosted SDK's public catalog and reserve space for the deployment envelope", () => {
@@ -38,20 +43,23 @@ test("only the worker verifier is published, never the service or bucket credent
 })
 
 test("provision only a private two-node fleet in Den's environment, on its own storage prefix", () => {
-  const spec = provisionSpec(den, env)
+  const spec = provisionSpec(den, env, gateway)
   assert.equal(spec.serviceDetails.numInstances, 2)
   assert.equal(spec.serviceDetails.plan, "1c-2g")
   assert.equal(spec.type, "private_service")
   assert.equal(spec.autoDeployTrigger, "off")
+  assert.ok(spec.envVars.some(entry => entry.key === "CHAT_GATEWAY_ADDRESS" && entry.value === gateway.serviceDetails.url))
   assert.ok(!JSON.stringify(spec).includes(env.OPENWORK_CHAT_CELL_TOKEN))
   const service = { ...spec, id: "srv-test", suspended: "not_suspended", serviceDetails: { ...spec.serviceDetails, url: "chat-workerd-test:10000" } }
   assert.equal(assertFleet(service, den), service)
   for (const wrong of [{ type: "web_service" }, { repo: "other" }, { ownerId: "other" }, { environmentId: "other" }, { name: "artifact-workerd" }]) {
     assert.throws(() => assertFleet({ ...service, ...wrong }, den))
-    assert.throws(() => provisionSpec({ ...den, ...wrong, ...(wrong.environmentId ? { environmentId: "" } : {}) }, env))
+    assert.throws(() => provisionSpec({ ...den, ...wrong, ...(wrong.environmentId ? { environmentId: "" } : {}) }, env, gateway))
+    assert.throws(() => provisionSpec(den, env, { ...gateway, ...wrong }))
   }
-  assert.throws(() => provisionSpec(den, { ...env, CELL_HOST_BUCKET: "s3://fixture/workerd/artifact-storage" }))
+  assert.throws(() => provisionSpec(den, { ...env, CELL_HOST_BUCKET: "s3://fixture/workerd/artifact-storage" }, gateway))
   assert.throws(() => denOrigin("api-private.example.org:10000"))
+  assert.throws(() => gatewayOrigin("inference-private.example.org:10000"))
 })
 
 test("relay forwards only exact chat callbacks and injects its own credentials", async t => {
@@ -88,7 +96,7 @@ test("relay forwards only exact chat callbacks and injects its own credentials",
   ]) assert.equal((await fetch(`${address}/catalog`, { headers: denied })).status, 403)
   const callbacks = [
     ["GET", "/computers"], ["POST", "/execute"], ["GET", "/catalog"], ["GET", "/context"], ["POST", "/changed"],
-    ["GET", "/agent/manifest"], ["POST", "/agent/call"],
+    ["GET", "/agent/manifest"], ["POST", "/agent/call"], ["POST", "/gateway-token"],
     ["POST", "/skills"], ["POST", "/mcp"], ["POST", "/chat/completions"], ["POST", "/responses"], ["POST", "/messages"], ["POST", "/generate"],
   ]
   for (const [method, path] of callbacks) {
@@ -211,4 +219,100 @@ test("relay flushes native model SSE before completion and aborts upstream on di
   assert.equal(new TextDecoder().decode(chunk.value), event)
   await reader.cancel()
   await aborted
+})
+
+test("the rollout checks answer every callback the chat worker reads at startup", () => {
+  const source = name => readFileSync(new URL(name, import.meta.url), "utf8")
+  const reads = [...source("./relay.mjs").match(/const routes = new Set\(\[([^]*?)\]\)/)[1].matchAll(/"(GET \/[a-z/-]+)"/g)].map(([, route]) => route)
+  assert.equal(reads.includes("GET /catalog") && reads.includes("GET /agent/manifest"), true)
+  for (const fixture of ["./continuity.mjs", "./preflight.mjs"]) {
+    for (const route of reads) assert.ok(source(fixture).includes(`"${route}"`), `${fixture} has no answer for ${route}`)
+  }
+})
+
+test("relay transparently forwards /gateway/api/v1/providers/* requests with short-lived Cloud chat tokens", async t => {
+  const calls = []
+  const gwOrigin = gatewayOrigin(gateway.serviceDetails.url)
+  const providerId = `ipr_${"a".repeat(26)}`
+  const token = `ow_gw_cc_${"A".repeat(32)}.${"B".repeat(43)}`
+  const beta = "interleaved-thinking-2025-05-14,thinking-binding-controls-2026-08-01"
+  const relay = callbackRelay({
+    origin: denOrigin(den.serviceDetails.url),
+    gatewayOrigin: gwOrigin,
+    org,
+    token: env.OPENWORK_CHAT_DEN_TOKEN,
+    request: async (url, init) => {
+      calls.push({ url, method: init.method, headers: init.headers, body: await new Response(init.body).text() })
+      return new Response("data: ok\n\n", {
+        status: 200,
+        headers: {
+          "content-type": "text/event-stream; charset=utf-8",
+          "set-cookie": "ignored=1",
+          "x-openwork-request-id": "req_fixture",
+          "retry-after": "3",
+        },
+      })
+    },
+  })
+  relay.listen(0, "127.0.0.1")
+  await once(relay, "listening")
+  t.after(() => relay.close())
+  const base = `http://127.0.0.1:${relay.address().port}`
+  const baseHeaders = { "x-openwork-chat-owner": owner, "x-openwork-chat-relay": "1" }
+
+  for (const [method, path, headers] of [
+    ["GET", `/gateway/api/v1/providers/${providerId}/messages`, { ...baseHeaders, "x-api-key": token }],
+    ["POST", `/gateway/api/v1/providers/${providerId}/messages`, baseHeaders],
+    ["POST", `/gateway/api/v1/providers/${providerId}/messages`, { ...baseHeaders, "x-api-key": "ow_gw_permanent_key_rejected" }],
+    ["POST", `/gateway/api/v1/providers/${providerId}/messages`, { ...baseHeaders, "x-api-key": token, authorization: `Bearer ${token}` }],
+    ["POST", "/gateway/api/v1/providers/invalid/messages", { ...baseHeaders, "x-api-key": token }],
+    ["POST", `/gateway/api/v1/providers/${providerId}/../provider-tests`, { ...baseHeaders, "x-api-key": token }],
+    ["POST", `/gateway/api/v1/providers/${providerId}/%2e%2e/provider-tests`, { ...baseHeaders, "x-api-key": token }],
+    ["POST", "/gateway/api/v1/provider-tests", { ...baseHeaders, "x-api-key": token }],
+  ]) {
+    assert.equal((await fetch(base + path, { method, headers, body: method === "POST" ? "{}" : undefined })).status, 403, `${method} ${path}`)
+  }
+  assert.equal(calls.length, 0)
+
+  const anthropic = await fetch(`${base}/gateway/api/v1/providers/${providerId}/messages`, {
+    method: "POST",
+    headers: {
+      ...baseHeaders,
+      "x-api-key": token,
+      "anthropic-version": "2023-06-01",
+      "anthropic-beta": beta,
+      "x-stainless-os": "Linux",
+      "content-type": "application/json",
+    },
+    body: '{"model":"gwm_test"}',
+  })
+  assert.equal(anthropic.status, 200)
+  assert.equal(anthropic.headers.get("content-type"), "text/event-stream")
+  assert.equal(anthropic.headers.get("cache-control"), "no-store")
+  assert.equal(anthropic.headers.get("set-cookie"), null)
+  assert.equal(anthropic.headers.get("x-openwork-request-id"), "req_fixture")
+  assert.equal(anthropic.headers.get("retry-after"), "3")
+  assert.equal(await anthropic.text(), "data: ok\n\n")
+
+  const gemini = await fetch(`${base}/gateway/api/v1/providers/${providerId}/models/gwm_gemini:streamGenerateContent?alt=sse`, {
+    method: "POST",
+    headers: { ...baseHeaders, "x-goog-api-key": token, "content-type": "application/json" },
+    body: '{"contents":[]}',
+  })
+  assert.equal(gemini.status, 200)
+  await gemini.text()
+
+  assert.equal(calls.length, 2)
+  assert.equal(calls[0].url, `${gwOrigin}/api/v1/providers/${providerId}/messages`)
+  assert.equal(calls[0].headers["x-api-key"], token)
+  assert.equal(calls[0].headers["anthropic-version"], "2023-06-01")
+  assert.equal(calls[0].headers["anthropic-beta"], beta)
+  assert.equal(calls[0].headers["x-stainless-os"], "Linux")
+  assert.equal(calls[0].headers["x-openwork-chat-owner"], undefined)
+  assert.equal(calls[0].headers["x-openwork-chat-relay"], undefined)
+  assert.equal(calls[0].body, '{"model":"gwm_test"}')
+
+  assert.equal(calls[1].url, `${gwOrigin}/api/v1/providers/${providerId}/models/gwm_gemini:streamGenerateContent?alt=sse`)
+  assert.equal(calls[1].headers["x-goog-api-key"], token)
+  assert.equal(calls[1].body, '{"contents":[]}')
 })

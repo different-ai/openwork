@@ -1,8 +1,10 @@
 "use client";
 
 import { CheckCircle2, LoaderCircle, RefreshCw, Shield, Trash2, X } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { DenButton } from "../../_components/ui/button";
+import { DenCheckbox } from "../../_components/ui/checkbox";
+import { DenSelect } from "../../_components/ui/select";
 import { DenSecretInput } from "../../_components/ui/secret-input";
 import { DenNotice } from "../../_components/ui/notice";
 import { dashboardLocation, isAppDashboard, openDashboardUrl } from "../../_lib/dashboard-host";
@@ -92,6 +94,7 @@ export function SsoConnectionPanel({
   const [tokenEndpoint, setTokenEndpoint] = useState("");
   const [jwksEndpoint, setJwksEndpoint] = useState("");
   const [userInfoEndpoint, setUserInfoEndpoint] = useState("");
+  const tokenAuthId = useId();
   const [tokenEndpointAuthentication, setTokenEndpointAuthentication] = useState<"" | "client_secret_basic" | "client_secret_post">("");
 
   const [issuerCheck, setIssuerCheck] = useState<OidcIssuerCheck>({ state: "idle" });
@@ -699,18 +702,18 @@ export function SsoConnectionPanel({
                       <span className="mb-2 block font-medium">Scopes</span>
                       <input className="w-full rounded-[18px] border border-gray-200 px-4 py-3" value={scopes} onChange={(event) => setScopes(event.target.value)} placeholder="openid email profile" disabled={ssoFormDisabled} />
                     </label>
-                    <label className="block text-[14px] text-gray-700 md:col-span-2">
-                      <span className="mb-2 block font-medium">Token endpoint auth method</span>
-                      <select className="w-full rounded-[18px] border border-gray-200 px-4 py-3" value={tokenEndpointAuthentication} onChange={(event) => setTokenEndpointAuthentication(event.target.value === "client_secret_basic" || event.target.value === "client_secret_post" ? event.target.value : "")} disabled={ssoFormDisabled}>
+                    <div className="text-[14px] text-gray-700 md:col-span-2">
+                      <label htmlFor={tokenAuthId} className="mb-2 block font-medium">Token endpoint auth method</label>
+                      <DenSelect id={tokenAuthId} value={tokenEndpointAuthentication} onChange={(event) => setTokenEndpointAuthentication(event.target.value === "client_secret_basic" || event.target.value === "client_secret_post" ? event.target.value : "")} disabled={ssoFormDisabled}>
                         <option value="">Use provider default</option>
                         <option value="client_secret_basic">client_secret_basic</option>
                         <option value="client_secret_post">client_secret_post</option>
-                      </select>
-                    </label>
+                      </DenSelect>
+                    </div>
                     {oidcSetupCheck ? null : (
                       <>
                         <label className="flex items-center gap-3 rounded-[18px] border border-gray-200 px-4 py-3 text-[14px] text-gray-700 md:col-span-2">
-                          <input type="checkbox" checked={skipDiscovery} onChange={(event) => setSkipDiscovery(event.target.checked)} disabled={ssoFormDisabled} />
+                          <DenCheckbox checked={skipDiscovery} onCheckedChange={setSkipDiscovery} disabled={ssoFormDisabled} />
                           Use manual OIDC endpoints instead of discovery
                         </label>
                         {skipDiscovery ? manualEndpointFields : null}
@@ -805,7 +808,7 @@ export function SsoConnectionPanel({
             <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/35 px-4 py-6 backdrop-blur-[2px]">
               <div role="dialog" aria-modal="true" aria-labelledby="sso-test-dialog-title" data-testid="sso-test-dialog" className="w-full max-w-[480px] overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-[0_28px_80px_-36px_rgba(15,23,42,0.6)]">
                 <div className="relative border-b border-slate-100 bg-slate-50/70 px-6 pb-5 pt-6">
-                  <button type="button" aria-label="Close SSO test" className="absolute right-4 top-4 flex size-8 items-center justify-center rounded-lg text-slate-400 hover:bg-white hover:text-slate-700" onClick={closeTestDialog}>
+                  <button type="button" aria-label="Close SSO test" className="absolute right-4 top-4 flex size-8 items-center justify-center rounded-lg text-[color:var(--dls-text-secondary)] hover:bg-white hover:text-slate-700" onClick={closeTestDialog}>
                     <X size={17} aria-hidden="true" />
                   </button>
                   <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-slate-500">Enable configuration</p>

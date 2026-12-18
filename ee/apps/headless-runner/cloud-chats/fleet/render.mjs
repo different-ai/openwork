@@ -3,10 +3,11 @@ import { setTimeout as delay } from "node:timers/promises"
 import { pathToFileURL } from "node:url"
 import { RENDER_OWNER_ID, REPOSITORY, TARGETS, assertRenderService, RENDER_ACTIVE } from "../../../../../.github/scripts/production-deploy.mjs"
 import { createBucketClient } from "../../../../packages/cell-host/src/s3.mjs"
-import { denOrigin } from "./relay.mjs"
+import { denOrigin, gatewayOrigin } from "./relay.mjs"
 
 const serviceName = "chat-workerd"
 const apiId = TARGETS["api-private"].id
+const gatewayId = TARGETS["inference-private"].id
 const privateChat = /^chat-workerd(?:-[a-z0-9]{4,12})?:10000$/
 const startCommand = "exec node ee/apps/headless-runner/cloud-chats/fleet/node.mjs"
 const buildCommand = "bash ee/apps/artifact-storage-cell/scripts/workerd-install-linux.sh .render-bin"
@@ -26,11 +27,17 @@ function variables(data) {
   return Object.entries(data).map(([key, value]) => ({ key, value }))
 }
 
-export function provisionSpec(den, env) {
+export function provisionSpec(den, env, gateway) {
   assertRenderService(den, "api-private")
+  assertRenderService(gateway, "inference-private")
   const details = den.serviceDetails
+  const gatewayDetails = gateway.serviceDetails
   if (den.type !== "private_service" || !den.environmentId || details.region !== "virginia") throw new Error("Unexpected Den environment")
+  if (gateway.type !== "private_service" || gateway.environmentId !== den.environmentId || gatewayDetails.region !== "virginia") {
+    throw new Error("Unexpected AI Gateway environment")
+  }
   denOrigin(details.url)
+  gatewayOrigin(gatewayDetails.url)
   const { CELL_HOST_BUCKET, AWS_ENDPOINT_URL, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, WORKERD_CLUSTER_KEY, OPENWORK_CHAT_DEN_TOKEN, OPENWORK_CHAT_ORG_ID } = env
   if (!/^s3:\/\/[a-z0-9.-]+\/(?:[a-zA-Z0-9_-]+\/)*cloud-chats$/.test(CELL_HOST_BUCKET ?? "") || !/^https:\/\/[a-z0-9.-]+\.r2\.cloudflarestorage\.com\/?$/.test(AWS_ENDPOINT_URL ?? "") ||
     !AWS_ACCESS_KEY_ID || !AWS_SECRET_ACCESS_KEY || !/^org_[0-9a-z]{26}$/.test(OPENWORK_CHAT_ORG_ID ?? "") ||
@@ -41,7 +48,7 @@ export function provisionSpec(den, env) {
       region: "virginia", plan: "1c-2g", numInstances: 2, runtime: "node", maxShutdownDelaySeconds: 60,
       envSpecificDetails: { buildCommand, startCommand },
     },
-    envVars: variables({ NODE_VERSION: "24.24.0", PORT: "10000", WORKERD_BIN: ".render-bin/workerd", CHAT_DEN_ADDRESS: details.url,
+    envVars: variables({ NODE_VERSION: "24.24.0", PORT: "10000", WORKERD_BIN: ".render-bin/workerd", CHAT_DEN_ADDRESS: details.url, CHAT_GATEWAY_ADDRESS: gatewayDetails.url,
       CELL_HOST_BUCKET, AWS_REGION: "auto", AWS_ENDPOINT_URL, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, WORKERD_CLUSTER_KEY, OPENWORK_CHAT_DEN_TOKEN, OPENWORK_CHAT_ORG_ID }),
   }
 }
@@ -93,7 +100,8 @@ async function main(mode) {
   const sha = process.env.GITHUB_SHA
   if (!process.env.RENDER_API_KEY || process.env.GITHUB_REPOSITORY !== "different-ai/openwork" || process.env.GITHUB_REF !== "refs/heads/dev" || !/^[a-f0-9]{40}$/.test(sha ?? "")) throw new Error("Only a protected dev deployment can run this job")
   const den = await render(`services/${apiId}`)
-  const spec = provisionSpec(den, process.env)
+  const gateway = await render(`services/${gatewayId}`)
+  const spec = provisionSpec(den, process.env, gateway)
   const listed = await render(`services?ownerId=${RENDER_OWNER_ID}&name=${serviceName}&includePreviews=false&limit=100`)
   const matches = listed.map(row => row.service ?? row).filter(s => s.name === serviceName)
   if (matches.length > 1) throw new Error("Ambiguous chat services")
@@ -109,6 +117,7 @@ async function main(mode) {
   const service = assertFleet(target, den)
   if (mode === "roll") {
     if ((await deployments(service.id)).some(d => RENDER_ACTIVE.has(d.status))) throw new Error("A fleet deployment is already in progress")
+    await render(`services/${service.id}/env-vars/CHAT_GATEWAY_ADDRESS`, "PUT", { value: gateway.serviceDetails.url })
     const next = await render(`services/${service.id}/deploys`, "POST", { commitId: sha })
     await awaitLive(service.id, next.id)
     await delay(25000)

@@ -25,6 +25,7 @@ const signing = await generateKeyPair("RS256")
 const jwk = { ...(await exportJWK(signing.publicKey)), kid: "fixture-key", alg: "RS256", use: "sig" }
 const profile = { sub: "directory-admin", email: ADMIN, email_verified: true, name: "Directory Admin" }
 const tokenResults: Array<"accepted" | "rejected"> = []
+let acceptedSecret = correctSecret
 let nonce: string | null = null
 
 const idp = await startFakeHttpServer(async (request, body, response) => {
@@ -38,8 +39,8 @@ const idp = await startFakeHttpServer(async (request, body, response) => {
     const params = new URLSearchParams(body)
     const authorization = request.headers.authorization
     const valid = authorization === undefined
-      ? params.get("client_id") === CLIENT_ID && params.get("client_secret") === correctSecret
-      : authorization === `Basic ${Buffer.from(`${CLIENT_ID}:${correctSecret}`).toString("base64")}`
+      ? params.get("client_id") === CLIENT_ID && params.get("client_secret") === acceptedSecret
+      : authorization === `Basic ${Buffer.from(`${CLIENT_ID}:${acceptedSecret}`).toString("base64")}`
     tokenResults.push(valid ? "accepted" : "rejected")
     if (!valid) return json(401, { error: "invalid_client" })
     const idToken = await new SignJWT({ ...profile, ...(nonce ? { nonce } : {}) })
@@ -167,7 +168,7 @@ async function assertAdminSignIn() {
   assert.deepEqual(list(field(orgs.body, "orgs")).map((org) => org.role), ["admin"])
 }
 
-test("the deployment job repairs a bad OIDC secret before sign-in, but cannot replace working SSO afterward", async (t) => {
+test("the deployment job repairs a bad OIDC secret before sign-in and replaces the secret of working SSO afterward", async (t) => {
   assert.deepEqual(await db.$primary.select({ id: OrganizationTable.id }).from(OrganizationTable), [], "the installation starts empty")
 
   const first = await job(wrongSecret)
@@ -219,21 +220,22 @@ test("the deployment job repairs a bad OIDC secret before sign-in, but cannot re
   assert.equal(converged.result.status, "unchanged", converged.diagnostic)
   t.diagnostic("6. Plan with the repaired binding is unchanged.")
 
-  const beforeRefusal = await connection()
-  const refused = await job(replacementSecret)
-  assert.equal(refused.result.status, "blocked", refused.diagnostic)
-  const blocker = refused.result.blocked.find((entry) => entry.area === "settings.auth-security" && entry.name === "Company SSO")
-  assert.ok(blocker?.why.split("; ").some((reason) => reason.startsWith("People have already signed in")), refused.diagnostic)
-  assert.equal(refused.result.changeRequestId, null, refused.diagnostic)
-  assert.equal(beforeRefusal.status, "enabled")
-  assert.deepEqual(await connection(), beforeRefusal)
+  const beforeReplacement = await connection()
+  acceptedSecret = replacementSecret
+  const replaced = await job(replacementSecret)
+  assert.equal(replaced.result.status, "applied", replaced.diagnostic)
+  const afterReplacement = await connection()
+  assert.deepEqual(
+    { id: afterReplacement.id, providerId: afterReplacement.providerId, status: afterReplacement.status, domainVerified: afterReplacement.domainVerified },
+    { id: beforeReplacement.id, providerId: PROVIDER_ID, status: "enabled", domainVerified: true },
+  )
   await assertAdminSignIn()
   assert.deepEqual(tokenResults, ["rejected", "accepted", "accepted"])
-  t.diagnostic("7. The job refused replacement because people have signed in; the working connection was unchanged and admin sign-in still succeeded.")
+  t.diagnostic("7. After people signed in, the job replaced the secret on the same enabled connection and admin sign-in succeeded with it.")
 
   txtPresent = false
   const lookupsBefore = txtLookups
-  const withoutDns = await job(correctSecret, true)
+  const withoutDns = await job(replacementSecret, true)
   assert.equal(withoutDns.result.status, "unchanged", withoutDns.diagnostic)
   assert.equal(txtLookups, lookupsBefore, "an unchanged connection does not trigger a DNS lookup")
   t.diagnostic("8. Plan stayed unchanged with the TXT record removed and did not look up DNS.")

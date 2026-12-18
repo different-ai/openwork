@@ -33,7 +33,7 @@ export async function deploymentSsoActivationBlocker(reader: Reader = db.$primar
   const [account] = await reader.select({ id: AuthAccountTable.id }).from(AuthAccountTable).limit(1)
   const [session] = account ? [account] : await reader.select({ id: AuthSessionTable.id }).from(AuthSessionTable).limit(1)
   if (session) {
-    return "People have already signed in to this installation, so the deployment job does not enable or replace an SSO connection without a test sign-in. Set enabled to false in the file, or change, test and enable the connection in Settings › Auth & Security."
+    return "People have already signed in to this installation, so the deployment job only updates the credentials of a connection that is already enabled. Enabling a connection, or changing its identity provider, protocol or domains, needs a test sign-in: set enabled to false in the file, or make the change in Settings › Auth & Security."
   }
   return null
 }

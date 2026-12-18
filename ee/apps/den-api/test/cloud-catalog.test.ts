@@ -22,7 +22,7 @@ function fixtureModel(name: string, modelGroupId = group, gatewayProviderModelId
 }
 
 function provider(providerId: string, npm: string, models: CloudAgentGatewaySummary["models"]): CloudAgentGatewaySummary {
-  return { id: createDenTypeId("gatewayProvider"), providerId, status: "active", providerConfig: { npm }, models }
+  return { id: createDenTypeId("inferenceProvider"), providerId, status: "active", providerConfig: { npm }, models }
 }
 
 function fixture(configured: string | undefined, summaries: CloudAgentGatewaySummary[]) {
@@ -77,25 +77,28 @@ test("managed catalog lists only usable member aliases and keeps protocol metada
   const gemini = fixtureModel("Gemini", createDenTypeId("gatewayModelGroup"), createDenTypeId("inferenceProviderModel"))
   const pending = fixtureModel("Needs authentication", group, createDenTypeId("inferenceProviderModel"))
   const completions = provider("litellm", "@ai-sdk/openai-compatible", [memberDefault])
+  const anthropicProvider = provider("anthropic", "@ai-sdk/anthropic", [anthropic])
+  const openaiProvider = provider("openai", "@ai-sdk/openai", [responses])
+  const googleProvider = provider("google-vertex", "@ai-sdk/google", [gemini])
   const { reads, configReads, service, catalog } = fixture(configured.id, [
     { ...completions, authorizationRequests: [{ credentialSetId: pending.credentialSetId, name: pending.name, authUrl: "https://gateway.example.com/connect", models: [pending] }] },
-    provider("anthropic", "@ai-sdk/anthropic", [anthropic]),
-    provider("openai", "@ai-sdk/openai", [responses]),
-    provider("google-vertex", "@ai-sdk/google", [gemini]),
+    anthropicProvider,
+    openaiProvider,
+    googleProvider,
     provider("unsupported", "@ai-sdk/unknown", [fixtureModel("Unsupported protocol")]),
     { ...provider("disabled", "@ai-sdk/google", [fixtureModel("Disabled provider")]), status: "disabled" },
   ])
   const models = [
-    { id: anthropic.id, name: anthropic.name, provider: "anthropic", protocol: "anthropic" },
-    { id: memberDefault.id, name: memberDefault.name, provider: "litellm", protocol: "openai" },
-    { id: gemini.id, name: gemini.name, provider: "google-vertex", protocol: "google" },
-    { id: responses.id, name: responses.name, provider: "openai", protocol: "openai-responses" },
+    { id: anthropic.id, name: anthropic.name, provider: "anthropic", gatewayProviderId: anthropicProvider.id, protocol: "anthropic" },
+    { id: memberDefault.id, name: memberDefault.name, provider: "litellm", gatewayProviderId: completions.id, protocol: "openai" },
+    { id: gemini.id, name: gemini.name, provider: "google-vertex", gatewayProviderId: googleProvider.id, protocol: "google" },
+    { id: responses.id, name: responses.name, provider: "openai", gatewayProviderId: openaiProvider.id, protocol: "openai-responses" },
   ]
   assert.deepEqual(await catalog(actor), { modelId: memberDefault.id, models: models.map(model => ({ ...model, ...unknownMetadata })) })
   assert.deepEqual(reads, [{ scope: actor, readOnly: true }])
   assert.deepEqual(configReads, [models.map(({ id }) => parseGatewayModelAlias(id)?.gatewayProviderModelId)])
   assert.deepEqual((await service.catalog(actor)).models, models
-    .filter(({ protocol }) => protocol !== "google").map(({ protocol: _protocol, ...model }) => model))
+    .filter(({ protocol }) => protocol !== "google").map(({ protocol: _protocol, gatewayProviderId: _gatewayProviderId, ...model }) => model))
   assert.deepEqual(reads[1], { scope: actor, readOnly: false })
 })
 
@@ -113,10 +116,11 @@ test("projects only catalog facts and allowlisted effort variants; composer rece
       variants: { low: { disabled: true }, custom: { effort: "medium", headers: { authorization: "fixture-private" } }, "bad/id": { effort: "high" } },
     },
   }
-  const { catalog } = fixture(model.id, [provider("anthropic", "@ai-sdk/anthropic", [model])])
+  const anthropicProvider = provider("anthropic", "@ai-sdk/anthropic", [model])
+  const { catalog } = fixture(model.id, [anthropicProvider])
   const result = await catalog(actor)
   assert.deepEqual(result, { modelId: model.id, models: [{
-    id: model.id, name: model.name, provider: "anthropic", protocol: "anthropic",
+    id: model.id, name: model.name, provider: "anthropic", gatewayProviderId: anthropicProvider.id, protocol: "anthropic",
     limit: { context: 200_000, output: null },
     capabilities: { tools: false, reasoning: true, attachment: true, temperature: false, input: ["text", "pdf", "image"], output: ["text"] },
     variants: [{ id: "high", effort: "high" }, { id: "max", effort: "max" }, { id: "none", effort: "none" }, { id: "custom", effort: "medium" }],

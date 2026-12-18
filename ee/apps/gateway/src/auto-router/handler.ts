@@ -17,7 +17,7 @@ import type { GatewayMemberAccessRow } from "../provider-access.js"
 import type { GatewayContext } from "../middleware/gateway-auth.js"
 import type { ProviderCatalog } from "@openwork-ee/gateway-catalog"
 import { isEventStreamContentType, isJsonContentType, responseTransformationRejection, rewrittenResponseHeaders } from "../relay.js"
-import { isAwsEventStreamContentType, anthropicTranslator, bedrockTranslator, isJsonObject, openAiChatTranslator, readAutoPrompt, type AutoRouteInfo, type JsonObject, googleTranslator, openAiResponsesTranslator, chatToolCallIds, type AutoTranslator, type TranslateResponseInput } from "@openwork-ee/gateway-protocols"
+import { isAwsEventStreamContentType, anthropicTranslator, bedrockTranslator, isJsonObject, openAiChatTranslator, readAutoPrompt, type AutoRouteInfo, type JsonObject, googleTranslator, prepareGeminiContinuation, openAiResponsesTranslator, chatToolCallIds, type AutoTranslator, type TranslateResponseInput } from "@openwork-ee/gateway-protocols"
 import type { ReasoningStore } from "@openwork-ee/gateway-protocols"
 import type { AutoRouterConfigModel, LoadAutoRouterConfig } from "./config.js"
 import { decideAutoRoute, type AutoCandidate, type SharedTurnChoices } from "./decide.js"
@@ -324,6 +324,13 @@ export async function handleAutoRequest(input: {
     maxOutputTokens: maxOutputTokens(chosen.row),
     reasoning,
   })
+  if (translated.protocol === "google_generate_content") {
+    const error = prepareGeminiContinuation(body, translated.body)
+    if (error) {
+      const response = autoError(400, error.code, error.message)
+      return withRouteHeaders(response, route, response.body)
+    }
+  }
   const forwarded = new Request(request.url, {
     method: "POST",
     headers: forwardedHeaders(request, translated.headers),

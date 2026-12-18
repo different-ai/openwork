@@ -25,6 +25,7 @@ import {
   listOrganizationSsoConnections,
   OidcConfigurationError,
   registerOrganizationSsoConnection,
+  replaceActiveDeploymentSsoCredentials,
   renameOrganizationSsoConnection,
   type SsoRegistrationTarget,
 } from "../../sso.js"
@@ -392,6 +393,7 @@ export type RegistrationRequest = {
   body: unknown
   target: SsoRegistrationTarget
   primaryProviderId?: string
+  keepActive?: boolean
 }
 
 export type RegistrationOutcome =
@@ -450,9 +452,11 @@ export async function registerConnection(request: RegistrationRequest): Promise<
   }
   let connection: SsoConnection
   try {
-    connection = "entryPoint" in config
-      ? await registerOrganizationSsoConnection({ ...common, ...config, kind: "saml" })
-      : await registerOrganizationSsoConnection({ ...common, ...config, kind: "oidc" })
+    connection = request.keepActive
+      ? await replaceActiveDeploymentSsoCredentials("entryPoint" in config ? { ...common, ...config, kind: "saml" } : { ...common, ...config, kind: "oidc" })
+      : "entryPoint" in config
+        ? await registerOrganizationSsoConnection({ ...common, ...config, kind: "saml" })
+        : await registerOrganizationSsoConnection({ ...common, ...config, kind: "oidc" })
   } catch (error) {
     if (error instanceof OidcConfigurationError) return { ok: false, status: 400, body: invalidRequest(error.message, ["issuer"]) }
     throw error

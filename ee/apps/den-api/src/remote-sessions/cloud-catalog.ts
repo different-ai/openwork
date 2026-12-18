@@ -81,7 +81,7 @@ function modelMetadata(protocol: CloudChatModel["protocol"], config: ModelConfig
   }
 }
 
-type CatalogModel = Omit<CloudChatModel, "variants"> & ReturnType<typeof modelMetadata>
+type CatalogModel = Omit<CloudChatModel, "variants"> & { gatewayProviderId?: string } & ReturnType<typeof modelMetadata>
 type LoadModelConfigs = (scope: CloudAgentGatewayActor, ids: ModelRowId[]) => Promise<ReadonlyMap<ModelRowId, ModelConfig>>
 
 async function loadGatewayModelConfigs(scope: CloudAgentGatewayActor, ids: ModelRowId[]) {
@@ -100,11 +100,17 @@ class CloudChatCatalogError extends Error {
   }
 }
 
+const gatewayProviderIdPattern = /^ipr_[0-9a-z]{26}$/
+
 function projectCatalogModel(row: GatewayModel, config?: ModelConfig): CatalogModel | undefined {
   if (config !== undefined && (!config || typeof config !== "object" || Array.isArray(config))) return undefined
   try {
-    const { id, name, provider, protocol, upstreamModelId } = row
-    const model = { id, name, provider, protocol, ...modelMetadata(protocol, config, upstreamModelId) }
+    const { id, name, provider, protocol, upstreamModelId, gatewayProviderId } = row
+    const model: CatalogModel = {
+      id, name, provider, protocol,
+      ...(typeof gatewayProviderId === "string" && gatewayProviderIdPattern.test(gatewayProviderId) ? { gatewayProviderId } : {}),
+      ...modelMetadata(protocol, config, upstreamModelId),
+    }
     return cloudChatModelSchema.safeParse(model).success ? model : undefined
   } catch {
     return undefined

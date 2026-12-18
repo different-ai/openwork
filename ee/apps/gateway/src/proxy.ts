@@ -22,7 +22,7 @@ import {
 import type { InferenceReporter } from "./inference-reporting.js"
 import { inferenceAuth, readOpenWorkKey } from "./middleware/inference-auth.js"
 import { gatewayAuth } from "./middleware/gateway-auth.js"
-import type { findActiveGatewayKey } from "./keys.js"
+import type { findActiveGatewayKey, findActiveMemberGatewayKey } from "./keys.js"
 import type { InferenceAuthEnv, InferenceAuthVariables } from "./middleware/inference-auth.js"
 import { loadOrganizationFromDb, orgContext } from "./middleware/org-context.js"
 import type { LoadOrganization, OrganizationVariables } from "./middleware/org-context.js"
@@ -141,6 +141,7 @@ let freeMemberHandler: FreeMemberHandler | undefined
 type ProxyDependencies = {
   fundedModelGuard?: FundedModelGuard
   findActiveGatewayKey?: typeof findActiveGatewayKey
+  findActiveMemberGatewayKey?: typeof findActiveMemberGatewayKey
   findActiveInferenceKey: typeof findActiveInferenceKeyFn
   assertOrganizationManagedModelsAllowed: typeof assertOrganizationManagedModelsAllowedFn
   getOpenRouterProviderKey: typeof getOpenRouterProviderKeyFn
@@ -896,7 +897,15 @@ export function registerProxyRoutes(app: Hono, dependencies: ProxyDependencies =
   }
 
   const authenticateModels = inferenceAuth({ findActiveInferenceKey: dependencies.findActiveInferenceKey })
-  const authenticateGateway = gatewayAuth({ findActiveGatewayKey: dependencies.findActiveGatewayKey ?? (async (key) => (await import("./keys.js")).findActiveGatewayKey(key)) })
+  const gatewayNow = dependencies.gateway?.now
+  const authenticateGateway = gatewayAuth({
+    findActiveGatewayKey: dependencies.findActiveGatewayKey ?? (async (key) => (await import("./keys.js")).findActiveGatewayKey(key)),
+    cloudChatToken: {
+      signingSecret: env.dbEncryptionKey,
+      findActiveMemberGatewayKey: dependencies.findActiveMemberGatewayKey ?? (async (input) => (await import("./keys.js")).findActiveMemberGatewayKey(input)),
+      now: gatewayNow ? () => gatewayNow().getTime() : undefined,
+    },
+  })
   api.use("/api/v1/*", createMiddleware<InferenceAuthEnv>((c, next) => c.req.path.startsWith("/api/v1/providers/") || c.req.path.startsWith(`${cursorPathPrefix}/`) || c.req.path.startsWith(`${claudeCodePathPrefix}/`) || c.req.path.startsWith(`${codexPathPrefix}/`) || c.req.path === gatewayProviderTestPath || isSharedGatewayRequest(c.req.raw, c.req.path)
     ? authenticateGateway(c, next) : authenticateModels(c, next)))
   api.use("/api/v1/*", createMiddleware<InferenceAuthEnv>(async (c, next) => {

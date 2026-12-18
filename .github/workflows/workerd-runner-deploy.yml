@@ -1,14 +1,5 @@
-name: Deploy runner to celld
+name: Deploy runner to workerd
 
-# The production headless runner runs on a celld fleet (Render service headless-cells, bucket openwork-celld/fleet).
-# celld nodes don't build from the repo: a new runner exists only after `celld deploy` writes it to the bucket. This
-# workflow does that on every dev push that changes the runner or a package bundled into it, so the runner never
-# falls behind Workbot and den-api (which Render deploys from the same push).
-#
-# Each run first checks that the live runner and this one can serve each other during the switch, then deploys the
-# bundle to a throwaway bucket prefix, starts a local node on it and runs a real turn; only then does it deploy to the
-# fleet, wait until every node has adopted the new version and tell Slack. Approval and batching are settings of the
-# celld-production environment. See "Deploying the runner" in ee/apps/headless-runner/OWNER-CELLS.md.
 
 on:
   push:
@@ -60,31 +51,26 @@ jobs:
         run: node .github/scripts/build-inputs.mjs --target headless-runner --base "${BUILD_BASE:-0000000000000000000000000000000000000000}" --head "$BUILD_HEAD"
 
   deploy:
-    name: Deploy runner to celld
+    name: Deploy runner to workerd
     needs: changes
     if: github.repository == 'different-ai/openwork' && needs.changes.outputs.affected == 'true'
     concurrency:
-      group: celld-runner-deploy
+      group: workerd-runner-deploy
       cancel-in-progress: false
     runs-on: blacksmith-4vcpu-ubuntu-2404
     environment: celld-production
-    timeout-minutes: 30
+    timeout-minutes: 45
 
     # Secrets are given only to the steps that use them, never to the checkout, setup, install or build steps: this
     # repository's logs are public, and those steps run code this workflow does not control.
     env:
-      CELLD_VERSION: v0.6.3
       AWS_REGION: auto
-      S3_ENDPOINT: https://5abbcca46f2a1399566cab3a8f8bd2c6.r2.cloudflarestorage.com
-      FLEET_BUCKET: s3://openwork-celld/fleet
-      PREFLIGHT_BUCKET: s3://openwork-celld/ci/${{ github.run_id }}-${{ github.run_attempt }}
-      # Which commit produced the live fleet version ({version, commit}), written after each green deploy. Outside the
-      # fleet prefix: celld never reads it.
-      DEPLOY_RECORD: s3://openwork-celld/ci/fleet-deployed.json
+      DEPLOY_RECORD: s3://openwork-celld/ci/workerd-runner-deployed.json
       # Optional plain override so snapshot rotations don't require rewriting the secret JSON blob.
       HEADLESS_COMPUTER_SNAPSHOT: ${{ vars.HEADLESS_COMPUTER_SNAPSHOT }}
-      RENDER_OWNER_ID: tea-cspud29u0jms7384itk0
-      RENDER_SERVICE_ID: srv-db3upfjbc2fs73c1ii70
+      WORKERD_RUNNER_BUCKET: ${{ vars.WORKERD_RUNNER_BUCKET }}
+      WORKERD_SERVICE_ID: ${{ vars.WORKERD_RUNNER_RENDER_SERVICE_ID }}
+      WORKERD_ENDPOINT: ${{ vars.WORKERD_R2_ENDPOINT }}
 
     steps:
       # CELLD_RUNNER_VARS is one JSON object of the runner's HEADLESS_* settings (secrets included). GitHub masks the
@@ -93,8 +79,8 @@ jobs:
       # later log line and show a reader which settings hold them.
       - name: Verify secrets are configured
         env:
-          AWS_ACCESS_KEY_ID: ${{ secrets.CELLD_R2_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.CELLD_R2_SECRET_ACCESS_KEY }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.WORKERD_R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.WORKERD_R2_SECRET_ACCESS_KEY }}
           RUNNER_VARS: ${{ secrets.CELLD_RUNNER_VARS }}
           RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
         run: |
@@ -104,7 +90,7 @@ jobs:
             [ -z "${!name}" ] && missing="$missing $name"
           done
           if [ -n "$missing" ]; then
-            echo "::error::Missing celld-production secrets:$missing (CELLD_R2_ACCESS_KEY_ID, CELLD_R2_SECRET_ACCESS_KEY, CELLD_RUNNER_VARS, RENDER_API_KEY)."
+            echo "::error::Missing celld-production secrets:$missing (WORKERD_R2_ACCESS_KEY_ID, WORKERD_R2_SECRET_ACCESS_KEY, CELLD_RUNNER_VARS, RENDER_API_KEY)."
             exit 1
           fi
           printf '%s' "$RUNNER_VARS" | jq -r '.[] | tostring' | while IFS= read -r value; do
@@ -119,11 +105,12 @@ jobs:
       - name: Read the live fleet version
         id: live
         env:
-          AWS_ACCESS_KEY_ID: ${{ secrets.CELLD_R2_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.CELLD_R2_SECRET_ACCESS_KEY }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.WORKERD_R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.WORKERD_R2_SECRET_ACCESS_KEY }}
         run: |
           set -euo pipefail
-          live="$(aws s3 cp "$FLEET_BUCKET/deploy/current.json" - --endpoint-url "$S3_ENDPOINT" --region auto 2>/dev/null | jq -r '.version // empty' || true)"
+          : "${WORKERD_SERVICE_ID:?missing Render service}" "${WORKERD_ENDPOINT:?missing R2 endpoint}"
+          live="$(aws s3 cp "$DEPLOY_RECORD" - --endpoint-url "$WORKERD_ENDPOINT" --region auto 2>/dev/null | jq -r '.version // empty' || true)"
           echo "version=$live" >> "$GITHUB_OUTPUT"
           echo "The fleet runs ${live:-nothing yet}"
 
@@ -210,17 +197,12 @@ jobs:
           echo "name=workbot-desktop-freestyle-$image-$guest" >> "$GITHUB_OUTPUT"
 
       - name: Check model and smoke result boundaries
-        run: pnpm --filter @openwork-ee/headless-runner exec tsx --test scripts/model-responses.test.ts scripts/celld-smoke-result.test.ts scripts/route-failure.test.ts scripts/idle-upkeep.test.ts scripts/computer-fleet.test.ts scripts/cell-ids.test.ts scripts/mcp-list-changed.test.ts
+        run: pnpm --filter @openwork-ee/headless-runner exec tsx --test scripts/model-responses.test.ts scripts/worker-smoke-result.test.ts scripts/route-failure.test.ts scripts/idle-upkeep.test.ts scripts/computer-fleet.test.ts scripts/cell-ids.test.ts scripts/mcp-list-changed.test.ts
 
-      - name: Install celld
+      - name: Install pinned workerd
         run: |
-          set -euo pipefail
-          # Install the pinned release itself: celld.dev/install.sh now redirects to another site's home page.
-          mkdir -p "$HOME/.local/bin"
-          curl -fsSL "https://github.com/denoland/celld/releases/download/${CELLD_VERSION}/celld-$(uname -m)-unknown-linux-gnu.gz" | gunzip > "$HOME/.local/bin/celld"
-          chmod +x "$HOME/.local/bin/celld"
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          "$HOME/.local/bin/celld" --version
+          bash ee/apps/headless-runner/scripts/workerd-install-linux.sh "$RUNNER_TEMP/bin"
+          echo "WORKERD_BIN=$RUNNER_TEMP/bin/workerd" >> "$GITHUB_ENV"
 
       # During the switch a request on the new deployment can reach a cell still on the old one, and the other way
       # round (OWNER-CELLS.md, "Deploying the runner"). Compare with the commit behind the live fleet version, else the
@@ -231,8 +213,8 @@ jobs:
         if: ${{ !inputs.skip_compat_check }}
         timeout-minutes: 10
         env:
-          AWS_ACCESS_KEY_ID: ${{ secrets.CELLD_R2_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.CELLD_R2_SECRET_ACCESS_KEY }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.WORKERD_R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.WORKERD_R2_SECRET_ACCESS_KEY }}
           COMPAT_BASE: ${{ inputs.compat_base }}
           PUSH_BEFORE: ${{ github.event.before }}
           LIVE_VERSION: ${{ steps.live.outputs.version }}
@@ -240,7 +222,7 @@ jobs:
           set -euo pipefail
           base="$COMPAT_BASE"
           if [ -z "$base" ]; then
-            record="$(aws s3 cp "$DEPLOY_RECORD" - --endpoint-url "$S3_ENDPOINT" --region auto 2>/dev/null || true)"
+            record="$(aws s3 cp "$DEPLOY_RECORD" - --endpoint-url "$WORKERD_ENDPOINT" --region auto 2>/dev/null || true)"
             recorded_version="$(printf '%s' "$record" | jq -r '.version // empty' 2>/dev/null || true)"
             if [ -n "$LIVE_VERSION" ] && [ "$recorded_version" = "$LIVE_VERSION" ]; then
               base="$(printf '%s' "$record" | jq -r '.commit // empty')"
@@ -255,9 +237,8 @@ jobs:
             exit 0
           fi
           cd ee/apps/headless-runner
-          # The check runs on celld dev's local store: keep the fleet's credentials away from it.
-          env -u AWS_ACCESS_KEY_ID -u AWS_SECRET_ACCESS_KEY -u S3_ENDPOINT -u RUNNER_VARS -u RENDER_API_KEY \
-            pnpm exec tsx scripts/compat-check.ts --base FETCH_HEAD --runtime celld
+          env -u AWS_ACCESS_KEY_ID -u AWS_SECRET_ACCESS_KEY -u WORKERD_ENDPOINT -u RUNNER_VARS -u RENDER_API_KEY \
+            pnpm exec tsx scripts/compat-check.ts --base FETCH_HEAD --runtime workerd
 
       # The values inside CELLD_RUNNER_VARS were masked by the first step; the secrets merged in here are masked by GitHub.
       - name: Bundle the runner
@@ -318,6 +299,8 @@ jobs:
               + (if $body != "" then { HEADLESS_LARGE_BODY_BYTES: $body } else {} end)
           ' "$RUNNER_TEMP/vars.json" > "$RUNNER_TEMP/vars.merged.json"
           mv "$RUNNER_TEMP/vars.merged.json" "$RUNNER_TEMP/vars.json"
+          jq 'with_entries(select(.key != "CELL_TRANSFER_TOKEN" and (.key | startswith("CELL_MOVE_") | not)))' "$RUNNER_TEMP/vars.json" > "$RUNNER_TEMP/vars.merged.json"
+          mv "$RUNNER_TEMP/vars.merged.json" "$RUNNER_TEMP/vars.json"
           # What the bundle is configured with, without any value: every value above is masked, so settings are named,
           # and a few that decide behaviour are described in words that are never a value.
           echo "Runner settings in the bundle: $(jq -r 'keys | join(", ")' "$RUNNER_TEMP/vars.json")"
@@ -325,118 +308,119 @@ jobs:
             def state(k): if (.[k] // "") == "" or .[k] == "off" then "disabled" else "enabled" end;
             "computer: \(state("HEADLESS_COMPUTER")); saved files: \(state("HEADLESS_FILES")); error reporting: \(state("HEADLESS_SENTRY_DSN")); self-resume: \(if (.HEADLESS_DEN_API_URL and .HEADLESS_DEN_CALLBACK_TOKEN and .HEADLESS_GRANT_KEY) then "enabled" else "disabled" end); sealing: \(state("HEADLESS_SEGMENTS"))"
           ' "$RUNNER_TEMP/vars.json"
+
+      - name: Bundle the runner for workerd
+        id: workerd_bundle
+        run: |
+          set -euo pipefail
+          umask 077
+          : "${WORKERD_RUNNER_BUCKET:?set the WORKERD_RUNNER_BUCKET variable}" "${WORKERD_ENDPOINT:?set the WORKERD_R2_ENDPOINT variable}"
+          [[ "$WORKERD_RUNNER_BUCKET" == s3://*/headless-runner ]] || { echo "::error::WORKERD_RUNNER_BUCKET must end in /headless-runner"; exit 1; }
           cd ee/apps/headless-runner
-          pnpm exec tsx scripts/celld-bundle.ts "$RUNNER_TEMP/celld" "$RUNNER_TEMP/vars.json"
-          echo "CELLD_ESBUILD=$PWD/node_modules/.bin/esbuild" >> "$GITHUB_ENV"
+          pnpm exec tsx scripts/worker-bundle.ts "$RUNNER_TEMP/workerd" "$RUNNER_TEMP/vars.json"
 
       - name: Preflight on a throwaway prefix
         env:
-          AWS_ACCESS_KEY_ID: ${{ secrets.CELLD_R2_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.CELLD_R2_SECRET_ACCESS_KEY }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.WORKERD_R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.WORKERD_R2_SECRET_ACCESS_KEY }}
         run: |
           set -euo pipefail
-          celld deploy "$RUNNER_TEMP/celld/wrangler.json" --bucket "$PREFLIGHT_BUCKET"
-          CELLD_WATCH="$RUNNER_TEMP/watch" celld --bucket "$PREFLIGHT_BUCKET" --listen 127.0.0.1:18080 > "$RUNNER_TEMP/node.log" 2>&1 &
-          for _ in $(seq 1 90); do curl -sf http://127.0.0.1:18080/health > /dev/null && break; sleep 1; done
+          prefix="${WORKERD_RUNNER_BUCKET%/*}/ci/runner-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          echo "WORKERD_PREFLIGHT=$prefix" >> "$GITHUB_ENV"
+          WORKERD_CLUSTER_KEY="$(openssl rand -hex 32)"
+          export AWS_ENDPOINT_URL="$WORKERD_ENDPOINT" WORKERD_CLUSTER_KEY
+          host=ee/packages/cell-host/bin/cell-host.mjs
+          node "$host" deploy "$RUNNER_TEMP/workerd" --bucket "$prefix"
+          node "$host" node --service openwork-headless-runner --bucket "$prefix" --listen 127.0.0.1:18090 \
+            --cluster-addr 127.0.0.1:17000 --outbound public,private --data-dir "$RUNNER_TEMP/workerd-node" \
+            > "$RUNNER_TEMP/workerd-node.log" 2>&1 &
+          node "$host" ready --cluster-addr 127.0.0.1:17000 --url http://127.0.0.1:18090 --timeout-ms 60000
           cd ee/apps/headless-runner
-          SMOKE_BASE=http://127.0.0.1:18080 HEADLESS_API_TOKEN="$(jq -r .HEADLESS_API_TOKEN "$RUNNER_TEMP/vars.json")" pnpm exec tsx scripts/celld-smoke.ts
+          SMOKE_BASE=http://127.0.0.1:18090 HEADLESS_API_TOKEN="$(jq -r .HEADLESS_API_TOKEN "$RUNNER_TEMP/vars.json")" pnpm exec tsx scripts/worker-smoke.ts
 
-      # celld's own events, then how each runner turn ended. The runner's console lines (cell_console) carry session ids
-      # and the model provider's error text, which do not belong in a public log: only their status and error code print.
-      - name: Preflight node log
+      - name: Workerd preflight node log
         if: failure()
         run: |
-          grep -v -E "log_ship_loop|node_lease_attempt|celld::memory|cell_console" "$RUNNER_TEMP/node.log" | tail -80 || true
-          echo "Runner turns in the node log, by result:"
-          grep "cell_console" "$RUNNER_TEMP/node.log" | grep -oE '"(status|error)":"[A-Za-z0-9_]+"' | sort | uniq -c || true
+          grep -v -i -E "console|log_ship" "$RUNNER_TEMP/workerd-node.log" | tail -80 || true
 
-      - name: Deploy to the fleet
-        id: fleet
+      - name: Publish the runner to the workerd fleet
+        id: workerd
         env:
-          AWS_ACCESS_KEY_ID: ${{ secrets.CELLD_R2_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.CELLD_R2_SECRET_ACCESS_KEY }}
-          LIVE_VERSION: ${{ steps.live.outputs.version }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.WORKERD_R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.WORKERD_R2_SECRET_ACCESS_KEY }}
         run: |
           set -euo pipefail
-          live="$LIVE_VERSION"
-          version="$(celld deploy "$RUNNER_TEMP/celld/wrangler.json" --bucket "$FLEET_BUCKET" --json | jq -r '.version')"
-          if [ -z "$version" ] || [ "$version" = "null" ]; then echo "::error::celld deploy reported no version"; exit 1; fi
-          # The version is a content hash: an unchanged bundle redeploys the live version, which nodes don't re-adopt.
-          echo "unchanged=$([ "$version" = "$live" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          version="$(AWS_ENDPOINT_URL="$WORKERD_ENDPOINT" node ee/packages/cell-host/bin/cell-host.mjs deploy "$RUNNER_TEMP/workerd" \
+            --bucket "$WORKERD_RUNNER_BUCKET" --json | jq -er '.version')"
+          [[ "$version" =~ ^[a-f0-9]{64}$ ]] || { echo "::error::cell-host did not report a version"; exit 1; }
           echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "Deployed $version (was ${live:-none})"
+          echo "Published $version to the workerd fleet"
 
-      # Nodes poll the pointer every 30 seconds. Every running instance must report adopting this version.
-      - name: Wait for every node to adopt it
-        id: adopt
-        if: steps.fleet.outputs.unchanged != 'true'
+      - name: Roll the workerd fleet onto it
+        id: workerd_roll
         env:
           RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
-          VERSION: ${{ steps.fleet.outputs.version }}
         run: |
           set -euo pipefail
-          started="$(date -u -d '-5 minutes' +%Y-%m-%dT%H:%M:%SZ)"
-          instances="$(curl -sf -H "Authorization: Bearer $RENDER_API_KEY" "https://api.render.com/v1/services/$RENDER_SERVICE_ID" | jq -r '.serviceDetails.numInstances')"
-          echo "instances=$instances" >> "$GITHUB_OUTPUT"
-          adopted=0
-          for attempt in $(seq 1 30); do
-            # A failed log read counts as no progress this round rather than ending the wait.
-            adopted="$(curl -sf -G -H "Authorization: Bearer $RENDER_API_KEY" https://api.render.com/v1/logs \
-              --data-urlencode "ownerId=$RENDER_OWNER_ID" --data-urlencode "resource=$RENDER_SERVICE_ID" \
-              --data-urlencode "text=deployment_adopted" --data-urlencode "startTime=$started" --data-urlencode "limit=100" \
-              | jq --arg v "$VERSION" '[.logs[] | select(.message | contains("version=" + $v)) | (.labels[] | select(.name == "instance") | .value)] | unique | length' \
-              || echo "$adopted")"
-            echo "adopted on $adopted of $instances nodes"
-            [ "$adopted" -ge "$instances" ] && break
-            [ "$attempt" -lt 30 ] && sleep 10
+          endpoint="https://api.render.com/v1/services/$WORKERD_SERVICE_ID/deploys"
+          auth=(-H "Authorization: Bearer $RENDER_API_KEY")
+          deploy=$(curl -fsS "${auth[@]}" -H 'Content-Type: application/json' \
+            --data "$(jq -nc --arg commit "$GITHUB_SHA" '{commitId:$commit}')" "$endpoint" | jq -er '.id')
+          for _ in $(seq 1 90); do
+            status=$(curl -fsS --retry 3 "${auth[@]}" "$endpoint/$deploy" | jq -er '.status')
+            case "$status" in
+              live) echo "The workerd fleet restarted on $GITHUB_SHA"; exit 0 ;;
+              build_failed|update_failed|pre_deploy_failed|canceled|deactivated) echo "::error::Render deploy $status"; exit 1 ;;
+            esac
+            sleep 10
           done
-          echo "adopted=$adopted" >> "$GITHUB_OUTPUT"
-          if [ "$adopted" -lt "$instances" ]; then
-            echo "::error::Not every node adopted $VERSION within 5 minutes; check the headless-cells logs."
-            exit 1
-          fi
+          echo "::error::Timed out waiting for the workerd fleet to restart"; exit 1
 
-      # The compatibility check of the next run compares with this commit.
-      - name: Record the commit behind the live version
-        if: steps.fleet.outcome == 'success' && (steps.fleet.outputs.unchanged == 'true' || steps.adopt.outcome == 'success')
-        continue-on-error: true
+      - name: Wait for every node to adopt it
+        if: steps.workerd_roll.outcome == 'success'
         env:
-          AWS_ACCESS_KEY_ID: ${{ secrets.CELLD_R2_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.CELLD_R2_SECRET_ACCESS_KEY }}
-          VERSION: ${{ steps.fleet.outputs.version }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.WORKERD_R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.WORKERD_R2_SECRET_ACCESS_KEY }}
+        run: |
+          set -euo pipefail
+          sleep 25
+          for _ in $(seq 1 12); do
+            if AWS_ENDPOINT_URL="$WORKERD_ENDPOINT" node ee/packages/cell-host/bin/cell-host.mjs nodes --bucket "$WORKERD_RUNNER_BUCKET" --json \
+              | jq -e '[.[] | select(.fresh and (.draining | not)) | .address] | unique | length >= 2' >/dev/null; then
+              echo 'Two workerd runner peers hold fresh leases.'
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::Expected two live workerd peers in the runner bucket"; exit 1
+
+      - name: Record the commit behind the live version
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.WORKERD_R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.WORKERD_R2_SECRET_ACCESS_KEY }}
+          VERSION: ${{ steps.workerd.outputs.version }}
         run: |
           set -euo pipefail
           jq -n --arg version "$VERSION" --arg commit "$GITHUB_SHA" --arg run "$GITHUB_RUN_ID" '{version: $version, commit: $commit, run: $run}' \
-            | aws s3 cp - "$DEPLOY_RECORD" --endpoint-url "$S3_ENDPOINT" --region auto --content-type application/json --only-show-errors
+            | aws s3 cp - "$DEPLOY_RECORD" --endpoint-url "$WORKERD_ENDPOINT" --region auto --content-type application/json --only-show-errors
+
+      - name: Remove the workerd preflight prefix
+        if: always() && env.WORKERD_PREFLIGHT != ''
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.WORKERD_R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.WORKERD_R2_SECRET_ACCESS_KEY }}
+        run: aws s3 rm --recursive "$WORKERD_PREFLIGHT/" --endpoint-url "$WORKERD_ENDPOINT" --region auto --only-show-errors || true
 
       - name: Clean up
         if: always()
-        env:
-          AWS_ACCESS_KEY_ID: ${{ secrets.CELLD_R2_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.CELLD_R2_SECRET_ACCESS_KEY }}
-        run: |
-          rm -rf "$RUNNER_TEMP/celld" "$RUNNER_TEMP/vars.json" "$RUNNER_TEMP/watch"
-          aws s3 rm --recursive "$PREFLIGHT_BUCKET/" --endpoint-url "$S3_ENDPOINT" --region auto --only-show-errors || true
+        run: rm -rf "$RUNNER_TEMP/vars.json" "$RUNNER_TEMP/vars.merged.json" "$RUNNER_TEMP/workerd" "$RUNNER_TEMP/workerd-node"
 
-      # Posts only when CELLD_DEPLOY_SLACK_WEBHOOK_URL (a Slack incoming webhook) is set on the celld-production
-      # environment. A failed post is a warning: the deploy has already happened or failed by now.
-      # TODO: add "cells switched" and "cells force-cancelled". celld v0.6.3 logs `generation_swap_out` per switched
-      # cell (with a per-node generation number, not the version) and nothing distinct when CELLD_DEPLOY_MAX_AGE_S
-      # forces a busy cell, so Render's logs can't give the forced count yet. Count it here, the way the wait step
-      # counts deployment_adopted, once celld logs a forced swap.
       - name: Tell Slack
         if: always()
         env:
           SLACK_WEBHOOK_URL: ${{ secrets.CELLD_DEPLOY_SLACK_WEBHOOK_URL }}
           JOB_STATUS: ${{ job.status }}
-          FLEET_OUTCOME: ${{ steps.fleet.outcome }}
-          COMPAT_OUTCOME: ${{ steps.compat.outcome }}
-          SNAPSHOT_OUTCOME: ${{ steps.snapshot.outcome }}
-          UNCHANGED: ${{ steps.fleet.outputs.unchanged }}
-          VERSION: ${{ steps.fleet.outputs.version }}
-          PREVIOUS: ${{ steps.live.outputs.version }}
-          ADOPTED: ${{ steps.adopt.outputs.adopted }}
-          INSTANCES: ${{ steps.adopt.outputs.instances }}
+          WORKERD_VERSION: ${{ steps.workerd.outputs.version }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           COMMIT_URL: ${{ github.server_url }}/${{ github.repository }}/commit/${{ github.sha }}
         run: |
@@ -445,27 +429,8 @@ jobs:
             echo "CELLD_DEPLOY_SLACK_WEBHOOK_URL is not set; no Slack message."
             exit 0
           fi
-          previous="${PREVIOUS:-unknown}"
-          ended="$([ "$JOB_STATUS" = "cancelled" ] && echo "was cancelled" || echo "failed")"
-          if [ "$JOB_STATUS" = "success" ] && [ "$UNCHANGED" = "true" ]; then
-            outcome="unchanged"
-            summary=":white_circle: Runner unchanged: the fleet already runs \`$VERSION\`."
-          elif [ "$JOB_STATUS" = "success" ]; then
-            outcome="deployed"
-            summary=":large_green_circle: Runner deployed: \`$VERSION\` (was \`$previous\`), adopted on ${ADOPTED:-?} of ${INSTANCES:-?} nodes."
-          elif [ "$FLEET_OUTCOME" = "success" ]; then
-            outcome="failed"
-            summary=":red_circle: Runner \`$VERSION\` is in the fleet bucket but only ${ADOPTED:-?} of ${INSTANCES:-?} nodes adopted it (was \`$previous\`)."
-          elif [ "$SNAPSHOT_OUTCOME" = "failure" ]; then
-            outcome="failed"
-            summary=":red_circle: Runner deploy stopped: its computer desktop changed and building the new snapshot failed. Rerun once the run's snapshot step says why. The fleet stays on \`$previous\`."
-          elif [ "$COMPAT_OUTCOME" = "failure" ]; then
-            outcome="failed"
-            summary=":red_circle: Runner deploy stopped: the live runner and this one can't serve each other during a switch. The fleet stays on \`$previous\`."
-          else
-            outcome="failed"
-            summary=":red_circle: Runner deploy $ended before the fleet changed. The fleet stays on \`$previous\`."
-          fi
+          outcome="$JOB_STATUS"
+          summary="Runner deploy to workerd $outcome (${WORKERD_VERSION:-unpublished})."
           text="$summary"$'\n'"Commit <$COMMIT_URL|${GITHUB_SHA:0:12}> · <$RUN_URL|run $GITHUB_RUN_ID>"
           if ! jq -n --arg text "$text" '{text: $text, unfurl_links: false}' \
             | curl -sS --fail --max-time 20 -X POST -H 'Content-Type: application/json' --data-binary @- "$SLACK_WEBHOOK_URL" > /dev/null; then

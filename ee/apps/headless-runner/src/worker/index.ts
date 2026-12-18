@@ -1,5 +1,6 @@
 import "./http.js"
 import { createHmac, timingSafeEqual } from "node:crypto"
+
 import { Hono, type Context } from "hono"
 import { routePath } from "hono/route"
 import { bodyLimit } from "hono/body-limit"
@@ -22,8 +23,7 @@ import { cellIdsResponse } from "../cell-ids.js"
 import { computerDetailResponse, computerFleetResponse } from "../computer-fleet.js"
 import type { PiCellStorageQueue } from "./pi-host.js"
 import { durableObjectSql } from "./sql.js"
-import { CELL_UNAVAILABLE, CELL_UNAVAILABLE_RETRY_SECONDS, cellRouteFailure, type CellRouteFailure } from "./route-failure.js"
-
+import { CELL_UNAVAILABLE, CELL_UNAVAILABLE_RETRY_SECONDS, cellRouteFailure, rethrowCellFetchError, type CellRouteFailure } from "./route-failure.js"
 const OWNER_HEADER = "x-openwork-headless-owner"
 const CELL_HEADER = "x-openwork-headless-cell"
 const FROM_HEADER = "x-openwork-headless-from"
@@ -57,7 +57,7 @@ function parseCell(name: string): Cell | null {
   return null
 }
 
-const json = (body: unknown, status: number) => Response.json(body, { status })
+const json = (body: unknown, status: number, headers?: Record<string, string>) => Response.json(body, { status, headers })
 
 function internalProof(apiToken: string, from: string, to: string) {
   return createHmac("sha256", apiToken).update(`openwork-headless-cell-call\n${from}\n${to}`).digest("hex")
@@ -106,6 +106,8 @@ export class HeadlessCell {
   private runtime: Runtime | undefined
 
   constructor(private readonly ctx: DurableObjectState, private readonly env: CellEnv) {
+    const receipt = ctx.storage.kv.get<{ state: string }>("cell-move-v1")
+    if (receipt && receipt.state !== "active") throw new Error("inactive cell")
     const store = new CellStore(durableObjectSql(ctx.storage), () => this.piStorageQueue !== undefined)
     this.store = store
     this.cells = CellsStore.of(store)
@@ -411,7 +413,7 @@ function forward(env: CellEnv, request: Request, cell: Cell, init: { method?: st
   headers.delete(FROM_HEADER)
   headers.delete(INTERNAL_HEADER)
   const forwarded = new Request(init.url ?? request.url, { method: init.method ?? request.method, headers, body: request.body })
-  return env.HEADLESS_CELL.get(env.HEADLESS_CELL.idFromName(name)).fetch(forwarded)
+  return env.HEADLESS_CELL.get(env.HEADLESS_CELL.idFromName(name)).fetch(forwarded).catch(rethrowCellFetchError)
 }
 
 const router = new Hono<{ Bindings: CellEnv }>()
@@ -499,15 +501,17 @@ router.post("/v1/model-probe", bodyLimit({ maxSize: 8192 }), (c) => {
   return modelProbeResponse(c.req.raw, probe)
 })
 router.post("/v1/sessions/:id/import", (c) => c.json({ error: "import_not_supported" }, 405))
-router.all("/v1/*", (c) => {
+router.all("/v1/*", async (c) => {
   const rawOwner = c.req.header(OWNER_HEADER)
   const path = new URL(c.req.url).pathname
   const pathSession = SESSION_PATH.exec(path)?.[1]
   if (rawOwner !== undefined) {
     const owner = ownerSchema.safeParse(rawOwner)
     if (!owner.success) return c.json({ error: "invalid_owner" }, 400)
-    if (pathSession && SESSION_CELL_ID.test(pathSession)) return forward(c.env, c.req.raw, { kind: "session", sessionId: pathSession })
-    return forward(c.env, c.req.raw, { kind: "owner", owner: owner.data })
+    const cell: Cell = pathSession && SESSION_CELL_ID.test(pathSession)
+      ? { kind: "session", sessionId: pathSession }
+      : { kind: "owner", owner: owner.data }
+    return forward(c.env, c.req.raw, cell)
   }
   if ((pathSession && SESSION_CELL_ID.test(pathSession)) || path.startsWith("/v1/owner/")) return c.json({ error: "owner_required" }, 400)
   if (c.req.method === "POST" && path === "/v1/sessions") {

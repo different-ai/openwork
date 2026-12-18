@@ -120,7 +120,7 @@ test("the artifact storage Worker deploys on its own and is in nothing an instal
   }
   assert.equal(isBuildAffected("artifact-storage-cell", [".github/workflows/workerd-artifact-deploy.yml"]), true);
   // Den calls the Worker over HTTP and shares no source with it: a Den change is not a Worker deploy.
-  for (const file of ["ee/apps/den-api/src/mcp-app-storage/celld.ts", "ee/apps/den-api/src/routes/org/mcp-apps.ts", "packages/types/src/den/workers.ts", ".github/workflows/celld-runner-deploy.yml"]) {
+  for (const file of ["ee/apps/den-api/src/mcp-app-storage/celld.ts", "ee/apps/den-api/src/routes/org/mcp-apps.ts", "packages/types/src/den/workers.ts", ".github/workflows/workerd-runner-deploy.yml"]) {
     assert.equal(isBuildAffected("artifact-storage-cell", [file]), false, file);
   }
   // The Den image is built from selective copies; the Worker's package is not one of them.

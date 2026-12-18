@@ -782,6 +782,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
       createConnectionsStore({
         checkDesktopAppRestriction: (input) => routeStateRef.current.checkDesktopRestriction(input),
         client: () => routeStateRef.current.activeClient,
+        chatClient: () => routeStateRef.current.providerClient,
         setClient: setActiveClient,
         projectDir: () => routeStateRef.current.selectedWorkspaceRoot,
         selectedWorkspaceId: () => routeStateRef.current.selectedWorkspaceId,
@@ -3031,7 +3032,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
         onTitleChange={setRenameWorkspaceTitle}
       />
       <ConnectionsModals
-        client={activeClient}
+        client={chatEngine.client}
         projectDir={selectedWorkspaceRoot}
         reloadBlocked={activeReloadBlockingSessions.length > 0}
         activeSessions={activeReloadBlockingSessions}

@@ -500,6 +500,12 @@ function AppControls({ children, workspace = false }: { children: ReactNode; wor
   );
 }
 
+function DesktopStartRoute() {
+  const location = useLocation();
+  const startup = isDesktopRuntime() && location.key === "default" && !location.search && !location.hash;
+  return <Navigate to="/session" replace state={startup ? { desktopStartup: true } : undefined} />;
+}
+
 function WorkspaceAppRoot() {
   const egressAllowed = useOutboundEgressAllowed();
   useMemberActivitySync(egressAllowed);
@@ -643,7 +649,7 @@ function WorkspaceAppRoot() {
                   </DevProfiler>
                 }
               />
-              <Route path="/" element={<Navigate to="/session" replace />} />
+              <Route path="/" element={<DesktopStartRoute />} />
               <Route path="*" element={<Navigate to="/session" replace />} />
                   </Routes>
                   <LoadingOverlay />

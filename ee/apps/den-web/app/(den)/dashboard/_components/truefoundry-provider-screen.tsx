@@ -206,7 +206,7 @@ export function TrueFoundrySetupScreen({ embedded = false }: { embedded?: boolea
         onAdd={(audience) => setAccess((current) => addAudience({ ...current, allMembers: false }, audience))}
         onRemove={(audience) => setAccess((current) => removeAudience(current, audience))} />
 
-      <DenStickyActionBar summary={<span>One admin key · {access.allMembers ? "everyone" : `${access.teamIds.length + access.memberIds.length} teams or people`}</span>}>
+      <DenStickyActionBar summary={<span>One admin key, {access.allMembers ? "everyone" : `${access.teamIds.length + access.memberIds.length} teams or people`}</span>}>
         <Link href={getAiGatewayProvidersRoute(orgSlug)} className={buttonVariants({ variant: "secondary" })}>Cancel</Link>
         <DenButton data-testid="truefoundry-connect" loading={saving} disabled={!trackUsageCosts && !acknowledgeOpenWorkBypass} onClick={() => void connect()}>Connect TrueFoundry</DenButton>
       </DenStickyActionBar>
@@ -334,8 +334,7 @@ export function TrueFoundryProviderScreen({ provider, reload, embedded = false }
       {error ? <DenNotice tone="error" message={error} className="mt-4" /> : null}
       {!error && status?.lastSyncError ? <DenNotice tone="error" message={`Last sync failed: ${status.lastSyncError} Fix the key or address, then sync again.`} className="mt-4" /> : null}
 
-      {status?.discoveryWarning ? <p role="status" className="mt-4 border-t border-gray-100 py-2 text-[13px] text-gray-600">{status.discoveryWarning}</p> : null}
-      {notice ? <p role="status" className="mt-4 border-t border-gray-100 py-2 text-[13px] text-gray-600">{notice}</p> : null}
+      {notice ? <p role="status" className="mt-4 text-[13px] leading-5 text-gray-600">{notice}</p> : null}
 
       {status ? (
         <section className={`${CARD} mt-5`} aria-labelledby="truefoundry-status-heading">
@@ -417,7 +416,7 @@ export function TrueFoundryProviderScreen({ provider, reload, embedded = false }
         </ul>
       </section>
 
-      <DenStickyActionBar sticky={false} summary={<span>{status ? `${trueFoundryStatusSummary(status)} · ${liteLlmSyncedLabel(status.lastSyncedAt).toLowerCase()}` : provider.name}</span>}>
+      <DenStickyActionBar sticky={false} summary={<span>{status ? `${trueFoundryStatusSummary(status)}, ${liteLlmSyncedLabel(status.lastSyncedAt).toLowerCase()}` : provider.name}</span>}>
         <AlertDialog.Root open={confirmDelete && !reauthDialogOpen} onOpenChange={(open) => { if (busy === "remove") return; setConfirmDelete(open); if (!open) removalLimits.reset(); }}>
           <AlertDialog.Trigger disabled={busy !== null} className={buttonVariants({ variant: "secondary" })} data-testid="gateway-provider-remove">Remove</AlertDialog.Trigger>
           <AlertDialog.Portal>

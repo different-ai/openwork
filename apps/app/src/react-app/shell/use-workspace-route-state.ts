@@ -74,6 +74,7 @@ import {
 } from "./route-workspaces";
 import {
   readActiveWorkspaceId,
+  readLastSessionFor,
   readWorkspaceOrderIds,
   writeActiveWorkspaceId,
   writeWorkspaceOrderIds,
@@ -143,7 +144,7 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
   const routeWorkspaceId = params.workspaceId?.trim() || "";
   const routeSessionId = params.sessionId?.trim() || null;
   const remoteThreadKey = remoteThreadKeyFromRouteId(routeSessionId);
-  const selectedSessionId = remoteThreadKey ? null : routeSessionId;
+  const explicitSessionId = remoteThreadKey ? null : routeSessionId;
   const extensionsRouteActive = /^\/(?:workspace\/[^/]+\/)?extensions(?:\/|$)/.test(location.pathname);
   const extensionsRoutePath = extensionsRouteActive
     ? location.pathname
@@ -151,8 +152,8 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
       .replace(/^\/extensions\/?/, "")
       .replace(/^\/+|\/+$/g, "")
     : "";
-  const agentThreadRoute = selectedSessionId !== null && isStandingChatSessionId(selectedSessionId);
-  const workspaceInferenceSessionId = sessionIdForLegacyWorkspaceInference(routeWorkspaceId, agentThreadRoute ? null : selectedSessionId);
+  const agentThreadRoute = explicitSessionId !== null && isStandingChatSessionId(explicitSessionId);
+  const workspaceInferenceSessionId = sessionIdForLegacyWorkspaceInference(routeWorkspaceId, agentThreadRoute ? null : explicitSessionId);
   const legacyWorkspaceInferenceKey = routeWorkspaceId ? "" : workspaceInferenceSessionId;
   const routeWorkspaceIdRef = useRef(routeWorkspaceId);
   routeWorkspaceIdRef.current = routeWorkspaceId;
@@ -249,6 +250,13 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
     () => workspaces.find((workspace) => workspace.id === selectedWorkspaceId) ?? (selectedWorkspaceId ? null : workspaces[0] ?? null),
     [selectedWorkspaceId, workspaces],
   );
+  const [startup, setStartup] = useState(() => {
+    if (!location.state?.desktopStartup || location.pathname !== "/session" || location.search || location.hash) return null;
+    const sessionId = readLastSessionFor(selectedWorkspaceId)?.trim();
+    if (!sessionId || remoteThreadKeyFromRouteId(sessionId) || isStandingChatSessionId(sessionId)) return null;
+    return { workspaceId: selectedWorkspaceId, sessionId, key: location.key };
+  });
+  const normalizedStartupWorkspace = useRef<string | null>(null);
   const workspaceServerClientResolverRef = useRef(
     createWorkspaceServerClientResolverState({ baseUrl: "", token: "" }),
   );
@@ -414,6 +422,16 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
     if (connection && connection.status !== "connected") return false;
     return isSessionReferenceInventoryCurrent(sessionLoadScopeForWorkspace(workspace), loaded.scope);
   }, [endpointForWorkspace, sessionLoadScopeForWorkspace]);
+  const startupSelection = startup?.key === location.key
+    && startup.workspaceId === selectedWorkspaceId && !input.preservePendingConversationRoute
+    && !routeError && !cloudEngine && (!selectedWorkspace || selectedWorkspace.workspaceType === "local")
+    ? startup : null;
+  const startupSessionPending = Boolean(startupSelection && (loading || connectionPending
+    || (selectedWorkspace && retryingWorkspaceIds.includes(selectedWorkspaceId))));
+  const restoredSessionId = startupSelection && !startupSessionPending && isSessionReferenceWorkspaceCurrent(selectedWorkspaceId)
+    && sessionsByWorkspaceId[selectedWorkspaceId]?.some((session) => session.id === startupSelection.sessionId && !session.time.archived)
+    ? startupSelection.sessionId : null;
+  const selectedSessionId = explicitSessionId ?? restoredSessionId;
   const isSessionReferenceCurrent = useCallback((reference: SessionReferenceIdentity) => (
     isSessionReferenceWorkspaceCurrent(reference.workspaceId)
       && sessionReferenceLoadsRef.current.get(reference.workspaceId)?.sessionIds.has(reference.sessionId) === true
@@ -577,6 +595,13 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
         try {
           desktopList = await withRouteRefreshTimeout(workspaceBootstrap(), "Desktop workspace bootstrap") as WorkspaceList;
           desktopWorkspaces = (desktopList.workspaces ?? []).map(mapDesktopWorkspace);
+          if (attempt.isCurrent() && !workspacesRef.current.length) {
+            const localWorkspaces = desktopWorkspaces.filter((workspace) => workspace.workspaceType === "local");
+            if (localWorkspaces.length) {
+              setWorkspaces(orderRouteWorkspaces(localWorkspaces, workspaceOrderIdsRef.current));
+              setLegacySelectedWorkspaceId((current) => current || resolveWorkspaceListSelectedId(desktopList) || localWorkspaces[0].id);
+            }
+          }
         } catch (error) {
           const message = describeRouteError(error);
           console.error("[session-route] workspaceBootstrap failed", error);
@@ -811,7 +836,9 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
       );
     }, ROUTE_WORKSPACE_ACTIVATION_SETTLE_MS);
     const workspace = workspacesRef.current.find((item) => item.id === routeWorkspaceId);
-    if (workspace) {
+    const startupLoaded = normalizedStartupWorkspace.current === routeWorkspaceId && isSessionReferenceWorkspaceCurrent(routeWorkspaceId);
+    normalizedStartupWorkspace.current = null;
+    if (workspace && !startupLoaded) {
       if (!loadedWorkspaceIdsRef.current.has(workspace.id)) {
         setRetryingWorkspaceIds((current) => Array.from(new Set([...current, workspace.id])));
       }
@@ -822,7 +849,7 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
       window.clearTimeout(workspaceSelectionCommitTimerRef.current);
       workspaceSelectionCommitTimerRef.current = null;
     };
-  }, [loadWorkspaceSessionsInBackground, routeWorkspaceId, routeWorkspaceKnown]);
+  }, [isSessionReferenceWorkspaceCurrent, loadWorkspaceSessionsInBackground, routeWorkspaceId, routeWorkspaceKnown]);
   const createWorkspaceSessionMetadataCallbacks = useCallback((runtime: SessionMetadataRuntime): SessionMetadataCallbacks => {
     const { workspaceId, runtimeWorkspaceId, opencodeBaseUrl, openworkToken } = runtime;
     const workspace = sessionReferenceAccessRef.current.workspaces.get(workspaceId);
@@ -1029,6 +1056,15 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
 
   useEffect(() => {
     if (input.preservePendingConversationRoute) return;
+    if (startupSessionPending) {
+      const cancel = () => setStartup(null);
+      const timer = window.setTimeout(cancel, ROUTE_REFRESH_STEP_TIMEOUT_MS);
+      document.addEventListener("beforeinput", cancel, true);
+      return () => {
+        window.clearTimeout(timer);
+        document.removeEventListener("beforeinput", cancel, true);
+      };
+    }
     if (loading) return;
     if (routeWorkspaceId && workspaces.length > 0 && !workspaces.some((workspace) => workspace.id === routeWorkspaceId)) {
       const fallbackWorkspaceId = workspaces.some((workspace) => workspace.id === legacySelectedWorkspaceId)
@@ -1040,10 +1076,13 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
       return;
     }
     if (!routeWorkspaceId && selectedWorkspaceId) {
+      if (startupSelection) normalizedStartupWorkspace.current = selectedWorkspaceId;
       normalizeWorkspaceRoute(selectedWorkspaceId, selectedSessionId, { replace: true });
     }
   }, [
     input.preservePendingConversationRoute,
+    startupSessionPending,
+    startupSelection,
     extensionsRouteActive,
     extensionsRoutePath,
     loading,
@@ -1339,6 +1378,7 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
     navigateToWorkspaceSession,
     routeWorkspaceId,
     selectedSessionId,
+    startupSessionPending,
     remoteThreadKey,
     loading,
     effectiveLoading,

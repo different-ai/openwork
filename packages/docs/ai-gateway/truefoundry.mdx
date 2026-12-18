@@ -66,6 +66,8 @@ Embedding, image and audio models are skipped. OpenWork uses TrueFoundry's integ
 
 If discovery is unavailable, OpenWork can reuse certain verified prices for up to one day after verification. Check the provider's sync warning before relying on a price that could not be refreshed.
 
+When a selected model has no upfront price, the budget settings show how many selected models have one, for example "6 of 8 selected models have an upfront price." Models without an upfront price cannot run under hard OpenWork limits. If the sync warning says TrueFoundry denied model integration reads (403), ask your tenant admin to restore read access for the admin virtual account, then click **Sync**. For a timeout or other discovery error, try **Sync** again. You can also select **Provider budgets (TrueFoundry)** so TrueFoundry enforces spending for models without an upfront price.
+
 For virtual models identified by TrueFoundry, OpenWork keeps the exact alias in the picker and in requests. When the alias's routing configuration is available, OpenWork uses only model capabilities and limits it can match across every target. If it can't read or match the targets, the alias is still selectable, with no inferred limits or reasoning options. OpenWork doesn't infer a virtual model's price from its routing configuration.
 
 ## Set it up

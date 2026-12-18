@@ -128,7 +128,7 @@ test("the member sees their past 30 days and what each usable model would cost",
   expect(rows[0]).toContain("GPT-6 Luna");
   expect(rows[0]).toContain("$1.60");
   expect(rows[1]).toContain("Claude Sonnet 5");
-  expect(rows[1]).toContain("What you use now");
+  expect(rows[1]).toContain("Used in past 30 days");
   expect(rows[1]).toContain("$5.40");
   expect(rows[2]).toContain("No listed price");
   expect(rows[0]).toContain("if only this model");

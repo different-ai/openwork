@@ -58,6 +58,8 @@ export type BootStateSnapshot = {
 
 type BootStateContextValue = BootStateSnapshot & {
   routeReady: boolean;
+  startupComposerMounted: boolean;
+  setStartupComposerMounted: (mounted: boolean) => void;
   setPhase: (phase: BootPhaseId, detail?: string | null) => void;
   setError: (message: string | null, reason?: StartupFailureReason) => void;
   markReady: () => void;
@@ -92,6 +94,7 @@ export function bootOverlayCanHide(phase: BootPhaseId, routeReady: boolean): boo
 export function BootStateProvider({ children }: { children: ReactNode }) {
   const [snapshot, setSnapshot] = useState<BootStateSnapshot>(DEFAULT_STATE);
   const [routeReady, setRouteReady] = useState(false);
+  const [startupComposerMounted, setStartupComposerMounted] = useState(false);
   const startedAtRef = useRef<number | null>(null);
   const reportedPhase = useRef<BootPhaseId>("idle");
   const recordPhase = useCallback((phase: BootPhaseId, reason: StartupFailureReason = "unknown") => {
@@ -157,8 +160,8 @@ export function BootStateProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const value = useMemo<BootStateContextValue>(
-    () => ({ ...snapshot, routeReady, setPhase, setError, markReady, markRouteReady }),
-    [markReady, markRouteReady, routeReady, setError, setPhase, snapshot],
+    () => ({ ...snapshot, routeReady, startupComposerMounted, setStartupComposerMounted, setPhase, setError, markReady, markRouteReady }),
+    [markReady, markRouteReady, routeReady, setError, setPhase, snapshot, startupComposerMounted],
   );
 
   return <BootStateContext.Provider value={value}>{children}</BootStateContext.Provider>;
@@ -170,6 +173,22 @@ export function useBootState(): BootStateContextValue {
     throw new Error("useBootState must be used inside <BootStateProvider>");
   }
   return value;
+}
+
+export function useStartupComposer(eligible: boolean) {
+  const { phase, routeReady, startupComposerMounted, setStartupComposerMounted } = useBootState();
+  const attach = useCallback((node: HTMLDivElement | null) => {
+    const editor = node?.querySelector<HTMLElement>('[data-composer-editor][contenteditable="true"]');
+    if (!editor) return;
+    setStartupComposerMounted(true);
+    if (document.activeElement === document.body && !document.querySelector('[role="dialog"], dialog[open]')) {
+      editor.focus({ preventScroll: true });
+    }
+    return () => setStartupComposerMounted(false);
+  }, [setStartupComposerMounted]);
+  const waiting = phase === "starting-engine" || (phase === "ready" && !routeReady)
+    || (phase === "error" && startupComposerMounted);
+  return eligible && waiting ? attach : undefined;
 }
 
 export function useBootOverlayVisible(): boolean {

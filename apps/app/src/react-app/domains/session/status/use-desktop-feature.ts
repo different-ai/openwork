@@ -34,5 +34,7 @@ export function useDesktopFeature(key: DesktopFeatureKey): boolean {
     retry: false,
     select: (features) => features[key] === true,
   })
-  return context.ready ? organization.enabled : denAuth.status === "signed_out" && !deployment.isError && deployment.data === true
+  return context.ready
+    ? organization.enabled
+    : denAuth.status === "signed_out" && !deployment.isError && deployment.data === true
 }

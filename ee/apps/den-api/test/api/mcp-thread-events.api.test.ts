@@ -167,7 +167,7 @@ test("an unbound resume grant does not acquire subscription tools from a matchin
   const { mintHeadlessResumeGrant } = await import("../../src/headless-runner/resume-grants.js")
   const sessionId = workbotSessionId(org.orgId, org.owner.memberId)
   const messageId = "fixture-unbound-turn"
-  const { grant } = await mintHeadlessResumeGrant({ organizationId: org.orgId, userId: org.owner.userId, sessionId, messageId })
+  const { grant } = await mintHeadlessResumeGrant({ organizationId: org.orgId, userId: org.owner.userId, sessionId, messageId, model })
   const resumed = await den.request(null, "POST", "/v1/headless/resume-token", {
     headers: { authorization: "Bearer fixture-callback-token-at-least-thirty-two-characters" }, body: { grant, sessionId, messageId, model, modelAccessRequired: true },
   })

@@ -53,6 +53,7 @@ const graduated = [
   "automationAtomicCancellation", "mcpDiscoveryCancelStream",
   "providerOauthPollSingleFlight", "workspaceSyncRetiredErrorFence",
   "artifactStorage", "landingAdConsent", "landingDownloadLinkEmail", "mcpLibrary",
+  "desktopEarlyComposer", "resumeDesktopSession", "smartRouterModelOrder",
   "onboardingEmails", "poppyDiscovery", "toolPermissions", "usageAlertEmails",
 ]
 

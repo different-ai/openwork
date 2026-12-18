@@ -243,7 +243,7 @@ function RefGroupRow({ plan, decisions, group, disabled, onChoose }: RefRowProps
           className="flex min-w-0 items-start gap-1.5 rounded-md text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gray-900/20"
           data-testid="config-ref-group-toggle"
         >
-          <ChevronRight className={`mt-0.5 size-3.5 shrink-0 text-gray-400 transition-transform duration-150 ease-out motion-reduce:transition-none ${expanded ? "rotate-90" : ""}`} strokeWidth={1.5} aria-hidden="true" />
+          <ChevronRight className={`mt-0.5 size-3.5 shrink-0 text-[color:var(--dls-text-secondary)] transition-transform duration-150 ease-out motion-reduce:transition-none ${expanded ? "rotate-90" : ""}`} strokeWidth={1.5} aria-hidden="true" />
           <span className="min-w-0">
             <span className="block truncate text-[13px] font-medium text-gray-900" title={refHandle(group.reference)}>{group.name}</span>
             <span className="block truncate text-[12px] text-gray-500">
@@ -634,7 +634,7 @@ function ReviewItem({ item, overridden, onOverride, skipped, onSkip, renamedTo, 
   return (
     <details className="group py-2" open={drift || destructive || blocked || collision || (!closed && sharesWithEveryone) || irreversible.length > 0} data-testid="config-review-item" data-op={item.op}>
       <summary className="flex min-h-8 cursor-pointer list-none items-center gap-2 text-[13px]">
-        <ChevronRight className="size-3.5 shrink-0 text-gray-400 transition-transform duration-150 ease-out group-open:rotate-90" strokeWidth={1.5} aria-hidden="true" />
+        <ChevronRight className="size-3.5 shrink-0 text-[color:var(--dls-text-secondary)] transition-transform duration-150 ease-out group-open:rotate-90" strokeWidth={1.5} aria-hidden="true" />
         <span className="min-w-0 truncate font-medium text-gray-900">
           {renamed ? `${item.target?.name} → ${item.blob?.name}` : itemName(item)}
         </span>

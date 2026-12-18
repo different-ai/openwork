@@ -96,14 +96,17 @@ mock.module("@/react-app/shell/route-workspaces", () => ({
     return response.promise;
   },
 }));
+let connectionGate: Promise<void> | undefined;
 mock.module("@/react-app/shell/openwork-connection", () => ({
-  resolveOpenworkConnection: async () => ({
-    normalizedBaseUrl: connection.baseUrl, resolvedToken: connection.token, resolvedHostToken: "", hostInfo: null,
-  }),
+  resolveOpenworkConnection: async () => {
+    if (connectionGate) await connectionGate;
+    return { normalizedBaseUrl: connection.baseUrl, resolvedToken: connection.token, resolvedHostToken: "", hostInfo: null };
+  },
 }));
 mock.module("@/react-app/kernel/local-provider", () => ({ useLocal: () => ({ prefs: { hasCompletedOnboarding: true } }) }));
 mock.module("@/react-app/domains/cloud/den-auth-provider", () => ({ useDenAuth: () => denAuth }));
-mock.module("@/react-app/shell/boot-state", () => ({ useBootState: () => ({ markRouteReady, phase: "ready", routeReady: true }) }));
+const originalBoot = { ...await import("@/react-app/shell/boot-state") };
+mock.module("@/react-app/shell/boot-state", () => ({ ...originalBoot, useBootState: () => ({ markRouteReady, phase: "ready", routeReady: true }) }));
 mock.module("@/app/lib/app-inspector", () => ({
   publishInspectorOpencodeClient: () => () => undefined,
   publishInspectorSlice: () => () => undefined,
@@ -149,7 +152,7 @@ function route() {
   return handle.current;
 }
 
-async function mount(workspaceId = "ws_1", sessionId?: string, initialPath?: string) {
+async function mount(workspaceId = "ws_1", sessionId?: string, initialPath?: string | { pathname: string; state: { desktopStartup: boolean } }) {
   container = document.createElement("div");
   document.body.appendChild(container);
   const mountedRoot = createRoot(container);
@@ -204,7 +207,102 @@ afterEach(async () => {
   handle.current = null;
 });
 
-afterAll(async () => { if (ownedDom) await GlobalRegistrator.unregister(); });
+afterAll(async () => {
+  mock.module("@/react-app/shell/boot-state", () => originalBoot);
+  mock.module("@/app/lib/opencode-v2-adapter", () => ({ ...v2Module, createClientV2: createV2Client }));
+  if (ownedDom) await GlobalRegistrator.unregister();
+});
+
+async function startup() {
+  window.localStorage.setItem("openwork.react.activeWorkspace", "ws_2");
+  window.localStorage.setItem("openwork.react.sessionByWorkspace", JSON.stringify({ ws_2: "ses_reopen" }));
+  await mount("ws_2", undefined, { pathname: "/session", state: { desktopStartup: true } });
+  await publishRouting(false);
+  const inventory = requests.find((request) => request.workspaceId === "ws_2");
+  if (!inventory) throw new Error("Missing workspace inventory");
+  return inventory.response;
+}
+
+test("desktop launch restores a remembered conversation from the first scoped list without duplicate loads", async () => {
+  const inventory = await startup();
+  expect(route().startupSessionPending).toBe(true);
+  expect(route().selectedSessionId).toBeNull();
+  await act(async () => inventory.resolve([session("ws_2", "ses_reopen")]));
+  expect(router.pathname).toBe("/workspace/ws_2/session/ses_reopen");
+  expect(route().selectedSessionId).toBe("ses_reopen");
+  expect(route().startupSessionPending).toBe(false);
+  expect(hydrationRequests).toHaveLength(0);
+  expect(requests.filter((request) => request.workspaceId === "ws_2")).toHaveLength(1);
+});
+
+test("startup ignores archived and out-of-workspace selections", async () => {
+  const inventory = await startup();
+  await act(async () => inventory.resolve([
+    session("ws_1", "ses_reopen"),
+    { ...session("ws_2", "ses_reopen"), time: { created: 1, updated: 1, archived: 2 } },
+  ]));
+  expect(router.pathname).toBe("/workspace/ws_2/session");
+  expect(route().selectedSessionId).toBeNull();
+  expect(route().startupSessionPending).toBe(false);
+  expect(hydrationRequests).toHaveLength(0);
+});
+
+test("navigation during startup wins over the remembered conversation", async () => {
+  const inventory = await startup();
+  await navigate("/workspace/ws_1/session/ses_explicit");
+  await act(async () => inventory.resolve([session("ws_2", "ses_reopen")]));
+  expect(route().selectedSessionId).toBe("ses_explicit");
+});
+
+test("typing during startup keeps the new draft active after the saved session arrives", async () => {
+  const inventory = await startup();
+  await act(async () => { document.dispatchEvent(new Event("beforeinput")); });
+  expect(route().startupSessionPending).toBe(false);
+  await act(async () => inventory.resolve([session("ws_2", "ses_reopen")]));
+  expect(router.pathname).toBe("/workspace/ws_2/session");
+  expect(route().selectedSessionId).toBeNull();
+});
+
+test("an explicit new-task shortcut never inherits desktop launch selection", async () => {
+  window.localStorage.setItem("openwork.react.activeWorkspace", "ws_2");
+  window.localStorage.setItem("openwork.react.sessionByWorkspace", JSON.stringify({ ws_2: "ses_reopen" }));
+  await mount("ws_2", undefined, "/session");
+  await publishRouting(false);
+  await act(async () => requests.find((request) => request.workspaceId === "ws_2")?.response.resolve([session("ws_2", "ses_reopen")]));
+  expect(route().selectedSessionId).toBeNull();
+  expect(router.pathname).toBe("/workspace/ws_2/session");
+});
+
+test("a stale selection falls back without probing the missing session", async () => {
+  const inventory = await startup();
+  await act(async () => inventory.resolve([session("ws_2", "ses_other")]));
+  expect(route().selectedSessionId).toBeNull();
+  expect(router.pathname).toBe("/workspace/ws_2/session");
+  expect(hydrationRequests).toHaveLength(0);
+});
+
+test("desktop startup exposes the selected local workspace for drafting before the runtime connects", async () => {
+  const gate = deferred<void>();
+  connectionGate = gate.promise;
+  const bridge = window.__OPENWORK_ELECTRON__;
+  Reflect.set(window, "__OPENWORK_ELECTRON__", {
+    invokeDesktop: async (command: string) => command === "workspaceBootstrap"
+      ? { selectedId: "ws_2", workspaces: [...defaultWorkspaces, { id: "remote", workspaceType: "remote" }] }
+      : undefined,
+  });
+  try {
+    await mount("ws_2", undefined, { pathname: "/session", state: { desktopStartup: true } });
+    expect(route().loading).toBe(true);
+    expect(route().selectedWorkspaceRoot).toBe("/tmp/ws_2");
+    expect(route().workspaces.map((workspace) => workspace.id)).toEqual(["ws_1", "ws_2"]);
+    expect(route().startupSessionPending).toBe(false);
+    expect(route().opencodeClient).toBeNull();
+  } finally {
+    connectionGate = undefined;
+    await act(async () => gate.resolve());
+    Reflect.set(window, "__OPENWORK_ELECTRON__", bridge);
+  }
+});
 
 test("workspace initialization preserves an owned pending route and never hydrates its local identity", async () => {
   input.preservePendingConversationRoute = true;
