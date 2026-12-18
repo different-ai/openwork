@@ -677,3 +677,30 @@ test("Cloud standing chat turns and desktop viewers request the durable engine w
   assert.equal(field(sessionInputs[before + 1], "engine"), undefined)
   assert.equal(sent.length, sentBefore)
 })
+
+test("standing chat enforces the collaborator's model preference without borrowing the owner's grants or falling back", async () => {
+  const { orgId, owner } = await den.createOrg(await den.signUp("Preference owner"), "Chat preference fixture")
+  const teammate = await den.newMember(owner, orgId, "Preference collaborator")
+  const asOwner = den.as(owner, orgId)
+  const asTeammate = den.as(teammate, orgId)
+  await grantGatewayModels(den, owner, orgId, [teammate])
+  await grantGatewayModels(den, owner, orgId, [owner], ["gpt-fixture-other"])
+  assert.equal((await den.setFeature(orgId, "personalAgents", true)).status, 200)
+  assert.equal((await den.setFeature(orgId, "experienceModelPreferences", true)).status, 200)
+  const { resolveChoices } = await import("../../src/model-preferences/catalog.js")
+  const { saveRules } = await import("../../src/model-preferences/store.js")
+  const models = ["gpt-fixture-other"]
+  await saveRules(orgId, { experience: "agent-chat", teamIds: [], models }, await resolveChoices(orgId, models))
+
+  const created = await asOwner("POST", "/v1/personal-agents", { name: "Notes agent", brief: "Help with notes." })
+  assert.equal(created.status, 201, summary(created))
+  const path = `/v1/personal-agents/${personalAgentDetailSchema.parse(created.body).agent.id}`
+  assert.equal((await asOwner("PUT", `${path}/shares/${teammate.memberId}`, { role: "collaborator" })).status, 200)
+  const dispatched = sent.length
+  const refused = await asTeammate("POST", `${path}/standing-chat`, { clientMessageId: "strict-model", message: "Check the notes." })
+  assert.equal(refused.status, 202, summary(refused))
+  const turn = personalAgentChatTurnResponseSchema.parse(refused.body).turn
+  assert.equal(turn.status, "failed")
+  assert.equal(turn.error, "personal_agent_chat_model_no_usable_model")
+  assert.equal(sent.length, dispatched)
+})

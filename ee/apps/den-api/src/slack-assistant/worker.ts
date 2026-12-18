@@ -183,7 +183,8 @@ export async function processSlackEvent(event: EventRow, suppliedDeps: WorkerDep
           ...input,
           resolveModel: () => {
             if (!installation) throw new Error("model_access_unavailable")
-            return (suppliedDeps.model ?? slackTurnModel)(installation, actor)
+            const { organizationId, userId, memberId } = actor
+            return (suppliedDeps.model ?? slackTurnModel)({ organizationId, userId, memberId }, installation.model)
           },
         }),
       }, event)
@@ -545,6 +546,19 @@ async function watchSlackEvent(event: EventRow, installation: InstallationRow, s
   )
 }
 
+function slackFailureText(runnerError?: string): string {
+  switch (runnerError) {
+    case "slack_model_budget_exhausted":
+      return "This request reached the spending limit for the selected Slack model. Ask your OpenWork admin about the limit."
+    case "slack_model_preference_blocked":
+      return "No configured Slack model is available for this request. Ask your OpenWork admin to check Slack model access."
+    case "slack_model_preference_unverified":
+      return "OpenWork couldn't verify the Slack model or its spending limit. Try again in a moment."
+    default:
+      return "This task stopped. Try again in a moment."
+  }
+}
+
 export async function handleSlackEventFailure(event: EventRow, error: unknown, deps = defaultWorkerDeps) {
   if (error instanceof SlackLeaseLostError) return
   if (event.status === "watching") {
@@ -605,7 +619,7 @@ export async function handleSlackEventFailure(event: EventRow, error: unknown, d
             chunks: [
               {
                 type: "markdown_text",
-                text: "\n\nThis task stopped. Try again in a moment.",
+                text: `\n\n${slackFailureText(cp.runnerError ?? runnerError)}`,
               },
             ],
           },

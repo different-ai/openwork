@@ -616,6 +616,7 @@ export function registerMeRoutes<T extends { Variables: AuthContextVariables & P
         desktopConfigDefaultModel({
           organizationId: organization.id,
           memberId: currentMember.id,
+          userId: currentMember.userId,
           teams: memberTeams,
           verifiedActiveMember: true,
         }),
