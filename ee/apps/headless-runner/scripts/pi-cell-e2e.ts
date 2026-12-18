@@ -14,7 +14,7 @@ import { z } from "zod"
 import { piTablePrefix } from "../src/worker/pi-host.js"
 
 const runtime = parseArgs({ options: { runtime: { type: "string" } } }).values.runtime
-assert.ok(runtime === "wrangler" || runtime === "celld", "usage: pi-cell-e2e.ts --runtime wrangler|celld")
+assert.ok(runtime === "wrangler" || runtime === "celld" || runtime === "workerd", "usage: pi-cell-e2e.ts --runtime wrangler|celld|workerd")
 const runner = join(import.meta.dirname, "..")
 const tmp = join(tmpdir(), "opencode", "headless-runner")
 const root = join(tmp, "pi-cell-e2e")
@@ -53,19 +53,11 @@ function print(line: string) {
   appendFileSync(join(output, "driver.log"), `${line}\n`)
 }
 
-function patchWranglerMcpRedirect(path: string) {
-  const source = readFileSync(path, "utf8")
-  const scopedRedirect = /(function agentChatMcpConnector\([^)]*\)\s*\{\s*return remoteMcpConnector\(\{[^{}]*?\bredirect:\s*)"error"/g
-  assert.equal([...source.matchAll(scopedRedirect)].length, 1, "expected exactly one agent-chat MCP redirect setting in the Wrangler test bundle")
-  writeFileSync(path, source.replace(scopedRedirect, '$1"manual"'))
-  print('NOTE Wrangler uses a test-only bundle patch because workerd rejects redirect: "error"; unpatched default-engine agent chat fails the same way. Product source and the celld bundle are unchanged.')
-}
-
 function patchWranglerBuiltinRequire(path: string) {
   const source = readFileSync(path, "utf8")
   assert.ok(source.includes("Dynamic require of"), "expected the esbuild require shim in the Wrangler test bundle")
   writeFileSync(path, `import { createRequire as testCreateRequire } from "node:module"\nglobalThis.require = testCreateRequire("/")\n${source}`)
-  print('NOTE Wrangler uses a second test-only bundle patch: a require for Node built-ins. Without it the runner bundle from dev fails at start-up on workerd with Dynamic require of "node:net" (axios HTTP adapter). Product source and the celld bundle are unchanged.')
+  print('NOTE Wrangler uses a test-only bundle patch: a require for Node built-ins. Without it the runner bundle from dev fails at start-up on workerd with Dynamic require of "node:net" (axios HTTP adapter). Product source and the celld bundle are unchanged.')
 }
 
 function bundle() {
@@ -89,13 +81,13 @@ function bundle() {
   assert.match(source, /\.then\(\(\) => \(init_pi_host\(\), pi_host_exports\)\)/)
   print("bundle check: engine and cell storage are initialized only by dynamic import")
   if (runtime === "wrangler") {
-    patchWranglerMcpRedirect(join(project, "index.js"))
     patchWranglerBuiltinRequire(join(project, "index.js"))
   }
   const config = JSON.parse(readFileSync(join(project, "wrangler.json"), "utf8"))
-  writeFileSync(join(project, "wrangler.json"), JSON.stringify({ ...config, vars: undefined, main: "test-entry.js" }), { mode: 0o600 })
+  writeFileSync(join(project, "wrangler.json"), JSON.stringify({ ...config, vars: runtime === "workerd" ? settings : undefined, main: runtime === "workerd" ? "index.js" : "test-entry.js" }), { mode: 0o600 })
   writeFileSync(join(project, ".dev.vars"), Object.entries(settings).map(([key, value]) => `${key}=${value}`).join("\n"), { mode: 0o600 })
-  writeFileSync(join(project, "test-entry.js"), `
+  const entry = join(project, "test-entry.js")
+  writeFileSync(entry, `
 import app, { HeadlessCell as ProductCell } from "./index.js"
 function withOverrides(target, overrides) {
   return new Proxy(target, { get(target, name) {
@@ -133,7 +125,7 @@ export class HeadlessCell extends ProductCell {
       return new Response(null, { status: 204 })
     }
     const objects = this.testStorage.sql.exec("SELECT type, name, tbl_name FROM sqlite_master WHERE type IN ('table','index') ORDER BY name").toArray()
-    return Response.json({ objects, alarm: await this.testStorage.getAlarm(), instance: this.testInstance, piLoaded: Boolean(this.piStorageQueue), alarmClears: this.testFault.alarmClears })
+    return Response.json({ objects, alarm: await this.testStorage.getAlarm(), instance: this.testInstance, piLoaded: Boolean(this.active?.piStorageQueue), alarmClears: this.testFault.alarmClears })
   }
 }
 export default {
@@ -147,6 +139,10 @@ export default {
   },
 }
 `)
+  if (runtime === "workerd") {
+    const bundled = execFileSync(join(runner, "node_modules/.bin/esbuild"), [entry, "--bundle", "--format=esm", "--platform=neutral", "--external:node:*", "--external:cloudflare:*"], { maxBuffer: 32 * 1024 * 1024 })
+    writeFileSync(join(project, "index.js"), bundled)
+  }
 }
 
 const toolLabel = z.object({ label: z.string() })
@@ -241,12 +237,14 @@ async function eventually<T>(what: string, check: () => T | Promise<T>, ms = 20_
 
 async function start() {
   generation++
-  const binary = runtime === "celld" ? process.env.CELLD_BIN ?? "celld" : join(runner, "node_modules/.bin/wrangler")
-  const args = runtime === "celld"
+  const binary = runtime === "workerd" ? join(runner, "node_modules/.bin/cell-host") : runtime === "celld" ? process.env.CELLD_BIN ?? "celld" : join(runner, "node_modules/.bin/wrangler")
+  const args = runtime === "workerd"
+    ? ["dev", ".", "--host", "127.0.0.1", "--port", String(port), "--data-dir", join(output, "state")]
+    : runtime === "celld"
     ? ["dev", ".", "--host", "127.0.0.1", "--port", String(port), "--no-watch", "--logs"]
     : ["dev", "--config", "wrangler.json", "--local", "--ip", "127.0.0.1", "--port", String(port), "--inspector-ip", "127.0.0.1", "--inspector-port", String(port + 2), "--persist-to", join(output, "state"), "--show-interactive-dev-session=false"]
   const spawned = spawn(binary, args, { cwd: project, detached: true, stdio: ["ignore", "pipe", "pipe"], env: {
-    PATH: process.env.PATH, HOME: process.env.HOME, CI: "1", TMPDIR: output, XDG_CONFIG_HOME: output, XDG_CACHE_HOME: output,
+    WORKERD_BIN: process.env.WORKERD_BIN, PATH: process.env.PATH, HOME: process.env.HOME, CI: "1", TMPDIR: output, XDG_CONFIG_HOME: output, XDG_CACHE_HOME: output,
     WRANGLER_LOG_PATH: join(output, "wrangler-debug.log"), WRANGLER_HIDE_BANNER: "true", WRANGLER_SEND_METRICS: "false", CLOUDFLARE_INCLUDE_PROCESS_ENV: "false",
     npm_config_registry: `http://127.0.0.1:${port + 4}/`,
     CELLD_ESBUILD: join(runner, "node_modules/.bin/esbuild"), CELLD_INTERNAL_ADDR: `127.0.0.1:${port + 3}`, CELLD_WAKER_TICK_MS: "250", CELLD_IDLE_EVICT_S: "2",

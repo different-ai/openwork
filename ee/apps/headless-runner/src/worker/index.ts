@@ -11,6 +11,7 @@ import { READY_MESSAGE } from "../events.js"
 import { scopedCatalogResponse } from "../model-catalog.js"
 import { createRuntime, gatewayModelCatalog, type StepHost } from "../runtime.js"
 import { PI_ENGINE, type PiWake } from "../pi/contract.js"
+import { SELF_RESUMED_ERRORS } from "../self-resume.js"
 import { LazyEngine } from "../pi/lazy.js"
 import type { SqlDriver } from "../sql.js"
 import { createModelProbe, modelProbeResponse, type ModelProbe } from "../model-probe.js"
@@ -155,7 +156,7 @@ export class HeadlessCell {
     const sql = this.ctx.storage.sql
     const tables = new Set(sql.exec<{ name: string }>("SELECT name FROM sqlite_schema WHERE type='table' AND name IN ('turns', 'sessions')").toArray().map((row) => row.name))
     if (tables.has("turns") && sql.exec("SELECT 1 FROM turns WHERE status IN ('queued', 'running') LIMIT 1").toArray().length) return "active_turn"
-    if (tables.has("sessions") && sql.exec("SELECT 1 FROM sessions WHERE (CASE WHEN json_valid(options) THEN json_extract(options, '$.engine') END) = ? LIMIT 1", PI_ENGINE).toArray().length) return "pi_engine"
+    if (!this.active?.canMoveDurableSessions() && tables.has("sessions") && sql.exec("SELECT 1 FROM sessions WHERE (CASE WHEN json_valid(options) THEN json_extract(options, '$.engine') END) = ? LIMIT 1", PI_ENGINE).toArray().length) return "pi_engine"
     return null
   }
 
@@ -415,6 +416,11 @@ class CellRuntime {
       this.runtime = runtime
       return this.withEventSockets(runtime)
     })
+  }
+
+  canMoveDurableSessions() {
+    const engine = this.runtime?.engine
+    return engine instanceof LazyEngine && engine.cold && !this.piStorageQueue && !this.store.hasPiRecovery(SELF_RESUMED_ERRORS)
   }
 
   private async callCell(cell: string, path: InternalPath, body: unknown): Promise<unknown> {

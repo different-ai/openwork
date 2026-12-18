@@ -161,6 +161,18 @@ try {
   assert.equal((await fetch(`${offUrl}/cell-transfer/v1/health`)).status, 404)
   pass("without a transfer token the move and transfer endpoints don't exist")
 
+  const durable = { id: "hs_durable_idle" }
+  const durableName = `session:${durable.id}`
+  const durableId = (await idsOf([durableName]))[durableName]
+  await ok(sourceUrl, chatPath(durable), {
+    method: "PUT", body: { profile: "agent_chat", owner: "test-org/durable", engine: "pi-durable", title: "Idle" },
+  }, 201)
+  const beforeMove = await ok(sourceUrl, chatPath(durable))
+  assert.equal((await control(destUrl, destToken, durableId, "pull")).status, 200)
+  assert.deepEqual(await ok(destUrl, chatPath(durable)), beforeMove)
+  assert.equal((await marker(sourceUrl, sourceToken, durableId)).digest, (await marker(destUrl, destToken, durableId)).digest)
+  pass("a cold durable session with no recovery work can move with its engine selection intact")
+
   const owner = "test-org/member-a"
   const main: Chat = { id: "hs_move_main", owner }
   const side: Chat = { id: `hs_c_${"1".repeat(32)}`, owner }
