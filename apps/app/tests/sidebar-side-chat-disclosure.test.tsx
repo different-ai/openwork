@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, mock, test } from "bun:test";
+import { afterAll, beforeAll, expect, jest, mock, test } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { act, useState } from "react";
 
@@ -310,6 +310,116 @@ test.each([
     expect(parentItem.nextElementSibling).toBe(leafItem);
   } finally {
     await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
+test("sidebar intent waits for dwell, skips scrolling and selection, and hands a single pressed read to the click", async () => {
+  const { createRoot } = await import("react-dom/client");
+  const { SessionMenuItem } = await import("../src/react-app/domains/session/sidebar/app-sidebar");
+  const { SidebarContext } = await import("../src/react-app/domains/session/sidebar/app-sidebar-provider");
+  const { createSessionPrefetchIntent } = await import("../src/react-app/domains/session/surface/session-history");
+  const { createDefaultPlatform, PlatformProvider } = await import("../src/react-app/kernel/platform");
+  const cancel = mock(noop);
+  const request = mock(() => cancel);
+  const open = mock(noop);
+  const scope = createSessionPrefetchIntent();
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const context = { ...createSidebarContext("macos", open), prefetchIntent: scope, onPrefetchSession: request };
+  jest.useFakeTimers();
+  try {
+    await act(async () => root.render(
+      <PlatformProvider value={createDefaultPlatform()}>
+        <SidebarContext.Provider value={context}>
+          <ul onScrollCapture={scope.scroll}>
+            <SessionMenuItem session={session} workspaceId={workspaceId} workspaceName="Fixture" />
+          </ul>
+        </SidebarContext.Provider>
+      </PlatformProvider>
+    ));
+    const row = container.querySelector<HTMLButtonElement>("button[data-session-tab-id]");
+    if (!row) throw new Error("Missing sidebar row");
+    const fire = (type: string, init: PointerEventInit = {}) => {
+      row.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerType: "mouse", isPrimary: true, button: 0, ...init }));
+    };
+    const pointer = (type: string, init?: PointerEventInit) => act(async () => { fire(type, init); });
+    const advance = (ms: number) => act(async () => { jest.advanceTimersByTime(ms); });
+    await pointer("pointerover");
+    await advance(64);
+    expect(request).not.toHaveBeenCalled();
+    await advance(1);
+    expect(request).toHaveBeenCalledTimes(1);
+    await pointer("pointerdown");
+    expect(request).toHaveBeenCalledTimes(1);
+    await pointer("pointercancel");
+    expect(cancel).toHaveBeenCalledTimes(1);
+    await pointer("pointerout");
+    for (const init of [{ shiftKey: true }, { metaKey: true }, { ctrlKey: true }, { altKey: true }, { button: 2 }, { isPrimary: false }, { pointerType: "touch" }]) {
+      await pointer("pointerdown", init);
+    }
+    await pointer("pointerover", { buttons: 1 });
+    await advance(100);
+    await pointer("pointerout");
+    expect(request).toHaveBeenCalledTimes(1);
+
+    const scroll = () => act(async () => { container.querySelector("ul")?.dispatchEvent(new Event("scroll")); });
+    for (let i = 0; i < 4; i++) {
+      await pointer("pointerover");
+      await scroll();
+      await advance(50);
+      await pointer("pointerout");
+    }
+    await advance(200);
+    expect(request).toHaveBeenCalledTimes(1);
+
+    await scroll();
+    await act(async () => { fire("pointerover"); fire("pointerdown"); });
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(cancel).toHaveBeenCalledTimes(1);
+    await act(async () => row.click());
+    await pointer("pointerout");
+    await advance(250);
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(open).toHaveBeenCalledWith(workspaceId, session.id);
+    expect(cancel).toHaveBeenCalledTimes(1);
+
+    const matches = row.matches.bind(row);
+    row.matches = (selector) => selector === ":focus-visible" || matches(selector);
+    await act(async () => row.focus());
+    await advance(64);
+    expect(request).toHaveBeenCalledTimes(2);
+    await advance(1);
+    expect(request).toHaveBeenCalledTimes(3);
+    await act(async () => row.blur());
+    expect(cancel).toHaveBeenCalledTimes(2);
+
+    await scroll();
+    await pointer("pointerover");
+    for (let i = 0; i < 4; i++) {
+      await advance(80);
+      await scroll();
+    }
+    await advance(99);
+    expect(request).toHaveBeenCalledTimes(3);
+    await advance(1);
+    expect(request).toHaveBeenCalledTimes(4);
+    await scroll();
+    expect(cancel).toHaveBeenCalledTimes(3);
+    await advance(450);
+    expect(request).toHaveBeenCalledTimes(4);
+    await pointer("pointerout");
+
+    await scroll();
+    await act(async () => row.focus());
+    await advance(100);
+    expect(request).toHaveBeenCalledTimes(5);
+    await act(async () => row.blur());
+    expect(cancel).toHaveBeenCalledTimes(4);
+  } finally {
+    await act(async () => root.unmount());
+    jest.useRealTimers();
     container.remove();
   }
 });

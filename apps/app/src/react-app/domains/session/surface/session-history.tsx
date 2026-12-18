@@ -315,27 +315,61 @@ export function prefetchOpeningSessionHistory(client: QueryClient, input: Openin
   if (client.isFetching({ queryKey: ["react-session-opening"] })) return;
   const options = openingSessionHistoryOptions(input, undefined, client);
   void client.prefetchQuery(options);
+  const query = client.getQueryCache().find({ queryKey: options.queryKey, exact: true });
+  const request = query?.promise;
   return () => {
-    const query = client.getQueryCache().find({ queryKey: options.queryKey, exact: true });
-    if (query && query.getObserversCount() === (openingCompletions.get(client)?.get(query.queryHash)?.retained ? 1 : 0)) {
-      void client.cancelQueries({ queryKey: options.queryKey, exact: true });
+    if (query && query.promise === request && query.state.fetchStatus === "fetching"
+      && query.getObserversCount() === (openingCompletions.get(client)?.get(query.queryHash)?.retained ? 1 : 0)) {
+      void query.cancel({ revert: true });
     }
   };
 }
 
-export function useSessionPrefetchIntent(intent: boolean, prefetch: () => void | (() => void)) {
-  const committed = useRef(false);
-  useEffect(() => {
-    committed.current = false;
-    if (!intent) return;
-    let cancel: void | (() => void);
-    const timer = setTimeout(() => { cancel = prefetch(); }, 250);
-    return () => {
-      clearTimeout(timer);
-      if (!committed.current) cancel?.();
+type SessionPrefetch = () => void | (() => void);
+
+export function createSessionPrefetchIntent() {
+  let current: { row: SessionPrefetch; timer?: ReturnType<typeof setTimeout>; abort?: ReturnType<SessionPrefetch> } | undefined;
+  let quietUntil = 0;
+
+  function release(row?: SessionPrefetch, adopted = false) {
+    if (!current || row && current.row !== row) return;
+    const { timer, abort } = current;
+    current = undefined;
+    clearTimeout(timer);
+    if (!adopted) abort?.();
+  }
+
+  function request(row: SessionPrefetch, immediate = false) {
+    if (current?.row === row && (!immediate || current.timer === undefined)) return;
+    release();
+    current = { row };
+    const start = () => {
+      if (current?.row !== row) return;
+      current.timer = undefined;
+      current.abort = row();
     };
-  }, [intent, prefetch]);
-  return () => { committed.current = true; };
+    if (immediate) start();
+    else current.timer = setTimeout(start, Math.max(65, quietUntil - Date.now()));
+  }
+
+  return {
+    request,
+    cancel: (row?: SessionPrefetch) => release(row),
+    commit: (row: SessionPrefetch) => release(undefined, current?.row === row),
+    scroll: () => {
+      quietUntil = Date.now() + 100;
+      const pending = current?.timer !== undefined ? current.row : undefined;
+      release();
+      if (pending) request(pending);
+    },
+  };
+}
+
+export type SessionPrefetchIntent = ReturnType<typeof createSessionPrefetchIntent>;
+
+export function useSessionPrefetchIntent(prefetch: SessionPrefetch, intent?: SessionPrefetchIntent) {
+  useEffect(() => () => intent?.cancel(prefetch), [intent, prefetch]);
+  return () => intent?.commit(prefetch);
 }
 
 type CachedPage = { snapshot?: OpenworkSessionHistory; messages: UIMessage[] };

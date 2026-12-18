@@ -1818,6 +1818,66 @@ describe("opening a thread", () => {
     expect(view.host.textContent).toContain("Fresh preview");
   });
 
+  test("switching intent aborts the previous row before pressing the new one and reuses its request on click", async () => {
+    const { createSessionPrefetchIntent } = await import("../src/react-app/domains/session/surface/session-history");
+    const intent = createSessionPrefetchIntent();
+    const view = fixture();
+    const a = () => prefetchOpeningSessionHistory(view.client, view.input("a"));
+    const b = () => prefetchOpeningSessionHistory(view.client, view.input("b"));
+    intent.request(a);
+    jest.advanceTimersByTime(65);
+    intent.request(b, true);
+    expect(view.reads.map(read => [read.owner, read.signal.aborted])).toEqual([["a", true], ["b", false]]);
+    intent.cancel(a);
+    intent.commit(b);
+    intent.scroll();
+    await view.render("b");
+    expect(view.reads).toHaveLength(2);
+    expect(view.reads[1].signal.aborted).toBe(false);
+    await view.resolve(0, "Wrong opening");
+    await view.resolve(1, "Correct opening");
+    expect(view.host.textContent).not.toContain("Wrong opening");
+    expect(view.host.textContent).toContain("Correct opening");
+  });
+
+  test("only the last deliberate hover after scrolling preloads and a click adopts it", async () => {
+    const { createSessionPrefetchIntent } = await import("../src/react-app/domains/session/surface/session-history");
+    const intent = createSessionPrefetchIntent();
+    const view = fixture();
+    for (const id of ["a", "b", "c"]) {
+      intent.scroll();
+      intent.request(() => prefetchOpeningSessionHistory(view.client, view.input(id)));
+      jest.advanceTimersByTime(75);
+      expect(view.reads).toHaveLength(0);
+    }
+    const target = () => prefetchOpeningSessionHistory(view.client, view.input("d"));
+    intent.request(target);
+    jest.advanceTimersByTime(64);
+    expect(view.reads).toHaveLength(0);
+    jest.advanceTimersByTime(386);
+    expect(view.reads.map(read => read.owner)).toEqual(["d"]);
+    intent.request(target, true);
+    intent.commit(target);
+    await view.render("d");
+    expect(view.reads).toHaveLength(1);
+    expect(view.reads[0].signal.aborted).toBe(false);
+    await view.resolve(0, "Settled row");
+    expect(view.host.textContent).toContain("Settled row");
+  });
+
+  test("a delayed release cannot cancel a later intent for the same conversation", async () => {
+    const view = fixture();
+    const first = prefetchOpeningSessionHistory(view.client, view.input());
+    first?.();
+    expect(view.reads[0].signal.aborted).toBe(true);
+    const next = prefetchOpeningSessionHistory(view.client, view.input());
+    expect(view.reads).toHaveLength(2);
+    first?.();
+    expect(view.reads[1].signal.aborted).toBe(false);
+    next?.();
+    expect(view.reads[1].signal.aborted).toBe(true);
+  });
+
   test("prefetch and click fence credentials and owners without putting credentials in keys", async () => {
     const view = fixture();
     const original = view.input("a", "credential-old");
@@ -1852,9 +1912,16 @@ describe("opening a thread", () => {
     const cancel = mock();
     const prefetch = mock(() => cancel);
     const replacement = mock(() => cancel);
+    const { createSessionPrefetchIntent } = await import("../src/react-app/domains/session/surface/session-history");
+    const scope = createSessionPrefetchIntent();
     let commit = () => {};
     function Intent({ hover, focus, callback }: { hover: boolean; focus: boolean; callback: typeof prefetch }) {
-      commit = useSessionPrefetchIntent(hover || focus, callback);
+      commit = useSessionPrefetchIntent(callback, scope);
+      const active = hover || focus;
+      useEffect(() => {
+        if (active) scope.request(callback);
+        else scope.cancel(callback);
+      }, [active, callback]);
       return null;
     }
     const render = async (hover: boolean, focus = false, callback = prefetch) => {
@@ -1865,12 +1932,12 @@ describe("opening a thread", () => {
     await render(false);
     for (let row = 0; row < 5; row++) {
       await render(true);
-      await advance(249);
+      await advance(64);
       await render(false);
     }
     expect(prefetch).not.toHaveBeenCalled();
     await render(false, true);
-    await advance(250);
+    await advance(65);
     expect(prefetch).toHaveBeenCalledTimes(1);
     await render(true, true);
     await render(true, false);
@@ -1878,17 +1945,17 @@ describe("opening a thread", () => {
     await render(false);
     expect(cancel).toHaveBeenCalledTimes(1);
     await render(true);
-    await advance(100);
+    await advance(25);
     await render(true, false, replacement);
-    await advance(150);
+    await advance(40);
     expect(replacement).not.toHaveBeenCalled();
-    await advance(100);
+    await advance(25);
     expect(replacement).toHaveBeenCalledTimes(1);
     commit();
     await render(false, false, replacement);
     expect(cancel).toHaveBeenCalledTimes(1); // Click owns the in-flight query now.
     await render(false, true, replacement);
-    await advance(250);
+    await advance(65);
     await cleanups.pop()?.();
     expect(cancel).toHaveBeenCalledTimes(2);
   });
