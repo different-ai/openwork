@@ -527,9 +527,6 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
       if (getBrowserTab(tab.tabId) !== tab || tab.view.webContents.isDestroyed() || registry.ownerOf(tab.tabId) !== ownerSessionId) throw new BrowserTaskError("tab_closed", "The browser tab closed or changed owner before navigation.");
       await tab.view.webContents.loadURL(url); signal?.throwIfAborted();
       tab.deferBackground = false;
-      applySurfacing();
-      await tab.emulation;
-      signal?.throwIfAborted();
       await lockAgentViewport(tab);
       signal?.throwIfAborted();
       // Sites pick their phone pages from the first request's user agent.
@@ -1420,11 +1417,10 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
     // A task's blank consent tab has no document to paint or observe. Attaching
     // its uninitialized widget to a hidden host can crash Electron on Linux.
     // Keep it detached until its approved first navigation has completed.
-    if (!tab || tab.background || tab.deferBackground) return;
-    const webContents = tab.view.webContents;
-    if (webContents.isDestroyed()) return;
-    tab.background = true;
+    if (!tab || tab.background || tab.view.webContents.isDestroyed()) return;
     detachBrowserView(tab.view);
+    if (tab.deferBackground) return;
+    tab.background = true;
     const viewport = tab.agentViewport ? tab.agentViewportSize : BACKGROUND_TAB_VIEWPORT;
     tab.view.setBounds({ x: 0, y: 0, width: viewport.width, height: viewport.height });
     backgroundBrowserWindow().contentView.addChildView(tab.view);
@@ -1521,10 +1517,11 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
       tab.agentViewport = key;
       // `panel` keeps the page's current size, so taking the tab rescales
       // nothing. A page off screen takes the panel's size when it is shown.
-      const bounds = tab.background ? null : lastBrowserBounds;
+      const bounds = browserTabVisible(tab.tabId) ? lastBrowserBounds : null;
       tab.agentViewportSize = lockedAgentViewport(key, bounds);
       tab.agentViewportAwaitsPanel = Boolean(tab.agentViewportSize.fitsPanel && !bounds);
       if (tab.background) enterBackgroundSize(tab);
+      else if (!bounds) enterBackgroundMode(tab);
       else {
         placeOnScreenView(tab);
         emulateAgentViewport(tab);
@@ -1562,6 +1559,10 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
     tab.agentViewportSize = null;
     tab.agentViewportAwaitsPanel = false;
     tab.viewportScale = 1;
+    if (tab.background && registry.surfacingFor(tab.tabId) === "foreground") {
+      exitBackgroundMode(tab);
+      releaseEmptyBackgroundWindow();
+    }
     if (tab.background) enterBackgroundSize(tab);
     else if (!tab.view.webContents.isDestroyed()) {
       placeOnScreenView(tab);
@@ -1646,15 +1647,6 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
     }
   }
 
-  /** Re-evaluate every tab after the on-screen conversation changed. */
-  function applySurfacing() {
-    for (const tab of browserTabs.values()) {
-      if (registry.surfacingFor(tab.tabId) === "background") enterBackgroundMode(tab);
-      else exitBackgroundMode(tab);
-    }
-    releaseEmptyBackgroundWindow();
-  }
-
   /**
    * Escape pressed inside the on-screen page of a full-screen conversation
    * returns focus to OpenWork and asks the renderer to leave full screen.
@@ -1687,7 +1679,6 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
     browserPresentation = null;
     shortcutFocus = null;
     hideBrowserView();
-    applySurfacing();
     sendBrowserState();
     return next;
   }
@@ -1704,7 +1695,7 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
   function invalidateBrowserBounds() {
     lastBrowserBounds = null;
     lastBrowserZoomFactor = null;
-    detachIdleBrowserViews();
+    placeOffscreenBrowserViews();
     return false;
   }
 
@@ -1783,11 +1774,17 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
     });
   }
 
-  /** Detach every view that is neither on screen nor a background presence. */
-  function detachIdleBrowserViews(keepView = null) {
+  // Selecting a conversation can precede its panel by several frames, or the
+  // panel can stay closed. A detached agent page stops painting and leaves
+  // captureScreenshot pending, blocking every subsequent action on that tab.
+  function placeOffscreenBrowserViews(keepView = null) {
     for (const tab of browserTabs.values()) {
-      if (tab.view !== keepView && !tab.background) detachBrowserView(tab.view);
+      if (tab.view === keepView) continue;
+      if (tab.agentViewport || registry.surfacingFor(tab.tabId) === "background") enterBackgroundMode(tab);
+      else if (tab.background) exitBackgroundMode(tab);
+      else detachBrowserView(tab.view);
     }
+    releaseEmptyBackgroundWindow();
   }
 
   function attachActiveBrowserView() {
@@ -1811,10 +1808,10 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
       sendToRenderer("openwork:browser:bounds-invalidated");
     }
     const tab = getBrowserTab();
-    if (!tab) { detachIdleBrowserViews(); return; }
+    if (!tab) { placeOffscreenBrowserViews(); return; }
     exitBackgroundMode(tab);
     tab.view.setVisible(!showsErrorPage(tab));
-    detachIdleBrowserViews(tab.view);
+    placeOffscreenBrowserViews(tab.view);
     // A `panel` page the agent took while it was off screen lays out at the
     // panel's size once, rather than being drawn scaled for the whole turn.
     const adopted = tab.agentViewportAwaitsPanel;
@@ -1837,14 +1834,8 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
     if (!tab) throw new Error(`Unknown browser tab: ${tabId}`);
     if (tab.suspending) throw new Error("Browser tab is suspending.");
     hideContextMenu();
-    const previousView = getActiveBrowserView();
     registry.select(tabId);
-    if (registry.surfacingFor(tabId) === "foreground") {
-      if (previousView && previousView !== tab.view && !tabForView(previousView)?.background) {
-        detachBrowserView(previousView);
-      }
-      attachActiveBrowserView();
-    }
+    if (registry.surfacingFor(tabId) === "foreground") attachActiveBrowserView();
     sendBrowserState();
     return tab;
   }
@@ -2169,7 +2160,6 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
         browserPresentation = null;
         shortcutFocus = null;
         hideContextMenu();
-        applySurfacing();
       }
     }
     const view = getActiveBrowserView();

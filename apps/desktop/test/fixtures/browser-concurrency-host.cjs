@@ -1,0 +1,10 @@
+const { contextBridge, ipcRenderer } = require("electron");
+
+contextBridge.exposeInMainWorld("browser", {
+  selectSession: (id) => ipcRenderer.invoke("openwork:browser:setVisibleSession", id),
+  show: (id) => ipcRenderer.invoke("openwork:browser:show", { x: 40, y: 40, width: 540, height: 400 }, id),
+  hide: () => ipcRenderer.invoke("openwork:browser:hide"),
+  state: () => ipcRenderer.invoke("openwork:browser:state"),
+  endTurn: (id) => ipcRenderer.invoke("openwork:browser:endAgentTurn", id),
+  closeSession: (id) => ipcRenderer.invoke("openwork:browser:closeSessionTabs", id),
+});
