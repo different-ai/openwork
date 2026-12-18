@@ -339,7 +339,6 @@ export function createSessionPrefetchIntent() {
   }
 
   function request(row: SessionPrefetch, immediate = false) {
-    if (Date.now() < quietUntil) return;
     if (current?.row === row && (!immediate || current.timer === undefined)) return;
     release();
     current = { row };
@@ -349,7 +348,7 @@ export function createSessionPrefetchIntent() {
       current.abort = row();
     };
     if (immediate) start();
-    else current.timer = setTimeout(start, 65);
+    else current.timer = setTimeout(start, Math.max(65, quietUntil - Date.now()));
   }
 
   return {
@@ -358,7 +357,9 @@ export function createSessionPrefetchIntent() {
     commit: (row: SessionPrefetch) => release(undefined, current?.row === row),
     scroll: () => {
       quietUntil = Date.now() + 100;
+      const pending = current?.timer !== undefined ? current.row : undefined;
       release();
+      if (pending) request(pending);
     },
   };
 }

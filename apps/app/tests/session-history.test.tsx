@@ -1839,6 +1839,31 @@ describe("opening a thread", () => {
     expect(view.host.textContent).toContain("Correct opening");
   });
 
+  test("only the last deliberate hover after scrolling preloads and a click adopts it", async () => {
+    const { createSessionPrefetchIntent } = await import("../src/react-app/domains/session/surface/session-history");
+    const intent = createSessionPrefetchIntent();
+    const view = fixture();
+    for (const id of ["a", "b", "c"]) {
+      intent.scroll();
+      intent.request(() => prefetchOpeningSessionHistory(view.client, view.input(id)));
+      jest.advanceTimersByTime(75);
+      expect(view.reads).toHaveLength(0);
+    }
+    const target = () => prefetchOpeningSessionHistory(view.client, view.input("d"));
+    intent.request(target);
+    jest.advanceTimersByTime(64);
+    expect(view.reads).toHaveLength(0);
+    jest.advanceTimersByTime(386);
+    expect(view.reads.map(read => read.owner)).toEqual(["d"]);
+    intent.request(target, true);
+    intent.commit(target);
+    await view.render("d");
+    expect(view.reads).toHaveLength(1);
+    expect(view.reads[0].signal.aborted).toBe(false);
+    await view.resolve(0, "Settled row");
+    expect(view.host.textContent).toContain("Settled row");
+  });
+
   test("a delayed release cannot cancel a later intent for the same conversation", async () => {
     const view = fixture();
     const first = prefetchOpeningSessionHistory(view.client, view.input());

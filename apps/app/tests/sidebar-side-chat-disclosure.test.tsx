@@ -364,14 +364,17 @@ test("sidebar intent waits for dwell, skips scrolling and selection, and hands a
     await pointer("pointerout");
     expect(request).toHaveBeenCalledTimes(1);
 
-    await pointer("pointerover");
-    await act(async () => { container.querySelector("ul")?.dispatchEvent(new Event("scroll")); });
-    await pointer("pointerout");
-    await pointer("pointerover");
+    const scroll = () => act(async () => { container.querySelector("ul")?.dispatchEvent(new Event("scroll")); });
+    for (let i = 0; i < 4; i++) {
+      await pointer("pointerover");
+      await scroll();
+      await advance(50);
+      await pointer("pointerout");
+    }
     await advance(200);
-    await pointer("pointerout");
     expect(request).toHaveBeenCalledTimes(1);
 
+    await scroll();
     await act(async () => { fire("pointerover"); fire("pointerdown"); });
     expect(request).toHaveBeenCalledTimes(2);
     expect(cancel).toHaveBeenCalledTimes(1);
@@ -391,6 +394,29 @@ test("sidebar intent waits for dwell, skips scrolling and selection, and hands a
     expect(request).toHaveBeenCalledTimes(3);
     await act(async () => row.blur());
     expect(cancel).toHaveBeenCalledTimes(2);
+
+    await scroll();
+    await pointer("pointerover");
+    for (let i = 0; i < 4; i++) {
+      await advance(80);
+      await scroll();
+    }
+    await advance(99);
+    expect(request).toHaveBeenCalledTimes(3);
+    await advance(1);
+    expect(request).toHaveBeenCalledTimes(4);
+    await scroll();
+    expect(cancel).toHaveBeenCalledTimes(3);
+    await advance(450);
+    expect(request).toHaveBeenCalledTimes(4);
+    await pointer("pointerout");
+
+    await scroll();
+    await act(async () => row.focus());
+    await advance(100);
+    expect(request).toHaveBeenCalledTimes(5);
+    await act(async () => row.blur());
+    expect(cancel).toHaveBeenCalledTimes(4);
   } finally {
     await act(async () => root.unmount());
     jest.useRealTimers();
