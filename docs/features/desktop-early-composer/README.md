@@ -1,11 +1,7 @@
 # Draft during startup
 
-`desktopEarlyComposer` · cloud and self-hosted · off by default
-
-Let people start typing a new local task while the desktop runtime connects.
+You can start typing a new task in a local workspace while the desktop runtime connects. Sending waits until the workspace is ready.
 
 ## Verification
 
-Open the desktop app on a local workspace with a slow engine. Type before it connects, wait for readiness and confirm the draft remains. Sending requires a ready workspace.
-
-Disable the flag and restart to use the previous startup behavior.
+Open the desktop app in a local workspace with no saved conversation and a slow engine. Start typing before it connects. Confirm that Send stays disabled until the workspace is ready and that the editor keeps your draft and focus.

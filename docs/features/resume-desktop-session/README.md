@@ -1,11 +1,7 @@
 # Reopen the last local conversation
 
-`resumeDesktopSession` · cloud and self-hosted · off by default
-
-Return to the previous conversation in the selected local workspace when opening the desktop app.
+When you launch the desktop app, it reopens the last conversation in the selected local workspace if the conversation is still available and unarchived. Opening a direct link or starting a new task takes priority.
 
 ## Verification
 
-Open a local conversation and restart the desktop app. Confirm the same conversation returns. Check a direct link and a missing conversation separately.
-
-Disable the flag and restart to use the previous startup behavior.
+Open a local conversation and restart the desktop app. Confirm the same conversation returns. Check that a direct link opens its own conversation and that a missing or archived conversation leaves a new task open.

@@ -114,6 +114,7 @@ export const RETIRED_FEATURE_KEYS = [
   "automationAtomicCancellation", "mcpDiscoveryCancelStream",
   "providerOauthPollSingleFlight", "workspaceSyncRetiredErrorFence",
   "artifactStorage", "landingAdConsent", "landingDownloadLinkEmail", "mcpLibrary",
+  "desktopEarlyComposer", "resumeDesktopSession",
   "onboardingEmails", "poppyDiscovery", "toolPermissions", "usageAlertEmails",
 ] as const
 
