@@ -318,7 +318,7 @@ function ModelCatalog({ query }: { query: UsageQuery }) {
                           <span className="min-w-0 flex-1">
                             <span className="flex flex-wrap items-center gap-2">
                               <span className={`truncate text-[13px] font-medium ${INK}`}>{row.model.name}</span>
-                              {row.inUse ? <DenBadge size="sm" tone="info">What you use now</DenBadge> : null}
+                              {row.inUse ? <DenBadge size="sm" tone="info">Used in past 30 days</DenBadge> : null}
                             </span>
                             <span className={`block truncate text-[12px] ${MUTED}`}>{row.model.providerName}{row.model.price ? `: ${priceLine(row.model.price)}` : ""}</span>
                           </span>

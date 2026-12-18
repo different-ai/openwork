@@ -138,7 +138,7 @@ function MemberUsageSections({ memberUsage }: { memberUsage: ReturnType<typeof u
             <span className="flex min-w-0 flex-1 flex-col">
               <span className="flex items-center gap-2">
                 <span className="truncate text-foreground">{row.model.name}</span>
-                {row.inUse ? <Badge variant="secondary">What you use now</Badge> : null}
+                {row.inUse ? <Badge variant="secondary">Used in past 30 days</Badge> : null}
               </span>
               <span className="truncate text-xs text-muted-foreground">{row.model.providerName}{row.model.price ? `: ${priceLine(row.model.price)}` : ""}</span>
             </span>

@@ -611,7 +611,7 @@ test("degraded discovery prices only exact OpenAI and Anthropic first-party IDs"
   const { catalog, discoveryWarning } = await planCatalog(client, "admin-test-key", async () => realProviders)
   assert.deepEqual(catalog.filter(({ config }) => config.cost != null).map(({ id }) => id), ids.slice(0, 2).sort())
   assert.ok(catalog.every(({ config }) => config.pricingProvenance === (config.cost == null ? undefined : "first_party")))
-  assert.equal(discoveryWarning, "TrueFoundry model integration discovery unavailable (HTTP 403). 7 models have no verified upfront price.")
+  assert.equal(discoveryWarning, "TrueFoundry denied model integration reads (403). Ask your tenant admin to restore read access for this virtual account, then click Sync.")
 })
 
 
