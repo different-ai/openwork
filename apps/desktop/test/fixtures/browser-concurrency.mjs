@@ -1,0 +1,139 @@
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import { createServer } from "node:http";
+import path from "node:path";
+import { app, BrowserWindow, ipcMain } from "electron";
+import { createBrowserPanel } from "../../electron/browser-panel.mjs";
+
+app.setPath("userData", process.env.OPENWORK_BROWSER_TEST_PROFILE);
+
+async function run() {
+  await app.whenReady();
+  if (process.platform === "darwin") app.dock.hide();
+  const loading = Promise.withResolvers();
+  const finish = Promise.withResolvers();
+  const server = createServer(async (request, response) => {
+    if (request.url === "/slow") {
+      loading.resolve();
+      await finish.promise;
+    }
+    response.setHeader("Content-Type", "text/html");
+    response.end('<!doctype html><label>Name<input></label><button onclick="this.textContent=document.querySelector(\'input\').value">Submit</button>');
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const url = `http://127.0.0.1:${server.address().port}/`;
+  const host = new BrowserWindow({ show: false, webPreferences: { preload: path.join(import.meta.dirname, "browser-concurrency-host.cjs") } });
+  const panel = createBrowserPanel({ getWindow: () => host, checkPolicy: async () => {} });
+  panel.registerIpc(ipcMain);
+  await host.loadURL("about:blank");
+  const ui = (expression) => host.webContents.executeJavaScript(`window.browser.${expression}`);
+  const task = async (sessionId, operation, args = {}) => {
+    const result = await panel.browserTask({ sessionId, operation, args });
+    assert.equal(result.ok, true, `${sessionId} ${operation} failed: ${result.code}`);
+    return result;
+  };
+  const capture = async (sessionId, tabId, label) => {
+    const started = performance.now();
+    let timer;
+    try {
+      const observation = await Promise.race([
+        task(sessionId, "observe", { tabId, includeImage: true }),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error(`Screenshot stalled: ${label}`)), 3000);
+        }),
+      ]);
+      console.log(`${label} in ${Math.round(performance.now() - started)} ms`);
+      assert.equal(observation.tabId, tabId);
+      assert.ok(observation.image.data.length);
+      assert.deepEqual(observation.viewport, { width: 540, height: 400 });
+      return observation;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+  const submit = (sessionId, page) => task(sessionId, "act", {
+    observationId: page.observationId,
+    actions: [
+      { type: "fill", ref: page.elements.find(item => item.role === "textbox").ref, text: sessionId },
+      { type: "click", ref: page.elements.find(item => item.role === "button").ref },
+    ],
+  });
+
+  await ui('selectSession("alpha")');
+  await ui('show("alpha")');
+  const a = await task("alpha", "open", { url });
+  const first = await capture("alpha", a.tabId, "first conversation");
+  await ui("hide()");
+  await ui('selectSession("beta")');
+  await ui('show("beta")');
+  const b = await task("beta", "open", { url });
+  assert.notEqual(a.tabId, b.tabId);
+  const second = await capture("beta", b.tabId, "second conversation");
+  await Promise.all([submit("alpha", first), submit("beta", second)]);
+  const forbidden = await panel.browserTask({ sessionId: "beta", operation: "observe", args: { tabId: a.tabId } });
+  assert.equal(forbidden.code, "wrong_conversation");
+
+  // Selection arrives before the new panel has bounds. It may stay collapsed.
+  await ui("hide()");
+  await ui('selectSession("alpha")');
+  const [alpha, beta] = await Promise.all([
+    capture("alpha", a.tabId, "return with the panel collapsed"),
+    capture("beta", b.tabId, "background conversation"),
+  ]);
+  assert.ok(alpha.elements.some(item => item.role === "button" && item.name === "alpha"));
+  assert.ok(beta.elements.some(item => item.role === "button" && item.name === "beta"));
+  const hidden = await ui("state()");
+  assert.equal(hidden.backgroundWindowCount, 1);
+  assert.equal(hidden.backgroundWindowVisible, false);
+  assert.ok(hidden.nativeViews.every(view => !view.attached && !view.poppedOut));
+
+  await ui('show("alpha")');
+  const extra = await task("alpha", "open", { url: url + "other" });
+  await capture("alpha", a.tabId, "another tab selected");
+  const shown = await ui("state()");
+  assert.equal(shown.activeTabId, extra.tabId);
+  assert.deepEqual(shown.nativeViews.filter(view => view.attached).map(view => view.tabId), [extra.tabId]);
+
+  const opening = task("alpha", "open", { url: url + "slow" });
+  await loading.promise;
+  await ui('selectSession("beta")');
+  await ui('show("beta")');
+  const switching = await ui("state()");
+  finish.resolve();
+  const slow = await opening;
+  assert.deepEqual(switching.nativeViews.filter(view => view.attached).map(view => view.tabId), [b.tabId]);
+  assert.equal(slow.visible, false);
+  assert.equal((await ui("state()")).activeTabId, b.tabId);
+  const background = await task("alpha", "observe", { tabId: slow.tabId, includeImage: true });
+  assert.ok(background.image.data.length);
+
+  await ui('closeSession("alpha")');
+  await capture("beta", b.tabId, "last conversation restored");
+  assert.equal((await ui("state()")).backgroundWindowCount, 0);
+  await ui("hide()");
+  await capture("beta", b.tabId, "panel hidden without switching");
+  await ui('endTurn("beta")');
+  assert.equal((await ui("state()")).backgroundWindowCount, 0);
+
+  // A person's page size survives the turn without keeping an idle page painting.
+  await ui('show("beta")');
+  assert.equal(await ui(`size(${JSON.stringify(b.tabId)}, "tablet")`), true);
+  await ui("hide()");
+  assert.equal((await ui("state()")).backgroundWindowCount, 0);
+  const tablet = await task("beta", "observe", { tabId: b.tabId, includeImage: true });
+  assert.deepEqual(tablet.viewport, { width: 820, height: 1180 });
+  assert.ok(tablet.image.data.length);
+  assert.equal((await ui("state()")).backgroundWindowCount, 1);
+  await ui('endTurn("beta")');
+  const idle = await ui("state()");
+  assert.equal(idle.backgroundWindowCount, 0);
+  assert.equal(idle.tabs[0].agentViewport.key, "tablet");
+  await ui('closeSession("beta")');
+  assert.deepEqual((await ui("state()")).tabs, []);
+  panel.destroy();
+  server.close();
+  console.log(`Browser sessions stayed independent in Electron ${process.versions.electron}`);
+}
+
+run().then(() => app.exit(0), (error) => { console.error(error); app.exit(1); });
