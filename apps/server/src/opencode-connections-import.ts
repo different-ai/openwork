@@ -44,7 +44,7 @@ export function opencodeUserConfigPaths(configDir: string = globalOpencodeConfig
   return ["config.json", "opencode.json", "opencode.jsonc"].map((name) => join(configDir, name));
 }
 
-function connectionEntries(mcp: unknown): Array<[string, unknown]> {
+export function connectionEntries(mcp: unknown): Array<[string, unknown]> {
   if (!isRecord(mcp)) return [];
   const nested = mcp.servers;
   const nestedIsMap = isRecord(nested)
