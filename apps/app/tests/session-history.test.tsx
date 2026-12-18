@@ -1911,9 +1911,16 @@ describe("opening a thread", () => {
     const cancel = mock();
     const prefetch = mock(() => cancel);
     const replacement = mock(() => cancel);
+    const { createSessionPrefetchIntent } = await import("../src/react-app/domains/session/surface/session-history");
+    const scope = createSessionPrefetchIntent();
     let commit = () => {};
     function Intent({ hover, focus, callback }: { hover: boolean; focus: boolean; callback: typeof prefetch }) {
-      commit = useSessionPrefetchIntent(hover || focus, callback);
+      commit = useSessionPrefetchIntent(callback, scope);
+      const active = hover || focus;
+      useEffect(() => {
+        if (active) scope.request(callback);
+        else scope.cancel(callback);
+      }, [active, callback]);
       return null;
     }
     const render = async (hover: boolean, focus = false, callback = prefetch) => {
@@ -1924,12 +1931,12 @@ describe("opening a thread", () => {
     await render(false);
     for (let row = 0; row < 5; row++) {
       await render(true);
-      await advance(249);
+      await advance(64);
       await render(false);
     }
     expect(prefetch).not.toHaveBeenCalled();
     await render(false, true);
-    await advance(250);
+    await advance(65);
     expect(prefetch).toHaveBeenCalledTimes(1);
     await render(true, true);
     await render(true, false);
@@ -1937,17 +1944,17 @@ describe("opening a thread", () => {
     await render(false);
     expect(cancel).toHaveBeenCalledTimes(1);
     await render(true);
-    await advance(100);
+    await advance(25);
     await render(true, false, replacement);
-    await advance(150);
+    await advance(40);
     expect(replacement).not.toHaveBeenCalled();
-    await advance(100);
+    await advance(25);
     expect(replacement).toHaveBeenCalledTimes(1);
     commit();
     await render(false, false, replacement);
     expect(cancel).toHaveBeenCalledTimes(1); // Click owns the in-flight query now.
     await render(false, true, replacement);
-    await advance(250);
+    await advance(65);
     await cleanups.pop()?.();
     expect(cancel).toHaveBeenCalledTimes(2);
   });

@@ -16,7 +16,7 @@ export function useCloudChatAccess(scope: string | null) {
   return { ...context, enabled: active && flag.resolved && flag.enabled, checking: active && flag.isLoading }
 }
 
-type DesktopFeatureKey = "onboardingImprovement" | "providerAudience" | "compactChatActivity" | "remoteSessionLiveSync" | "sideQuestions" | "parentSideChats" | "sideChatActions" | "singleSlotSidePane" | "conversationMentions" | "dictationPushToTalk" | "assistantProseClipboard" | "composerPasteLinks" | "unifiedFileActions" | "officeVisualReview" | "computers" | "desktopEarlyComposer" | "desktopIntentPrefetch"
+type DesktopFeatureKey = "onboardingImprovement" | "providerAudience" | "compactChatActivity" | "remoteSessionLiveSync" | "sideQuestions" | "parentSideChats" | "sideChatActions" | "singleSlotSidePane" | "conversationMentions" | "dictationPushToTalk" | "assistantProseClipboard" | "composerPasteLinks" | "unifiedFileActions" | "officeVisualReview" | "computers" | "desktopEarlyComposer"
 
 export function useDesktopFeature(key: DesktopFeatureKey): boolean {
   return useDesktopFeatureState(key).enabled

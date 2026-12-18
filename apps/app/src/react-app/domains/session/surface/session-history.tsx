@@ -366,23 +366,9 @@ export function createSessionPrefetchIntent() {
 
 export type SessionPrefetchIntent = ReturnType<typeof createSessionPrefetchIntent>;
 
-export function useSessionPrefetchIntent(intent: boolean, prefetch: SessionPrefetch, early?: SessionPrefetchIntent) {
-  const committed = useRef(false);
-  useEffect(() => {
-    committed.current = false;
-    if (early) return () => early.cancel(prefetch);
-    if (!intent) return;
-    let cancel: void | (() => void);
-    const timer = setTimeout(() => { cancel = prefetch(); }, 250);
-    return () => {
-      clearTimeout(timer);
-      if (!committed.current) cancel?.();
-    };
-  }, [intent, prefetch, early]);
-  return () => {
-    committed.current = true;
-    early?.commit(prefetch);
-  };
+export function useSessionPrefetchIntent(prefetch: SessionPrefetch, intent?: SessionPrefetchIntent) {
+  useEffect(() => () => intent?.cancel(prefetch), [intent, prefetch]);
+  return () => intent?.commit(prefetch);
 }
 
 type CachedPage = { snapshot?: OpenworkSessionHistory; messages: UIMessage[] };
