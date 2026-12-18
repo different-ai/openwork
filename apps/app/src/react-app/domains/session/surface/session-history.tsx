@@ -55,7 +55,6 @@ type OpeningHistoryInput = {
   sessionId: string;
   authToken?: string | null;
   ignoreCached?: boolean;
-  reuseThreadViewport?: boolean;
   metadataQueryKey?: readonly unknown[];
   snapshotQueryKey: readonly unknown[];
   readSnapshot: (signal: AbortSignal, window?: OpeningHistoryWindow, options?: { desktopTransport: "main" }) => Promise<OpenworkSessionHistory>;
@@ -388,7 +387,7 @@ function rememberViewport(client: QueryClient, input: OpeningHistoryInput & { tr
 function recentViewport(client: QueryClient, input: OpeningHistoryInput & { transcriptQueryKey?: readonly unknown[] },
   saved: SessionScrollState, page: CachedPage | undefined, updatedAt: number) {
   const snapshot = page?.snapshot;
-  if (!input.reuseThreadViewport || !page || !snapshot || input.ignoreCached || !input.transcriptQueryKey
+  if (!page || !snapshot || input.ignoreCached || !input.transcriptQueryKey
     || Date.now() - updatedAt >= VIEWPORT_LIFETIME_MS || snapshot.session.id !== input.sessionId
     || client.getQueryState(input.snapshotQueryKey)?.isInvalidated) return null;
   const recent = recentViewports.get(client)?.get(input.owner);
@@ -525,7 +524,7 @@ export function useOpeningSessionHistory(input: OpeningHistoryInput & {
     entry.fullRead = { baseline, updateCount: (client.getQueryState(input.snapshotQueryKey)?.dataUpdateCount ?? 0) + 1 };
     return snapshot;
   }, [client, entry, input.metadataQueryKey, input.readSnapshot, input.sessionId, input.snapshotQueryKey, latestKey]);
-  const reusableOpening = input.reuseThreadViewport && !query.isFetching && !hasFullSnapshot ? openingSnapshot : null;
+  const reusableOpening = !query.isFetching && !hasFullSnapshot ? openingSnapshot : null;
   const seedSnapshot = useCallback((snapshot: OpenworkSessionHistory, seed: () => void) => {
     if (snapshot.session.id !== input.sessionId || preview) return;
     if (snapshot === reusableOpening) {

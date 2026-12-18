@@ -977,8 +977,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
   const metadataQueryKey = useMemo(() => sessionMetadataKey({ workspaceId: props.workspaceId,
     baseUrl: props.opencodeBaseUrl, openworkToken: props.openworkToken }, props.sessionId),
   [props.workspaceId, props.opencodeBaseUrl, props.openworkToken, props.sessionId]);
-  const reuseThreadViewport = useDesktopFeature("reuseThreadViewport");
-  const openingHistory = useOpeningSessionHistory({ reuseThreadViewport, owner: sessionOwner, runtimeOwner, sessionId: props.sessionId, authToken: props.openworkToken,
+  const openingHistory = useOpeningSessionHistory({ owner: sessionOwner, runtimeOwner, sessionId: props.sessionId, authToken: props.openworkToken,
     ignoreCached: !snapshotOwnerMatches, metadataQueryKey, snapshotQueryKey, transcriptQueryKey, readSnapshot, readOpening, readLatest });
   const snapshotQuery = useQuery<OpenworkSessionHistory>({
     queryKey: snapshotQueryKey,
@@ -1123,13 +1122,12 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
 
   const snapshotEngine = isOpencodeV2BaseUrl(props.opencodeBaseUrl) ? "v2" : "v1";
   useEffect(() => {
-    if (openingHistory.previewing) markFeatureUsed("reuseThreadViewport");
     if (!currentSnapshot) return;
     openingHistory.seedSnapshot(currentSnapshot, () => seedSessionState(props.workspaceId, currentSnapshot, {
       preview: !hasFullHistory,
       engine: snapshotEngine,
     }));
-  }, [currentSnapshot, hasFullHistory, openingHistory.previewing, openingHistory.seedSnapshot, props.sessionId, props.workspaceId, snapshotEngine]);
+  }, [currentSnapshot, hasFullHistory, openingHistory.seedSnapshot, props.sessionId, props.workspaceId, snapshotEngine]);
 
   const snapshot = resolveRenderedSessionSnapshot({
     sessionId: props.sessionId,

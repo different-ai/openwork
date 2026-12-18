@@ -50,7 +50,6 @@ export { default as providerAudience } from "@openwork/features/flags/provider-a
 export { default as remoteDesktopDeviceLogin } from "@openwork/features/flags/remote-desktop-device-login"
 export { default as remoteSessionLiveSync } from "@openwork/features/flags/remote-session-live-sync"
 export { default as resumeDesktopSession } from "@openwork/features/flags/resume-desktop-session"
-export { default as reuseThreadViewport } from "@openwork/features/flags/reuse-thread-viewport"
 export { default as runnerDurableEngine } from "@openwork/features/flags/runner-durable-engine"
 export { default as sandboxLink } from "@openwork/features/flags/sandbox-link"
 export { default as sideChatActions } from "@openwork/features/flags/side-chat-actions"

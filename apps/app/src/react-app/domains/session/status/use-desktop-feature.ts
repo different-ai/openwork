@@ -18,11 +18,11 @@ export function useCloudChatAccess(scope: string | null) {
 
 type DesktopFeatureKey = "onboardingImprovement" | "providerAudience" | "compactChatActivity" | "remoteSessionLiveSync" | "sideQuestions" | "parentSideChats" | "sideChatActions" | "singleSlotSidePane" | "conversationMentions" | "dictationPushToTalk" | "assistantProseClipboard" | "composerPasteLinks" | "unifiedFileActions" | "officeVisualReview" | "computers" | "desktopEarlyComposer"
 
-export function useDesktopFeature(key: DesktopFeatureKey | "reuseThreadViewport"): boolean {
+export function useDesktopFeature(key: DesktopFeatureKey): boolean {
   return useDesktopFeatureState(key).enabled
 }
 
-export function useDesktopFeatureState(key: DesktopFeatureKey | "resumeDesktopSession" | "reuseThreadViewport") {
+export function useDesktopFeatureState(key: DesktopFeatureKey | "resumeDesktopSession") {
   const denAuth = useDenAuth()
   const context = useAutomationsDenContext()
   const baseUrl = readDenSettings().baseUrl
