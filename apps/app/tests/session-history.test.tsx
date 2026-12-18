@@ -1817,6 +1817,41 @@ describe("opening a thread", () => {
     expect(view.host.textContent).toContain("Fresh preview");
   });
 
+  test("switching intent aborts the previous row before pressing the new one and reuses its request on click", async () => {
+    const { createSessionPrefetchIntent } = await import("../src/react-app/domains/session/surface/session-history");
+    const intent = createSessionPrefetchIntent();
+    const view = fixture();
+    const a = () => prefetchOpeningSessionHistory(view.client, view.input("a"));
+    const b = () => prefetchOpeningSessionHistory(view.client, view.input("b"));
+    intent.request(a);
+    jest.advanceTimersByTime(65);
+    intent.request(b, true);
+    expect(view.reads.map(read => [read.owner, read.signal.aborted])).toEqual([["a", true], ["b", false]]);
+    intent.cancel(a);
+    intent.commit(b);
+    intent.scroll();
+    await view.render("b");
+    expect(view.reads).toHaveLength(2);
+    expect(view.reads[1].signal.aborted).toBe(false);
+    await view.resolve(0, "Wrong opening");
+    await view.resolve(1, "Correct opening");
+    expect(view.host.textContent).not.toContain("Wrong opening");
+    expect(view.host.textContent).toContain("Correct opening");
+  });
+
+  test("a delayed release cannot cancel a later intent for the same conversation", async () => {
+    const view = fixture();
+    const first = prefetchOpeningSessionHistory(view.client, view.input());
+    first?.();
+    expect(view.reads[0].signal.aborted).toBe(true);
+    const next = prefetchOpeningSessionHistory(view.client, view.input());
+    expect(view.reads).toHaveLength(2);
+    first?.();
+    expect(view.reads[1].signal.aborted).toBe(false);
+    next?.();
+    expect(view.reads[1].signal.aborted).toBe(true);
+  });
+
   test("prefetch and click fence credentials and owners without putting credentials in keys", async () => {
     const view = fixture();
     const original = view.input("a", "credential-old");

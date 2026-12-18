@@ -6,7 +6,8 @@ import * as React from "react";
 import { useLocation, useNavigate } from "react-router";
 import { usePendingConversationStore, withPendingGroupAssignments, type PendingConversation } from "../chat/pending-conversation-store";
 import { workspaceSessionRoute } from "../../../shell/workspace-routes";
-import { useSessionPrefetchIntent } from "../surface/session-history";
+import { markFeatureUsed } from "@/app/lib/den";
+import { createSessionPrefetchIntent, useSessionPrefetchIntent } from "../surface/session-history";
 import { hasPendingComposerAutoSend, subscribeComposerAutoSend } from "../surface/composer-auto-send";
 import { getQueuedDrainState, subscribeQueuedDrain } from "../surface/queued-drain-machine";
 import {
@@ -609,6 +610,7 @@ export type AppSidebarProps = {
   newTaskDisabled: boolean;
   onSelectWorkspace: (workspaceId: string) => Promise<boolean> | boolean | void;
   onOpenSession: (workspaceId: string, sessionId: string) => void;
+  desktopIntentPrefetch?: boolean;
   onPrefetchSession?: (workspaceId: string, sessionId: string) => void | (() => void);
   onCreateTaskInWorkspace: (workspaceId: string, groupId?: string) => void;
   onCreateSplitTaskInWorkspace: (workspaceId: string, additionalPane?: boolean) => void;
@@ -748,7 +750,10 @@ export function AppSidebar(props: AppSidebarProps) {
     [archivedSessionKeys],
   );
 
+  const prefetchIntent = React.useMemo(() => props.desktopIntentPrefetch ? createSessionPrefetchIntent() : undefined,
+    [props.desktopIntentPrefetch]);
   const contextValue: SidebarContextValue = {
+    prefetchIntent,
     draftScope: props.draftScope,
     parentSideChats: parentSideChatIndex !== undefined,
     sideChatDisclosure,
@@ -889,6 +894,9 @@ export function AppSidebar(props: AppSidebarProps) {
         <SidebarReorderScope>
           <m.div
             layoutScroll
+            onScrollCapture={prefetchIntent?.scroll}
+            onWheelCapture={prefetchIntent?.scroll}
+            onDragStartCapture={() => prefetchIntent?.cancel()}
             data-slot="sidebar-content"
             data-sidebar="content"
             data-session-number-modifier-held={props.sessionNumberShortcuts.modifierHeld ? "true" : undefined}
@@ -2447,6 +2455,10 @@ function SessionNumberShortcutSlot({ digit, children, sharedWithMenu = false }: 
 }
 
 
+function hasModifier(event: React.PointerEvent) {
+  return event.shiftKey || event.metaKey || event.ctrlKey || event.altKey;
+}
+
 export function SessionMenuItem({
   session,
   workspaceId,
@@ -2486,6 +2498,7 @@ export function SessionMenuItem({
     const selection = useSessionSelectionStore.getState();
     const mode = event.shiftKey ? "range" : event.metaKey || event.ctrlKey ? "toggle" : null;
     if (mode) {
+      ctx.prefetchIntent?.cancel();
       event.preventDefault();
       const root = event.currentTarget.closest("[data-sidebar=content]") ?? event.currentTarget.ownerDocument;
       const open = ctx.selectedSessionId ? { workspaceId: ctx.selectedWorkspaceId, sessionId: ctx.selectedSessionId } : null;
@@ -2506,17 +2519,30 @@ export function SessionMenuItem({
     ctx.onOpenSession(workspaceId, session.id);
   };
 
+  const early = ctx.prefetchIntent;
+  const dragging = useDraggedSession().session !== null;
+  const eligible = !isSelected && workspaceId === ctx.selectedWorkspaceId && !dragging;
   const prefetchSession = React.useCallback(() => {
-    if (workspaceId !== ctx.selectedWorkspaceId) {
-      return;
-    }
-
-    return ctx.onPrefetchSession?.(workspaceId, session.id);
-  }, [ctx.onPrefetchSession, ctx.selectedWorkspaceId, workspaceId, session.id]);
-  const commitPrefetch = useSessionPrefetchIntent(!isSelected && (isTitleHovered || isTitleFocused), prefetchSession);
+    if (workspaceId !== ctx.selectedWorkspaceId || early && (!eligible || useSessionSelectionStore.getState().selected.length)) return;
+    const cancel = ctx.onPrefetchSession?.(workspaceId, session.id);
+    if (early && cancel) markFeatureUsed("desktopIntentPrefetch");
+    return cancel;
+  }, [ctx.onPrefetchSession, ctx.selectedWorkspaceId, workspaceId, session.id, early, eligible]);
+  const dwell = !early && !isSelected && (isTitleHovered || isTitleFocused);
+  const commitPrefetch = useSessionPrefetchIntent(dwell, prefetchSession, early);
 
   const handlePointerEnter = (event: React.PointerEvent) => {
-    if (event.pointerType === "mouse") setIsTitleHovered(true);
+    if (event.pointerType !== "mouse") return;
+    setIsTitleHovered(true);
+    if (eligible && !event.buttons && !hasModifier(event)) early?.request(prefetchSession);
+  };
+  const handlePointerDown = (event: React.PointerEvent) => {
+    if (!early) return;
+    if (!eligible || !event.isPrimary || event.button !== 0 || event.pointerType !== "mouse" || hasModifier(event)) {
+      early.cancel();
+      return;
+    }
+    early.request(prefetchSession, true);
   };
 
   const titleIntent = isTitleFocused ? "focus" : isTitleHovered ? "hover" : null;
@@ -2609,9 +2635,21 @@ export function SessionMenuItem({
             data-session-multi-selected={isMultiSelected ? "true" : undefined}
             onClick={openSession}
             onPointerEnter={handlePointerEnter}
-            onPointerLeave={() => setIsTitleHovered(false)}
-            onFocus={(event) => setIsTitleFocused(isKeyboardFocus(event.currentTarget))}
-            onBlur={() => setIsTitleFocused(false)}
+            onPointerDown={handlePointerDown}
+            onPointerCancel={() => early?.cancel(prefetchSession)}
+            onPointerLeave={() => {
+              if (!isTitleFocused) early?.cancel(prefetchSession);
+              setIsTitleHovered(false);
+            }}
+            onFocus={(event) => {
+              const keyboard = isKeyboardFocus(event.currentTarget);
+              setIsTitleFocused(keyboard);
+              if (eligible && keyboard) early?.request(prefetchSession);
+            }}
+            onBlur={() => {
+              if (!isTitleHovered) early?.cancel(prefetchSession);
+              setIsTitleFocused(false);
+            }}
             aria-label={accessibleState}
             aria-description={shortcutDigit === undefined ? undefined : sessionNumberShortcutDescription(ctx.sessionNumberShortcutOs, shortcutDigit)}
             aria-keyshortcuts={ariaKeyShortcuts}

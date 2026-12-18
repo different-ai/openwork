@@ -1153,6 +1153,7 @@ export function SessionPage(props: SessionPageProps) {
       props.surface,
   );
   const canRenderSplitSurface = Boolean(canRenderReactSurface && splitSession);
+  const desktopIntentPrefetch = useDesktopFeature("desktopIntentPrefetch");
   const unifiedFileActionsEnabled = useDesktopFeature("unifiedFileActions");
   const runPages = useCloudChatAccess(useRemoteHelperScope()).enabled;
   const fileActionController = useMemo(() => unifiedFileActionsEnabled ? createFileActionController({
@@ -2064,6 +2065,7 @@ export function SessionPage(props: SessionPageProps) {
           newTaskDisabled={props.sidebar.newTaskDisabled}
           onSelectWorkspace={props.sidebar.onSelectWorkspace}
           onOpenSession={openSessionTab}
+          desktopIntentPrefetch={desktopIntentPrefetch}
           onPrefetchSession={props.sidebar.onPrefetchSession}
           onCreateTaskInWorkspace={props.sidebar.onCreateTaskInWorkspace}
           draftScope={props.newTaskComposer?.draftScope}
