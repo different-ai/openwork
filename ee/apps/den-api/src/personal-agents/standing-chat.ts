@@ -20,7 +20,8 @@ import { revokeHeadlessResumeGrantsForTurn } from "../headless-runner/resume-gra
 import { resumeGrantForTurn } from "../headless-runner/resume-grants.js"
 import { mintHeadlessRunMcpToken } from "../mcp/headless-run-token-mint.js"
 import { readOrganizationWrittenToolRules } from "../tool-permissions/rules.js"
-import { cloudAgentGatewayAccess } from "../workbot/gateway-model.js"
+import { cloudAgentGatewayAccess, cloudAgentGatewayCatalog } from "../workbot/gateway-model.js"
+import { agentDefaultModel, agentGatewayMemberId } from "./gateway.js"
 import { personalAgentChatTurnScope } from "../mcp/workbot-turn-limits.js"
 import { organizationCloudModelSelection } from "../workbot/model.js"
 import type { PersonalAgentAccess, PersonalAgentCaller } from "./access.js"
@@ -342,8 +343,10 @@ export async function sendStandingChat(actor: Actor, agent: PersonalAgentAccess,
     const [definition] = await db.$primary.select({ name: PersonalAgentTable.name, brief: PersonalAgentRevisionTable.brief })
       .from(PersonalAgentTable).innerJoin(PersonalAgentRevisionTable, eq(PersonalAgentRevisionTable.id, PersonalAgentTable.current_revision_id))
       .where(and(eq(PersonalAgentTable.id, normalizeDenTypeId("personalAgent", agent.agentId)), isNull(PersonalAgentTable.paused_at), eq(PersonalAgentTable.state, "active"))).limit(1)
+    const gatewayMember = await agentGatewayMemberId(actor.organizationId, agent.agentId)
+    const gatewayActor = { ...actor, agentGatewayMemberId: gatewayMember }
     const [model, organizationRules, notes] = await Promise.all([
-      organizationCloudModelSelection(actor),
+      gatewayMember ? cloudAgentGatewayCatalog(gatewayActor).then(agentDefaultModel) : organizationCloudModelSelection(actor),
       readOrganizationWrittenToolRules(actor.organizationId, { fresh: true }),
       readPersonalAgentNotes(agent),
     ])
@@ -367,12 +370,12 @@ export async function sendStandingChat(actor: Actor, agent: PersonalAgentAccess,
     })
     const context = prepared.ok && await personalAgentChatDispatchContext(turn.id, actor.organizationId, actor.memberId, actor.userId)
     if (!prepared.ok || !context || context.paused) return { turn: view(await settle(actor, turn, { status: "failed", reply: null, error: unavailable })) }
-    const modelAccess = await cloudAgentGatewayAccess(actor, model)
+    const modelAccess = await cloudAgentGatewayAccess(gatewayActor, model)
     if (!modelAccess) return { turn: view(await settle(actor, turn, { status: "failed", reply: null, error: unavailable })) }
     if (input.handBack && desktopOn) await handBackStandingChatDesktop(client, session)
     const scopes = [personalAgentChatTurnScope(turn.id)]
     const { token } = await mintHeadlessRunMcpToken({ ...actor, scopes })
-    const resume = await resumeGrantForTurn({ ...actor, sessionId: session, messageId: turn.id, scopes, ttlMs: PERSONAL_AGENT_CHAT_MAX_RUNTIME_MS, authorizedAt: new Date() })
+    const resume = await resumeGrantForTurn({ ...gatewayActor, sessionId: session, messageId: turn.id, scopes, ttlMs: PERSONAL_AGENT_CHAT_MAX_RUNTIME_MS, authorizedAt: new Date() })
     dispatched = true
     const chatTurn = { sessionId: session, messageId: turn.id, prompt: readStandingChatInput(turn.message).text, attachments: attachments.map(image => image.id), model, modelAccess, agentChatToken: token }
     let sent = await client.sendAgentChatTurn({ ...chatTurn, ...(resume ? { resumeGrant: resume.grant } : {}) })

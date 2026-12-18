@@ -15,7 +15,7 @@ import {
   type ModelProvider,
   type OrgDetails,
 } from "../den.ts"
-import { audienceFromFlags, describeAudience, type Audience } from "../directory.ts"
+import { gatewayAudience, spenderLabels, type GatewayAudience } from "./gateway-audience.ts"
 import { CliError } from "../io.ts"
 import { emit, table } from "../output.ts"
 
@@ -31,10 +31,10 @@ async function manageableProviders(context: Context, session: Session): Promise<
   return parseModelProviders(await api(context.io, session, "GET", `${PROVIDERS}?scope=manageable`))
 }
 
-function describeModelAudience(details: OrgDetails, audience: ModelAudience): string {
+function describeModelAudience(details: OrgDetails, audience: ModelAudience, label: (id: string | null) => string): string {
   if (audience.type === "organization") return "everyone"
   if (audience.type === "team") return `team ${details.teams.find((team) => team.id === audience.teamId)?.name ?? audience.teamId ?? ""}`
-  return details.members.find((member) => member.id === audience.memberId)?.email ?? audience.memberId ?? ""
+  return label(audience.memberId)
 }
 
 export async function list(context: Context): Promise<void> {
@@ -42,6 +42,7 @@ export async function list(context: Context): Promise<void> {
   const session = await openSession(context)
   const details = parseOrgDetails(await api(context.io, session, "GET", "/v1/org"))
   const providers = await manageableProviders(context, session)
+  const label = await spenderLabels(context, session, details, providers.flatMap(provider => provider.grants.map(grant => grant.audience.memberId)))
   const grants = providers.flatMap((provider) => provider.grants.map((grant) => {
     const group = provider.groups.find((candidate) => candidate.id === grant.modelGroupId)
     return {
@@ -50,7 +51,7 @@ export async function list(context: Context): Promise<void> {
       providerId: provider.id,
       models: group?.modelIds ?? [],
       group: group?.name ?? grant.modelGroupId,
-      allowedFor: describeModelAudience(details, grant.audience),
+      allowedFor: describeModelAudience(details, grant.audience, label),
       audience: grant.audience,
     }
   }))
@@ -117,7 +118,7 @@ function credentialSetFor(context: Context, provider: ModelProvider): Credential
 
 type GrantAudience = { type: "organization" } | { type: "team"; teamId: string } | { type: "member"; memberId: string }
 
-function grantAudiences(audience: Audience): GrantAudience[] {
+function grantAudiences(audience: GatewayAudience): GrantAudience[] {
   if (audience.everyone) return [{ type: "organization" }]
   return [
     ...audience.teams.map((team): GrantAudience => ({ type: "team", teamId: team.id })),
@@ -142,11 +143,12 @@ export async function allow(context: Context): Promise<void> {
   const wanted = oneArg(context, "model id or name")
   const session = await openSession(context)
   const details = parseOrgDetails(await api(context.io, session, "GET", "/v1/org"))
-  const audience = audienceFromFlags(context, details)
+  const audience = await gatewayAudience(context, session, details)
   const active = (await manageableProviders(context, session)).filter((provider) => provider.status === "active")
   if (!active.length) throw new CliError("no_provider", "No active model provider. Add one in OpenWork first; a provider's key is never passed on a command line.")
   const { provider, model } = await findModel(context, session, context.flags.provider ? [providerByIdOrName(active, context.flags.provider)] : active, wanted)
   const set = credentialSetFor(context, provider)
+  if (context.flags.agent && set.credentialMode !== "org") throw new CliError("agent_requires_org_credentials", "Choose an organization credential set for an agent with --credential-set.")
   const existingGroup = provider.groups.find((group) => group.status === "active" && group.modelIds.length === 1 && group.modelIds[0] === model.id)
   const createGroup = { name: model.name || model.id, modelIds: [model.id] }
   const missing = grantAudiences(audience).filter((target) => !provider.grants.some((grant) => grant.modelGroupId === existingGroup?.id && grant.credentialSetId === set.id && sameAudience(grant, target)))
@@ -157,7 +159,7 @@ export async function allow(context: Context): Promise<void> {
         ...(existingGroup ? [] : [{ method: "POST", path: providerPath(provider, "/model-groups"), body: createGroup }]),
         ...missing.map((target) => ({ method: "POST", path: providerPath(provider, "/access-grants"), body: { modelGroupId: existingGroup?.id ?? "<new-model-group-id>", credentialSetId: set.id, audience: target } })),
       ],
-    }, `Would allow ${model.id} (${provider.name}) for ${describeAudience(audience)}.`)
+    }, `Would allow ${model.id} (${provider.name}) for ${audience.label}.`)
     return
   }
   let current = session
@@ -174,10 +176,10 @@ export async function allow(context: Context): Promise<void> {
       if (!(error instanceof ApiError) || error.code !== "access_grant_exists") throw error
     }
   }
-  emit(context.io, context.json, { model: model.id, provider: { id: provider.id, name: provider.name }, modelGroupId: group.id, credentialSetId: set.id, allowedFor: describeAudience(audience), grants },
+  emit(context.io, context.json, { model: model.id, provider: { id: provider.id, name: provider.name }, modelGroupId: group.id, credentialSetId: set.id, allowedFor: audience.label, grants },
     grants.length
-      ? `${describeAudience(audience) === "everyone" ? "Everyone" : describeAudience(audience)} can use ${model.id} (${provider.name}).`
-      : `Nothing to change: ${describeAudience(audience)} can already use ${model.id}.`)
+      ? `${audience.everyone ? "Everyone" : audience.label} can use ${model.id} (${provider.name}).`
+      : `Nothing to change: ${audience.label} can already use ${model.id}.`)
 }
 
 /** Take back one grant from `openwork models list`. The people it covered keep whatever another grant allows them. */
@@ -191,7 +193,7 @@ export async function revoke(context: Context): Promise<void> {
   if (!provider || !grant) throw new CliError("unknown_grant", `No grant with the id "${wanted}". Run \`openwork models list\`.`)
   const group = provider.groups.find((candidate) => candidate.id === grant.modelGroupId)
   const models = group?.modelIds.length ? group.modelIds.join(", ") : group?.name ?? grant.modelGroupId
-  const who = describeModelAudience(details, grant.audience)
+  const who = describeModelAudience(details, grant.audience, await spenderLabels(context, session, details, [grant.audience.memberId]))
   const path = providerPath(provider, `/access-grants/${encodeURIComponent(grant.id)}`)
   if (dryRun(context, "DELETE", path)) return
   await confirmDestructive(context, `Stop ${who} using ${models} (${provider.name}) through this grant?`)

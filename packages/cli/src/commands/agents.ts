@@ -26,7 +26,7 @@ async function myAgents(context: Context, session: Session): Promise<Agent[]> {
   return parseAgents(await api(context.io, session, "GET", `${MINE}?limit=${PAGE}`)).filter((agent) => agent.state === "active")
 }
 
-async function everyonesAgents(context: Context, session: Session): Promise<Agent[]> {
+export async function everyonesAgents(context: Context, session: Session): Promise<Agent[]> {
   return parseAgents(await api(context.io, session, "GET", EVERYONES))
 }
 

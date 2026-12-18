@@ -68,10 +68,10 @@ export async function memberGatewayTeams(database: Tx | typeof db | typeof db.$p
     .where(and(eq(TeamMemberTable.orgMembershipId, memberId), eq(TeamTable.organizationId, organizationId)))
 }
 
-export function effectiveGatewayGrants(grants: Array<typeof GatewayProviderAccessTable.$inferSelect>, memberId: MemberId, teamIds: string[]) {
+export function effectiveGatewayGrants(grants: Array<typeof GatewayProviderAccessTable.$inferSelect>, memberId: MemberId, teamIds: string[], agent = false) {
   const priority = (grant: typeof GatewayProviderAccessTable.$inferSelect) => grant.org_membership_id
     ? grant.org_membership_id === memberId && grant.team_id === null ? 3 : 0
-    : grant.team_id ? teamIds.includes(grant.team_id) ? 2 : 0 : 1
+    : agent ? 0 : grant.team_id ? teamIds.includes(grant.team_id) ? 2 : 0 : 1
   const eligible = grants.filter((grant) => priority(grant) > 0)
   return eligible.filter((grant) => !eligible.some((other) => other.model_group_id === grant.model_group_id
       && other.credential_set_id === grant.credential_set_id && priority(other) > priority(grant)))

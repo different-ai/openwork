@@ -153,7 +153,7 @@ test("connectors read-only changes nothing when the server does not say which to
 const PROVIDER = {
   id: "provider_1", providerId: "anthropic", name: "Anthropic", status: "active",
   modelGroups: [{ id: "group_1", name: "Claude Sonnet", modelIds: ["claude-sonnet-5-5"], status: "active" }],
-  credentialSets: [{ id: "set_1", name: "Company key", status: "active", configured: true }],
+  credentialSets: [{ id: "set_1", name: "Company key", status: "active", configured: true, credentialMode: "org" }],
   accessGrants: [{ id: "grant_1", modelGroupId: "group_1", credentialSetId: "set_1", audience: { type: "team", teamId: "team_1" } }],
 }
 const CATALOG = [{ id: "claude-opus-5-5", name: "Claude Opus 5.5" }, { id: "claude-sonnet-5-5", name: "Claude Sonnet 5.5" }, { id: "claude-haiku-5-5", name: "Claude Haiku 5.5" }]
@@ -244,6 +244,49 @@ function limits(policies: unknown[] = [WEEKLY, ARCHIVED]): Route {
     return undefined
   }
 }
+
+function agentRoutes(call: Call) {
+  if (call.path === "/v1/personal-agents" || call.path === "/v1/org/personal-agents") {
+    return { body: { items: [{ agent: { id: "agent_1", memberId: "member_agent", name: "Researcher", state: "active" } }] } }
+  }
+  if (call.path === "/v1/gateway/usage-limits/members/member_agent") return { body: { state: "unlimited", buckets: [] } }
+  return undefined
+}
+
+test("models allow resolves the agent membership and rejects mixed audiences and personal sign-in before writing", async () => {
+  const cli = setUp(call => agentRoutes(call) ?? models()(call))
+  assert.equal(await cli.run("models", "allow", "opus", "--agent", "Researcher", "--everyone"), 1)
+  assert.equal(cli.lastError().error, "usage")
+  assert.equal(await cli.run("models", "allow", "opus", "--agent", "Researcher", "--credential-set", "Company key"), 0)
+  assert.deepEqual(cli.sent("POST", "/v1/inference-providers/provider_1/access-grants").map(call => call.body), [
+    { modelGroupId: "group_9", credentialSetId: "set_1", audience: { type: "member", memberId: "member_agent" } },
+  ])
+  const personal = models({ ...PROVIDER, credentialSets: PROVIDER.credentialSets.map(set => ({ ...set, credentialMode: "member" })) })
+  const blocked = setUp(call => agentRoutes(call) ?? personal(call))
+  assert.equal(await blocked.run("models", "allow", "opus", "--agent", "agent_1"), 1)
+  assert.equal(blocked.lastError().error, "agent_requires_org_credentials")
+  assert.equal(blocked.calls.some(call => call.method === "POST"), false)
+})
+
+test("limits set and usage use the same agent member, never the signed-in person's usage", async () => {
+  const cli = setUp(call => agentRoutes(call) ?? limits()(call))
+  assert.equal(await cli.run("limits", "set", "50", "--per", "week", "--agent", "agent_1"), 0)
+  assert.deepEqual(cli.sent("POST", "/v1/gateway/usage-limit-policies/policy_1/assignments")[0]?.body, { memberId: "member_agent" })
+  assert.equal(await cli.run("limits", "usage", "--agent", "researcher"), 0)
+  assert.equal(cli.lastJson().member.id, "member_agent")
+  assert.equal(cli.sent("GET", "/v1/gateway/usage-limits/members/member_agent").length, 1)
+  assert.equal(await cli.run("limits", "usage", "member_2", "--agent", "Researcher"), 1)
+})
+
+test("models and limits name the agent behind an assignment", async () => {
+  const provider = models({ ...PROVIDER, accessGrants: [{ ...PROVIDER.accessGrants[0], audience: { type: "member", memberId: "member_agent" } }] })
+  const policies = limits([{ ...WEEKLY, assignments: [{ id: "a", memberId: "member_agent" }] }])
+  const cli = setUp(call => agentRoutes(call) ?? provider(call) ?? policies(call))
+  assert.equal(await cli.run("models", "list"), 0)
+  assert.equal(cli.lastJson().grants[0].allowedFor, "agent Researcher")
+  assert.equal(await cli.run("limits", "list"), 0)
+  assert.equal(cli.lastJson().limits[0].appliesTo, "agent Researcher")
+})
 
 test("limits set creates one limit and applies it to everyone", async () => {
   const cli = setUp(limits([]))

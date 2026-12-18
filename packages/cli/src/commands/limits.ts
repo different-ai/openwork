@@ -2,7 +2,8 @@ import { api } from "../api.ts"
 import type { Session } from "../config.ts"
 import { confirmDestructive, dryRun, noArgs, oneArg, openSession, withRecentSignIn, type Context } from "../context.ts"
 import { parseOrgDetails, parseSpendPolicies, parseSpendPolicy, parseSpendStatus, type OrgDetails, type SpendAssignment, type SpendPolicy } from "../den.ts"
-import { audienceFromFlags, describeAudience, membersByIdOrEmail, type Audience } from "../directory.ts"
+import { membersByIdOrEmail } from "../directory.ts"
+import { gatewayAgent, gatewayAudience, spenderLabels, type GatewayAudience } from "./gateway-audience.ts"
 import { CliError } from "../io.ts"
 import { microsToUsd, usdAmount, usdToMicros } from "../money.ts"
 import { emit, table } from "../output.ts"
@@ -18,11 +19,10 @@ function describeLimits(policy: SpendPolicy): string {
   return policy.limits.map((limit) => `${microsToUsd(limit.microUsd)} a ${limit.timeframe}`).join(", ")
 }
 
-function describeAssignments(details: OrgDetails, policy: SpendPolicy): string {
-  if (policy.assignments.some((assignment) => assignment.everyone)) return "everyone"
-  const names = policy.assignments.map((assignment) => (assignment.teamId
+function describeAssignments(details: OrgDetails, policy: SpendPolicy, label: (id: string | null) => string): string {
+  const names = policy.assignments.map((assignment) => (assignment.everyone ? "everyone" : assignment.teamId
     ? `team ${details.teams.find((team) => team.id === assignment.teamId)?.name ?? assignment.teamId}`
-    : details.members.find((member) => member.id === assignment.memberId)?.email ?? assignment.memberId ?? ""))
+    : label(assignment.memberId)))
   return names.join(", ") || "nobody"
 }
 
@@ -30,15 +30,17 @@ export async function list(context: Context): Promise<void> {
   noArgs(context)
   const session = await openSession(context)
   const details = parseOrgDetails(await api(context.io, session, "GET", "/v1/org"))
-  const limits = (await activePolicies(context, session)).map((policy) => ({ id: policy.id, name: policy.name, limits: policy.limits, appliesTo: describeAssignments(details, policy), assignments: policy.assignments }))
+  const policies = await activePolicies(context, session)
+  const label = await spenderLabels(context, session, details, policies.flatMap(policy => policy.assignments.map(a => a.memberId)))
+  const limits = policies.map((policy) => ({ id: policy.id, name: policy.name, limits: policy.limits, appliesTo: describeAssignments(details, policy, label), assignments: policy.assignments }))
   emit(context.io, context.json, { limits }, limits.length
-    ? table(["ID", "NAME", "EACH PERSON MAY SPEND", "APPLIES TO"], limits.map((limit) => [limit.id, limit.name, limit.limits.map((entry) => `${microsToUsd(entry.microUsd)} a ${entry.timeframe}`).join(", "), limit.appliesTo]))
+    ? table(["ID", "NAME", "SPEND LIMIT", "APPLIES TO"], limits.map((limit) => [limit.id, limit.name, limit.limits.map((entry) => `${microsToUsd(entry.microUsd)} a ${entry.timeframe}`).join(", "), limit.appliesTo]))
     : "No spending limits. Set one with `openwork limits set <amount> --per week --everyone`.")
 }
 
 type Target = { body: { organization: true } | { teamId: string } | { memberId: string }; alreadyThere(assignment: SpendAssignment): boolean }
 
-function targets(audience: Audience): Target[] {
+function targets(audience: GatewayAudience): Target[] {
   if (audience.everyone) return [{ body: { organization: true }, alreadyThere: (assignment) => assignment.everyone }]
   return [
     ...audience.teams.map((team): Target => ({ body: { teamId: team.id }, alreadyThere: (assignment) => assignment.teamId === team.id })),
@@ -57,7 +59,7 @@ export async function set(context: Context): Promise<void> {
   if (!per || !TIMEFRAMES.includes(per)) throw new CliError("usage", "Say how often the amount renews: --per day, --per week or --per month.")
   const session = await openSession(context)
   const details = parseOrgDetails(await api(context.io, session, "GET", "/v1/org"))
-  const audience = audienceFromFlags(context, details)
+  const audience = await gatewayAudience(context, session, details)
   const name = context.flags.name ?? `$${amount} per ${per}`
   const create = { name, limits: [{ timeframe: per, costUsd: amount }] }
   const wantedMicros = usdToMicros(amount)
@@ -71,7 +73,7 @@ export async function set(context: Context): Promise<void> {
     emit(context.io, context.json, {
       dryRun: true,
       requests: [...(existing ? [] : [{ method: "POST", path: POLICIES, body: create }]), ...missing.map((target) => ({ method: "POST", path: assignmentPath, body: target.body }))],
-    }, `Would ${existing ? `add ${describeAudience(audience)} to` : "create"} the limit "${name}"${existing ? "" : ` for ${describeAudience(audience)}`}.`)
+    }, `Would ${existing ? `add ${audience.label} to` : "create"} the limit "${name}"${existing ? "" : ` for ${audience.label}`}.`)
     return
   }
   let current = session
@@ -81,10 +83,10 @@ export async function set(context: Context): Promise<void> {
   })
   let policy = existing ?? parseSpendPolicy(await send(POLICIES, create))
   for (const target of missing) policy = parseSpendPolicy(await send(`${POLICIES}/${encodeURIComponent(policy.id)}/assignments`, target.body))
-  emit(context.io, context.json, { id: policy.id, name: policy.name, limits: policy.limits, appliesTo: describeAudience(audience), created: !existing, added: missing.length },
+  emit(context.io, context.json, { id: policy.id, name: policy.name, limits: policy.limits, appliesTo: audience.label, created: !existing, added: missing.length },
     missing.length || !existing
-      ? `${describeAudience(audience) === "everyone" ? "Everyone" : describeAudience(audience)} may spend $${amount} a ${per} each (${policy.id}).`
-      : `Nothing to change: "${name}" already applies to ${describeAudience(audience)}.`)
+      ? `${audience.everyone ? "Everyone" : audience.label} may spend $${amount} a ${per} each (${policy.id}).`
+      : `Nothing to change: "${name}" already applies to ${audience.label}.`)
 }
 
 function policyByIdOrName(policies: SpendPolicy[], wanted: string): SpendPolicy {
@@ -114,12 +116,14 @@ const STATES: Record<string, string> = { unlimited: "no limit", within_limit: "w
 /** What you, or a member you name, have spent against each limit that applies. */
 export async function usage(context: Context): Promise<void> {
   const [wanted, ...rest] = context.args
-  if (rest.length) throw new CliError("usage", "Expected at most one member id or email.")
+  if (rest.length || (wanted && context.flags.agent !== undefined)) throw new CliError("usage", "Expected one member id or email, or --agent <id-or-name>.")
   const session = await openSession(context)
+  const agent = context.flags.agent !== undefined ? await gatewayAgent(context, session) : undefined
   const member = wanted ? membersByIdOrEmail(parseOrgDetails(await api(context.io, session, "GET", "/v1/org")), [wanted])[0] : undefined
-  const status = parseSpendStatus(await api(context.io, session, "GET", member ? `/v1/gateway/usage-limits/members/${encodeURIComponent(member.id)}` : "/v1/gateway/usage-limits/me"))
-  const who = member ? member.email : "You"
-  emit(context.io, context.json, { member: member ? { id: member.id, email: member.email } : null, ...status }, [
+  const id = agent?.id ?? member?.id
+  const status = parseSpendStatus(await api(context.io, session, "GET", id ? `/v1/gateway/usage-limits/members/${encodeURIComponent(id)}` : "/v1/gateway/usage-limits/me"))
+  const who = agent ? `agent ${agent.name}` : member ? member.email : "You"
+  emit(context.io, context.json, { member: member ? { id: member.id, email: member.email } : agent ?? null, ...status }, [
     `${who}: ${STATES[status.state] ?? status.state}.`,
     ...(status.buckets.length ? [table(["LIMIT", "PER", "SPENT", "ALLOWED", "LEFT", "RENEWS"], status.buckets.map((bucket) => [bucket.policyName, bucket.timeframe, microsToUsd(bucket.usedMicroUsd), microsToUsd(bucket.allowanceMicroUsd), microsToUsd(bucket.remainingMicroUsd), bucket.resetAt.slice(0, 10)]))] : []),
   ].join("\n"))

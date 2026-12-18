@@ -46,7 +46,7 @@ test("a key the lookup refuses (revoked, or member keys turned off) is a 401", a
   assert.equal(((await response.json()) as { error: { code: string } }).error.code, "invalid_api_key")
 })
 
-test("member key lookups require a matching user row on both readers", async (t) => {
+test("both key readers require a matching user or a live sponsored agent in the same organization", async (t) => {
   assert.ok("query" in client)
   const replicaSelect = t.mock.method(db, "select")
   const statements: string[] = []
@@ -64,7 +64,11 @@ test("member key lookups require a matching user row on both readers", async (t)
     assert.match(statements[offset + 1], /from `gateway_api_keys`/)
   }
   for (const sql of statements) {
-    assert.match(sql, /inner join `user` on `member`\.`user_id` = `user`\.`id`/)
+    assert.match(sql, /left join `user` on `member`\.`user_id` = `user`\.`id`/)
+    assert.match(sql, /`user`\.`id` is not null or \(`member`\.`user_id` is null and `member`\.`sponsor_member_id` is not null/)
+    assert.match(sql, /`personal_agent`\.`member_id` = `member`\.`id`/)
+    assert.match(sql, /`personal_agent`\.`organization_id` = `member`\.`organization_id`/)
+    assert.match(sql, /`personal_agent`\.`state` = 'active'[\s\S]*`personal_agent`\.`paused_at` is null/)
   }
 })
 

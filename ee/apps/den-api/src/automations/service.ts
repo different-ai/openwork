@@ -1190,6 +1190,7 @@ export class AutomationService {
         ownerMemberId: memberId,
         automationRunId: claimed.run.id,
         automationName: claimed.automation.name,
+        ...(agentRun && agentId ? { agentId } : {}),
         action: runAction,
         maximumRuntimeMs: claimed.revision.maximumRuntimeMs,
         previousReceipt: state?.receipt ?? null,

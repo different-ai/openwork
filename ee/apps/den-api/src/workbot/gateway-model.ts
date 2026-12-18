@@ -5,7 +5,7 @@ import type { WorkbotAccessReason } from "@openwork/types/den/workbot-settings"
 import type { GatewayProviderSummary } from "@openwork/types/den/gateway"
 import { gatewayProviderUrl, readProviderConfigNpm } from "../llm/inference-provider-config.js"
 
-export type CloudAgentGatewayActor = { organizationId: string; userId: string }
+export type CloudAgentGatewayActor = { organizationId: string; userId: string; agentGatewayMemberId?: string }
 export type CloudAgentGatewayProtocol = HeadlessModelAccess["protocol"]
 export type CloudAgentGatewayAccess = HeadlessModelAccess
 export type CloudChatGatewayProtocol = CloudAgentGatewayProtocol | "google"
@@ -134,26 +134,29 @@ const databaseDeps: CloudAgentGatewayDeps = {
     if (!env.gatewayEnabled) throw new CloudAgentGatewayAccessError("gateway_not_configured")
     const organizationId = normalizeDenTypeId("organization", actor.organizationId)
     const userId = normalizeDenTypeId("user", actor.userId)
-    const [member] = await db.select({ id: MemberTable.id }).from(MemberTable)
+    const { organizationFeatureEnabled } = await import("../features.js")
+    const agent = actor.agentGatewayMemberId
+    if (agent && !await organizationFeatureEnabled(organizationId, "personalAgents")) throw new CloudAgentGatewayAccessError("gateway_member_access_missing")
+    const [caller] = await db.select({ id: MemberTable.id }).from(MemberTable)
       .innerJoin(OrganizationTable, eq(OrganizationTable.id, MemberTable.organizationId))
       .innerJoin(AuthUserTable, eq(AuthUserTable.id, MemberTable.userId))
       .where(and(eq(MemberTable.organizationId, organizationId), eq(MemberTable.userId, userId), isNull(MemberTable.removedAt)))
       .limit(1)
-    if (!member) throw new Error("cloud_agent_gateway_member_not_found")
+    if (!caller) throw new Error("cloud_agent_gateway_member_not_found")
+    const member = agent ? { id: normalizeDenTypeId("member", agent) } : caller
     const providers = await db.select().from(GatewayProviderTable)
       .where(and(eq(GatewayProviderTable.organization_id, organizationId), eq(GatewayProviderTable.status, "active")))
       .orderBy(asc(GatewayProviderTable.id))
     const summaries: CloudAgentGatewaySummary[] = []
     for (const provider of providers) {
-      const summary = await gatewaySummary(provider, member.id, env.gatewayPublicBaseUrl, false)
-      if (!options?.readOnly && (summary.models.length || summary.authorizationRequests.length)) {
+      const summary = await gatewaySummary(provider, member.id, env.gatewayPublicBaseUrl, false, { primary: Boolean(agent) })
+      if (!agent && !options?.readOnly && (summary.models.length || summary.authorizationRequests.length)) {
         if (isLiteLlmProviderId(provider.provider_id)) scheduleLiteLlmProvisioning(provider, member.id)
         if (isTrueFoundryProviderId(provider.provider_id)) scheduleTrueFoundryProvisioning(provider, member.id)
       }
       summaries.push(summary)
     }
-    if (options?.readOnly) return { memberId: member.id, gatewayBaseUrl: env.gatewayPublicBaseUrl, summaries }
-    const { organizationFeatureEnabled } = await import("../features.js")
+    if (agent || options?.readOnly) return { memberId: member.id, gatewayBaseUrl: env.gatewayPublicBaseUrl, summaries }
     const memberModelAliases = await organizationFeatureEnabled(organizationId, "workbotLitellmMemberModel", { userId })
     return { memberId: member.id, gatewayBaseUrl: env.gatewayPublicBaseUrl, summaries, memberModelAliases }
   },
@@ -175,7 +178,7 @@ const databaseDeps: CloudAgentGatewayDeps = {
       db.select().from(Access).where(and(eq(Access.gateway_provider_id, row.providerId), eq(Access.model_group_id, selection.modelGroupId), eq(Access.credential_set_id, selection.credentialSetId))),
       memberGatewayTeams(db, normalizeDenTypeId("organization", actor.organizationId), member),
     ])
-    if (!effectiveGatewayGrants(grants, member, teams.map(team => team.id)).length) return "gateway_member_access_missing"
+    if (!effectiveGatewayGrants(grants, member, teams.map(team => team.id), Boolean(actor.agentGatewayMemberId)).length) return "gateway_member_access_missing"
     return row.mode === "member" ? "gateway_authentication_required" : "gateway_credentials_unavailable"
   },
   async memberKey(actor, memberId) {

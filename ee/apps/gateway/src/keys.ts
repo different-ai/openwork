@@ -1,5 +1,7 @@
 import { timingSafeEqual } from "node:crypto"
-import { and, eq, gt, inArray, isNull, or } from "@openwork-ee/den-db/drizzle"
+import { and, eq, gt, inArray, isNotNull, isNull, or } from "@openwork-ee/den-db/drizzle"
+import { gatewayAgentMember } from "@openwork-ee/den-db"
+import { personalAgentsEnabled } from "./features.js"
 import { AuthUserTable, GatewayApiKeyTable, GatewayKeyTable, InferenceKeyTable, InferenceOrgUpstreamProviderKeyTable, MemberTable, OrganizationTable } from "@openwork-ee/den-db"
 import { readOrganizationAiGatewaySettings } from "@openwork/types/den/gateway-api-keys"
 import { assertManagedModelsAllowed, ManagedModelsPolicyError } from "@openwork/types/den/managed-models-policy"
@@ -62,35 +64,44 @@ export async function assertOrganizationManagedModelsAllowed(organizationId: str
 type MemberGatewayKeyRow = Pick<typeof GatewayKeyTable.$inferSelect, "id" | "organization_id" | "org_membership_id">
 type MemberApiKeyRow = Pick<typeof GatewayApiKeyTable.$inferSelect, "id" | "organization_id" | "org_membership_id">
 
+async function enabledKey<T extends { organization_id: string; sponsor: string | null }>(row: T) {
+  const { sponsor, ...key } = row
+  return !sponsor || await personalAgentsEnabled(row.organization_id) ? key : null
+}
+
 export type ActiveGatewayKey =
   | ({ source: "member" } & MemberGatewayKeyRow)
   | ({ source: "api_key"; lastUsedAt: Date | null } & MemberApiKeyRow)
 
 async function lookupGatewayKey(database: SelectDb, digest: string): Promise<ActiveGatewayKey | null> {
   const [member] = await database.select({
+    sponsor: MemberTable.sponsorMemberId,
     id: GatewayKeyTable.id,
     organization_id: GatewayKeyTable.organization_id,
     org_membership_id: GatewayKeyTable.org_membership_id,
   }).from(GatewayKeyTable)
     .innerJoin(MemberTable, and(eq(MemberTable.id, GatewayKeyTable.org_membership_id), eq(MemberTable.organizationId, GatewayKeyTable.organization_id)))
-    .innerJoin(AuthUserTable, eq(MemberTable.userId, AuthUserTable.id))
+    .leftJoin(AuthUserTable, eq(MemberTable.userId, AuthUserTable.id))
     .where(and(eq(GatewayKeyTable.key_hash, digest), eq(GatewayKeyTable.status, "active"), isNull(GatewayKeyTable.revoked_at),
+      or(isNotNull(AuthUserTable.id), gatewayAgentMember()),
       isNull(MemberTable.removedAt)))
     .limit(1)
-  if (member) return { source: "member", ...member }
+  if (member) return enabledKey({ source: "member" as const, ...member })
   const [apiKey] = await database.select({
+    sponsor: MemberTable.sponsorMemberId,
     id: GatewayApiKeyTable.id,
     organization_id: GatewayApiKeyTable.organization_id,
     org_membership_id: GatewayApiKeyTable.org_membership_id,
     lastUsedAt: GatewayApiKeyTable.last_used_at,
   }).from(GatewayApiKeyTable)
     .innerJoin(MemberTable, and(eq(MemberTable.id, GatewayApiKeyTable.org_membership_id), eq(MemberTable.organizationId, GatewayApiKeyTable.organization_id)))
-    .innerJoin(AuthUserTable, eq(MemberTable.userId, AuthUserTable.id))
+    .leftJoin(AuthUserTable, eq(MemberTable.userId, AuthUserTable.id))
     .where(and(eq(GatewayApiKeyTable.key_hash, digest), eq(GatewayApiKeyTable.status, "active"), isNull(GatewayApiKeyTable.revoked_at),
+      or(isNotNull(AuthUserTable.id), gatewayAgentMember()),
       or(isNull(GatewayApiKeyTable.expires_at), gt(GatewayApiKeyTable.expires_at, new Date())),
       isNull(MemberTable.removedAt)))
     .limit(1)
-  return apiKey ? { source: "api_key", ...apiKey } : null
+  return apiKey ? enabledKey({ source: "api_key" as const, ...apiKey }) : null
 }
 
 const API_KEY_POLICY_CACHE_MS = 15_000
@@ -132,13 +143,15 @@ async function lookupMemberGatewayKey(database: SelectDb, organizationId: string
   const org = normalizeDenTypeId("organization", organizationId)
   const member = normalizeDenTypeId("member", memberId)
   const [row] = await database.select({
+    sponsor: MemberTable.sponsorMemberId,
     id: GatewayKeyTable.id,
     organization_id: GatewayKeyTable.organization_id,
     org_membership_id: GatewayKeyTable.org_membership_id,
   }).from(GatewayKeyTable)
     .innerJoin(MemberTable, and(eq(MemberTable.id, GatewayKeyTable.org_membership_id), eq(MemberTable.organizationId, GatewayKeyTable.organization_id)))
-    .innerJoin(AuthUserTable, eq(MemberTable.userId, AuthUserTable.id))
+    .leftJoin(AuthUserTable, eq(MemberTable.userId, AuthUserTable.id))
     .where(and(
+      or(isNotNull(AuthUserTable.id), gatewayAgentMember()),
       eq(GatewayKeyTable.organization_id, org),
       eq(GatewayKeyTable.org_membership_id, member),
       eq(GatewayKeyTable.status, "active"),
@@ -146,7 +159,7 @@ async function lookupMemberGatewayKey(database: SelectDb, organizationId: string
       isNull(MemberTable.removedAt),
     ))
     .limit(1)
-  return row ? { source: "member", ...row } : null
+  return row ? enabledKey({ source: "member" as const, ...row }) : null
 }
 
 export async function findActiveMemberGatewayKey(input: { organizationId: string; memberId: string }): Promise<Extract<ActiveGatewayKey, { source: "member" }> | null> {

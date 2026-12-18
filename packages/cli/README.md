@@ -146,6 +146,9 @@ openwork connectors written-rules --clear
 openwork models allow opus --everyone
 openwork limits set 50 --per week --everyone
 openwork limits usage sam@example.com
+openwork models allow opus --credential-set "Company key" --agent Researcher
+openwork limits set 50 --per week --agent Researcher
+openwork limits usage --agent Researcher
 openwork computers list
 openwork computers create --everyone
 openwork computers create --members sam@example.com --size large
@@ -219,6 +222,10 @@ stops, so a change never reaches more people than you asked for.
   month. It is each person's own allowance, not a shared pot. `limits usage`
   shows what you, or a member you name, have spent. Limits need the
   organization's model gateway.
+- **`--agent`** takes an agent's name or ID. Give it a model with an
+  organization credential and set its own spending limit. Agents do not
+  inherit access from teams or everyone. Without a direct model grant,
+  routines and chats use the person's model access and spending limit.
 - **`sandbox-link`** shows where the organization runs its sandboxes. Use it to save, test, or remove the organization's own link. Run `openwork help sandbox-link` for options.
 - **`computers list`** shows members' desktops and the cloud computers OpenWork
   runs for them. `computers disconnect` signs a desktop out; `computers remove`

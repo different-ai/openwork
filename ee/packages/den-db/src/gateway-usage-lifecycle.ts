@@ -1,6 +1,7 @@
 import { and, asc, eq, inArray, sql } from "drizzle-orm"
 import { gatewaySafeMoney } from "@openwork/types/den/gateway-usage-limits"
 import { MemberTable } from "./schema/org"
+import { activeGatewayMember } from "./gateway-members"
 import { lockUsageOrganization } from "./gateway-usage-entitlements"
 import { GatewayRequestLogTable as Log } from "./schema/inference"
 import {
@@ -27,10 +28,11 @@ export async function guardUsageMember(tx: UsageTx, scope: GatewayUsageScope, st
     .select()
     .from(MemberTable)
     .where(
-      and(eq(MemberTable.id, located.id), eq(MemberTable.organizationId, scope.organizationId)),
+      and(eq(MemberTable.id, located.id), eq(MemberTable.organizationId, scope.organizationId),
+        starting ? activeGatewayMember() : undefined),
     )
     .for("share")
-  return !!member && (!starting || (member.userId !== null && member.removedAt === null))
+  return !!member
 }
 
 export async function fenceUsageOrganizationDeletion(

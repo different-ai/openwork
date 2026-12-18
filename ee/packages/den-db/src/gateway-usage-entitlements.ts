@@ -89,6 +89,7 @@ async function readUsageMembersActiveState(
       .select({
         id: MemberTable.id,
         userId: MemberTable.userId,
+        sponsorMemberId: MemberTable.sponsorMemberId,
         removedAt: MemberTable.removedAt,
       })
       .from(MemberTable)
@@ -96,7 +97,7 @@ async function readUsageMembersActiveState(
       .orderBy(asc(MemberTable.id))
       .for(lock)
     for (const member of rows) {
-      active.set(member.id, member.userId != null && member.removedAt === null)
+      active.set(member.id, (member.userId != null || member.sponsorMemberId != null) && member.removedAt === null)
     }
   }
   return active
