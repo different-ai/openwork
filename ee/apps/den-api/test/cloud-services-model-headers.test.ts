@@ -27,6 +27,7 @@ mock.module(new URL("../src/computers/cloud-chat-dispatch.ts", import.meta.url),
 mock.module(new URL("../src/computers/managed-sandbox.ts", import.meta.url), { exports: { ManagedSandboxFailure: Error } })
 mock.module(new URL("../src/remote-sessions/cloud-catalog.ts", import.meta.url), { exports: { cloudChatCatalog: unused } })
 mock.module(new URL("../src/remote-sessions/cloud-context.ts", import.meta.url), { exports: { cloudChatContext: unused } })
+mock.module(new URL("../src/remote-sessions/cloud-gateway-token.ts", import.meta.url), { exports: { issueCloudChatGatewayToken: unused } })
 mock.module(new URL("../src/remote-sessions/cloud-model.ts", import.meta.url), {
   exports: {
     proxyChatModel: async (_actor: unknown, request: Request) => {
