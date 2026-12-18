@@ -22,6 +22,7 @@ Context7). The new presets:
 - Hugging Face — `https://huggingface.co/mcp` (OAuth)
 - Honeycomb — `https://mcp.honeycomb.io/mcp` (OAuth)
 - Klaviyo — `https://mcp.klaviyo.com/mcp` (OAuth)
+- LogBrew — `https://logbrew.co/mcp` (OAuth)
 - Lucid — `https://mcp.lucid.app/mcp` (OAuth)
 - monday.com — `https://mcp.monday.com/mcp` (OAuth)
 - Mural — `https://mcp-canvas.mural.co/mcp` (OAuth)
