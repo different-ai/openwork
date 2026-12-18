@@ -171,11 +171,15 @@ export const autoRouterAssignmentSchema = z
   .meta({ ref: "AutoRouterAssignment" })
 export type AutoRouterAssignment = z.infer<typeof autoRouterAssignmentSchema>
 
+export const AUTO_ROUTER_MAX_PRIORITY = 99_999
+export const autoRouterPrioritySchema = z.number().int().min(1).max(AUTO_ROUTER_MAX_PRIORITY)
+
 export const autoRouterModelSchema = z
   .object({
     id: z.string(),
     providerId: z.string(),
     modelId: z.string(),
+    priority: autoRouterPrioritySchema.optional(),
     tasks: z.array(z.string()),
   })
   .meta({ ref: "AutoRouterModel" })
@@ -222,6 +226,7 @@ export const autoRouterModelWriteSchema = z
   .object({
     providerId: z.string().trim().min(1).max(128),
     modelId: z.string().trim().min(1).max(255),
+    priority: autoRouterPrioritySchema.optional(),
     tasks: z.array(taskNameSchema).min(1, "Add at least one task for this model.").max(AUTO_ROUTER_MAX_TASKS_PER_MODEL),
   })
   .strict()
@@ -242,7 +247,13 @@ export const autoRouterWriteSchema = z
   .superRefine((value, context) => {
     const seen = new Set<string>()
     const tasks = new Set<string>()
+    const priorities = new Set<number>()
+    const hasPriorities = value.models.some((model) => model.priority !== undefined)
     value.models.forEach((model, index) => {
+      if (hasPriorities && (model.priority === undefined || priorities.has(model.priority))) {
+        context.addIssue({ code: "custom", path: ["models", index, "priority"], message: "Give every model a unique priority." })
+      }
+      if (model.priority !== undefined) priorities.add(model.priority)
       const key = `${model.providerId}\u0000${model.modelId}`
       if (seen.has(key)) context.addIssue({ code: "custom", path: ["models", index, "modelId"], message: "This model is already in the router." })
       seen.add(key)

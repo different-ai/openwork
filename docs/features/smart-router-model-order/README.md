@@ -1,15 +1,23 @@
-# Smart Router model order
+# Smart Router model priorities
 
-Admins can choose which model wins a tie without removing models or retyping tasks.
-In **AI Gateway → AI Providers**, open a Smart Router with two or more models.
-Choose a position beside a model, then select **Save changes**. For a new router,
-choose the order before selecting **Continue**.
+In **AI Gateway → AI Providers**, select **Manage** next to a Smart Router.
+Edit the **Priority** beside each model. The best task match wins. If models
+tie, the eligible model with the lowest number wins. This order also determines
+which eligible model is first in line if routing is unavailable.
 
-![Smart Router editor with the summaries model in first place](./model-order.png)
+Existing routers start at **10, 20, 30** in their saved order. Give each model
+a different whole number from 1 to 99,999.
 
-Each model keeps its provider and tasks. The highest scoring model still wins.
-When scores tie, the first eligible model among the tied models wins. The first
-eligible model is also the fallback when routing is unavailable.
+- Enter **5** to move a model ahead of **10**.
+- Enter **15** to insert it between **10** and **20**. Larger gaps work too,
+  such as **1000**, **1001** and **2000**.
+- Choose **Renumber by 10** to restore gaps while keeping the priority order.
+
+Press **Enter** or leave the list to see the new order. Each model keeps its
+provider and tasks. Select **Save changes** to keep the priorities, or
+**Continue** when creating a router.
+
+![Smart Router with three custom model priorities](./model-order.png)
 
 ## Rollout
 
@@ -20,6 +28,6 @@ eligible model is also the fallback when routing is unavailable.
 | Default | Off |
 | Owner | @reachjalil |
 
-Turning the feature off hides the position controls. Existing routers retain
-their saved order. To undo a saved change, restore the previous order and save
+Turning the feature off hides priority fields. Existing routers retain their
+saved order. To undo a saved change, restore the previous order and save
 before turning the feature off.

@@ -16,6 +16,7 @@ export async function smartRouterModelOrderWorld(seed: Seed) {
     await enableOrganizationCapabilities(seed, den.admin, { smartRouterModelOrder: true });
     const models = [
       { modelId: "claude-sonnet-5", tasks: ["Writing", "Code review"] },
+      { modelId: "claude-opus-5", tasks: ["Writing", "Research"] },
       { modelId: ACME_MODEL, tasks: ["Writing", "Summaries"] },
     ];
     const created = await seed.api(den.admin, "/v1/inference-providers", {

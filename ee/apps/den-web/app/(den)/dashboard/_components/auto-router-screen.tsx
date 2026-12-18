@@ -21,7 +21,6 @@ import { DenChipsCombobox } from "../../_components/ui/chips-combobox";
 import { DenCombobox, type DenComboboxOption } from "../../_components/ui/combobox";
 import { DenInput } from "../../_components/ui/input";
 import { DenNotice } from "../../_components/ui/notice";
-import { DenSelect } from "../../_components/ui/select";
 import { DenSkeleton } from "../../_components/ui/skeleton";
 import { DenStickyActionBar } from "../../_components/ui/sticky-action-bar";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../../_components/ui/tooltip";
@@ -46,7 +45,10 @@ import {
   membersWithoutAccess,
   mergeTasks,
   modelValue,
-  moveRouterModel,
+  nextPriority,
+  priorityProblem,
+  renumberPriorities,
+  sortPriorities,
   reachedMemberIds,
   routerToDraft,
   sameModel,
@@ -113,7 +115,7 @@ function AccessGapChip({ sentence }: { sentence: string }) {
   );
 }
 
-function ModelRowEditor({ row, index, options, takenValues, taskOptions, reached, directory, disabled, modelCount, onMove, onChange, onRemove, onTasksCreated }: {
+function ModelRowEditor({ row, index, options, takenValues, taskOptions, reached, directory, disabled, modelCount, showPriority, priorityError, onChange, onRemove, onTasksCreated }: {
   row: RouterModelDraft;
   index: number;
   options: readonly AutoRouterModelOption[];
@@ -123,7 +125,8 @@ function ModelRowEditor({ row, index, options, takenValues, taskOptions, reached
   directory: RouterDirectory;
   disabled: boolean;
   modelCount: number;
-  onMove?: (position: number) => void;
+  showPriority: boolean;
+  priorityError: string | null;
   onChange: (next: RouterModelDraft) => void;
   onRemove: () => void;
   onTasksCreated: (tasks: string[]) => void;
@@ -142,25 +145,31 @@ function ModelRowEditor({ row, index, options, takenValues, taskOptions, reached
     comboboxOptions.unshift({ value: modelValue(row.model), label: row.model.modelId, description: "No longer in the AI Gateway" });
   }
   const gap = option ? membersWithoutAccess(option.access, reached, directory) : [];
+  const priorityErrorId = useId();
   const label = option?.modelName ?? row.model?.modelId ?? `Model ${index + 1}`;
 
   return (
     <li data-testid="auto-router-model-row" className="flex flex-col gap-2 py-3 first:pt-0 last:pb-0">
       <div className="flex items-center gap-2">
-        {onMove && modelCount > 1 ? (
-          <div className="w-16 shrink-0">
-            <DenSelect
-              aria-label={`Position for ${label}${option ? ` from ${option.providerName}` : ""}, ${index + 1} of ${modelCount}`}
-              data-testid={`auto-router-position-${index + 1}`}
-              className="pl-3! pr-8! tabular-nums"
-              value={index}
+        {showPriority ? (
+          <div className="w-20 shrink-0">
+            <DenInput
+              aria-label={`Priority for ${label}${option ? ` from ${option.providerName}` : ""}`}
+              aria-invalid={!!priorityError}
+              aria-describedby={priorityError ? priorityErrorId : undefined}
+              data-testid={`auto-router-priority-${index + 1}`}
+              className="px-3! tabular-nums aria-invalid:border-red-400"
+              inputMode="numeric"
+              value={row.priority}
               disabled={disabled}
-              onChange={(event) => onMove(Number(event.target.value))}
-            >
-              {Array.from({ length: modelCount }, (_, position) => (
-                <option key={position} value={position}>{position + 1}</option>
-              ))}
-            </DenSelect>
+              onChange={(event) => onChange({ ...row, priority: event.target.value })}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") {
+                  event.preventDefault();
+                  event.currentTarget.blur();
+                }
+              }}
+            />
           </div>
         ) : null}
         <div className="min-w-0 flex-1">
@@ -189,8 +198,9 @@ function ModelRowEditor({ row, index, options, takenValues, taskOptions, reached
           onClick={onRemove}
         />
       </div>
+      {priorityError ? <p id={priorityErrorId} className="text-xs text-red-600">{priorityError}</p> : null}
       <div className="flex items-start gap-3">
-        <span className={`${onMove && modelCount > 1 ? "w-[60px]" : "w-12"} shrink-0 pt-3 text-[13px] text-gray-500`} aria-hidden="true">Tasks</span>
+        <span className={`${showPriority ? "w-[76px]" : "w-12"} shrink-0 pt-3 text-[13px] text-gray-500`} aria-hidden="true">Tasks</span>
         <div className="min-w-0 flex-1">
           <DenChipsCombobox
             ariaLabel={`Tasks for ${label}`}
@@ -230,7 +240,7 @@ function DetailsCards({ draft, setDraft, options, optionsPending, optionsError, 
   disabled: boolean;
 }) {
   const { orgContext } = useOrgDashboard();
-  const reorder = orgFeatureEnabled(orgContext, "smartRouterModelOrder");
+  const showPriority = orgFeatureEnabled(orgContext, "smartRouterModelOrder");
   const nameId = useId();
   const nextKey = useRef(0);
   const [sessionTasks, setSessionTasks] = useState<string[]>([]);
@@ -262,9 +272,24 @@ function DetailsCards({ draft, setDraft, options, optionsPending, optionsError, 
       <section className={`${CARD} mt-3`} aria-labelledby={`${nameId}-models`}>
         <div className="flex items-baseline justify-between gap-3">
           <h2 id={`${nameId}-models`} className={CARD_TITLE}>Models and tasks</h2>
-          <span className="text-[12px] text-gray-500">{reorder ? "If models tie, the one listed first wins." : "If tasks tie, the first model answers."}</span>
+          {showPriority ? (
+            <DenButton
+              variant="ghost"
+              size="inline"
+              data-testid="auto-router-renumber"
+              disabled={disabled || optionsPending}
+              title="Set priorities to 10, 20, 30… in priority order"
+              onClick={() => setDraft(renumberPriorities)}
+            >
+              Renumber by 10
+            </DenButton>
+          ) : <span className="text-[12px] text-gray-500">If tasks tie, the first model answers.</span>}
         </div>
-        <p className="mt-1 text-[12px] text-gray-500">Each prompt goes to the model whose tasks fit it best. A task can be on more than one model.</p>
+        <p className="mt-1 text-[12px] text-gray-500">
+          {showPriority
+            ? "The best task match wins. For ties, lower numbers go first. Use 15 to place a model between 10 and 20."
+            : "Each prompt goes to the model whose tasks fit it best. A task can be on more than one model."}
+        </p>
         {optionsError ? <div className="mt-3">{optionsError}</div> : null}
         {optionsPending ? (
           <div className="mt-3 flex flex-col gap-2" aria-hidden="true">
@@ -272,26 +297,42 @@ function DetailsCards({ draft, setDraft, options, optionsPending, optionsError, 
             <DenSkeleton className="h-[42px] w-full" />
           </div>
         ) : (
-          <ol aria-label="Models" className="mt-3 divide-y divide-gray-100">
-            {draft.models.map((row, index) => (
-              <ModelRowEditor
-                key={row.key}
-                row={row}
-                index={index}
-                options={options}
-                takenValues={new Set(draft.models.flatMap((other) => (other.key !== row.key && other.model ? [modelValue(other.model)] : [])))}
-                taskOptions={taskOptions}
-                reached={reached}
-                directory={directory}
-                disabled={disabled}
-                modelCount={draft.models.length}
-                onMove={reorder ? (position) => setDraft((current) => moveRouterModel(current, row.key, position)) : undefined}
-                onChange={(next) => setDraft((current) => ({ ...current, models: current.models.map((entry) => (entry.key === row.key ? next : entry)) }))}
-                onRemove={() => setDraft((current) => ({ ...current, models: current.models.filter((entry) => entry.key !== row.key) }))}
-                onTasksCreated={(created) => setSessionTasks((current) => mergeTasks(current, created))}
-              />
-            ))}
-          </ol>
+          <>
+            {showPriority ? (
+              <div aria-hidden="true" className="mt-4 flex gap-2 text-xs font-medium text-gray-500">
+                <span className="w-20">Priority</span>
+                <span>Model</span>
+              </div>
+            ) : null}
+            <ol
+              aria-label="Models"
+              className={`${showPriority ? "mt-2" : "mt-3"} divide-y divide-gray-100`}
+              onBlur={(event) => {
+                // Keep rows in place while moving between fields so the next click lands on its intended model.
+                if (showPriority && !event.currentTarget.contains(event.relatedTarget)) setDraft(sortPriorities);
+              }}
+            >
+              {draft.models.map((row, index) => (
+                <ModelRowEditor
+                  key={row.key}
+                  row={row}
+                  index={index}
+                  options={options}
+                  takenValues={new Set(draft.models.flatMap((other) => (other.key !== row.key && other.model ? [modelValue(other.model)] : [])))}
+                  taskOptions={taskOptions}
+                  reached={reached}
+                  directory={directory}
+                  disabled={disabled}
+                  modelCount={draft.models.length}
+                  showPriority={showPriority}
+                  priorityError={showPriority ? priorityProblem(draft.models, row) : null}
+                  onChange={(next) => setDraft((current) => ({ ...current, models: current.models.map((entry) => (entry.key === row.key ? next : entry)) }))}
+                  onRemove={() => setDraft((current) => ({ ...current, models: current.models.filter((entry) => entry.key !== row.key) }))}
+                  onTasksCreated={(created) => setSessionTasks((current) => mergeTasks(current, created))}
+                />
+              ))}
+            </ol>
+          </>
         )}
         <DenButton
           className="mt-3"
@@ -301,7 +342,13 @@ function DetailsCards({ draft, setDraft, options, optionsPending, optionsError, 
           data-testid="auto-router-add-model"
           disabled={disabled || optionsPending || atLimit || allTaken}
           title={atLimit ? `Up to ${AUTO_ROUTER_MAX_MODELS} models` : allTaken ? "Every AI Gateway model is in this router" : undefined}
-          onClick={() => setDraft((current) => ({ ...current, models: [...current.models, { key: `added-${nextKey.current++}`, model: null, tasks: [], pending: "" }] }))}
+          onClick={() => {
+            const key = `added-${nextKey.current++}`;
+            setDraft((current) => {
+              const rows = !showPriority && !nextPriority(current.models) ? renumberPriorities(current).models : current.models;
+              return { ...current, models: [...rows, { key, model: null, tasks: [], pending: "", priority: nextPriority(rows) }] };
+            });
+          }}
         >
           Add model
         </DenButton>
@@ -428,6 +475,8 @@ export function AutoRouterScreen({ routerId, step }: { routerId?: string; step?:
   const missingKey = list?.routing === "missing_key";
   const busy = saveDetails.isPending || saveAssignment.isPending || remove.isPending;
   const locked = !canEdit || missingKey;
+  const includePriorities = orgFeatureEnabled(orgContext, "smartRouterModelOrder") || router?.models[0]?.priority !== undefined;
+  const invalidPriority = draft.models.some((row) => priorityProblem(draft.models, row));
   const providersRoute = getAiGatewayProvidersRoute(orgSlug);
   const optionsError = options.isError ? (
     <DenNotice
@@ -490,7 +539,7 @@ export function AutoRouterScreen({ routerId, step }: { routerId?: string; step?:
     setError(null);
     const known = list?.tasks ?? [];
     const problem = draftProblem(draft, known);
-    const input = draftToWrite(draft, known);
+    const input = draftToWrite(draft, known, includePriorities);
     if (problem || !input) { setError(problem ?? "Check the Smart Router and try again."); return; }
     try {
       const result = await saveDetails.mutateAsync({ routerId: null, input });
@@ -515,7 +564,7 @@ export function AutoRouterScreen({ routerId, step }: { routerId?: string; step?:
     setError(null);
     const known = list?.tasks ?? [];
     const problem = draftProblem(draft, known);
-    const input = draftToWrite(draft, known);
+    const input = draftToWrite(draft, known, includePriorities);
     if (problem || !input) { setError(problem ?? "Check the Smart Router and try again."); return; }
     try {
       await saveDetails.mutateAsync({ routerId: target.id, input });
@@ -551,7 +600,7 @@ export function AutoRouterScreen({ routerId, step }: { routerId?: string; step?:
         />
         <DenStickyActionBar summary={<span>Step 1 of 2 · {draft.models.length === 1 ? "1 model" : `${draft.models.length} models`}</span>}>
           <Link href={providersRoute} className={buttonVariants({ variant: "secondary" })}>Cancel</Link>
-          <DenButton data-testid="auto-router-save" loading={saveDetails.isPending} disabled={locked} onClick={() => void createRouter()}>Continue</DenButton>
+          <DenButton data-testid="auto-router-save" loading={saveDetails.isPending} disabled={locked || invalidPriority} onClick={() => void createRouter()}>Continue</DenButton>
         </DenStickyActionBar>
         {setupDialog}
       </div>
@@ -607,7 +656,7 @@ export function AutoRouterScreen({ routerId, step }: { routerId?: string; step?:
         ) : (
           <Link href={providersRoute} className={buttonVariants({ variant: "secondary" })}>Back</Link>
         )}
-        <DenButton data-testid="auto-router-save" loading={saveDetails.isPending || saveAssignment.isPending} disabled={locked} onClick={() => void saveAll(router)}>Save changes</DenButton>
+        <DenButton data-testid="auto-router-save" loading={saveDetails.isPending || saveAssignment.isPending} disabled={locked || invalidPriority} onClick={() => void saveAll(router)}>Save changes</DenButton>
       </DenStickyActionBar>
       <ConfirmDialog
         destructive
