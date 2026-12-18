@@ -90,6 +90,7 @@ export type CloudAgentExecutorInput = OwnerScope & {
   timeZone?: string
   mcpScopes?: readonly string[]
   forAgent?: boolean
+  agentId?: string
   onModelResolved?: (model: AgentAction["model"]) => Promise<void>
 }
 

@@ -1,4 +1,5 @@
-import { and, eq, isNull } from "@openwork-ee/den-db/drizzle"
+import { and, eq } from "@openwork-ee/den-db/drizzle"
+import { activeGatewayMember } from "@openwork-ee/den-db"
 import { GatewayKeyTable, MemberTable } from "@openwork-ee/den-db/schema"
 import { createGatewayBearerKey, gatewayBearerKey, gatewayBearerKeyMatchesDigest, gatewayBearerKeyPrefix, gatewayBearerKeyStorageDigest } from "@openwork-ee/utils/gateway-bearer-key"
 import { createDenTypeId } from "@openwork-ee/utils/typeid"
@@ -18,15 +19,15 @@ export async function ensureMemberGatewayKey(input: {
   organizationId: typeof MemberTable.$inferSelect.organizationId
   memberId: typeof MemberTable.$inferSelect.id
 }): Promise<string> {
-  const [current] = await db.select({ key: GatewayKeyTable, userId: MemberTable.userId }).from(GatewayKeyTable)
+  const [current] = await db.select({ key: GatewayKeyTable }).from(GatewayKeyTable)
     .innerJoin(MemberTable, and(eq(MemberTable.id, GatewayKeyTable.org_membership_id), eq(MemberTable.organizationId, GatewayKeyTable.organization_id)))
-    .where(and(eq(GatewayKeyTable.organization_id, input.organizationId), eq(GatewayKeyTable.org_membership_id, input.memberId), isNull(MemberTable.removedAt)))
-  const usable = current?.userId ? await usableGatewayKey(current.key) : null
+    .where(and(eq(GatewayKeyTable.organization_id, input.organizationId), eq(GatewayKeyTable.org_membership_id, input.memberId), activeGatewayMember()))
+  const usable = await usableGatewayKey(current?.key)
   if (usable) return usable
   return db.transaction(async (tx) => {
-    const [member] = await tx.select({ userId: MemberTable.userId }).from(MemberTable)
-      .where(and(eq(MemberTable.id, input.memberId), eq(MemberTable.organizationId, input.organizationId), isNull(MemberTable.removedAt))).for("update")
-    if (!member?.userId) throw new Error("member_not_found")
+    const [member] = await tx.select({ id: MemberTable.id }).from(MemberTable)
+      .where(and(eq(MemberTable.id, input.memberId), eq(MemberTable.organizationId, input.organizationId), activeGatewayMember())).for("update")
+    if (!member) throw new Error("member_not_found")
     const [existing] = await tx.select().from(GatewayKeyTable)
       .where(and(eq(GatewayKeyTable.organization_id, input.organizationId), eq(GatewayKeyTable.org_membership_id, input.memberId)))
     const reusable = await usableGatewayKey(existing)

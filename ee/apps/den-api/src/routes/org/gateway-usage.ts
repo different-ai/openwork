@@ -2,7 +2,7 @@ import { isTrueFoundryProviderId, trueFoundryBudgetAuthority, trueFoundryTracksU
 import { gatewayExternalBudgetSchema, type GatewayExternalBudget } from "@openwork/types/den/gateway-usage-limits"
 import { readTrueFoundrySettings } from "../../llm/truefoundry-settings.js"
 import { and, asc, desc, eq, inArray, isNotNull, isNull, or, sql } from "@openwork-ee/den-db/drizzle"
-import { AuthUserTable, GatewayCredentialSetTable, GatewayModelGroupTable, GatewayProviderAccessTable, GatewayProviderModelTable, GatewayProviderTable, GatewayRequestLogTable, GatewayUsageRollupTable, MemberTable, OrganizationTable, TeamMemberTable, TeamTable } from "@openwork-ee/den-db/schema"
+import { AuthUserTable, GatewayCredentialSetTable, GatewayModelGroupTable, GatewayProviderAccessTable, GatewayProviderModelTable, GatewayProviderTable, GatewayRequestLogTable, GatewayUsageRollupTable, MemberTable, OrganizationTable, PersonalAgentTable, TeamMemberTable, TeamTable } from "@openwork-ee/den-db/schema"
 import { isDenTypeId } from "@openwork-ee/utils/typeid"
 import { GATEWAY_MEMBER_USAGE_DAYS, gatewayMemberUsageResponseSchema, readGatewayListedPrice, type GatewayMemberModel, type GatewayMemberTokenMix, type GatewayMemberUsageResponse } from "@openwork/types/den/gateway-member-usage"
 import type { GatewayUsageDay, GatewayUsageOption, GatewayUsageResponse } from "@openwork/types/den/gateway-usage"
@@ -23,6 +23,8 @@ import { orgMemberRoute, orgPermissionRoute, queryValidator } from "../../middle
 import { forbiddenSchema, invalidRequestSchema, jsonResponse, unauthorizedSchema } from "../../openapi.js"
 import type { OrgRouteVariables } from "./shared.js"
 
+const agentSpender = and(eq(PersonalAgentTable.member_id, MemberTable.id), eq(PersonalAgentTable.organization_id, MemberTable.organizationId))
+const spenderName = sql<string | null>`coalesce(${AuthUserTable.name}, concat('Agent: ', ${PersonalAgentTable.name}))`
 const DAY_MS = 86_400_000
 const MAX_SERIES = 10_000
 const MAX_OPTIONS = 20_000
@@ -298,13 +300,13 @@ export async function readAdminOrganizationInsights(organizationId: typeof Gatew
   const previousRow = rows.find((row) => row.kind === "period" && row.id === "previous")
   const dailyRows = new Map(rows.filter((row) => row.kind === "day").map((row) => [row.id, parse(row)]))
   const top = rows.filter((row) => row.kind === "person").sort((a, b) => safeCount(b.requests) - safeCount(a.requests) || a.id.localeCompare(b.id))
-  const members = top.length ? await db.select({ id: MemberTable.id, userId: MemberTable.userId, name: AuthUserTable.name, email: AuthUserTable.email, removedAt: MemberTable.removedAt, isSetupAgent: MemberTable.isSetupAgent })
-    .from(MemberTable).leftJoin(AuthUserTable, eq(MemberTable.userId, AuthUserTable.id)).where(and(eq(MemberTable.organizationId, organizationId), sql`${MemberTable.id} in (${sql.join(top.map((row) => sql`${row.id}`), sql`, `)})`)) : []
+  const members = top.length ? await db.select({ id: MemberTable.id, userId: MemberTable.userId, agentId: PersonalAgentTable.id, name: spenderName, email: AuthUserTable.email, removedAt: MemberTable.removedAt, isSetupAgent: MemberTable.isSetupAgent })
+    .from(MemberTable).leftJoin(PersonalAgentTable, agentSpender).leftJoin(AuthUserTable, eq(MemberTable.userId, AuthUserTable.id)).where(and(eq(MemberTable.organizationId, organizationId), sql`${MemberTable.id} in (${sql.join(top.map((row) => sql`${row.id}`), sql`, `)})`)) : []
   return {
     from: day(from), to: day(today), previousFrom: day(previousFrom), previousTo: day(from - DAY_MS),
     current: currentRow ? parse(currentRow) : zero, previous: previousRow ? parse(previousRow) : zero,
     daily: Array.from({ length: 30 }, (_, index) => { const date = day(from + index * DAY_MS); return { date, ...(dailyRows.get(date) ?? zero) } }),
-    people: top.map((row) => { const member = members.find((member) => member.id === row.id); return { memberId: row.id, userId: member?.userId ?? null, name: member?.name ?? null, email: member?.email ?? null, currentMember: Boolean(member?.userId && !member.removedAt && !member.isSetupAgent), ...parse(row) } }),
+    people: top.map((row) => { const member = members.find((member) => member.id === row.id); return { memberId: row.id, userId: member?.userId ?? null, name: member?.name ?? null, email: member?.email ?? null, currentMember: Boolean(member && (member.userId || member.agentId) && !member.removedAt && !member.isSetupAgent), ...parse(row) } }),
     models: modelRows.map((row) => { const model = modelIdentityParts(row.id); return { id: row.id, name: model.model ?? "Unreported model", provider: model.family === "openwork" ? OPENWORK_MODELS_LABEL : model.family, ...parseUsage(row) } }),
   }
 }
@@ -472,7 +474,8 @@ export async function readGatewayUsage(organizationId: typeof GatewayProviderTab
       options.set(team.id, team.label)
     }
   } else {
-    const members = await db.select({ id: MemberTable.id, name: AuthUserTable.name }).from(MemberTable)
+    const members = await db.select({ id: MemberTable.id, name: spenderName }).from(MemberTable)
+      .leftJoin(PersonalAgentTable, agentSpender)
       .leftJoin(AuthUserTable, eq(AuthUserTable.id, MemberTable.userId))
       .where(and(eq(MemberTable.organizationId, organizationId), isNull(MemberTable.removedAt))).orderBy(asc(MemberTable.id)).limit(MAX_OPTIONS + 1)
     checkCardinality(members.length, MAX_OPTIONS)
@@ -622,7 +625,7 @@ export async function readMemberExternalBudgets(organizationId: Provider["organi
   const grants = await db.select({ providerId: access.gateway_provider_id, mode: set.credential_mode }).from(access)
     .innerJoin(set, and(eq(set.id, access.credential_set_id), eq(set.gateway_provider_id, access.gateway_provider_id), eq(set.status, "active")))
     .innerJoin(group, and(eq(group.id, access.model_group_id), eq(group.gateway_provider_id, access.gateway_provider_id), eq(group.status, "active")))
-    .innerJoin(MemberTable, and(eq(MemberTable.id, memberId), eq(MemberTable.organizationId, organizationId), isNull(MemberTable.removedAt)))
+    .innerJoin(MemberTable, and(eq(MemberTable.id, memberId), eq(MemberTable.organizationId, organizationId), isNull(MemberTable.removedAt), isNull(MemberTable.sponsorMemberId)))
     .where(and(inArray(access.gateway_provider_id, providers.map(({ id }) => id)), or(
       and(eq(access.org_membership_id, memberId), isNull(access.team_id)),
       and(isNull(access.org_membership_id), or(isNull(access.team_id), teams.length ? inArray(access.team_id, teams.map(({ id }) => id)) : undefined)),

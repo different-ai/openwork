@@ -76,14 +76,14 @@ const COMMANDS: Record<string, Record<string, Command>> = {
   },
   models: {
     list: { usage: "models list", summary: "List who is allowed which models", run: models.list },
-    allow: { usage: `models allow <model> [--provider <id-or-name>] [--credential-set <id-or-name>] ${AUDIENCE_USAGE}`, summary: "Allow a model for everyone, teams or people", run: models.allow },
+    allow: { usage: `models allow <model> [--provider <id-or-name>] [--credential-set <id-or-name>] ${AUDIENCE_USAGE} | --agent <id-or-name>`, summary: "Allow a model for everyone, teams, people or one agent", run: models.allow },
     revoke: { usage: "models revoke <grant-id> [--force]", summary: "Take back one grant from `models list`", run: models.revoke },
   },
   limits: {
     list: { usage: "limits list", summary: "List spending limits and who they apply to", run: limits.list },
-    set: { usage: `limits set <amount> --per day|week|month [--name <label>] ${AUDIENCE_USAGE}`, summary: "Cap what each person may spend on models", run: limits.set },
+    set: { usage: `limits set <amount> --per day|week|month [--name <label>] ${AUDIENCE_USAGE} | --agent <id-or-name>`, summary: "Cap what each person or agent may spend on models", run: limits.set },
     remove: { usage: "limits remove <id-or-name> [--force]", summary: "Remove a spending limit", run: limits.remove },
-    usage: { usage: "limits usage [<id-or-email>]", summary: "Show what you or a member spent against each limit", run: limits.usage },
+    usage: { usage: "limits usage [<id-or-email> | --agent <id-or-name>]", summary: "Show what you, a member or an agent spent against each limit", run: limits.usage },
   },
   agents: {
     list: { usage: "agents list [--all]", summary: "List your agents, or the whole organization's with --all", run: agents.list },

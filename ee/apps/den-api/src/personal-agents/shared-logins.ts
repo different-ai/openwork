@@ -96,14 +96,7 @@ export async function personalAgentCredentialMember(input: {
   if (!context || context.paused) return actingMemberId
   const agentIdentity = await ensurePersonalAgentMember(organizationId, context.agentId)
   if (agentIdentity) {
-    const ownReady = await withPrimaryReads(async () => {
-      const [sponsor] = await db.$primary.select({ id: MemberTable.id }).from(MemberTable).where(and(
-        eq(MemberTable.id, agentIdentity.sponsorMemberId), eq(MemberTable.organizationId, organizationId),
-        activePersonalAgentMember(),
-      )).limit(1)
-      return sponsor && await memberHasConnection(connection, sponsor.id)
-        && await externalMcpConnectionReadyForMember(connection, agentIdentity.memberId)
-    })
+    const ownReady = await withPrimaryReads(() => externalMcpConnectionReadyForMember(connection, agentIdentity.memberId))
     if (ownReady) return agentIdentity.memberId
   }
   if (execution.kind !== "run" || !(await personalAgentOrgPolicy(organizationId))?.shared_logins) return actingMemberId

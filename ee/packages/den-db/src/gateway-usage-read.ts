@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto"
 import { isDenTypeId } from "@openwork-ee/utils/typeid"
-import { and, asc, desc, eq, inArray, isNotNull, isNull, or } from "drizzle-orm"
+import { and, asc, desc, eq, inArray, isNull, or } from "drizzle-orm"
+import { activeGatewayMember } from "./gateway-members"
 import {
   GATEWAY_DEFAULT_USAGE_SCOPE,
   gatewaySafeMoney,
@@ -68,8 +69,7 @@ export async function activeUsageMember(
       and(
         eq(MemberTable.id, scope.memberId),
         eq(MemberTable.organizationId, scope.organizationId),
-        isNull(MemberTable.removedAt),
-        isNotNull(MemberTable.userId),
+        activeGatewayMember(),
       ),
     )
   const [member] = await (lock ? query.for("share") : query)
@@ -80,13 +80,14 @@ export async function activeUsageMember(
 export function isActiveOrInvitedUsageMember(row: {
   memberId: string | null
   userId: string | null
+  sponsorMemberId?: string | null
   removedAt: Date | null
   invitationStatus: string | null
 }): boolean {
   return (
     row.memberId !== null &&
     row.removedAt === null &&
-    (row.userId !== null || row.invitationStatus === "pending")
+    (row.userId !== null || row.sponsorMemberId != null || row.invitationStatus === "pending")
   )
 }
 
@@ -123,6 +124,7 @@ export async function assignableUsageMember(tx: UsageReader, scope: GatewayUsage
     !isActiveOrInvitedUsageMember({
       memberId: row.member.id,
       userId: row.member.userId,
+      sponsorMemberId: row.member.sponsorMemberId,
       removedAt: row.member.removedAt,
       invitationStatus: row.invitationStatus,
     })
@@ -152,6 +154,7 @@ export async function usagePolicies(
       organization: A.organization,
       joinedMemberId: MemberTable.id,
       memberUserId: MemberTable.userId,
+      sponsorMemberId: MemberTable.sponsorMemberId,
       memberRemovedAt: MemberTable.removedAt,
       invitationStatus: InvitationTable.status,
     })
@@ -174,6 +177,7 @@ export async function usagePolicies(
       isActiveOrInvitedUsageMember({
         memberId: entry.joinedMemberId,
         userId: entry.memberUserId,
+        sponsorMemberId: entry.sponsorMemberId,
         removedAt: entry.memberRemovedAt,
         invitationStatus: entry.invitationStatus,
       }),
@@ -277,18 +281,21 @@ export async function effectiveUsagePolicyScopes(
   lock = false,
 ) {
   const teamsQuery = tx
-    .select({ id: TeamTable.id, name: TeamTable.name })
-    .from(TeamMemberTable)
-    .innerJoin(
+    .select({ id: TeamTable.id, name: TeamTable.name, sponsor: MemberTable.sponsorMemberId })
+    .from(MemberTable)
+    .leftJoin(TeamMemberTable, eq(TeamMemberTable.orgMembershipId, MemberTable.id))
+    .leftJoin(
       TeamTable,
       and(
         eq(TeamTable.id, TeamMemberTable.teamId),
         eq(TeamTable.organizationId, scope.organizationId),
       ),
     )
-    .where(eq(TeamMemberTable.orgMembershipId, scope.memberId))
+    .where(and(eq(MemberTable.id, scope.memberId), eq(MemberTable.organizationId, scope.organizationId)))
   const teams = await (lock ? teamsQuery.for("share") : teamsQuery)
-  const names = new Map<string, string>(teams.map((team) => [team.id, team.name]))
+  const agent = Boolean(teams[0]?.sponsor)
+  const names = new Map<string, string>()
+  for (const team of teams) if (team.id && team.name) names.set(team.id, team.name)
   const query = tx
     .select({ assignment: A, policy: P, limit: L })
     .from(A)
@@ -301,12 +308,12 @@ export async function effectiveUsagePolicyScopes(
       and(
         eq(A.organizationId, scope.organizationId),
         or(
-          eq(A.organization, true),
+          agent ? undefined : eq(A.organization, true),
           eq(A.memberId, scope.memberId),
-          teams.length
+          !agent && names.size
             ? inArray(
                 A.teamId,
-                teams.map((team) => team.id),
+                teams.flatMap((team) => team.id ?? []),
               )
             : undefined,
         ),
@@ -334,27 +341,31 @@ export async function effectiveUsagePolicyScopesForMembers(
 
   for (let offset = 0; offset < uniqueMembers.length; offset += USAGE_MEMBER_BATCH_SIZE) {
     const batch = uniqueMembers.slice(offset, offset + USAGE_MEMBER_BATCH_SIZE)
+    const agents = new Set<GatewayUsageScope["memberId"]>()
     const teamsQuery = tx
       .select({
-        memberId: TeamMemberTable.orgMembershipId,
+        memberId: MemberTable.id,
+        sponsor: MemberTable.sponsorMemberId,
         id: TeamTable.id,
         name: TeamTable.name,
       })
-      .from(TeamMemberTable)
-      .innerJoin(
+      .from(MemberTable)
+      .leftJoin(TeamMemberTable, eq(TeamMemberTable.orgMembershipId, MemberTable.id))
+      .leftJoin(
         TeamTable,
         and(
           eq(TeamTable.id, TeamMemberTable.teamId),
           eq(TeamTable.organizationId, organizationId),
         ),
       )
-      .where(inArray(TeamMemberTable.orgMembershipId, batch))
+      .where(and(eq(MemberTable.organizationId, organizationId), inArray(MemberTable.id, batch)))
     const teamRows = await (lock ? teamsQuery.for("share") : teamsQuery)
 
     const teamsByMember = new Map<GatewayUsageScope["memberId"], Map<string, string>>()
     const teamIdSet = new Set<typeof TeamTable.$inferSelect.id>()
     for (const row of teamRows) {
-      if (!row.memberId) continue
+      if (row.sponsor) agents.add(row.memberId)
+      if (!row.id || !row.name || row.sponsor) continue
       let names = teamsByMember.get(row.memberId)
       if (!names) {
         names = new Map<string, string>()
@@ -394,9 +405,9 @@ export async function effectiveUsagePolicyScopesForMembers(
       const names = teamsByMember.get(memberId) ?? new Map<string, string>()
       const memberRows = rows.filter(
         ({ assignment }) =>
-          assignment.organization === true ||
           assignment.memberId === memberId ||
-          (assignment.teamId !== null && names.has(assignment.teamId)),
+          (!agents.has(memberId) && (assignment.organization === true ||
+            (assignment.teamId !== null && names.has(assignment.teamId)))),
       )
       result.set(memberId, resolveUsagePolicyScopesFromRows(memberId, names, memberRows))
     }

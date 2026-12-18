@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util"
 import { bedrockGuardrailSettingsError, vertexGrantMatches, vertexScopeSetting } from "@openwork/types/den/inference"
-import { and, asc, eq, inArray, isNull, or } from "@openwork-ee/den-db/drizzle"
+import { and, asc, eq, inArray, isNotNull, isNull, or } from "@openwork-ee/den-db/drizzle"
+import { activeGatewayMember, gatewayAgentMember } from "@openwork-ee/den-db"
 import { AuthUserTable, GatewayCredentialSetTable, GatewayLiteLlmIssuedKeyTable, GatewayModelGroupModelTable, GatewayModelGroupTable, GatewayProviderAccessTable, GatewayProviderCredentialTable, GatewayProviderModelTable, GatewayProviderOauthStateTable, GatewayProviderTable, GatewayTrueFoundryUserTable, MemberTable, TeamTable } from "@openwork-ee/den-db/schema"
 import { createDenTypeId, normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import { createGatewayModelAlias, gatewayAudienceKey, isLiteLlmProviderId, isSupportedGatewayNpm, isTrueFoundryProviderId, MICROSOFT_FOUNDRY_PROVIDER_ID, isMicrosoftFoundryResourceName, inferenceCredentialEnvNames, isInferenceCredentialKindSupported, pickInferenceApiKeyFromMap, publicTrueFoundryModelConfig, TRUEFOUNDRY_ADMIN_CREDENTIAL_SUBJECT } from "@openwork-ee/gateway-catalog"
@@ -415,6 +416,12 @@ export async function writeGatewaySet(
   if (extraneous) throw new GatewayWriteError(400, "unsupported_sign_in_settings", extraneous)
   const id = existing?.id ?? options.createId ?? createDenTypeId("gatewayCredentialSet")
   const modeChanged = existing && mode !== existing.credential_mode
+  if (modeChanged && mode === "member") {
+    const [agentGrant] = await tx.select({ id: GatewayProviderAccessTable.id }).from(GatewayProviderAccessTable)
+      .innerJoin(MemberTable, eq(MemberTable.id, GatewayProviderAccessTable.org_membership_id))
+      .where(and(eq(GatewayProviderAccessTable.credential_set_id, id), isNotNull(MemberTable.sponsorMemberId))).limit(1).for("share")
+    if (agentGrant) throw agentCredentialError()
+  }
   const clientChanged = existing && (options.liteLlmTokenSignIn?.scopeChanged === true || !sameMemberSignInConfiguration(signIn, existing))
   const disabled = existing?.status === "active" && input.status === "disabled"
   const enabled = existing && existing.status !== "active" && input.status === "active"
@@ -450,18 +457,27 @@ export async function writeGatewaySet(
   return { id, revoked }
 }
 
+function agentCredentialError() {
+  return new GatewayWriteError(400, "agent_requires_org_credentials", "Agents need an organization credential set. A personal key or sign-in cannot be used by an agent.")
+}
+
 export async function writeGatewayGrant(tx: GatewayTx, provider: GatewayProvider, input: GatewayAccessGrantWrite, grantId?: typeof GatewayProviderAccessTable.$inferSelect.id, options: { createId?: typeof GatewayProviderAccessTable.$inferSelect.id } = {}) {
   const groupId = normalizeDenTypeId("gatewayModelGroup", input.modelGroupId)
   const setId = normalizeDenTypeId("gatewayCredentialSet", input.credentialSetId)
   const [group] = await tx.select().from(GatewayModelGroupTable).where(and(eq(GatewayModelGroupTable.id, groupId), eq(GatewayModelGroupTable.gateway_provider_id, provider.id)))
-  const [set] = await tx.select().from(GatewayCredentialSetTable).where(and(eq(GatewayCredentialSetTable.id, setId), eq(GatewayCredentialSetTable.gateway_provider_id, provider.id)))
+  const [set] = await tx.select().from(GatewayCredentialSetTable).where(and(eq(GatewayCredentialSetTable.id, setId), eq(GatewayCredentialSetTable.gateway_provider_id, provider.id))).for("share")
   if (!group || !set) throw new GatewayWriteError(404, "matrix_resource_not_found")
   const memberId = input.audience.type === "member" ? normalizeDenTypeId("member", input.audience.memberId) : null
   const teamId = input.audience.type === "team" ? normalizeDenTypeId("team", input.audience.teamId) : null
   if (memberId) {
-    const [member] = await tx.select({ id: MemberTable.id }).from(MemberTable)
-      .where(and(eq(MemberTable.id, memberId), eq(MemberTable.organizationId, provider.organization_id), isNull(MemberTable.removedAt)))
+    const [member] = await tx.select({ sponsor: MemberTable.sponsorMemberId }).from(MemberTable)
+      .where(and(eq(MemberTable.id, memberId), eq(MemberTable.organizationId, provider.organization_id), isNull(MemberTable.removedAt),
+        or(isNull(MemberTable.sponsorMemberId), gatewayAgentMember())))
     if (!member) throw new GatewayWriteError(404, "member_not_found")
+    if (member.sponsor) {
+      if (!await organizationFeatureEnabled(provider.organization_id, "personalAgents")) throw new GatewayWriteError(404, "feature_disabled")
+      if (set.credential_mode !== "org") throw agentCredentialError()
+    }
   }
   if (teamId) {
     const [team] = await tx.select({ id: TeamTable.id }).from(TeamTable).where(and(eq(TeamTable.id, teamId), eq(TeamTable.organizationId, provider.organization_id)))
@@ -508,6 +524,7 @@ type GatewaySummaryRows = {
 }
 
 export type GatewaySummaryReads = {
+  agent: boolean
   creators: Array<{ id: GatewayMemberId; name: string | null; email: string | null }>
   identities: boolean
   manage: boolean
@@ -583,17 +600,19 @@ export async function resolveGatewayMemberDefaultModel(input: {
   verifiedActiveMember?: boolean
 }): Promise<{ providerID: GatewayProvider["id"]; modelID: string } | null> {
   const { provider, memberId, teamIds, modelId } = input
+  let agent = false
   if (!input.verifiedActiveMember) {
     const scope = shouldReadFromPrimary() ? "primary" : "replica"
     const member = await requestRead(`gateway-active-member:${scope}:${provider.organization_id}:${memberId}`, async () => {
       const [row] = await db
-        .select({ userId: MemberTable.userId })
+        .select({ sponsor: MemberTable.sponsorMemberId })
         .from(MemberTable)
-        .where(and(eq(MemberTable.id, memberId), eq(MemberTable.organizationId, provider.organization_id), isNull(MemberTable.removedAt)))
+        .where(and(eq(MemberTable.id, memberId), eq(MemberTable.organizationId, provider.organization_id), activeGatewayMember()))
         .limit(1)
       return row ?? null
     })
-    if (!member?.userId) throw new GatewayWriteError(403, "forbidden")
+    if (!member) throw new GatewayWriteError(403, "forbidden")
+    agent = Boolean(member.sponsor)
   }
   if (provider.status !== "active") return null
   if (usesCompanySignIn(provider) && !await organizationFeatureEnabled(provider.organization_id, "ssoModelSignIn")) return null
@@ -645,7 +664,7 @@ export async function resolveGatewayMemberDefaultModel(input: {
       eq(GatewayProviderAccessTable.gateway_provider_id, provider.id),
       inArray(GatewayProviderAccessTable.model_group_id, activeGroupIds),
     ))
-  const grants = effectiveGatewayGrants(accessRows.map((row) => row.grant), memberId, teamIds)
+  const grants = effectiveGatewayGrants(accessRows.filter(row => !agent || row.set.credential_mode === "org").map(row => row.grant), memberId, teamIds, agent)
   if (grants.length === 0) return null
 
   const setsById = new Map(accessRows.map((row) => [row.set.id, row.set]))
@@ -726,7 +745,7 @@ export async function readGatewaySummaries(input: { identities: boolean; manage:
       )
     : []
   const [[member], catalogModels, groups, sets, links, access, credentials, teams, signInDisabled, liteLlmIssuedKeyRows, trueFoundryUserRows, trueFoundryLimitScopes] = await Promise.all([
-    reader.select({ userId: MemberTable.userId }).from(MemberTable).where(and(eq(MemberTable.id, memberId), eq(MemberTable.organizationId, organizationId), isNull(MemberTable.removedAt))),
+    reader.select({ sponsor: MemberTable.sponsorMemberId }).from(MemberTable).where(and(eq(MemberTable.id, memberId), eq(MemberTable.organizationId, organizationId), activeGatewayMember())),
     providerIds.length ? reader.select().from(GatewayProviderModelTable).where(inArray(GatewayProviderModelTable.gateway_provider_id, providerIds))
       .orderBy(asc(GatewayProviderModelTable.gateway_provider_id), asc(GatewayProviderModelTable.model_id)) : [],
     providerIds.length ? reader.select().from(GatewayModelGroupTable).where(inArray(GatewayModelGroupTable.gateway_provider_id, providerIds))
@@ -773,7 +792,7 @@ export async function readGatewaySummaries(input: { identities: boolean; manage:
       : [],
     trueFoundryProviderIds.length ? readTrueFoundryHardLimitScopes(reader, organizationId, trueFoundryProviderIds) : new Set<GatewayProvider["id"] | null>(),
   ])
-  if (!member?.userId) throw new GatewayWriteError(403, "forbidden")
+  if (!member || (member.sponsor && manage)) throw new GatewayWriteError(403, "forbidden")
   const liteLlmIssuedByProvider = rowsByProvider(liteLlmIssuedKeyRows, (row) => row.providerId)
   const trueFoundryUsersByProvider = rowsByProvider(trueFoundryUserRows, (row) => row.providerId)
   const creatorIds = [...new Set(sets.flatMap((set) => set.created_by_org_membership_id ? [set.created_by_org_membership_id] : []))]
@@ -809,6 +828,7 @@ export async function readGatewaySummaries(input: { identities: boolean; manage:
   const credentialsByProvider = rowsByProvider(credentials, (row) => row.credential.gateway_provider_id)
   return {
     creators,
+    agent: Boolean(member.sponsor),
     identities: input.identities,
     manage,
     memberId,
@@ -833,9 +853,9 @@ export function effectiveGatewaySummaryGrants(provider: GatewayProvider, memberI
   const rows = reads.providers.get(provider.id)
   if (!rows || reads.signInDisabled.has(provider.id)) return []
   const activeGroupIds = new Set(rows.groups.filter((group) => group.status === "active").map((group) => group.id))
-  const activeSetIds = new Set(rows.sets.filter((set) => set.status === "active").map((set) => set.id))
+  const activeSetIds = new Set(rows.sets.filter((set) => set.status === "active" && (!reads.agent || set.credential_mode === "org")).map((set) => set.id))
   const activeAccess = rows.access.filter((grant) => activeGroupIds.has(grant.model_group_id) && activeSetIds.has(grant.credential_set_id))
-  return effectiveGatewayGrants(activeAccess, memberId, reads.teamIds)
+  return effectiveGatewayGrants(activeAccess, memberId, reads.teamIds, reads.agent)
 }
 
 export function gatewaySummary(provider: GatewayProvider, memberId: GatewayMemberId, baseUrl: string, manage: true, options?: GatewaySummaryOptions, reads?: GatewaySummaryReads): Promise<GatewayProviderDetails>
@@ -851,8 +871,6 @@ export async function gatewaySummary(provider: GatewayProvider, memberId: Gatewa
   const models = catalogModels.filter((model) => (!provider.model_ids.length || provider.model_ids.includes(model.model_id))
       && !gatewayModelConfigurationError(provider.provider_config, [model.model_config]))
   const groupsById = new Map(groups.map((group) => [group.id, group]))
-  const activeGroupIds = new Set(groups.filter((group) => group.status === "active").map((group) => group.id))
-  const activeSetIds = new Set(sets.filter((set) => set.status === "active").map((set) => set.id))
   const linkedModelIds = new Map<string, Set<string>>()
   for (const link of links) {
     const ids = linkedModelIds.get(link.model_group_id) ?? new Set<string>()
@@ -860,8 +878,7 @@ export async function gatewaySummary(provider: GatewayProvider, memberId: Gatewa
     linkedModelIds.set(link.model_group_id, ids)
   }
   const modelsByGroupId = new Map(groups.map((group) => [group.id, models.filter((model) => linkedModelIds.get(group.id)?.has(model.id))]))
-  const activeAccess = access.filter((grant) => activeGroupIds.has(grant.model_group_id) && activeSetIds.has(grant.credential_set_id))
-  const grants = provider.status === "active" && !summaryReads.signInDisabled.has(provider.id) ? effectiveGatewayGrants(activeAccess, memberId, summaryReads.teamIds) : []
+  const grants = provider.status === "active" ? effectiveGatewaySummaryGrants(provider, memberId, summaryReads) : []
   const creators = summaryReads.creators
   const vertexAiScope = await providerVertexAiScope(provider)
   const setSummaries: GatewayCredentialSet[] = sets.map((set) => {

@@ -22,6 +22,7 @@ export const HEADLESS_RESUME_GRANT_EXCHANGE_WINDOW_MS = 60 * 60 * 1000
 const MAX_BOUND_ID_LENGTH = 128
 export const HEADLESS_RESUME_REVOCATION_MARGIN_MS = 30_000
 const PRUNE_BATCH = 500
+const AGENT_GATEWAY = "openwork:resume-agent-gateway:"
 
 const logger = appLogger.child({ component: "headless_resume_grants" })
 
@@ -48,6 +49,7 @@ async function pruneExpiredHeadlessResumeGrants(now: Date) {
 }
 
 export async function mintHeadlessResumeGrant(input: {
+  agentGatewayMemberId?: string
   userId: string
   organizationId: string
   sessionId: string
@@ -78,8 +80,9 @@ export async function mintHeadlessResumeGrant(input: {
   return { grant, grantId, expiresAt }
 }
 
-function grantScopes(input: { readOnly?: boolean; scopes?: readonly string[] }): string[] | null {
-  const scopes = input.readOnly === true ? [...(input.scopes ?? [])] : (input.scopes ?? []).filter(isWorkbotTurnLimitScope)
+function grantScopes(input: { readOnly?: boolean; scopes?: readonly string[]; agentGatewayMemberId?: string }): string[] | null {
+  const scopes = (input.scopes ?? []).filter(scope => !scope.startsWith(AGENT_GATEWAY) && (input.readOnly || isWorkbotTurnLimitScope(scope)))
+  if (input.agentGatewayMemberId) scopes.push(AGENT_GATEWAY + input.agentGatewayMemberId)
   return scopes.length ? scopes : null
 }
 
@@ -88,6 +91,7 @@ function boundId(value: string | undefined): value is string {
 }
 
 export async function resumeGrantForTurn(input: {
+  agentGatewayMemberId?: string
   userId: string
   organizationId: string
   sessionId?: string
@@ -108,6 +112,7 @@ export async function resumeGrantForTurn(input: {
 }
 
 export async function mintHeadlessTurnCredentials(input: {
+  agentGatewayMemberId?: string
   userId: string
   organizationId: string
   ttlMs?: number
@@ -120,6 +125,10 @@ export async function mintHeadlessTurnCredentials(input: {
   memberId?: string
 }): Promise<{ token: string; tokenId: string; expiresAt: Date; resumeGrant?: string; modelAccess?: HeadlessModelAccess; indexCapability?: string }> {
   const authorizedAt = new Date()
+  if (input.agentGatewayMemberId && (input.indexKind !== "automation" ||
+    !await validAgentGatewayBinding(input, input.agentGatewayMemberId))) {
+    throw new Error("agent_gateway_access_revoked")
+  }
   const modelAccess = input.indexKind === "workbot" && input.model && isWorkbotManagedLuna(input.model)
     ? await workbotManagedLunaAccess(input, input.model)
     : await cloudAgentGatewayAccess(input, input.model ?? await organizationCloudModelSelection(input) ?? "")
@@ -184,11 +193,22 @@ async function headlessResumeGrantRevokedNow(row: GrantRow) {
   return headlessResumeGrantAuthorizedBeforeRevocation(row)
 }
 
+async function validAgentGatewayBinding(row: { userId: string; organizationId: string; scopes?: readonly string[] | null }, gatewayMember: string, memberId?: string) {
+  const execution = personalAgentExecution(new Set(row.scopes ?? []))
+  if (!execution) return false
+  const { personalAgentExecutionContext } = await import("../personal-agents/permissions-dispatch.js")
+  const context = await personalAgentExecutionContext(execution, row.organizationId, memberId, row.userId)
+  if (!context || context.paused || context.userId !== row.userId) return false
+  const { agentGatewayMemberId } = await import("../personal-agents/gateway.js")
+  return await agentGatewayMemberId(row.organizationId, context.agentId) === gatewayMember
+}
+
 async function agentChatTurnStillRunning(row: GrantRow, memberId: string) {
   const execution = personalAgentExecution(new Set(row.scopes ?? []))
   if (execution?.kind !== "chat") return true
   const { personalAgentChatDispatchContext } = await import("../personal-agents/permissions-dispatch.js")
-  return (await personalAgentChatDispatchContext(execution.id, row.organizationId, memberId, row.userId)) !== null
+  const context = await personalAgentChatDispatchContext(execution.id, row.organizationId, memberId, row.userId)
+  return Boolean(context && !context.paused)
 }
 
 export type HeadlessResumeExchange =
@@ -213,7 +233,11 @@ export async function exchangeHeadlessResumeGrant(
   if (row.expiresAt.getTime() <= now.getTime()) return { ok: false, status: 403, error: "grant_expired" }
   if (!headlessResumeGrantCovers(row, input)) return { ok: false, status: 403, error: "grant_mismatch" }
   if (!input.memberId) return { ok: false, status: 403, error: "membership_inactive" }
-  if (!(await agentChatTurnStillRunning(row, input.memberId))) return { ok: false, status: 403, error: "grant_revoked" }
+  const gatewayMember = row.scopes?.find(scope => scope.startsWith(AGENT_GATEWAY))?.slice(AGENT_GATEWAY.length)
+  if (gatewayMember) {
+    if (!input.modelAccessRequired || !input.model || isWorkbotManagedLuna(input.model) ||
+      !await validAgentGatewayBinding(row, gatewayMember, input.memberId)) return { ok: false, status: 403, error: "grant_revoked" }
+  } else if (!(await agentChatTurnStillRunning(row, input.memberId))) return { ok: false, status: 403, error: "grant_revoked" }
   const retryAfterSeconds = await checkRateLimit(
     headlessResumeGrantRateLimitKey(row.id),
     HEADLESS_RESUME_GRANT_EXCHANGES_PER_WINDOW,
@@ -233,12 +257,13 @@ export async function exchangeHeadlessResumeGrant(
   if (input.modelAccessRequired) {
     if (!input.model) return { ok: false, status: 403, error: "model_unavailable" }
     try {
-      modelAccess = await (isWorkbotManagedLuna(input.model) ? workbotManagedLunaAccess : cloudAgentGatewayAccess)(row, input.model)
+      modelAccess = isWorkbotManagedLuna(input.model) ? await workbotManagedLunaAccess(row, input.model)
+        : await cloudAgentGatewayAccess({ ...row, agentGatewayMemberId: gatewayMember }, input.model)
     } catch {
       return { ok: false, status: 403, error: "model_unavailable" }
     }
   }
-  const minted = await mintHeadlessRunMcpToken({ userId: row.userId, organizationId: row.organizationId, readOnly: row.readOnly, ...(row.scopes?.length ? { scopes: row.scopes } : {}) })
+  const minted = await mintHeadlessRunMcpToken({ userId: row.userId, organizationId: row.organizationId, readOnly: row.readOnly, scopes: row.scopes?.filter(scope => !scope.startsWith(AGENT_GATEWAY)) })
   await input.afterMint?.()
   if (await headlessResumeGrantRevokedNow(row)) {
     await revokeHeadlessRunMcpToken(minted.tokenId)

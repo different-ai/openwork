@@ -2,7 +2,7 @@ import { and, eq, isNotNull, isNull, or, sql } from "@openwork-ee/den-db/drizzle
 import {
   GatewayApiKeyTable, GatewayKeyTable, GatewayProviderAccessTable, GatewayProviderTable, GatewayCredentialSetTable,
   GatewayModelGroupTable, GatewayModelGroupModelTable, GatewayProviderModelTable,
-  MemberTable, TeamTable, TeamMemberTable,
+  activeGatewayMember, MemberTable, TeamTable, TeamMemberTable,
 } from "@openwork-ee/den-db"
 import { isDenTypeId } from "@openwork-ee/utils/typeid"
 import { createGatewayModelAlias, parseGatewayModelAlias, isTrueFoundryProviderId, publicTrueFoundryModelConfig } from "@openwork-ee/gateway-catalog"
@@ -78,7 +78,8 @@ function gatewayAccessQuery(scope: GatewayContext & { gatewayProviderId: Gateway
     .leftJoin(models, and(eq(models.id, links.gateway_provider_model_id), eq(models.gateway_provider_id, GatewayProviderTable.id),
       sql`(JSON_LENGTH(${GatewayProviderTable.model_ids}) = 0 OR JSON_CONTAINS(${GatewayProviderTable.model_ids}, JSON_QUOTE(${models.model_id})))`))
     .where(and(
-      eq(MemberTable.id, scope.orgMembershipId), eq(MemberTable.organizationId, scope.organizationId), isNull(MemberTable.removedAt), isNotNull(MemberTable.userId),
+      eq(MemberTable.id, scope.orgMembershipId), eq(MemberTable.organizationId, scope.organizationId), activeGatewayMember(),
+      or(isNull(MemberTable.sponsorMemberId), and(eq(sets.credential_mode, "org"), isNotNull(grants.org_membership_id))),
       callerKeyActive(scope),
       scope.gatewayProviderId === undefined ? undefined : eq(GatewayProviderTable.id, scope.gatewayProviderId),
       eq(GatewayProviderTable.status, "active"), eq(groups.status, "active"), eq(sets.status, "active"),

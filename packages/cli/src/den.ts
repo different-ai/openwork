@@ -270,7 +270,7 @@ export function parseSpendStatus(body: unknown): SpendStatus {
 }
 
 export type ModelGroup = { id: string; name: string; modelIds: string[]; status: string }
-export type CredentialSet = { id: string; name: string; status: string; configured: boolean }
+export type CredentialSet = { id: string; name: string; status: string; configured: boolean; credentialMode: string }
 export type ModelAudience = { type: string; teamId: string | null; memberId: string | null }
 export type ModelGrant = { id: string; modelGroupId: string; credentialSetId: string; audience: ModelAudience }
 export type ModelProvider = { id: string; providerId: string; name: string; status: string; groups: ModelGroup[]; credentialSets: CredentialSet[]; grants: ModelGrant[] }
@@ -297,7 +297,7 @@ export function parseModelProviders(body: unknown): ModelProvider[] {
     name: text(provider, "name"),
     status: text(provider, "status"),
     groups: items(provider, "modelGroups").map(parseModelGroup),
-    credentialSets: items(provider, "credentialSets").map((set) => ({ id: requiredText(set, "id"), name: text(set, "name"), status: text(set, "status"), configured: field(set, "configured") === true })),
+    credentialSets: items(provider, "credentialSets").map((set) => ({ id: requiredText(set, "id"), name: text(set, "name"), status: text(set, "status"), configured: field(set, "configured") === true, credentialMode: text(set, "credentialMode") })),
     grants: items(provider, "accessGrants").map(parseModelGrant),
   }))
 }
@@ -317,6 +317,7 @@ export function parseCreatedModelGrant(body: unknown): ModelGrant {
 export type Routine = { id: string; name: string; state: string; schedule: string; nextDueAt: string | null }
 export type Agent = {
   id: string
+  memberId: string | null
   name: string
   state: string
   paused: boolean
@@ -382,6 +383,7 @@ export function parseAgent(item: unknown): Agent {
   const budget = field(spend, "budgetMicros")
   return {
     id: requiredText(agent, "id"),
+    memberId: optionalText(agent, "memberId"),
     name: text(agent, "name"),
     state: text(agent, "state"),
     paused: optionalText(agent, "pausedAt") !== null,

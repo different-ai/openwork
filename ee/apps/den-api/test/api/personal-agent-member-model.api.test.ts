@@ -176,7 +176,6 @@ test("an agent is backed by a sponsored member row without adding billed seats o
   })
   assert.equal(keyedConn.status, 200, summary(keyedConn))
   const keyedId = text(field(keyedConn.body, "id"), "keyed id")
-  assert.equal((await asAda("PUT", `/v1/mcp-connections/${keyedId}/my-credential`, { apiKey: "ada-personal-key" })).status, 200)
 
   const created = await asAda("POST", "/v1/personal-agents", {
     name: "Release helper",

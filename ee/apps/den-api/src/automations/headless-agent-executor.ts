@@ -19,6 +19,7 @@ import { parseExternalCapabilityName } from "../mcp/external-capabilities.js"
 import { DEN_MCP_HEADLESS_RUN_TOKEN_MAX_TTL_MS } from "../mcp/headless-run-token.js"
 import { parseNativeCapabilityName } from "../mcp/native-capabilities.js"
 import { personalAgentComputerOn } from "../personal-agents/connector-access.js"
+import { agentDefaultModel, agentGatewayMemberId } from "../personal-agents/gateway.js"
 import { sandboxSessionFields, type SandboxLinkResolver } from "../sandbox-link/runner-session.js"
 import { connectionBlockedExecution, type CloudAgentEvent, type CloudAgentExecution, type CloudAgentExecutorInput } from "./cloud-agent-executor.js"
 import { cloudAutomationRuntime } from "./headless-runtime.js"
@@ -60,14 +61,15 @@ export type HeadlessAgentExecutorDeps = {
   pollIntervalMs: number
 }
 
-type HeadlessReceipt = { runtime: "headless"; sessionId: string; messageId: string }
+type HeadlessReceipt = { runtime: "headless"; sessionId: string; messageId: string; agentGatewayMemberId?: string }
 
 export function parseHeadlessReceipt(value: unknown): HeadlessReceipt | null {
   if (typeof value !== "object" || value === null) return null
   if (!("runtime" in value) || value.runtime !== "headless") return null
   if (!("sessionId" in value) || typeof value.sessionId !== "string" || !value.sessionId) return null
   if (!("messageId" in value) || typeof value.messageId !== "string" || !value.messageId) return null
-  return { runtime: "headless", sessionId: value.sessionId, messageId: value.messageId }
+  const agent = "agentGatewayMemberId" in value && typeof value.agentGatewayMemberId === "string" ? value.agentGatewayMemberId : undefined
+  return { runtime: "headless", sessionId: value.sessionId, messageId: value.messageId, ...(agent ? { agentGatewayMemberId: agent } : {}) }
 }
 
 export function headlessMessageIdForRun(runId: string) {
@@ -230,7 +232,11 @@ export async function executeHeadlessAgent(
     if (!userId) {
       return failure({ code: "owner_membership_lost", message: input.forAgent ? "The person this run uses is no longer a member of this organization." : "The Automation owner is no longer an active organization member.", needsAttention: true })
     }
-    const actor = { userId, organizationId: input.organizationId }
+    const agent = input.agentId ? await agentGatewayMemberId(input.organizationId, input.agentId) : undefined
+    if (previous && previous.agentGatewayMemberId !== agent) {
+      return failure({ code: "model_access_lost", message: "The agent's model access changed. Start a new run.", needsAttention: true })
+    }
+    const actor = { userId, organizationId: input.organizationId, ...(agent ? { agentGatewayMemberId: agent } : {}) }
 
     if (input.previousReceipt && !previous) {
       return failure({ code: "execution_runtime_unavailable", message: "This run started on another runtime and cannot be resumed safely.", needsAttention: true })
@@ -254,11 +260,12 @@ export async function executeHeadlessAgent(
       try {
         const catalog = await deps.gatewayCatalog(actor)
         const selectedDefault = isAutomationCloudDefaultModel(input.action.model)
-          ? await deps.cloudDefaultModel(actor, catalog.defaultModel)
+          ? agent ? { model: agentDefaultModel(catalog), source: "gateway" } : await deps.cloudDefaultModel(actor, catalog.defaultModel)
           : null
-        model = selectedDefault?.model ?? input.action.model.modelId
+        model = selectedDefault ? selectedDefault.model ?? "" : input.action.model.modelId
         if (!model || !catalog.models.some((entry) => entry.id === model)) {
           if (catalog.verified !== true) return couldNotCheck()
+          if (agent) return failure({ code: "model_access_lost", message: "No matching model is available to this agent. Check its explicit model grants and organization credentials.", needsAttention: true })
           if (!selectedDefault) return failure({ code: "provider_unavailable", message: `The selected cloud model is not available to ${runsFor}. Check their model access and try again.`, needsAttention: true })
           const message = selectedDefault.source === "gateway"
             ? `No default cloud model is available to ${runsFor}. Ask an organization admin to set up a default cloud model they can use.`
@@ -291,7 +298,7 @@ export async function executeHeadlessAgent(
       })
       if (!created.ok) return failure({ code: "execution_runtime_unavailable", message: "The headless runner is unavailable.", retryable: true })
       sessionId = created.value.id
-      await input.onAdmitted({ runtime: "headless", sessionId, messageId })
+      await input.onAdmitted({ runtime: "headless", sessionId, messageId, ...(agent ? { agentGatewayMemberId: agent } : {}) })
     }
     const priced = async (modelId: string) => {
       if (!input.forAgent) return null
