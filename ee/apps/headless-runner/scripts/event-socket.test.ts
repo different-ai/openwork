@@ -12,6 +12,7 @@ import { test } from "node:test"
 import { z } from "zod"
 import { serve } from "@hono/node-server"
 import { createHeadlessRunnerClient, type HeadlessRunnerConfig, type RunnerLiveEvent } from "@openwork-ee/headless-protocol"
+import { MOVE_HEADERS } from "../src/worker/cell-move.js"
 import { createApp } from "../src/app.js"
 import { SessionEvents, type EventSockets } from "../src/events.js"
 import type { ModelClient } from "../src/model.js"
@@ -139,6 +140,49 @@ async function collect(events: AsyncIterableIterator<RunnerLiveEvent>, count: nu
   }
   return seen
 }
+
+test("forwarded SSE ends cleanly before the peer timeout while direct subscribers stay live", async (t) => {
+  const { app, session, events } = world()
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  const open = async (forwarded: boolean) => {
+    const headers = new Headers(auth)
+    if (forwarded) headers.set(MOVE_HEADERS.forwarded, "1")
+    const response = await app.request(`/v1/sessions/${session}/events`, { headers })
+    assert.equal(response.status, 200)
+    assert.ok(response.body)
+    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
+    assert.match((await reader.read()).value ?? "", /event: ready/)
+    return reader
+  }
+  const forwarded = await open(true)
+  const direct = await open(false)
+  const flush = () => new Promise<void>((resolve) => setImmediate(resolve))
+  try {
+    await flush()
+    t.mock.timers.tick(100_000)
+    await flush()
+    events.emit(session, { type: "changed", messageId: "before" })
+    const nextEvent = async (reader: typeof direct) => {
+      for (;;) {
+        const { done, value } = await reader.read()
+        if (done || !value.startsWith(":")) return value
+      }
+    }
+    assert.match(await nextEvent(forwarded) ?? "", /before/)
+    await flush()
+    t.mock.timers.tick(10_000)
+    await flush()
+    events.emit(session, { type: "changed", messageId: "after" })
+    assert.equal(await nextEvent(forwarded), undefined)
+    assert.match(await nextEvent(direct) ?? "", /before/)
+    assert.match(await nextEvent(direct) ?? "", /after/)
+    const reopened = await open(true)
+    await reopened.cancel()
+  } finally {
+    await forwarded.cancel()
+    await direct.cancel()
+  }
+})
 
 test("a host's WebSockets get exactly the SSE stream's events for the same turn, after the same checks", async () => {
   const { app, events, runner, session, store } = world()
