@@ -58,6 +58,15 @@ jobs:
       - name: Install the browser for secret-handle regressions
         if: (success() || failure()) && steps.setup.outcome == 'success' && runner.os == 'Linux'
         uses: ./.github/actions/setup-browser
+      - name: Check concurrent browser tasks across conversations and tabs
+        if: (success() || failure()) && steps.setup.outcome == 'success'
+        run: |
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            xvfb-run -a pnpm --dir apps/desktop test:browser-concurrency
+          else
+            pnpm --filter @openwork/types build
+            pnpm --dir apps/desktop test:browser-concurrency
+          fi
       - name: Exercise secret handles on real browser hosts
         if: (success() || failure()) && steps.setup.outcome == 'success'
         run: |

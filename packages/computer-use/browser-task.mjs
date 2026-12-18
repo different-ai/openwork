@@ -766,6 +766,7 @@ function cutObservation(mask, page, interactive) {
 export function createBrowserTaskHost({ getTab, tabsFor, ownerOf, activeFor, isVisible, openTab, navigate,
   allowed, enabled, changed, siteTools, runSiteTool, beforeInput = async (_tab) => {}, inFlight = (_tab, _since) => 0,
   prepare = async (_tab, _args) => {}, inputScale = (_tab) => 1, capture = (_tab, _viewport) => null,
+  onTaskEnd = (_tab) => {},
   // A page receives files only after the person approves exactly these, in the chat.
   checkFiles = /** @type {(paths: string[]) => Promise<void>} */ (async () => { throw new Error("files_unavailable"); }),
   approveFiles = /** @type {(sessionId: string, request: { app: string, url: string, files: string[] }, signal: AbortSignal) => Promise<boolean | { allowed: boolean, code?: string, error?: string, revalidate?: (frameUrl?: string) => Promise<boolean> }>} */ (async (_sessionId, _request, _signal) => false),
@@ -1844,8 +1845,13 @@ export function createBrowserTaskHost({ getTab, tabsFor, ownerOf, activeFor, isV
     } finally {
       if (openingController && opening.get(sessionId) === openingController) opening.delete(sessionId);
       if (signal && abort) signal.removeEventListener("abort", abort);
-      if (state && state.controller === controller) state.controller = null;
       if (entry) entry.running = false;
+      // Only the request that acquired the tab can release it. A concurrent
+      // request refused as busy must leave the running operation alone.
+      if (state && state.controller === controller) {
+        state.controller = null;
+        onTaskEnd(tab);
+      }
     }
   }
   /**
