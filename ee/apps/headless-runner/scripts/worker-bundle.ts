@@ -13,23 +13,27 @@ const vars = z.record(z.string(), z.string()).parse(JSON.parse(readFileSync(reso
 if (vars.HEADLESS_FILES !== "s3" && vars.HEADLESS_FILES !== "off") throw new Error("cells need HEADLESS_FILES=s3 or off")
 
 mkdirSync(out, { recursive: true })
-execFileSync(
-  join(project, "node_modules/.bin/esbuild"),
-  [
-    join(project, "src/worker/index.ts"),
-    "--bundle",
-    "--platform=neutral",
-    "--conditions=workerd,browser",
-    "--main-fields=browser,module,main",
-    "--format=esm",
-    "--external:node:*",
-    "--external:cloudflare:*",
-    ...builtinModules.filter((name) => !name.startsWith("node:")).map((name) => `--alias:${name}=node:${name}`),
-    `--outfile=${join(out, "index.js")}`,
-    "--log-level=warning",
-  ],
-  { cwd: project, stdio: "inherit" },
-)
+function bundle(entry: string) {
+  execFileSync(
+    join(project, "node_modules/.bin/esbuild"),
+    [
+      join(project, `src/worker/${entry}.ts`),
+      "--bundle",
+      "--platform=neutral",
+      "--conditions=workerd,browser",
+      "--main-fields=browser,module,main",
+      "--format=esm",
+      "--external:node:*",
+      "--external:cloudflare:*",
+      ...builtinModules.filter((name) => !name.startsWith("node:")).map((name) => `--alias:${name}=node:${name}`),
+      `--outfile=${join(out, `${entry}.js`)}`,
+      "--log-level=warning",
+    ],
+    { cwd: project, stdio: "inherit" },
+  )
+}
+bundle("index")
+if (process.argv.includes("--with-stage")) bundle("stage")
 
 const source = readFileSync(join(project, "wrangler.jsonc"), "utf8")
   .split("\n")
