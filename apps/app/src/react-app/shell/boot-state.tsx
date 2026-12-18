@@ -11,7 +11,6 @@ import {
 } from "react";
 
 import { failStartup, markStartupStep } from "../../app/lib/startup-diagnostics";
-import { markFeatureUsed } from "../../app/lib/den";
 import { isDesktopRuntime } from "../../app/utils";
 import { captureAnalyticsEvent, captureOnboardingEvent } from "../../app/lib/analytics";
 
@@ -182,7 +181,6 @@ export function useStartupComposer(eligible: boolean) {
     const editor = node?.querySelector<HTMLElement>('[data-composer-editor][contenteditable="true"]');
     if (!editor) return;
     setStartupComposerMounted(true);
-    markFeatureUsed("desktopEarlyComposer");
     if (document.activeElement === document.body && !document.querySelector('[role="dialog"], dialog[open]')) {
       editor.focus({ preventScroll: true });
     }

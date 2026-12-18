@@ -16,13 +16,9 @@ export function useCloudChatAccess(scope: string | null) {
   return { ...context, enabled: active && flag.resolved && flag.enabled, checking: active && flag.isLoading }
 }
 
-type DesktopFeatureKey = "onboardingImprovement" | "providerAudience" | "compactChatActivity" | "remoteSessionLiveSync" | "sideQuestions" | "parentSideChats" | "sideChatActions" | "singleSlotSidePane" | "conversationMentions" | "dictationPushToTalk" | "assistantProseClipboard" | "composerPasteLinks" | "unifiedFileActions" | "officeVisualReview" | "computers" | "desktopEarlyComposer"
+type DesktopFeatureKey = "onboardingImprovement" | "providerAudience" | "compactChatActivity" | "remoteSessionLiveSync" | "sideQuestions" | "parentSideChats" | "sideChatActions" | "singleSlotSidePane" | "conversationMentions" | "dictationPushToTalk" | "assistantProseClipboard" | "composerPasteLinks" | "unifiedFileActions" | "officeVisualReview" | "computers"
 
 export function useDesktopFeature(key: DesktopFeatureKey): boolean {
-  return useDesktopFeatureState(key).enabled
-}
-
-export function useDesktopFeatureState(key: DesktopFeatureKey | "resumeDesktopSession") {
   const denAuth = useDenAuth()
   const context = useAutomationsDenContext()
   const baseUrl = readDenSettings().baseUrl
@@ -39,9 +35,6 @@ export function useDesktopFeatureState(key: DesktopFeatureKey | "resumeDesktopSe
     select: (features) => features[key] === true,
   })
   return context.ready
-    ? { enabled: organization.enabled, checking: organization.isLoading }
-    : {
-        enabled: denAuth.status === "signed_out" && !deployment.isError && deployment.data === true,
-        checking: denAuth.status === "checking" || (denAuth.status === "signed_out" && deployment.isLoading),
-      }
+    ? organization.enabled
+    : denAuth.status === "signed_out" && !deployment.isError && deployment.data === true
 }

@@ -185,7 +185,7 @@ import { useRestrictionNotice } from "@/react-app/domains/cloud/restriction-noti
 import { ReactSessionRuntime } from "@/react-app/domains/session/sync/runtime-sync";
 import { carryDraftBrowser } from "@/react-app/domains/session/panel/use-browser-presentation";
 import { createSessionChildIdsSelector, useSessionActivityStore, type SessionWaitingKind } from "@/react-app/domains/session/status/session-activity-store";
-import { useCloudChatAccess, useDesktopFeature, useDesktopFeatureState } from "@/react-app/domains/session/status/use-desktop-feature";
+import { useCloudChatAccess, useDesktopFeature } from "@/react-app/domains/session/status/use-desktop-feature";
 import { buildParentSideChatIndex, buildParentSideChats, enqueueSideChatOwnershipWrite, returnToParentEligibility, returnToParentMenuProps, rollUpParentSideChatAttention, sideChatExclusionsFor } from "@/react-app/domains/session/sidebar/parent-side-chats";
 import { canLinkSessionTo } from "@/react-app/domains/session/sidebar/session-tree";
 import { SessionReportBridge } from "@/react-app/domains/session/links/session-report-bridge";
@@ -553,7 +553,6 @@ export function SessionRoute() {
   const requestedRemoteKey = remoteThreadKeyFromRouteId(routeSessionId);
   const cloudChatScope = useRemoteHelperScope();
   const cloudChatAccess = useCloudChatAccess(cloudChatScope);
-  const desktopEarlyComposerEnabled = useDesktopFeature("desktopEarlyComposer");
   const computersEnabled = useDesktopFeature("computers");
   const applyCreatedConversationComputer = useCallback(({ session, endpoint }: Awaited<ReturnType<typeof createRouteSessionOnEngine>>, draftKey: string, retry: boolean) => {
     if (isCloudEngineBaseUrl(endpoint.opencodeBaseUrl)) {
@@ -698,8 +697,6 @@ export function SessionRoute() {
     handleRuntimeSessionUpdated,
     handleRuntimeSessionDeleted,
   } = useWorkspaceRouteState({
-    desktopEarlyComposerEnabled,
-    resumeDesktopSession: useDesktopFeatureState("resumeDesktopSession"),
     preservePendingConversationRoute: cloudChatRoute || Boolean(requestedPendingId && pendingConversations[requestedPendingId]?.scope === sessionDraftScope),
     developerMode,
     workspaceRoute: activityRouteActive ? "activity" : appsRouteActive ? "apps" : automationsRouteActive ? "automations" : dashboardWorkspaceRoute ? "dashboard" : "session",
@@ -1771,7 +1768,7 @@ export function SessionRoute() {
     const targetSessionId = selectedSessionId;
     const openPicker = () => {
       const editor = document.activeElement;
-      if (desktopEarlyComposerEnabled && isElectronRuntime() && !targetSessionId
+      if (isElectronRuntime() && !targetSessionId
         && editor?.matches("[data-composer-editor]") && editor.textContent?.trim()) return;
       window.dispatchEvent(new CustomEvent(openComposerModelPickerEvent, { detail: { sessionId: targetSessionId ?? undefined, focusAlternative: true } }));
     };
@@ -1798,7 +1795,7 @@ export function SessionRoute() {
     if (targetSessionId) useSessionModelStore.getState().setModel(targetSessionId, replacement, null);
     else changeNewTaskModel(replacement, null);
     if (previous) useModelRecoveryStore.getState().record(recoveryChatKey, { previous, replacement });
-  }, [desktopEarlyComposerEnabled, activityRouteActive, activeComposerModel, activeComposerTargetsSession, changeNewTaskModel, cloudProviderList, cloudProviderSyncReady, denAuth.isSignedIn, entitledModelOptions, entitledOrgDefaultModel, providerListQuery.data, organizationModelsEmpty, resolveModelAvailability, selectedModelUnavailableKey, selectedSessionId, workspaceDefault, organizationRemovalConfirmed, recoveryChatKey, modelPicker.actionOptions, rememberedModelTitles, modelRemovalConfirmation.assignedModels]);
+  }, [activityRouteActive, activeComposerModel, activeComposerTargetsSession, changeNewTaskModel, cloudProviderList, cloudProviderSyncReady, denAuth.isSignedIn, entitledModelOptions, entitledOrgDefaultModel, providerListQuery.data, organizationModelsEmpty, resolveModelAvailability, selectedModelUnavailableKey, selectedSessionId, workspaceDefault, organizationRemovalConfirmed, recoveryChatKey, modelPicker.actionOptions, rememberedModelTitles, modelRemovalConfirmation.assignedModels]);
 
   const hasUsableModel = Boolean(activeComposerModel && !selectedModelUnavailable);
   const canCreateTask = Boolean(
@@ -4404,7 +4401,7 @@ export function SessionRoute() {
 
   const workspaceTakeover = cloudChatRoute ? null : cloudWorkspaceMainContentTakeover;
   const startupComposerRef = useStartupComposer(
-    desktopEarlyComposerEnabled && isElectronRuntime() &&
+    isElectronRuntime() &&
     !startupSessionPending && !selectedSessionId && !routeSessionId &&
     !cloudEngine && !cloudChatRoute && !workspaceTakeover &&
     Boolean(selectedWorkspaceId && selectedWorkspaceRoot && sessionDraftScope) &&
