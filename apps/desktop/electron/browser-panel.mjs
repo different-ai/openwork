@@ -1022,6 +1022,11 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
       if (args?.pageSize) await setTabPageSize(tab, args.pageSize, "agent");
       return lockAgentViewport(tab);
     },
+    onTaskEnd: (tab) => {
+      if (!tab.releaseViewportWhenIdle || getBrowserTab(tab.tabId) !== tab) return;
+      tab.releaseViewportWhenIdle = false;
+      releaseAgentViewport(tab);
+    },
     inputScale: (tab) => tab.agentViewport && !tab.background ? tab.viewportScale : 1,
     capture: (tab, viewport) => captureAgentViewport(tab, viewport),
   });
@@ -1092,6 +1097,7 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
       rendererGone: false,
       // A person can keep a fixed page size even when no task needs the page to paint.
       agentTurn: false,
+      releaseViewportWhenIdle: false,
       // AGENT_VIEWPORTS key while the agent controls the tab, the size it was
       // locked at, and the scale its emulation currently draws at inside the
       // panel (1 when not scaled).
@@ -2413,7 +2419,12 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
     ipcMain.handle("openwork:browser:startAgentTurn", (event, sessionId) => {
       const owner = normalizeSessionId(sessionId);
       if (!isMainRenderer(event) || !owner || !browserControlEnabled) return false;
-      const paused = registry.tabsFor(owner).find((item) => taskHost.stateFor(item.tabId).status === "paused");
+      const tabs = registry.tabsFor(owner);
+      for (const item of tabs) {
+        const tab = browserTabs.get(item.tabId);
+        if (tab) tab.releaseViewportWhenIdle = false;
+      }
+      const paused = tabs.find((item) => taskHost.stateFor(item.tabId).status === "paused");
       if (!paused) return false;
       taskHost.resume(paused.tabId);
       return true;
@@ -2423,7 +2434,11 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
       if (!isMainRenderer(event) || !owner) return false;
       for (const item of registry.tabsFor(owner)) {
         const tab = browserTabs.get(item.tabId);
-        if (tab) releaseAgentViewport(tab);
+        if (!tab) continue;
+        // Session status can settle before the last load or screenshot.
+        // Keep the view painting until that request returns the tab.
+        if (taskHost.stateFor(item.tabId).controller) tab.releaseViewportWhenIdle = true;
+        else releaseAgentViewport(tab);
       }
       return true;
     });

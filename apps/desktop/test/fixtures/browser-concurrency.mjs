@@ -33,7 +33,7 @@ async function run() {
     assert.equal(result.ok, true, `${sessionId} ${operation} failed: ${result.code}`);
     return result;
   };
-  const capture = async (sessionId, tabId, label) => {
+  const capture = async (sessionId, tabId, label, viewport = { width: 540, height: 400 }) => {
     const started = performance.now();
     let timer;
     try {
@@ -46,7 +46,7 @@ async function run() {
       console.log(`${label} in ${Math.round(performance.now() - started)} ms`);
       assert.equal(observation.tabId, tabId);
       assert.ok(observation.image.data.length);
-      assert.deepEqual(observation.viewport, { width: 540, height: 400 });
+      assert.deepEqual(observation.viewport, viewport);
       return observation;
     } finally {
       clearTimeout(timer);
@@ -100,11 +100,14 @@ async function run() {
   await ui('selectSession("beta")');
   await ui('show("beta")');
   const switching = await ui("state()");
+  await ui('endTurn("alpha")');
   finish.resolve();
   const slow = await opening;
   assert.deepEqual(switching.nativeViews.filter(view => view.attached).map(view => view.tabId), [b.tabId]);
   assert.equal(slow.visible, false);
-  assert.equal((await ui("state()")).activeTabId, b.tabId);
+  const loaded = await ui("state()");
+  assert.equal(loaded.activeTabId, b.tabId);
+  assert.equal(loaded.tabs.find(tab => tab.id === slow.tabId).agentViewport, null);
   const background = await task("alpha", "observe", { tabId: slow.tabId, includeImage: true });
   assert.ok(background.image.data.length);
 
@@ -118,6 +121,7 @@ async function run() {
 
   // A person's page size survives the turn without keeping an idle page painting.
   await ui('show("beta")');
+  const page = host.contentView.children[0].webContents;
   assert.equal(await ui(`size(${JSON.stringify(b.tabId)}, "tablet")`), true);
   await ui("hide()");
   assert.equal((await ui("state()")).backgroundWindowCount, 0);
@@ -129,6 +133,32 @@ async function run() {
   const idle = await ui("state()");
   assert.equal(idle.backgroundWindowCount, 0);
   assert.equal(idle.tabs[0].agentViewport.key, "tablet");
+
+  // Deliver the turn boundary between the real DOM read and the native screenshot.
+  // This ordering is hard to hit reliably by racing two timers.
+  const captureAcrossTurn = async (restart) => {
+    const read = page.executeJavaScriptInIsolatedWorld;
+    page.executeJavaScriptInIsolatedWorld = async (...args) => {
+      page.executeJavaScriptInIsolatedWorld = read;
+      const result = await read.apply(page, args);
+      await ui('endTurn("beta")');
+      const competing = await panel.browserTask({ sessionId: "beta", operation: "observe", args: { tabId: b.tabId } });
+      assert.equal(competing.code, "busy");
+      assert.equal((await ui("state()")).backgroundWindowCount, 1);
+      if (restart) await ui('startTurn("beta")');
+      return result;
+    };
+    await capture("beta", b.tabId, restart ? "new turn during capture" : "turn ends during capture", tablet.viewport);
+    assert.equal(page.executeJavaScriptInIsolatedWorld, read);
+  };
+  await captureAcrossTurn(false);
+  const finished = await ui("state()");
+  assert.equal(finished.backgroundWindowCount, 0);
+  assert.equal(finished.tabs[0].agentViewport.key, "tablet");
+  await captureAcrossTurn(true);
+  assert.equal((await ui("state()")).backgroundWindowCount, 1);
+  await ui('endTurn("beta")');
+  assert.equal((await ui("state()")).backgroundWindowCount, 0);
   await ui('closeSession("beta")');
   assert.deepEqual((await ui("state()")).tabs, []);
   panel.destroy();
