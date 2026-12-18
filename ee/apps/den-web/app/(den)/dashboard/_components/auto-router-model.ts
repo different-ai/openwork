@@ -1,5 +1,4 @@
 import {
-  AUTO_ROUTER_MAX_PRIORITY,
   AUTO_ROUTER_MAX_TASKS,
   AUTO_ROUTER_MAX_TASKS_PER_MODEL,
   AUTO_ROUTER_NAME_MAX_LENGTH,
@@ -26,7 +25,6 @@ export type RouterModelDraft = {
   model: ModelRef | null;
   tasks: string[];
   pending: string;
-  priority: string;
 };
 
 export type RouterDraft = {
@@ -34,31 +32,12 @@ export type RouterDraft = {
   models: RouterModelDraft[];
 };
 
-const PRIORITY_STEP = 10;
-
-export function nextPriority(models: RouterModelDraft[]): string {
-  const highest = Math.max(0, ...models.map((row) => Number(row.priority) || 0));
-  return highest >= AUTO_ROUTER_MAX_PRIORITY ? "" : String(Math.min(highest + PRIORITY_STEP, AUTO_ROUTER_MAX_PRIORITY));
-}
-
-export function priorityProblem(models: RouterModelDraft[], row: RouterModelDraft): string | null {
-  const value = Number(row.priority);
-  if (!/^\d+$/.test(row.priority) || value < 1 || value > AUTO_ROUTER_MAX_PRIORITY) {
-    return "Enter a whole number from 1 to 99,999.";
-  }
-  if (models.some((other) => other.key !== row.key && Number(other.priority) === value)) {
-    return "Each model needs a different priority.";
-  }
-  return null;
-}
-
-export function sortPriorities(draft: RouterDraft): RouterDraft {
-  if (draft.models.some((row) => priorityProblem(draft.models, row))) return draft;
-  return { ...draft, models: [...draft.models].sort((a, b) => Number(a.priority) - Number(b.priority)) };
-}
-
-export function renumberPriorities(draft: RouterDraft): RouterDraft {
-  const models = sortPriorities(draft).models.map((row, index) => ({ ...row, priority: String((index + 1) * PRIORITY_STEP) }));
+export function moveRouterModel(draft: RouterDraft, key: string, position: number): RouterDraft {
+  const from = draft.models.findIndex((row) => row.key === key);
+  if (from < 0 || from === position || !Number.isInteger(position) || position < 0 || position >= draft.models.length) return draft;
+  const models = [...draft.models];
+  const [row] = models.splice(from, 1);
+  models.splice(position, 0, row);
   return { ...draft, models };
 }
 
@@ -154,11 +133,10 @@ export function rowTasks(row: Pick<RouterModelDraft, "tasks" | "pending">, known
 }
 
 export function routerToDraft(router: AutoRouter | null, newKey: () => string): RouterDraft {
-  if (!router) return { name: "", models: [{ key: newKey(), model: null, tasks: [], pending: "", priority: String(PRIORITY_STEP) }] };
+  if (!router) return { name: "", models: [{ key: newKey(), model: null, tasks: [], pending: "" }] };
   return {
     name: router.name,
-    models: router.models.map((model, index) => ({
-      priority: String(model.priority ?? (index + 1) * PRIORITY_STEP),
+    models: router.models.map((model) => ({
       key: newKey(),
       model: { providerId: model.providerId, modelId: model.modelId },
       tasks: [...model.tasks],
@@ -172,10 +150,6 @@ export function draftProblem(draft: RouterDraft, known: readonly string[] = []):
   if (!name) return "Name this Smart Router.";
   if (name.length > AUTO_ROUTER_NAME_MAX_LENGTH) return `Use a name up to ${AUTO_ROUTER_NAME_MAX_LENGTH} characters.`;
   if (draft.models.length === 0) return "Add at least one model.";
-  for (const row of draft.models) {
-    const problem = priorityProblem(draft.models, row);
-    if (problem) return problem;
-  }
   if (draft.models.some((row) => !row.model)) return "Choose a model for every row.";
   if (draft.models.some((row) => rowTasks(row, known).length === 0)) return "Add at least one task for every model.";
   const tasks = mergeTasks(...draft.models.map((row) => rowTasks(row, known)));
@@ -183,15 +157,10 @@ export function draftProblem(draft: RouterDraft, known: readonly string[] = []):
   return null;
 }
 
-export function draftToWrite(draft: RouterDraft, known: readonly string[] = [], includePriorities = true): AutoRouterWrite | null {
+export function draftToWrite(draft: RouterDraft, known: readonly string[] = []): AutoRouterWrite | null {
   if (draftProblem(draft, known)) return null;
-  const models = sortPriorities(draft).models.flatMap((row) => row.model
-    ? [{
-        providerId: row.model.providerId,
-        modelId: row.model.modelId,
-        ...(includePriorities ? { priority: Number(row.priority) } : {}),
-        tasks: rowTasks(row, known),
-      }]
+  const models = draft.models.flatMap((row) => row.model
+    ? [{ providerId: row.model.providerId, modelId: row.model.modelId, tasks: rowTasks(row, known) }]
     : []);
   return { name: draft.name.trim(), models };
 }

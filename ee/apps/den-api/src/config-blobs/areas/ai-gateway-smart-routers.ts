@@ -2,10 +2,10 @@ import { and, asc, eq, inArray } from "@openwork-ee/den-db/drizzle"
 import { AutoRouterAccessTable, AutoRouterModelTable, AutoRouterModelTaskTable, AutoRouterTable, AutoRouterTaskTable, GatewayProviderTable } from "@openwork-ee/den-db/schema"
 import { denTypeIdPrefixes, isDenTypeId, normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import { configRefSchema, type ConfigApplyStep, type ConfigFieldChange } from "@openwork/types/den/config-blobs"
-import { AUTO_ROUTER_MAX_MODELS, AUTO_ROUTER_MAX_ROUTERS, AUTO_ROUTER_MAX_TASKS_PER_MODEL, AUTO_ROUTER_NAME_MAX_LENGTH, AUTO_ROUTER_TASK_MAX_LENGTH, autoRouterPrioritySchema, autoRouterWriteSchema, type AutoRouterAssignment, type AutoRouterModelWrite } from "@openwork/types/den/auto-router"
+import { AUTO_ROUTER_MAX_MODELS, AUTO_ROUTER_MAX_ROUTERS, AUTO_ROUTER_MAX_TASKS_PER_MODEL, AUTO_ROUTER_NAME_MAX_LENGTH, AUTO_ROUTER_TASK_MAX_LENGTH, autoRouterWriteSchema, type AutoRouterAssignment } from "@openwork/types/den/auto-router"
 import type { PermissionKey } from "@openwork/types/den/permissions"
 import { z } from "zod"
-import { checkAutoRouterAssignment, checkAutoRouterWrite, deleteAutoRouter, listAutoRouterOptions, readAutoRouterRouting, routerModelsWithPriorities, saveAutoRouter, saveAutoRouterAssignment } from "../../auto-router.js"
+import { checkAutoRouterAssignment, checkAutoRouterWrite, deleteAutoRouter, listAutoRouterOptions, readAutoRouterRouting, saveAutoRouter, saveAutoRouterAssignment } from "../../auto-router.js"
 import { gatewayManagementUnavailable } from "../../gateway-deployment.js"
 import { permissionDeniedMessage, type MemberPermissions } from "../../permissions/effective.js"
 import { resolvePermissionsForMember } from "../../permissions/resolve.js"
@@ -26,7 +26,6 @@ const routerSpecSchema = z.object({
   }).strict().default({ everyone: false, teams: [], members: [] }),
   models: z.array(z.object({
     provider: configRefSchema,
-    priority: autoRouterPrioritySchema.optional(),
     modelId: z.string().trim().min(1).max(255),
     tasks: z.array(z.string().trim().min(1).max(AUTO_ROUTER_TASK_MAX_LENGTH)).min(1).max(AUTO_ROUTER_MAX_TASKS_PER_MODEL),
   }).strict()).min(1).max(AUTO_ROUTER_MAX_MODELS),
@@ -72,12 +71,11 @@ async function readRouters(ctx: ConfigAreaContext, ids?: string[]): Promise<Conf
       })
       const spec: RouterSpec = {
         assignment: { everyone: grants.some((row) => row.orgWide), teams: audience.teams, members: audience.members },
-        models: routerModelsWithPriorities(models.filter((model) => model.autoRouterId === router.id)).map((model) => {
+        models: models.filter((model) => model.autoRouterId === router.id).map((model) => {
           const providerName = providerNames.get(model.gatewayProviderId)
           return {
             provider: { $ref: `${PROVIDERS_AREA}/${model.gatewayProviderId}`, ...(providerName ? { name: providerName } : {}) },
             modelId: model.modelId,
-            ...(model.priority !== undefined ? { priority: model.priority } : {}),
             tasks: links.filter((link) => link.modelId === model.id).map((link) => link.name),
           }
         }),
@@ -146,7 +144,7 @@ function itemError(error: unknown, done: ConfigApplyStep[], step?: ConfigApplySt
 }
 
 type ResolvedRouter = {
-  models: AutoRouterModelWrite[]
+  models: Array<{ providerId: string; modelId: string; tasks: string[] }>
   assignment: AutoRouterAssignment
 }
 
@@ -159,12 +157,7 @@ function resolvedRouter(spec: unknown): ResolvedRouter {
       if (!isJsonObject(model)) throw new ConfigApplyError("invalid_spec", `models[${index}] must be an object.`)
       const [providerId] = resolvedRefIds([model.provider], `models[${index}].provider`)
       const tasks = Array.isArray(model.tasks) ? model.tasks.filter((task): task is string => typeof task === "string") : []
-      return {
-        providerId: providerId ?? "",
-        modelId: typeof model.modelId === "string" ? model.modelId : "",
-        ...(typeof model.priority === "number" ? { priority: model.priority } : {}),
-        tasks,
-      }
+      return { providerId: providerId ?? "", modelId: typeof model.modelId === "string" ? model.modelId : "", tasks }
     }),
     assignment: {
       everyone: assignment.everyone === true,

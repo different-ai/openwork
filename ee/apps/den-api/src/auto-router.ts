@@ -122,11 +122,6 @@ export async function listAutoRouterOptions(organizationId: OrganizationId): Pro
   return options.sort((left, right) => left.providerName.localeCompare(right.providerName) || left.modelName.localeCompare(right.modelName))
 }
 
-export function routerModelsWithPriorities<T extends { position: number }>(ordered: T[]) {
-  const explicit = ordered[0]?.position > 0
-  return ordered.map((model) => ({ ...model, priority: explicit ? model.position : undefined }))
-}
-
 async function readRouters(database: Database, organizationId: OrganizationId): Promise<AutoRouter[]> {
   const routers = await database.select().from(AutoRouterTable).where(eq(AutoRouterTable.organizationId, organizationId))
   if (routers.length === 0) return []
@@ -151,9 +146,8 @@ async function readRouters(database: Database, organizationId: OrganizationId): 
           teamIds: grants.flatMap((grant) => grant.teamId ? [grant.teamId] : []),
           memberIds: grants.flatMap((grant) => grant.orgMembershipId ? [grant.orgMembershipId] : []),
         },
-        models: routerModelsWithPriorities(models.filter((model) => model.autoRouterId === router.id)).map((model) => ({
+        models: models.filter((model) => model.autoRouterId === router.id).map((model) => ({
           id: model.id,
-          priority: model.priority,
           providerId: model.gatewayProviderId,
           modelId: model.modelId,
           tasks: links.filter((link) => link.modelId === model.id).map((link) => link.name),
@@ -291,7 +285,7 @@ export async function saveAutoRouter(input: {
       organizationId: input.organizationId,
       gatewayProviderId: normalizeDenTypeId("inferenceProvider", model.providerId),
       modelId: model.modelId,
-      position: model.priority ?? position,
+      position,
     }))
     if (models.length > 0) await tx.insert(AutoRouterModelTable).values(models)
     const links = input.write.models.flatMap((model, index) => {

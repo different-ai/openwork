@@ -1,23 +1,26 @@
-# Smart Router model priorities
+# Smart Router model order
 
 In **AI Gateway → AI Providers**, select **Manage** next to a Smart Router.
-Edit the **Priority** beside each model. The best task match wins. If models
-tie, the eligible model with the lowest number wins. This order also determines
-which eligible model is first in line if routing is unavailable.
+The best task match wins. If models tie, the eligible model higher in the
+list wins. The first eligible model also handles fallback when routing is
+unavailable.
 
-Existing routers start at **10, 20, 30** in their saved order. Give each model
-a different whole number from 1 to 99,999.
+## Move a model
 
-- Enter **5** to move a model ahead of **10**.
-- Enter **15** to insert it between **10** and **20**. Larger gaps work too,
-  such as **1000**, **1001** and **2000**.
-- Choose **Renumber by 10** to restore gaps while keeping the priority order.
+- Drag the six-dot handle on the left. Release it at the line where you want
+  to place the model.
+- With a keyboard, Tab to the handle and press Space. Use the up or down
+  arrow to move, then Space to drop or Escape to cancel.
+- To move a model without dragging, select **Reorder**, use the up and down
+  buttons, then select **Done**.
 
-Press **Enter** or leave the list to see the new order. Each model keeps its
-provider and tasks. Select **Save changes** to keep the priorities, or
-**Continue** when creating a router.
+The model keeps its provider and tasks. Use **+** in the task field to
+choose or create tasks. The **×** at the far right removes the model.
 
-![Smart Router with three custom model priorities](./model-order.png)
+Select **Save changes** to keep the new order, or **Continue** when creating
+a router.
+
+![Smart Router with the summaries model first](./model-order.png)
 
 ## Rollout
 
@@ -28,6 +31,5 @@ provider and tasks. Select **Save changes** to keep the priorities, or
 | Default | Off |
 | Owner | @reachjalil |
 
-Turning the feature off hides priority fields. Existing routers retain their
-saved order. To undo a saved change, restore the previous order and save
-before turning the feature off.
+Turning the feature off hides the reorder controls. Existing routers keep
+their saved order.

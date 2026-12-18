@@ -45,10 +45,6 @@ import {
   membersWithoutAccess,
   mergeTasks,
   modelValue,
-  nextPriority,
-  priorityProblem,
-  renumberPriorities,
-  sortPriorities,
   reachedMemberIds,
   routerToDraft,
   sameModel,
@@ -58,6 +54,7 @@ import {
   type RouterModelDraft,
 } from "./auto-router-model";
 import { useAutoRouterOptions, useAutoRouters, useDeleteAutoRouter, useSaveAutoRouter, useSaveAutoRouterAssignment } from "./auto-router-data";
+import { OrderedModelRow, routerColumns, useRouterOrder, type RouterOrder } from "./auto-router-order";
 import { AutoRouterSetupDialog } from "./auto-router-setup-dialog";
 import { ConfirmDialog } from "./item-list";
 import { providerIconSlug } from "./library-models";
@@ -115,7 +112,7 @@ function AccessGapChip({ sentence }: { sentence: string }) {
   );
 }
 
-function ModelRowEditor({ row, index, options, takenValues, taskOptions, reached, directory, disabled, modelCount, showPriority, priorityError, onChange, onRemove, onTasksCreated }: {
+function ModelRowEditor({ row, index, options, takenValues, taskOptions, reached, directory, disabled, order, modelCount, onChange, onRemove, onTasksCreated }: {
   row: RouterModelDraft;
   index: number;
   options: readonly AutoRouterModelOption[];
@@ -124,9 +121,8 @@ function ModelRowEditor({ row, index, options, takenValues, taskOptions, reached
   reached: readonly string[];
   directory: RouterDirectory;
   disabled: boolean;
+  order?: RouterOrder;
   modelCount: number;
-  showPriority: boolean;
-  priorityError: string | null;
   onChange: (next: RouterModelDraft) => void;
   onRemove: () => void;
   onTasksCreated: (tasks: string[]) => void;
@@ -145,84 +141,84 @@ function ModelRowEditor({ row, index, options, takenValues, taskOptions, reached
     comboboxOptions.unshift({ value: modelValue(row.model), label: row.model.modelId, description: "No longer in the AI Gateway" });
   }
   const gap = option ? membersWithoutAccess(option.access, reached, directory) : [];
-  const priorityErrorId = useId();
   const label = option?.modelName ?? row.model?.modelId ?? `Model ${index + 1}`;
+
+  const picker = (
+    <DenCombobox
+      ariaLabel={`Model ${index + 1}`}
+      value={row.model ? modelValue(row.model) : ""}
+      options={comboboxOptions}
+      onChange={(value) => {
+        const next = options.find((entry) => modelValue(entry) === value);
+        if (next) onChange({ ...row, model: { providerId: next.providerId, modelId: next.modelId } });
+      }}
+      disabled={disabled}
+      placeholder="Choose a model"
+      searchPlaceholder="Search models"
+      emptyLabel="No models match"
+    />
+  );
+  const tasks = (
+    <DenChipsCombobox
+      ariaLabel={`Tasks for ${label}`}
+      addLabel={order ? `Add task for ${label}` : undefined}
+      value={row.tasks}
+      options={taskOptions}
+      query={row.pending}
+      onQueryChange={(pending) => onChange({ ...row, pending })}
+      onChange={(tasks) => {
+        const created = tasks.filter((task) => !taskOptions.some((known) => autoRouterTaskKey(known) === autoRouterTaskKey(task)));
+        if (created.length > 0) onTasksCreated(created);
+        onChange({ ...row, tasks, pending: "" });
+      }}
+      toKey={autoRouterTaskKey}
+      normalize={normalizeAutoRouterTaskName}
+      maxItems={AUTO_ROUTER_MAX_TASKS_PER_MODEL}
+      maxLength={AUTO_ROUTER_TASK_MAX_LENGTH}
+      placeholder="Code review, quick questions"
+      emptyLabel="Type a task and press Enter to add it."
+      limitLabel={`Up to ${AUTO_ROUTER_MAX_TASKS_PER_MODEL} tasks per model`}
+      disabled={disabled}
+    />
+  );
+  const remove = (
+    <DenButton
+      variant="ghost"
+      size="xs"
+      className={order ? "col-start-3 row-start-1 w-8 px-0! @2xl:col-start-4" : undefined}
+      icon={X}
+      aria-label={`Remove ${label}`}
+      disabled={disabled || modelCount === 1}
+      onClick={onRemove}
+    />
+  );
+  const warning = gap.length > 0 ? <AccessGapChip sentence={accessGapSentence(gap, directory)} />
+    : row.model && !option ? <span className="shrink-0 text-[12px] text-gray-500">No longer in the AI Gateway</span> : null;
+
+  if (order) {
+    return (
+      <OrderedModelRow order={order} rowKey={row.key} label={label} index={index} count={modelCount} disabled={disabled}>
+        <div className="min-w-0">{picker}</div>
+        <div className="col-span-full min-w-0 @2xl:col-span-1 @2xl:col-start-3 @2xl:row-start-1">
+          <span className="mb-1 block text-xs font-medium text-gray-500 @2xl:hidden" aria-hidden="true">Tasks</span>
+          {tasks}
+        </div>
+        {remove}
+        {warning ? <div className="col-span-full @2xl:col-start-2">{warning}</div> : null}
+      </OrderedModelRow>
+    );
+  }
 
   return (
     <li data-testid="auto-router-model-row" className="flex flex-col gap-2 py-3 first:pt-0 last:pb-0">
       <div className="flex items-center gap-2">
-        {showPriority ? (
-          <div className="w-20 shrink-0">
-            <DenInput
-              aria-label={`Priority for ${label}${option ? ` from ${option.providerName}` : ""}`}
-              aria-invalid={!!priorityError}
-              aria-describedby={priorityError ? priorityErrorId : undefined}
-              data-testid={`auto-router-priority-${index + 1}`}
-              className="px-3! tabular-nums aria-invalid:border-red-400"
-              inputMode="numeric"
-              value={row.priority}
-              disabled={disabled}
-              onChange={(event) => onChange({ ...row, priority: event.target.value })}
-              onKeyDown={(event) => {
-                if (event.key === "Enter") {
-                  event.preventDefault();
-                  event.currentTarget.blur();
-                }
-              }}
-            />
-          </div>
-        ) : null}
-        <div className="min-w-0 flex-1">
-          <DenCombobox
-            ariaLabel={`Model ${index + 1}`}
-            value={row.model ? modelValue(row.model) : ""}
-            options={comboboxOptions}
-            onChange={(value) => {
-              const next = options.find((entry) => modelValue(entry) === value);
-              if (next) onChange({ ...row, model: { providerId: next.providerId, modelId: next.modelId } });
-            }}
-            disabled={disabled}
-            placeholder="Choose a model"
-            searchPlaceholder="Search models"
-            emptyLabel="No models match"
-          />
-        </div>
-        {gap.length > 0 ? <AccessGapChip sentence={accessGapSentence(gap, directory)} /> : null}
-        {row.model && !option ? <span className="shrink-0 text-[12px] text-gray-500">No longer in the AI Gateway</span> : null}
-        <DenButton
-          variant="ghost"
-          size="xs"
-          icon={X}
-          aria-label={`Remove ${label}`}
-          disabled={disabled || modelCount === 1}
-          onClick={onRemove}
-        />
+        <div className="min-w-0 flex-1">{picker}</div>
+        {warning}
+        {remove}
       </div>
-      {priorityError ? <p id={priorityErrorId} className="text-xs text-red-600">{priorityError}</p> : null}
       <div className="flex items-start gap-3">
-        <span className={`${showPriority ? "w-[76px]" : "w-12"} shrink-0 pt-3 text-[13px] text-gray-500`} aria-hidden="true">Tasks</span>
-        <div className="min-w-0 flex-1">
-          <DenChipsCombobox
-            ariaLabel={`Tasks for ${label}`}
-            value={row.tasks}
-            options={taskOptions}
-            query={row.pending}
-            onQueryChange={(pending) => onChange({ ...row, pending })}
-            onChange={(tasks) => {
-              const created = tasks.filter((task) => !taskOptions.some((known) => autoRouterTaskKey(known) === autoRouterTaskKey(task)));
-              if (created.length > 0) onTasksCreated(created);
-              onChange({ ...row, tasks, pending: "" });
-            }}
-            toKey={autoRouterTaskKey}
-            normalize={normalizeAutoRouterTaskName}
-            maxItems={AUTO_ROUTER_MAX_TASKS_PER_MODEL}
-            maxLength={AUTO_ROUTER_TASK_MAX_LENGTH}
-            placeholder="Code review, quick questions"
-            emptyLabel="Type a task and press Enter to add it."
-            limitLabel={`Up to ${AUTO_ROUTER_MAX_TASKS_PER_MODEL} tasks per model`}
-            disabled={disabled}
-          />
-        </div>
+        <span className="w-12 shrink-0 pt-3 text-[13px] text-gray-500" aria-hidden="true">Tasks</span>
+        <div className="min-w-0 flex-1">{tasks}</div>
       </div>
     </li>
   );
@@ -240,7 +236,8 @@ function DetailsCards({ draft, setDraft, options, optionsPending, optionsError, 
   disabled: boolean;
 }) {
   const { orgContext } = useOrgDashboard();
-  const showPriority = orgFeatureEnabled(orgContext, "smartRouterModelOrder");
+  const reorder = orgFeatureEnabled(orgContext, "smartRouterModelOrder");
+  const order = useRouterOrder(draft, setDraft);
   const nameId = useId();
   const nextKey = useRef(0);
   const [sessionTasks, setSessionTasks] = useState<string[]>([]);
@@ -269,27 +266,31 @@ function DetailsCards({ draft, setDraft, options, optionsPending, optionsError, 
         />
       </section>
 
-      <section className={`${CARD} mt-3`} aria-labelledby={`${nameId}-models`}>
-        <div className="flex items-baseline justify-between gap-3">
-          <h2 id={`${nameId}-models`} className={CARD_TITLE}>Models and tasks</h2>
-          {showPriority ? (
-            <DenButton
-              variant="ghost"
-              size="inline"
-              data-testid="auto-router-renumber"
-              disabled={disabled || optionsPending}
-              title="Set priorities to 10, 20, 30… in priority order"
-              onClick={() => setDraft(renumberPriorities)}
-            >
-              Renumber by 10
-            </DenButton>
+      <section className={`${CARD} mt-3 ${reorder ? "@container" : ""}`} aria-labelledby={`${nameId}-models`}>
+        <div className="flex items-center justify-between gap-3">
+          <h2 id={`${nameId}-models`} className={reorder ? "text-base font-semibold text-gray-900" : CARD_TITLE}>Models and tasks</h2>
+          {reorder ? (
+            !disabled && draft.models.length > 1 ? (
+              <DenButton variant="ghost" size="inline" data-testid="auto-router-reorder" aria-pressed={order.buttons} onClick={order.toggle}>
+                {order.buttons ? "Done" : "Reorder"}
+              </DenButton>
+            ) : null
           ) : <span className="text-[12px] text-gray-500">If tasks tie, the first model answers.</span>}
         </div>
-        <p className="mt-1 text-[12px] text-gray-500">
-          {showPriority
-            ? "The best task match wins. For ties, lower numbers go first. Use 15 to place a model between 10 and 20."
+        <p className={`mt-1 ${reorder ? "text-[13px]" : "text-[12px]"} text-gray-500`}>
+          {reorder ? "The best task match wins. If models tie, the one higher in the list wins."
             : "Each prompt goes to the model whose tasks fit it best. A task can be on more than one model."}
         </p>
+        {reorder ? (
+          <>
+            <span id={order.help} className="sr-only">Press Space to pick up or drop, arrow keys to move, and Escape to cancel.</span>
+            <span className="sr-only" role="status">{order.announcement}</span>
+            <div aria-hidden="true" className={`${routerColumns(order.buttons)} mt-5 text-[13px] font-semibold text-gray-600`}>
+              <span className="col-start-2">Model</span>
+              <span className="hidden @2xl:block">Tasks</span>
+            </div>
+          </>
+        ) : null}
         {optionsError ? <div className="mt-3">{optionsError}</div> : null}
         {optionsPending ? (
           <div className="mt-3 flex flex-col gap-2" aria-hidden="true">
@@ -297,57 +298,36 @@ function DetailsCards({ draft, setDraft, options, optionsPending, optionsError, 
             <DenSkeleton className="h-[42px] w-full" />
           </div>
         ) : (
-          <>
-            {showPriority ? (
-              <div aria-hidden="true" className="mt-4 flex gap-2 text-xs font-medium text-gray-500">
-                <span className="w-20">Priority</span>
-                <span>Model</span>
-              </div>
-            ) : null}
-            <ol
-              aria-label="Models"
-              className={`${showPriority ? "mt-2" : "mt-3"} divide-y divide-gray-100`}
-              onBlur={(event) => {
-                if (showPriority && !event.currentTarget.contains(event.relatedTarget)) setDraft(sortPriorities);
-              }}
-            >
-              {draft.models.map((row, index) => (
-                <ModelRowEditor
-                  key={row.key}
-                  row={row}
-                  index={index}
-                  options={options}
-                  takenValues={new Set(draft.models.flatMap((other) => (other.key !== row.key && other.model ? [modelValue(other.model)] : [])))}
-                  taskOptions={taskOptions}
-                  reached={reached}
-                  directory={directory}
-                  disabled={disabled}
-                  modelCount={draft.models.length}
-                  showPriority={showPriority}
-                  priorityError={showPriority ? priorityProblem(draft.models, row) : null}
-                  onChange={(next) => setDraft((current) => ({ ...current, models: current.models.map((entry) => (entry.key === row.key ? next : entry)) }))}
-                  onRemove={() => setDraft((current) => ({ ...current, models: current.models.filter((entry) => entry.key !== row.key) }))}
-                  onTasksCreated={(created) => setSessionTasks((current) => mergeTasks(current, created))}
-                />
-              ))}
-            </ol>
-          </>
+          <ol ref={order.list} aria-label="Models" className={reorder ? "mt-3 space-y-3.5" : "mt-3 divide-y divide-gray-100"}>
+            {(reorder ? order.models : draft.models).map((row, index) => (
+              <ModelRowEditor
+                key={row.key}
+                row={row}
+                index={index}
+                options={options}
+                takenValues={new Set(draft.models.flatMap((other) => (other.key !== row.key && other.model ? [modelValue(other.model)] : [])))}
+                taskOptions={taskOptions}
+                reached={reached}
+                directory={directory}
+                disabled={disabled}
+                order={reorder ? order : undefined}
+                modelCount={draft.models.length}
+                onChange={(next) => setDraft((current) => ({ ...current, models: current.models.map((entry) => (entry.key === row.key ? next : entry)) }))}
+                onRemove={() => setDraft((current) => ({ ...current, models: current.models.filter((entry) => entry.key !== row.key) }))}
+                onTasksCreated={(created) => setSessionTasks((current) => mergeTasks(current, created))}
+              />
+            ))}
+          </ol>
         )}
         <DenButton
-          className="mt-3"
+          className={reorder ? "mt-3.5" : "mt-3"}
           variant="secondary"
           size="sm"
           icon={Plus}
           data-testid="auto-router-add-model"
           disabled={disabled || optionsPending || atLimit || allTaken}
           title={atLimit ? `Up to ${AUTO_ROUTER_MAX_MODELS} models` : allTaken ? "Every AI Gateway model is in this router" : undefined}
-          onClick={() => {
-            const key = `added-${nextKey.current++}`;
-            setDraft((current) => {
-              const rows = !showPriority && !nextPriority(current.models) ? renumberPriorities(current).models : current.models;
-              return { ...current, models: [...rows, { key, model: null, tasks: [], pending: "", priority: nextPriority(rows) }] };
-            });
-          }}
+          onClick={() => setDraft((current) => ({ ...current, models: [...current.models, { key: `added-${nextKey.current++}`, model: null, tasks: [], pending: "" }] }))}
         >
           Add model
         </DenButton>
@@ -474,8 +454,6 @@ export function AutoRouterScreen({ routerId, step }: { routerId?: string; step?:
   const missingKey = list?.routing === "missing_key";
   const busy = saveDetails.isPending || saveAssignment.isPending || remove.isPending;
   const locked = !canEdit || missingKey;
-  const includePriorities = orgFeatureEnabled(orgContext, "smartRouterModelOrder") || router?.models[0]?.priority !== undefined;
-  const invalidPriority = draft.models.some((row) => priorityProblem(draft.models, row));
   const providersRoute = getAiGatewayProvidersRoute(orgSlug);
   const optionsError = options.isError ? (
     <DenNotice
@@ -538,7 +516,7 @@ export function AutoRouterScreen({ routerId, step }: { routerId?: string; step?:
     setError(null);
     const known = list?.tasks ?? [];
     const problem = draftProblem(draft, known);
-    const input = draftToWrite(draft, known, includePriorities);
+    const input = draftToWrite(draft, known);
     if (problem || !input) { setError(problem ?? "Check the Smart Router and try again."); return; }
     try {
       const result = await saveDetails.mutateAsync({ routerId: null, input });
@@ -563,7 +541,7 @@ export function AutoRouterScreen({ routerId, step }: { routerId?: string; step?:
     setError(null);
     const known = list?.tasks ?? [];
     const problem = draftProblem(draft, known);
-    const input = draftToWrite(draft, known, includePriorities);
+    const input = draftToWrite(draft, known);
     if (problem || !input) { setError(problem ?? "Check the Smart Router and try again."); return; }
     try {
       await saveDetails.mutateAsync({ routerId: target.id, input });
@@ -599,7 +577,7 @@ export function AutoRouterScreen({ routerId, step }: { routerId?: string; step?:
         />
         <DenStickyActionBar summary={<span>Step 1 of 2 · {draft.models.length === 1 ? "1 model" : `${draft.models.length} models`}</span>}>
           <Link href={providersRoute} className={buttonVariants({ variant: "secondary" })}>Cancel</Link>
-          <DenButton data-testid="auto-router-save" loading={saveDetails.isPending} disabled={locked || invalidPriority} onClick={() => void createRouter()}>Continue</DenButton>
+          <DenButton data-testid="auto-router-save" loading={saveDetails.isPending} disabled={locked} onClick={() => void createRouter()}>Continue</DenButton>
         </DenStickyActionBar>
         {setupDialog}
       </div>
@@ -655,7 +633,7 @@ export function AutoRouterScreen({ routerId, step }: { routerId?: string; step?:
         ) : (
           <Link href={providersRoute} className={buttonVariants({ variant: "secondary" })}>Back</Link>
         )}
-        <DenButton data-testid="auto-router-save" loading={saveDetails.isPending || saveAssignment.isPending} disabled={locked || invalidPriority} onClick={() => void saveAll(router)}>Save changes</DenButton>
+        <DenButton data-testid="auto-router-save" loading={saveDetails.isPending || saveAssignment.isPending} disabled={locked} onClick={() => void saveAll(router)}>Save changes</DenButton>
       </DenStickyActionBar>
       <ConfirmDialog
         destructive

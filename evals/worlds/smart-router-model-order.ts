@@ -40,7 +40,18 @@ export async function smartRouterModelOrderWorld(seed: Seed) {
     if (!assigned.response.ok) throw new Error(`Router assignment failed (HTTP ${assigned.response.status}).`);
     const startPath = `/dashboard/ai-gateway/smart-routers/${routerId}`;
     const web = await seed.web({ den, signedInAs: den.admin, startPath, headless: true, viewport: { width: 1280, height: 960 } });
-    return { den, web, rows, routerId, async [Symbol.asyncDispose]() { await stack.disposeAsync(); } };
+    async function dragHandle(x: number, from: number, to: number) {
+      const mouse = (type: string, y: number) => web.client.send("Input.dispatchMouseEvent", {
+        type, x, y, button: "left", buttons: type === "mouseReleased" ? 0 : 1, clickCount: 1,
+      });
+      await mouse("mousePressed", from);
+      try {
+        for (let step = 1; step <= 8; step++) await mouse("mouseMoved", from + (to - from) * step / 8);
+      } finally {
+        await mouse("mouseReleased", to);
+      }
+    }
+    return { den, web, rows, routerId, dragHandle, async [Symbol.asyncDispose]() { await stack.disposeAsync(); } };
   } catch (error) {
     await stack.disposeAsync();
     throw error;

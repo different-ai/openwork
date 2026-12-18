@@ -1,8 +1,8 @@
 import { defineFeature } from "@openwork/features/define"
 
 export default defineFeature({
-  label: "Smart Router model priorities",
-  description: "Let admins set model priorities in a Smart Router. Lower numbers win ties.",
+  label: "Smart Router model order",
+  description: "Let admins reorder models in a Smart Router to decide which model wins a tie.",
   category: "models",
   added: "2026-12-17",
   since: "2026-12",
