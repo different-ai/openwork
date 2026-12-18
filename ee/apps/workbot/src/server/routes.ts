@@ -73,7 +73,8 @@ const tooLong = (error: z.ZodError) => error.issues.some((issue) => issue.path[0
 const uploadQuerySchema = z.object({ name: z.string().trim().min(1).max(255), timeZone: z.string().max(64).optional() })
 const threadQuerySchema = z.object({ turns: z.coerce.number().int().min(1).max(200).optional() })
 const INLINE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"])
-const EVENTS_MAX_MS = 170_000
+const SOCKET_MAX_MS = 170_000
+const HTTP_EVENTS_MAX_MS = 110_000
 const KEEP_ALIVE_MS = 15_000
 const SOCKET_MIN_MS = 10_000
 const SOCKET_REST_MS = 60_000
@@ -846,7 +847,7 @@ export function registerWorkbotRoutes(app: Hono<AppEnv>, input: { config: Config
     c.header("X-Accel-Buffering", "no")
     return streamSSE(c, async (stream) => {
       stream.onAbort(() => upstream.abort())
-      const deadline = setTimeout(() => upstream.abort(), EVENTS_MAX_MS)
+      const deadline = setTimeout(() => upstream.abort(), SOCKET_MAX_MS)
       const keepAlive = setInterval(() => void stream.write(": keep-alive\n\n").catch(() => undefined), KEEP_ALIVE_MS)
       try {
         await stream.writeSSE({ event: "ready", data: "{}" })
@@ -895,7 +896,7 @@ export function registerWorkbotRoutes(app: Hono<AppEnv>, input: { config: Config
     c.header("X-Accel-Buffering", "no")
     return streamSSE(c, async (stream) => {
       stream.onAbort(() => upstream.abort())
-      const deadline = setTimeout(() => upstream.abort(), EVENTS_MAX_MS)
+      const deadline = setTimeout(() => upstream.abort(), HTTP_EVENTS_MAX_MS)
       const reader = body.pipeThrough(new TextDecoderStream()).getReader()
       let buffer = ""
       try {

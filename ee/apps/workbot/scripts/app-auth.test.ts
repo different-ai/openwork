@@ -311,19 +311,51 @@ test("only an HTTPS Workbot has a phone return address, and only a configured on
   assert.match(await page.text(), /Open the OpenWork app/)
 })
 
-test("the phone app works only where its feature is on; /me still answers so the app can say so", async () => {
-  const routes = (who: DenSession, fromApp: boolean) => {
-    const den = createDen({ apiUrl: config.denApiUrl, publicUrl: config.publicUrl })
-    const app = new Hono<AppEnv>()
-    registerWorkbotRoutes(app, {
-      config, den, sameOrigin: createAuth({ config, den }).sameOrigin,
-      member: async (c, next) => {
-        c.set("member", { session: { id: "session_test", userId: who.user.id, organizationId: who.organization.id, tokens: { accessToken: "fixture-token", refreshToken: null, expiresAt: Date.now() + 60_000 }, createdAt: Date.now() }, accessToken: "fixture-token", den: who, app: fromApp })
-        await next()
+const routes = (who: DenSession, fromApp: boolean) => {
+  const den = createDen({ apiUrl: config.denApiUrl, publicUrl: config.publicUrl })
+  const app = new Hono<AppEnv>()
+  registerWorkbotRoutes(app, {
+    config, den, sameOrigin: createAuth({ config, den }).sameOrigin,
+    member: async (c, next) => {
+      c.set("member", { session: { id: "session_test", userId: who.user.id, organizationId: who.organization.id, tokens: { accessToken: "fixture-token", refreshToken: null, expiresAt: Date.now() + 60_000 }, createdAt: Date.now() }, accessToken: "fixture-token", den: who, app: fromApp })
+      await next()
+    },
+  })
+  return app
+}
+
+test("the HTTP event relay ends cleanly before a two-minute upstream disconnect and opens again", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  const signals: AbortSignal[] = []
+  t.mock.method(globalThis, "fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    const path = new URL(input instanceof Request ? input.url : input).pathname
+    if (path === "/v1/sessions") return Response.json({ sessions: [] })
+    assert.match(path, /^\/v1\/sessions\/[^/]+\/events$/)
+    const signal = init?.signal
+    assert.ok(signal)
+    signals.push(signal)
+    return new Response(new ReadableStream({
+      start(controller) {
+        signal.addEventListener("abort", () => controller.error(signal.reason), { once: true })
       },
-    })
-    return app
+    }), { headers: { "Content-Type": "text/event-stream" } })
+  })
+  const app = routes(person({ stepTurns: false }), false)
+  for (let i = 0; i < 2; i++) {
+    const response = await app.request(`${PUBLIC}/v1/workbot/events`)
+    assert.equal(response.status, 200)
+    assert.ok(response.body)
+    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
+    assert.match((await reader.read()).value ?? "", /event: ready/)
+    t.mock.timers.tick(100_000)
+    assert.equal(signals[i].aborted, false)
+    t.mock.timers.tick(15_000)
+    assert.equal(signals[i].aborted, true)
+    assert.equal((await reader.read()).done, true)
   }
+})
+
+test("the phone app works only where its feature is on; /me still answers so the app can say so", async () => {
   const mobileOf = async (app: Hono<AppEnv>) => {
     const response = await app.request(`${PUBLIC}/v1/workbot/me`)
     assert.equal(response.status, 200)
