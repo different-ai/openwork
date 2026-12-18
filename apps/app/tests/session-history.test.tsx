@@ -1752,6 +1752,7 @@ describe("opening a thread", () => {
     await paint();
     expect(view.reads).toHaveLength(1);
     expect(view.host.querySelector("[data-thread-loading]")).toBeNull();
+    expect(view.host.querySelector("[data-thread-skeleton]")).toBeNull();
     expect(view.host.querySelector("[data-thread-placeholder]")?.getAttribute("style")).toBe(geometry);
     const retry = view.host.querySelector("button");
     expect(retry?.type).toBe("button");
@@ -2181,6 +2182,23 @@ describe("opening a thread", () => {
     expect("snapshot" in outcome ? outcome.snapshot.session.title : outcome.error).toBe("Complete history for the send");
   });
 
+  test("switching shows a silent message skeleton immediately without carrying over the previous conversation", async () => {
+    const view = fixture();
+    await view.render();
+    await view.resolve(0, snapshot("a", "Previous conversation", ["private message"]));
+    expect(view.host.textContent).toContain("Previous conversation");
+    await view.render("b");
+    const skeleton = view.host.querySelector("[data-thread-scroll] [data-thread-skeleton]");
+    expect(skeleton).not.toBeNull();
+    expect(skeleton?.closest('[aria-hidden="true"]')).not.toBeNull();
+    expect(skeleton?.textContent).toBe("");
+    expect(view.host.textContent).not.toContain("Previous conversation");
+    expect(view.host.querySelector("[data-message-id], [data-thread-loading-visual]")).toBeNull();
+    await view.resolve(1, snapshot("b", "Destination conversation", ["first message"]));
+    expect(view.host.textContent).toContain("Destination conversation");
+    expect(view.host.querySelector("[data-thread-skeleton], [data-thread-loading-visual]")).toBeNull();
+  });
+
   test("announces immediately, reveals fast content without a spinner, and stages the uncapped read", async () => {
     const view = fixture();
     await view.render();
@@ -2279,6 +2297,7 @@ describe("opening a thread", () => {
     await view.render();
     expect(view.reads[0].window).toEqual({ messageIds: ["before", "reading", "after"] });
     expect(view.host.querySelector('[data-thread-loading]')?.getAttribute("style")).toContain("3968px");
+    expect(view.host.querySelector("[data-thread-skeleton]")?.closest(".sticky")).toBeTruthy();
     await act(async () => { jest.advanceTimersByTime(149); });
     expect(view.host.querySelector('[data-thread-loading-visual]')).toBeNull();
     await act(async () => { jest.advanceTimersByTime(1); });

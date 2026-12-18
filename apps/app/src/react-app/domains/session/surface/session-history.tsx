@@ -2,6 +2,7 @@ import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, use
 import { CancelledError, hashKey, QueryObserver, queryOptions, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { LoaderCircle } from "lucide-react";
 import { TaskRecovery } from "@/components/chat/task-recovery";
+import { Skeleton } from "@/components/ui/skeleton";
 import type { UIMessage } from "ai";
 import { applyHistorySourceChanges, mergeHistoryWindow, projectHistoryRead, reconcileHistoryRead, type LatestSessionHistory } from "./session-render-state";
 import { snapshotToUIMessages } from "../sync/usechat-adapter";
@@ -645,21 +646,28 @@ export function useOpeningSessionHistory(input: OpeningHistoryInput & {
   };
 }
 
-export function SessionHistoryLoading({ saved = { mode: "stickyBottom", topClippedMessageId: null }, failed = false, label = "Loading conversation" }: { saved?: SessionScrollState; failed?: boolean; label?: string }) {
+export function SessionHistoryLoading({ saved, failed = false, label = "Loading conversation" }: { saved?: SessionScrollState; failed?: boolean; label?: string }) {
   const [visible, setVisible] = useState(false);
   useEffect(() => {
     const timer = setTimeout(() => setVisible(true), 150);
     return () => clearTimeout(timer);
   }, []);
-  const height = Math.max(200, (saved.geometry?.scrollHeight ?? 232) - 32);
-  const top = saved.mode === "manual" ? Math.min(saved.scrollTop + 64, height - 120) : Math.max(64, height - 200);
+  const height = Math.max(200, (saved?.geometry?.scrollHeight ?? 232) - 32);
   if (failed) return <div data-thread-placeholder style={{ minHeight: height }} />;
   return <div data-thread-loading role="status" aria-live="polite" aria-label={label} style={{ minHeight: height }}>
     <span className="sr-only">{label}</span>
-    {visible ? <div aria-hidden="true" data-thread-loading-visual className="flex items-center justify-center gap-2 text-sm text-dls-secondary" style={{ paddingTop: Math.max(32, top) }}>
-      <LoaderCircle aria-hidden="true" className="size-4 motion-safe:animate-spin" />
-      <span>{saved.mode === "manual" ? "Returning to your reading position…" : "Loading latest messages…"}</span>
-    </div> : null}
+    <div aria-hidden="true" className={saved ? "pointer-events-none sticky top-4" : "pt-16"}>
+      {saved ? <div className="space-y-3 pt-2 pb-6">
+        <Skeleton data-thread-skeleton className="ml-auto mb-6 h-10 w-2/5 animate-none rounded-3xl" />
+        <Skeleton className="h-3 w-5/6 animate-none rounded-full" />
+        <Skeleton className="h-3 w-3/4 animate-none rounded-full" />
+        <Skeleton className="h-3 w-1/2 animate-none rounded-full" />
+      </div> : null}
+      {visible ? <div data-thread-loading-visual className="flex items-center justify-center gap-2 text-sm text-dls-secondary">
+        <LoaderCircle aria-hidden="true" className="size-4 motion-safe:animate-spin" />
+        <span>{saved?.mode === "manual" ? "Returning to your reading position…" : "Loading latest messages…"}</span>
+      </div> : null}
+    </div>
   </div>;
 }
 
