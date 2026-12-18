@@ -10,7 +10,10 @@ RUN gunzip /workerd.gz && chmod 755 /workerd && mv /workerd /usr/local/bin/worke
 FROM node:24.24.0-bookworm-slim
 COPY --from=runtime /usr/local/bin/workerd /usr/local/bin/workerd
 
-RUN corepack enable
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends ca-certificates \
+  && rm -rf /var/lib/apt/lists/* \
+  && corepack enable
 
 WORKDIR /app
 
