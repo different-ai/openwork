@@ -115,6 +115,20 @@ async function run() {
   await capture("beta", b.tabId, "panel hidden without switching");
   await ui('endTurn("beta")');
   assert.equal((await ui("state()")).backgroundWindowCount, 0);
+
+  // A person's page size survives the turn without keeping an idle page painting.
+  await ui('show("beta")');
+  assert.equal(await ui(`size(${JSON.stringify(b.tabId)}, "tablet")`), true);
+  await ui("hide()");
+  assert.equal((await ui("state()")).backgroundWindowCount, 0);
+  const tablet = await task("beta", "observe", { tabId: b.tabId, includeImage: true });
+  assert.deepEqual(tablet.viewport, { width: 820, height: 1180 });
+  assert.ok(tablet.image.data.length);
+  assert.equal((await ui("state()")).backgroundWindowCount, 1);
+  await ui('endTurn("beta")');
+  const idle = await ui("state()");
+  assert.equal(idle.backgroundWindowCount, 0);
+  assert.equal(idle.tabs[0].agentViewport.key, "tablet");
   await ui('closeSession("beta")');
   assert.deepEqual((await ui("state()")).tabs, []);
   panel.destroy();

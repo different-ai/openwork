@@ -1090,6 +1090,8 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
       domReady: false, emulation: Promise.resolve(),
       // Set from render-process-gone until the next document is ready.
       rendererGone: false,
+      // A person can keep a fixed page size even when no task needs the page to paint.
+      agentTurn: false,
       // AGENT_VIEWPORTS key while the agent controls the tab, the size it was
       // locked at, and the scale its emulation currently draws at inside the
       // panel (1 when not scaled).
@@ -1511,23 +1513,27 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
    * picked; resolves once it is applied. A failed emulation leaves the page at
    * the panel's size rather than failing the agent's operation.
    */
-  function lockAgentViewport(tab) {
+  function lockAgentViewport(tab, { forAgent = true } = {}) {
+    if (forAgent) tab.agentTurn = true;
     const key = tab.pageSize?.key ?? DEFAULT_PAGE_SIZE;
-    if (tab.agentViewport !== key) {
+    const resized = tab.agentViewport !== key;
+    const bounds = browserTabVisible(tab.tabId) ? lastBrowserBounds : null;
+    if (resized) {
       tab.agentViewport = key;
       // `panel` keeps the page's current size, so taking the tab rescales
       // nothing. A page off screen takes the panel's size when it is shown.
-      const bounds = browserTabVisible(tab.tabId) ? lastBrowserBounds : null;
       tab.agentViewportSize = lockedAgentViewport(key, bounds);
       tab.agentViewportAwaitsPanel = Boolean(tab.agentViewportSize.fitsPanel && !bounds);
+    }
+    if (tab.agentTurn && !bounds && !tab.background) enterBackgroundMode(tab);
+    else if (resized) {
       if (tab.background) enterBackgroundSize(tab);
-      else if (!bounds) enterBackgroundMode(tab);
       else {
         placeOnScreenView(tab);
         emulateAgentViewport(tab);
       }
-      sendBrowserState();
     }
+    if (resized) sendBrowserState();
     return tab.emulation.catch(() => {});
   }
 
@@ -1540,7 +1546,7 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
   async function setTabPageSize(tab, key, by) {
     const wasMobile = Boolean(tab.agentViewportSize?.mobile);
     tab.pageSize = key === DEFAULT_PAGE_SIZE ? null : { key, by };
-    if (tab.pageSize) await lockAgentViewport(tab);
+    if (tab.pageSize) await lockAgentViewport(tab, { forAgent: by === "agent" });
     else releaseAgentViewport(tab, { keepPersonSize: false });
     const contents = tab.view.webContents;
     if (by === "person" && wasMobile !== Boolean(tab.agentViewportSize?.mobile) && !contents.isDestroyed() && contents.getURL()) contents.reload();
@@ -1551,6 +1557,11 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
    * person takes over. A size the person picked for the tab stays.
    */
   function releaseAgentViewport(tab, { keepPersonSize = true } = {}) {
+    tab.agentTurn = false;
+    if (tab.background && registry.surfacingFor(tab.tabId) === "foreground") {
+      exitBackgroundMode(tab);
+      releaseEmptyBackgroundWindow();
+    }
     if (keepPersonSize && tab.pageSize?.by === "person") return;
     const wasMobile = Boolean(tab.agentViewportSize?.mobile);
     tab.pageSize = null;
@@ -1559,10 +1570,6 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
     tab.agentViewportSize = null;
     tab.agentViewportAwaitsPanel = false;
     tab.viewportScale = 1;
-    if (tab.background && registry.surfacingFor(tab.tabId) === "foreground") {
-      exitBackgroundMode(tab);
-      releaseEmptyBackgroundWindow();
-    }
     if (tab.background) enterBackgroundSize(tab);
     else if (!tab.view.webContents.isDestroyed()) {
       placeOnScreenView(tab);
@@ -1780,7 +1787,7 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
   function placeOffscreenBrowserViews(keepView = null) {
     for (const tab of browserTabs.values()) {
       if (tab.view === keepView) continue;
-      if (tab.agentViewport || registry.surfacingFor(tab.tabId) === "background") enterBackgroundMode(tab);
+      if (tab.agentTurn || registry.surfacingFor(tab.tabId) === "background") enterBackgroundMode(tab);
       else if (tab.background) exitBackgroundMode(tab);
       else detachBrowserView(tab.view);
     }

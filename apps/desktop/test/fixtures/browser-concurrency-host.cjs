@@ -5,6 +5,7 @@ contextBridge.exposeInMainWorld("browser", {
   show: (id) => ipcRenderer.invoke("openwork:browser:show", { x: 40, y: 40, width: 540, height: 400 }, id),
   hide: () => ipcRenderer.invoke("openwork:browser:hide"),
   state: () => ipcRenderer.invoke("openwork:browser:state"),
+  size: (id, key) => ipcRenderer.invoke("openwork:browser:setTabPageSize", id, key),
   endTurn: (id) => ipcRenderer.invoke("openwork:browser:endAgentTurn", id),
   closeSession: (id) => ipcRenderer.invoke("openwork:browser:closeSessionTabs", id),
 });
