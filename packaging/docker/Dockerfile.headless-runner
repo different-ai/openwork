@@ -1,9 +1,19 @@
 # syntax=docker/dockerfile:1.7
 # Headless runner: Den's private agent service for Slack replies, headless
 # Automations and Workbot. Same build as the documented Render deploy.
+FROM node:24.24.0-bookworm-slim AS workerd-amd64
+ADD --checksum=sha256:4110a861ef9cf1b5757349fb329ec6537266a64b70c83aa717836ac44e6072a1 https://github.com/cloudflare/workerd/releases/download/v1.20261205.1/workerd-linux-64.gz /workerd.gz
+FROM node:24.24.0-bookworm-slim AS workerd-arm64
+ADD --checksum=sha256:f4da0efefeace160f51ab810f73ab654df4af870d62257759e8ef73316d0fbbf https://github.com/cloudflare/workerd/releases/download/v1.20261205.1/workerd-linux-arm64.gz /workerd.gz
+FROM workerd-${TARGETARCH} AS runtime
+RUN gunzip /workerd.gz && chmod 755 /workerd && mv /workerd /usr/local/bin/workerd
 FROM node:24.24.0-bookworm-slim
+COPY --from=runtime /usr/local/bin/workerd /usr/local/bin/workerd
 
-RUN corepack enable
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends ca-certificates \
+  && rm -rf /var/lib/apt/lists/* \
+  && corepack enable
 
 WORKDIR /app
 
@@ -53,6 +63,8 @@ COPY packages/workbook /app/packages/workbook
 # build-desktop.mjs copies and fingerprints this asset outside its workspace.
 COPY ee/apps/den-worker-runtime/scripts/cloud-desktop.sh /app/ee/apps/den-worker-runtime/scripts/cloud-desktop.sh
 RUN pnpm --filter @openwork-ee/headless-runner build \
+  && echo '{"HEADLESS_FILES":"off"}' >/tmp/bundle-vars.json \
+  && pnpm --dir ee/apps/headless-runner exec tsx scripts/celld-bundle.ts dist/workerd /tmp/bundle-vars.json \
   && mkdir -p /var/data
 
 EXPOSE 8795

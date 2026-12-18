@@ -602,8 +602,11 @@ Run these from a machine on the private network, such as a shell on `headless-wo
 installed. The token is the **destination's** `CELL_TRANSFER_TOKEN`:
 
 ```sh
-pnpm exec cell-host cells --bucket "$CELLD_FLEET" --script openwork-headless-runner --class HeadlessCell --json | jq -r '.[]' > cells.txt
+set -euo pipefail
+celld cell list HeadlessCell --bucket "$CELLD_FLEET" --all --json | jq -er '.id' > cells.txt
+test -s cells.txt
 DEST_TOKEN=… pnpm cell-move pull --to "$WORKERD_RUNNER" --to-token-env DEST_TOKEN --ids-file cells.txt --concurrency 4 --json
+pnpm cell-move verify --at "$CELLD_RUNNER" --token-env SOURCE_TOKEN --to "$WORKERD_RUNNER" --to-token-env DEST_TOKEN --ids-file cells.txt
 DEST_TOKEN=… pnpm cell-move status --at "$WORKERD_RUNNER" --token-env DEST_TOKEN <id>
 pnpm exec cell-host ids --script openwork-headless-runner --class HeadlessCell 'owner:wb:<person key>'  # one person's owner cell id
 ```
