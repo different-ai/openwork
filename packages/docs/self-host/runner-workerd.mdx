@@ -113,6 +113,10 @@ Remove migration-only credentials and peer settings when the handoff is complete
 Restart the staged Deployment after Secret changes and check both replicas again.
 Keep callers paused until ready. Update the saved overlay to `runtime: workerd`
 and set `activate: true` under `workerd`. Run `upgrade_runner` again.
+Wait for `kubectl -n "$NAMESPACE" rollout status "deployment/$RUNNER"`.
+The chart delays readiness by 25 seconds so a previous leader's 20-second
+lease can expire after a full restart. If a cell is still unavailable, keep
+callers paused and check peer connectivity and bucket access before retrying.
 Check Services in Den, open an existing chat as its owner, download an attachment,
 then send and reopen a new chat. Retain protected backups and the old PVC.
 Never route traffic to a stale database after accepting writes.

@@ -98,7 +98,7 @@ all_values=(--set gateway.enabled=true --set gateway.retention.enabled=true
 
 fleet=(--set headlessRunner.workerd.bucket=s3://runner/fleet --set headlessRunner.workerd.existingSecret=fleet)
 stage=$(render "${all_values[@]}" "${fleet[@]}" --set headlessRunner.runtime=workerd-staging --show-only templates/companions.yaml)
-for expected in 'replicas: 2' 'openwork.io/serve: "paused"' 'kind: PersistentVolumeClaim' 'containerPort: 7000' 'self-host-workerd.mjs'; do
+for expected in 'replicas: 2' 'initialDelaySeconds: 25' 'openwork.io/serve: "paused"' 'kind: PersistentVolumeClaim' 'containerPort: 7000' 'self-host-workerd.mjs'; do
   grep -q "$expected" <<< "$stage"
 done
 if grep -Eq 'claimName:|HEADLESS_DB_PATH|HEADLESS_FILES_DIR' <<< "$stage"; then exit 1; fi

@@ -203,6 +203,9 @@ spec:
               port: http
             periodSeconds: 15
           readinessProbe:
+            {{- if $cells }}
+            initialDelaySeconds: 25
+            {{- end }}
             httpGet:
               path: {{ ternary "/health" "/healthz" $runner }}
               port: http
