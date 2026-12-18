@@ -177,7 +177,6 @@ export function remoteMcpConnector(options: {
     })
     const transport = new StreamableHTTPClientTransport(new URL(options.url), {
       requestInit: { headers: { authorization: `Bearer ${token}` } },
-      // workerd supports manual redirects. Fail before the SDK can retry a redirect as a protocol fallback.
       fetch: options.refuseRedirects ? async (input, init) => {
         const response = await fetch(input, { ...init, redirect: "manual" })
         if (response.status >= 300 && response.status < 400) {
