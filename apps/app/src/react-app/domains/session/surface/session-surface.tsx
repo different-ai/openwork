@@ -1001,7 +1001,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
 
   const fullSnapshot = snapshotOwnerMatches && snapshotQuery.data?.session.id === props.sessionId ? snapshotQuery.data : null;
   const hasFullHistory = snapshotOwnerMatches && openingHistory.complete;
-  const currentSnapshot = fullSnapshot ?? openingHistory.snapshot;
+  const currentSnapshot = fullSnapshot ?? (openingHistory.previewing ? null : openingHistory.snapshot);
   const snapshotSession = currentSnapshot?.session;
   useRestoreSessionModel(props.sessionId, snapshotSession);
   const sessionModelPending = !sessionModel.hasSessionOverride && snapshotSession?.id !== props.sessionId;
@@ -2722,7 +2722,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     geometryOwner: sessionOwner,
     viewOwner: historyViewOwner,
     submittedMessageId: submittedMessage?.owner === sessionOwner ? submittedMessage.id : null,
-    historyReady: snapshot !== null && !pendingSessionLoad,
+    historyReady: (snapshot !== null || openingHistory.previewing) && !pendingSessionLoad,
     historyComplete: hasFullHistory,
     ensureFullHistory: openingHistory.ensureFullSnapshot,
     windowReady: openingHistory.pages.ready && !openingHistory.pages.anchorPending && !pendingSessionLoad,

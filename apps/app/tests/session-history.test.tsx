@@ -116,7 +116,7 @@ function fixture(navigation = false) {
     const top = useRef(0);
     const scroll = useSessionScrollController({
       selectedSessionId: owner, geometryOwner: owner, submittedMessageId: null,
-      historyReady: opening.pages.ready, windowReady: opening.pages.ready && !opening.pages.anchorPending,
+      historyReady: opening.pages.ready || opening.previewing, windowReady: opening.pages.ready && !opening.pages.anchorPending,
       historyComplete: opening.complete, historyPages: opening.pages,
       renderedMessages: opening.pageMessages, containerRef, contentRef,
     });
@@ -276,6 +276,112 @@ async function demand(view: ReturnType<typeof fixture>, direction: "older" | "ne
 function visibleIds(view: ReturnType<typeof fixture>) {
   return [...view.host.querySelectorAll("[data-message-id]")].map((message) => message.getAttribute("data-message-id"));
 }
+
+describe("recent thread viewport", () => {
+  async function leave(view: ReturnType<typeof fixture>, initial = page(["cached"], null, "older"), delay = 2_001) {
+    await view.render();
+    await view.resolve(0, initial);
+    await view.render("b");
+    await act(async () => { jest.advanceTimersByTime(delay); });
+  }
+
+  test("return paints immediately without reseeding or using the preview for sends", async () => {
+    const view = fixture();
+    await leave(view);
+    const transcript = view.client.getQueryState(view.input().transcriptQueryKey);
+    await view.render();
+    expect(visibleIds(view)).toEqual(["cached"]);
+    expect(view.client.getQueryState(view.input().transcriptQueryKey)?.dataUpdateCount).toBe(transcript?.dataUpdateCount);
+    expect(view.reads).toHaveLength(3);
+    const send = view.readSendHistory({ revealLatest: true });
+    await view.resolveLatest(0, snapshot("a", "Latest", ["fresh"]));
+    expect((await send).map((item) => item.info.id)).toEqual(["fresh"]);
+    await view.resolve(2, page(["cached", "fresh"], null, "older"));
+    expect(visibleIds(view)).toEqual(["cached", "fresh"]);
+  });
+
+  test("return to the latest manual anchor displays only the matching page", async () => {
+    const view = fixture();
+    await leave(view);
+    const store = useSessionScrollStore.getState();
+    store.setManualScroll("a", 300, null, { messageId: "cached", offset: -12 });
+    store.setGeometry("a", { owner: "a", scrollHeight: 700, viewportWidth: 400, before: 0, after: 0,
+      messageIds: ["cached"], page: { before: null, limit: 24, lineage: [null] } });
+    await view.render();
+    expect(visibleIds(view)).toEqual(["cached"]);
+    await act(async () => view.reads[2].reject(Object.assign(new Error("Denied"), { status: 403 })));
+    await settle();
+    expect(visibleIds(view)).toEqual([]);
+  });
+
+  for (const reason of ["archived", "expiry", "size", "credential", "owner", "source", "deleted", "revert", "invalidated"]) {
+    test(`rejects an unsafe or ineligible viewport after ${reason}`, async () => {
+      const view = fixture();
+      const initial = page(["cached"], null, "older");
+      if (reason === "archived") initial.session.time.archived = 1;
+      if (reason === "size") initial.messages[0].parts[0] = { ...initial.messages[0].parts[0], type: "text", text: "x".repeat(600_000) };
+      await leave(view, initial, reason === "expiry" ? 15_001 : 2_001);
+      const { metadataQueryKey, transcriptQueryKey, snapshotQueryKey } = view.input();
+      if (reason === "source") view.client.setQueryData(transcriptQueryKey, [{ id: "other", role: "user", parts: [] }]);
+      if (reason === "deleted") view.client.removeQueries({ queryKey: transcriptQueryKey, exact: true });
+      if (reason === "revert") view.client.setQueryData(metadataQueryKey, { revert: { messageID: "cached" } });
+      if (reason === "invalidated") await view.client.invalidateQueries({ queryKey: snapshotQueryKey, refetchType: "none" });
+      await view.render("a", reason === "credential" ? "other" : undefined, reason === "owner" ? "replacement" : "a");
+      expect(visibleIds(view)).toEqual([]);
+    });
+  }
+
+  test("a manual return keeps its exact offset and saved cursor before and after validation", async () => {
+    const view = fixture(true);
+    await leave(view, page(["first", "anchor", "tail"], null, "older"));
+    const store = useSessionScrollStore.getState();
+    const key = sessionScrollKey("a", "a");
+    store.setManualScroll(key, 312, null, { messageId: "anchor", offset: -12 });
+    store.setGeometry(key, { owner: "a", scrollHeight: 900, viewportWidth: 500, before: 0, after: 0,
+      messageIds: ["anchor"], page: { before: null, limit: 24, lineage: [null] } });
+    await view.render();
+    const viewport = view.host.querySelector("[data-thread-scroll]");
+    expect(viewport?.scrollTop).toBe(312);
+    expect(useSessionScrollStore.getState().sessions[key]?.geometry?.page?.before).toBeNull();
+    await view.resolve(2, page(["first", "anchor", "tail", "added"], null, "older"));
+    expect(viewport?.scrollTop).toBe(312);
+  });
+
+  test("a sticky preview follows a new message from the background refresh", async () => {
+    const view = fixture(true);
+    await leave(view, page(["first", "tail"], null, "older"));
+    await view.render();
+    const viewport = view.host.querySelector("[data-thread-scroll]");
+    expect(viewport?.scrollTop).toBe(400);
+    await view.resolve(2, page(["first", "tail", "added"], null, "older"));
+    expect(viewport?.scrollTop).toBe(700);
+  });
+
+  test("revoking the runtime prevents a completed page from previewing after reauthorization", async () => {
+    const view = fixture();
+    const options = view.input("a", "credential", "a", "runtime");
+    const owners = [{ owner: "runtime", authToken: "credential" }];
+    await view.renderRuntimeOwners(owners, [options]);
+    await view.resolve(0, page(["cached"], null, "older"));
+    await view.renderRuntimeOwners([], []);
+    await act(async () => { jest.advanceTimersByTime(2_001); });
+    await view.renderRuntimeOwners(owners, [options]);
+    expect(visibleIds(view)).toEqual([]);
+  });
+
+  test("only the last five conversations can preview", async () => {
+    const view = fixture();
+    for (const id of ["a", "b", "c", "d", "e", "f"]) {
+      await view.render(id);
+      await view.resolve(view.reads.length - 1, page([id], null, "older", id));
+    }
+    await act(async () => { jest.advanceTimersByTime(2_001); });
+    await view.render("a");
+    expect(visibleIds(view)).toEqual([]);
+    await view.render("b");
+    expect(visibleIds(view)).toEqual(["b"]);
+  });
+});
 
 describe("explicit navigation cancels saved-page recovery", () => {
   function saveAnchor(before: string | null = null, owner = "a") {
