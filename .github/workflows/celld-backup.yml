@@ -1,6 +1,6 @@
-name: Back up the celld bucket
+name: Back up cell storage
 
-# Copies the production celld bucket (the runner's cells under fleet/ and its kept files under sessions/, artifact
+# Copies the production celld bucket (the runner's cells under workerd/headless-runner/ and fleet/ and its kept files under sessions/, artifact
 # storage under workerd/artifact-storage/ and the retained artifact-storage/ source) into a backup bucket
 # in another region, one dated snapshot per run. celld's replication protects against losing a node, not against a
 # bug or a bad write deleting data: that would replicate. R2 has no object versioning, so this is the backup.
@@ -30,7 +30,7 @@ concurrency:
 
 jobs:
   backup:
-    name: Snapshot the celld bucket
+    name: Snapshot the shared cell bucket
     if: github.repository == 'different-ai/openwork'
     runs-on: ubuntu-24.04
     environment: celld-backup
@@ -66,6 +66,12 @@ jobs:
           # The fleet keeps running while this copies, so celld can delete an object between the listing and its copy
           # (old epochs it cleans up, leases of nodes that left): those fail with NoSuchKey and are skipped. Any other
           # copy failure fails the backup.
+          export AWS_CONFIG_FILE="$RUNNER_TEMP/cell-backup.config"
+          export AWS_RETRY_MODE=standard AWS_MAX_ATTEMPTS=8
+          aws configure set default.s3.preferred_transfer_client classic
+          aws configure set default.s3.max_concurrent_requests 96
+          aws configure set default.s3.max_queue_size 4000
+          test "$(aws configure get default.s3.max_concurrent_requests)" = 96
           set +e
           aws s3 sync "s3://$SOURCE_BUCKET" "$target" --endpoint-url "$S3_ENDPOINT" --exclude "ci/*" --only-show-errors > "$RUNNER_TEMP/sync.log" 2>&1
           sync_status=$?
