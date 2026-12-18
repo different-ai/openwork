@@ -50,7 +50,7 @@ async function migrate({ cells, files }, options, command, scratch) {
   const pending = []
   const missing = []
   for (const { id, digest } of selected) {
-    const status = await request("/cell-move/v1/cells/" + id + "/status")
+    const status = await request("/cell-transfer/v1/cells/" + id + "/status")
     requireState(status.marker === null, "destination has a handoff marker")
     if (status.pristine) pending.push({ id, digest })
     else requireState((await request("/cell-transfer/v1/cells/" + id + "/manifest")).digest === digest, "destination cell differs " + id)

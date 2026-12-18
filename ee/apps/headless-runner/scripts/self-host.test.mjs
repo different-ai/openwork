@@ -18,7 +18,7 @@ test("self-hosted runner on a two-node fleet", { skip: required }, async t => {
   const f = await fleet(t)
   const vars = join(f.root, "vars.json")
   writeFileSync(vars, JSON.stringify({ HEADLESS_FILES: "off" }))
-  execFileSync(process.execPath, ["--import", "tsx", "scripts/celld-bundle.ts", f.bundle, vars], { cwd: new URL("../", import.meta.url) })
+  execFileSync(process.execPath, ["--import", "tsx", "scripts/worker-bundle.ts", f.bundle, vars, "--with-stage"], { cwd: new URL("../", import.meta.url) })
   const env = {
     ...f.env, RUNNER_STAGE: "1", CELL_HOST_BUCKET: bucket, POD_IP: "127.0.0.1", RUNNER_BUNDLE: f.bundle,
     HEADLESS_API_TOKEN: secret(), HEADLESS_GRANT_KEY: secret(), HEADLESS_DEN_CALLBACK_TOKEN: secret(),

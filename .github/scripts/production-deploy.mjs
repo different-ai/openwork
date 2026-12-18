@@ -16,7 +16,7 @@ import { quickCheckState } from "./require-quick-check.mjs";
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 export const REPOSITORY = "https://github.com/different-ai/openwork";
 export const BRANCH = "dev";
-// The workspace celld-runner-deploy.yml and render-build-filters.yml act on.
+// The workspace workerd-runner-deploy.yml and render-build-filters.yml act on.
 export const RENDER_OWNER_ID = "tea-cspud29u0jms7384itk0";
 export const VERCEL_TEAM_ID = "team_ngwD5Vw2RskH8mkCatHxlmBT";
 const RENDER_API = "https://api.render.com/v1";

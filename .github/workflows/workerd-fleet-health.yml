@@ -1,18 +1,4 @@
-name: Check the celld fleets
-
-# Monitor the headless runner. Render's average can hide a single overloaded celld node.
-#
-# It only reads. The run fails when something needs action now (a node near or past its ceiling, refused requests,
-# a single node) and says so in Slack, naming the fleet: on that fleet's first failing run, then once an hour while it
-# lasts. Warnings (settings
-# that drifted, a node that stopped for a lost lease) go to Slack once a day.
-#
-# This repository is public, and so are these logs and summaries: they say only how many alerts and warnings there
-# are. Node names, memory and settings go to Slack, or to the terminal of whoever runs the script by hand.
-#
-# Needs, on the celld-production environment: RENDER_API_KEY. Optional: CELLD_R2_ACCESS_KEY_ID and
-# CELLD_R2_SECRET_ACCESS_KEY (celld's own per-node load, from the fleet bucket), and CELLD_ALERT_SLACK_WEBHOOK_URL
-# (else the deploy workflow's CELLD_DEPLOY_SLACK_WEBHOOK_URL). Without RENDER_API_KEY the job skips with a notice.
+name: Check the workerd runner fleet
 
 on:
   schedule:
@@ -25,7 +11,7 @@ permissions:
   actions: read
 
 concurrency:
-  group: celld-fleet-health
+  group: workerd-fleet-health
   cancel-in-progress: false
 
 jobs:
@@ -40,9 +26,7 @@ jobs:
     env:
       FLEET: runner
       JOB_NAME: Check the runner fleet
-      RENDER_SERVICE_ID: srv-db3upfjbc2fs73c1ii70
-      S3_ENDPOINT: https://5abbcca46f2a1399566cab3a8f8bd2c6.r2.cloudflarestorage.com
-      FLEET_BUCKET: s3://openwork-celld/fleet
+      RENDER_SERVICE_ID: ${{ vars.WORKERD_RUNNER_RENDER_SERVICE_ID }}
 
     steps:
       - name: Check the fleet check is configured
@@ -62,7 +46,10 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-          sparse-checkout: .github
+          sparse-checkout: |
+            .github
+            ee/packages/cell-host
+            ee/apps/headless-runner/scripts
 
       - name: Setup Node
         if: steps.configured.outputs.ready == 'true'
@@ -70,23 +57,20 @@ jobs:
         with:
           node-version: 24.24.0
 
-      # celld's fleet sample: every node's own load (cells in memory, memory in use, whether it is under pressure).
-      # Best effort: without it the memory metrics still decide.
-      - name: Read celld's fleet sample
+      - name: Read workerd leases
         id: sample
         if: steps.configured.outputs.ready == 'true'
-        continue-on-error: true
         env:
-          AWS_ACCESS_KEY_ID: ${{ secrets.CELLD_R2_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.CELLD_R2_SECRET_ACCESS_KEY }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.WORKERD_R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.WORKERD_R2_SECRET_ACCESS_KEY }}
           AWS_REGION: auto
+          AWS_ENDPOINT_URL: ${{ vars.WORKERD_R2_ENDPOINT }}
+          BUCKET: ${{ vars.WORKERD_RUNNER_BUCKET }}
         run: |
           set -euo pipefail
-          if [ -z "$AWS_ACCESS_KEY_ID" ] || [ -z "$AWS_SECRET_ACCESS_KEY" ]; then
-            echo "No bucket credentials; checking from Render's metrics only."
-            exit 0
-          fi
-          aws s3 cp "$FLEET_BUCKET/fleet/capacity-v1.json" "$RUNNER_TEMP/fleet-sample.json" --endpoint-url "$S3_ENDPOINT" --region auto --only-show-errors
+          bash ee/apps/headless-runner/scripts/workerd-install-linux.sh "$RUNNER_TEMP/bin"
+          export WORKERD_BIN="$RUNNER_TEMP/bin/workerd"
+          node ee/packages/cell-host/bin/cell-host.mjs nodes --bucket "$BUCKET" --json > "$RUNNER_TEMP/fleet-sample.json"
           echo "file=$RUNNER_TEMP/fleet-sample.json" >> "$GITHUB_OUTPUT"
 
       # Slack hears of a problem when it starts and then once an hour, not on every failing run. Each fleet is judged
@@ -98,7 +82,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          previous_run="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow celld-fleet-health.yml --status completed --limit 1 --json databaseId --jq '.[0].databaseId // ""' || echo "")"
+          previous_run="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow workerd-fleet-health.yml --status completed --limit 1 --json databaseId --jq '.[0].databaseId // ""' || echo "")"
           previous=""
           if [ -n "$previous_run" ]; then
             previous="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$previous_run/jobs" --jq '.jobs[] | select(.name == env.JOB_NAME) | .conclusion' | head -n 1 || echo "")"
@@ -119,10 +103,7 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
-          # The celld release the runner's deploy workflow uses is the one every fleet's nodes should be built from.
-          EXPECTED_CELLD_VERSION="$(grep -m1 -oE 'CELLD_VERSION: v[0-9]+\.[0-9]+\.[0-9]+' .github/workflows/celld-runner-deploy.yml | cut -d' ' -f2 || true)"
-          export EXPECTED_CELLD_VERSION
-          node .github/scripts/celld-fleet-health.mjs
+          node .github/scripts/workerd-fleet-health.mjs
 
       - name: Clean up
         if: always()

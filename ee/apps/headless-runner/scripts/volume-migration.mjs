@@ -7,7 +7,7 @@ import { cellTransfer } from "@openwork-ee/cell-host/transfer"
 import { SESSION_CELL_ID } from "../src/cells.ts"
 import { Store } from "../src/store.ts"
 import { nodeSqlite } from "../src/node-sqlite.ts"
-import { MOVE_MAX_BYTES } from "../src/worker/cell-move.ts"
+import { STAGE_MAX_BYTES } from "../src/worker/stage-limit.ts"
 
 export const hash = data => createHash("sha256").update(data).digest("hex")
 const namespace = celldNamespaceKey("openwork-headless-runner", "HeadlessCell")
@@ -194,7 +194,7 @@ async function convertCell(db, group, tables, counts, scratch) {
     integrity(target)
     const id = cellId(namespace, group.name)
     const storage = { sql: sqlSource(target), kv: { list: () => [["cell", group.name]] }, getAlarm: () => null }
-    const snapshot = await cellTransfer.snapshotCell({ id, storage }, MOVE_MAX_BYTES)
+    const snapshot = await cellTransfer.snapshotCell({ id, storage }, STAGE_MAX_BYTES)
     writeFileSync(join(scratch, id), snapshot.body, { mode: 0o600, flag: "wx" })
     return { id, digest: snapshot.digest, family: group.owner ? "owner:" + group.owner : group.name }
   } finally {

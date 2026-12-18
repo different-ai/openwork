@@ -8,10 +8,6 @@ export class LazyEngine implements Engine {
 
   constructor(private readonly options: Omit<PiEngineOptions, "host">, private readonly loadHost: () => Promise<PiStorageHost>) {}
 
-  get cold(): boolean {
-    return !this.engine && !this.loading
-  }
-
   get loaded(): boolean {
     return this.engine !== undefined
   }

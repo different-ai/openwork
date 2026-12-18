@@ -25,7 +25,7 @@ Include `AWS_REGION`, `AWS_ENDPOINT_URL` (HTTPS origin), `AWS_ACCESS_KEY_ID`,
 `AWS_SECRET_ACCESS_KEY`, `HEADLESS_S3_BUCKET` (files bucket name),
 and `WORKERD_CLUSTER_KEY` (generate once with `openssl rand -hex 32`).
 The key pair needs list, read, write and delete access to both locations.
-Use long-lived keys with a rotation plan. For migration only, add an independent
+Use long-lived keys with a rotation plan. Only offline staging and the historical migration build accept an independent
 `CELL_TRANSFER_TOKEN` generated the same way. This token grants full read and
 replace access. Keep it off command lines and out of logs.
 
@@ -170,7 +170,10 @@ Reverting to the old PVC at that point would hide newer messages and files.
 
 ## Move an existing celld fleet
 
-Use a source bundle with cell-move support. Back up the celld fleet and files,
+The current image serves workerd directly. It rejects transfer settings and has no peer endpoints.
+For an existing fleet, use the [last dual-host revision](https://github.com/different-ai/openwork/tree/493073f54eba5afbe7ed44c5134d5fc87b22f581)
+for both migration images and the handoff rehearsal. Use the following steps with that version only.
+Keep the regular Service disconnected throughout the handoff. Use a source bundle with cell-move support. Back up the celld fleet and files,
 drain all writers and freeze new placements. Keep identical script and class names
 (`openwork-headless-runner`, `HeadlessCell`) and file settings. Set distinct
 `CELL_TRANSFER_TOKEN` values and reciprocal `CELL_MOVE_PEER_URL` and
@@ -207,15 +210,11 @@ the rollback window. To return, freeze callers, inventory workerd with
 `pnpm exec cell-host cells --bucket "$FLEET" --script openwork-headless-runner --class HeadlessCell --json`
 and reverse the pull and verify origins and tokens for all active workerd IDs,
 including new chats. Route back only after verifying ownership.
-See the [handoff protocol](https://github.com/different-ai/openwork/blob/dev/ee/apps/headless-runner/OWNER-CELLS.md#moving-cells-by-hand).
+See the [handoff protocol](https://github.com/different-ai/openwork/blob/493073f54eba5afbe7ed44c5134d5fc87b22f581/ee/apps/headless-runner/OWNER-CELLS.md#moving-cells-by-hand).
 
 ## Activate
 
-For a volume conversion remove the transfer token from the Secret. For celld,
-finish the sweep first. Clear canary mode before serving new chats on workerd.
-If you keep the celld peer for rollback, keep both tokens and a stable private
-route to the active fleet until that window closes. Remove peer bindings and
-migration tokens together after the final sweep.
+After verifying the transfer, remove transfer tokens and peer settings. Use the current direct image with the same storage configuration.
 Restart the staged Deployment after Secret changes and check both replicas again.
 Keep callers paused until ready. Update the saved overlay to `runtime: workerd`
 and set `activate: true` under `workerd`. Run `upgrade_runner` again.

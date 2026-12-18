@@ -69,7 +69,7 @@ function bundle() {
   }
   const vars = join(output, "vars.json")
   writeFileSync(vars, JSON.stringify(settings), { mode: 0o600 })
-  execFileSync("pnpm", ["exec", "tsx", "scripts/celld-bundle.ts", project, vars], { cwd: runner, stdio: "inherit" })
+  execFileSync("pnpm", ["exec", "tsx", "scripts/worker-bundle.ts", project, vars], { cwd: runner, stdio: "inherit" })
   const bundle = readFileSync(join(project, "index.js"))
   print(`cell bundle raw=${bundle.length} gzip=${gzipSync(bundle).length}`)
   const source = bundle.toString()
@@ -125,7 +125,7 @@ export class HeadlessCell extends ProductCell {
       return new Response(null, { status: 204 })
     }
     const objects = this.testStorage.sql.exec("SELECT type, name, tbl_name FROM sqlite_master WHERE type IN ('table','index') ORDER BY name").toArray()
-    return Response.json({ objects, alarm: await this.testStorage.getAlarm(), instance: this.testInstance, piLoaded: Boolean(this.active?.piStorageQueue), alarmClears: this.testFault.alarmClears })
+    return Response.json({ objects, alarm: await this.testStorage.getAlarm(), instance: this.testInstance, piLoaded: Boolean(this.piStorageQueue), alarmClears: this.testFault.alarmClears })
   }
 }
 export default {

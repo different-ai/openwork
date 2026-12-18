@@ -4,7 +4,7 @@ import { createApp } from "../src/app.js"
 import { nodeSqlite } from "../src/node-sqlite.js"
 import { Runner } from "../src/runner.js"
 import { Store } from "../src/store.js"
-import { smokeResult, smokeView } from "./celld-smoke-result.js"
+import { smokeResult, smokeView } from "./worker-smoke-result.js"
 
 const base = z.url().parse(process.env.SMOKE_BASE)
 const token = z.string().min(32).parse(process.env.HEADLESS_API_TOKEN)
@@ -13,7 +13,7 @@ const sessionId = `hs_ci${randomUUID().replaceAll("-", "")}`
 const headers = { authorization: `Bearer ${token}`, "content-type": "application/json", "x-openwork-headless-owner": owner }
 const call = (path: string, init: RequestInit = {}) => fetch(`${base}${path}`, { ...init, headers, signal: AbortSignal.timeout(30_000) })
 const expect = (label: string, status: number, wanted: number) => {
-  console.log(`${label}: ${status}`)
+  process.stdout.write(`${label}: ${status}` + "\n")
   if (status !== wanted) throw new Error(`${label} returned ${status}, expected ${wanted}`)
 }
 
@@ -31,7 +31,7 @@ try {
     if (read.status === "idle" && read.turns.length > 0) break
   }
   const result = smokeResult(read)
-  console.log(result.summary)
+  process.stdout.write(result.summary + "\n")
   if (!result.completed) throw new Error(`the smoke turn did not complete with the expected answer (${result.summary})`)
 
   const exported = await call(`/v1/sessions/${sessionId}/export`)
@@ -44,5 +44,5 @@ try {
   store.close()
   if (!moved) throw new Error("the conversation reached Node without its answer")
 } finally {
-  console.log(`delete: ${(await call(`/v1/sessions/${sessionId}`, { method: "DELETE" })).status}`)
+  process.stdout.write(`delete: ${(await call(`/v1/sessions/${sessionId}`, { method: "DELETE" })).status}` + "\n")
 }

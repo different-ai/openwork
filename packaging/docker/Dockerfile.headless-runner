@@ -65,7 +65,7 @@ COPY ee/apps/den-worker-runtime/scripts/cloud-desktop.sh /app/ee/apps/den-worker
 RUN pnpm --filter @openwork-ee/headless-runner build \
   && pnpm --dir ee/apps/headless-runner build:migration \
   && echo '{"HEADLESS_FILES":"off"}' >/tmp/bundle-vars.json \
-  && pnpm --dir ee/apps/headless-runner exec tsx scripts/celld-bundle.ts dist/workerd /tmp/bundle-vars.json \
+  && pnpm --dir ee/apps/headless-runner exec tsx scripts/worker-bundle.ts dist/workerd /tmp/bundle-vars.json --with-stage \
   && mkdir -p /var/data
 
 EXPOSE 8795
