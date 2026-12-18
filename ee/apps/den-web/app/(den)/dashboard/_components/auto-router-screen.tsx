@@ -308,7 +308,6 @@ function DetailsCards({ draft, setDraft, options, optionsPending, optionsError, 
               aria-label="Models"
               className={`${showPriority ? "mt-2" : "mt-3"} divide-y divide-gray-100`}
               onBlur={(event) => {
-                // Keep rows in place while moving between fields so the next click lands on its intended model.
                 if (showPriority && !event.currentTarget.contains(event.relatedTarget)) setDraft(sortPriorities);
               }}
             >

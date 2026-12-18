@@ -122,7 +122,6 @@ export async function listAutoRouterOptions(organizationId: OrganizationId): Pro
   return options.sort((left, right) => left.providerName.localeCompare(right.providerName) || left.modelName.localeCompare(right.modelName))
 }
 
-// Older clients store zero-based list indexes. A router either has indexes or explicit positive priorities.
 export function routerModelsWithPriorities<T extends { position: number }>(ordered: T[]) {
   const explicit = ordered[0]?.position > 0
   return ordered.map((model) => ({ ...model, priority: explicit ? model.position : undefined }))
