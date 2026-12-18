@@ -10,24 +10,30 @@ import {
   type RunnerRepeatLimits,
 } from "../headless-runner/client.js"
 import { isModelAccessRefusal } from "../headless-runner/model-access-refusal.js"
+import { PreferenceRefusal, resolveExperiencePreference } from "../model-preferences/resolve.js"
 import { sandboxSessionFields, type SandboxLinkResolver } from "../sandbox-link/runner-session.js"
+import type { organizationCloudModelSelection } from "../workbot/model.js"
 
 export { headlessRunnerConfig, stepLabel }
 export type HeadlessDeps = HeadlessRunnerDeps
 
+type SlackModelActor = HeadlessRunnerActor & { memberId: string }
+
 type SlackModelDeps = {
-  cloudModel: (actor: HeadlessRunnerActor, fallback?: string | null) => Promise<string | null>
+  preference: typeof resolveExperiencePreference
+  cloudModel: typeof organizationCloudModelSelection
 }
 
 export async function slackTurnModel(
-  installation: { organizationId: string; model: string | null },
-  actor: { userId: string },
-  suppliedDeps?: SlackModelDeps,
+  actor: SlackModelActor,
+  fallback: string | null,
+  deps: Partial<SlackModelDeps> = {},
 ) {
-  const deps: SlackModelDeps = suppliedDeps ?? await import("../workbot/model.js").then((policy) => ({
-    cloudModel: policy.organizationCloudModelSelection,
-  }))
-  const model = await deps.cloudModel({ organizationId: installation.organizationId, userId: actor.userId }, installation.model)
+  const preference = await (deps.preference ?? resolveExperiencePreference)(actor, "slack")
+  if (preference !== null) return preference.model
+
+  const cloudModel = deps.cloudModel ?? (await import("../workbot/model.js")).organizationCloudModelSelection
+  const model = await cloudModel(actor, fallback)
   if (!model) throw new Error("cloud_agent_model_unavailable")
   return model
 }
@@ -186,7 +192,7 @@ export function createSlackRunner(
         if (existing) {
           model = existing.model ?? undefined
           modelAccessRequired ||= existing.modelAccessRequired === true
-        } else {
+        } else if (!model) {
           model = await input.resolveModel()
         }
       }
@@ -223,6 +229,14 @@ export function createSlackRunner(
         })
       }
     } catch (error) {
+      if (error instanceof PreferenceRefusal) {
+        const code = error.status === "unverified"
+          ? "slack_model_preference_unverified"
+          : error.reason === "budget_exhausted"
+            ? "slack_model_budget_exhausted"
+            : "slack_model_preference_blocked"
+        return { ok: false, error: code, retryable: false }
+      }
       if (isModelAccessRefusal(error)) return { ok: false, error: "model_access_unavailable", retryable: false }
       return retryable("headless_send_unavailable")
     }

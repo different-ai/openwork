@@ -5,13 +5,23 @@ import { AUTOMATION_CLOUD_DEFAULT_MODEL } from "@openwork/types/automations"
 import type { CloudAgentExecutorInput } from "../src/automations/cloud-agent-executor.js"
 import type { HeadlessAgentExecutorDeps } from "../src/automations/headless-agent-executor.js"
 
-import { bootDen } from "./api/harness.js"
+process.env.DATABASE_URL = "mysql://test:test@127.0.0.1:3306/automation_runtime_unit_test"
+process.env.DB_MODE = "mysql"
+process.env.DATABASE_REDIS_URL = ""
+process.env.BETTER_AUTH_URL ??= "http://unit.test"
+process.env.BETTER_AUTH_SECRET ??= "synthetic-automation-runtime-test-secret"
+process.env.DEN_DB_ENCRYPTION_KEY ??= "synthetic-automation-runtime-test-encryption-key"
+process.env.OPENWORK_DEV_MODE ??= "1"
+process.env.OTEL_SDK_DISABLED = "true"
 
-const den = await bootDen()
-after(() => den.close())
-await den.signUp("Executor fixture")
 const { executeHeadlessAgent } = await import("../src/automations/headless-agent-executor.js")
+const { PreferenceRefusal } = await import("../src/model-preferences/resolve.js")
 const { CloudAgentGatewayAccessError } = await import("../src/workbot/gateway-model.js")
+const { client, readClient } = await import("../src/db.js")
+after(async () => {
+  if (readClient && "getConnection" in readClient) await readClient.end()
+  if ("getConnection" in client) await client.end()
+})
 const HOUR = 3_600_000
 const messageIds: string[] = []
 
@@ -21,11 +31,20 @@ function fixture(t: TestContext, ticks: number[], statuses: string[], turnError:
   let polls = 0
   let mints = 0
   let messageId = ""
+  let sentModel = ""
+  const models: Array<string | undefined> = []
   const ttls: number[] = []
+  let accessRevoked = false
   const client = createHeadlessRunnerClient({
     config: { url: "http://runner", token: "synthetic-runner-token" },
     maxTokenTtlMs: HOUR,
-    mintToken: async ({ ttlMs }) => { mints += 1; ttls.push(ttlMs ?? 0); return { token: `synthetic-token-${mints}` } },
+    mintToken: async ({ ttlMs, model }) => {
+      mints += 1
+      ttls.push(ttlMs ?? 0)
+      models.push(model)
+      if (accessRevoked) throw new CloudAgentGatewayAccessError("gateway_member_access_missing")
+      return { token: `synthetic-token-${mints}` }
+    },
     fetch: async (input, init) => {
       const url = new URL(String(input))
       if (url.pathname === "/v1/sessions") return Response.json({ id: "runtime-session" }, { status: 201 })
@@ -35,12 +54,14 @@ function fixture(t: TestContext, ticks: number[], statuses: string[], turnError:
         const body: unknown = JSON.parse(init.body)
         if (!body || typeof body !== "object" || !("messageId" in body) || typeof body.messageId !== "string") throw new Error("Expected message id")
         messageId = body.messageId
+        assert.ok("model" in body && typeof body.model === "string")
+        sentModel = body.model
         messageIds.push(messageId)
         return Response.json({ state: "queued" }, { status: 202 })
       }
       if (url.pathname.endsWith("/abort")) { aborted += 1; return Response.json({ accepted: true }) }
-      const status = aborted ? "aborted" : statuses[polls++] ?? "running"
-      return Response.json({ turns: [{ messageId, status, model: "fixture", error: turnError }], messages: [], finalAssistantText: "Completed.", status: "idle" })
+      const status = aborted ? "aborted" : messageId ? statuses[polls++] ?? "running" : "idle"
+      return Response.json({ turns: messageId ? [{ messageId, status, model: sentModel, error: turnError }] : [], messages: [], finalAssistantText: "Completed.", status: "idle" })
     },
   })
   const input: CloudAgentExecutorInput = {
@@ -51,12 +72,13 @@ function fixture(t: TestContext, ticks: number[], statuses: string[], turnError:
   let sleeps = 0
   const run = (overrides?: Partial<HeadlessAgentExecutorDeps>) => executeHeadlessAgent(input, {
     client, ownerUserId: async () => "usr_fixture", stillHeadless: async () => true,
+    experiencePreference: async () => null,
     gatewayCatalog: async () => ({ defaultModel: "fixture", models: [{ id: "fixture", name: "Fixture", provider: "fixture" }], verified: true }),
     stepTurns: async () => true, pollIntervalMs: 1,
     sleep: async (_ms, signal) => { t.mock.timers.tick(ticks[sleeps++] ?? HOUR); signal.throwIfAborted() },
     ...overrides,
   })
-  return { run, input, ttls, aborted: () => aborted, sleeps: () => sleeps, mints: () => mints }
+  return { run, input, ttls, models, revokeModel: () => { accessRevoked = true }, aborted: () => aborted, sleeps: () => sleeps, mints: () => mints }
 }
 
 test("the headless executor continues past 15 minutes, refreshes credentials, and stops at exactly one hour", async (t) => {
@@ -136,4 +158,70 @@ test("a deployment without AI Gateway needs setup, not a retry", async (t) => {
   assert.equal(result.retryable, false)
   assert.equal(result.needsAttention, true)
   assert.equal(runtime.mints(), 0)
+})
+
+const shouldNotSelect = async () => assert.fail("This run must not select another model")
+
+test("an inherited automation chooses the routine preference for its run-as member and keeps it on interruption", async (t) => {
+  const runtime = fixture(t, [1, 1], ["interrupted", "completed"])
+  runtime.input.action.model = AUTOMATION_CLOUD_DEFAULT_MODEL
+  let lookups = 0
+  const result = await runtime.run({
+    experiencePreference: async (actor, experience) => {
+      lookups += 1
+      assert.deepEqual(actor, { userId: "usr_fixture", organizationId: "org_fixture", memberId: "om_fixture" })
+      assert.equal(experience, "routine")
+      return { model: "member-alias", choice: { providerId: "provider", modelId: "upstream" }, source: "team" }
+    },
+    gatewayCatalog: shouldNotSelect,
+    cloudDefaultModel: shouldNotSelect,
+  })
+  assert.equal(result.ok, true)
+  assert.equal(lookups, 1)
+  assert.deepEqual(runtime.models, ["member-alias", "member-alias"])
+})
+
+test("a blocked routine preference stops before admission without using legacy", async (t) => {
+  const runtime = fixture(t, [], [])
+  runtime.input.action.model = AUTOMATION_CLOUD_DEFAULT_MODEL
+  runtime.input.onAdmitted = shouldNotSelect
+  const result = await runtime.run({
+    experiencePreference: async () => { throw new PreferenceRefusal("budget_exhausted", "blocked") },
+    gatewayCatalog: shouldNotSelect,
+    cloudDefaultModel: shouldNotSelect,
+  })
+  if (result.ok) assert.fail("Expected a spending refusal")
+  assert.equal(result.code, "model_access_lost")
+  assert.match(result.message, /spending limit/)
+  assert.equal(result.retryable, false)
+  assert.equal(runtime.mints(), 0)
+})
+
+test("explicit automation models bypass routine preferences", async (t) => {
+  const runtime = fixture(t, [1], ["completed"])
+  const result = await runtime.run({ experiencePreference: shouldNotSelect, cloudDefaultModel: shouldNotSelect })
+  assert.equal(result.ok, true)
+  assert.deepEqual(runtime.models, ["fixture"])
+})
+
+test("a receipt keeps the selected model and member when the worker stopped before dispatch", async (t) => {
+  const runtime = fixture(t, [1], ["completed"])
+  runtime.input.action.model = AUTOMATION_CLOUD_DEFAULT_MODEL
+  runtime.input.previousReceipt = { runtime: "headless", sessionId: "runtime-session", messageId: "saved", memberId: "om_fixture", model: "original-alias" }
+  const overrides = { experiencePreference: shouldNotSelect, gatewayCatalog: shouldNotSelect, cloudDefaultModel: shouldNotSelect }
+  runtime.input.ownerMemberId = "different-member"
+  const mismatch = await runtime.run(overrides)
+  if (mismatch.ok) assert.fail("Expected a membership refusal")
+  assert.equal(mismatch.code, "owner_membership_lost")
+  assert.equal(runtime.mints(), 0)
+  runtime.input.ownerMemberId = "om_fixture"
+  assert.equal((await runtime.run(overrides)).ok, true)
+  assert.deepEqual(runtime.models, ["original-alias"])
+
+  runtime.revokeModel()
+  const revoked = await runtime.run(overrides)
+  if (revoked.ok) assert.fail("Expected a model-access refusal")
+  assert.equal(revoked.code, "provider_unavailable")
+  assert.equal(revoked.retryable, false)
+  assert.deepEqual(runtime.models, ["original-alias", "original-alias"])
 })

@@ -1,9 +1,9 @@
 import type { HeadlessModelAccess, HeadlessModelCatalog } from "@openwork-ee/headless-protocol"
-import { isLiteLlmProviderId, parseGatewayModelAlias } from "@openwork-ee/gateway-catalog"
+import { isLiteLlmProviderId, isSupportedGatewayNpm, parseGatewayModelAlias } from "@openwork-ee/gateway-catalog"
 import { WORKBOT_DEFAULT_MODEL_ID } from "@openwork/types/den/workbot-settings"
 import type { WorkbotAccessReason } from "@openwork/types/den/workbot-settings"
 import type { GatewayProviderSummary } from "@openwork/types/den/gateway"
-import { gatewayProviderUrl, readProviderConfigNpm } from "../llm/inference-provider-config.js"
+import { gatewayModelConfigurationError, gatewayProviderUrl, readProviderConfigNpm } from "../llm/inference-provider-config.js"
 
 export type CloudAgentGatewayActor = { organizationId: string; userId: string }
 export type CloudAgentGatewayProtocol = HeadlessModelAccess["protocol"]
@@ -184,6 +184,70 @@ const databaseDeps: CloudAgentGatewayDeps = {
     ])
     return ensureMemberGatewayKey({ organizationId: normalizeDenTypeId("organization", actor.organizationId), memberId: normalizeDenTypeId("member", memberId) })
   },
+}
+
+type GatewayPreferenceModelBlock = "gateway_member_access_missing" | "gateway_authentication_required" | "gateway_credentials_unavailable" | "gateway_model_unavailable"
+
+export type GatewayPreferenceProvider = {
+  summary: CloudAgentGatewaySummary
+  unavailable: ReadonlyMap<string, GatewayPreferenceModelBlock>
+}
+
+export function gatewayPreferenceSupports(config: Record<string, unknown>, desktop: boolean): boolean {
+  return desktop ? isSupportedGatewayNpm(readProviderConfigNpm(config)) : cloudAgentGatewayProtocol(config) !== null
+}
+
+export async function readGatewayPreferenceProviders(
+  actor: CloudAgentGatewayActor & { memberId: string },
+  choices: readonly { providerId: string; modelId: string }[],
+): Promise<GatewayPreferenceProvider[]> {
+  const [{ and, eq, inArray, isNull }, { GatewayProviderTable, MemberTable }, { isDenTypeId, normalizeDenTypeId }, { db }, { env }, { gatewaySummary, readGatewaySummaries }, { providerMemberSignInMethod }, { effectiveGatewayGrants }] = await Promise.all([
+    import("@openwork-ee/den-db/drizzle"), import("@openwork-ee/den-db/schema"), import("@openwork-ee/utils/typeid"),
+    import("../db.js"), import("../env.js"), import("../llm/gateway-matrix.js"), import("../llm/gateway-member-sign-in.js"),
+    import("../llm/inference-provider-lifecycle.js"),
+  ])
+  if (!env.gatewayEnabled) throw new CloudAgentGatewayAccessError("gateway_not_configured")
+  const organizationId = normalizeDenTypeId("organization", actor.organizationId)
+  const userId = normalizeDenTypeId("user", actor.userId)
+  const memberId = normalizeDenTypeId("member", actor.memberId)
+  const [member] = await db.$primary.select({ id: MemberTable.id }).from(MemberTable).where(and(
+    eq(MemberTable.id, memberId), eq(MemberTable.organizationId, organizationId), eq(MemberTable.userId, userId), isNull(MemberTable.removedAt),
+  )).limit(1)
+  if (!member) throw new Error("cloud_agent_gateway_member_not_found")
+  const ids = [...new Set(choices.map(({ providerId }) => providerId))].filter((id) => isDenTypeId("inferenceProvider", id))
+  if (!ids.length) return []
+  const providers = await db.$primary.select().from(GatewayProviderTable).where(and(
+    eq(GatewayProviderTable.organization_id, organizationId), eq(GatewayProviderTable.status, "active"), inArray(GatewayProviderTable.id, ids),
+  ))
+  const reads = await readGatewaySummaries({ identities: false, manage: false, memberId, organizationId, providers, primary: true })
+  return Promise.all(providers.map(async (provider) => {
+    const summary = await gatewaySummary(provider, memberId, env.gatewayPublicBaseUrl, false, { primary: true }, reads)
+    const rows = reads.providers.get(provider.id)
+    if (!rows) throw new Error("gateway_summary_reads_mismatch")
+    const signInDisabled = reads.signInDisabled.has(provider.id)
+    const activeGroups = new Set(rows.groups.filter((group) => group.status === "active").map((group) => group.id))
+    const activeSets = new Map(rows.sets.filter((set) => set.status === "active").map((set) => [set.id, set]))
+    const grants = effectiveGatewayGrants(rows.access.filter((grant) => activeGroups.has(grant.model_group_id) && activeSets.has(grant.credential_set_id)), memberId, reads.teamIds)
+    const signInMethod = providerMemberSignInMethod(provider)
+    const ready = new Set(summary.models.filter(({ id }) => parseGatewayModelAlias(id)).map(({ upstreamModelId }) => upstreamModelId))
+    const requested = new Set(choices.filter((choice) => choice.providerId === provider.id).map(({ modelId }) => modelId))
+    const unavailable = new Map<string, GatewayPreferenceModelBlock>()
+    for (const model of rows.catalogModels) {
+      if (!requested.has(model.model_id) || ready.has(model.model_id)) continue
+      if ((provider.model_ids.length && !provider.model_ids.includes(model.model_id))
+        || gatewayModelConfigurationError(provider.provider_config, [model.model_config])) {
+        unavailable.set(model.model_id, "gateway_model_unavailable")
+        continue
+      }
+      const groupIds = new Set(rows.links.filter((link) => link.gateway_provider_model_id === model.id).map((link) => link.model_group_id))
+      const modelGrants = grants.filter((grant) => groupIds.has(grant.model_group_id))
+      const canSignIn = !signInDisabled && signInMethod !== null
+        && modelGrants.some((grant) => activeSets.get(grant.credential_set_id)?.credential_mode === "member")
+      unavailable.set(model.model_id, !modelGrants.length ? "gateway_member_access_missing"
+        : canSignIn ? "gateway_authentication_required" : "gateway_credentials_unavailable")
+    }
+    return { summary, unavailable }
+  }))
 }
 
 const service = createCloudAgentGatewayModelService(databaseDeps)

@@ -1,4 +1,4 @@
-import { createHeadlessRunnerClient, type RunnerDesktopView, type RunnerLiveEvent } from "@openwork-ee/headless-protocol"
+import type { RunnerDesktopView, RunnerLiveEvent } from "@openwork-ee/headless-protocol"
 import {
   createWorkbot,
   createWorkbotSessionWrites,
@@ -42,6 +42,7 @@ function approvalResponse(result: { status: number; payload: unknown }, schema: 
 }
 import { COMPUTER_ACTION_EVENTS, createComputerReporter } from "./device-reports.js"
 import { observedRunnerFetch, reportError } from "./error-reporting.js"
+import { createWorkbotRunnerClient } from "./runner.js"
 
 const fileIdSchema = z.string().regex(/^fl_[a-f0-9]{32}$/)
 const MAX_MESSAGE_CHARS = WORKBOT_MAX_MESSAGE_CHARS
@@ -146,14 +147,15 @@ export function registerWorkbotRoutes(app: Hono<AppEnv>, input: { config: Config
   const runnerFor = (member: Member) => ({ ...config.runner, owner: workbotOwner(member.den.organization.id, member.den.memberId) })
 
   const runnerClientFor = (member: Member) =>
-    createHeadlessRunnerClient({
+    createWorkbotRunnerClient({
       config: runnerFor(member),
       fetch: (input, init) => {
         const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined))
         headers.set("x-openwork-workbot-org", member.den.organization.id)
         return runnerFetch(input, { ...init, headers })
       },
-      modelAccessRequired: () => member.den.gatewayModels,
+      gatewayModels: member.den.gatewayModels,
+      modelFromRunToken: member.den.modelFromRunToken,
       mintToken: ({ readOnly, sessionId, messageId, model, modelAccessRequired }) => den.runToken(member.accessToken, { readOnly, sessionId, messageId, model, modelAccessRequired, gatewayModels: member.den.gatewayModels }),
       maxTokenTtlMs: RUN_TOKEN_TTL_MS,
     })
@@ -166,7 +168,7 @@ export function registerWorkbotRoutes(app: Hono<AppEnv>, input: { config: Config
       remoteStop: input => den.remoteStop(member.accessToken, input),
       desktopViews,
       canSchedule: async () => member.den.canSchedule,
-      model: async () => member.den.model,
+      model: async () => member.den.gatewayModels && member.den.modelFromRunToken ? null : member.den.model,
       verifyModel: !member.den.gatewayModels && member.den.verifyModel,
       workspaceAssistant: async () => member.den.workspaceAssistant,
       guidedNavigation: async () => member.den.guidedNavigation && member.den.documents === true,
