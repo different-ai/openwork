@@ -9,6 +9,12 @@ function observe() {
   const marker = (id, index) => id + " message " + String(index).padStart(3, "0");
   const find = (id, index) => rows().find((row) => row.textContent.includes(marker(id, index)));
   const top = (row) => row.getBoundingClientRect().top - viewport().getBoundingClientRect().top;
+  function inView(element, bounds) {
+    if (!element || !element.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return false;
+    const rect = element.getBoundingClientRect();
+    return rect.height > 0 && rect.width > 0 && rect.bottom > bounds.top && rect.top < bounds.bottom
+      && rect.right > bounds.left && rect.left < bounds.right;
+  }
   const tick = () => new Promise((resolve) => requestAnimationFrame(resolve));
   const longTasks = [];
   const writes = [];
@@ -124,7 +130,7 @@ function observe() {
       throw Error("Cannot position " + marker(id, index));
     },
     async sample(id, index, manual, windowMs, diagnostic) {
-      const result = { id, index, manual, peak: null, missing: 0, wrong: 0, bottom: 0, frames: 0, gap: 0 };
+      const result = { id, index, manual, peak: null, blank: 0, missing: 0, wrong: 0, bottom: 0, frames: 0, gap: 0 };
       const timeout = performance.now() + 6000;
       let last,
         end,
@@ -141,6 +147,16 @@ function observe() {
         const selected = tab(id)?.dataset.sessionTabActive === "true";
         if (selected) result.selected ??= time;
         const view = viewport();
+        if (selected && result.readable == null) {
+          const bounds = view?.getBoundingClientRect();
+          const skeleton = view?.querySelector("[data-thread-skeleton]");
+          const indicator = view?.querySelector("[data-thread-loading-visual] svg");
+          if (bounds && inView(skeleton, bounds)) result.skeleton ??= time;
+          else if (!bounds || (!inView(indicator, bounds) && !rows().some((node) => inView(node, bounds)))) {
+            result.blank++;
+            result.firstBlank ??= time;
+          }
+        }
         const row = find(id, index);
         if (diagnostic === "positive" && result.correct && !injected) {
           injected = true;
