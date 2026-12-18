@@ -411,9 +411,8 @@ Set `PI_CELL_PORT_BASE` to run the tests on a different range of local ports.
 
 `pi-cell-e2e.ts` runs a turn with a tool call, a follow-up, a kill in the middle of a tool call and of a streamed
 answer (each continues from the alarm with no request and never runs the tool twice), a failed storage transaction,
-the idle alarm, delete, and two sessions in one owner cell. On wrangler it patches the generated bundle in two
-places, for limits workerd has with either engine: it refuses the `redirect: "error"` option the agent chat MCP
-connection uses, and the bundle's axios HTTP adapter needs a `require` for Node built-ins to start.
+the idle alarm, delete, and two sessions in one owner cell. Use `--runtime workerd` for the native host. On Wrangler the
+bundle's axios HTTP adapter needs a test-only `require` for Node built-ins to start.
 
 ## Deploying the runner
 
@@ -528,7 +527,7 @@ its caller's bearer, and saved files stay where they are.
 How a cell moves (`src/worker/cell-move.ts`, `HeadlessCell` in `src/worker/index.ts`):
 
 - **Handoff.** The new host calls the old copy's `release`. The old copy answers `409 cell_busy` while a turn is queued
-  or running, while it is handling another request, or if it has a Pi engine session. Otherwise, inside one concurrency
+  or running, while it is handling another request, or while a Pi engine is loaded, loading or has recovery work pending. A cold Pi session moves with all of its tables. Otherwise, inside one concurrency
   block, it snapshots itself, records `moved` at the next generation, removes its alarm and closes its sockets. The new
   host imports the snapshot, checks the digest, records `active` at that generation and keeps the alarm the snapshot
   carried. If the import fails it calls `reclaim`, and the old copy is active again with its alarm.
