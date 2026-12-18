@@ -38,6 +38,8 @@ spec:
   selector:
     {{- if and $runner (eq $r.runtime "workerd-staging") }}
     openwork.io/serve: "paused"
+    {{- else if $cells }}
+    openwork.io/runtime: workerd
     {{- end }}
     {{- include "openwork-ee.componentSelectorLabels" (dict "root" $ "component" $component) | nindent 4 }}
   ports:
@@ -61,6 +63,9 @@ spec:
   template:
     metadata:
       labels:
+        {{- if $cells }}
+        openwork.io/runtime: {{ $r.runtime | quote }}
+        {{- end }}
         {{- include "openwork-ee.componentSelectorLabels" (dict "root" $ "component" $component) | nindent 8 }}
     spec:
       automountServiceAccountToken: false
@@ -114,6 +119,8 @@ spec:
             - name: HEADLESS_PORT
               value: "8795"
             {{- if $cells }}
+            - name: RUNNER_STAGE
+              value: {{ ternary "1" "0" (eq $r.runtime "workerd-staging") | quote }}
             - name: POD_IP
               valueFrom:
                 fieldRef:
