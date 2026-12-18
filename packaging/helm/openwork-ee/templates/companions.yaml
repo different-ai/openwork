@@ -21,6 +21,8 @@ spec:
 {{- end }}
 {{- range $component := list "headless-runner" "workbot" }}
 {{- $runner := eq $component "headless-runner" }}
+{{- $cells := and $runner (ne $r.runtime "node") }}
+{{- $disk := and $runner (not $cells) }}
 {{- $settings := ternary $r $w $runner }}
 {{- $port := ternary 8795 3020 $runner }}
 {{- if $settings.enabled }}
@@ -34,6 +36,9 @@ metadata:
 spec:
   type: ClusterIP
   selector:
+    {{- if and $runner (eq $r.runtime "workerd-staging") }}
+    openwork.io/serve: "paused"
+    {{- end }}
     {{- include "openwork-ee.componentSelectorLabels" (dict "root" $ "component" $component) | nindent 4 }}
   ports:
     - name: http
@@ -47,7 +52,7 @@ metadata:
   labels:
     {{- include "openwork-ee.componentLabels" (dict "root" $ "component" $component) | nindent 4 }}
 spec:
-  replicas: 1
+  replicas: {{ ternary $r.workerd.replicas 1 $cells }}
   strategy:
     type: {{ ternary "Recreate" "RollingUpdate" $runner }}
   selector:
@@ -64,9 +69,9 @@ spec:
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-      {{- if or $runner $.Values.customCa.enabled }}
+      {{- if or $disk $.Values.customCa.enabled }}
       volumes:
-        {{- if $runner }}
+        {{- if $disk }}
         - name: data
           persistentVolumeClaim:
             claimName: {{ default (printf "%s-headless-runner" (include "openwork-ee.fullname" $)) $r.persistence.existingClaim | quote }}
@@ -79,12 +84,22 @@ spec:
         - name: {{ $component }}
           image: {{ include "openwork-ee.image" (dict "root" $ "image" $settings.image) | quote }}
           imagePullPolicy: {{ $.Values.image.pullPolicy }}
+          {{- if $cells }}
+          command: ["node", "/app/ee/apps/headless-runner/scripts/self-host-workerd.mjs"]
+          envFrom:
+            - secretRef:
+                name: {{ $r.workerd.existingSecret | quote }}
+          {{- end }}
           ports:
+            {{- if $cells }}
+            - name: peer
+              containerPort: 7000
+            {{- end }}
             - name: http
               containerPort: {{ $port }}
-          {{- if or $runner $.Values.customCa.enabled }}
+          {{- if or $disk $.Values.customCa.enabled }}
           volumeMounts:
-            {{- if $runner }}
+            {{- if $disk }}
             - name: data
               mountPath: /var/data
             {{- end }}
@@ -98,8 +113,17 @@ spec:
             {{- if $runner }}
             - name: HEADLESS_PORT
               value: "8795"
+            {{- if $cells }}
+            - name: POD_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+            - name: CELL_HOST_BUCKET
+              value: {{ $r.workerd.bucket | quote }}
+            {{- else }}
             - name: HEADLESS_DB_PATH
               value: /var/data/headless.sqlite
+            {{- end }}
             - name: HEADLESS_MODEL_PROTOCOL
               value: {{ $r.model.protocol | quote }}
             - name: HEADLESS_MODEL
@@ -113,9 +137,13 @@ spec:
             - name: HEADLESS_DEN_API_URL
               value: {{ include "openwork-ee.companions.apiOrigin" $ | quote }}
             - name: HEADLESS_FILES
+            {{- if $cells }}
+              value: s3
+            {{- else }}
               value: disk
             - name: HEADLESS_FILES_DIR
               value: /var/data/files
+            {{- end }}
             - name: HEADLESS_COMPUTER
               value: "off"
             {{- with $r.differently }}
@@ -175,6 +203,9 @@ spec:
               port: http
             periodSeconds: 15
           readinessProbe:
+            {{- if $cells }}
+            initialDelaySeconds: 25
+            {{- end }}
             httpGet:
               path: {{ ternary "/health" "/healthz" $runner }}
               port: http

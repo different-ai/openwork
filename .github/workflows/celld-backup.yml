@@ -73,7 +73,7 @@ jobs:
           aws configure set default.s3.max_queue_size 4000
           test "$(aws configure get default.s3.max_concurrent_requests)" = 96
           set +e
-          aws s3 sync "s3://$SOURCE_BUCKET" "$target" --endpoint-url "$S3_ENDPOINT" --exclude "ci/*" --only-show-errors > "$RUNNER_TEMP/sync.log" 2>&1
+          aws s3 sync "s3://$SOURCE_BUCKET" "$target" --endpoint-url "$S3_ENDPOINT" --exclude "ci/*" --copy-props metadata-directive --only-show-errors > "$RUNNER_TEMP/sync.log" 2>&1
           sync_status=$?
           set -e
           gone="$(grep -c 'NoSuchKey' "$RUNNER_TEMP/sync.log" || true)"

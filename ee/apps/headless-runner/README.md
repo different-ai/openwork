@@ -478,3 +478,7 @@ Opt-in verification, creating and cleaning one real computer:
 HEADLESS_COMPUTER=daytona DAYTONA_API_KEY=… HEADLESS_COMPUTER_SNAPSHOT=… pnpm --filter @openwork-ee/headless-computer proof:live
 HEADLESS_COMPUTER=freestyle FREESTYLE_API_KEY=… pnpm --filter @openwork-ee/headless-computer proof:live
 ```
+
+## Self-hosted workerd
+
+See [stage, migrate and activate a private fleet](../../../packages/docs/self-host/runner-workerd.mdx). Node remains the default.
