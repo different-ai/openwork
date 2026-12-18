@@ -1,5 +1,8 @@
 # Smart Router model order
 
+Model reordering is available by default on Cloud and self-hosted deployments
+to anyone who can edit a Smart Router.
+
 In **AI Gateway → AI Providers**, select **Manage** next to a Smart Router.
 The best task match wins. If models tie, the eligible model higher in the
 list wins. The first eligible model also handles fallback when routing is
@@ -21,15 +24,3 @@ Select **Save changes** to keep the new order, or **Continue** when creating
 a router.
 
 ![Smart Router with the summaries model first](./model-order.png)
-
-## Rollout
-
-| Setting | Value |
-| --- | --- |
-| Feature | `smartRouterModelOrder` |
-| Deployments | Cloud and self-hosted |
-| Default | Off |
-| Owner | @reachjalil |
-
-Turning the feature off hides the reorder controls. Existing routers keep
-their saved order.
