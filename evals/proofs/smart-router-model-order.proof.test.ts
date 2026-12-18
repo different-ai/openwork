@@ -6,7 +6,7 @@ const test = spec.world(smartRouterModelOrderWorld, {
   needs: { placement: "local" }, resources: { surfaces: ["web"], services: ["den", "mock"] }, timeout: 420_000,
 });
 
-test("an owner moves the model for summaries to first place without losing its tasks", async ({ world, user, step, probe, evidence }) => {
+test("an owner can reorder models by default without losing their tasks", async ({ world, user, step, probe, evidence }) => {
   const grip = (index: number) => ({ testId: `auto-router-grip-${index}` });
   const mode = { testId: "auto-router-reorder" };
   const checkOrder = async (tasks: string[]) => {
@@ -18,7 +18,7 @@ test("an owner moves the model for summaries to first place without losing its t
   };
   const original = ["Code review", "Research", "Summaries"];
   const reordered = ["Summaries", "Code review", "Research"];
-  await step("before: the summaries model is last and each model has its own tasks", async () => {
+  await step("before: a new organization has reorder handles and the summaries model is last", async () => {
     await user.see(grip(3), { timeoutMs: 60_000 });
     await checkOrder(original);
     await user.screenshot();

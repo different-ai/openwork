@@ -2,7 +2,6 @@ import type { Seed } from "@openwork/env";
 import { ACME_MODEL, gatewayEnvironment, startAcmeGateway, startAcmeUpstream } from "../../worlds/lib/acme-gateway.ts";
 import { jevEnvironment } from "./auto-router.ts";
 import { isRecord } from "./library.ts";
-import { enableOrganizationCapabilities } from "./organization-capabilities.ts";
 
 export async function smartRouterModelOrderWorld(seed: Seed) {
   const stack = new AsyncDisposableStack();
@@ -13,7 +12,6 @@ export async function smartRouterModelOrderWorld(seed: Seed) {
     const den = stack.use(await seed.den({ env, org: { name: "Studio", admin: { name: "Studio owner" } } }));
     if (!den.database) throw new Error("The Smart Router editor needs a local database.");
     await startAcmeGateway(stack, den.database.url, { baseUrl: gateway.baseUrl, env });
-    await enableOrganizationCapabilities(seed, den.admin, { smartRouterModelOrder: true });
     const models = [
       { modelId: "claude-sonnet-5", tasks: ["Writing", "Code review"] },
       { modelId: "claude-opus-5", tasks: ["Writing", "Research"] },

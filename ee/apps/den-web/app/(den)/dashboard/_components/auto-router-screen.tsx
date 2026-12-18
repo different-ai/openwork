@@ -29,7 +29,6 @@ import {
   getAiGatewaySmartRouterRoute,
   getNewAiGatewaySmartRouterRoute,
   getOrgAccessFlags,
-  orgFeatureEnabled,
   permissionLockReason,
   type DenOrgMember,
   type DenOrgTeam,
@@ -121,7 +120,7 @@ function ModelRowEditor({ row, index, options, takenValues, taskOptions, reached
   reached: readonly string[];
   directory: RouterDirectory;
   disabled: boolean;
-  order?: RouterOrder;
+  order: RouterOrder;
   modelCount: number;
   onChange: (next: RouterModelDraft) => void;
   onRemove: () => void;
@@ -161,7 +160,7 @@ function ModelRowEditor({ row, index, options, takenValues, taskOptions, reached
   const tasks = (
     <DenChipsCombobox
       ariaLabel={`Tasks for ${label}`}
-      addLabel={order ? `Add task for ${label}` : undefined}
+      addLabel={`Add task for ${label}`}
       value={row.tasks}
       options={taskOptions}
       query={row.pending}
@@ -185,7 +184,7 @@ function ModelRowEditor({ row, index, options, takenValues, taskOptions, reached
     <DenButton
       variant="ghost"
       size="xs"
-      className={order ? "col-start-3 row-start-1 w-8 px-0! @2xl:col-start-4" : undefined}
+      className="col-start-3 row-start-1 w-8 px-0! @2xl:col-start-4"
       icon={X}
       aria-label={`Remove ${label}`}
       disabled={disabled || modelCount === 1}
@@ -195,32 +194,16 @@ function ModelRowEditor({ row, index, options, takenValues, taskOptions, reached
   const warning = gap.length > 0 ? <AccessGapChip sentence={accessGapSentence(gap, directory)} />
     : row.model && !option ? <span className="shrink-0 text-[12px] text-gray-500">No longer in the AI Gateway</span> : null;
 
-  if (order) {
-    return (
-      <OrderedModelRow order={order} rowKey={row.key} label={label} index={index} count={modelCount} disabled={disabled}>
-        <div className="min-w-0">{picker}</div>
-        <div className="col-span-full min-w-0 @2xl:col-span-1 @2xl:col-start-3 @2xl:row-start-1">
-          <span className="mb-1 block text-xs font-medium text-gray-500 @2xl:hidden" aria-hidden="true">Tasks</span>
-          {tasks}
-        </div>
-        {remove}
-        {warning ? <div className="col-span-full @2xl:col-start-2">{warning}</div> : null}
-      </OrderedModelRow>
-    );
-  }
-
   return (
-    <li data-testid="auto-router-model-row" className="flex flex-col gap-2 py-3 first:pt-0 last:pb-0">
-      <div className="flex items-center gap-2">
-        <div className="min-w-0 flex-1">{picker}</div>
-        {warning}
-        {remove}
+    <OrderedModelRow order={order} rowKey={row.key} label={label} index={index} count={modelCount} disabled={disabled}>
+      <div className="min-w-0">{picker}</div>
+      <div className="col-span-full min-w-0 @2xl:col-span-1 @2xl:col-start-3 @2xl:row-start-1">
+        <span className="mb-1 block text-xs font-medium text-gray-500 @2xl:hidden" aria-hidden="true">Tasks</span>
+        {tasks}
       </div>
-      <div className="flex items-start gap-3">
-        <span className="w-12 shrink-0 pt-3 text-[13px] text-gray-500" aria-hidden="true">Tasks</span>
-        <div className="min-w-0 flex-1">{tasks}</div>
-      </div>
-    </li>
+      {remove}
+      {warning ? <div className="col-span-full @2xl:col-start-2">{warning}</div> : null}
+    </OrderedModelRow>
   );
 }
 
@@ -235,8 +218,6 @@ function DetailsCards({ draft, setDraft, options, optionsPending, optionsError, 
   directory: RouterDirectory;
   disabled: boolean;
 }) {
-  const { orgContext } = useOrgDashboard();
-  const reorder = orgFeatureEnabled(orgContext, "smartRouterModelOrder");
   const order = useRouterOrder(draft, setDraft);
   const nameId = useId();
   const nextKey = useRef(0);
@@ -266,31 +247,22 @@ function DetailsCards({ draft, setDraft, options, optionsPending, optionsError, 
         />
       </section>
 
-      <section className={`${CARD} mt-3 ${reorder ? "@container" : ""}`} aria-labelledby={`${nameId}-models`}>
+      <section className={`${CARD} mt-3 @container`} aria-labelledby={`${nameId}-models`}>
         <div className="flex items-center justify-between gap-3">
-          <h2 id={`${nameId}-models`} className={reorder ? "text-base font-semibold text-gray-900" : CARD_TITLE}>Models and tasks</h2>
-          {reorder ? (
-            !disabled && draft.models.length > 1 ? (
-              <DenButton variant="ghost" size="inline" data-testid="auto-router-reorder" aria-pressed={order.buttons} onClick={order.toggle}>
-                {order.buttons ? "Done" : "Reorder"}
-              </DenButton>
-            ) : null
-          ) : <span className="text-[12px] text-gray-500">If tasks tie, the first model answers.</span>}
+          <h2 id={`${nameId}-models`} className="text-base font-semibold text-gray-900">Models and tasks</h2>
+          {!disabled && draft.models.length > 1 ? (
+            <DenButton variant="ghost" size="inline" data-testid="auto-router-reorder" aria-pressed={order.buttons} onClick={order.toggle}>
+              {order.buttons ? "Done" : "Reorder"}
+            </DenButton>
+          ) : null}
         </div>
-        <p className={`mt-1 ${reorder ? "text-[13px]" : "text-[12px]"} text-gray-500`}>
-          {reorder ? "The best task match wins. If models tie, the one higher in the list wins."
-            : "Each prompt goes to the model whose tasks fit it best. A task can be on more than one model."}
-        </p>
-        {reorder ? (
-          <>
-            <span id={order.help} className="sr-only">Press Space to pick up or drop, arrow keys to move, and Escape to cancel.</span>
-            <span className="sr-only" role="status">{order.announcement}</span>
-            <div aria-hidden="true" className={`${routerColumns(order.buttons)} mt-5 text-[13px] font-semibold text-gray-600`}>
-              <span className="col-start-2">Model</span>
-              <span className="hidden @2xl:block">Tasks</span>
-            </div>
-          </>
-        ) : null}
+        <p className="mt-1 text-[13px] text-gray-500">The best task match wins. If models tie, the one higher in the list wins.</p>
+        <span id={order.help} className="sr-only">Press Space to pick up or drop, arrow keys to move, and Escape to cancel.</span>
+        <span className="sr-only" role="status">{order.announcement}</span>
+        <div aria-hidden="true" className={`${routerColumns(order.buttons)} mt-5 text-[13px] font-semibold text-gray-600`}>
+          <span className="col-start-2">Model</span>
+          <span className="hidden @2xl:block">Tasks</span>
+        </div>
         {optionsError ? <div className="mt-3">{optionsError}</div> : null}
         {optionsPending ? (
           <div className="mt-3 flex flex-col gap-2" aria-hidden="true">
@@ -298,8 +270,8 @@ function DetailsCards({ draft, setDraft, options, optionsPending, optionsError, 
             <DenSkeleton className="h-[42px] w-full" />
           </div>
         ) : (
-          <ol ref={order.list} aria-label="Models" className={reorder ? "mt-3 space-y-3.5" : "mt-3 divide-y divide-gray-100"}>
-            {(reorder ? order.models : draft.models).map((row, index) => (
+          <ol ref={order.list} aria-label="Models" className="mt-3 space-y-3.5">
+            {order.models.map((row, index) => (
               <ModelRowEditor
                 key={row.key}
                 row={row}
@@ -310,7 +282,7 @@ function DetailsCards({ draft, setDraft, options, optionsPending, optionsError, 
                 reached={reached}
                 directory={directory}
                 disabled={disabled}
-                order={reorder ? order : undefined}
+                order={order}
                 modelCount={draft.models.length}
                 onChange={(next) => setDraft((current) => ({ ...current, models: current.models.map((entry) => (entry.key === row.key ? next : entry)) }))}
                 onRemove={() => setDraft((current) => ({ ...current, models: current.models.filter((entry) => entry.key !== row.key) }))}
@@ -320,7 +292,7 @@ function DetailsCards({ draft, setDraft, options, optionsPending, optionsError, 
           </ol>
         )}
         <DenButton
-          className={reorder ? "mt-3.5" : "mt-3"}
+          className="mt-3.5"
           variant="secondary"
           size="sm"
           icon={Plus}
