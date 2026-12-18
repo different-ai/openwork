@@ -977,7 +977,8 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
   const metadataQueryKey = useMemo(() => sessionMetadataKey({ workspaceId: props.workspaceId,
     baseUrl: props.opencodeBaseUrl, openworkToken: props.openworkToken }, props.sessionId),
   [props.workspaceId, props.opencodeBaseUrl, props.openworkToken, props.sessionId]);
-  const openingHistory = useOpeningSessionHistory({ owner: sessionOwner, runtimeOwner, sessionId: props.sessionId, authToken: props.openworkToken,
+  const reuseThreadViewport = useDesktopFeature("reuseThreadViewport");
+  const openingHistory = useOpeningSessionHistory({ reuseThreadViewport, owner: sessionOwner, runtimeOwner, sessionId: props.sessionId, authToken: props.openworkToken,
     ignoreCached: !snapshotOwnerMatches, metadataQueryKey, snapshotQueryKey, transcriptQueryKey, readSnapshot, readOpening, readLatest });
   const snapshotQuery = useQuery<OpenworkSessionHistory>({
     queryKey: snapshotQueryKey,
@@ -1001,7 +1002,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
 
   const fullSnapshot = snapshotOwnerMatches && snapshotQuery.data?.session.id === props.sessionId ? snapshotQuery.data : null;
   const hasFullHistory = snapshotOwnerMatches && openingHistory.complete;
-  const currentSnapshot = fullSnapshot ?? openingHistory.snapshot;
+  const currentSnapshot = fullSnapshot ?? (openingHistory.previewing ? null : openingHistory.snapshot);
   const snapshotSession = currentSnapshot?.session;
   useRestoreSessionModel(props.sessionId, snapshotSession);
   const sessionModelPending = !sessionModel.hasSessionOverride && snapshotSession?.id !== props.sessionId;
@@ -1122,12 +1123,13 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
 
   const snapshotEngine = isOpencodeV2BaseUrl(props.opencodeBaseUrl) ? "v2" : "v1";
   useEffect(() => {
+    if (openingHistory.previewing) markFeatureUsed("reuseThreadViewport");
     if (!currentSnapshot) return;
     openingHistory.seedSnapshot(currentSnapshot, () => seedSessionState(props.workspaceId, currentSnapshot, {
       preview: !hasFullHistory,
       engine: snapshotEngine,
     }));
-  }, [currentSnapshot, hasFullHistory, openingHistory.seedSnapshot, props.sessionId, props.workspaceId, snapshotEngine]);
+  }, [currentSnapshot, hasFullHistory, openingHistory.previewing, openingHistory.seedSnapshot, props.sessionId, props.workspaceId, snapshotEngine]);
 
   const snapshot = resolveRenderedSessionSnapshot({
     sessionId: props.sessionId,
@@ -2722,7 +2724,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     geometryOwner: sessionOwner,
     viewOwner: historyViewOwner,
     submittedMessageId: submittedMessage?.owner === sessionOwner ? submittedMessage.id : null,
-    historyReady: snapshot !== null && !pendingSessionLoad,
+    historyReady: (snapshot !== null || openingHistory.previewing) && !pendingSessionLoad,
     historyComplete: hasFullHistory,
     ensureFullHistory: openingHistory.ensureFullSnapshot,
     windowReady: openingHistory.pages.ready && !openingHistory.pages.anchorPending && !pendingSessionLoad,
