@@ -129,7 +129,7 @@ export function buildInputPatterns(target, options = {}) {
   const runner = () => [
     ...closure("@openwork-ee/headless-runner"),
     "ee/apps/den-worker-runtime/scripts/cloud-desktop.sh",
-    ".github/workflows/celld-runner-deploy.yml",
+    ".github/workflows/workerd-runner-deploy.yml",
   ];
   // The Worker Den keeps artifact data in. It is deployed to its own workerd fleet and is in no image or installer.
   const artifactStorage = () => [

@@ -4,7 +4,6 @@ import { bodyLimit } from "hono/body-limit"
 import { routePath } from "hono/route"
 import { streamSSE } from "hono/streaming"
 import type { ErrorReporter } from "./error-reporting.js"
-import { MOVE_HEADERS } from "./worker/cell-move.js"
 import type { SessionEvents } from "./events.js"
 import { serviceHealthResponse, type ServiceHealthConfig } from "./service-health.js"
 import { computerDetailResponse, computerFleetResponse, type ComputerFleetConfig } from "./computer-fleet.js"
@@ -411,7 +410,6 @@ export function createApp(input: {
         },
         end,
       )
-      const rotation = c.req.header(MOVE_HEADERS.forwarded) === "1" ? setTimeout(end, 105_000) : undefined
       stream.onAbort(end)
       try {
         await stream.writeSSE({ event: "ready", data: "{}" })
@@ -429,7 +427,6 @@ export function createApp(input: {
           if (!queue.length && !stream.aborted && !ended) await stream.write(": keep-alive\n\n")
         }
       } finally {
-        clearTimeout(rotation)
         unsubscribe()
       }
     })

@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url"
 import { z } from "zod"
 
 const [outArg, varsArg] = process.argv.slice(2)
-if (!outArg || !varsArg) throw new Error("usage: celld-bundle.ts <out dir> <vars.json>")
+if (!outArg || !varsArg) throw new Error("usage: worker-bundle.ts <out dir> <vars.json>")
 const out = resolve(outArg)
 const project = join(dirname(fileURLToPath(import.meta.url)), "..")
 const vars = z.record(z.string(), z.string()).parse(JSON.parse(readFileSync(resolve(varsArg), "utf8")))
@@ -37,4 +37,4 @@ const source = readFileSync(join(project, "wrangler.jsonc"), "utf8")
   .join("\n")
 const config = z.object({ name: z.string(), main: z.string() }).passthrough().parse(JSON.parse(source))
 writeFileSync(join(out, "wrangler.json"), JSON.stringify({ ...config, main: "index.js", vars }), { mode: 0o600 })
-console.log(`bundled ${config.name} into ${out} with ${Object.keys(vars).length} settings`)
+process.stdout.write(`bundled ${config.name} into ${out} with ${Object.keys(vars).length} settings` + "\n")
