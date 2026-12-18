@@ -18,7 +18,7 @@ if [[ ${2:-} == --chat-parity ]]; then
   test -f worlds/lib/cua/chat-parity.mjs
   sdk=/home/world/parity-sdk
   npm install --prefix "$sdk" --no-audit --no-fund --ignore-scripts --no-package-lock --workspaces=false --save-exact \
-    @opencode/sdk@2.4.3 @opencode/plugin@2.4.3 @cloudflare/workerd-linux-arm64@1.20261202.1
+    @opencode/sdk@2.4.3 @opencode/plugin@2.4.3 @cloudflare/workerd-linux-arm64@1.20261205.1
   "$sdk/node_modules/@cloudflare/workerd-linux-arm64/bin/workerd" --version
   NODE_OPTIONS=--max-old-space-size=6144 node worlds/lib/cua/build-chat-web.mjs
 fi
