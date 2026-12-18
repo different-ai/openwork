@@ -118,7 +118,7 @@ let probeMounts = 0;
 let probeUnmounts = 0;
 let root: Root | null = null;
 let container: HTMLDivElement | null = null;
-const input = { developerMode: false, preservePendingConversationRoute: false, onServerSettingsChanged: () => undefined, onHostInfo: () => undefined };
+const input = { resumeDesktopSession: { enabled: false, checking: false }, developerMode: false, preservePendingConversationRoute: false, onServerSettingsChanged: () => undefined, onHostInfo: () => undefined };
 
 function Probe() {
   handle.current = useWorkspaceRouteState(input);
@@ -150,7 +150,7 @@ function route() {
   return handle.current;
 }
 
-async function mount(workspaceId = "ws_1", sessionId?: string, initialPath?: string) {
+async function mount(workspaceId = "ws_1", sessionId?: string, initialPath?: string | { pathname: string; state: { desktopStartup: boolean } }) {
   container = document.createElement("div");
   document.body.appendChild(container);
   const mountedRoot = createRoot(container);
@@ -179,6 +179,7 @@ async function publishRouting(v2: boolean) {
 }
 
 beforeEach(() => {
+  input.resumeDesktopSession = { enabled: false, checking: false };
   input.preservePendingConversationRoute = false;
   window.localStorage.clear();
   workspaces = defaultWorkspaces;
@@ -207,7 +208,97 @@ afterEach(async () => {
 
 afterAll(async () => {
   mock.module("@/react-app/shell/boot-state", () => originalBoot);
+  mock.module("@/app/lib/opencode-v2-adapter", () => ({ ...v2Module, createClientV2: createV2Client }));
   if (ownedDom) await GlobalRegistrator.unregister();
+});
+
+async function startup(sessionId = "ses_reopen", path = "/session", enabled = true, checking = false) {
+  input.resumeDesktopSession = { enabled, checking };
+  window.localStorage.setItem("openwork.react.activeWorkspace", "ws_2");
+  window.localStorage.setItem("openwork.react.sessionByWorkspace", JSON.stringify({ ws_2: sessionId }));
+  await mount("ws_2", undefined, { pathname: path, state: { desktopStartup: true } });
+  await publishRouting(false);
+  const inventory = requests.find((request) => request.workspaceId === "ws_2");
+  if (!inventory) throw new Error("Missing workspace inventory");
+  return inventory.response;
+}
+
+test("desktop launch restores a remembered conversation from the first scoped list without duplicate loads", async () => {
+  const inventory = await startup();
+  expect(route().startupSessionPending).toBe(true);
+  expect(route().selectedSessionId).toBeNull();
+  await act(async () => inventory.resolve([session("ws_2", "ses_reopen")]));
+  expect(router.pathname).toBe("/workspace/ws_2/session/ses_reopen");
+  expect(route().selectedSessionId).toBe("ses_reopen");
+  expect(route().startupSessionPending).toBe(false);
+  expect(hydrationRequests).toHaveLength(0);
+  expect(requests.filter((request) => request.workspaceId === "ws_2")).toHaveLength(1);
+});
+
+test("startup ignores archived and out-of-workspace selections", async () => {
+  const inventory = await startup();
+  await act(async () => inventory.resolve([
+    session("ws_1", "ses_reopen"),
+    { ...session("ws_2", "ses_reopen"), time: { created: 1, updated: 1, archived: 2 } },
+  ]));
+  expect(router.pathname).toBe("/workspace/ws_2/session");
+  expect(route().selectedSessionId).toBeNull();
+  expect(route().startupSessionPending).toBe(false);
+  expect(hydrationRequests).toHaveLength(0);
+});
+
+test("navigation during startup wins over the remembered conversation", async () => {
+  const inventory = await startup();
+  await navigate("/workspace/ws_1/session/ses_explicit");
+  await act(async () => inventory.resolve([session("ws_2", "ses_reopen")]));
+  expect(route().selectedSessionId).toBe("ses_explicit");
+});
+
+test("typing during startup keeps the new draft active after the saved session arrives", async () => {
+  const inventory = await startup();
+  await act(async () => { document.dispatchEvent(new Event("beforeinput")); });
+  expect(route().startupSessionPending).toBe(false);
+  await act(async () => inventory.resolve([session("ws_2", "ses_reopen")]));
+  expect(router.pathname).toBe("/workspace/ws_2/session");
+  expect(route().selectedSessionId).toBeNull();
+});
+
+test("an explicit new-task shortcut never inherits desktop launch selection", async () => {
+  input.resumeDesktopSession = { enabled: true, checking: false };
+  window.localStorage.setItem("openwork.react.activeWorkspace", "ws_2");
+  window.localStorage.setItem("openwork.react.sessionByWorkspace", JSON.stringify({ ws_2: "ses_reopen" }));
+  await mount("ws_2", undefined, "/session");
+  await publishRouting(false);
+  await act(async () => requests.find((request) => request.workspaceId === "ws_2")?.response.resolve([session("ws_2", "ses_reopen")]));
+  expect(route().selectedSessionId).toBeNull();
+  expect(router.pathname).toBe("/workspace/ws_2/session");
+});
+
+test("a stale selection falls back without probing the missing session", async () => {
+  const inventory = await startup();
+  await act(async () => inventory.resolve([session("ws_2", "ses_other")]));
+  expect(route().selectedSessionId).toBeNull();
+  expect(router.pathname).toBe("/workspace/ws_2/session");
+  expect(hydrationRequests).toHaveLength(0);
+});
+
+test("desktop launch can use flags that arrive after the authorized inventory", async () => {
+  const inventory = await startup("ses_reopen", "/session", false, true);
+  await act(async () => inventory.resolve([session("ws_2", "ses_reopen")]));
+  expect(route().selectedSessionId).toBeNull();
+  expect(route().startupSessionPending).toBe(true);
+  input.resumeDesktopSession = { enabled: true, checking: false };
+  await act(async () => route().setWorkspaces([...route().workspaces]));
+  expect(router.pathname).toBe("/workspace/ws_2/session/ses_reopen");
+  expect(hydrationRequests).toHaveLength(0);
+  expect(requests.filter((request) => request.workspaceId === "ws_2")).toHaveLength(1);
+});
+
+test("disabled restoration leaves the new conversation open", async () => {
+  const inventory = await startup("ses_reopen", "/session", false);
+  expect(router.pathname).toBe("/workspace/ws_2/session");
+  await act(async () => inventory.resolve([session("ws_2", "ses_reopen")]));
+  expect(route().selectedSessionId).toBeNull();
 });
 
 test("workspace initialization preserves an owned pending route and never hydrates its local identity", async () => {

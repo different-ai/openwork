@@ -25,7 +25,7 @@ import {
   type OpenworkServerInfo,
   type WorkspaceList,
 } from "@/app/lib/desktop";
-import { readDenSettings } from "@/app/lib/den";
+import { markFeatureUsed, readDenSettings } from "@/app/lib/den";
 import { createClient, unwrap } from "@/app/lib/opencode";
 import { createClientV2 } from "@/app/lib/opencode-v2-adapter";
 import { getNativeSession } from "@/app/lib/opencode-session-native";
@@ -74,6 +74,7 @@ import {
 } from "./route-workspaces";
 import {
   readActiveWorkspaceId,
+  readLastSessionFor,
   readWorkspaceOrderIds,
   writeActiveWorkspaceId,
   writeWorkspaceOrderIds,
@@ -93,6 +94,7 @@ import {
 
 export type UseWorkspaceRouteStateInput = {
   desktopEarlyComposerEnabled?: boolean;
+  resumeDesktopSession?: { enabled: boolean; checking: boolean };
   preservePendingConversationRoute?: boolean;
   developerMode: boolean;
   workspaceRoute?: "session" | "automations" | "dashboard" | "apps" | "activity";
@@ -113,6 +115,7 @@ type ModernRouteSessionResolution =
   | { key: string; status: "not-found" | "error"; message: string };
 
 const ROUTE_REFRESH_STEP_TIMEOUT_MS = 15_000;
+const STARTUP_FEATURE_WAIT_MS = 1_500;
 const ROUTE_WORKSPACE_ACTIVATION_SETTLE_MS = 750;
 
 function withRouteRefreshTimeout<T>(promise: Promise<T>, label: string): Promise<T> {
@@ -144,7 +147,7 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
   const routeWorkspaceId = params.workspaceId?.trim() || "";
   const routeSessionId = params.sessionId?.trim() || null;
   const remoteThreadKey = remoteThreadKeyFromRouteId(routeSessionId);
-  const selectedSessionId = remoteThreadKey ? null : routeSessionId;
+  const explicitSessionId = remoteThreadKey ? null : routeSessionId;
   const extensionsRouteActive = /^\/(?:workspace\/[^/]+\/)?extensions(?:\/|$)/.test(location.pathname);
   const extensionsRoutePath = extensionsRouteActive
     ? location.pathname
@@ -152,8 +155,8 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
       .replace(/^\/extensions\/?/, "")
       .replace(/^\/+|\/+$/g, "")
     : "";
-  const agentThreadRoute = selectedSessionId !== null && isStandingChatSessionId(selectedSessionId);
-  const workspaceInferenceSessionId = sessionIdForLegacyWorkspaceInference(routeWorkspaceId, agentThreadRoute ? null : selectedSessionId);
+  const agentThreadRoute = explicitSessionId !== null && isStandingChatSessionId(explicitSessionId);
+  const workspaceInferenceSessionId = sessionIdForLegacyWorkspaceInference(routeWorkspaceId, agentThreadRoute ? null : explicitSessionId);
   const legacyWorkspaceInferenceKey = routeWorkspaceId ? "" : workspaceInferenceSessionId;
   const routeWorkspaceIdRef = useRef(routeWorkspaceId);
   routeWorkspaceIdRef.current = routeWorkspaceId;
@@ -250,8 +253,15 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
     () => workspaces.find((workspace) => workspace.id === selectedWorkspaceId) ?? (selectedWorkspaceId ? null : workspaces[0] ?? null),
     [selectedWorkspaceId, workspaces],
   );
+  const [startup, setStartup] = useState(() => {
+    if (!location.state?.desktopStartup || location.pathname !== "/session" || location.search || location.hash) return null;
+    const sessionId = readLastSessionFor(selectedWorkspaceId)?.trim();
+    if (!sessionId || remoteThreadKeyFromRouteId(sessionId) || isStandingChatSessionId(sessionId)) return null;
+    return { workspaceId: selectedWorkspaceId, sessionId, key: location.key };
+  });
   const publishDesktopWorkspaces = useRef(false);
-  publishDesktopWorkspaces.current = Boolean(input.desktopEarlyComposerEnabled);
+  publishDesktopWorkspaces.current = Boolean(input.desktopEarlyComposerEnabled || input.resumeDesktopSession?.enabled);
+  const normalizedStartupWorkspace = useRef<string | null>(null);
   const workspaceServerClientResolverRef = useRef(
     createWorkspaceServerClientResolverState({ baseUrl: "", token: "" }),
   );
@@ -417,6 +427,17 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
     if (connection && connection.status !== "connected") return false;
     return isSessionReferenceInventoryCurrent(sessionLoadScopeForWorkspace(workspace), loaded.scope);
   }, [endpointForWorkspace, sessionLoadScopeForWorkspace]);
+  const checkingResume = input.resumeDesktopSession?.checking;
+  const startupSelection = (input.resumeDesktopSession?.enabled || checkingResume) && startup?.key === location.key
+    && startup.workspaceId === selectedWorkspaceId && !input.preservePendingConversationRoute
+    && !routeError && !cloudEngine && (!selectedWorkspace || selectedWorkspace.workspaceType === "local")
+    ? startup : null;
+  const startupSessionPending = Boolean(startupSelection && (checkingResume || loading || connectionPending
+    || (selectedWorkspace && retryingWorkspaceIds.includes(selectedWorkspaceId))));
+  const restoredSessionId = startupSelection && !startupSessionPending && isSessionReferenceWorkspaceCurrent(selectedWorkspaceId)
+    && sessionsByWorkspaceId[selectedWorkspaceId]?.some((session) => session.id === startupSelection.sessionId && !session.time.archived)
+    ? startupSelection.sessionId : null;
+  const selectedSessionId = explicitSessionId ?? restoredSessionId;
   const isSessionReferenceCurrent = useCallback((reference: SessionReferenceIdentity) => (
     isSessionReferenceWorkspaceCurrent(reference.workspaceId)
       && sessionReferenceLoadsRef.current.get(reference.workspaceId)?.sessionIds.has(reference.sessionId) === true
@@ -821,7 +842,9 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
       );
     }, ROUTE_WORKSPACE_ACTIVATION_SETTLE_MS);
     const workspace = workspacesRef.current.find((item) => item.id === routeWorkspaceId);
-    if (workspace) {
+    const startupLoaded = normalizedStartupWorkspace.current === routeWorkspaceId && isSessionReferenceWorkspaceCurrent(routeWorkspaceId);
+    normalizedStartupWorkspace.current = null;
+    if (workspace && !startupLoaded) {
       if (!loadedWorkspaceIdsRef.current.has(workspace.id)) {
         setRetryingWorkspaceIds((current) => Array.from(new Set([...current, workspace.id])));
       }
@@ -832,7 +855,7 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
       window.clearTimeout(workspaceSelectionCommitTimerRef.current);
       workspaceSelectionCommitTimerRef.current = null;
     };
-  }, [loadWorkspaceSessionsInBackground, routeWorkspaceId, routeWorkspaceKnown]);
+  }, [isSessionReferenceWorkspaceCurrent, loadWorkspaceSessionsInBackground, routeWorkspaceId, routeWorkspaceKnown]);
   const createWorkspaceSessionMetadataCallbacks = useCallback((runtime: SessionMetadataRuntime): SessionMetadataCallbacks => {
     const { workspaceId, runtimeWorkspaceId, opencodeBaseUrl, openworkToken } = runtime;
     const workspace = sessionReferenceAccessRef.current.workspaces.get(workspaceId);
@@ -1039,6 +1062,16 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
 
   useEffect(() => {
     if (input.preservePendingConversationRoute) return;
+    if (startupSessionPending) {
+      const cancel = () => setStartup(null);
+      const timeout = checkingResume && !loading ? STARTUP_FEATURE_WAIT_MS : ROUTE_REFRESH_STEP_TIMEOUT_MS;
+      const timer = window.setTimeout(cancel, timeout);
+      document.addEventListener("beforeinput", cancel, true);
+      return () => {
+        window.clearTimeout(timer);
+        document.removeEventListener("beforeinput", cancel, true);
+      };
+    }
     if (loading) return;
     if (routeWorkspaceId && workspaces.length > 0 && !workspaces.some((workspace) => workspace.id === routeWorkspaceId)) {
       const fallbackWorkspaceId = workspaces.some((workspace) => workspace.id === legacySelectedWorkspaceId)
@@ -1050,10 +1083,16 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
       return;
     }
     if (!routeWorkspaceId && selectedWorkspaceId) {
+      if (startupSelection) normalizedStartupWorkspace.current = selectedWorkspaceId;
+      if (restoredSessionId) markFeatureUsed("resumeDesktopSession");
       normalizeWorkspaceRoute(selectedWorkspaceId, selectedSessionId, { replace: true });
     }
   }, [
     input.preservePendingConversationRoute,
+    startupSessionPending,
+    checkingResume,
+    startupSelection,
+    restoredSessionId,
     extensionsRouteActive,
     extensionsRoutePath,
     loading,
@@ -1349,6 +1388,7 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
     navigateToWorkspaceSession,
     routeWorkspaceId,
     selectedSessionId,
+    startupSessionPending,
     remoteThreadKey,
     loading,
     effectiveLoading,
