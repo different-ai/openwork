@@ -27,7 +27,7 @@ export function LoadingOverlay() {
   const { pathname } = useLocation();
   const permissionsOnScreen = /^(?:\/workspace\/[^/]+)?\/settings\/permissions(?:\/|$)/.test(pathname);
   const visible = useBootOverlayVisible();
-  const { phase, routeReady, message, detail, error } = useBootState();
+  const { phase, routeReady, startupComposerMounted, message, detail, error } = useBootState();
   const cloudWorkspace = useCloudWorkspaceStatus();
   const orgOnboardingOnScreen = useOrgOnboardingOnScreen();
   const suppressForGateway = shouldSuppressBootOverlayForGateway({
@@ -96,6 +96,19 @@ export function LoadingOverlay() {
   const useRelease = window.__OPENWORK_ELECTRON__?.recovery?.use;
 
   if (!visible || ((permissionsOnScreen || suppressForGateway || orgOnboardingOnScreen) && !error)) return null;
+
+  if (startupComposerMounted && !error) {
+    return (
+      <div role="status" data-testid="desktop-startup-drafting" className="pointer-events-none fixed inset-x-0 bottom-4 z-50 text-center text-xs text-dls-secondary">
+        <span className="rounded-md bg-dls-surface px-3 py-2">
+          {detail || "Preparing workspace"} · You can send when it’s ready.
+          <button type="button" className="pointer-events-auto ml-2 text-dls-primary underline" onClick={() => window.location.reload()}>
+            Reload
+          </button>
+        </span>
+      </div>
+    );
+  }
 
   const fading = bootOverlayCanHide(phase, routeReady);
   const primary = "rounded-md bg-dls-accent px-3 py-2 font-medium text-[var(--dls-accent-fg)] disabled:opacity-50";

@@ -103,7 +103,8 @@ mock.module("@/react-app/shell/openwork-connection", () => ({
 }));
 mock.module("@/react-app/kernel/local-provider", () => ({ useLocal: () => ({ prefs: { hasCompletedOnboarding: true } }) }));
 mock.module("@/react-app/domains/cloud/den-auth-provider", () => ({ useDenAuth: () => denAuth }));
-mock.module("@/react-app/shell/boot-state", () => ({ useBootState: () => ({ markRouteReady, phase: "ready", routeReady: true }) }));
+const originalBoot = { ...await import("@/react-app/shell/boot-state") };
+mock.module("@/react-app/shell/boot-state", () => ({ ...originalBoot, useBootState: () => ({ markRouteReady, phase: "ready", routeReady: true }) }));
 mock.module("@/app/lib/app-inspector", () => ({
   publishInspectorOpencodeClient: () => () => undefined,
   publishInspectorSlice: () => () => undefined,
@@ -204,7 +205,10 @@ afterEach(async () => {
   handle.current = null;
 });
 
-afterAll(async () => { if (ownedDom) await GlobalRegistrator.unregister(); });
+afterAll(async () => {
+  mock.module("@/react-app/shell/boot-state", () => originalBoot);
+  if (ownedDom) await GlobalRegistrator.unregister();
+});
 
 test("workspace initialization preserves an owned pending route and never hydrates its local identity", async () => {
   input.preservePendingConversationRoute = true;

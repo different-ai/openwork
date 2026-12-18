@@ -336,6 +336,7 @@ export type SessionPageProps = {
   onOpenProviderAuth?: () => void;
   onChatFirstTask?: (prompt: string, attachments?: ComposerAttachment[], handoff?: NewTaskComposerHandoff) => Promise<void>;
   chatFirstBusy?: boolean;
+  startupComposerRef?: Ref<HTMLDivElement>;
   newTaskComposer?: NewTaskComposerContext | null;
   onOpenCloudChat?: NonNullable<NewTaskComposerContext["onOpenCloudChat"]>;
   onRenameSession?: (sessionId: string, title: string, workspaceId: string) => Promise<void> | void;
@@ -1106,6 +1107,7 @@ export function SessionPage(props: SessionPageProps) {
   const showWorkspaceSetupEmptyState = props.workspaces.length === 0 && !props.selectedSessionId;
   const compactHeaderTitle = compactChrome && !props.primaryTitle && !props.mainContentTitle && !showWorkspaceSetupEmptyState;
   const showStartupSkeleton =
+    !props.startupComposerRef &&
     !bootOverlayVisible &&
     !props.primarySlot &&
     !hasMainContentTakeover &&
@@ -2349,8 +2351,9 @@ export function SessionPage(props: SessionPageProps) {
                       {t("session.loading_detail")}
                     </div>
                   ) : (
-                    <div className="flex flex-1 items-center justify-center py-16 max-lg:h-full max-lg:min-h-0 max-lg:py-0">
+                    <div ref={props.startupComposerRef} className="flex flex-1 items-center justify-center py-16 max-lg:h-full max-lg:min-h-0 max-lg:py-0">
                       <SessionEmptyHero
+                        busy={Boolean(props.startupComposerRef)}
                         onLibraryStart={props.onLibraryStart}
                         connectedAppSuggestions={props.connectedAppSuggestions}
                         key={props.newTaskComposer?.draftOwnerKey}
