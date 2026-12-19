@@ -525,6 +525,16 @@ export class ChatCell {
     }))
     const configure = async () => {
       if (steer) return true
+      // Older clients persisted the placeholder. Restore the SDK's exact
+      // untitled marker so the next turn names the chat from its first message.
+      if (session.title === "New chat" && session.time?.created != null) {
+        const created = new Date(session.time.created)
+        if (Number.isFinite(created.getTime())) {
+          const title = `New session - ${created.toISOString()}`
+          const response = await host.fetch(nativeRequest(path, "PATCH", "", { title }))
+          await response.body?.cancel()
+        }
+      }
       if (agent !== undefined && (session.agent ?? "build") !== agent) {
         const response = await host.fetch(nativeRequest(`${path}/agent`, "POST", "", { agent }))
         await response.body?.cancel()
@@ -807,7 +817,7 @@ export class ChatCell {
         })
       }
       if (kind === "prompt") {
-        const body = await jsonBody(request, ["id", "text", "expectedBindingRevision", "files", "agent", "documentText", "promptContext", "modelId", "delivery", "showReasoning"], maxPromptBodyBytes)
+        const body = await jsonBody(request, ["id", "text", "expectedBindingRevision", "files", "imagePreviews", "agent", "documentText", "promptContext", "modelId", "delivery", "showReasoning"], maxPromptBodyBytes)
         if (body.showReasoning !== undefined && typeof body.showReasoning !== "boolean") throw invalidBody()
         if (body.delivery !== undefined && (!body.id || !["queue", "steer"].includes(body.delivery))) throw invalidBody()
         if (body.modelId !== undefined && (!body.id || !isModelId(body.modelId))) throw invalidBody()
@@ -818,13 +828,15 @@ export class ChatCell {
           (body.expectedBindingRevision !== undefined && !isRevision(body.expectedBindingRevision)) ||
           (body.agent !== undefined && body.agent !== "build" && body.agent !== "plan") ||
           (body.id === undefined && (body.files !== undefined || body.agent !== undefined))) throw invalidBody()
-        const attachments = prepareNativeFiles(body.files)
+        const attachments = prepareNativeFiles(body.files, body.imagePreviews)
         return await this.#chat.serialize(sessionId, () => this.#prompt(cell, sessionId, body, attachments))
       }
 
       let body
       if (kind === "create") {
         body = await jsonBody(request, ["id", "title", "metadata", "model"])
+        // A literal placeholder counts as a manual title and disables native naming.
+        if (body.title === "New chat") delete body.title
         if (body.id !== undefined && (typeof body.id !== "string" || !sessionPattern.test(body.id))) throw invalidBody()
         body.model = selectedModel(body.model, this.env, catalog, true)
         await this.#chat.ensureModels(cell)

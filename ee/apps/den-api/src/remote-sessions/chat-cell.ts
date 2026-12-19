@@ -1,5 +1,6 @@
 import { createHeadlessThreadClient } from "@openwork/headless-threads"
 import { cloudDocumentText } from "./cloud-document-text.js"
+import { cloudImagePreviews } from "./cloud-image-previews.js"
 import { CLOUD_CHAT_MAX_FILES, cloudChatLiveCursorSchema, cloudChatSessionIdSchema } from "@openwork/types/den/remote-sessions"
 import type { RemoteSessionExecuteDeps, RemoteSessionRuntime, RemoteSessionThreadClient } from "../mcp/remote-session-capabilities.js"
 import { appLogger } from "../observability/logger.js"
@@ -310,9 +311,16 @@ export function chatCellDeps(
         }
       }
       const documentText = files?.length ? await cloudDocumentText(files, scope.signal) : undefined
+      let imagePreviews
+      try {
+        imagePreviews = files?.length ? await cloudImagePreviews(files, scope.signal) : undefined
+      } catch {
+        scope.signal?.throwIfAborted()
+        return Response.json({ error: "image_preview_failed", message: "Couldn’t prepare this image for the model. Try a smaller PNG or JPEG." }, { status: 400 })
+      }
       return chatCellRequest(scope, `/api/session/${sessionId}/prompt`, {
         method: "POST",
-        body: JSON.stringify({ id: messageId, text: prompt, expectedBindingRevision, files, agent, documentText, promptContext, modelId, delivery }),
+        body: JSON.stringify({ id: messageId, text: prompt, expectedBindingRevision, files, imagePreviews, agent, documentText, promptContext, modelId, delivery }),
         signal: scope.signal,
       })
     },

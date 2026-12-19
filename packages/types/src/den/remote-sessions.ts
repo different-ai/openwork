@@ -39,6 +39,9 @@ export const createCloudChatSchema = z.object({
 
 export const CLOUD_CHAT_MAX_FILES = 20
 export const CLOUD_CHAT_MAX_FILE_BYTES = 20 * 1024 * 1024
+export const CLOUD_CHAT_INLINE_BASE64_LIMIT = 5 * 1024 * 1024
+export const CLOUD_CHAT_PREVIEW_BASE64_LIMIT = 1024 * 1024
+export const isCloudChatImage = (mime: string) => /^image\/(?:png|jpeg|webp|gif)$/i.test(mime)
 const cloudChatMaxBase64Length = Math.ceil(CLOUD_CHAT_MAX_FILE_BYTES / 3) * 4
 
 function base64ByteLength(data: string): number {

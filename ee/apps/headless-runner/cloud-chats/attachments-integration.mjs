@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import { randomUUID } from "node:crypto"
+import { createRequire } from "node:module"
 import { channel } from "node:diagnostics_channel"
 import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
@@ -46,11 +47,13 @@ function observeModel(t, modelUrl, cases) {
       let body
       try { body = JSON.parse(Buffer.concat(chunks).toString("utf8")) } catch { return }
       if (!Array.isArray(body?.messages)) return
-      const latest = messageText(body.messages.findLast(message => message?.role === "user")?.content)
+      const content = body.messages.findLast(message => message?.role === "user")?.content
+      const latest = messageText(content)
       const match = cases.find(({ prompt }) => latest.includes(prompt))
       if (!match) return
       requests.push({
         prompt: match.prompt,
+        images: Array.isArray(content) ? content.filter(part => part.type === "image_url").map(part => part.image_url.url) : [],
         hasAttachments: match.markers.every(marker => latest.includes(marker)),
         plan: body.messages.some(message => messageText(message.content).includes("You are in Plan mode.")),
       })
@@ -69,12 +72,14 @@ test("a Cloud chat member can send files in Build and Plan, retry safely, and pr
   t.after(async () => {
     try { await close?.() } finally { await rm(root, { recursive: true, force: true }) }
   })
-  const cloud = await startLocalCloud({ root, web: false })
+  const cloud = await startLocalCloud({ root, web: false, modelCompletion: ({ prompt }) => {
+    if (prompt.includes("Reply with only the title.")) return { delta: { content: "Review attached notes" }, finish: "stop" }
+  } })
   close = cloud.close
   const { den, denUrl, host, model, modelId, orgId, owner } = cloud
   const first = den.as(owner, orgId)
   const sessionId = newId("ses")
-  const chat = { sessionId, title: "Cloud attachment proof" }
+  const chat = { sessionId, title: "New chat" }
   const reference = { cloudChat: true, sessionId }
   const historyPath = `${chats}/${sessionId}/runs`
   const markers = Array.from({ length: 6 }, () => `attachment-${randomUUID()}`)
@@ -108,7 +113,14 @@ test("a Cloud chat member can send files in Build and Plan, retry safely, and pr
     ],
   }
   assert.ok(markers.every(marker => !`${build.prompt} ${plan.prompt} ${folder.prompt}`.includes(marker)))
+  const sharp = createRequire(new URL("../../den-api/package.json", import.meta.url))("sharp")
+  const png = (width, height) => sharp({ create: { width, height, channels: 3, background: "#267ad4" } }).png({ compressionLevel: 0 }).toBuffer()
+  const photos = {
+    ...build, messageId: newId("msg"), prompt: "Compare the two pictures.",
+    files: [file("small.png", "image/png", await png(32, 32)), file("large.png", "image/png", await png(1600, 1200))],
+  }
   const modelRequests = observeModel(t, model.url, [
+    { prompt: photos.prompt, markers: [] },
     { prompt: build.prompt, markers: markers.slice(0, 1) },
     { prompt: plan.prompt, markers: markers.slice(1, 4) },
     { prompt: folder.prompt, markers: [...markers.slice(4), "site/css/style.css", "site/index.txt"] },
@@ -116,6 +128,16 @@ test("a Cloud chat member can send files in Build and Plan, retry safely, and pr
   const load = async () => requireStatus(await first("POST", `${remote}/read`, { ...reference, limit: 60 }), 200, "read chat transcript")
   const history = async () => requireStatus(await first("GET", historyPath), 200, "read run history")
   const send = turn => first("POST", `${remote}/send`, turn)
+  const listedTitle = async () => requireStatus(await first("GET", chats), 200, "reload chat directory")
+    .chats.find(item => item.sessionId === sessionId)?.title
+  async function rename(title) {
+    const response = await fetch(`${denUrl}${chats}/engine/opencode2/api/session/${sessionId}`, {
+      method: "PATCH", headers: { authorization: `Bearer ${owner.token}`, "x-openwork-org-id": orgId, "content-type": "application/json" },
+      body: JSON.stringify({ title }), signal: t.signal,
+    })
+    await response.body?.cancel()
+    assert.ok(response.ok)
+  }
   async function accept(turn, alreadyPresent) {
     const receipt = requireStatus(await send(turn), 200, "send Cloud attachment turn")
     assert.equal(receipt.target, "cloud")
@@ -219,6 +241,8 @@ test("a Cloud chat member can send files in Build and Plan, retry safely, and pr
     "The native Build model request must contain the file marker absent from the prompt")
   t.diagnostic("The real workerd model request included the attached text with no hosted Computer selected.")
 
+  assert.equal(await listedTitle(), "Review attached notes")
+  await rename("New chat")
   await accept(plan, false)
   const planRun = await complete(plan)
   assertUserFileMetadata(await load(), plan)
@@ -238,7 +262,24 @@ test("a Cloud chat member can send files in Build and Plan, retry safely, and pr
   await assertDownload(folder, 0)
   t.diagnostic("The real workerd model request named each folder file by its path.")
 
+  assert.equal(await listedTitle(), "Review attached notes")
+  await rename("My notes")
+  const unreadable = file("unreadable.png", "image/png", binary)
+  requireStatus(await send({ ...photos, files: [unreadable] }), 400, "reject a corrupt oversized image before admission")
+  await accept(photos, false)
+  const photoRun = await complete(photos)
+  const images = modelRequests.find(input => input.prompt === photos.prompt)?.images ?? []
+  assert.equal(images.length, 2, "Both small and large images must arrive as model image parts")
+  for (const uri of images) {
+    assert.match(uri.slice(0, 32), /^data:image\/(png|jpeg);base64,/)
+    const pixel = await sharp(Buffer.from(uri.split(",")[1], "base64")).resize(1, 1).raw().toBuffer()
+    assert.ok(Math.abs(pixel[2] - 212) < 5)
+  }
   await host.restart()
+  await accept(photos, true)
+  await assertDownload(photos, 1)
+  assertUserFileMetadata(await load(), photos)
+  assert.equal(await listedTitle(), "My notes")
   await accept(folder, true)
   assertUserFileMetadata(await load(), folder)
   await assertDownload(folder, 0)
@@ -246,7 +287,7 @@ test("a Cloud chat member can send files in Build and Plan, retry safely, and pr
   await assertDownload(folder, 2)
   await accept(plan, true)
   await accept(build, true)
-  assert.deepEqual((await history()).runs.map(run => run.id).sort(), [buildRun.id, planRun.id, folderRun.id].sort())
+  assert.deepEqual((await history()).runs.map(run => run.id).sort(), [buildRun.id, planRun.id, folderRun.id, photoRun.id].sort())
   const persisted = await load()
   assertUserFileMetadata(persisted, build)
   assertUserFileMetadata(persisted, plan)
