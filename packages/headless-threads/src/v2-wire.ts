@@ -129,7 +129,11 @@ export const v2MessagePageSchema = z
 /** `GET /api/session/active`: only running sessions are listed. */
 export const v2ActiveSchema = data(z.record(z.string(), z.object({ type: z.string() }).passthrough()));
 
-export const v2InterruptSchema = data(z.object({ interrupted: z.boolean() }).passthrough());
+const interruptResult = z.object({ interrupted: z.boolean() });
+export const v2InterruptSchema = z.union([
+  data(interruptResult),
+  interruptResult.transform((result) => ({ data: result })),
+]);
 
 type V2Session = z.infer<typeof v2SessionSchema>["data"];
 type V2Message = z.infer<typeof v2MessageSchema>;
