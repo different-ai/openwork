@@ -30,7 +30,7 @@ export const normalizeModelBehaviorValue = (value: string | null) => {
 const getVariantKeys = (model: ProviderModel | undefined) => Object.entries(model?.variants ?? {})
   .filter(([, value]) => value.disabled !== true).map(([key]) => key);
 
-export const FAST_PRICING_WARNING = "Fast uses priority processing at higher pricing. Effort is unchanged.";
+export const getFastPricingWarning = () => t("model_behavior.fast_pricing_warning");
 
 export function getModelBehaviorControls<T extends Pick<ModelBehaviorOption, "value">>(options: readonly T[], value: string | null) {
   const hasFast = options.some((option) => option.value === FAST_DEFAULT_VARIANT);
@@ -98,7 +98,20 @@ const getBehaviorTitle = (
   return t("model_behavior.title_standard_generation");
 };
 
-const getVariantLabel = (key: string) => key.charAt(0).toUpperCase() + key.slice(1);
+const VARIANT_LABEL_KEYS: Record<string, string> = {
+  none: "model_behavior.label_none",
+  minimal: "model_behavior.label_minimal",
+  low: "model_behavior.label_low",
+  medium: "model_behavior.label_medium",
+  high: "model_behavior.label_high",
+  xhigh: "model_behavior.label_xhigh",
+  max: "model_behavior.label_maximum",
+};
+
+const getVariantLabel = (key: string) => {
+  const labelKey = VARIANT_LABEL_KEYS[key];
+  return labelKey ? t(labelKey) : key.charAt(0).toUpperCase() + key.slice(1);
+};
 
 export const nextModelBehaviorValue = (
   options: readonly Pick<ModelBehaviorOption, "value">[],
@@ -155,7 +168,7 @@ export const getModelBehaviorOptions = (
       .find((entry) => fastVariantId(entry) === key) : undefined;
     if (baseKey !== undefined) {
       const label = baseKey === null ? defaultBehaviorOption().label : getVariantLabel(baseKey);
-      return { value: key, label: `${label} + Fast`, description: FAST_PRICING_WARNING };
+      return { value: key, label: t("model_behavior.label_with_fast", { label }), description: getFastPricingWarning() };
     }
     const label = getVariantLabel(key);
     return {

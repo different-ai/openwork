@@ -8,6 +8,7 @@ import { removeTracker, useLocalTrackerScope, useLocalTrackers } from "./use-loc
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, Blocks, ChevronRight, MessageSquare, Pin, PinOff, Plus, RefreshCw, Share2, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { t } from "@/i18n";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -24,6 +25,7 @@ import { pruneDashboardTiles, removeDashboardTileCache } from "./dashboard-tile-
 import { artifactRows, groupArtifacts, readArtifactSelection, rememberArtifactSelection, selectedArtifact, trackerArtifactId, type ArtifactRow } from "./artifacts-workspace";
 
 const CREATE_ARTIFACT_PROMPT = "Create and save one live artifact that fetches fresh data with each viewer’s own connections whenever opened or refreshed. My artifact should ";
+const GROUP_LABEL_KEYS = { Pinned: "artifact.group_pinned", Yours: "artifact.group_yours", Team: "artifact.group_team" };
 
 export function ArtifactsPage({ onCreateApp, fallbackEndpoints, headerActionsTarget, active: routeActive = true, showSavedTrackers = false }: {
   showSavedTrackers?: boolean;
@@ -101,31 +103,31 @@ export function ArtifactsPage({ onCreateApp, fallbackEndpoints, headerActionsTar
       requestAnimationFrame(() => detailPane.current?.focus({ preventScroll: true }));
     }
   };
-  const controls = <Button size="sm" disabled={create.isPending || !built.identityVerified} onClick={() => create.mutate()}><Plus className="size-4" />New artifact</Button>;
+  const controls = <Button size="sm" disabled={create.isPending || !built.identityVerified} onClick={() => create.mutate()}><Plus className="size-4" />{t("artifact.new")}</Button>;
   const loading = built.identityVerified && built.query.isPending;
   const matching = groups.some((group) => group.rows.length > 0);
   return <div className="flex h-full min-h-0 flex-col" data-artifacts-workspace>
     {headerActionsTarget ? createPortal(controls, headerActionsTarget) : headerActionsTarget === undefined ? <div className="mb-5 flex justify-end">{controls}</div> : null}
-    {discuss.isError ? <p role="alert" className="m-5 text-sm text-destructive">Could not open a conversation. Try Open in chat again.</p> : null}
-    {create.isError ? <p role="alert" className="mb-4 text-sm text-destructive">Could not open a conversation. Try New artifact again.</p> : null}
-    {built.query.isError || saved.query.isError ? <div className="mb-4 flex items-center gap-3"><p role="alert" className="text-sm">Some artifacts could not be loaded.</p><Button size="sm" variant="outline" onClick={() => { void built.query.refetch(); void saved.query.refetch(); }}>Try again</Button></div> : null}
-    {placement.isError ? <p role="alert" className="mb-4 text-sm text-destructive">Could not update this pin. Try again.</p> : null}
-    {local.failed ? <p role="alert" className="mx-5 text-sm text-destructive">Couldn’t read trackers saved on this device.</p> : null}
+    {discuss.isError ? <p role="alert" className="m-5 text-sm text-destructive">{t("artifact.open_chat_failed")}</p> : null}
+    {create.isError ? <p role="alert" className="mb-4 text-sm text-destructive">{t("artifact.create_failed")}</p> : null}
+    {built.query.isError || saved.query.isError ? <div className="mb-4 flex items-center gap-3"><p role="alert" className="text-sm">{t("artifact.load_failed")}</p><Button size="sm" variant="outline" onClick={() => { void built.query.refetch(); void saved.query.refetch(); }}>{t("settings.devices.try_again")}</Button></div> : null}
+    {placement.isError ? <p role="alert" className="mb-4 text-sm text-destructive">{t("artifact.pin_failed")}</p> : null}
+    {local.failed ? <p role="alert" className="mx-5 text-sm text-destructive">{t("artifact.trackers_load_failed")}</p> : null}
     <div className="flex min-h-0 min-w-0 flex-1">
-      <section aria-label="Artifacts" className={`w-full min-w-0 shrink-0 overflow-y-auto p-5 md:w-80 md:border-r ${selected && detailVisible ? "hidden md:block" : ""}`}>
-        <Input ref={searchInput} aria-label="Search artifacts" placeholder="Search artifacts" value={search} onChange={(event) => setSearch(event.target.value)} className="mb-5" />
-        {loading && !rows.length ? <div role="status" aria-label="Loading artifacts" className="space-y-3"><Skeleton className="h-4 w-20" />{[0, 1, 2].map((item) => <Skeleton key={item} className="h-11 w-full" />)}</div> : null}
-        {groups.map((group) => group.rows.length ? <section key={group.title} aria-label={group.title} className="mb-6">
-          <h2 className="mb-2 text-xs font-medium text-muted-foreground">{group.title}</h2>
+      <section aria-label={t("dashboard.artifacts")} className={`w-full min-w-0 shrink-0 overflow-y-auto p-5 md:w-80 md:border-r ${selected && detailVisible ? "hidden md:block" : ""}`}>
+        <Input ref={searchInput} aria-label={t("artifact.search")} placeholder={t("artifact.search")} value={search} onChange={(event) => setSearch(event.target.value)} className="mb-5" />
+        {loading && !rows.length ? <div role="status" aria-label={t("artifact.loading")} className="space-y-3"><Skeleton className="h-4 w-20" />{[0, 1, 2].map((item) => <Skeleton key={item} className="h-11 w-full" />)}</div> : null}
+        {groups.map((group) => group.rows.length ? <section key={group.title} aria-label={t(GROUP_LABEL_KEYS[group.title])} className="mb-6">
+          <h2 className="mb-2 text-xs font-medium text-muted-foreground">{t(GROUP_LABEL_KEYS[group.title])}</h2>
           <ul className="divide-y divide-border border-y border-border">
             {group.rows.map((row) => <li key={row.id}>
-              <Button variant="ghost" aria-label={`Open ${row.title}`} aria-current={selected?.id === row.id ? "true" : undefined} onClick={() => choose(row)} className={`h-11 w-full justify-start gap-3 rounded-none px-3 text-left font-normal ${selected?.id === row.id ? "bg-muted" : ""}`}>
+              <Button variant="ghost" aria-label={t("artifact.open_title", { title: row.title })} aria-current={selected?.id === row.id ? "true" : undefined} onClick={() => choose(row)} className={`h-11 w-full justify-start gap-3 rounded-none px-3 text-left font-normal ${selected?.id === row.id ? "bg-muted" : ""}`}>
                 <Blocks aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" /><span className="min-w-0 flex-1 truncate">{row.title}</span><ChevronRight aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
               </Button>
             </li>)}
           </ul>
         </section> : null)}
-        {!loading && !matching ? <div className="py-12 text-center"><p className="text-sm text-muted-foreground">{rows.length ? "No artifacts match your search." : "No artifacts yet."}</p>{!rows.length ? <Button variant="ghost" size="sm" className="mt-3" disabled={create.isPending} onClick={() => create.mutate()}>Create an artifact</Button> : null}</div> : null}
+        {!loading && !matching ? <div className="py-12 text-center"><p className="text-sm text-muted-foreground">{t(rows.length ? "artifact.no_matches" : "artifact.empty")}</p>{!rows.length ? <Button variant="ghost" size="sm" className="mt-3" disabled={create.isPending} onClick={() => create.mutate()}>{t("artifact.create")}</Button> : null}</div> : null}
       </section>
       {selected ? <section ref={detailPane} tabIndex={-1} aria-label={`${selected.title} detail`} className={`min-h-0 min-w-0 flex-1 flex-col focus-visible:outline-2 focus-visible:outline-ring ${detailVisible ? "flex" : "hidden md:flex"}`}>
         <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border px-5 py-3">
@@ -180,7 +182,7 @@ export function ArtifactsPage({ onCreateApp, fallbackEndpoints, headerActionsTar
               : <SavedDashboardApp key={`${scope}:${selected.id}`} app={selected.app} onCreateApp={onCreateApp} fallbackEndpoints={fallbackEndpoints} removing={placement.isPending} onRemove={() => placement.mutate({ appId: selected.app.view.id, added: false })} />}
           </ArtifactWindow>}
         </div>
-      </section> : <div className="hidden min-w-0 flex-1 items-center justify-center p-6 md:flex"><p className="text-sm text-muted-foreground">{linkedTracker && trackerScope && !local.failed ? "This tracker isn’t saved in this workspace on this device." : "Select an artifact to open it."}</p></div>}
+      </section> : <div className="hidden min-w-0 flex-1 items-center justify-center p-6 md:flex"><p className="text-sm text-muted-foreground">{t(linkedTracker && trackerScope && !local.failed ? "artifact.tracker_not_saved" : "artifact.select")}</p></div>}
     </div>
   </div>;
 }

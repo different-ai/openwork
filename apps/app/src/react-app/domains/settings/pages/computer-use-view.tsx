@@ -7,6 +7,7 @@ import { denSessionUpdatedEvent, denSettingsChangedEvent } from "@/app/lib/den-s
 import { readGatewayUsageScope, subscribeGatewayUsageScope } from "@/app/lib/gateway-usage-scope";
 
 import { desktopBridge } from "@/app/lib/desktop";
+import { t } from "@/i18n";
 import type { FileSendGrants, OpenworkServerClient } from "@/app/lib/openwork-server";
 import { isElectronRuntime, isMacPlatform } from "@/app/utils";
 import { Button } from "@/components/ui/button";
@@ -28,22 +29,38 @@ import { PrivateValueActivityRow, PrivateValueAsk, PrivateValueSecretRow } from 
 type Busy = "choose" | "reset" | ComputerPermission | null;
 type SummaryState = ComputerStatus["readiness"] | "checking" | "off";
 
-const PERMISSIONS: Array<{ id: ComputerPermission; title: string; purpose: string }> = [
-  { id: "accessibility", title: "Accessibility", purpose: "Use app controls, the mouse and the keyboard in Mac apps." },
-  { id: "screenRecording", title: "Screen Recording", purpose: "See app windows. macOS may call it Screen & System Audio Recording." },
+const PERMISSIONS: Array<{ id: ComputerPermission; titleKey: string; purposeKey: string }> = [
+  { id: "accessibility", titleKey: "settings.computer.accessibility", purposeKey: "settings.computer.accessibility_purpose" },
+  { id: "screenRecording", titleKey: "settings.computer.screen_recording", purposeKey: "settings.computer.screen_recording_purpose" },
 ];
 const STUCK_AFTER_MS = 15_000;
 
-const SUMMARY: Record<SummaryState, { icon: LucideIcon; label: string; tile: string }> = {
-  ready: { icon: MonitorCheck, label: "Ready", tile: "bg-green-3 text-green-11" },
-  "setup-required": { icon: MonitorCog, label: "Setup needed", tile: "bg-amber-3 text-amber-11" },
-  unsupported: { icon: MonitorOff, label: "Not supported", tile: "bg-muted text-muted-foreground" },
-  unavailable: { icon: MonitorX, label: "Unavailable", tile: "bg-muted text-muted-foreground" },
-  checking: { icon: Monitor, label: "Checking", tile: "bg-muted text-muted-foreground" },
-  off: { icon: Lock, label: "Not turned on", tile: "bg-muted text-muted-foreground" },
+const SUMMARY: Record<SummaryState, { icon: LucideIcon; labelKey: string; tile: string }> = {
+  ready: { icon: MonitorCheck, labelKey: "settings.computer.ready", tile: "bg-green-3 text-green-11" },
+  "setup-required": { icon: MonitorCog, labelKey: "settings.computer.setup_needed", tile: "bg-amber-3 text-amber-11" },
+  unsupported: { icon: MonitorOff, labelKey: "settings.computer.not_supported", tile: "bg-muted text-muted-foreground" },
+  unavailable: { icon: MonitorX, labelKey: "settings.computer.unavailable", tile: "bg-muted text-muted-foreground" },
+  checking: { icon: Monitor, labelKey: "settings.computer.checking", tile: "bg-muted text-muted-foreground" },
+  off: { icon: Lock, labelKey: "settings.computer.not_turned_on", tile: "bg-muted text-muted-foreground" },
 };
 
-const SEEN = "The agent sees the app window it is using, and its content goes to your AI model provider.";
+const COMPUTER_DETAIL_KEYS: Record<string, string> = {
+  "This Mac requires macOS 14 or later for Computer Use.": "settings.computer.requires_macos_14",
+  "The Computer Use helper is missing from this OpenWork build. Rebuild or reinstall OpenWork.": "settings.computer.helper_missing",
+  "OpenWork could not set up the Computer Use helper on this Mac. Free up disk space or reinstall OpenWork.": "settings.computer.helper_setup_failed",
+  "The Computer Use permission check stalled and its termination could not be confirmed.": "settings.computer.permission_check_stalled",
+  "The Computer Use permission check timed out.": "settings.computer.permission_check_timeout",
+  "The Computer Use helper protocol is incompatible. Rebuild or reinstall OpenWork.": "settings.computer.helper_incompatible",
+  "Computer Use is not supported on this Mac.": "settings.computer.unsupported_mac",
+  "Computer Use is ready. Allow this chat to use supported apps for its task. Sensitive actions still require your authorization.": "settings.computer.ready_detail",
+  "The Computer Use helper could not report a valid permission status. Rebuild or reinstall OpenWork.": "settings.computer.invalid_permission_status",
+};
+
+function computerDetailLabel(detail: string | undefined) {
+  if (!detail) return detail;
+  const key = COMPUTER_DETAIL_KEYS[detail];
+  return key ? t(key) : detail;
+}
 
 const message = (cause: unknown) => cause instanceof Error ? cause.message : String(cause);
 
@@ -130,13 +147,17 @@ export function ComputerUseSettings({ enabled }: { enabled: boolean }) {
   if (!enabled) {
     return (
       <LayoutStack>
-        <Summary state="off" detail="Computer use isn't turned on in this app." />
+        <Summary state="off" detail={t("settings.computer.off_detail")} />
       </LayoutStack>
     );
   }
 
-  const targets = status?.targets ?? [];
-  const computer = targets.find((target) => target.id === status?.targetId)?.label ?? "This computer";
+  const targets = (status?.targets ?? []).map((target) =>
+    target.placement === "local" && target.label === "This computer"
+      ? { ...target, label: t("settings.computer.this_computer") }
+      : target,
+  );
+  const computer = targets.find((target) => target.id === status?.targetId)?.label ?? t("settings.computer.this_computer");
   const entry = status?.entry.name ?? "OpenWork";
   const verified = readError ? undefined : status?.permissions;
   const missing = PERMISSIONS.filter((permission) => verified?.[permission.id] !== true);
@@ -144,11 +165,13 @@ export function ComputerUseSettings({ enabled }: { enabled: boolean }) {
   const showPermissions = status?.placement === "local" && isMacPlatform() && !["unsupported", "unavailable"].includes(status.readiness);
   const helper = <span className="font-medium text-foreground" data-testid="settings-computer-entry">{entry}</span>;
   const state: SummaryState = readError ? "unavailable" : status?.readiness ?? "checking";
-  const detail = readError ? `Couldn't check this computer. ${readError}`
+  const detail = readError ? t("settings.computer.check_failed", { detail: readError })
     : !status ? undefined
-      : status.readiness === "ready" ? `Every chat can use apps on ${status.placement === "local" ? "this computer" : computer}. While the agent works, the chat shows a live view with Take over and Stop.`
-        : showPermissions && status.readiness === "setup-required" ? (missing.length === 1 ? `Turn on ${missing[0].title} below.` : "Turn on both macOS permissions below.")
-          : status.detail;
+      : status.readiness === "ready" ? (status.placement === "local"
+        ? t("settings.computer.ready_every_chat_local")
+        : t("settings.computer.ready_every_chat", { computer }))
+        : showPermissions && status.readiness === "setup-required" ? (missing.length === 1 ? t("settings.computer.turn_on_one", { permission: t(missing[0].titleKey) }) : t("settings.computer.turn_on_both"))
+          : computerDetailLabel(status.detail);
 
   return (
     <LayoutStack>
@@ -162,7 +185,7 @@ export function ComputerUseSettings({ enabled }: { enabled: boolean }) {
               if (value && value !== status?.targetId) void act("choose", () => desktopBridge.computerChoose(value));
             }}
           >
-            <SelectTrigger className="w-44" aria-label="Computer" data-testid="settings-computer-target">
+            <SelectTrigger className="w-44" aria-label={t("settings.computer.computer")} data-testid="settings-computer-target">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -177,11 +200,11 @@ export function ComputerUseSettings({ enabled }: { enabled: boolean }) {
       {showPermissions ? (
         <LayoutSection>
           <Group
-            title="macOS permissions"
-            count={verified ? `${PERMISSIONS.length - missing.length} of ${PERMISSIONS.length} on` : undefined}
+            title={t("settings.computer.macos_permissions")}
+            count={verified ? t("settings.computer.permissions_count", { count: PERMISSIONS.length - missing.length, total: PERMISSIONS.length }) : undefined}
             footnote={missing.length
-              ? <>In System Settings, turn on {helper}, the helper OpenWork uses for computer use. If macOS offers Quit &amp; Reopen, either choice is fine: OpenWork stays open. {SEEN}</>
-              : <>macOS lists both under {helper}, the helper OpenWork uses for computer use. {SEEN}</>}
+              ? <>{t("settings.computer.permissions_missing_before")} {helper} {t("settings.computer.permissions_missing_after")} {t("settings.computer.seen")}</>
+              : <>{t("settings.computer.permissions_present_before")} {helper} {t("settings.computer.permissions_present_after")} {t("settings.computer.seen")}</>}
           >
             {PERMISSIONS.map((permission) => {
               const on = verified?.[permission.id] === true;
@@ -196,19 +219,19 @@ export function ComputerUseSettings({ enabled }: { enabled: boolean }) {
                         : <CircleDashed className="size-4 text-muted-foreground" />}
                   </span>
                   <RowText>
-                    <LayoutSectionItemTitle>{permission.title}</LayoutSectionItemTitle>
-                    <LayoutSectionItemDescription>{permission.purpose}</LayoutSectionItemDescription>
+                    <LayoutSectionItemTitle>{t(permission.titleKey)}</LayoutSectionItemTitle>
+                    <LayoutSectionItemDescription>{t(permission.purposeKey)}</LayoutSectionItemDescription>
                     {stuck ? (status?.entry.ours
-                      ? <div className="-ml-3 pt-1"><Button size="sm" variant="ghost" disabled={busy !== null} aria-busy={busy === "reset"} data-testid={`settings-computer-reset-${permission.id}`} onClick={() => void act("reset", () => desktopBridge.computerResetPermission(permission.id))}>Already on? Reset and ask again</Button></div>
-                      : <LayoutSectionItemFootnote className="pt-1">Already on? Remove {entry} from the list with the minus button, then add it again.</LayoutSectionItemFootnote>) : null}
+                      ? <div className="-ml-3 pt-1"><Button size="sm" variant="ghost" disabled={busy !== null} aria-busy={busy === "reset"} data-testid={`settings-computer-reset-${permission.id}`} onClick={() => void act("reset", () => desktopBridge.computerResetPermission(permission.id))}>{t("settings.computer.reset_and_ask")}</Button></div>
+                      : <LayoutSectionItemFootnote className="pt-1">{t("settings.computer.remove_entry", { entry })}</LayoutSectionItemFootnote>) : null}
                   </RowText>
                   <div className="ml-auto flex shrink-0 items-center gap-3 self-center">
                     <span className={cn("text-sm", on ? "text-muted-foreground" : waiting ? "text-amber-11" : "sr-only")}>
-                      {on ? "On" : waiting ? "Waiting for macOS" : "Off"}
+                      {on ? t("settings.computer.on") : waiting ? t("settings.computer.waiting_macos") : t("settings.computer.off")}
                     </span>
                     {!on ? (
                       <Button size="sm" variant={nextPermission === permission.id ? "default" : "outline"} disabled={busy !== null || !verified} aria-busy={busy === permission.id} onClick={() => openPermission(permission.id)}>
-                        Open {permission.title}
+                        {t("settings.computer.open_permission", { permission: t(permission.titleKey) })}
                       </Button>
                     ) : null}
                   </div>
@@ -223,7 +246,8 @@ export function ComputerUseSettings({ enabled }: { enabled: boolean }) {
 }
 
 function Summary({ state, detail, error, children }: { state: SummaryState; detail?: string; error?: string; children?: ReactNode }) {
-  const { icon: Icon, label, tile } = SUMMARY[state];
+  const { icon: Icon, labelKey, tile } = SUMMARY[state];
+  const label = t(labelKey);
   return (
     <SettingsInset className="flex items-center gap-4 border-border">
       <div aria-hidden className={cn("flex size-10 shrink-0 items-center justify-center rounded-lg", tile)}>
@@ -271,10 +295,10 @@ function RowText({ children }: { children: ReactNode }) {
 export type FileSendGrantsClient = Pick<OpenworkServerClient, "listFileSendGrants" | "removeFileSendGrant">;
 
 const FILE_SEND_KINDS: Record<string, string> = {
-  drive_upload_file: "Upload to Google Drive",
-  drive_push_file: "Save files back to their drive",
-  gmail_create_draft_with_attachments: "Attach files to Gmail drafts",
-  outlook_create_draft_with_attachments: "Attach files to Outlook drafts",
+  drive_upload_file: "settings.computer.drive_upload",
+  drive_push_file: "settings.computer.drive_push",
+  gmail_create_draft_with_attachments: "settings.computer.gmail_attach",
+  outlook_create_draft_with_attachments: "settings.computer.outlook_attach",
 };
 
 export function RememberedFileSends({ client }: { client?: FileSendGrantsClient | null }) {
@@ -291,7 +315,7 @@ export function RememberedFileSends({ client }: { client?: FileSendGrantsClient 
       const next = await client.listFileSendGrants();
       if (current === generation.current) setState(next);
     } catch (cause) {
-      if (current === generation.current) { setState(null); setError(`Couldn't check always-allowed file sends. Try again. ${message(cause)}`); }
+      if (current === generation.current) { setState(null); setError(t("settings.computer.file_sends_check_failed", { detail: message(cause) })); }
     }
   }
   const readLatest = useEffectEvent(refresh);
@@ -320,7 +344,7 @@ export function RememberedFileSends({ client }: { client?: FileSendGrantsClient 
       const next = await client.removeFileSendGrant(id);
       if (current === generation.current) setState(next);
     } catch (cause) {
-      if (current === generation.current) setError(`Couldn't remove permission. Try again. ${message(cause)}`);
+      if (current === generation.current) setError(t("settings.computer.remove_permission_failed", { detail: message(cause) }));
     } finally {
       setRemoving(null);
     }
@@ -330,25 +354,25 @@ export function RememberedFileSends({ client }: { client?: FileSendGrantsClient 
   if (!grants.length && !error) return null;
   return (
     <LayoutSection id="always-allowed-file-sends">
-      <Group title="Always-allowed file sends" count={grants.length ? `${grants.length}` : undefined}>
+      <Group title={t("settings.computer.always_allowed_sends")} count={grants.length ? `${grants.length}` : undefined}>
         {grants.map((grant) => {
-          const kind = FILE_SEND_KINDS[grant.kind] ?? grant.kind;
+          const kind = FILE_SEND_KINDS[grant.kind] ? t(FILE_SEND_KINDS[grant.kind]) : grant.kind;
           return (
             <Row key={grant.id} className="items-center">
               <RowText>
                 <LayoutSectionItemTitle className="flex-wrap gap-x-3">{kind}</LayoutSectionItemTitle>
                 <LayoutSectionItemDescription className="break-all text-xs">
-                  Files in <span dir="ltr" className="font-mono">{grant.directory}</span>, with {grant.account === "source" ? "the account each file came from" : <span dir="ltr" className="font-mono">{grant.account}</span>}
+                  {t("settings.computer.files_in")} <span dir="ltr" className="font-mono">{grant.directory}</span>, {t("settings.computer.with")} {grant.account === "source" ? t("settings.computer.source_account") : <span dir="ltr" className="font-mono">{grant.account}</span>}
                 </LayoutSectionItemDescription>
               </RowText>
-              <Button size="sm" variant="outline" className="ml-auto shrink-0" disabled={removing !== null} aria-busy={removing === grant.id} aria-label={`Remove: ${kind} from ${grant.directory}`} onClick={() => void remove(grant.id)}>Remove</Button>
+              <Button size="sm" variant="outline" className="ml-auto shrink-0" disabled={removing !== null} aria-busy={removing === grant.id} aria-label={t("settings.computer.remove_kind_from", { kind, directory: grant.directory })} onClick={() => void remove(grant.id)}>{t("settings.computer.remove")}</Button>
             </Row>
           );
         })}
         {error ? (
           <Row className="items-center">
             <div role="alert" className="min-w-0 flex-1 basis-64 text-sm text-red-11">{error}</div>
-            <Button size="sm" variant="outline" className="ml-auto shrink-0" onClick={() => void refresh()}>Try again</Button>
+            <Button size="sm" variant="outline" className="ml-auto shrink-0" onClick={() => void refresh()}>{t("settings.devices.try_again")}</Button>
           </Row>
         ) : null}
       </Group>
@@ -372,7 +396,7 @@ export function RememberedFileSharing() {
       const next = await desktopBridge.computerListFileGrants();
       if (current === generation.current) setState(next);
     } catch (cause) {
-      if (current === generation.current) setError(`Couldn't check remembered file sharing. Try again. ${message(cause)}`);
+      if (current === generation.current) setError(t("settings.computer.file_sharing_check_failed", { detail: message(cause) }));
     } finally {
       if (current === generation.current) setLoading(false);
     }
@@ -403,10 +427,10 @@ export function RememberedFileSharing() {
     setError("");
     try {
       const result = await desktopBridge.computerRemoveFileGrant(id);
-      if (!result.ok) throw new Error("Permission wasn't removed.");
+      if (!result.ok) throw new Error(t("settings.computer.permission_not_removed"));
       if (current === generation.current) await refresh();
     } catch (cause) {
-      if (current === generation.current) setError(`Couldn't remove permission. Try again. ${message(cause)}`);
+      if (current === generation.current) setError(t("settings.computer.remove_permission_failed", { detail: message(cause) }));
     } finally {
       setRemoving(null);
     }
@@ -417,11 +441,11 @@ export function RememberedFileSharing() {
   return (
     <LayoutSection id="remembered-file-sharing">
       <Group
-        title="Remembered file sharing"
-        count={!loading && grants.length ? `${grants.length} ${grants.length === 1 ? "folder" : "folders"}` : undefined}
+        title={t("settings.computer.remembered_sharing")}
+        count={!loading && grants.length ? t("settings.computer.folder_count", { count: grants.length }) : undefined}
       >
         {loading ? (
-          <Row aria-label="Checking remembered file sharing" className="items-center">
+          <Row aria-label={t("settings.computer.checking_remembered_sharing")} className="items-center">
             <RowText>
               <Skeleton className="my-1 h-3 w-48 rounded-sm motion-reduce:animate-none" />
               <Skeleton className="my-1 h-3 w-72 max-w-full rounded-sm motion-reduce:animate-none" />
@@ -433,22 +457,22 @@ export function RememberedFileSharing() {
             <RowText>
               <LayoutSectionItemTitle className="flex-wrap gap-x-3 break-all">
                 <span dir="ltr" className="font-mono">{grant.origin}</span>
-                {grant.blocked ? <span role="status" className="inline-flex items-center gap-1 text-xs font-normal text-muted-foreground"><Lock aria-hidden className="size-3" />Blocked by your organization</span> : null}
+                {grant.blocked ? <span role="status" className="inline-flex items-center gap-1 text-xs font-normal text-muted-foreground"><Lock aria-hidden className="size-3" />{t("settings.computer.blocked_by_org")}</span> : null}
               </LayoutSectionItemTitle>
               <LayoutSectionItemDescription className="break-all font-mono text-xs"><span dir="ltr">{grant.folder}</span></LayoutSectionItemDescription>
             </RowText>
-            <Button size="sm" variant="outline" className="ml-auto shrink-0" disabled={removing !== null} aria-busy={removing === grant.id} aria-label={`Remove file sharing with ${grant.origin} from ${grant.folder}`} onClick={() => void remove(grant.id)}>Remove</Button>
+            <Button size="sm" variant="outline" className="ml-auto shrink-0" disabled={removing !== null} aria-busy={removing === grant.id} aria-label={t("settings.computer.remove_sharing", { origin: grant.origin, folder: grant.folder })} onClick={() => void remove(grant.id)}>{t("settings.computer.remove")}</Button>
           </Row>
         ))}
         {!loading && !error && state?.enabled && !grants.length ? (
           <Row className="items-center">
-            <LayoutSectionItemDescription>No folders shared automatically. Choose a folder when approving a browser upload to remember it.</LayoutSectionItemDescription>
+            <LayoutSectionItemDescription>{t("settings.computer.no_folders_shared")}</LayoutSectionItemDescription>
           </Row>
         ) : null}
         {error ? (
           <Row className="items-center">
             <div role="alert" className="min-w-0 flex-1 basis-64 text-sm text-red-11">{error}</div>
-            <Button size="sm" variant="outline" className="ml-auto shrink-0" onClick={() => void refresh()}>Try again</Button>
+            <Button size="sm" variant="outline" className="ml-auto shrink-0" onClick={() => void refresh()}>{t("settings.devices.try_again")}</Button>
           </Row>
         ) : null}
       </Group>
@@ -458,13 +482,13 @@ export function RememberedFileSharing() {
 
 const PRIVATE_VALUES_REFRESH_MS = 15_000;
 
-const PRIVATE_VALUE_SWITCHES: Array<{ name: PrivateValueSwitch; title: string; description: string }> = [
-  { name: "commands", title: "Get values from commands", description: "OpenWork runs a command you approve, such as your password manager's, and puts what it prints where it is needed: a website field, a program or a request." },
-  { name: "paste", title: "Paste values into the card", description: "The agent asks, you paste the value into OpenWork's own card, and it goes straight to where it is needed." },
-  { name: "keep", title: "Keep a pasted value for the chat", description: "Offers to keep a value you paste until the chat ends or OpenWork quits, so you paste it once." },
+const PRIVATE_VALUE_SWITCHES: Array<{ name: PrivateValueSwitch; titleKey: string; descriptionKey: string }> = [
+  { name: "commands", titleKey: "settings.computer.values_commands", descriptionKey: "settings.computer.values_commands_description" },
+  { name: "paste", titleKey: "settings.computer.values_paste", descriptionKey: "settings.computer.values_paste_description" },
+  { name: "keep", titleKey: "settings.computer.values_keep", descriptionKey: "settings.computer.values_keep_description" },
 ];
 
-function OrganizationSet({ children = "Set by your organization" }: { children?: ReactNode }) {
+function OrganizationSet({ children = t("settings.computer.set_by_org") }: { children?: ReactNode }) {
   return <span role="status" className="inline-flex items-center gap-1 text-xs font-normal text-muted-foreground"><Lock aria-hidden className="size-3" />{children}</span>;
 }
 
@@ -489,7 +513,7 @@ export function PrivateValues() {
   const [failed, setFailed] = useState("");
   const [changing, setChanging] = useState<string | null>(null);
   const state = listed.data;
-  const error = failed || (listed.error ? `Couldn't check private values. Try again. ${message(listed.error)}` : "");
+  const error = failed || (listed.error ? t("settings.computer.private_values_check_failed", { detail: message(listed.error) }) : "");
 
   async function refresh() {
     setFailed("");
@@ -501,10 +525,10 @@ export function PrivateValues() {
     setChanging(id);
     setFailed("");
     try {
-      if (!(await action()).ok) throw new Error("Nothing changed.");
+      if (!(await action()).ok) throw new Error(t("settings.computer.nothing_changed"));
       await listed.refetch();
     } catch (cause) {
-      setFailed(`${problem} Try again. ${message(cause)}`);
+      setFailed(`${problem} ${t("settings.computer.try_again_detail", { detail: message(cause) })}`);
     } finally {
       setChanging(null);
     }
@@ -523,58 +547,58 @@ export function PrivateValues() {
     keep: switches.keep && switches.paste && !locked.keep,
   };
   const notes = [
-    organization.fills === "blocked" ? "Your organization blocks filling private values on websites."
-      : organization.fills === "limited" ? "Your organization limits the websites private values can be filled on."
-      : organization.fills === "ask" ? "Your organization asks you before every fill, so Always isn't offered." : null,
-    organization.runs === "blocked" ? "Your organization blocks giving private values to programs."
-      : organization.runs === "limited" ? "Your organization limits the programs private values can be given to." : null,
+    organization.fills === "blocked" ? t("settings.computer.org_blocks_fills")
+      : organization.fills === "limited" ? t("settings.computer.org_limits_fills")
+      : organization.fills === "ask" ? t("settings.computer.org_asks_fills") : null,
+    organization.runs === "blocked" ? t("settings.computer.org_blocks_runs")
+      : organization.runs === "limited" ? t("settings.computer.org_limits_runs") : null,
   ].filter((note): note is string => note !== null);
   return (
     <LayoutSection id="private-values">
-      <Group title="Private values">
+      <Group title={t("settings.computer.private_values")}>
         <Row>
-          <PrivateValueAsk ask={ask} busy={changing !== null} onChoose={(dial) => void change("ask", "Couldn't change the setting.", () => desktopBridge.computerSetPrivateValueAsk(dial))} />
+          <PrivateValueAsk ask={ask} busy={changing !== null} onChoose={(dial) => void change("ask", t("settings.computer.change_failed"), () => desktopBridge.computerSetPrivateValueAsk(dial))} />
         </Row>
       </Group>
-      <Group title="Where values come from" footnote={notes.length ? <span data-testid="settings-private-values-organization">{notes.join(" ")}</span> : null}>
-        {PRIVATE_VALUE_SWITCHES.map(({ name, title, description }) => (
+      <Group title={t("settings.computer.values_origin")} footnote={notes.length ? <span data-testid="settings-private-values-organization">{notes.join(" ")}</span> : null}>
+        {PRIVATE_VALUE_SWITCHES.map(({ name, titleKey, descriptionKey }) => (
           <Row key={name} className="items-center" data-testid={`settings-private-values-${name}`}>
             <RowText>
               <LayoutSectionItemTitle className="flex-wrap gap-x-3">
-                {title}
+                {t(titleKey)}
                 {locked[name] ? <OrganizationSet />
-                  : name === "commands" && organization.commands === "limited" ? <OrganizationSet>Some commands are set by your organization</OrganizationSet> : null}
+                  : name === "commands" && organization.commands === "limited" ? <OrganizationSet>{t("settings.computer.some_commands_org")}</OrganizationSet> : null}
               </LayoutSectionItemTitle>
-              <LayoutSectionItemDescription>{description}</LayoutSectionItemDescription>
+              <LayoutSectionItemDescription>{t(descriptionKey)}</LayoutSectionItemDescription>
             </RowText>
             <Switch
               className="ml-auto shrink-0"
-              aria-label={title}
+              aria-label={t(titleKey)}
               checked={on[name]}
               disabled={locked[name] || changing !== null || (name === "keep" && !on.paste)}
-              onCheckedChange={(checked) => void change(name, "Couldn't change the setting.", () => desktopBridge.computerSetPrivateValueSwitch(name, checked))}
+              onCheckedChange={(checked) => void change(name, t("settings.computer.change_failed"), () => desktopBridge.computerSetPrivateValueSwitch(name, checked))}
             />
           </Row>
         ))}
         {error ? (
           <Row className="items-center">
             <div role="alert" className="min-w-0 flex-1 basis-64 text-sm text-red-11">{error}</div>
-            <Button size="sm" variant="outline" className="ml-auto shrink-0" onClick={() => void refresh()}>Try again</Button>
+            <Button size="sm" variant="outline" className="ml-auto shrink-0" onClick={() => void refresh()}>{t("settings.devices.try_again")}</Button>
           </Row>
         ) : null}
       </Group>
       <div data-testid="settings-private-values-secrets">
-        <Group title="Secrets the agent can use" count={secrets.length ? `${secrets.length} ${secrets.length === 1 ? "secret" : "secrets"}` : undefined}>
+        <Group title={t("settings.computer.agent_secrets")} count={secrets.length ? t("settings.computer.secret_count", { count: secrets.length }) : undefined}>
           {secrets.length ? secrets.map((secret) => (
             <PrivateValueSecretRow key={secret.id} secret={secret} changing={changing} remove={(kind, id) => void change(id,
-              kind === "kept" || kind === "remembered" ? "Couldn't forget it." : "Couldn't remove it.", () => desktopBridge.computerRemovePrivateValue(kind, id))} />
-          )) : <Row className="items-center"><LayoutSectionItemDescription>Nothing yet. A secret appears here after you allow it for a chat or always.</LayoutSectionItemDescription></Row>}
+              kind === "kept" || kind === "remembered" ? t("settings.computer.forget_failed") : t("settings.computer.remove_failed"), () => desktopBridge.computerRemovePrivateValue(kind, id))} />
+          )) : <Row className="items-center"><LayoutSectionItemDescription>{t("settings.computer.no_secrets")}</LayoutSectionItemDescription></Row>}
         </Group>
       </div>
       <div data-testid="settings-private-values-activity">
-        <Group title="Activity">
+        <Group title={t("activity.title")}>
           {activity.length ? [...activity].sort((a, b) => b.at - a.at).map((entry) => <PrivateValueActivityRow key={entry.id} entry={entry} />)
-            : <Row className="items-center"><LayoutSectionItemDescription>No uses since OpenWork started.</LayoutSectionItemDescription></Row>}
+            : <Row className="items-center"><LayoutSectionItemDescription>{t("settings.computer.no_activity")}</LayoutSectionItemDescription></Row>}
         </Group>
       </div>
     </LayoutSection>

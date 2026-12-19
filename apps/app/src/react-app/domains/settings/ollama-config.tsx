@@ -1,4 +1,5 @@
 /** @jsxImportSource react */
+import { t } from "@/i18n";
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Bot, CheckCircle2, Download, Loader2, Lock, RefreshCw, XCircle } from "lucide-react";
@@ -123,6 +124,25 @@ type PullProgressState = PullProgressUpdate & {
   modelName: string;
 };
 
+const OLLAMA_STATUS_KEYS: Array<[string, string]> = [
+  ["Starting pull...", "settings.ollama.starting_pull"],
+  ["pulling manifest", "settings.ollama.pulling_manifest"],
+  ["downloading", "settings.ollama.downloading"],
+  ["verifying sha256", "settings.ollama.verifying_sha256"],
+  ["writing manifest", "settings.ollama.writing_manifest"],
+  ["removing any unused layers", "settings.ollama.removing_unused_layers"],
+  ["success", "settings.ollama.success"],
+];
+
+function ollamaStatusLabel(status: string) {
+  for (const [prefix, key] of OLLAMA_STATUS_KEYS) {
+    if (status === prefix || status.startsWith(`${prefix} `)) {
+      return `${t(key)}${status.slice(prefix.length)}`;
+    }
+  }
+  return status;
+}
+
 async function pullOllamaModel(
   modelName: string,
   onProgress: (update: PullProgressUpdate) => void,
@@ -155,7 +175,7 @@ async function pullOllamaModel(
             });
           }
           if (parsed.error) {
-            onProgress({ status: `Error: ${parsed.error}` });
+            onProgress({ status: t("settings.ollama.error_status", { error: parsed.error }) });
             return false;
           }
         } catch {
@@ -164,7 +184,7 @@ async function pullOllamaModel(
     }
     return true;
   } catch (error) {
-    onProgress({ status: `Pull failed: ${error instanceof Error ? error.message : String(error)}` });
+    onProgress({ status: t("settings.ollama.pull_failed", { error: error instanceof Error ? error.message : String(error) }) });
     return false;
   }
 }
@@ -178,10 +198,11 @@ function usePullOllamaModel(options: { onSuccess?: (model: string) => void } = {
       const model = modelName.trim();
       
       if (!model) {
-        throw new Error("Model name is required.");
+        throw new Error(t("settings.ollama.model_name_required"));
       }
 
-      let latestProgress: PullProgressUpdate = { status: "Starting pull..." };
+      const startingProgress = { status: t("settings.ollama.starting_pull") };
+      let latestProgress: PullProgressUpdate = startingProgress;
       const updateProgress = (update: PullProgressUpdate) => {
         latestProgress = update;
         setProgress((current) => ({
@@ -196,10 +217,10 @@ function usePullOllamaModel(options: { onSuccess?: (model: string) => void } = {
       const ok = await pullOllamaModel(model, updateProgress);
 
       if (!ok) {
-        if (latestProgress.status === "Starting pull...") {
-          setProgress({ modelName: model, status: `Failed to pull ${model}.` });
+        if (latestProgress === startingProgress) {
+          setProgress({ modelName: model, status: t("settings.ollama.failed_pull", { model }) });
         }
-        throw new Error(`Failed to pull ${model}.`);
+        throw new Error(t("settings.ollama.failed_pull", { model }));
       }
 
       return model;
@@ -218,15 +239,15 @@ export function LocalModelsBlocked({ organizationName }: { organizationName?: st
   return (
     <Card variant="outline" size="sm" data-testid="local-models-blocked">
       <CardHeader>
-        <CardTitle>Configuration</CardTitle>
+        <CardTitle>{t("settings.ollama.configuration")}</CardTitle>
       </CardHeader>
       <CardContent>
         <Empty className="flex-none p-6" variant="ghost">
           <EmptyHeader>
             <EmptyMedia variant="icon"><Lock /></EmptyMedia>
-            <EmptyTitle>Local models are off</EmptyTitle>
+            <EmptyTitle>{t("settings.ollama.local_models_off")}</EmptyTitle>
             <EmptyDescription>
-              {organizationName ? `${organizationName} turned off Ollama and LM Studio.` : "Your organization turned off Ollama and LM Studio."} An admin can turn them on in AI Gateway.
+              {organizationName ? t("settings.ollama.disabled_by_org", { organization: organizationName }) : t("settings.ollama.disabled_by_your_org")} {t("settings.ollama.admin_enable")}
             </EmptyDescription>
           </EmptyHeader>
         </Empty>
@@ -326,8 +347,8 @@ export function OllamaConfig(props: OllamaConfigProps) {
     return (
       <Card variant="outline" size="sm">
         <CardHeader>
-          <CardTitle>Configuration</CardTitle>
-          <CardDescription>Connect to a local Ollama instance and choose a model.</CardDescription>
+          <CardTitle>{t("settings.ollama.configuration")}</CardTitle>
+          <CardDescription>{t("settings.ollama.connect_description")}</CardDescription>
           <CardAction>
             <Button variant="ghost" size="icon-sm" onClick={() => void refetch()} disabled={isFetching}>
               <RefreshCw className={isFetching ? "animate-spin" : ""} />
@@ -347,9 +368,9 @@ export function OllamaConfig(props: OllamaConfigProps) {
               <EmptyMedia variant="icon">
                 <Download />
               </EmptyMedia>
-              <EmptyTitle>Ollama isn't installed or running</EmptyTitle>
+              <EmptyTitle>{t("settings.ollama.not_installed")}</EmptyTitle>
               <EmptyDescription>
-                Download and start Ollama to use open-source models in your workspace.
+                {t("settings.ollama.get_started")}
               </EmptyDescription>
             </EmptyHeader>
             <EmptyContent>
@@ -358,7 +379,7 @@ export function OllamaConfig(props: OllamaConfigProps) {
                   <a href="https://ollama.com/download" target="_blank" rel="noopener noreferrer" />
                 }
               >
-                Download Ollama
+                {t("settings.ollama.download_ollama")}
               </Button>
             </EmptyContent>
           </Empty>
@@ -370,8 +391,8 @@ export function OllamaConfig(props: OllamaConfigProps) {
   return (
     <Card variant="outline" size="sm">
       <CardHeader>
-        <CardTitle>Configuration</CardTitle>
-        <CardDescription>Connect to a local Ollama instance and choose a model.</CardDescription>
+        <CardTitle>{t("settings.ollama.configuration")}</CardTitle>
+        <CardDescription>{t("settings.ollama.connect_description")}</CardDescription>
         <CardAction>
           <Button variant="ghost" size="icon-sm" onClick={() => void refetch()} disabled={isFetching}>
             <RefreshCw className={isFetching ? "animate-spin" : ""} />
@@ -396,19 +417,19 @@ export function OllamaConfig(props: OllamaConfigProps) {
           )}
           <AlertDescription>
             {status === "checking"
-              ? "Checking Ollama..."
+              ? t("settings.ollama.checking")
               : status === "running"
-                ? `Ollama running (${data?.models?.length ?? 0} model${(data?.models?.length ?? 0) === 1 ? "" : "s"})`
-                : "Ollama not reachable"}
+                ? t("settings.ollama.running", { count: data?.models?.length ?? 0 })
+                : t("settings.ollama.unreachable")}
           </AlertDescription>
         </Alert>
 
         {status === "running" && (data?.models?.length ?? 0) > 0 ? (
           <div className="flex flex-col gap-2">
             <FieldSet className="gap-3">
-              <FieldLegend variant="label">Available models</FieldLegend>
+              <FieldLegend variant="label">{t("settings.ollama.available_models")}</FieldLegend>
               <FieldDescription>
-                Select from models already loaded in Ollama.
+                {t("settings.ollama.available_models_description")}
               </FieldDescription>
               <ModelList value={selectedModel} onValueChange={setSelectedModel}>
                 {(data?.models ?? []).map((model) => (
@@ -425,17 +446,17 @@ export function OllamaConfig(props: OllamaConfigProps) {
                 size="sm"
                 onClick={() => setPullDialogOpen(true)}
               >
-                Add a custom model
+                {t("settings.ollama.add_custom_model")}
               </Button>
               <Button
                 variant="link"
                 size="sm"
                 onClick={handleSync}
                 disabled={working || isPulling}
-                title="Add every Ollama model to OpenWork, remove deleted ones, and refresh their capabilities"
+                title={t("settings.ollama.sync_models_description")}
               >
                 {working && lastAction === "sync" && <Loader2 className="size-4 animate-spin" />}
-                Sync all models
+                {t("settings.ollama.sync_models")}
               </Button>
             </div>
           </div>
@@ -447,14 +468,14 @@ export function OllamaConfig(props: OllamaConfigProps) {
               <EmptyMedia variant="icon">
                 <Download />
               </EmptyMedia>
-              <EmptyTitle>No models loaded</EmptyTitle>
+              <EmptyTitle>{t("settings.ollama.no_models")}</EmptyTitle>
               <EmptyDescription>
-                Pull a model from ollama.com/library to get started.
+                {t("settings.ollama.first_model")}
               </EmptyDescription>
             </EmptyHeader>
             <EmptyContent>
               <Button onClick={() => setPullDialogOpen(true)}>
-                Pull a model
+                {t("settings.ollama.download_a_model")}
               </Button>
             </EmptyContent>
           </Empty>
@@ -488,7 +509,7 @@ export function OllamaConfig(props: OllamaConfigProps) {
               nativeButton
               render={<button type="button" />}
             />
-            <FieldLabel htmlFor="ollama-set-default">Use as default model in workspace</FieldLabel>
+            <FieldLabel htmlFor="ollama-set-default">{t("settings.ollama.use_as_default")}</FieldLabel>
           </Field>
         </FieldGroup>
         <Button
@@ -496,7 +517,7 @@ export function OllamaConfig(props: OllamaConfigProps) {
           disabled={props.busy || isPulling || checkingCapabilities || !activeModelId || status !== "running"}
         >
           {working && lastAction !== "sync" && <Loader2 className="size-4 animate-spin" />}
-          Add to workspace
+          {t("settings.ollama.add_to_workspace")}
         </Button>
       </CardFooter>
     </Card>
@@ -541,9 +562,10 @@ type PullProgressRowProps = {
 };
 
 function PullProgressRow({ progress, isPulling }: PullProgressRowProps) {
+  const status = ollamaStatusLabel(progress.status);
   const progressLabel = progress.total && progress.completed != null
-    ? `${progress.status} (${Math.round((progress.completed / progress.total) * 100)}%)`
-    : progress.status;
+    ? `${status} (${Math.round((progress.completed / progress.total) * 100)}%)`
+    : status;
 
   return (
     <FieldLabel>
@@ -575,15 +597,15 @@ function PullModelDialog(props: PullModelDialogProps) {
     <Dialog open={props.open} onOpenChange={props.onOpenChange}>
       <DialogContent className="w-full max-w-md sm:max-w-md">
         <DialogHeader>
-          <DialogTitle>Pull model</DialogTitle>
+          <DialogTitle>{t("settings.ollama.download_model")}</DialogTitle>
           <DialogDescription>
-            Download a model from ollama.com/library to your local Ollama instance.
+            {t("settings.ollama.download_description")}
           </DialogDescription>
         </DialogHeader>
         <FieldSet className="w-full">
           <FieldGroup>
             <Field>
-              <FieldLabel htmlFor="ollama-model-pull">Model to pull</FieldLabel>
+              <FieldLabel htmlFor="ollama-model-pull">{t("settings.ollama.model_to_download")}</FieldLabel>
               <Input
                 id="ollama-model-pull"
                 type="text"
@@ -592,18 +614,18 @@ function PullModelDialog(props: PullModelDialogProps) {
                 placeholder={OLLAMA_PROVIDER_CONFIG.defaultModelId}
               />
               <FieldDescription>
-                Enter a model name from ollama.com/library
+                {t("settings.ollama.model_name_hint")}
               </FieldDescription>
             </Field>
           </FieldGroup>
         </FieldSet>
         <DialogFooter>
           <DialogClose render={<Button variant="outline" />}>
-            Cancel
+            {t("common.cancel")}
           </DialogClose>
           <Button onClick={props.onPull} disabled={!props.model.trim()}>
             <Download className="size-4" />
-            Pull {props.model.trim() || "model"}
+            {t("settings.ollama.pull_named", { model: props.model.trim() || t("settings.ollama.model_fallback") })}
           </Button>
         </DialogFooter>
       </DialogContent>

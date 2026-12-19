@@ -4,6 +4,7 @@ import type { ProviderConfig } from "@opencode-ai/sdk/v2/client";
 import type { GatewayUsableModel } from "@openwork/types/den/gateway";
 import { AUTO_ROUTER_PROVIDER_ID } from "@openwork/types/den/auto-router";
 import type { ModelOption, ModelRef } from "@/app/types";
+import { t } from "@/i18n";
 import { catalogModelVariants, CLOUD_MODEL_CONFIG_VERSION } from "@openwork/types/cloud-model-fast";
 
 import type {
@@ -203,7 +204,7 @@ export function pendingGatewayModelOptions(providers: readonly GatewayConnectPro
     return [{
       providerID: provider.providerId, modelID: model.id, title: model.name,
       description: provider.name, footer: "Sign-in required", source: "cloud",
-      behaviorTitle: "Reasoning", behaviorLabel: "Default", behaviorDescription: "",
+      behaviorTitle: t("model_behavior.title_reasoning"), behaviorLabel: t("settings.default_label"), behaviorDescription: "",
       behaviorValue: null, isFree: false,
       gatewayAuthorization: { cloudProviderId: provider.cloudProviderId, credentialSetId: provider.credentialSetId },
     } satisfies ModelOption];

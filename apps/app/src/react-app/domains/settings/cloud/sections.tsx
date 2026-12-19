@@ -341,7 +341,7 @@ export function CloudProvidersSection({ audience, actionError, actionId, busy, r
     const entireTeam = visible.length > 0 && !additionalProviderIds.length && visible.every(row => row.provider?.access?.allMembers);
     return <section className="space-y-3" aria-labelledby="ai-providers-organization">
       <div className="flex items-center justify-between">
-        <h2 id="ai-providers-organization" className="text-base font-medium">{entireTeam ? "My entire organization" : "My organization"}</h2>
+        <h2 id="ai-providers-organization" className="text-base font-medium">{t(entireTeam ? "settings.ai.picker_entire_org" : "settings.ai.my_organization")}</h2>
         <ProviderActions label="organization providers">
           <DropdownMenuItem disabled={busy || !hasActiveOrg} onClick={() => void onRefresh()}>Sync now</DropdownMenuItem>
           {onOpenModelConnections ? <DropdownMenuItem onClick={onOpenModelConnections}>My model connections</DropdownMenuItem> : null}
@@ -350,7 +350,7 @@ export function CloudProvidersSection({ audience, actionError, actionId, busy, r
         </ProviderActions>
       </div>
       {actionError ? <SettingsNotice tone="error">{actionError}</SettingsNotice> : null}
-      {!count ? <p className="text-muted-foreground" role="status">{busy ? "Loading organization providers…" : !hasActiveOrg ? t("den.choose_org_for_providers") : shareEmptyState?.kind === "locked" ? shareLockedLine(shareEmptyState.managerName, organizationName) : "No providers shared with you yet."}</p> : <ProviderList>
+      {!count ? <p className="text-muted-foreground" role="status">{busy ? t("settings.ai.loading_org_providers") : !hasActiveOrg ? t("den.choose_org_for_providers") : shareEmptyState?.kind === "locked" ? shareLockedLine(shareEmptyState.managerName, organizationName) : t("settings.ai.no_shared_providers")}</p> : <ProviderList>
         {visible.map(row => {
           const id = row.sourceProviderId ?? row.imported?.sourceProviderId ?? row.provider?.providerId ?? "";
           const access = row.provider?.access?.allMembers ? `Everyone at ${organizationName}` : row.access || `Managed by ${organizationName}`;

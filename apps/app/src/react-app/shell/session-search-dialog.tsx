@@ -2,6 +2,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { ClockIcon, TypeIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { currentLocale, t } from "@/i18n";
 
 import {
   Command,
@@ -37,7 +38,7 @@ type ResultItem = {
 };
 
 type ResultGroup = {
-  value: string;
+  value: "recent" | "title";
   items: ResultItem[];
 };
 
@@ -69,7 +70,7 @@ export function SessionSearchDialog(props: SessionSearchDialogProps) {
         kind: "recent" as const,
         session,
       }));
-      return recent.length > 0 ? [{ value: "Recent sessions", items: recent }] : [];
+      return recent.length > 0 ? [{ value: "recent", items: recent }] : [];
     }
 
     const titleItems = rankSearchableSessions(sessions, trimmedQuery, RESULT_LIMIT).map((session) => ({
@@ -77,7 +78,7 @@ export function SessionSearchDialog(props: SessionSearchDialogProps) {
       kind: "title" as const,
       session,
     }));
-    return titleItems.length > 0 ? [{ value: "Sessions", items: titleItems }] : [];
+    return titleItems.length > 0 ? [{ value: "title", items: titleItems }] : [];
   }, [sessions, trimmedQuery]);
 
   const resultCount = useMemo(
@@ -85,10 +86,11 @@ export function SessionSearchDialog(props: SessionSearchDialogProps) {
     [groups],
   );
 
-  const emptyText = trimmedQuery ? "No session titles match your search." : "No sessions yet.";
+  const recentLabel = t("session_search.recent");
+  const emptyText = t(trimmedQuery ? "session_search.no_matches" : "session_search.empty");
   const statusText = trimmedQuery
-    ? `${resultCount.toLocaleString()} ${resultCount === 1 ? "result" : "results"}`
-    : "Recent sessions";
+    ? t("session_search.results", { count: resultCount })
+    : recentLabel;
 
   return (
     <CommandDialog
@@ -98,7 +100,7 @@ export function SessionSearchDialog(props: SessionSearchDialogProps) {
       }}
     >
       <CommandDialogPopup>
-        <CommandDialogTitle>Search sessions</CommandDialogTitle>
+        <CommandDialogTitle>{t("settings.actions.search_sessions")}</CommandDialogTitle>
         <Command
           items={groups}
           filter={null}
@@ -106,17 +108,17 @@ export function SessionSearchDialog(props: SessionSearchDialogProps) {
           onValueChange={setQuery}
         >
           <CommandHeader>
-            <CommandInput className="w-full" placeholder="Search session titles…" />
+            <CommandInput className="w-full" placeholder={t("session_search.placeholder")} />
           </CommandHeader>
           <CommandPanel>
-            <CommandEmpty>{props.loading ? "Loading sessions…" : props.onLoadMore ? "No matches in loaded sessions." : emptyText}</CommandEmpty>
+            <CommandEmpty>{props.loading ? t("session_search.loading") : props.onLoadMore ? t("session_search.no_loaded_matches") : emptyText}</CommandEmpty>
             <CommandList>
               {(group: ResultGroup) => (
                 <CommandGroup key={group.value} items={group.items}>
                   <CommandGroupLabel className="flex items-center gap-1.5">
-                    {group.value}
+                    {group.value === "recent" ? recentLabel : t("session_search.sessions")}
                     <span className="font-normal text-muted-foreground/72 tabular-nums">
-                      {group.items.length.toLocaleString()}
+                      {group.items.length.toLocaleString(currentLocale())}
                     </span>
                   </CommandGroupLabel>
                   <CommandCollection>
@@ -151,8 +153,8 @@ export function SessionSearchDialog(props: SessionSearchDialogProps) {
             </CommandList>
           </CommandPanel>
           <CommandFooter>
-            {props.onLoadMore ? <Button type="button" size="xs" variant="ghost" disabled={props.loading} onClick={props.onLoadMore}>Search older chats</Button> : <span>{statusText}</span>}
-            <span>↑↓ to navigate · ↵ to open</span>
+            {props.onLoadMore ? <Button type="button" size="xs" variant="ghost" disabled={props.loading} onClick={props.onLoadMore}>{t("session_search.older_chats")}</Button> : <span>{statusText}</span>}
+            <span>{t("session_search.shortcuts")}</span>
           </CommandFooter>
         </Command>
       </CommandDialogPopup>

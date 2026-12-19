@@ -1,7 +1,7 @@
 import { afterAll, expect, test } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { MemoryRouter } from "react-router";
-import { currentLocale, LANGUAGES, setLocale } from "../src/i18n";
+import { currentLocale, LANGUAGES, setLocale, t } from "../src/i18n";
 import type { SessionComputerTarget } from "../src/react-app/domains/session/surface/composer/use-session-computer";
 
 const ownsDom = !GlobalRegistrator.isRegistered;
@@ -39,14 +39,14 @@ const target: SessionComputerTarget = {
 };
 
 const origins = [
-  { local: true, connected: true, origin: "local", icon: ".lucide-laptop", label: "Runs on this computer · Connected" },
-  { local: false, connected: false, origin: "remote", icon: ".lucide-cloud", label: "Runs remotely · Not connected" },
+  { local: true, connected: true, origin: "local", icon: ".lucide-laptop", whereKey: "composer.computer_picker_tooltip_this", connectionKey: "composer.computer_picker_tooltip_connected" },
+  { local: false, connected: false, origin: "remote", icon: ".lucide-cloud", whereKey: "composer.computer_picker_tooltip_remote", connectionKey: "composer.computer_picker_tooltip_not_connected" },
 ];
 
 const originCases = LANGUAGES.flatMap(locale => origins.map(origin => ({ ...origin, locale })));
 
 test.each(originCases)("the $origin origin and its unchanged tooltip show only without a picker ($locale)", async (fixture) => {
-  const { local, connected, origin, icon, label, locale } = fixture;
+  const { local, connected, origin, icon, whereKey, connectionKey, locale } = fixture;
   const previousLocale = currentLocale();
   const host = document.body.appendChild(document.createElement("div"));
   const root = createRoot(host);
@@ -67,6 +67,11 @@ test.each(originCases)("the $origin origin and its unchanged tooltip show only w
   });
   try {
     setLocale(locale);
+    const label = t("composer.computer_picker_tooltip_status", {
+      where: t(whereKey, { lng: locale }),
+      connection: t(connectionKey, { lng: locale }),
+      lng: locale,
+    });
     await render(false);
     const trigger = originIcon();
     if (!trigger) throw new Error("Missing origin icon");

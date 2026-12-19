@@ -282,7 +282,7 @@ export function AccountStatusMenu(props: AccountStatusMenuProps) {
   const serverLabel = display.serviceName;
   const accountLabel = signedIn
     ? user.name?.trim() || user.email
-    : restoringSession ? serverLabel : "Sign in";
+    : restoringSession ? serverLabel : t("den.signin_button");
   const accountDetail = signedIn
     ? serverLabel
     : restoringSession ? "Restoring your session" : t("den.service_sync", { service: display.serviceName });
@@ -344,7 +344,7 @@ export function AccountStatusMenu(props: AccountStatusMenuProps) {
             <OpenWorkMark className="size-4" />
           </span>
           <span className="min-w-0 flex-1">
-            <span className="block truncate text-[12px] font-medium text-sidebar-foreground">Sign in</span>
+            <span className="block truncate text-[12px] font-medium text-sidebar-foreground">{accountLabel}</span>
             <span className="block truncate text-[10.5px] leading-tight text-muted-foreground">{serverLabel}</span>
           </span>
           <ArrowRight size={13} className="shrink-0 text-muted-foreground opacity-0 transition-all group-hover:translate-x-0.5 group-hover:opacity-100 group-focus-visible:opacity-100" aria-hidden="true" />
