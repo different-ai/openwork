@@ -342,6 +342,38 @@ test("Stop finishes the live draft for editing without submitting", async () => 
   } finally { prepareModel = false; await act(async () => { root.unmount() }); client.clear(); container.remove(); }
 });
 
+test("spontaneous recognizer end keeps the microphone on until the user clicks stop", async () => {
+  const container = document.createElement("div"); document.body.append(container);
+  const root = createRoot(container);
+  const sent: string[] = [];
+  let draft = "";
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  function Harness() {
+    const [text, setText] = useState(""); draft = text;
+    return <QueryClientProvider client={client}><ReactSessionComposer
+      {...composerProps(text, setText, () => { sent.push(text) })}
+    /></QueryClientProvider>;
+  }
+  const settle = async () => { await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)) }); };
+  try {
+    await act(async () => { root.render(<Harness />) }); await settle();
+    await act(async () => { container.querySelector<HTMLButtonElement>('[aria-label="Dictate message"]')?.click() });
+    expect(container.querySelector("[data-dictation-recording]")).not.toBeNull();
+    // The recognizer pass ended on its own (silence pause / focus loss) without
+    // the person pressing Stop. The mic must stay on: same take, still recording.
+    await act(async () => { latest?.words("first words"); latest?.onend?.() });
+    expect(container.querySelector("[data-dictation-recording]")).not.toBeNull();
+    expect(latest?.stopped).toBe(0);
+    expect(latest?.aborted).toBe(false);
+    await act(async () => { latest?.words("more words") });
+    expect(draft).toContain("more words");
+    // Only the explicit Stop click ends the session now.
+    await act(async () => { container.querySelector<HTMLButtonElement>('[aria-label="Stop dictation"]')?.click() });
+    await act(async () => { latest?.onend?.() }); await settle();
+    expect(container.querySelector("[data-dictation-recording]")).toBeNull();
+  } finally { await act(async () => { root.unmount() }); client.clear(); container.remove(); }
+});
+
 test("model download shows measured progress, resets on retry and ignores late updates", async () => {
   const container = document.createElement("div"); document.body.append(container);
   const root = createRoot(container);

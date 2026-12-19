@@ -60,6 +60,13 @@ export function createBrowserDictation(options: {
   let displayed = options.text
   let live = true
   let stopping = false
+  // A recognizer passes can end on its own (a silence pause, a short focus
+  // loss or a transient disconnect) without the person pressing Stop. The
+  // native helpers restart their recognizer after such pauses — main.swift
+  // "Recognition tasks end after silence … a new request continues the same
+  // transcript" and windows.cs "only an explicit stop ends the session" — so
+  // keep the take alive by starting a fresh pass instead of ending it.
+  let silentEnds = 0
   let resolveFinished: (text: string | null) => void = () => {}
   const finished = new Promise<string | null>(resolve => { resolveFinished = resolve })
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -109,20 +116,37 @@ export function createBrowserDictation(options: {
   recognition.continuous = true
   recognition.interimResults = true
   recognition.onstart = () => { if (live) options.onState("listening") }
-  recognition.onend = () => { if (live) endSession() }
-  recognition.onlevel = level => { if (live && !stopping && Number.isFinite(level)) options.onLevel?.(Math.max(0, Math.min(1, level))) }
+  recognition.onlevel = level => { if (live && !stopping && Number.isFinite(level)) { silentEnds = 0; options.onLevel?.(Math.max(0, Math.min(1, level))) } }
   recognition.onstatus = (status, progress) => {
     if (live && !stopping) options.onStatus?.(status,
       typeof progress === "number" && Number.isFinite(progress) && progress >= 0 && progress <= 1 ? progress : undefined)
   }
+  recognition.onend = () => {
+    if (!live) return
+    // Only a Stop/Send/Escape the person asked for ends the session. When the
+    // recognizer pass ends on its own (silence pause, focus loss, transient
+    // disconnect), keep the same take listening instead of turning the mic off.
+    if (stopping) return endSession()
+    if (silentEnds >= 3) return endSession(true, false)
+    silentEnds += 1
+    try { recognition.start() }
+    catch { endSession(true, false) }
+  }
   recognition.onerror = event => {
     if (!live) return
-    if (event.error !== "aborted") options.onError(speechError(event.error), event.error)
+    // Silence is part of dictating; a "no-speech" pass restarts the recognizer
+    // rather than disabling the microphone.
+    if (event.error === "no-speech" || event.error === "aborted") {
+      try { recognition.start() } catch { endSession(true, false) }
+      return
+    }
+    options.onError(speechError(event.error), event.error)
     endSession(true, false)
     try { recognition.abort() } catch {}
   }
   recognition.onresult = event => {
     if (!live) return
+    silentEnds = 0
     let transcript = ""
     for (let index = 0; index < event.results.length; index++) {
       const part = event.results[index]?.[0]?.transcript ?? ""
