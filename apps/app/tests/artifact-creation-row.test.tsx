@@ -189,3 +189,14 @@ test("unavailable and unrecorded results never pretend a launch exists", async (
   expect(host.textContent).toContain("Created “Revenue pulse”");
   expect(host.textContent).toContain("Open it from your Library");
 });
+
+test("running artifact row shows loader, shimmer, and elapsed timer until paused or done", async () => {
+  await render(run(build("input-available")), true);
+  expect(host.querySelector("[data-artifact-progress] .ow-dot-matrix-dot")).not.toBeNull();
+  expect(host.querySelector("[data-app-builder-activity]")?.className).toContain("ow-text-shimmer");
+  expect(host.querySelector('[data-app-builder-live-timer][role="timer"]')).not.toBeNull();
+  await render(run(build("input-available")), false);
+  expect(host.querySelector("[data-artifact-progress] .ow-dot-matrix-dot")).toBeNull();
+  expect(host.querySelector("[data-app-builder-activity]")?.className).not.toContain("ow-text-shimmer");
+  expect(host.querySelector("[data-app-builder-live-timer]")).toBeNull();
+});
