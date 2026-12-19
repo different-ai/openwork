@@ -20,6 +20,7 @@ import {
 interface LanguageSectionProps extends Pick<AppearanceViewProps, "busy" | "language" | "setLanguage"> {}
 
 export function LanguageSection(props: LanguageSectionProps) {
+  const languages = LANGUAGE_OPTIONS.map((option) => ({ value: option.value, label: option.nativeName }));
   return (
     <LayoutSectionItem>
       <LayoutSectionItemHeader>
@@ -30,7 +31,7 @@ export function LanguageSection(props: LanguageSectionProps) {
           <div className="w-64 max-w-full">
             <Select
               value={props.language}
-              items={LANGUAGE_OPTIONS}
+              items={languages}
               onValueChange={(value) => {
                 if (value) props.setLanguage(value);
               }}
@@ -41,9 +42,9 @@ export function LanguageSection(props: LanguageSectionProps) {
               </SelectTrigger>
               <SelectContent>
                 <SelectGroup>
-                  {LANGUAGE_OPTIONS.map((option) => (
+                  {languages.map((option) => (
                     <SelectItem key={option.value} value={option.value}>
-                      {option.nativeName}
+                      {option.label}
                     </SelectItem>
                   ))}
                 </SelectGroup>

@@ -13,6 +13,7 @@ import { useCheckDesktopRestriction } from "@/react-app/domains/cloud/desktop-co
 import { openAutoProviderSettings } from "@/react-app/domains/cloud/auto-access-ui";
 import { openProviderAuthEvent } from "@/react-app/shell/new-providers-listener";
 import { openComposerModelPickerEvent } from "@/app/lib/inference-access";
+import { t } from "@/i18n";
 import { fixedModelTitle, managesOwnBehavior, modelTitle, modelTriggerSettings, type RetainedModelSelection } from "@/react-app/domains/models/model-catalog";
 import { useModelPickerCatalogStore } from "@/react-app/domains/session/models/model-collections-store";
 
@@ -65,7 +66,7 @@ function CloudModelSelect({ open, value, onOpenChange, onChange, disabled, fallb
   const search = React.useRef<HTMLInputElement>(null);
   const unavailableLabel = cloudCatalogState === "error" ? "Models unavailable" : cloudCatalogState === "empty" ? "No models available" : undefined;
   const selected = options.find(option => option.providerID === value.providerID && option.modelID === value.modelID);
-  const label = unavailableLabel ?? (selected ? modelTitle(selected) : "Select model");
+  const label = unavailableLabel ?? (selected ? modelTitle(selected) : t("models.select"));
   const catalogState: ReturnType<typeof useModelCatalog>["catalogState"] = cloudCatalogState === "error" ? {
     state: "error", errorMessage: cloudCatalogMessage || "Couldn’t load models. Try again.", onRetry: onRetryCloudCatalog,
   } : cloudCatalogState === "empty" ? {
@@ -119,7 +120,7 @@ function WorkspaceModelSelect({ open, value, hideValue = false, onOpenChange, on
     verified: catalogState.state === "ready" && !catalog.restoring,
     options: selected?.behaviorOptions ?? catalog.currentOption?.behaviorOptions ?? behaviorOptions, value: behaviorValue });
   const unavailableLabel = catalogState.errorMessage ? "Models unavailable" : catalogState.emptyMessage ? "No models available" : undefined;
-  const label = `${name ?? "Select model"}${summary ? ` · ${summary}` : ""}`;
+  const label = `${name ?? t("models.select")}${summary ? ` · ${summary}` : ""}`;
   const select = (option: ModelOption, behavior?: { variant: string | null }) => choice.choose(option, () => {
     onChange({ providerID: option.providerID, modelID: option.modelID }, behavior?.variant);
     if (behavior && !managesOwnBehavior(option)) onBehaviorChange?.(behavior.variant);

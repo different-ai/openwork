@@ -7,28 +7,31 @@ import type { RemoteSessionAccessState } from "@/app/lib/desktop";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { toast } from "@/components/ui/sonner";
+import { t } from "@/i18n";
 import { ComposerNoticeCard } from "../cloud/gateway-usage-panel";
 import { lockedReason, sessionAccessQueryKey } from "./session-access-section";
 
 export type RemoteAccessAskLevel = Exclude<RemoteSessionAccessMode, "off">;
 export type RemoteAccessAskOption = { mode: RemoteAccessAskLevel; label: string; description: string; locked: string | null };
 
-const LEVELS: ReadonlyArray<Omit<RemoteAccessAskOption, "locked">> = [
-  { mode: "all", label: "Allow all tasks", description: "Start tasks here and open, continue, stop and answer any session on this computer, including ones you started." },
-  { mode: "created", label: "Allow starting tasks", description: "Start tasks here and follow, continue and answer only the ones they start." },
+const LEVELS: ReadonlyArray<{ mode: RemoteAccessAskLevel; labelKey: string; descriptionKey: string }> = [
+  { mode: "all", labelKey: "settings.devices.ask_allow_all", descriptionKey: "settings.devices.ask_allow_all_detail" },
+  { mode: "created", labelKey: "settings.devices.ask_allow_created", descriptionKey: "settings.devices.ask_allow_created_detail" },
 ];
 
 const SAVED: Record<RemoteSessionAccessMode, string> = {
-  all: "All tasks allowed on this computer",
-  created: "Starting tasks allowed on this computer",
-  off: "This computer stays off for other devices",
+  all: "settings.devices.ask_saved_all",
+  created: "settings.devices.ask_saved_created",
+  off: "settings.devices.ask_saved_off",
 };
 
 const ASK_REFRESH_MS = 60_000;
 
 export function remoteAccessAsk(state: RemoteSessionAccessState | undefined): { options: RemoteAccessAskOption[]; initial: RemoteAccessAskOption } | null {
   if (!state || !state.connected || !state.optIn || state.mode !== null) return null;
-  const options = LEVELS.map(level => ({ ...level, locked: lockedReason(level.mode, state) }));
+  const options = LEVELS.map(({ mode, labelKey, descriptionKey }) => ({
+    mode, label: t(labelKey), description: t(descriptionKey), locked: lockedReason(mode, state),
+  }));
   const initial = options.find(option => option.locked === null);
   return initial ? { options, initial } : null;
 }
@@ -60,9 +63,9 @@ export function RemoteAccessAskCard({ read, write }: {
     setSaving(true);
     try {
       client.setQueryData(sessionAccessQueryKey, await write(mode));
-      toast.success(`${SAVED[mode]}. Change it in Settings › Devices.`);
+      toast.success(t("settings.devices.ask_save_notice", { result: t(SAVED[mode]) }));
     } catch {
-      toast.error("Couldn't save this choice. Try again.");
+      toast.error(t("settings.devices.ask_save_failed"));
     }
     setSaving(false);
   }
@@ -72,13 +75,13 @@ export function RemoteAccessAskCard({ read, write }: {
       <ComposerNoticeCard
         testId="remote-access-ask"
         icon={<Laptop />}
-        title="Let Workbot and your other devices work on this computer?"
+        title={t("settings.devices.ask_title")}
         actions={<>
-          <Button size="sm" variant="ghost" disabled={saving} onClick={() => void choose("off")}>Keep it off</Button>
+          <Button size="sm" variant="ghost" disabled={saving} onClick={() => void choose("off")}>{t("settings.devices.ask_keep_off")}</Button>
           <div className="flex items-center rounded-xl shadow-xs/5">
             <Button size="sm" className="rounded-e-none border-e-0 pe-1.5 shadow-none before:rounded-e-none" disabled={saving} data-testid="remote-access-ask-allow" onClick={() => void choose(level.mode)}>{level.label}</Button>
             <DropdownMenu>
-              <DropdownMenuTrigger render={<Button size="sm" className="rounded-s-none border-s-0 pe-2.5 ps-1 shadow-none before:rounded-s-none" disabled={saving} aria-label="Choose what to allow" />}>
+              <DropdownMenuTrigger render={<Button size="sm" className="rounded-s-none border-s-0 pe-2.5 ps-1 shadow-none before:rounded-s-none" disabled={saving} aria-label={t("settings.devices.ask_choose")} />}>
                 <Triangle aria-hidden="true" fill="currentColor" strokeWidth={0} className="size-1.5 rotate-180 opacity-55" />
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="w-80">

@@ -1,3 +1,4 @@
+import { t } from "@/i18n";
 import type { ReactNode } from "react";
 import { Lock } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -60,16 +61,18 @@ export function ProviderStatus({ tone, children }: { tone: ProviderStatusTone; c
 }
 
 export function CredentialHealthStatus({ health }: { health: ProviderCredentialHealth }) {
-  if (health === "rejected") return <ProviderStatus tone="attention">Key not accepted</ProviderStatus>;
-  if (health === "unverified") return <ProviderStatus tone="neutral">Not checked yet</ProviderStatus>;
-  return <ProviderStatus tone="ready">Ready to use</ProviderStatus>;
+  if (health === "rejected") return <ProviderStatus tone="attention">{t("settings.ai.key_rejected")}</ProviderStatus>;
+  if (health === "unverified") return <ProviderStatus tone="neutral">{t("settings.ai.not_checked")}</ProviderStatus>;
+  return <ProviderStatus tone="ready">{t("settings.ai.ready")}</ProviderStatus>;
 }
 
 export function LocalProviderStatus({ state, organizationName, credentialHealth }: { state?: LocalProviderEngineState; organizationName?: string; credentialHealth?: ProviderCredentialHealth }) {
-  if (state === "managed_by_organization") return <ProviderStatus tone="locked">{organizationName || "Your organization"} manages AI providers</ProviderStatus>;
-  if (state === "not_on_engine") return <ProviderStatus tone="neutral">Not available on the new engine yet</ProviderStatus>;
+  if (state === "managed_by_organization") return <ProviderStatus tone="locked">{organizationName
+    ? t("settings.ai.org_manages_providers", { organization: organizationName })
+    : t("settings.ai.your_org_manages_providers")}</ProviderStatus>;
+  if (state === "not_on_engine") return <ProviderStatus tone="neutral">{t("settings.ai.engine_unavailable")}</ProviderStatus>;
   if (credentialHealth) return <CredentialHealthStatus health={credentialHealth} />;
-  return <ProviderStatus tone="ready">Ready to use</ProviderStatus>;
+  return <ProviderStatus tone="ready">{t("settings.ai.ready")}</ProviderStatus>;
 }
 
 export function ProviderMeta({ id, parts }: { id?: string; parts: ReadonlyArray<string | null | undefined | false> }) {

@@ -1,6 +1,7 @@
 /** @jsxImportSource react */
 import { useId } from "react";
 import { Label } from "@/components/ui/label";
+import { t } from "@/i18n";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { TextInput } from "../../../design-system/text-input";
 import type { ProviderAnswers, ProviderField } from "./provider-methods";
@@ -22,8 +23,9 @@ export function ProviderMethodFields(props: {
     if (field.type === "boolean" || (field.options && !field.custom)) {
       const multiple = field.type === "multiselect";
       const id = `${formId}-${index}`;
-      const options = field.type === "boolean" ? [{ value: "true", label: "Yes" }, { value: "false", label: "No" }] : field.options ?? [];
-      const items = multiple ? options : [{ value: "", label: "Select an option" }, ...options];
+      const options = field.type === "boolean" ? [{ value: "true", label: t("provider_setup.field_yes") }, { value: "false", label: t("provider_setup.field_no") }] : field.options ?? [];
+      const placeholder = t("provider_setup.field_select");
+      const items = multiple ? options : [{ value: "", label: placeholder }, ...options];
       return <div key={field.key} className="space-y-1 text-xs font-medium">
         <Label htmlFor={id} className="text-xs">{label}</Label>
         <Select<string, boolean> items={items} multiple={multiple} required={field.required}
@@ -34,7 +36,7 @@ export function ProviderMethodFields(props: {
           }}>
           <SelectTrigger id={id} aria-required={field.required} aria-describedby={field.description ? `${id}-hint` : undefined}
             className="w-full rounded-lg border-dls-border bg-dls-surface">
-            <SelectValue placeholder="Select an option" />
+            <SelectValue placeholder={placeholder} />
           </SelectTrigger>
           <SelectContent>{items.map(option => <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>)}</SelectContent>
         </Select>
@@ -42,7 +44,7 @@ export function ProviderMethodFields(props: {
       </div>;
     }
     if (field.type === "multiselect") {
-      return <TextInput key={field.key} label={label} hint={field.description || "Separate choices with commas."}
+      return <TextInput key={field.key} label={label} hint={field.description || t("provider_setup.field_separate_choices")}
         value={Array.isArray(value) ? value.join(",") : ""} onChange={event => change(event.currentTarget.value.split(","))} />;
     }
     const numeric = field.type === "integer" || field.type === "number";

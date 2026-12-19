@@ -1430,7 +1430,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
     const client = selectedWorkspaceEndpoint?.client ?? openworkClient;
     const workspaceId = runtimeWorkspaceId?.trim() ?? "";
     if (!client || !workspaceId) {
-      setLocalProviderError("OpenWork server is not connected for this workspace.");
+      setLocalProviderError(t("settings.ollama.workspace_disconnected"));
       return;
     }
 
@@ -1464,23 +1464,22 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
   const installLocalProvider = useCallback(async (input: LocalProviderInstallInput) => {
     const modelId = input.modelId.trim();
     if (!modelId) {
-      setLocalProviderError("Model ID is required.");
+      setLocalProviderError(t("settings.ollama.model_id_required"));
       return;
     }
     await applyLocalProviderPatch(buildLocalProviderInstallPatch({ ...input, modelId }), {
-      status: `Added ${input.name} with ${modelId}.`,
+      status: t("settings.ollama.provider_added", { provider: input.name, model: modelId }),
       ...(input.setDefault ? { defaultModel: { providerID: input.providerId, modelID: modelId } } : {}),
     });
   }, [applyLocalProviderPatch]);
 
   const syncLocalProvider = useCallback(async (input: LocalProviderSyncInput) => {
     if (input.models.length === 0) {
-      setLocalProviderError(`${input.name} has no models to sync.`);
+      setLocalProviderError(t("settings.ollama.no_models_to_sync", { provider: input.name }));
       return;
     }
-    const count = input.models.length;
     await applyLocalProviderPatch(buildLocalProviderSyncPatch(input), {
-      status: `Synced ${count} model${count === 1 ? "" : "s"} from ${input.name}.`,
+      status: t("settings.ollama.models_synced", { count: input.models.length, provider: input.name }),
     });
   }, [applyLocalProviderPatch]);
 

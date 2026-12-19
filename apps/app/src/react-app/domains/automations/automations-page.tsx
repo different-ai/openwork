@@ -314,22 +314,22 @@ export function AutomationsPage(props: {
     return (
       <div className="mx-auto max-w-3xl space-y-5 p-6">
         <div className="flex items-center gap-3">
-          <Button variant="ghost" size="icon" aria-label="Back to Automations" onClick={() => openAutomation(null)}>
+          <Button variant="ghost" size="icon" aria-label={t("automations.back")} onClick={() => openAutomation(null)}>
             <ArrowLeft />
           </Button>
           <div>
-            <h2 className="text-xl font-semibold">Create Automation</h2>
+            <h2 className="text-xl font-semibold">{t("automations.create")}</h2>
             <p className="text-sm text-muted-foreground">
               {createChoices.length > 1
-                ? "The schedule starts as soon as you create it."
-                : createPlacement === "cloud" ? "Runs on your cloud computer. The schedule starts as soon as you create it." : "Runs on your desktop computer. Keep OpenWork open and connected at the scheduled time."}
+                ? t("automations.create_schedule_note")
+                : t(createPlacement === "cloud" ? "automations.create_cloud_note" : "automations.create_desktop_note")}
             </p>
           </div>
         </div>
         {placement === "cloud" && workflowId && workflowQuery.error ? (
-          <Alert variant="warning"><AlertCircle /><AlertTitle>Workflow unavailable</AlertTitle><AlertDescription>{describeError(workflowQuery.error)}</AlertDescription></Alert>
+          <Alert variant="warning"><AlertCircle /><AlertTitle>{t("automations.workflow_unavailable")}</AlertTitle><AlertDescription>{describeError(workflowQuery.error)}</AlertDescription></Alert>
         ) : placement === "cloud" && workflowId && workflowQuery.data && !workflowQuery.data.canSchedule ? (
-          <Alert variant="warning"><AlertCircle /><AlertTitle>You can run this Workflow manually, but not schedule it</AlertTitle><AlertDescription>Ask a Workflow manager for scheduling access. You can still create an ordinary Automation below.</AlertDescription></Alert>
+          <Alert variant="warning"><AlertCircle /><AlertTitle>{t("automations.workflow_manual_only")}</AlertTitle><AlertDescription>{t("automations.workflow_schedule_access")}</AlertDescription></Alert>
         ) : null}
         <AutomationEditor
           key={workflowVersion?.id ?? "agent"}
@@ -348,7 +348,7 @@ export function AutomationsPage(props: {
           modelOptions={modelsFor(createPlacement)}
           modelOptionsByPlacement={modelsByPlacement}
           providerCatalog={props.providerCatalog}
-          submitLabel="Create and activate"
+          submitLabel={t("automations.create_activate")}
           onCancel={() => openAutomation(null)}
           onSave={async (input, chosenPlacement) => {
             setBusyAction("create")
@@ -373,7 +373,7 @@ export function AutomationsPage(props: {
               featureAnalytics.automationCreated(chosenPlacement)
               await refresh()
               openAutomation(detail.automation.id)
-              toast.success("Automation created and active")
+              toast.success(t("automations.created_active"))
             } catch (error) {
               toast.error(describeError(error))
             } finally {
@@ -814,7 +814,7 @@ export function AutomationsPage(props: {
     )
   }
 
-  const newAutomation = <Button onClick={() => setSearchParams(new URLSearchParams({ create: "1" }))}><Plus />New Automation</Button>
+  const newAutomation = <Button onClick={() => setSearchParams(new URLSearchParams({ create: "1" }))}><Plus />{t("automations.new")}</Button>
   return (
     <div className={onboardingImprovement ? "mx-auto w-full max-w-[980px] space-y-6 px-4 py-6 sm:px-8" : "mx-auto w-full max-w-5xl space-y-5 px-6 py-8 sm:px-8"}>
       {props.headerActionsTarget
@@ -823,7 +823,7 @@ export function AutomationsPage(props: {
       <div className={onboardingImprovement ? "flex items-center justify-between gap-3" : "flex max-w-md items-center gap-2"}>
         <div className={onboardingImprovement ? "relative min-w-0 flex-1 sm:max-w-xs" : "relative flex-1"}>
           <Search className={`pointer-events-none absolute left-3 top-2.5 size-4 text-muted-foreground ${onboardingImprovement ? "z-10" : ""}`} aria-hidden="true" />
-          <Input className="pl-9" type={onboardingImprovement ? "search" : undefined} value={query} aria-label="Search Automations" placeholder="Search Automations" onChange={(event) => setQuery(event.currentTarget.value)} />
+          <Input className="pl-9" type={onboardingImprovement ? "search" : undefined} value={query} aria-label={t("automations.search")} placeholder={t("automations.search")} onChange={(event) => setQuery(event.currentTarget.value)} />
         </div>
         {archiveRestoreEnabled ? (
           <Button variant={showArchived ? "secondary" : onboardingImprovement ? "ghost" : "outline"} aria-pressed={showArchived} onClick={() => setArchivedFilter(!showArchived)}>
@@ -835,20 +835,20 @@ export function AutomationsPage(props: {
         <Empty>
           <EmptyHeader>
             <EmptyMedia variant="icon"><CalendarClock /></EmptyMedia>
-            <EmptyTitle>{query ? "No matching Automations" : showArchived ? t("automations.no_archived") : "No Automations yet"}</EmptyTitle>
+            <EmptyTitle>{t(query ? "automations.no_matches" : showArchived ? "automations.no_archived" : "automations.empty")}</EmptyTitle>
             {query || !showArchived ? (
               <EmptyDescription>
                 {query
-                  ? "Try a different search."
+                  ? t("automations.try_search")
                   : placementChoices.length > 1
-                    ? "Create a task that runs on your desktops or in the cloud."
+                    ? t("automations.empty_anywhere")
                     : placement === "cloud"
-                      ? "Create a task that runs on your cloud computer, even when your desktop is offline."
-                      : "Create a task for this desktop computer. For tasks that run while it’s offline, create a cloud automation in OpenWork Web."}
+                      ? t("automations.empty_cloud")
+                      : t("automations.empty_desktop")}
               </EmptyDescription>
             ) : null}
           </EmptyHeader>
-          {!query && !showArchived ? <EmptyContent><Button onClick={() => setSearchParams(new URLSearchParams({ create: "1" }))}><Plus />New Automation</Button></EmptyContent> : null}
+          {!query && !showArchived ? <EmptyContent>{newAutomation}</EmptyContent> : null}
         </Empty>
       ) : onboardingImprovement ? (
         <AutomationListView

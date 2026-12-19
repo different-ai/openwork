@@ -17,6 +17,18 @@ import { useOrgListWindow } from "../../cloud/use-org-list-window";
 
 import { useControlPlaneDisplay } from "./control-plane-display";
 
+const ROLE_LABEL_KEYS = new Map([
+  ["Owner", "den.role_owner"], ["Admin", "den.role_admin"],
+  ["Member", "den.role_member"], ["Super admin", "den.role_super_admin"],
+]);
+
+function organizationRoleLabel(role: string) {
+  return formatDenOrgRoleLabel(role).split(", ").map((label) => {
+    const key = ROLE_LABEL_KEYS.get(label);
+    return key ? t(key) : label;
+  }).join(", ");
+}
+
 export function CloudAccountServerRow() {
   const display = useControlPlaneDisplay();
   return (
@@ -133,13 +145,13 @@ export function CloudAccountSection({
       ) : orgsBusy ? (
         <div className="flex items-center gap-2 text-sm text-dls-secondary">
           <Loader2 size={14} className="animate-spin" />
-          Loading organizations...
+          {t("den.account_loading_orgs")}
         </div>
       ) : !activeOrgId ? (
         <div className="flex items-center justify-between gap-3 rounded-xl border border-dls-border bg-dls-surface px-4 py-3">
-          <span className="text-sm text-dls-secondary">No organization is connected.</span>
+          <span className="text-sm text-dls-secondary">{t("den.account_no_connected_org")}</span>
           <Button variant="outline" size="sm" onClick={() => navigate("/onboarding")} disabled={controlsDisabled}>
-            Choose organization
+            {t("den.account_choose_org")}
           </Button>
         </div>
       ) : null}
@@ -162,12 +174,12 @@ function ConnectedOrg({ org, onSwitchOrganization, disabled }: {
       <div className="min-w-0 flex-1">
         <div className="text-sm font-medium text-dls-text">{org.name}</div>
         <div className="text-xs text-dls-secondary">
-          {formatDenOrgRoleLabel(org.role)} &middot; Connected
+          {t("den.account_connected_role", { role: organizationRoleLabel(org.role) })}
         </div>
       </div>
       {onSwitchOrganization ? (
         <Button variant="outline" size="sm" onClick={onSwitchOrganization} disabled={disabled}>
-          Switch organization
+          {t("den.account_switch_org")}
         </Button>
       ) : (
         <Check size={16} className="shrink-0 text-green-11" />
@@ -196,7 +208,7 @@ function OrgPicker({
     return (
       <div className="flex flex-col items-center gap-3 py-6 text-sm text-dls-secondary">
         <Loader2 size={20} className="animate-spin" />
-        Loading your organizations...
+        {t("den.account_loading_your_orgs")}
       </div>
     );
   }
@@ -204,14 +216,14 @@ function OrgPicker({
   if (orgs.length === 0) {
     return (
       <div className="rounded-xl border border-dls-border bg-dls-surface px-4 py-6 text-center text-sm text-dls-secondary">
-        No organizations found.{" "}
+        {t("den.account_no_orgs_found")}{" "}
         <button
           type="button"
           className="font-medium text-dls-text underline underline-offset-2"
           onClick={() => void onRefresh()}
           disabled={disabled}
         >
-          Refresh
+          {t("den.refresh")}
         </button>
       </div>
     );
@@ -220,15 +232,15 @@ function OrgPicker({
   return (
     <div className="flex flex-col gap-3">
       <div className="text-sm font-medium text-dls-text">
-        Select an organization
+        {t("den.account_select_org")}
       </div>
       <div className="text-xs text-dls-secondary">
-        Choose the organization to use with this workspace.
+        {t("den.account_select_org_hint")}
       </div>
       {orgs.length > 10 ? (
         <Input
-          aria-label="Search organizations"
-          placeholder="Search organizations..."
+          aria-label={t("den.account_search_orgs")}
+          placeholder={t("den.account_search_orgs_placeholder")}
           value={query}
           className="h-auto rounded-xl border-dls-border bg-dls-surface px-4 py-2.5 text-sm text-dls-text shadow-none placeholder:text-dls-secondary focus-visible:border-dls-text/30 focus-visible:ring-0 dark:bg-dls-surface"
           onChange={(event) => updateQuery(event.target.value)}
@@ -249,7 +261,7 @@ function OrgPicker({
             <div className="min-w-0 flex-1">
               <div className="text-sm font-medium text-dls-text">{org.name}</div>
               <div className="text-xs text-dls-secondary">
-                {formatDenOrgRoleLabel(org.role)}
+                {organizationRoleLabel(org.role)}
               </div>
             </div>
           </button>
@@ -257,7 +269,7 @@ function OrgPicker({
       </div>
       {filtered.length === 0 && query.trim() ? (
         <div className="text-sm text-dls-secondary">
-          No organizations match your search.
+          {t("den.account_no_org_matches")}
         </div>
       ) : null}
       {hasMore ? (
@@ -269,10 +281,10 @@ function OrgPicker({
             className="rounded-xl border-dls-border text-dls-text hover:bg-dls-hover"
             onClick={showMore}
           >
-            Show more
+            {t("den.account_more_orgs")}
           </Button>
           <div className="text-xs text-dls-secondary">
-            Showing {visible.length} of {filtered.length} organizations
+            {t("den.account_org_count", { shown: visible.length, total: filtered.length })}
           </div>
         </div>
       ) : null}
