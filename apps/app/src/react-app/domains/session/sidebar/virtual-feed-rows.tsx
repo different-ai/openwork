@@ -29,8 +29,9 @@ export function feedListOffset(scrollerTop: number, listTop: number): number {
 
 type FeedVirtualizer = Virtualizer<HTMLDivElement, Element>;
 
-export function VirtualFeedRows({ rows, children }: {
+export function VirtualFeedRows({ rows, children, measureRows = false }: {
   rows: readonly VisibleFeedRow[];
+  measureRows?: boolean;
   children: (row: VisibleFeedRow) => React.ReactNode;
 }) {
   const root = React.useRef<HTMLUListElement>(null);
@@ -116,7 +117,9 @@ export function VirtualFeedRows({ rows, children }: {
         const row = rows[item.index];
         if (!row) return null;
         return (
-          <li key={item.key} role="presentation" data-feed-row-key={row.key} className="absolute inset-x-0 top-0" style={{ transform: `translateY(${item.start}px)` }}>
+          <li key={item.key} role="presentation" data-feed-row-key={row.key} data-index={item.index}
+            ref={measureRows ? virtualizer.measureElement : undefined}
+            className="absolute inset-x-0 top-0" style={{ transform: `translateY(${item.start}px)` }}>
             <ul role="presentation">{children(row)}</ul>
           </li>
         );

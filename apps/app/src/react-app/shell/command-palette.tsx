@@ -105,6 +105,7 @@ export type CommandPaletteProps = {
   secondarySession?: CommandPaletteSessionRef | null;
   onCloseSplitSession?: () => void;
   onCreateNewSession: () => void;
+  projects?: boolean;
   onCreateNewSplitSession?: () => void;
   newSplitDisabledReason?: string;
   onOpenSettings: (route?: string) => void;
@@ -207,8 +208,8 @@ export function CommandPalette(props: CommandPaletteProps) {
   const rootItems = useMemo<PaletteItem[]>(() => [
     {
       id: "new-session",
-      title: t("session.cmd_new_session_title"),
-      detail: t("session.cmd_new_session_detail"),
+      title: props.projects ? t("projects.new_chat") : t("session.cmd_new_session_title"),
+      detail: props.projects ? t("projects.none") : t("session.cmd_new_session_detail"),
       meta: t("session.cmd_new_session_meta"),
       keywords: ["new task", "new chat", "conversation", "start"],
       group: ACTIONS_GROUP,
@@ -410,7 +411,7 @@ export function CommandPalette(props: CommandPaletteProps) {
     ...(props.onCreateWorkspace
       ? [{
           id: "workspace.create",
-          title: "New workspace…",
+          title: props.projects ? t("projects.new_project") : "New workspace…",
           keywords: ["open folder", "add project", "directory"],
           group: ACTIONS_GROUP,
           action: () => {

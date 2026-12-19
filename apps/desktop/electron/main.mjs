@@ -2332,7 +2332,7 @@ const desktopCommandHandlers = {
   "__stopSpeechDictation": async (event, requestId) => speechDictation.stop(event, requestId),
   "__abortSpeechDictation": async (event, requestId) => speechDictation.abort(event, requestId),
   "workspaceBootstrap": async (event, ...args) => {
-      return workspaceStore.readWorkspaceState();
+      return workspaceStore.bootstrapWorkspaces();
   },
   "workspaceSetSelected": async (event, ...args) => {
       return workspaceStore.setSelectedWorkspace(typeof args[0] === "string" ? args[0] : "");

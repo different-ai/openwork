@@ -10,6 +10,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { cn } from "@/lib/utils";
+import { t } from "@/i18n";
 import { WorkspaceAvatar } from "@/react-app/design-system/workspace-avatar";
 import { useWorkspaceAvatarPreference } from "../sidebar/workspace-avatar-store";
 import type { NewSessionDestination } from "./new-session-destination";
@@ -23,6 +24,7 @@ import {
 type Named = { id: string; label: string };
 
 type Props = {
+  projectHomeId?: string;
   destination: NewSessionDestination;
   workspaces: Named[];
   groupsByWorkspace: Record<string, Named[]>;
@@ -42,11 +44,14 @@ export function NewTaskDestinationMenu(props: Props) {
   const workspaces = destinationWorkspaces(props.destination, props.workspaces);
   const hasGroups = workspaces.some((workspace) => (props.groupsByWorkspace[workspace.id]?.length ?? 0) > 0);
   const canChooseWorkspace = workspaces.length > 1;
-  if (!hasGroups && !canChooseWorkspace) {
+  const findLabel = props.projectHomeId ? t("projects.find") : FIND_LABEL;
+  if ((!hasGroups && !canChooseWorkspace && !props.projectHomeId) || (props.projectHomeId && props.destination.parent)) {
     return props.hasDraft ? <DraftActionsMenu disabled={props.disabled} onDiscard={props.onDiscard} /> : null;
   }
 
-  const label = destinationLabel(props.destination, workspaces, props.groupsByWorkspace);
+  const label = props.destination.workspaceId === props.projectHomeId && props.destination.groupId
+    ? props.groupsByWorkspace[props.projectHomeId]?.find(group => group.id === props.destination.groupId)?.label ?? t("projects.unavailable")
+    : destinationLabel(props.destination, workspaces, props.groupsByWorkspace);
   const options = buildDestinationOptions({
     destination: props.destination,
     workspaces,
@@ -89,17 +94,17 @@ export function NewTaskDestinationMenu(props: Props) {
               <CommandInput
                 ref={inputRef}
                 autoFocus={false}
-                placeholder={FIND_LABEL}
-                aria-label={FIND_LABEL}
+                placeholder={findLabel}
+                aria-label={findLabel}
                 className="h-9 text-[13px] sm:text-[13px]"
               />
             </div>
             <div className="min-h-0 flex-1 overflow-y-auto overscroll-y-contain">
               {props.workspaceChangeBlocked && canChooseWorkspace ? (
-                <p className="px-3.5 pt-2.5 text-xs text-gray-10">Remove workspace files to move this draft to another workspace.</p>
+                <p className="px-3.5 pt-2.5 text-xs text-gray-10">{props.projectHomeId ? t("projects.remove_files") : "Remove workspace files to move this draft to another workspace."}</p>
               ) : null}
               {options.length === 0 ? (
-                <p role="status" className="px-3.5 pb-1 pt-3 text-[13px] text-gray-10">No workspace or group matches.</p>
+                <p role="status" className="px-3.5 pb-1 pt-3 text-[13px] text-gray-10">{props.projectHomeId ? t("projects.no_match") : "No workspace or group matches."}</p>
               ) : null}
               <CommandList className="not-empty:p-1.5">
                 {options.map((option) => (
@@ -111,11 +116,11 @@ export function NewTaskDestinationMenu(props: Props) {
                     data-selected={option.selected ? "" : undefined}
                     className={cn(
                       "min-h-8 gap-2 rounded-lg px-2 py-0 text-[13px] data-highlighted:bg-gray-3 data-highlighted:text-gray-12 data-disabled:opacity-50",
-                      option.kind === "workspace" ? "font-medium text-gray-12" : "ps-8 text-gray-11",
+                      option.kind === "workspace" || option.workspaceId === props.projectHomeId ? "font-medium text-gray-12" : "ps-8 text-gray-11",
                     )}
                     onClick={() => choose(option)}
                   >
-                    {option.kind === "workspace" ? <DestinationWorkspaceAvatar workspaceId={option.workspaceId} label={option.label} /> : null}
+                    {option.kind === "workspace" && option.workspaceId !== props.projectHomeId ? <DestinationWorkspaceAvatar workspaceId={option.workspaceId} label={option.label} /> : null}
                     <span className="min-w-0 flex-1 truncate">{option.label}</span>
                     {option.selected ? <Check className="size-4 shrink-0 text-gray-12" aria-label="Selected" /> : null}
                   </CommandItem>

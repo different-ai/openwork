@@ -12,6 +12,7 @@ export { default as automationSimpleReview } from "@openwork/features/flags/auto
 export { default as bedrockGuardrails } from "@openwork/features/flags/bedrock-guardrails"
 export { default as browserDemonstrations } from "@openwork/features/flags/browser-demonstrations"
 export { default as browserToolApprovals } from "@openwork/features/flags/browser-tool-approvals"
+export { default as chatAndProjects } from "@openwork/features/flags/chat-and-projects"
 export { default as clientAccessControls } from "@openwork/features/flags/client-access-controls"
 export { default as cloudChats } from "@openwork/features/flags/cloud-chats"
 export { default as cloudCoding } from "@openwork/features/flags/cloud-coding"

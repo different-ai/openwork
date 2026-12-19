@@ -1,10 +1,17 @@
 /** @jsxImportSource react */
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ArrowRight, FileText, NotebookPen, Plug, Table2, X, Zap, type LucideIcon } from "lucide-react";
+import { ArrowRight, FileText, Folder, Layers, NotebookPen, Plug, Table2, X, Zap, type LucideIcon } from "lucide-react";
 
 import { DEFAULT_MODEL } from "@/app/constants";
+import { getDisplaySessionTitle } from "@/app/lib/session-title";
+import { cn } from "@/lib/utils";
+import { formatSessionRelativeTime, type SessionListItem } from "../sidebar/utils";
+import { sessionActivityAt } from "../sidebar/session-activity";
+import type { projectHistory } from "../sidebar/chat-projects";
+import { t } from "@/i18n";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { DescriptiveButton, DescriptiveButtonTitle } from "@/components/descriptive-button";
+import { Button } from "@/components/ui/button";
 import type { ComposerAttachment } from "@/app/types";
 import { resolveOrganizationPromptCardContent } from "@/components/chat/task-suggestions";
 import { useCheckDesktopRestriction, useOrgRestrictions } from "@/react-app/domains/cloud/desktop-config-provider";
@@ -66,6 +73,12 @@ const DEFAULT_SUGGESTIONS: HeroSuggestion[] = [
 ];
 
 export type SessionEmptyHeroProps = {
+  project?: {
+    name: string;
+    folder?: string;
+    chats: ReturnType<typeof projectHistory>;
+    open: (id: string) => void;
+  };
   providerCount: number;
   busy?: boolean;
   onRunTask: (
@@ -79,6 +92,35 @@ export type SessionEmptyHeroProps = {
   composer?: NewTaskComposerContext | null;
   onOpenCloudChat?: NonNullable<NewTaskComposerContext["onOpenCloudChat"]>;
 };
+
+function ProjectChatList({ project }: { project: NonNullable<SessionEmptyHeroProps["project"]> }) {
+  const row = (chat: SessionListItem, side = false) => {
+    const title = getDisplaySessionTitle(chat.title);
+    return (
+      <Button variant="ghost" className={cn("w-full justify-start gap-3 rounded-md px-1 font-normal", side ? "h-9 text-[13px] text-muted-foreground" : "h-11 text-sm")}
+        onClick={() => project.open(chat.id)}>
+        {side && <span className="sr-only">{t("session_tree.side_chat")}: </span>}
+        <span className="min-w-0 truncate" title={title}>{title}</span>
+        <span className="ms-auto shrink-0 text-xs tabular-nums text-muted-foreground">{formatSessionRelativeTime(sessionActivityAt(chat))}</span>
+      </Button>
+    );
+  };
+  return (
+    <section data-project-history className="min-w-0 max-lg:shrink-0">
+      <h3 className="mb-2 text-xs font-medium text-muted-foreground">{t("projects.chats")}</h3>
+      {project.chats.length ? <ul>
+        {project.chats.map(({ chat, children }) => (
+          <li key={chat.id} className="border-t border-border/60 py-0.5">
+            {row(chat)}
+            {children.length > 0 && <ul className="ms-3 mb-2 border-s border-border ps-3">
+              {children.map(child => <li key={child.id}>{row(child, true)}</li>)}
+            </ul>}
+          </li>
+        ))}
+      </ul> : <p className="text-sm text-muted-foreground">{t("projects.empty")}</p>}
+    </section>
+  );
+}
 
 export function SessionEmptyHero(props: SessionEmptyHeroProps) {
   const persistedDraft = useNewTaskDraftState(props.composer?.draftScope, props.composer?.workspaceId, props.composer?.draftSessionId);
@@ -203,12 +245,22 @@ export function SessionEmptyHero(props: SessionEmptyHeroProps) {
   };
 
   return (
-    <div data-chat-empty-hero className="mx-auto flex w-full max-w-[640px] flex-col gap-6 px-4 max-lg:h-full max-lg:min-h-0 max-lg:gap-4 max-lg:overflow-y-auto max-lg:px-3 max-lg:pb-[max(0.5rem,env(safe-area-inset-bottom))] sm:px-6">
-      <div data-empty-greeting hidden={hideIntroduction} className="text-center max-lg:pt-6">
-        <h2 className="text-lg font-medium tracking-tight text-foreground">
-          What do you need done?
-        </h2>
-      </div>
+    <div data-chat-empty-hero className={cn("mx-auto flex w-full min-w-0 flex-col px-4 max-lg:h-full max-lg:min-h-0 max-lg:gap-4 max-lg:overflow-y-auto max-lg:px-3 max-lg:pb-[max(0.5rem,env(safe-area-inset-bottom))] sm:px-6", props.project ? "max-w-[684px] gap-8" : "max-w-[640px] gap-6")}>
+      {props.project ? (
+        <div data-empty-greeting hidden={hideIntroduction} className="shrink-0 max-lg:pt-6">
+          <h2 className="flex min-w-0 items-center gap-3 text-xl font-medium tracking-tight text-foreground">
+            {props.project.folder ? <Folder aria-hidden className="size-5 shrink-0 text-muted-foreground" /> : <Layers aria-hidden className="size-5 shrink-0 text-muted-foreground" />}
+            <span className="truncate" title={props.project.name}>{props.project.name}</span>
+          </h2>
+          <p className="mt-1 truncate ps-8 text-xs text-muted-foreground" title={props.project.folder}>
+            {t(props.project.folder ? "projects.folder_connected" : "projects.chats_only")}
+          </p>
+        </div>
+      ) : (
+        <div data-empty-greeting hidden={hideIntroduction} className="text-center max-lg:pt-6">
+          <h2 className="text-lg font-medium tracking-tight text-foreground">What do you need done?</h2>
+        </div>
+      )}
 
       <div ref={composerDockRef} onFocusCapture={() => setComposing(true)} data-empty-composer-dock data-cloud-start-composer={openCloudChat ? "" : undefined} className="max-lg:sticky max-lg:bottom-0 max-lg:order-last max-lg:mt-auto max-lg:shrink-0 max-lg:bg-dls-surface">
       <RemoteAccessAsk />
@@ -272,7 +324,7 @@ export function SessionEmptyHero(props: SessionEmptyHeroProps) {
         </button>
       ) : null}
 
-      <div data-empty-suggestions hidden={hideIntroduction} className={hideIntroduction ? "hidden" : "grid gap-2 sm:grid-cols-2"}>
+      {props.project ? !hideIntroduction && <ProjectChatList project={props.project} /> : <div data-empty-suggestions hidden={hideIntroduction} className={hideIntroduction ? "hidden" : "grid gap-2 sm:grid-cols-2"}>
         {suggestions.map((suggestion) => (
           <DescriptiveButton
             key={suggestion.title}
@@ -290,7 +342,7 @@ export function SessionEmptyHero(props: SessionEmptyHeroProps) {
             {suggestion.icon && <ArrowRight aria-hidden="true" className="ml-auto size-4 shrink-0 text-muted-foreground/70 transition-transform duration-150 ease-out motion-safe:group-hover/button:translate-x-0.5 motion-reduce:transition-none" strokeWidth={1.5} />}
           </DescriptiveButton>
         ))}
-      </div>
+      </div>}
     </div>
   );
 }

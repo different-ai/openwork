@@ -115,6 +115,8 @@ import { useSettingsFindStore } from "@/react-app/domains/settings/find/settings
 import { AdvancedView } from "@/react-app/domains/settings/pages/advanced-view";
 import { ClaudeImportView } from "@/react-app/domains/settings/pages/claude-import-view";
 import { AppearanceView } from "@/react-app/domains/settings/pages/appearance-view";
+import { useChatProjects } from "./use-chat-projects";
+import { newChatWorkspace } from "@/react-app/domains/session/sidebar/chat-projects";
 import { KeyboardShortcutsView } from "@/react-app/domains/settings/pages/keyboard-shortcuts-view";
 import { ComputerUseView } from "@/react-app/domains/settings/pages/computer-use-view";
 import { PrivateValues, RememberedFileSends, RememberedFileSharing } from "@/react-app/domains/settings/pages/computer-use-view";
@@ -208,7 +210,7 @@ import { useReloadCoordinator } from "./reload-coordinator";
 import { CommandPalette, type PaletteItem } from "./command-palette";
 import { applyDefaultModelPreference } from "./command-palette-models";
 import { buildCommandPaletteSessions } from "./command-palette-sessions";
-import { useCommandPaletteShortcut } from "./use-shell-shortcuts";
+import { useCommandPaletteShortcut, useNewSessionShortcut } from "./use-shell-shortcuts";
 import { buildFeedbackUrl } from "@/app/lib/feedback";
 import { getDenInferenceUrl, markFeatureUsed, isDenOrgAdminRole, readDenSettings, type DenSettings } from "@/app/lib/den";
 import { denDashboardUrl } from "@/app/lib/den-dashboard-links";
@@ -684,7 +686,8 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
         const endpoint = workspaceServerClientResolver(workspace);
         if (!endpoint) throw new Error(`Workspace endpoint unavailable for ${selectedId}.`);
         if (workspace?.workspaceType === "local" && serverActiveWorkspaceIdRef.current === selectedId) return;
-        await endpoint.client?.activateWorkspace(endpoint.workspaceId, { persist: true });
+        const registry = openworkClient?.baseUrl === endpoint.baseUrl ? openworkClient : endpoint.client;
+        await registry?.activateWorkspace(endpoint.workspaceId, { persist: true });
         if (workspace?.workspaceType === "local") serverActiveWorkspaceIdRef.current = selectedId;
       },
     });
@@ -1391,11 +1394,6 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
     () => buildCommandPaletteSessions(workspaces, sessionsByWorkspaceId, selectedWorkspaceId),
     [sessionsByWorkspaceId, selectedWorkspaceId, workspaces],
   );
-  const handleCreatePaletteSession = useCallback(() => {
-    const workspaceId = readActiveWorkspaceId() || selectedWorkspaceId;
-    if (!workspaceId) { navigate("/session"); return; }
-    openNewSessionDraft({ workspaceId }, navigate);
-  }, [navigate, selectedWorkspaceId]);
   useEffect(() => {
     if (!modelPicker.open) return;
     void providerAuthStore.refreshProviders();
@@ -1576,7 +1574,8 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
               const endpoint = routeWorkspaceServerClientResolver(workspace);
               if (!endpoint) throw new Error(`Workspace endpoint unavailable for ${selectedId}.`);
               if (workspace?.workspaceType === "local" && serverActiveWorkspaceIdRef.current === selectedId) return;
-              await endpoint.client?.activateWorkspace(endpoint.workspaceId, { persist: true });
+              const registry = client?.baseUrl === endpoint.baseUrl ? client : endpoint.client;
+              await registry?.activateWorkspace(endpoint.workspaceId, { persist: true });
               if (workspace?.workspaceType === "local") serverActiveWorkspaceIdRef.current = selectedId;
             },
           });
@@ -1670,6 +1669,16 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
       }
     }
   }, [markBootRouteReady, navigationSessionId, navigationWorkspaceId, routeWorkspaceId]);
+
+  const projects = useChatProjects(workspaces, openworkClient, refreshRouteState);
+  const handleCreatePaletteSession = () => {
+    const workspaceId = newChatWorkspace(projects, readActiveWorkspaceId() || selectedWorkspaceId);
+    if (workspaceId) openNewSessionDraft({ workspaceId }, navigate);
+    else if (projects.active) toast.error("Chat storage is unavailable. Reconnect and try again.");
+    else navigate("/session");
+  };
+
+  useNewSessionShortcut(!props.embedded && projects.active ? handleCreatePaletteSession : undefined);
 
   const reloadWorkspaceEngineFromUi = useCallback(async () => {
     const workspaceId = routeStateRef.current.runtimeWorkspaceId?.trim() || selectedWorkspaceId.trim();
@@ -2787,6 +2796,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
       case "appearance":
         return (
           <AppearanceView
+            projects={projects}
             busy={busy}
             themeMode={themeMode}
             setThemeMode={setThemeModeState}
@@ -2915,7 +2925,8 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
         developerMode={developerMode}
         onToggleSidebar={toggleSidebar}
         onOpenAutomations={() => navigate(automationsRoute())}
-        onCreateNewSession={() => void handleCreatePaletteSession()}
+        projects={projects.active}
+        onCreateNewSession={handleCreatePaletteSession}
         onOpenSession={(workspaceId, sessionId) => {
           navigate(workspaceSessionRoute(workspaceId, sessionId));
         }}

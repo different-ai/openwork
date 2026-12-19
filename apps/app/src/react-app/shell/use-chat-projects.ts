@@ -1,0 +1,93 @@
+import { useCallback, useState, useSyncExternalStore } from "react";
+import type { WorkspaceWire } from "@openwork/types/workspace";
+import { markFeatureUsed, readDenSettings } from "@/app/lib/den";
+import type { OpenworkServerClient } from "@/app/lib/openwork-server";
+import { canCreateWorkspaces } from "@/app/lib/workspace-creation-policy";
+import { toast } from "@/components/ui/sonner";
+import { t } from "@/i18n";
+import { useDenAuth } from "../domains/cloud/den-auth-provider";
+import { useCheckDesktopRestriction } from "../domains/cloud/desktop-config-provider";
+import { useDesktopFeature } from "../domains/session/status/use-desktop-feature";
+import { resolveSessionDraftScope } from "../domains/session/sync/draft-store";
+import { projectLayout, type LayoutChoice, type ChatProjects } from "../domains/session/sidebar/chat-projects";
+
+const changed = "openwork:chat-layout";
+function subscribe(listener: () => void) {
+  window.addEventListener(changed, listener);
+  window.addEventListener("storage", listener);
+  return () => {
+    window.removeEventListener(changed, listener);
+    window.removeEventListener("storage", listener);
+  };
+}
+
+function readChoice(key: string): LayoutChoice {
+  try {
+    const choice = localStorage.getItem(key);
+    return choice === "classic" || choice === "projects" ? choice : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveChoice(key: string, choice: NonNullable<LayoutChoice>) {
+  try {
+    localStorage.setItem(key, choice);
+    window.dispatchEvent(new Event(changed));
+    return true;
+  } catch {
+    toast.error("Couldn’t save the sidebar preference. Allow local storage and try again.");
+    return false;
+  }
+}
+
+export function useChatProjects(workspaces: readonly WorkspaceWire[], client: OpenworkServerClient | null, refresh: (options: { supersede: boolean }) => Promise<void>): ChatProjects {
+  const flag = useDesktopFeature("chatAndProjects");
+  const restricted = useCheckDesktopRestriction()({ restriction: "allowMultipleWorkspaces" });
+  const scope = resolveSessionDraftScope({
+    hasCloudCredential: Boolean(readDenSettings().authToken?.trim()),
+    verifiedIdentity: useDenAuth().verifiedIdentity,
+  });
+  const available = flag && !!scope && canCreateWorkspaces();
+  const key = `openwork.chat-layout.v1:${scope}`;
+  const initial = projectLayout(available, null, workspaces);
+  const subscribeToChoice = useCallback((listener: () => void) => {
+    if (initial.active && !readChoice(key)) saveChoice(key, "projects");
+    return subscribe(listener);
+  }, [initial.active, key]);
+  const choice = useSyncExternalStore(subscribeToChoice, () => readChoice(key), () => null);
+  const { homeId, ambiguous, active } = projectLayout(available, choice, workspaces);
+  const blocked = restricted && !homeId && workspaces.length > 0;
+  const [busy, setBusy] = useState(false);
+
+  async function switchLayout(enable: boolean) {
+    if (!available || busy) return;
+    if (!enable) {
+      saveChoice(key, "classic");
+      return;
+    }
+    setBusy(true);
+    try {
+      if (ambiguous) throw new Error("Multiple chat locations are connected. Check your folders in Classic.");
+      if (!homeId) {
+        if (blocked) throw new Error(t("projects.restricted"));
+        if (!client) throw new Error("Reconnect to OpenWork and try again.");
+        const result = await client.createLocalWorkspace({ chatHome: true });
+        if (!result.workspaces.some((item) => item.chatHome && item.id === result.activeId)) {
+          throw new Error("Update the OpenWork server before switching to Projects.");
+        }
+        await refresh({ supersede: true });
+      }
+      if (!saveChoice(key, "projects")) return;
+      markFeatureUsed("chatAndProjects");
+      toast.success(t("projects.enabled"), {
+        action: { label: t("common.undo"), onClick: () => { saveChoice(key, "classic"); } },
+      });
+    } catch (error) {
+      toast.error(t("projects.setup_failed"), { description: error instanceof Error ? error.message : "Reconnect and try again." });
+    } finally {
+      setBusy(false);
+    }
+  }
+  return { available: available && (!blocked || active), active, homeId, busy, offer: available && !blocked && !active && !choice, switchLayout };
+}

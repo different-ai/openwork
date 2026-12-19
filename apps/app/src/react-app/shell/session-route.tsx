@@ -14,6 +14,8 @@ import { canCloseSideChatPane, closeSideChatPane, sidePaneOpenOptions } from "@/
 import { acknowledgePendingSession, beginPendingConversation, bindPendingConversationWorkspace, createPendingConversation, ensurePendingConversationGroup, pendingConversationAutoSendPayload, pendingConversationForRoute, publishPendingSideChat, usePendingConversationStore, withPendingSessionPublication, type PendingConversation } from "@/react-app/domains/session/chat/pending-conversation-store";
 import { PendingConversationView } from "@/react-app/domains/session/chat/pending-conversation";
 import { assignNewSessionGroup } from "@/react-app/domains/session/sidebar/session-management-store";
+import { newChatWorkspace } from "@/react-app/domains/session/sidebar/chat-projects";
+import { ProjectDialog } from "@/react-app/domains/session/sidebar/project-dialog";
 import {
   startTransition,
   useCallback,
@@ -642,6 +644,7 @@ export function SessionRoute() {
   });
   const {
     navigateToWorkspaceSession,
+    projects,
     routeWorkspaceId,
     selectedSessionId,
     startupSessionPending,
@@ -1030,6 +1033,8 @@ export function SessionRoute() {
     navigateToWorkspaceSession(pendingConversation.destination.workspaceId, pendingConversation.sessionId);
   }, [pendingConversation?.sessionId, pendingConversation?.destination.workspaceId, navigateToWorkspaceSession]);
   useSessionGroupSync({ workspaces, endpointForWorkspace: serverEndpointForWorkspace });
+  const [projectDialogOpen, setProjectDialogOpen] = useState(false);
+  if (projectDialogOpen && !projects.active) setProjectDialogOpen(false);
   const selectedWorkspaceGroupState = sessionManagementStore((state) => (
     selectedWorkspaceId ? state.groupsByWorkspace[selectedWorkspaceId] : undefined
   ));
@@ -2793,13 +2798,18 @@ export function SessionRoute() {
   }, [navigate, selectedWorkspaceId, sessionDraftScope]);
 
   const newTaskComposerContext = useMemo<NewTaskComposerContext | null>(() => {
+    const destination = { workspaceId: selectedWorkspaceId, groupId: new URLSearchParams(location.search).get("draftGroup") || undefined };
     return {
       client,
       workspaceId: selectedWorkspaceId || null,
-      destination: { workspaceId: selectedWorkspaceId, groupId: new URLSearchParams(location.search).get("draftGroup") || undefined },
-      draftSessionId: newSessionDraftSlot({ workspaceId: selectedWorkspaceId, groupId: new URLSearchParams(location.search).get("draftGroup") || undefined }),
-      draftOwnerKey: newSessionDraftOwnerKey(sessionDraftScope ?? (!selectedWorkspaceId ? pendingDraftKey : null), { workspaceId: selectedWorkspaceId, groupId: new URLSearchParams(location.search).get("draftGroup") || undefined }),
-      workspaceOptions: workspaces.map((workspace) => ({ id: workspace.id, label: workspace.displayNameResolved })),
+      destination,
+      draftSessionId: newSessionDraftSlot(destination),
+      draftOwnerKey: newSessionDraftOwnerKey(sessionDraftScope ?? (!selectedWorkspaceId ? pendingDraftKey : null), destination),
+      projectHomeId: projects.active ? projects.homeId : undefined,
+      workspaceOptions: workspaces.map((workspace) => ({
+        id: workspace.id,
+        label: projects.active && workspace.id === projects.homeId ? t("projects.none") : workspace.displayNameResolved,
+      })),
       onChangeDestination: (source, destination, state) => {
         moveNewSessionDraft(sessionDraftScope, source, destination, state);
         if (destination.parent) {
@@ -2875,6 +2885,8 @@ export function SessionRoute() {
       skillSharingProvider: CreatedSkillSharingProvider,
     };
   }, [
+    projects.active,
+    projects.homeId,
     client,
     cloudEngine,
     handleOpenExtensions,
@@ -2917,6 +2929,11 @@ export function SessionRoute() {
 
   const handleOpenCreateWorkspace = useCallback(() => {
     if (!canCreateWorkspaces()) return;
+    if (projects.active) {
+      if (projects.homeId) setProjectDialogOpen(true);
+      else toast.error("Reconnect chat storage before creating a project.");
+      return;
+    }
     if (
       workspaces.length > 0 &&
       checkDesktopRestriction({ restriction: "allowMultipleWorkspaces" })
@@ -2929,7 +2946,7 @@ export function SessionRoute() {
       return;
     }
     setCreateWorkspaceOpen(true);
-  }, [checkDesktopRestriction, restrictionNotice, workspaces.length]);
+  }, [checkDesktopRestriction, restrictionNotice, workspaces.length, projects.active, projects.homeId]);
 
   const handleOpenRenameWorkspace = useCallback((workspaceId: string) => {
     const workspace = workspaces.find((item) => item.id === workspaceId);
@@ -3213,9 +3230,15 @@ export function SessionRoute() {
   }), [agentExtensions, approvalsScope, cloudCodingSlots]);
   const agentNames = useAgentNames(agentsRuntime);
 
-  const createNewSessionInSelectedWorkspace = useCallback(() => {
-    if (selectedWorkspaceId) handleCreateTaskInWorkspace(selectedWorkspaceId);
-  }, [handleCreateTaskInWorkspace, selectedWorkspaceId]);
+  const createNewChat = useCallback(() => {
+    const target = newChatWorkspace({ active: projects.active, homeId: projects.homeId }, selectedWorkspaceId);
+    if (!target) {
+      if (projects.active) toast.error("Chat storage is unavailable. Reconnect and try again.");
+      return;
+    }
+    if (projects.active) markFeatureUsed("chatAndProjects");
+    handleCreateTaskInWorkspace(target);
+  }, [handleCreateTaskInWorkspace, selectedWorkspaceId, projects.active, projects.homeId]);
 
   const sideChatCreateDisabledReasonFor = useCallback((parentIsOwnedSideChat: boolean) => sideChatCreationDisabledReason({
     parentSideChatsEnabled, engineRoutingReady, supportsOwnedSideChats: isOpencodeV2BaseUrl(opencodeBaseUrl), parentIsOwnedSideChat,
@@ -3497,7 +3520,7 @@ export function SessionRoute() {
     setTerminalOpen,
     sessionNumberShortcuts,
   } = useShellShortcuts({
-    onCreateNewSession: createNewSessionInSelectedWorkspace,
+    onCreateNewSession: createNewChat,
     onNextSessionTab: goToNextSessionTab,
     onPrevSessionTab: goToPrevSessionTab,
     onCycleThinkingMode: cycleThinkingMode,
@@ -3510,7 +3533,7 @@ export function SessionRoute() {
     if (target.type === "skill") { dispatchAppAction(target); return; }
     switch (target.actionId) {
       case "command-palette.toggle": setCommandPaletteOpen((value) => !value); return;
-      case "session.new": createNewSessionInSelectedWorkspace(); return;
+      case "session.new": createNewChat(); return;
       case "session-search.open": setSessionSearchOpen((value) => !value); return;
       case "session.archive.toggle": toggleFocusedSessionArchive(); return;
       case "terminal.toggle": if (platform.capabilities.terminal) setTerminalOpen((value) => !value); return;
@@ -4192,7 +4215,7 @@ export function SessionRoute() {
   const handleCreateWorkspace = useCallback(async (
     preset: WorkspacePreset,
     folder: string | null,
-    options?: CreateWorkspaceOptions,
+    options?: CreateWorkspaceOptions & { projectName?: string },
     onPrepared?: (workspace: PreparedChatWorkspace) => void,
   ) => {
     if (!folder) return;
@@ -4202,7 +4225,7 @@ export function SessionRoute() {
     setCreateWorkspaceBusy(true);
     setCreateWorkspaceError(null);
     try {
-      const workspaceName = folderNameFromPath(folder);
+      const workspaceName = options?.projectName ?? folderNameFromPath(folder);
       let list: WorkspaceList | null = null;
       let createdOnServer = false;
       if (client) {
@@ -4301,7 +4324,7 @@ export function SessionRoute() {
     } catch (error) {
       captureOnboardingEvent("onboarding_workspace_failed", { reason: "workspace_setup_failed" });
       setCreateWorkspaceError(describeWorkspaceCreateError(error));
-      if (onPrepared || options?.firstTaskPrompt || options?.firstTaskAttachments?.length) throw error;
+      if (onPrepared || options?.projectName || options?.firstTaskPrompt || options?.firstTaskAttachments?.length) throw error;
     } finally {
       setCreateWorkspaceBusy(false);
     }
@@ -4315,8 +4338,11 @@ export function SessionRoute() {
     let prepared: PreparedChatWorkspace | undefined;
     void createPendingConversation(pending.id, async () => {
       if (!prepared) {
-        const available = workspacesRef.current.find((workspace) => workspace.id === selectedConversationRef.current.workspaceId) ?? workspacesRef.current[0];
+        const available = projects.active
+          ? workspacesRef.current.find((workspace) => workspace.id === projects.homeId && workspace.chatHome)
+          : workspacesRef.current.find((workspace) => workspace.id === selectedConversationRef.current.workspaceId) ?? workspacesRef.current[0];
         const endpoint = available ? endpointForWorkspace(available) : null;
+        if (projects.active && (!available || !endpoint)) throw new Error("Chat storage is unavailable. Reconnect and retry.");
         if (available && endpoint) prepared = { workspaceId: available.id, title: available.displayNameResolved, path: available.path?.trim() || "", endpoint };
       }
       if (!prepared) {
@@ -4346,7 +4372,7 @@ export function SessionRoute() {
       const current = usePendingConversationStore.getState().conversations[pending.id];
       if (current) publishCreatedConversation(current, created, newTaskAgent, prepared?.title);
     }, applyCreatedConversationComputer);
-  }, [applyCreatedConversationComputer, endpointForWorkspace, handleCreateWorkspace, handleOpenCreateWorkspace, openPending, newTaskAgent, newTaskModel, publishCreatedConversation, sessionDraftScope, sessionProviderAuthStore, workspacesRef]);
+  }, [applyCreatedConversationComputer, endpointForWorkspace, handleCreateWorkspace, handleOpenCreateWorkspace, openPending, newTaskAgent, newTaskModel, projects.active, projects.homeId, publishCreatedConversation, sessionDraftScope, sessionProviderAuthStore, workspacesRef]);
 
   const createWorkspaceControlAction = useMemo<OpenworkControlAction>(() => ({
     id: "workspace.create",
@@ -4661,6 +4687,8 @@ export function SessionRoute() {
       }}
       runtimeSessionStatusById={runtimeRunAttention.statusById}
       sidebar={{
+        projects,
+        onNewChat: createNewChat,
         workspaceSessionGroups,
         desktopRuns,
         selectedWorkspaceId,
@@ -4730,6 +4758,10 @@ export function SessionRoute() {
         ) => {
           const destination = handoff?.destination ?? { workspaceId };
           workspaceId = destination.workspaceId;
+          const requiresHome = projects.active && workspaceId === projects.homeId;
+          if (projects.active && !workspacesRef.current.some(item => item.id === workspaceId && (!requiresHome || item.chatHome))) {
+            throw new Error("This chat location is no longer available. Choose a destination and try again.");
+          }
           const agent = newTaskAgent;
           const pending = beginPendingConversation({
             scope: sessionDraftScope, destination,
@@ -4747,8 +4779,11 @@ export function SessionRoute() {
           }
           const workspace = workspaces.find((item) => item.id === workspaceId);
           void createPendingConversation(pending.id, async () => {
-            const currentWorkspace = workspacesRef.current.find((item) => item.id === workspaceId) ?? workspace;
+            const currentWorkspace = workspacesRef.current.find((item) => item.id === workspaceId) ?? (projects.active ? undefined : workspace);
             if (!currentWorkspace) throw new Error("Workspace is unavailable. Try again.");
+            if (projects.active && (workspace?.path !== currentWorkspace.path || (requiresHome && !currentWorkspace.chatHome))) {
+              throw new Error("The chat location has changed. Reconnect and try again.");
+            }
             const workspaceEndpoint = endpointForWorkspace(currentWorkspace);
             if (!workspaceEndpoint?.token) throw new Error("Workspace is disconnected. Reconnect and try again.");
             if (destination.parent && isOwnedSideChat(destination.parent)) throw new Error(t("session_management.side_chat_needs_top_level_parent"));
@@ -4844,6 +4879,20 @@ export function SessionRoute() {
     </SessionExtensionsProvider>
     </ConnectionCardResolverProvider>
     </PersonalAgentsProvider>
+    {projectDialogOpen && projects.active && projects.homeId && <ProjectDialog
+      homeId={projects.homeId}
+      onClose={() => setProjectDialogOpen(false)}
+      restricted={checkDesktopRestriction({ restriction: "allowMultipleWorkspaces" })}
+      pickFolder={isDesktopRuntime() ? async () => singlePickedDirectory(await pickDirectory({ title: t("onboarding.authorize_folder") })) : undefined}
+      createFolder={async (projectName, folder) => {
+        if (checkDesktopRestriction({ restriction: "allowMultipleWorkspaces" })) throw new Error(t("projects.restricted"));
+        if (workspaces.some((item) => normalizeDirectoryPath(item.path) === normalizeDirectoryPath(folder))) throw new Error("This folder is already connected. Choose another folder.");
+        await handleCreateWorkspace("starter", folder, { projectName });
+      }}
+      openGroup={(groupId) => {
+        if (projects.homeId) openNewSessionDraft({ workspaceId: projects.homeId, groupId }, navigate);
+      }}
+    />}
     <CreateWorkspaceModal
       open={createWorkspaceOpen}
       onClose={() => {
@@ -4879,7 +4928,8 @@ export function SessionRoute() {
       open={commandPaletteOpen}
       onClose={() => setCommandPaletteOpen(false)}
       developerMode={developerMode}
-      onCreateNewSession={createNewSessionInSelectedWorkspace}
+      projects={projects.active}
+      onCreateNewSession={createNewChat}
       newSplitDisabledReason={parentSideChatsEnabled ? sideChatCreateDisabledReason : undefined}
       onCreateNewSplitSession={() => {
         if (sideQuestionsEnabled && !sideChatDraftLifecycle && selectedSessionId) {

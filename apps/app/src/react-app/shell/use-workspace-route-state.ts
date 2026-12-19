@@ -41,6 +41,7 @@ import {
 import { useLocal } from "@/react-app/kernel/local-provider";
 import { useDenAuth } from "@/react-app/domains/cloud/den-auth-provider";
 import { useBootState } from "./boot-state";
+import { useChatProjects } from "./use-chat-projects";
 import {
   ensureDesktopLocalOpenworkConnection,
   shouldAttemptDesktopLocalReconnect,
@@ -575,7 +576,8 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
         const endpoint = endpointForWorkspace(workspace);
         if (!endpoint) throw new Error(`Workspace endpoint unavailable for ${selectedId}.`);
         if (workspace?.workspaceType === "local" && serverActiveWorkspaceIdRef.current === selectedId) return;
-        await endpoint.client?.activateWorkspace(endpoint.workspaceId, { persist: true });
+        const registry = client?.baseUrl === endpoint.baseUrl ? client : endpoint.client;
+        await registry?.activateWorkspace(endpoint.workspaceId, { persist: true });
         if (workspace?.workspaceType === "local") serverActiveWorkspaceIdRef.current = selectedId;
       },
     });
@@ -814,6 +816,7 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
     };
   }, [invalidateSessionInventories, refreshRouteState]);
 
+  const projects = useChatProjects(workspaces, client, refreshRouteState);
   const routeWorkspaceKnown = Boolean(
     routeWorkspaceId && workspaces.some((workspace) => workspace.id === routeWorkspaceId),
   );
@@ -1067,6 +1070,7 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
     }
     if (loading) return;
     if (routeWorkspaceId && workspaces.length > 0 && !workspaces.some((workspace) => workspace.id === routeWorkspaceId)) {
+      if (projects.active && workspaceRoute === "session" && !extensionsRouteActive) return;
       const fallbackWorkspaceId = workspaces.some((workspace) => workspace.id === legacySelectedWorkspaceId)
         ? legacySelectedWorkspaceId
         : workspaces[0]?.id || "";
@@ -1083,6 +1087,8 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
     input.preservePendingConversationRoute,
     startupSessionPending,
     startupSelection,
+    projects.active,
+    workspaceRoute,
     extensionsRouteActive,
     extensionsRoutePath,
     loading,
@@ -1376,6 +1382,7 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
 
   return {
     navigateToWorkspaceSession,
+    projects,
     routeWorkspaceId,
     selectedSessionId,
     startupSessionPending,

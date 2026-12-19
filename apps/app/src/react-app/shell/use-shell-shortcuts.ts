@@ -63,6 +63,24 @@ export function useCommandPaletteShortcut(enabled = true) {
   return { commandPaletteOpen, setCommandPaletteOpen };
 }
 
+export function useNewSessionShortcut(onCreate?: () => void) {
+  const platform = usePlatform();
+  const enabled = Boolean(onCreate);
+  const handle = useEffectEvent((event: KeyboardEvent) => {
+    if (!onCreate || event.defaultPrevented) return;
+    if (!isNewSessionShortcut(event, resolveSessionNumberShortcutOs(platform.os, navigator.platform))) return;
+    if (hasSessionNumberShortcutOwner(document)) return;
+    event.preventDefault();
+    if (!event.repeat) onCreate();
+  });
+  useEffect(() => {
+    if (!enabled) return;
+    const handler = (event: KeyboardEvent) => handle(event);
+    window.addEventListener("keydown", handler, true);
+    return () => window.removeEventListener("keydown", handler, true);
+  }, [enabled]);
+}
+
 export function useShellShortcuts(input: UseShellShortcutsInput) {
   const platform = usePlatform();
   const {
@@ -180,13 +198,7 @@ export function useShellShortcuts(input: UseShellShortcutsInput) {
     }
   });
 
-  const handleNewSessionKeyDown = useEffectEvent((event: KeyboardEvent) => {
-    if (event.defaultPrevented) return;
-    if (!isNewSessionShortcut(event, sessionNumberOs)) return;
-    if (hasSessionNumberShortcutOwner(document)) return;
-    event.preventDefault();
-    if (!event.repeat) onCreateNewSession();
-  });
+  useNewSessionShortcut(onCreateNewSession);
 
   const handleSessionNumberKeyDown = useEffectEvent((event: KeyboardEvent) => {
     if (event.defaultPrevented) return;
@@ -241,12 +253,6 @@ export function useShellShortcuts(input: UseShellShortcutsInput) {
     const handler = (event: KeyboardEvent) => handleGlobalShortcut(event);
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, []);
-
-  useEffect(() => {
-    const handler = (event: KeyboardEvent) => handleNewSessionKeyDown(event);
-    window.addEventListener("keydown", handler, true);
-    return () => window.removeEventListener("keydown", handler, true);
   }, []);
 
   useEffect(() => {

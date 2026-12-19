@@ -64,12 +64,8 @@ function readLegacyNumber(key: string, min: number, max: number) {
     return null;
   }
 
-  const parsed = Number(window.localStorage.getItem(key));
-  if (!Number.isFinite(parsed)) {
-    return null;
-  }
-
-  return clampNumber(parsed, min, max);
+  const raw = window.localStorage.getItem(key)?.trim();
+  return raw ? normalizeNumber(Number(raw), min, max) : null;
 }
 
 function readLegacyWorkspaceLayoutState() {

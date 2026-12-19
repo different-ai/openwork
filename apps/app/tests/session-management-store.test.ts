@@ -11,7 +11,7 @@ Object.defineProperty(globalThis, "localStorage", {
     removeItem: (name: string) => { savedPreferences.delete(name); },
   },
 });
-const { useSessionManagementStore } = await import("../src/react-app/domains/session/sidebar/session-management-store");
+const { useSessionManagementStore, setSessionGroupSyncHandler, assignNewSessionGroup, createChatProject } = await import("../src/react-app/domains/session/sidebar/session-management-store");
 afterAll(() => {
   if (originalLocalStorage) Object.defineProperty(globalThis, "localStorage", originalLocalStorage);
   else Reflect.deleteProperty(globalThis, "localStorage");
@@ -41,6 +41,22 @@ function resetStore() {
 
 describe("session group management", () => {
   beforeEach(resetStore);
+
+  test("a deleted project cannot silently accept a first send as ungrouped", async () => {
+    const disconnected = async () => null;
+    setSessionGroupSyncHandler({
+      createGroup: async (_, group) => ({ groups: [group], assignments: {} }),
+      assignGroup: async () => ({ groups: [], assignments: {} }),
+      reorderGroups: disconnected, renameGroup: disconnected, removeGroup: disconnected,
+    });
+    try {
+      const id = await createChatProject(workspaceId, "Launch");
+      expect(useSessionManagementStore.getState().groupsByWorkspace[workspaceId].groups).toEqual([{ id, label: "Launch" }]);
+      await expect(assignNewSessionGroup(workspaceId, "new", id)).rejects.toThrow("Group is unavailable");
+    } finally {
+      setSessionGroupSyncHandler(null);
+    }
+  });
 
   test("renames an existing group", () => {
     useSessionManagementStore.getState().renameGroup(workspaceId, "group-a", "Renamed");

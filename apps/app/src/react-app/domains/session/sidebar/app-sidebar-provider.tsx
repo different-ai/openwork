@@ -6,6 +6,7 @@ import type { SessionNumberShortcutOs } from "../../../shell/session-number-shor
 import type { SessionWaitingKind } from "../status/session-activity-store";
 
 export type SidebarContextValue = {
+  projects?: boolean;
   draftScope?: string | null;
   parentSideChats?: boolean;
   sideChatActionsEnabled?: boolean;

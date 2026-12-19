@@ -25,6 +25,7 @@ const defaultWorkspaces: RouteWorkspace[] = [
   { id: "ws_2", name: "Two", displayNameResolved: "Two", workspaceType: "local", path: "/tmp/ws_2" },
 ];
 let workspaces = defaultWorkspaces;
+let projectsActive = false;
 let connection = { baseUrl: "http://localhost:4100", token: "token-1" };
 let denAuth: Pick<DenAuthStore, "status" | "isSignedIn" | "verifiedIdentity" | "user"> = {
   status: "signed_out", isSignedIn: false, verifiedIdentity: null, user: null,
@@ -107,6 +108,7 @@ mock.module("@/react-app/kernel/local-provider", () => ({ useLocal: () => ({ pre
 mock.module("@/react-app/domains/cloud/den-auth-provider", () => ({ useDenAuth: () => denAuth }));
 const originalBoot = { ...await import("@/react-app/shell/boot-state") };
 mock.module("@/react-app/shell/boot-state", () => ({ ...originalBoot, useBootState: () => ({ markRouteReady, phase: "ready", routeReady: true }) }));
+mock.module("@/react-app/shell/use-chat-projects", () => ({ useChatProjects: () => ({ active: projectsActive }) }));
 mock.module("@/app/lib/app-inspector", () => ({
   publishInspectorOpencodeClient: () => () => undefined,
   publishInspectorSlice: () => () => undefined,
@@ -181,6 +183,7 @@ async function publishRouting(v2: boolean) {
 }
 
 beforeEach(() => {
+  projectsActive = false;
   input.preservePendingConversationRoute = false;
   window.localStorage.clear();
   workspaces = defaultWorkspaces;
@@ -302,6 +305,19 @@ test("desktop startup exposes the selected local workspace for drafting before t
     await act(async () => gate.resolve());
     Reflect.set(window, "__OPENWORK_ELECTRON__", bridge);
   }
+});
+
+test("a missing Projects draft never opens in the first remaining folder", async () => {
+  projectsActive = true;
+  await mount("missing", undefined, "/workspace/missing/session?draftGroup=research");
+  await publishRouting(false);
+  expect(router.pathname).toBe("/workspace/missing/session");
+  expect(router.search).toBe("?draftGroup=research");
+  expect(route().selectedWorkspaceId).toBe("missing");
+  expect(route().routeNotFoundMessage).toContain("Workspace was not found");
+  await navigate("/workspace/ws_1/session");
+  expect(route().selectedWorkspaceId).toBe("ws_1");
+  expect(route().routeNotFoundMessage).toBeNull();
 });
 
 test("workspace initialization preserves an owned pending route and never hydrates its local identity", async () => {
