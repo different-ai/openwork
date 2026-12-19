@@ -1,6 +1,9 @@
 import {
   CLOUD_CHAT_MAX_FILES,
   CLOUD_CHAT_MAX_FILE_BYTES,
+  CLOUD_CHAT_INLINE_BASE64_LIMIT,
+  CLOUD_CHAT_PREVIEW_BASE64_LIMIT,
+  isCloudChatImage,
   cloudChatFileSchema,
   cloudChatFilesSchema,
   cloudChatSessionIdSchema,
@@ -28,30 +31,41 @@ export function nativePromptFiles(files) {
 }
 
 const chunkLength = 96 * 1024
-const inlineBudget = 5 * 1024 * 1024
 export const originalsPrefix = sessionId => `cloud-file:${sessionId}:`
 const chunkKey = (sessionId, messageId, index, offset) => `${originalsPrefix(sessionId)}${messageId}:${index}:${offset}`
 
-export function prepareNativeFiles(files) {
+export function prepareNativeFiles(files, imagePreviews) {
   if (!files) return {}
   const inline = nativePromptFiles(files)
   const originals = []
   const manifest = []
-  let remaining = inlineBudget
+  if (imagePreviews !== undefined && (!Array.isArray(imagePreviews) || imagePreviews.length !== files.length ||
+      imagePreviews.some((data, i) => data !== null && (!isCloudChatImage(files[i].mime) ||
+        typeof data !== "string" || !data.startsWith("/9j/") || !/^[A-Za-z0-9+/]+={0,2}$/.test(data))) ||
+      imagePreviews.reduce((total, data) => total + (data?.length ?? 0), 0) > CLOUD_CHAT_PREVIEW_BASE64_LIMIT)) {
+    throw Object.assign(new Error("Invalid image previews."), { status: 400 })
+  }
+  const imageBytes = files.reduce((size, file, i) => size + (isCloudChatImage(file.mime) ? (imagePreviews?.[i] ?? file.data).length : 0), 0)
+  if (imageBytes > CLOUD_CHAT_INLINE_BASE64_LIMIT) throw Object.assign(new Error("Choose smaller images."), { status: 400 })
+  let remaining = CLOUD_CHAT_INLINE_BASE64_LIMIT - imageBytes
   for (const [index, file] of files.entries()) {
     const { data, mime } = file
     const name = inline[index].name
-    if (data.length <= remaining) {
-      remaining -= data.length
+    const preview = imagePreviews?.[index]
+    if (preview) {
+      inline[index].uri = `data:image/jpeg;base64,${preview}`
+    } else if (isCloudChatImage(mime) || data.length <= remaining) {
+      if (!isCloudChatImage(mime)) remaining -= data.length
       manifest.push(null)
       continue
-    }
-    const isText = mime.startsWith("text/") || /^(?:application\/(?:json|xml|javascript))$/.test(mime)
-    const notice = isText ? "Text preview, truncated. The original file is available for download."
-      : "Original available for download. Use only the supplied document preview, if present."
-    inline[index] = {
-      name, source: { type: "inline" }, description: notice,
-      uri: `data:text/plain;base64,${isText ? data.slice(0, 32 * 1024) : btoa(notice)}`,
+    } else {
+      const isText = mime.startsWith("text/") || /^(?:application\/(?:json|xml|javascript))$/.test(mime)
+      const notice = isText ? "Text preview, truncated. The original file is available for download."
+        : "Original available for download. Use only the supplied document preview, if present."
+      inline[index] = {
+        name, source: { type: "inline" }, description: notice,
+        uri: `data:text/plain;base64,${isText ? data.slice(0, 32 * 1024) : btoa(notice)}`,
+      }
     }
     originals.push({ index, data })
     manifest.push({ name, mime, length: data.length })
