@@ -50,3 +50,20 @@ test("local metadata failures still reject when no error callback is provided", 
     { message: "Could not read locally connected provider metadata" },
   );
 });
+
+test("missing opencodeBaseUrl marks non-native auth.json providers as skipped instead of dropping them silently", async () => {
+  const result = await localProviderDefinitions(
+    { opencodeBaseUrl: undefined, opencodeUsername: undefined, opencodePassword: undefined },
+    auth(),
+    {},
+    { native, environment: {} },
+  );
+
+  assert.deepEqual(result.providers, {});
+  assert.deepEqual(result.native, [{ id: "groq", name: "Groq", apiKey: "gsk-local-test-key" }]);
+  assert.deepEqual(result.skipped, [
+    { id: "openai", reason: "oauth" },
+    { id: "self-hosted", reason: "metadata" },
+  ]);
+  assert.equal(JSON.stringify(result.skipped).includes(KEY), false);
+});
