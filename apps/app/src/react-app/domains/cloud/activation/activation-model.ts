@@ -1,6 +1,4 @@
 import {
-  ACTIVATION_OPTIONAL_DETAIL,
-  ACTIVATION_STEP_TITLES,
   activationChecklistPresentation,
   activationProgress,
   nextActivationStep,
@@ -10,6 +8,7 @@ import {
   type ActivationStep,
   type ActivationStepId,
 } from "@openwork/types/den/activation";
+import { currentLocale, t } from "@/i18n";
 
 export type ActivationRowAction = "invite" | "skill" | "provider" | "gateway" | "connect";
 
@@ -22,12 +21,51 @@ export type ActivationRow = {
 };
 
 const ACTIONS: Partial<Record<ActivationStepId, { kind: ActivationRowAction; label: string }>> = {
-  invite_teammate: { kind: "invite", label: "Invite" },
-  use_skill: { kind: "skill", label: "Try a skill" },
-  own_provider: { kind: "provider", label: "Add key" },
-  gateway_provider: { kind: "gateway", label: "Share" },
-  connector: { kind: "connect", label: "Connect" },
+  invite_teammate: { kind: "invite", label: "activation.action_invite" },
+  use_skill: { kind: "skill", label: "activation.action_try_skill" },
+  own_provider: { kind: "provider", label: "activation.action_add_key" },
+  gateway_provider: { kind: "gateway", label: "activation.action_share" },
+  connector: { kind: "connect", label: "activation.action_connect" },
 };
+
+const STEP_TITLE_KEYS: Record<ActivationStepId, string> = {
+  first_response: "activation.first_response",
+  invite_teammate: "activation.invite_teammate",
+  use_skill: "activation.use_skill",
+  own_provider: "activation.own_provider",
+  gateway_provider: "activation.gateway_provider",
+  connector: "activation.connector",
+};
+
+const DETAIL_KEYS = new Map([
+  ["Your key, on this device", "activation.key_on_device"],
+  ["Models from your organization", "activation.organization_models"],
+  ["Your team manages models", "activation.team_manages_models"],
+  ["Connected on this device", "activation.connected_on_device"],
+]);
+
+function activationDetail(step: ActivationStep): string | null {
+  const detail = step.done ? step.detail : step.lockedReason;
+  if (!detail) return !step.done && step.optional ? t("activation.optional_alone") : null;
+  const key = DETAIL_KEYS.get(detail);
+  if (key) return t(key);
+  if (step.id === "first_response") {
+    const seconds = /^Answered in (\d+(?:\.\d)?) s$/.exec(detail)?.[1];
+    if (seconds) {
+      const precision = seconds.includes(".") ? 1 : 0;
+      return t("activation.answered_in", { seconds: Number(seconds).toLocaleString(currentLocale(), {
+        minimumFractionDigits: precision,
+        maximumFractionDigits: precision,
+        useGrouping: false,
+      }) });
+    }
+  }
+  if (step.id === "invite_teammate") {
+    const invitations = /^(\d+) joined, (\d+) invited$/.exec(detail);
+    if (invitations) return t("activation.invites", { joined: invitations[1], invited: invitations[2] });
+  }
+  return detail;
+}
 
 export type ActivationCardModel =
   | { presentation: "hidden" }
@@ -35,12 +73,13 @@ export type ActivationCardModel =
 
 function activationRow(step: ActivationStep): ActivationRow {
   const state = step.done ? "done" : step.lockedReason ? "locked" : "open";
+  const action = state === "open" ? ACTIONS[step.id] : undefined;
   return {
     id: step.id,
-    title: ACTIVATION_STEP_TITLES[step.id],
+    title: t(STEP_TITLE_KEYS[step.id]),
     state,
-    line: step.done ? step.detail ?? null : step.lockedReason ?? (step.optional ? ACTIVATION_OPTIONAL_DETAIL : null),
-    action: state === "open" ? ACTIONS[step.id] ?? null : null,
+    line: activationDetail(step),
+    action: action ? { kind: action.kind, label: t(action.label) } : null,
   };
 }
 
@@ -73,7 +112,7 @@ export function activationCardModel(state: ActivationState | null | undefined, o
       presentation: state.dismissed ? "next" : "full",
       done,
       total: required.length,
-      next: next ? ACTIVATION_STEP_TITLES[next.id] : null,
+      next: next ? t(STEP_TITLE_KEYS[next.id]) : null,
       dismissed: state.dismissed,
       rows: steps.map(activationRow),
     };
@@ -86,7 +125,7 @@ export function activationCardModel(state: ActivationState | null | undefined, o
     presentation,
     done: progress.done,
     total: progress.total,
-    next: next ? ACTIVATION_STEP_TITLES[next.id] : null,
+    next: next ? t(STEP_TITLE_KEYS[next.id]) : null,
     dismissed: state.dismissed,
     rows: orderedActivationSteps(state).map(activationRow),
   };

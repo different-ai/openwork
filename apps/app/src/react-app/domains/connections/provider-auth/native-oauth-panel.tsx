@@ -3,6 +3,7 @@ import { useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { getReactQueryClient } from "../../../infra/query-client";
 import { Button } from "@/components/ui/button";
+import { t } from "@/i18n";
 import { TextInput } from "../../../design-system/text-input";
 import type { ProviderOAuthStartResult } from "./store";
 
@@ -59,7 +60,7 @@ export function NativeOAuthPanel(props: {
       setInput("");
       setPolling(true);
     } catch (error) {
-      if (panel.current && !finished.current) setError(error instanceof Error ? error.message : "Could not complete sign-in.");
+      if (panel.current && !finished.current) setError(error instanceof Error ? error.message : t("provider_setup.signin_failed"));
     } finally {
       busy.current = false;
       if (panel.current && !finished.current) setSubmitting(false);
@@ -69,21 +70,21 @@ export function NativeOAuthPanel(props: {
   return <div ref={panel} className="space-y-4 rounded-xl border border-gray-6/40 bg-gray-2/50 p-5">
     <div className="flex items-center justify-between gap-3">
       <div className="text-sm font-medium">{props.name}</div>
-      <Button variant="outline" onClick={props.onBack}>Back</Button>
+      <Button variant="outline" onClick={props.onBack}>{t("common.back")}</Button>
     </div>
     <div className="text-sm">{authorization.instructions}</div>
     {errorMessage && <p role="alert" className="text-sm text-red-11">{errorMessage}</p>}
-    {polling && !status.isError && <p role="status" className="text-xs text-muted-foreground">Waiting for sign-in…</p>}
+    {polling && !status.isError && <p role="status" className="text-xs text-muted-foreground">{t("settings.ai.waiting_for_sign_in")}</p>}
     {(authorization.method === "code" || paste) && <form onSubmit={event => { event.preventDefault(); void submit(); }} className="space-y-3">
-      <TextInput label={paste ? "Redirect URL" : "Authorization code"}
-        hint={paste ? "If the browser cannot return to OpenWork, paste the full address after signing in." : undefined}
+      <TextInput label={t(paste ? "provider_setup.redirect_url" : "provider_setup.authorization_code")}
+        hint={paste ? t("provider_setup.redirect_hint") : undefined}
         autoComplete="off" autoCapitalize="off" spellCheck={false} value={input}
         onChange={event => setInput(event.currentTarget.value)} />
-      <Button type="submit" disabled={submitting || !input.trim()}>Complete connection</Button>
+      <Button type="submit" disabled={submitting || !input.trim()}>{t("provider_setup.complete_connection")}</Button>
     </form>}
     <div className="flex flex-wrap gap-2">
-      <Button variant="outline" onClick={() => void props.openBrowser().catch(() => setError("Could not open the browser."))}>Open browser again</Button>
-      {status.isError && <Button variant="outline" onClick={() => { setError(""); void status.refetch(); }}>Check again</Button>}
+      <Button variant="outline" onClick={() => void props.openBrowser().catch(() => setError(t("provider_setup.open_browser_failed")))}>{t("provider_setup.open_browser_again")}</Button>
+      {status.isError && <Button variant="outline" onClick={() => { setError(""); void status.refetch(); }}>{t("provider_setup.check_again")}</Button>}
     </div>
   </div>;
 }

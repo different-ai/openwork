@@ -855,11 +855,11 @@ export function AppSidebar(props: AppSidebarProps) {
               <SidebarDestination
                 active={props.automationsActive === true}
                 icon={Clock3}
-                label="Automations"
+                label={t("automations.title")}
                 description={props.automationNotice}
                 labelContent={(
                   <span className="flex min-w-0 flex-1 items-center gap-2">
-                    <span className="truncate">Automations</span>
+                    <span className="truncate">{t("automations.title")}</span>
                     {props.automationNotice ? (
                       <span
                         aria-hidden="true"

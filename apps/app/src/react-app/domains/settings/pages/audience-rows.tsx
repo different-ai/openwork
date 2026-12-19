@@ -91,19 +91,19 @@ export function PersonalProviders({
   const disabled = settings.onEnableProvider ? (settings.disabledProviders ?? []) : [];
   const state = (provider: ConnectedProvider) => {
     const engine = settings.localProviderStates?.get(provider.id);
-    if (engine === "managed_by_organization") return "Managed by your organization";
+    if (engine === "managed_by_organization") return t("settings.ai.managed_by_org");
     const active = provider.accounts?.[0];
-    if (engine === "not_on_engine" && !active) return "Unavailable on this device";
+    if (engine === "not_on_engine" && !active) return t("settings.ai.unavailable_here");
     if (active && !rejected(provider.id) && provider.accounts && provider.accounts.length > 1) {
-      return `${active.label} · ${accountMethod(provider.id, active)} · ${provider.accounts.length} accounts`;
+      return t("settings.ai.account_summary", { label: active.label, method: accountMethod(provider.id, active), count: provider.accounts.length });
     }
-    if (active?.method === "oauth") return rejected(provider.id) ? "Sign-in needs attention" : accountMethod(provider.id, active);
+    if (active?.method === "oauth") return rejected(provider.id) ? t("settings.ai.sign_in_issue") : accountMethod(provider.id, active);
     if (rejected(provider.id))
-      return !active && provider.source === "env" ? "Update the environment key and restart" : "Key not accepted";
-    if (active?.method === "key") return "API key saved on this device";
+      return !active && provider.source === "env" ? t("settings.ai.update_env_key") : t("settings.ai.key_rejected");
+    if (active?.method === "key") return t("settings.ai.saved_key");
     if (provider.source === "env") return t("settings.managed_by_env");
-    if (provider.source === "api") return "API key saved on this device";
-    return "Configured on this device";
+    if (provider.source === "api") return t("settings.ai.saved_key");
+    return t("settings.ai.configured_here");
   };
   const menu = (provider: ConnectedProvider, isClaude = false) => {
     const share = settings.shareRows?.get(provider.id)?.state === "shareable" && settings.onShareProvider;
@@ -113,7 +113,7 @@ export function PersonalProviders({
     return (
       <ProviderActions label={provider.name} disabled={busy || (isClaude ? settings.claudeAgent?.busy : !ready)}>
         {!managed && !!provider.accounts?.length && settings.onChangeAccount && settings.onAddAccount && (
-          <DropdownMenuItem onClick={() => setManaging(provider.id)}>Manage accounts</DropdownMenuItem>
+          <DropdownMenuItem onClick={() => setManaging(provider.id)}>{t("settings.ai.manage_accounts")}</DropdownMenuItem>
         )}
         {share ? (
           <DropdownMenuItem onClick={() => share(provider)}>
@@ -122,7 +122,7 @@ export function PersonalProviders({
         ) : null}
         {!managed && provider.accounts?.[0]?.method === "key" && !rejected(provider.id) && settings.canAddProviders && settings.onReplaceProviderKey && (
           <DropdownMenuItem onClick={() => void settings.onReplaceProviderKey?.(provider.id, provider.accounts?.[0])}>
-            Replace key
+            {t("settings.ai.replace_key")}
           </DropdownMenuItem>
         )}
         {canRemove ? (
@@ -130,14 +130,14 @@ export function PersonalProviders({
             variant="destructive"
             onClick={() => onRemove(provider)}
           >
-            Disconnect
+            {t("settings.disconnect")}
           </DropdownMenuItem>
         ) : null}
       </ProviderActions>
     );
   };
   if (!claude && !local.length && !disabled.length)
-    return ready ? <p className="text-sm text-muted-foreground">No personal providers yet.</p> : null;
+    return ready ? <p className="text-sm text-muted-foreground">{t("settings.ai.no_personal_providers")}</p> : null;
   return (
     <>
       {managedProvider && <ProviderAccountsDialog provider={managedProvider} settings={settings} onClose={() => setManaging(null)} />}
@@ -149,10 +149,10 @@ export function PersonalProviders({
             testId="local-provider-claude-agent"
             state={
               problem
-                ? "Sign in again"
+                ? t("settings.ai.sign_in_again")
                 : settings.claudeAgent?.verified
-                  ? "Signed in on this device"
-                  : "Configured on this device"
+                  ? t("settings.ai.signed_in_here")
+                  : t("settings.ai.configured_here")
             }
           >
             {problem && settings.onOpenClaudeAgent ? (
@@ -183,14 +183,14 @@ export function PersonalProviders({
                 disabled={busy || !ready || !settings.canAddProviders}
                 onClick={() => void settings.onReplaceProviderKey?.(provider.id, provider.accounts?.[0])}
               >
-                {provider.accounts?.[0]?.method === "oauth" ? "Sign in again" : "Replace key"}
+                {provider.accounts?.[0]?.method === "oauth" ? t("settings.ai.sign_in_again") : t("settings.ai.replace_key")}
               </Button>
             ) : null}
             {menu(provider)}
           </AudienceRow>
         ))}
         {disabled.map((provider) => (
-          <AudienceRow key={provider.id} id={provider.id} name={provider.name} state="Turned off">
+          <AudienceRow key={provider.id} id={provider.id} name={provider.name} state={t("settings.ai.turned_off")}>
             <Button
               size="sm"
               variant="outline"
@@ -222,7 +222,7 @@ export function DisconnectProviderDialog({ settings, removing, onClose }: {
       await settings.onDisconnectProvider(removing.id, selected?.id);
       onClose();
     } catch (error) {
-      setFailure(error instanceof ProviderAccessError ? error.message : "Couldn’t confirm removal. Refresh the provider list and try again.");
+      setFailure(error instanceof ProviderAccessError ? error.message : t("settings.ai.remove_unconfirmed"));
     } finally {
       setPending(false);
     }
@@ -230,12 +230,12 @@ export function DisconnectProviderDialog({ settings, removing, onClose }: {
   return (
     <Dialog open onOpenChange={open => { if (!open && !pending) onClose(); }}>
       <DialogContent showCloseButton={!pending}>
-        <DialogTitle>Disconnect {removing.name}?</DialogTitle>
+        <DialogTitle>{t("settings.ai.disconnect_title", { name: removing.name })}</DialogTitle>
         <DialogDescription className="break-words">
-          {selected ? `Remove ${accountMethod(removing.id, selected)} · ${selected.label} from this device? Other saved accounts will stay on this device.`
-            : accounts.length ? "Choose one account to disconnect from this device."
-            : unavailable ? "This provider is unavailable. Remove its saved connection from this device?"
-            : "This removes your personal connection from this device. Team connections won’t change."}
+          {selected ? t("settings.ai.remove_account", { method: accountMethod(removing.id, selected), label: selected.label })
+            : accounts.length ? t("settings.ai.choose_disconnect")
+            : unavailable ? t("settings.ai.remove_unavailable")
+            : t("settings.ai.disconnect_personal")}
         </DialogDescription>
         {accounts.length > 1 && <div className="grid max-h-[45vh] gap-1 overflow-y-auto">
           {accounts.map((account, index) => (
@@ -243,15 +243,15 @@ export function DisconnectProviderDialog({ settings, removing, onClose }: {
               className="justify-start" aria-pressed={selected === account}
               onClick={() => { setSelected(account); setFailure(""); }}>
               <span className="truncate">{index + 1}. {accountMethod(removing.id, account)} · {account.label}</span>
-              {index === 0 && <span className="text-muted-foreground">Active</span>}
+              {index === 0 && <span className="text-muted-foreground">{t("settings.ai.active")}</span>}
             </Button>
           ))}
         </div>}
         {failure && <p role="alert">{failure}</p>}
         <DialogFooter>
-          <Button variant="ghost" disabled={pending} onClick={onClose}>Cancel</Button>
+          <Button variant="ghost" disabled={pending} onClick={onClose}>{t("common.cancel")}</Button>
           <Button variant="destructive" disabled={pending || settings.busy || settings.providerAuthBusy || (!!accounts.length && !selected)}
-            onClick={() => void disconnect()}>Disconnect</Button>
+            onClick={() => void disconnect()}>{t("settings.disconnect")}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

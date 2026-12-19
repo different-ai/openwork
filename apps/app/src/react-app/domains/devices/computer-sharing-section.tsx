@@ -55,7 +55,7 @@ export function ComputerSharingSection({ scope, devices, organizationId, thisDev
   const note = locked ? t("settings.devices.sharing_locked")
     : state?.sync !== "synced" || state.organizationAllows === null ? t("settings.devices.sharing_waiting")
     : !on ? t("settings.devices.sharing_off")
-    : cloudOnly ? "Cloud chats · Sandbox only"
+    : cloudOnly ? t("settings.devices.cloud_chats_sandbox_only")
     : folders.length === 0 || allowedCount === 0 ? t("settings.devices.sharing_empty")
     : t("settings.devices.sharing_summary", {
       folders: t("settings.devices.sharing_folder_count", { count: folders.length }),
@@ -117,7 +117,7 @@ export function ComputerSharingSection({ scope, devices, organizationId, thisDev
           <h4 className="text-sm font-medium">{t("settings.devices.sharing_folders")}</h4>
           {folders.length ? <ul className="divide-y divide-border border-y border-border">
             {folders.map(folder => <FolderRow key={folder.path} folder={folder} editable={editable} onChange={access => changeFolder(folder.path, access)} />)}
-          </ul> : <p className="text-sm text-muted-foreground">{cloudChatsEnabled ? "No folders shared. Cloud chats can use the sandbox without access to your files." : t("settings.devices.sharing_no_folders")}</p>}
+          </ul> : <p className="text-sm text-muted-foreground">{cloudChatsEnabled ? t("settings.devices.cloud_no_folders") : t("settings.devices.sharing_no_folders")}</p>}
           {inlineError}
           <Button className="w-fit" size="sm" variant="outline" disabled={!editable || picking} onClick={() => void addFolder()}><Plus aria-hidden className="size-4" strokeWidth={1.5} />{t("settings.devices.sharing_add_folder")}</Button>
         </div>
@@ -130,9 +130,9 @@ export function ComputerSharingSection({ scope, devices, organizationId, thisDev
               return <SourceRow key={device.id} label={device.label} status={desktopStatus(device)} allowed={allowed.has(sourceKey(source))} revoked={revoked.has(sourceKey(source))} editable={editable} onChange={checked => chooseSource(source, checked)} />
             })}
             <SourceRow label={t("settings.devices.sharing_workbot")} allowed={allowed.has("workbot")} revoked={revoked.has("workbot")} editable={editable} onChange={checked => chooseSource(workbot, checked)} />
-            {cloudChatsEnabled ? <SourceRow label="Cloud chats" status={!scopeKey
-              ? grant ? "The connected computer and signed-in account don’t match. Reconnect this device to the same organization."
-                : state?.sync === "pending" ? "Verifying this computer…" : "Couldn’t verify this computer. Reconnect it to your organization and try again."
+            {cloudChatsEnabled ? <SourceRow label={t("settings.devices.cloud_chats")} status={!scopeKey
+              ? grant ? t("settings.devices.cloud_identity_mismatch")
+                : state?.sync === "pending" ? t("settings.devices.cloud_verifying") : t("settings.devices.cloud_verify_failed")
               : undefined}
               allowed={Boolean(scopeKey) && allowed.has(cloudChatsKey)} revoked={revoked.has(cloudChatsKey)} editable={editable && Boolean(scopeKey)} onChange={checked => {
               if (scopeKey) chooseSource(cloudChats, checked, scopeKey)

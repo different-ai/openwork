@@ -1,5 +1,6 @@
 import type { DenOrgLlmProvider, DenOrgUsableGatewayProvider } from "@/app/lib/den";
 import type { ModelOption } from "@/app/types";
+import { t } from "@/i18n";
 import {
   getCloudManagedProviderId,
   getCloudProviderEnv,
@@ -42,8 +43,8 @@ export function assignedModelOptions(
         modelID,
         title: model.name.trim() || modelID,
         description: provider.name.trim() || provider.providerId.trim() || providerID,
-        behaviorTitle: "Reasoning",
-        behaviorLabel: "Default",
+        behaviorTitle: t("model_behavior.title_reasoning"),
+        behaviorLabel: t("settings.default_label"),
         behaviorDescription: "",
         behaviorValue: null,
         isFree: false,
@@ -63,8 +64,8 @@ export function assignedGatewayModelOptions(
     modelID: model.id,
     title: model.name,
     description: provider.name,
-    behaviorTitle: "Reasoning",
-    behaviorLabel: "Default",
+    behaviorTitle: t("model_behavior.title_reasoning"),
+    behaviorLabel: t("settings.default_label"),
     behaviorDescription: "",
     behaviorValue: null,
     isFree: false,
