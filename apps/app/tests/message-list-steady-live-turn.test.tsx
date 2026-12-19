@@ -275,15 +275,41 @@ test("a standalone running agent owns the working indicator alongside a quiet re
   expect(container.querySelector("[data-working-fallback]")?.parentElement?.className).toContain("[&:has([data-compact-task]_[data-subagent-activity=shimmer])>[data-working-fallback]]:hidden")
 })
 
-test("only a running artifact suppresses compact progress, keeping legacy panel behavior intact", async () => {
+test("a running artifact keeps live working indicators on both the artifact row and compact activity without duplicating fallback Working", async () => {
   const build = { type: "dynamic-tool", toolName: "create_app", toolCallId: "create", input: { title: "Schedule" } } as const
-  const { container } = await renderCompact([{ ...build, state: "input-available" }, runningTests])
+  const guide = { type: "dynamic-tool", toolName: "get_skill", toolCallId: "guide", state: "output-available", input: { name: "build-an-app" }, output: "ok" } as const
+  // Exact regression: artifact started early in the turn, followed by other completed steps while the model is still working between calls.
+  const betweenCalls = await renderCompact([guide, listedFiles])
+  const builder = betweenCalls.container.querySelector("[data-app-builder-step][data-active-work]")
+  expect(builder).not.toBeNull()
+  expect(builder?.querySelector(".ow-dot-matrix-dot")).not.toBeNull()
+  expect(builder?.querySelector("[data-app-builder-activity]")?.className).toContain("ow-text-shimmer")
+  expect(betweenCalls.rail?.hasAttribute("data-compact-live")).toBe(true)
+  expect(betweenCalls.rail?.querySelector(".ow-dot-matrix-dot")).not.toBeNull()
+  expect(betweenCalls.rail?.querySelector("[data-activity-label]")?.className).toContain("ow-text-shimmer")
+  expect(betweenCalls.rail?.querySelector('[role="timer"]')).not.toBeNull()
+  expect(betweenCalls.container.querySelector("[data-working-fallback]")).toBeNull()
+
+  // Running artifact with no other folded steps still shows its own live loader, shimmer, and timer.
+  const solo = await renderCompact([{ ...build, state: "input-available" }])
+  const soloBuilder = solo.container.querySelector("[data-app-builder-step][data-active-work]")
+  expect(soloBuilder?.querySelector(".ow-dot-matrix-dot")).not.toBeNull()
+  expect(soloBuilder?.querySelector("[data-app-builder-activity]")?.className).toContain("ow-text-shimmer")
+  expect(soloBuilder?.querySelector('[data-app-builder-live-timer][role="timer"]')).not.toBeNull()
+  expect(solo.container.querySelector("[data-working-fallback]")).toBeNull()
+
+  // Running artifact alongside another running step keeps live progress on the bottom row too.
+  const { container, rail } = await renderCompact([{ ...build, state: "input-available" }, runningTests])
   expect(container.querySelector("[data-app-builder-step][data-active-work]")).not.toBeNull()
-  expect(container.querySelector('[role="timer"], [data-working-fallback]')).toBeNull()
+  expect(rail?.hasAttribute("data-compact-live")).toBe(true)
+  expect(rail?.querySelector('[role="timer"]')).not.toBeNull()
+  expect(container.querySelector("[data-working-fallback]")).toBeNull()
+
   const failed: UIMessage["parts"] = [{ ...build, state: "output-error", errorText: "Failed" }, runningTests]
   const next = await renderCompact(failed)
   expect(next.label).toBe("Running tests")
   expect(next.rail?.querySelector('[role="timer"]')).not.toBeNull()
+  expect(container.querySelector("[data-app-builder-step] .ow-dot-matrix-dot")).toBeNull()
   expect(container.querySelector("[data-app-builder-step]")?.textContent).toContain("Failed")
   await act(async () => mounted?.root.render(liveTurnView("streaming", [messages[0]!, { ...messages[1]!, parts: failed }])))
   expect(container.querySelector('[role="timer"], [data-working-fallback], [data-activity-label]')).toBeNull()

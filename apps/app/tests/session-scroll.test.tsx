@@ -219,6 +219,24 @@ test("manual navigation restores jump to latest even when the short mobile turn 
   expect(view.container.textContent).not.toContain("Jump to latest");
 });
 
+test("desktop Jump to latest shows a working indicator only while streaming", async () => {
+  const media = window.matchMedia("(max-width: 1023px)");
+  Object.defineProperty(media, "matches", { value: false });
+  spyOn(window, "matchMedia").mockReturnValue(media);
+  const view = fixture(undefined, {}, true);
+  await view.render("a", true, null, true);
+  await act(async () => {
+    view.controls.markScrollGesture();
+    view.container.scrollTop = 200;
+    view.container.dispatchEvent(new Event("scroll", { bubbles: true }));
+  });
+  expect(view.container.textContent).toContain("Jump to latest");
+  expect(view.container.querySelector("button .ow-dot-matrix-dot")).not.toBeNull();
+  await view.render("a", true, null, false);
+  expect(view.container.textContent).toContain("Jump to latest");
+  expect(view.container.querySelector("button .ow-dot-matrix-dot")).toBeNull();
+});
+
 test("desktop short sends still clamp to the bottom without reserved answer space", async () => {
   const media = window.matchMedia("(max-width: 1023px)");
   Object.defineProperty(media, "matches", { value: false });
@@ -284,7 +302,7 @@ function fixture(geometryOwner?: string, pagination: Pick<Parameters<typeof useS
   const scrollWrites: number[] = [];
   let controls: ReturnType<typeof useSessionScrollController> | undefined;
   let unmounted = false;
-  function Harness({ sessionId, ready, submittedMessageId }: { sessionId: string; ready: boolean; submittedMessageId: string | null }) {
+  function Harness({ sessionId, ready, submittedMessageId, streaming }: { sessionId: string; ready: boolean; submittedMessageId: string | null; streaming: boolean }) {
     const containerRef = useRef<HTMLDivElement>(null);
     const contentRef = useRef<HTMLDivElement>(null);
     const setContainer = useCallback((node: HTMLDivElement | null) => {
@@ -332,7 +350,7 @@ function fixture(geometryOwner?: string, pagination: Pick<Parameters<typeof useS
         </div> : null}
         <div data-scrollable>Nested scroll area</div>
       </div>
-      {renderOverlay ? <SessionScrollOverlay sessionId={sessionId} owner={geometryOwner} isStreaming={false}
+      {renderOverlay ? <SessionScrollOverlay sessionId={sessionId} owner={geometryOwner} isStreaming={streaming}
         mobileTurnFullyVisible={scroll.mobileTurnFullyVisible}
         onJumpToLatest={scroll.jumpToLatest} onJumpToStartOfMessage={scroll.jumpToStartOfMessage} /> : null}
     </div>;
@@ -348,7 +366,7 @@ function fixture(geometryOwner?: string, pagination: Pick<Parameters<typeof useS
     layout,
     scrollWrites,
     unmount,
-    async render(sessionId = "a", ready = true, submittedMessageId: string | null = null) { await act(async () => root.render(<Harness sessionId={sessionId} ready={ready} submittedMessageId={submittedMessageId} />)); },
+    async render(sessionId = "a", ready = true, submittedMessageId: string | null = null, streaming = false) { await act(async () => root.render(<Harness sessionId={sessionId} ready={ready} submittedMessageId={submittedMessageId} streaming={streaming} />)); },
     get container() {
       const container = host.firstElementChild;
       if (!(container instanceof HTMLDivElement)) throw new Error("Missing scroll viewport");

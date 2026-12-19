@@ -1629,7 +1629,7 @@ function StepRun({ label: recap, current, thought, progress, count, duration, ch
         >
           {compact ? <>
             {clock && <DotMatrixLoader label="Working" aria-hidden="true" className="size-3 text-muted-foreground" />}
-            <span data-activity-label="" className={cn("min-w-0 text-start wrap-anywhere leading-5", clock && "truncate")}>{label}</span>
+            <span data-activity-label="" className={cn("min-w-0 text-start wrap-anywhere leading-5", clock && "truncate ow-text-shimmer")}>{label}</span>
             {clock && <span role="timer" aria-live="off" title={clock.model?.label} className="shrink-0 tabular-nums text-muted-foreground/80">{formatElapsedSeconds(clock.elapsed)}</span>}
           </> : <span className="text-start">{summary}</span>}
           <TrailingChevron open={open} />
@@ -2297,13 +2297,13 @@ export function MessageList({ messages, messageIdReplacements, status, activityS
       activityStatus={activityStatus}
       currentToolCallIds={currentToolCallIds}
     >
-      <LiveClockContext.Provider value={compact && showLoading && !appPanelLive ? { elapsed: runElapsedSeconds, model: workingModel } : null}>
+      <LiveClockContext.Provider value={compact && showLoading ? { elapsed: runElapsedSeconds, model: workingModel } : null}>
       <ProgressiveMessageList
         groups={items}
         groupKeyReplacements={messageIdReplacements}
         priorityMessageId={latestUserMessageId}
         viewport={viewport}
-        className={cn("@container/message-list", compact && "[&:has([data-compact-live])>[data-working-fallback]]:hidden [&:has([data-compact-task]_[data-subagent-activity=shimmer])>[data-working-fallback]]:hidden")}
+        className={cn("@container/message-list", compact && "[&:has([data-compact-live])>[data-working-fallback]]:hidden [&:has([data-compact-live])_[data-app-builder-live-timer]]:hidden [&:has([data-compact-task]_[data-subagent-activity=shimmer])>[data-working-fallback]]:hidden")}
         getGroupKey={(item) => isMessageGroup(item) ? item.messages[0]?.message.id ?? "empty-assistant-group" : item.message.id}
         getMessageIds={(item) => isMessageGroup(item) ? [...item.messages.flatMap(({ message }) => [message.id, `${message.id}:steps`]), ...(item.notices ?? NO_NOTICES).map(({ message }) => message.id)] : [item.message.id]}
         header={messages.length === 0 && <TaskSuggestions className="mx-auto w-full max-w-3xl shrink-0 px-3 pb-3 md:px-5 md:pb-5 grow" />}
