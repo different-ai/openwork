@@ -64,6 +64,7 @@ import { WorkbenchPanelGroup, PRIMARY_PANEL_ID, sideChatPanelId } from "./workbe
 import ProviderAuthModal, { type ProviderAuthModalProps } from "../../connections/provider-auth/provider-auth-modal";
 import { RenameSessionModal } from "../modals/rename-session-modal";
 import { AppSidebar } from "../sidebar/app-sidebar";
+import { projectGroup, projectHistory, projectLabel, type ChatProjects } from "../sidebar/chat-projects";
 import { WorkbenchPaneHeader } from "./workbench-pane-header";
 import { SessionHeaderOrigin } from "./session-header-origin";
 import { ComputerHeaderProvider, SessionHeaderComputerSlot } from "../surface/composer/session-computer-header";
@@ -193,6 +194,8 @@ export type SessionPageHistoryControls = {
 };
 
 export type SessionPageSidebarProps = {
+  projects?: ChatProjects;
+  onNewChat?: () => void;
   workspaceSessionGroups: WorkspaceSessionGroup[];
   desktopRuns: ReadonlyMap<string, ReadonlySet<string>>;
   selectedWorkspaceId: string;
@@ -480,10 +483,32 @@ export function SessionPage(props: SessionPageProps) {
   const bootOverlayVisible = useBootOverlayVisible();
   const sidebarOpen = useUiStateStore((state) => state.sidebarOpen);
   const setSidebarOpen = useUiStateStore((state) => state.setSidebarOpen);
-  const workspaceName =
+  const projects = props.sidebar.projects;
+  const projectState = useSessionManagementStore(state => projects?.active ? state.groupsByWorkspace[props.selectedWorkspaceId] : undefined);
+  const parents = props.parentSideChatIndex?.byWorkspace.get(props.selectedWorkspaceId)?.parentById;
+  const groupId = props.selectedSessionId ? projectGroup(projectState, parents, props.selectedSessionId) : props.newTaskComposer?.destination?.groupId;
+  const isChatHome = props.selectedWorkspaceId === projects?.homeId;
+  const folderName =
     props.selectedWorkspaceDisplay.displayName?.trim() ||
     props.selectedWorkspaceDisplay.name?.trim() ||
     t("session.workspace_fallback");
+  const workspaceName = projects?.active ? projectLabel(props.selectedWorkspaceId, projects.homeId, folderName, projectState, groupId)
+    || t(groupId ? "projects.unavailable" : "projects.none") : folderName;
+  const inProject = projects?.active && !!projects.homeId && (!isChatHome || !!groupId);
+  const projectCrumb = inProject && props.selectedSessionId
+    ? <button type="button" className="max-w-full truncate hover:text-foreground hover:underline" onClick={() => props.sidebar.onCreateTaskInWorkspace(props.selectedWorkspaceId, groupId)}>{workspaceName}</button>
+    : workspaceName;
+  const projectPage = useMemo(() => {
+    if (!inProject || props.selectedSessionId) return;
+    const group = sidebarSessionGroups.find(item => item.workspace.id === props.selectedWorkspaceId);
+    if (!group) return;
+    return {
+      name: workspaceName,
+      folder: isChatHome ? undefined : group.workspace.path,
+      chats: projectHistory(group.sessions, parents, projectState, groupId),
+      open: (id: string) => props.sidebar.onOpenSession(props.selectedWorkspaceId, id),
+    };
+  }, [inProject, props.selectedSessionId, props.selectedWorkspaceId, props.sidebar.onOpenSession, sidebarSessionGroups, isChatHome, groupId, projectState, parents, workspaceName]);
   const workbenchInput = useMemo(() => {
     const workspaceGroup = props.sidebar.workspaceSessionGroups.find(
       (group) => group.workspace.id === props.selectedWorkspaceId,
@@ -1809,12 +1834,14 @@ export function SessionPage(props: SessionPageProps) {
                 sessionId={props.primaryTitle || props.mainContentTitle ? null : props.selectedSessionId}
                 layout={compactHeaderTitle ? "compact" : undefined}
               >
-                {compactHeaderTitle ? (
+                {projectPage && !props.primaryTitle && !props.mainContentTitle && !showWorkspaceSetupEmptyState ? (
+                  <h1 data-session-header-title className="truncate text-[13px] font-medium text-dls-text">{projectPage.name}</h1>
+                ) : compactHeaderTitle ? (
                   <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-1 text-[13px] titlebar-no-drag" data-session-header-workspace={workspaceName}>
-                    <span className="max-w-40 shrink-0 truncate px-1 text-dls-secondary">{workspaceName}</span>
+                    <span className="max-w-40 shrink-0 truncate px-1 text-dls-secondary">{projectCrumb}</span>
                     <span aria-hidden="true" className="text-dls-secondary/50">/</span>
                     {!showSessionHeaderFind && !props.currentSessionMenuActions ? (
-                      <h1 data-session-header-title className="truncate px-1.5 text-[13px] font-medium text-dls-text">{selectedSessionTitle || t("session.default_title")}</h1>
+                      <h1 data-session-header-title className="truncate px-1.5 text-[13px] font-medium text-dls-text">{projects?.active && !props.selectedSessionId ? t("projects.new_chat") : selectedSessionTitle || t("session.default_title")}</h1>
                     ) : parentSideChatsEnabled ? <SessionTitleMenu main title={selectedSessionTitle || t("session.default_title")}
                       sessionId={showSessionHeaderFind ? findButtonSessionId : null} actions={props.currentSessionMenuActions} /> : <DropdownMenu>
                       <DropdownMenuTrigger
@@ -1849,6 +1876,7 @@ export function SessionPage(props: SessionPageProps) {
                       ? props.mainContentTitle
                       : showWorkspaceSetupEmptyState
                       ? t("session.create_or_connect_workspace")
+                      : projects?.active && !props.selectedSessionId ? t("projects.new_chat")
                       : selectedSessionTitle || t("session.default_title")}
                   </h1>}
                   {!props.primaryTitle && !props.mainContentTitle && !showWorkspaceSetupEmptyState ? (
@@ -1857,7 +1885,7 @@ export function SessionPage(props: SessionPageProps) {
                       data-session-header-workspace={workspaceName}
                     >
                       <span aria-hidden="true">·</span>
-                      <span className="max-w-40 truncate">{workspaceName}</span>
+                      <span className="max-w-40 truncate">{projectCrumb}</span>
                     </span>
                   ) : null}
                 </>}
@@ -2036,6 +2064,8 @@ export function SessionPage(props: SessionPageProps) {
         style={sidebarProviderStyle}
       >
         <AppSidebar
+          projects={projects}
+          onNewChat={props.sidebar.onNewChat}
           sessionNumberShortcuts={props.sessionNumberShortcuts}
           sideChatActionsEnabled={sideChatActionsEnabled}
           singleSlotSidePaneEnabled={props.singleSlotSidePaneEnabled}
@@ -2320,7 +2350,7 @@ export function SessionPage(props: SessionPageProps) {
               ) : null}
 
               {!props.primarySlot && !hasMainContentTakeover && !showDelayedSessionLoadingState && !canRenderReactSurface && !showStartupSkeleton ? (
-                <div className={`mx-auto max-w-[800px] px-6 max-lg:h-full max-lg:min-h-0 max-lg:w-full max-lg:px-0 max-lg:pt-0 ${showWorkspaceSetupEmptyState ? "pt-20" : "pt-10"}`}>
+                <div className={cn("mx-auto max-w-[800px] px-6 max-lg:h-full max-lg:min-h-0 max-lg:w-full max-lg:px-0 max-lg:pt-0", showWorkspaceSetupEmptyState ? "pt-20" : "pt-10", projectPage && "lg:h-full lg:overflow-y-auto")}>
                   {props.notFoundMessage ? (
                     <div className="px-6 py-16 text-center">
                       <div className="mx-auto max-w-md rounded-2xl border border-dls-border bg-dls-card px-5 py-6 shadow-[var(--dls-card-shadow)]">
@@ -2351,12 +2381,13 @@ export function SessionPage(props: SessionPageProps) {
                       {t("session.loading_detail")}
                     </div>
                   ) : (
-                    <div ref={props.startupComposerRef} className="flex flex-1 items-center justify-center py-16 max-lg:h-full max-lg:min-h-0 max-lg:py-0">
+                    <div ref={props.startupComposerRef} className={cn("flex flex-1 items-center justify-center max-lg:h-full max-lg:min-h-0", projectPage ? "lg:pt-2 lg:pb-8" : "lg:py-16")}>
                       <SessionEmptyHero
                         busy={Boolean(props.startupComposerRef)}
                         onLibraryStart={props.onLibraryStart}
                         connectedAppSuggestions={props.connectedAppSuggestions}
                         key={props.newTaskComposer?.draftOwnerKey}
+                        project={projectPage}
                         providerCount={providerCount}
                         onRunTask={(prompt, attachments, handoff) =>
                           props.sidebar.onCreateTaskWithPrompt?.(props.selectedWorkspaceId, prompt, attachments, handoff)

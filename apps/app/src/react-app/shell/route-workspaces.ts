@@ -393,6 +393,8 @@ export function mergeRouteWorkspaces(
     const merged = match
       ? {
           ...workspace,
+          ...(match.chatHome && workspace.workspaceType === "local" && normalizeDirectoryPath(match.path) === normalizeDirectoryPath(workspace.path)
+            ? { chatHome: true, firstLaunchChatHome: match.firstLaunchChatHome } : {}),
           displayName: workspace.displayName?.trim()
             ? workspace.displayName
             : match.displayName,
@@ -414,6 +416,7 @@ export function mergeRouteWorkspaces(
   );
 
   const missingDesktop = desktopWorkspaces.filter((workspace) => {
+    if (workspace.chatHome) return false;
     if (mergedIds.has(workspace.id)) return false;
     const normalizedPath = normalizeDirectoryPath(workspace.path ?? "");
     if (normalizedPath && mergedPaths.has(normalizedPath)) return false;

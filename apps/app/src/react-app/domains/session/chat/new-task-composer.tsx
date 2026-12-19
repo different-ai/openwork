@@ -61,6 +61,7 @@ export const MOVE_NEW_TASK_DRAFT_EVENT = "openwork:move-new-task-draft";
 export type NewTaskComposerContext = {
   destination?: NewSessionDestination;
   draftSessionId?: string;
+  projectHomeId?: string;
   workspaceOptions?: { id: string; label: string }[];
   onChangeDestination?: (source: NewSessionDestination, destination: NewSessionDestination, state: ComposerSessionState) => void;
   client: OpenworkServerClient | null;
@@ -754,6 +755,7 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
       inlineSuggestions={inCloud || context?.inlineSuggestions}
       contextControl={!inCloud && context?.destination?.workspaceId && context.workspaceOptions ? <NewTaskDestinationMenu
         destination={context.destination}
+        projectHomeId={context.projectHomeId}
         workspaces={context.workspaceOptions}
         groupsByWorkspace={Object.fromEntries(context.workspaceOptions.map((workspace) => [workspace.id, groupsByWorkspace[workspace.id]?.groups ?? []]))}
         hasDraft={Boolean(props.draft || attachments.length || (computerTarget.visible && hasChosenComputer))}

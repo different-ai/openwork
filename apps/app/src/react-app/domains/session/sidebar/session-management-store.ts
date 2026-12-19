@@ -197,6 +197,20 @@ function reportSyncError(error: unknown): void {
   console.warn("[session-groups] server sync failed", error);
 }
 
+export async function createChatProject(workspaceId: string, label: string): Promise<string> {
+  const group = { id: `grp_${crypto.randomUUID()}`, label };
+  const version = beginSessionGroupMutation(workspaceId);
+  try {
+    const state = await sessionGroupSyncHandler?.createGroup(workspaceId, group);
+    if (!state?.groups.some((item) => item.id === group.id)) throw new Error("Project unavailable. Reconnect and try again.");
+    completeSessionGroupMutation(workspaceId, version, state);
+    return group.id;
+  } catch (error) {
+    completeSessionGroupMutation(workspaceId, version, null);
+    throw error;
+  }
+}
+
 export async function assignNewSessionGroup(workspaceId: string, sessionId: string, groupId: string | null): Promise<void> {
   if (groupId && !useSessionManagementStore.getState().groupsByWorkspace[workspaceId]?.groups.some((group) => group.id === groupId)) {
     throw new Error("Group is unavailable. Choose another destination.");
@@ -205,6 +219,7 @@ export async function assignNewSessionGroup(workspaceId: string, sessionId: stri
   try {
     const state = await sessionGroupSyncHandler?.assignGroup(workspaceId, sessionId, groupId);
     if (!state) throw new Error("Workspace is disconnected. Reconnect and try again.");
+    if (groupId && state.assignments[sessionId] !== groupId) throw new Error("Group is unavailable. Choose another destination.");
     completeSessionGroupMutation(workspaceId, version, state);
   } catch (error) {
     completeSessionGroupMutation(workspaceId, version, null);
