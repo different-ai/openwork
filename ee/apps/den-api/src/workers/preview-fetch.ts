@@ -58,7 +58,7 @@ export function fetchPreviewNoRedirect(
   return fetchImpl(url, { ...init, redirect: "error" })
 }
 
-export function createPreviewFetch(options: { connectTimeoutMs: number }): FetchLike {
+export function createPreviewFetch(options: { connectTimeoutMs: number; headersTimeoutMs?: number }): FetchLike {
   const agent = new Agent({
     connect: {
       timeout: options.connectTimeoutMs,
@@ -67,7 +67,7 @@ export function createPreviewFetch(options: { connectTimeoutMs: number }): Fetch
     },
     keepAliveTimeout: 60_000,
     keepAliveMaxTimeout: 300_000,
-    headersTimeout: 15_000,
+    headersTimeout: options.headersTimeoutMs ?? 15_000,
     bodyTimeout: 30_000,
   })
 

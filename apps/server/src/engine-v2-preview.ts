@@ -1,4 +1,5 @@
 import { startupPhase } from "./startup-phase.js";
+import { createAutomationEngines, type AutomationEngineRequest } from "./automation-engines.js";
 import { managedDesktopPolicy } from "./managed-desktop-policy.js";
 import { assertSandboxEngineIdle, probeV2EngineIdle, sandboxPolicyPending } from "./sandbox-engine-transition.js";
 import { localSandboxRuntime } from "./local-sandbox-runtime.js";
@@ -158,6 +159,9 @@ async function verifyV2BridgeBudgetTransport(
 }
 
 export interface EngineV2Preview {
+  automation: Pick<ReturnType<typeof createAutomationEngines>, "connection" | "release"> & {
+    acquire(directory: string, input: AutomationEngineRequest, signal: AbortSignal): Promise<void>;
+  };
   start(): void;
   setForcePolicy(policy: { upgrade: boolean }): EngineV2PreviewStatus;
   status(): EngineV2PreviewStatus;
@@ -811,6 +815,23 @@ export function createEngineV2Preview(options: {
   let lastWarning: string | undefined;
   const warn = (message: string) => { lastWarning = `${new Date().toISOString()} ${message}`; };
   let sidecar: ManagedOpencodeV2Server | undefined;
+  const automationEngines = createAutomationEngines();
+  const automation: EngineV2Preview["automation"] = {
+    connection: automationEngines.connection,
+    release: automationEngines.release,
+    async acquire(directory, input, signal) {
+      const policy = managedDesktopPolicy(config);
+      await policy.assertHostExecution();
+      await policy.assertAgentPermission("mcp", "openwork-cloud");
+      await ensureProjectIsolation();
+      await ensureWorkspaceReady(directory);
+      const remote = mapRuntimeMcpToV2({
+        type: "remote", url: input.url, oauth: false, headers: { Authorization: `Bearer ${input.token}` },
+      }, "openwork-cloud");
+      if (!remote || !sidecar || !chatRouting || !running) throw new ApiError(503, "automation_engine_unavailable", "The Automation engine is not ready.");
+      await automationEngines.acquire(sidecar, directory, input, remote, signal);
+    },
+  };
   let contextBridge: Awaited<ReturnType<typeof createV2ContextBridge>> | undefined;
   let providerSessionBridge: Awaited<ReturnType<typeof createV2ProviderSessionBridge>> | undefined;
   let privateValuesBridge: Awaited<ReturnType<typeof createV2PrivateValuesBridge>> | undefined;
@@ -1238,6 +1259,7 @@ export function createEngineV2Preview(options: {
     unsubscribe = undefined;
     workspaceReadiness.clear();
     sidecar = undefined;
+    await automationEngines.stop();
     mcpLocations.clear();
     if (mcpHealthTimer) clearInterval(mcpHealthTimer);
     mcpHealthTimer = undefined;
@@ -1610,5 +1632,5 @@ export function createEngineV2Preview(options: {
         && providerSessionIdentity(current) === providerSessionIdentity(session) ? verified : null;
     },
     refreshGatewayInventory: () => { providerSessionBridge?.invalidateInventory(); },
-    syncWorkspaceMcp, settleWorkspaceMcp, warmWorkspace, settleWorkspaceSkills, stop };
+    automation, syncWorkspaceMcp, settleWorkspaceMcp, warmWorkspace, settleWorkspaceSkills, stop };
 }

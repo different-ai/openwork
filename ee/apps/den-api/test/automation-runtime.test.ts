@@ -2,6 +2,8 @@ import assert from "node:assert/strict"
 import { after, test, type TestContext } from "node:test"
 import { createHeadlessRunnerClient } from "@openwork-ee/headless-protocol"
 import { AUTOMATION_CLOUD_DEFAULT_MODEL } from "@openwork/types/automations"
+import { createDenTypeId } from "@openwork-ee/utils/typeid"
+import { automationRunScope, personalAgentRunScope } from "../src/mcp/workbot-turn-limits.js"
 import type { CloudAgentExecutorInput } from "../src/automations/cloud-agent-executor.js"
 import type { HeadlessAgentExecutorDeps } from "../src/automations/headless-agent-executor.js"
 
@@ -15,6 +17,7 @@ process.env.OPENWORK_DEV_MODE ??= "1"
 process.env.OTEL_SDK_DISABLED = "true"
 
 const { executeHeadlessAgent } = await import("../src/automations/headless-agent-executor.js")
+const { connectHealth } = await import("../src/automations/cloud-agent-executor.js")
 const { PreferenceRefusal } = await import("../src/model-preferences/resolve.js")
 const { CloudAgentGatewayAccessError } = await import("../src/workbot/gateway-model.js")
 const { client, readClient } = await import("../src/db.js")
@@ -24,6 +27,96 @@ after(async () => {
 })
 const HOUR = 3_600_000
 const messageIds: string[] = []
+
+function cloudComputer() {
+  const organizationId = createDenTypeId("organization")
+  const workerId = createDenTypeId("worker")
+  const userId = createDenTypeId("user")
+  const automationRunId = createDenTypeId("automationRun")
+  const controller = new AbortController()
+  const baseUrl = "https://worker.example"
+  const input: Parameters<typeof connectHealth>[0] = {
+    organizationId, workerId, baseUrl, workspaceId: "workspace", signal: controller.signal,
+    access: { url: baseUrl, expiresAt: new Date(Date.now() + HOUR), workerId, hostToken: "host", clientToken: "client" },
+    action: { kind: "agent", instructions: "Report", model: { providerId: "fixture", modelId: "selected" } },
+    run: { automationRunId, userId, maximumRuntimeMs: HOUR, mcpScopes: [personalAgentRunScope(automationRunId)] },
+  }
+  const released: string[] = []
+  const issued: string[] = []
+  const revoked: string[] = []
+  const options: NonNullable<Parameters<typeof connectHealth>[1]> = {
+    credentials: {
+      url: "https://den.example/mcp/agent",
+      mint: async (request) => {
+        assert.deepEqual(request, { organizationId, userId, ttlMs: HOUR,
+          scopes: [automationRunScope(automationRunId), personalAgentRunScope(automationRunId)] })
+        const tokenId = createDenTypeId("oauthAccessToken")
+        issued.push(tokenId)
+        return { token: `synthetic-${issued.length}`, tokenId, expiresAt: new Date(Date.now() + HOUR) }
+      },
+      revoke: async id => { revoked.push(id) },
+    },
+    materializeProviders: async () => ({ ok: true, status: "cached", fingerprint: "ok", providers: 1, missingMemberCredentials: [] }),
+    fetchImpl: async (url, init) => {
+      assert.equal(init.redirect, "error")
+      if (url.endsWith("/status")) return Response.json({ automationEngine: true, chatRouting: true })
+      if (url.includes("/health") || url.endsWith("/engine-refresh")) {
+        const health = { usable: false, firstFailure: { code: "cloud_mcp_needs_auth", stage: "transport_auth" } }
+        return Response.json(init.method === "POST" ? { health } : health)
+      }
+      assert.equal(url, `${baseUrl}/workspace/workspace/automation-engine`)
+      const headers = new Headers(init.headers)
+      assert.equal(headers.get("x-openwork-host-token"), "host")
+      if (init.method === "DELETE") {
+        released.push(headers.get("x-openwork-automation-engine") ?? "")
+        return Response.json({ ok: true })
+      }
+      const body = JSON.parse(String(init.body))
+      assert.equal(body.token, `synthetic-${issued.length}`)
+      assert.equal(body.model, "selected")
+      assert.equal(body.provider, "fixture")
+      assert.equal(body.url, "https://den.example/mcp/agent")
+      return Response.json({ ready: true })
+    },
+  }
+  return { input, options, controller, issued, revoked, released }
+}
+
+test("Cloud computer obtains separate scoped credentials even when the saved sign-in is stale", async () => {
+  const f = cloudComputer()
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    const result = await connectHealth(f.input, f.options)
+    assert.ok(result.ok && result.engine, "a stale interactive login must not block the run")
+    assert.equal(JSON.stringify(result).includes("synthetic-"), false)
+    assert.equal(f.issued.length, attempt)
+    assert.equal(f.revoked.length, attempt - 1)
+    await result.engine.release()
+    assert.equal(f.released.at(-1), result.engine.lease)
+    assert.deepEqual(f.revoked, f.issued)
+  }
+  assert.notEqual(f.released[0], f.released[1])
+})
+
+test("Cloud computer cleans up on failed or cancelled setup without falling back to the shared sign-in", async () => {
+  for (const cancel of [false, true]) {
+    const f = cloudComputer()
+    const fetchImpl = f.options.fetchImpl
+    assert.ok(fetchImpl)
+    const start = connectHealth(f.input, { ...f.options, fetchImpl: async (url, init) => {
+      if (init.method !== "POST") return fetchImpl(url, init)
+      if (cancel) f.controller.abort()
+      return Response.json({ message: "synthetic-secret" }, { status: 503 })
+    } })
+    if (cancel) await assert.rejects(start, { name: "AbortError" })
+    else {
+      const result = await start
+      assert.ok(!result.ok && result.retryable)
+      assert.equal(result.message.includes("synthetic-secret"), false)
+    }
+    assert.equal(f.released.length, 1)
+    assert.deepEqual(f.revoked, f.issued)
+  }
+})
 
 function fixture(t: TestContext, ticks: number[], statuses: string[], turnError: string | null = null) {
   t.mock.timers.enable({ apis: ["setTimeout"] })
