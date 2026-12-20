@@ -80,8 +80,6 @@ export function AutomationScheduleFields(props: {
   const schedule = props.schedule
   if (schedule.kind === "event") return null
   const time = timeForSchedule(schedule)
-  const intervalOffered = true
-  const meetingsOffered = true
 
   const changeScheduleKind = (kind: typeof schedule.kind) => {
     const timezone = schedule.timezone
@@ -121,8 +119,8 @@ export function AutomationScheduleFields(props: {
               { value: "once", label: "Once" },
               { value: "daily", label: "Daily" },
               { value: "weekly", label: "Weekly" },
-              ...(intervalOffered ? [{ value: "interval" as const, label: "Every few hours" }] : []),
-              ...(meetingsOffered ? [{ value: "calendar" as const, label: "Around my meetings" }] : []),
+              { value: "interval", label: "Every few hours" },
+              { value: "calendar", label: "Around my meetings" },
             ]}
             onChange={changeScheduleKind}
           />

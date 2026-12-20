@@ -1,12 +1,12 @@
 # Sessions started from a session (`sessionTree`)
 
-- **Feature key:** `sessionTree`
-- **Deployments:** cloud and self-hosted (`everywhere`), off by default
+- **Retired feature key:** `sessionTree`
+- **Deployments:** available on Cloud and self-hosted
 - **Author:** @reachjalil
 
 ## What people get
 
-A session can start other sessions. With the feature on, those sessions stay
+A session can start other sessions. Those sessions stay
 attached to the one they came from instead of becoming unrelated rows.
 
 | | Who starts it | What it knows | Reports back | Where it is listed |
@@ -43,8 +43,7 @@ attached to the one they came from instead of becoming unrelated rows.
   sessions started from it.
 - **Sessions the agent starts.** Before creating sessions, the server asks the
   app's `session.tree` query whether the calling session can be a parent
-  (`canStartLinked`). The app registers that query only while the feature is
-  on, so off means no links. A linked result carries `linked: true` and one
+  (`canStartLinked`). A linked result carries `linked: true` and one
   line telling the agent that reports will come and not to poll.
   `session.tree { sessionId }` also lists the sessions started from a
   session, with kind, depth and status.
@@ -71,25 +70,17 @@ Code: `packages/types/src/session-link.ts` (the link),
 `createOpenWorkSessions` in
 `apps/server/src/opencode-plugins/openwork-extensions-preview.ts`.
 
-## Turning it off
-
-With the feature off, or after the kill switch, nothing is deleted. Links
-stay in session metadata. No new links are written,
-`session.tree` goes away, and no reports are sent. Notes
-already in a chat stay readable as rows.
-
-One thing is written whether the feature is on or off: a message an agent
+A message an agent
 sends with `session.create` or `session.send` on the v2 engine records the
 sending session as `openworkSentBy` in that message's metadata. Nothing shows
 it.
 
 ## How to try it
 
-1. Turn `sessionTree` on for an organization in `/admin` › Features.
-2. In a session, open a side chat (**Open side chat** in the command palette)
+1. In a session, open a side chat (**Open side chat** in the command palette)
    and send a message: the side chat gets its own row in the sidebar, and
    its header shows **Back to _parent title_**.
-3. Ask the session to "start two sessions, one to list the open questions and
+2. Ask the session to "start two sessions, one to list the open questions and
    one to draft a summary, then tell me what they found". Both appear in
    the sidebar, and each adds a "Session finished" row when it is done.
 

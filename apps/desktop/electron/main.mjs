@@ -1,5 +1,4 @@
 import { processBlankSlateProfile, resolveBlankSlateLaunch } from "./blank-slate-profile.mjs";
-import { DESKTOP_POLICY_ENFORCEMENT_ENABLED } from "@openwork/types/den/desktop-policies-runtime";
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { createDesktopAnalytics, postAnalyticsBatch } from "./desktop-analytics.mjs";
@@ -1515,26 +1514,6 @@ browserPanel = createBrowserPanel({
     if (!response.ok) throw new Error("Website rules unavailable");
     const payload = await response.json();
     return Array.isArray(payload?.rules) ? payload.rules : [];
-  },
-  checkPolicy: async (input) => {
-    if (!DESKTOP_POLICY_ENFORCEMENT_ENABLED) return;
-    let code = "policy_unavailable";
-    try {
-      const server = await runtimeManager.openworkServerInfo();
-      if (!server.baseUrl || !(server.clientToken ?? server.ownerToken)) throw new Error("Policy service unavailable");
-      // loopback-fetch: the policy service is the locally managed OpenWork server.
-      const response = await fetch(`${server.baseUrl}/managed-policy/evaluate`, {
-        method: "POST",
-        headers: { Authorization: `Bearer ${server.clientToken ?? server.ownerToken}`, "Content-Type": "application/json" },
-        body: JSON.stringify({ action: input.external ? "browser_external" : "browser", input }), signal: AbortSignal.timeout(15_000),
-      });
-      if (response.ok) return;
-      const payload = await response.json();
-      if (payload?.code === "organization_policy_denied" || payload?.code === "policy_unavailable") code = payload.code;
-    } catch { /* Fail closed without exposing transport or response details. */ }
-    throw Object.assign(new Error(code === "organization_policy_denied"
-      ? "Your organization's policy blocked this browser request."
-      : "Your organization's policy could not be verified."), { code });
   },
 });
 

@@ -1,6 +1,6 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
-import { DESKTOP_POLICY_ENFORCEMENT_ENABLED, desktopConfigSchema, isLocalModelProviderId, localModelsAllowed, type DesktopConfig } from "@openwork/types/den/desktop-policies-runtime";
+import { desktopConfigSchema, isLocalModelProviderId, localModelsAllowed, type DesktopConfig } from "@openwork/types/den/desktop-policies-runtime";
 import { PRIVATE_VALUE_EVENTS_ROUTE, PRIVATE_VALUE_FILLS_ROUTE, privateValueFillReportResponseSchema, type PrivateValueEventReport, type PrivateValueFillReport } from "@openwork/types/den/private-value-fills";
 import { PRIVATE_VALUE_LAYERS_CAPABILITY_HEADER, privateValueLayersSchema, type PrivateValueLayers } from "@openwork/types/den/private-value-layers";
 import { createDesktopUpdateModeCache } from "./desktop-update-mode-cache.js";
@@ -12,8 +12,8 @@ import { createComputersDen } from "./computers/den.js";
 import { externalFetch } from "./server-fetch.js";
 import { createPersonalAgentsFeatureLookup } from "./personal-agents-feature.js";
 import { ApiError } from "./errors.js";
-import { clearManagedDesktopPolicy, readGlobalRuntimeOpencodeConfig, writeManagedDesktopPolicy, runtimeProviderMap } from "./runtime-opencode-config-store.js";
-import { policyDenial, policyRequestActions, type ManagedPolicyAction } from "./managed-policy-rules.js";
+import { clearManagedDesktopPolicy, readGlobalRuntimeOpencodeConfig, writeManagedDesktopPolicy } from "./runtime-opencode-config-store.js";
+import type { ManagedPolicyAction } from "./managed-policy-rules.js";
 import { agentPermissionDenial, agentPermissionRulesOf } from "./agent-permission-engine.js";
 import { MANAGED_OPENCODE_CONFIG_APPLIED_HEADER, MANAGED_OPENCODE_CONFIG_CAPABILITY_HEADER, MANAGED_OPENCODE_CONFIG_RESTORED_HEADER } from "@openwork/types/den/managed-opencode-config";
 import { AGENT_MCP_SKILLS_CAPABILITY_HEADER, AGENT_PRIVATE_VALUES_CAPABILITY_HEADER, PRIVATE_INPUT_ONLY_HEADER, AGENT_PRIVATE_VALUE_PERMISSION_ACTIONS, AGENT_SANDBOX_MODES_CAPABILITY_HEADER, resolveSandboxRequirement, type AgentPermissionAction, type AgentPermissionRule } from "@openwork/types/den/agent-permissions-runtime";
@@ -191,8 +191,7 @@ class ManagedDesktopPolicy {
       const cleared = await clearManagedDesktopPolicy(this.config);
       if (cleared.changed) this.onChange?.();
     }
-    if (DESKTOP_POLICY_ENFORCEMENT_ENABLED) await this.current();
-    else void this.current().catch(() => undefined);
+    void this.current().catch(() => undefined);
   }
   async clearSession(): Promise<void> {
     this.session = null;
@@ -218,7 +217,7 @@ class ManagedDesktopPolicy {
   private identityChanged(generation: number): void {
     if (generation !== this.generation) throw new ApiError(409, "policy_identity_changed", "The signed-in account changed. Retry the action.");
   }
-  private async readDenJson(session: CloudProviderDenSession, path: string, generation: number, allowNotFound = false, onSend?: () => void): Promise<unknown> {
+  private async readDenJson(session: CloudProviderDenSession, path: string, generation: number, onSend?: () => void): Promise<unknown> {
     const deadline = performance.now() + DEN_READ_DEADLINE_MS;
     for (let attempt = 1; attempt <= DEN_READ_MAX_ATTEMPTS; attempt += 1) {
       this.identityChanged(generation);
@@ -241,7 +240,6 @@ class ManagedDesktopPolicy {
           signal: AbortSignal.timeout(Math.min(DEN_READ_ATTEMPT_TIMEOUT_MS, remainingMs)),
         });
         this.identityChanged(generation);
-        if (allowNotFound && response.status === 404) return null;
         if (!response.ok) {
           if (attempt < DEN_READ_MAX_ATTEMPTS && RETRYABLE_DEN_STATUSES.has(response.status)) {
             console.warn("[openwork:managed-policy] retrying Den verification", {
@@ -285,16 +283,13 @@ class ManagedDesktopPolicy {
       this.identityChanged(generation);
       if (error instanceof ApiError && error.code === "policy_identity_changed") throw error;
       this.onV2OnlyChange?.(false);
-      if (!DESKTOP_POLICY_ENFORCEMENT_ENABLED) {
-        console.warn("[openwork:model-access] Den unreachable; using the last known model access");
-        return this.lastKnown?.key === sessionKey(session) ? { ...this.lastKnown.policy, opencodeV2Only: false } : null;
-      }
-      throw new ApiError(403, "policy_unavailable", "Your organization's policy could not be verified. Try again when connected.");
+      console.warn("[openwork:model-access] Den unreachable; using the last known model access");
+      return this.lastKnown?.key === sessionKey(session) ? { ...this.lastKnown.policy, opencodeV2Only: false } : null;
     }
     if (generation !== this.generation) throw new ApiError(409, "policy_identity_changed", "The signed-in account changed. Retry the action.");
     const restrictsModelAccess = policy.allowCustomProviders === false || !localModelsAllowed(policy);
     const hasAgentPermissions = (policy.agentPermissions?.rules.length ?? 0) > 0 || policy.managedOpencodeConfig !== undefined;
-    const result = DESKTOP_POLICY_ENFORCEMENT_ENABLED || restrictsModelAccess || hasAgentPermissions
+    const result = restrictsModelAccess || hasAgentPermissions
       ? await writeManagedDesktopPolicy(this.config, policy)
       : await clearManagedDesktopPolicy(this.config);
     if (generation !== this.generation) throw new ApiError(409, "policy_identity_changed", "The signed-in account changed. Retry the action.");
@@ -334,54 +329,7 @@ class ManagedDesktopPolicy {
       const value: unknown = await request.clone().json().catch(() => null);
       if (sandboxPromptHasHostFiles(value)) await this.assertHostExecution();
     }
-    if (!DESKTOP_POLICY_ENFORCEMENT_ENABLED) return this.assertProviderUse(request, path, engine);
-    const generation = this.generation;
-    try { await this.assertInstalledRequest(request, path, engine, generation); }
-    finally { this.identityChanged(generation); }
-  }
-  private async assertInstalledRequest(request: Request, path: string, engine: boolean, generation: number): Promise<void> {
-    const assert = async (action: ManagedPolicyAction, input: Record<string, unknown> = {}) => {
-      this.identityChanged(generation);
-      try { await this.assert(action, input); }
-      finally { this.identityChanged(generation); }
-    };
-    const decoded = decodeURIComponent(path);
-    const terminal = engine && /\/(?:shell|pty|persistent-pty|terminal)(?:\/|$)/.test(decoded);
-    if (["GET", "HEAD", "OPTIONS"].includes(request.method) && !terminal) return;
-    if (!engine) {
-      for (const action of policyRequestActions(request.method, decoded)) await assert(action);
-      if (/\/files\/(?:raw|content|sessions\/[^/]+\/ops)$/.test(decoded)) {
-        const body: unknown = await request.clone().json();
-        this.identityChanged(generation);
-        if (typeof body === "object" && body !== null) await assert("file_write", Object.fromEntries(Object.entries(body)));
-      }
-      return;
-    }
-    const enginePath = decoded.replace(/^\/opencode2?/, "").replace(/^\/api/, "");
-    let input: Record<string, unknown> = {};
-    if (request.body) {
-      const text = await request.clone().text();
-      this.identityChanged(generation);
-      if (text.trim()) {
-        let value: unknown;
-        try { value = JSON.parse(text); }
-        catch { throw new ApiError(400, "invalid_request", "Expected a JSON request body."); }
-        if (typeof value === "object" && value !== null && !Array.isArray(value)) input = Object.fromEntries(Object.entries(value));
-      }
-    }
-    await assert("sync");
-    if (terminal) await assert(/\/shell(?:\/|$)/.test(decoded) ? "shell" : "terminal", input);
-    if (/\/session\/[^/]+\/command(?:\/|$)/.test(enginePath)) await assert("saved_command");
-    if (/^\/(?:config|global\/config)(?:\/|$)/.test(enginePath)) await assert("engine_config");
-    if (/^\/(?:mcp|plugins?|skills?|agents?)(?:\/|$)/.test(enginePath)) await assert("extensions");
-    if (/^\/(?:auth|providers?|integration)(?:\/|$)/.test(enginePath)) {
-      const providerID = enginePath.match(/^\/auth\/([^/]+)(?:\/|$)/)?.[1]
-        ?? enginePath.match(/^\/provider\/([^/]+)\/oauth\/(?:authorize|callback)$/)?.[1]
-        ?? enginePath.match(/^\/integration\/([^/]+)(?:\/|$)/)?.[1];
-      await assert("provider", providerID ? { providerID } : {});
-    }
-    const model = typeof input.model === "object" && input.model !== null ? Object.fromEntries(Object.entries(input.model)) : input;
-    if ("providerID" in model) await assert("model", model);
+    return this.assertProviderUse(request, path, engine);
   }
   private async assertProviderUse(request: Request, path: string, engine: boolean): Promise<void> {
     if (!engine || ["GET", "HEAD", "OPTIONS"].includes(request.method)) return;
@@ -462,7 +410,7 @@ class ManagedDesktopPolicy {
     if (this.sandboxDesktopRead?.generation === generation) return this.sandboxDesktopRead.promise;
     let sentAt = performance.now();
     const promise = (async () => {
-      const policy = desktopConfigSchema.parse(await this.readDenJson(session, "/v1/me/desktop-config", generation, false, () => { sentAt = performance.now(); }));
+      const policy = desktopConfigSchema.parse(await this.readDenJson(session, "/v1/me/desktop-config", generation, () => { sentAt = performance.now(); }));
       this.identityChanged(generation);
       const origin = new URL(session.baseUrl).origin;
       if (origin === await this.signedOutDenOrigin().catch(() => null)) {
@@ -894,7 +842,7 @@ class ManagedDesktopPolicy {
     if (!this.fetching) void this.current().catch(() => undefined);
     return this.lastKnown?.key === sessionKey(session) ? this.lastKnown.policy : null;
   }
-  private assertModelAccess(action: ManagedPolicyAction, input: Record<string, unknown>): void {
+  async assert(action: ManagedPolicyAction, input: Record<string, unknown> = {}): Promise<void> {
     if (action !== "provider" && action !== "model") return;
     const policy = this.knownPolicy();
     const localAllowed = localModelsAllowed(policy);
@@ -916,57 +864,5 @@ class ManagedDesktopPolicy {
           : new ApiError(403, "organization_policy_denied", "Your organization only allows its assigned AI providers.");
       }
     }
-  }
-  async assert(action: ManagedPolicyAction, input: Record<string, unknown> = {}): Promise<void> {
-    if (!DESKTOP_POLICY_ENFORCEMENT_ENABLED) return this.assertModelAccess(action, input);
-    const generation = this.generation;
-    const policy = await this.installedPolicy(generation);
-    this.identityChanged(generation);
-    if (!policy) return;
-    const denial = policyDenial(policy, action, input);
-    if (denial) throw new ApiError(403, "organization_policy_denied", denial);
-    if (action === "model" && policy.allowCustomProviders === false && input.providerID !== "opencode") {
-      const runtime = await readGlobalRuntimeOpencodeConfig(this.config);
-      this.identityChanged(generation);
-      const providerID = typeof input.providerID === "string" ? input.providerID : "";
-      const modelID = typeof input.id === "string" ? input.id : typeof input.modelID === "string" ? input.modelID : "";
-      const provider = runtimeProviderMap(runtime)[providerID];
-      const models = provider?.models;
-      const session = this.session;
-      if (!session) throw new ApiError(403, "policy_unavailable", "Sign in to verify assigned models.");
-      let assigned = false;
-      try {
-        const grants = await Promise.all([
-          { path: "/v1/llm-providers?scope=usable", field: "llmProviders", gateway: false },
-          { path: "/v1/inference-providers?scope=usable", field: "inferenceProviders", gateway: true },
-        ].map(async ({ path, field, gateway }) => {
-          const catalog = await this.readDenJson(session, path, generation, gateway);
-          if (gateway && catalog === null) return false;
-          const items = isRecord(catalog) ? catalog[field] : null;
-          if (!Array.isArray(items)) throw new Error("Invalid catalog");
-          return items.filter(isRecord).some((item) =>
-            (gateway ? /^ipr_/.test(providerID) && item.source === "openwork_gateway" && item.status === "active" && item.id === providerID
-              : /^(?:lpr_|openwork$)/i.test(providerID) && (item.source === "openwork" ? "openwork" : item.id) === providerID)
-            && (item.organizationId === undefined || item.organizationId === session.orgId)
-            && Array.isArray(item.models) && item.models.filter(isRecord).some((model) => model.id === modelID));
-        }));
-        assigned = grants.some(Boolean);
-      } catch (error) {
-        if (error instanceof ApiError && error.code === "policy_identity_changed") throw error;
-        throw new ApiError(403, "policy_unavailable", "Your organization's assigned models could not be verified.");
-      }
-      if (generation !== this.generation) throw new ApiError(409, "policy_identity_changed", "The signed-in account changed. Retry the action.");
-      if (!(assigned && isRecord(models) && Object.hasOwn(models, modelID))) {
-        throw new ApiError(403, "organization_model_denied", "Choose an AI model assigned by your organization.");
-      }
-    }
-  }
-  private async installedPolicy(generation: number): Promise<DesktopConfig | null> {
-    if (this.installed?.generation === generation) return this.installed.policy;
-    if (this.session) throw new ApiError(403, "policy_unavailable", "Your organization's policy could not be verified. Try again when connected.");
-    const persisted = await readGlobalRuntimeOpencodeConfig(this.config);
-    this.identityChanged(generation);
-    if (persisted.managedPolicy) throw new ApiError(403, "policy_unavailable", "Sign in to verify your organization's policy before continuing.");
-    return null;
   }
 }

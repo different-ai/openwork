@@ -3616,7 +3616,6 @@ export function SessionRoute() {
     refreshRouteState,
     reloadWorkspaceSessions,
     archiveSession,
-    sessionTreeEnabled: true,
     onPinSession: parentSideChatsEnabled ? (workspaceId, sessionId) => promoteSideChat(workspaceId, sessionId, { showUndo: false }) : undefined,
   });
 

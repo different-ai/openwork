@@ -25,7 +25,6 @@ import { Button } from "../../components/ui/button";
 import { t } from "../../i18n";
 import { useDenAuth } from "../domains/cloud/den-auth-provider";
 import { useMemberActivitySync } from "../domains/cloud/use-member-activity-sync";
-import { useDesktopConfig } from "../domains/cloud/desktop-config-provider";
 import {
   clearCloudInventoryCache,
   prefetchCloudInventory,
@@ -454,10 +453,7 @@ function useOutboundEgressAllowed() {
     readDenBootstrapSnapshot,
     readDenBootstrapSnapshot,
   );
-  const desktopConfig = useDesktopConfig();
-  return outboundEgressAllowed(readDesktopDistributionInfo(), bootstrap, {
-    desktopConfigLoading: desktopConfig.loading,
-  });
+  return outboundEgressAllowed(readDesktopDistributionInfo(), bootstrap);
 }
 
 function DesktopSigninPage() {
