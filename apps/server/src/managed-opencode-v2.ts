@@ -12,7 +12,7 @@ import { pathToFileURL } from "node:url";
 import { openworkSandboxV2PluginPath } from "./openwork-extensions-plugin-path.js";
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { appendEngineOutputTail, createEngineStartupLineReader } from "./engine-output.js";
 import { engineSpawnTimeoutMs } from "./engine-spawn-timeout.js";
@@ -49,6 +49,7 @@ export interface OpencodeV2ProviderSpec {
 }
 
 export interface ManagedOpencodeV2ServerOptions {
+  initialProviders?: { specs: OpencodeV2ProviderSpec[]; disabled: string[]; filters: OpencodeV2ProviderFilters };
   cloudSkillFoldersDirectory?: string;
   isolateProjectConfig?: () => Promise<boolean>;
   bin: string;
@@ -109,6 +110,7 @@ export interface ManagedOpencodeV2Server extends OpencodeV2Connection {
   setProviders(specs: OpencodeV2ProviderSpec[], disabledProviderIds?: string[], providerFilters?: OpencodeV2ProviderFilters): Promise<void>;
   setSkills(directories: string[]): Promise<void>;
   refreshConfig(): Promise<void>;
+  forkAutomation(): Promise<ManagedOpencodeV2Server>;
   close(): Promise<void>;
 }
 
@@ -451,10 +453,10 @@ async function createManagedOpencodeV2ServerInner(
     } catch { return true; }
   })() : false;
   let url = "";
-  const providers = new Map<string, OpencodeV2ProviderSpec>();
+  const providers = new Map(options.initialProviders?.specs.map(spec => [spec.id, spec]));
   let skills: string[] = [...(options.skills ?? [])];
-  let disabledProviderIds: string[] = [];
-  let providerFilters: OpencodeV2ProviderFilters = {};
+  let disabledProviderIds: string[] = options.initialProviders?.disabled ?? [];
+  let providerFilters: OpencodeV2ProviderFilters = options.initialProviders?.filters ?? {};
   let writes: Promise<void> = Promise.resolve();
   let agentPermissionsPluginWritten = false;
   let appliedManagedConfig: string | null = null;
@@ -721,6 +723,23 @@ async function createManagedOpencodeV2ServerInner(
       await writeConfig();
     },
     refreshConfig: writeConfig,
+    async forkAutomation() {
+      const instanceId = `automation-${randomBytes(16).toString("hex")}`;
+      const cleanup = () => rm(join(options.rootDir, "instances", instanceId), { recursive: true, force: true });
+      try {
+        const engine = await createManagedOpencodeV2Server({
+          ...options, instanceId, historyDatabase, skills, port: 0, onExit: undefined,
+          initialProviders: { specs: [...providers.values()], disabled: disabledProviderIds, filters: providerFilters },
+          onManagedConfigApplied: undefined, onManagedConfigRestored: undefined,
+        });
+        const stop = engine.close;
+        engine.close = async () => { await stop(); await cleanup(); };
+        return engine;
+      } catch {
+        await cleanup();
+        throw new Error("Could not start the Automation engine.");
+      }
+    },
     close,
   };
 

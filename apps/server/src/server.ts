@@ -197,6 +197,7 @@ import { shareDeviceProvider } from "./device-provider-share.js";
 import { changeProviderAccount } from "./provider-account.js";
 import { readLocalProviderApiKeys, removeSkippedLocalKey } from "./opencode-v2-local-auth.js";
 import { createEngineV2Preview, shouldSyncLiveProviderOwnerTransition, type EngineV2Preview } from "./engine-v2-preview.js";
+import { AUTOMATION_ENGINE_HEADER, automationEngineRequest } from "./automation-engines.js";
 import { MACHINE_PROVIDER_TEMPLATE_OWNERSHIP, providerConfigFingerprint } from "./provider-config-templates.js";
 import { hasReadyFileBackedProviderEndpoint } from "./file-backed-provider-endpoint.js";
 import pkg from "../package.json" with { type: "json" };
@@ -1016,15 +1017,19 @@ export async function startServer(
           if (request.method === "POST" && /\/(?:prompt|generate|compact)\/?$/.test(mount.restPath)) {
             await engineV2Preview.assertSandboxReady(workspace.path);
           }
-          const connection = engineV2Preview.connection();
+          const lease = request.headers.get(AUTOMATION_ENGINE_HEADER);
+          if (lease !== null) requireHostToken(request, config);
+          const resolveConnection = () => lease === null ? engineV2Preview.connection()
+            : engineV2Preview.automation.connection(lease, workspace.path);
+          const connection = resolveConnection();
           if (!connection) {
             throw new ApiError(503, "engine_v2_preview_not_running", "The engine is restarting. Try again in a moment.");
           }
           proxyService = "opencode";
           proxyBaseUrl = connection.url;
           if (!currentTaskAccess) await engineV2Preview.assertProjectConfigReady();
-          if (!currentTaskAccess) engineV2Preview.warmWorkspace(workspace.id, workspace.path);
-          if (needsV2ProviderCatalog(request.method, mount.restPath)) {
+          if (!currentTaskAccess && lease === null) engineV2Preview.warmWorkspace(workspace.id, workspace.path);
+          if (lease === null && needsV2ProviderCatalog(request.method, mount.restPath)) {
             await engineV2Preview.ensureWorkspaceReady(workspace.path);
           }
           const send = () => proxyOpencodeV2Request({
@@ -1035,11 +1040,15 @@ export async function startServer(
             proxyPath: mount.restPath,
             connection,
             providerMirror: engineV2Preview,
-            resolveConnection: () => engineV2Preview.connection(),
+            resolveConnection,
             currentTaskAccess,
             assertAdmission: currentTaskAccess ? undefined : () => engineV2Preview.assertProjectConfigReady(),
             logWarning: (message, attributes) => logger.log("warn", message, attributes),
             prepareExecution: async (directory) => {
+              if (lease !== null) {
+                engineV2Preview.automation.connection(lease, directory);
+                return;
+              }
               engineV2Preview.warmWorkspace(workspace.id, directory);
               await engineV2Preview.ensureWorkspaceReady(directory);
             },
@@ -1047,7 +1056,7 @@ export async function startServer(
             actor,
             recoverySignal: taskRecovery?.owns(request) ? request.signal : undefined,
           });
-          const response = taskRecovery ? await taskRecovery.forward(workspace, "v2", mount.restPath, request, send) : await send();
+          const response = taskRecovery && lease === null ? await taskRecovery.forward(workspace, "v2", mount.restPath, request, send) : await send();
           return finalizeProxyResponse(response);
         } catch (error) {
           const requestCanceled = isExpectedRequestCancellation(error, request.signal);
@@ -1467,6 +1476,7 @@ async function forwardOpencodeV2Request(input: {
   }
 
   const headers = new Headers(input.request.headers);
+  headers.delete(AUTOMATION_ENGINE_HEADER);
   headers.delete("authorization");
   headers.delete("x-openwork-host-token");
   headers.delete("x-openwork-client-id");
@@ -3704,7 +3714,24 @@ function createRoutes(
   });
 
   addRoute(routes, "GET", "/experimental/engine-v2-preview/status", "client", async () => {
-    return jsonResponse(engineV2Preview.status());
+    return jsonResponse({ ...engineV2Preview.status(), automationEngine: true });
+  });
+
+  addRoute(routes, "POST", "/workspace/:id/automation-engine", "host-token", async (ctx) => {
+    ensureWritable(config);
+    const workspace = await resolveWorkspaceWithoutBootstrap(config, ctx.params.id);
+    const input = automationEngineRequest.safeParse(await readJsonBody(ctx.request));
+    if (!input.success || workspace.id !== ctx.params.id) throw new ApiError(400, "invalid_payload", "Invalid Automation engine request.");
+    await engineV2Preview.automation.acquire(workspace.path, input.data, ctx.request.signal);
+    return jsonResponse({ ready: true });
+  });
+
+  addRoute(routes, "DELETE", "/workspace/:id/automation-engine", "host-token", async (ctx) => {
+    const workspace = await resolveWorkspaceWithoutBootstrap(config, ctx.params.id);
+    const lease = ctx.request.headers.get(AUTOMATION_ENGINE_HEADER);
+    if (!lease || workspace.id !== ctx.params.id) throw new ApiError(400, "invalid_payload", "Invalid Automation engine request.");
+    await engineV2Preview.automation.release(lease, workspace.path);
+    return jsonResponse({ ok: true });
   });
 
   addRoute(routes, "POST", "/workspace/:id/v2-provider-budget-transport/:sessionId", "client", async (ctx) => {
