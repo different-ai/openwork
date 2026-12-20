@@ -5,10 +5,11 @@ import { freeAutoSwitchedOff, modelForNewTask, openComposerModelPickerEvent } fr
 import { useAutoAccess, useObservedAutoAccessSnapshot } from "@/react-app/domains/cloud/auto-access-ui";
 import { UnassignedDraftContext } from "../domains/session/chat/unassigned-draft";
 import { moveNewSessionDraft } from "@/react-app/domains/session/chat/move-new-session-draft";
-import { newSessionDraftSlot, newSessionDraftOwnerKey, openNewSessionDraft } from "@/react-app/domains/session/chat/new-session-destination";
+import { newSessionDraftSlot, newSessionDraftOwnerKey, openNewSessionDraft, openSideChatDraft } from "@/react-app/domains/session/chat/new-session-destination";
 import { canSeedConnectedAppDraft, connectedAppStarter, hasOrganizationStarterPrompts, isConnectedAppReturnCurrent, isReadyStarterConnection, readyConnectedAppStarters } from "@/react-app/domains/session/chat/connected-app-starters";
 import type { OrgMcpConnectionReady } from "@/react-app/domains/connections/use-org-mcp-connections";
-import { sideChatCreationDisabledReason } from "@/react-app/domains/session/chat/side-chat-creation";
+import { sideChatCreationDisabledReason, sideChatOwner } from "@/react-app/domains/session/chat/side-chat-creation";
+import { focusPaneComposerSoon } from "@/react-app/domains/session/chat/workbench-pane-focus";
 import { getSessionDraft } from "@/react-app/domains/session/sync/draft-store";
 import { canCloseSideChatPane, closeSideChatPane, sidePaneOpenOptions } from "@/react-app/domains/session/chat/close-side-chat-pane";
 import { acknowledgePendingSession, beginPendingConversation, bindPendingConversationWorkspace, createPendingConversation, ensurePendingConversationGroup, pendingConversationAutoSendPayload, pendingConversationForRoute, publishPendingSideChat, usePendingConversationStore, withPendingSessionPublication, type PendingConversation } from "@/react-app/domains/session/chat/pending-conversation-store";
@@ -219,7 +220,7 @@ import { hasPendingGatewayModelSelection } from "@/react-app/domains/connections
 import { captureFavoriteModelTarget, isFavoriteModelTargetCurrent } from "./favorite-model-shortcut";
 import { getSessionModelSelection, useSessionModelStore } from "@/react-app/domains/session/surface/session-model-store";
 import { getSessionAgentSelection, useSessionAgentSelection, useSessionAgentStore } from "@/react-app/domains/session/surface/session-mode-memory";
-import { isSameWorkbenchSession, useWorkbenchStore, workbenchSessionKey, workbenchSideChatsOf } from "@/react-app/domains/session/chat/workbench-store";
+import { isSameWorkbenchSession, useWorkbenchStore, workbenchSessionKey } from "@/react-app/domains/session/chat/workbench-store";
 import { setPendingChatSeed } from "@/react-app/domains/session/chat/pending-chat-seed";
 import { appendQuoteToDraft } from "@/react-app/domains/session/links/selection-quote";
 import { SIDE_QUESTION_COMMAND } from "@/react-app/domains/session/links/side-question";
@@ -2269,7 +2270,7 @@ export function SessionRoute() {
       },
       attachmentsEnabled: true,
       attachmentsDisabledReason: null,
-      folderAttachments: cloudEngine ? cloudFolder.review : undefined,
+      folderAttachments: cloudEngine || projects.active ? cloudFolder.review : undefined,
       readOnlyChildSessions: cloudEngine,
       preserveQueuedDraftsOnStop: cloudEngine,
       ...(cloudEngine && cloudOrganizationId ? {
@@ -2378,6 +2379,7 @@ export function SessionRoute() {
     client,
     cloudEngine,
     cloudFolder.review,
+    projects.active,
     cloudOrganizationId,
     cloudBindingRevision,
     selectedWorkspaceEndpoint?.workspaceId,
@@ -2482,7 +2484,7 @@ export function SessionRoute() {
       ...surfaceProps,
       workspaceRoot,
       modelRecoveryScope: JSON.stringify([sessionDraftScope, endpoint.opencodeBaseUrl, workspace.id]),
-      folderAttachments: hasServerClient(endpoint) ? undefined : cloudFolder.review,
+      folderAttachments: projects.active || !hasServerClient(endpoint) ? cloudFolder.review : undefined,
       modelUnavailable: false,
       modelUnavailableMessage: null,
       resolveModelAvailability: undefined,
@@ -2745,6 +2747,8 @@ export function SessionRoute() {
     setSessionsByWorkspaceId,
     submitWithCloudMcpReadiness,
     surfaceProps,
+    projects.active,
+    cloudFolder.review,
     workspaceConnectionStateById,
     workspaces,
   ]);
@@ -3240,39 +3244,38 @@ export function SessionRoute() {
     handleCreateTaskInWorkspace(target);
   }, [handleCreateTaskInWorkspace, selectedWorkspaceId, projects.active, projects.homeId]);
 
-  const sideChatCreateDisabledReasonFor = useCallback((parentIsOwnedSideChat: boolean) => sideChatCreationDisabledReason({
-    parentSideChatsEnabled, engineRoutingReady, supportsOwnedSideChats: isOpencodeV2BaseUrl(opencodeBaseUrl), parentIsOwnedSideChat,
-  }), [engineRoutingReady, opencodeBaseUrl, parentSideChatsEnabled]);
-  const sideChatCreateDisabledReason = sideChatCreateDisabledReasonFor(Boolean(selectedSessionId
-    && ownedSideChatKeys?.has(workbenchSessionKey({ workspaceId: selectedWorkspaceId, sessionId: selectedSessionId }))));
-  const canStartParentSideChat = useCallback((parent: { workspaceId: string; sessionId: string }) => {
-    const disabledReason = sideChatCreateDisabledReasonFor(isOwnedSideChat(parent));
-    if (disabledReason) {
-      toast.error(disabledReason);
-      return false;
-    }
-    if (!sideChatLinkFor(parent, parent.workspaceId) || !opencodeBaseUrl || sessionWorkHeld(opencodeBaseUrl, parent.sessionId)) {
-      toast.error(t("session_management.side_chat_parent_unavailable"));
-      return false;
-    }
-    return true;
-  }, [isOwnedSideChat, opencodeBaseUrl, sideChatCreateDisabledReasonFor, sideChatLinkFor]);
+  const sideChatCreateDisabledReason = sideChatCreationDisabledReason({
+    parentSideChatsEnabled, engineRoutingReady, supportsOwnedSideChats: isOpencodeV2BaseUrl(opencodeBaseUrl),
+  });
 
   const handleCreateSplitTaskInWorkspace = useCallback(
-    (_workspaceId: string, additionalPane?: boolean) => {
-      const parent = useWorkbenchStore.getState().primary;
-      if (parent) {
-        const groupId = parentSideChatsEnabled ? undefined : sessionManagementStore.getState().groupsByWorkspace[parent.workspaceId]?.assignments[parent.sessionId];
-        if (parentSideChatsEnabled) {
-          if (!canStartParentSideChat(parent)) return;
-          markFeatureUsed("parentSideChats");
+    (workspaceId: string, additionalPane?: boolean, quote?: string) => {
+      const primary = useWorkbenchStore.getState().primary;
+      if (!primary || primary.workspaceId !== workspaceId) return;
+      const parent = sideChatOwner(primary, parentSideChatsEnabled ? ownedSideChatsFor(workspaceId).parentById : undefined);
+      if (parentSideChatsEnabled) {
+        if (sideChatCreateDisabledReason) {
+          toast.error(sideChatCreateDisabledReason);
+          return;
         }
-        if (sideChatActionsEnabled) markFeatureUsed("sideChatActions");
-        openNewSessionDraft({ workspaceId: parent.workspaceId, groupId, parent }, navigate, openSidePaneOptions(additionalPane));
-        focusPromptSoon();
+        if (!sideChatLinkFor(parent, workspaceId, true) || !opencodeBaseUrl || sessionWorkHeld(opencodeBaseUrl, parent.sessionId)) {
+          toast.error(t("session_management.side_chat_parent_unavailable"));
+          return;
+        }
+        markFeatureUsed("parentSideChats");
       }
+      if (sideChatActionsEnabled) markFeatureUsed("sideChatActions");
+      const groupId = parentSideChatsEnabled ? undefined : sessionManagementStore.getState().groupsByWorkspace[workspaceId]?.assignments[parent.sessionId];
+      const activateOwner = parent.sessionId !== primary.sessionId;
+      const tab = openSideChatDraft({ workspaceId, groupId, parent }, { ...openSidePaneOptions(additionalPane), activateOwner });
+      if (activateOwner) navigateToWorkspaceSession(workspaceId, parent.sessionId);
+      if (quote && tab.draftDestination) {
+        const key = newSessionDraftOwnerKey(sessionDraftScope, tab.draftDestination);
+        if (key) setPendingChatSeed(appendQuoteToDraft("", quote), undefined, key);
+      }
+      focusPaneComposerSoon("secondary");
     },
-    [canStartParentSideChat, navigate, openSidePaneOptions, parentSideChatsEnabled, sideChatActionsEnabled],
+    [navigateToWorkspaceSession, openSidePaneOptions, opencodeBaseUrl, ownedSideChatsFor, parentSideChatsEnabled, sessionDraftScope, sideChatActionsEnabled, sideChatCreateDisabledReason, sideChatLinkFor],
   );
 
   const handleStartSideChatWithQuote = useCallback((text: string) => {
@@ -3284,31 +3287,8 @@ export function SessionRoute() {
       showSideChatTab(parent.sessionId);
       return;
     }
-    const groupId = parentSideChatsEnabled ? undefined : sessionManagementStore.getState().groupsByWorkspace[parent.workspaceId]?.assignments[parent.sessionId];
-    const destination = { workspaceId: parent.workspaceId, groupId, parent };
-    const ownerKey = newSessionDraftOwnerKey(sessionDraftScope, destination);
-    if (!ownerKey) return;
-    if (parentSideChatsEnabled) {
-      if (!canStartParentSideChat(parent)) return;
-      markFeatureUsed("parentSideChats");
-    }
-    if (sideChatActionsEnabled) markFeatureUsed("sideChatActions");
-    const composer = useComposerStateStore.getState();
-    const existing = composer.sessions[ownerKey]?.draft
-      || getSessionDraft(sessionDraftScope, destination.workspaceId, newSessionDraftSlot(destination))?.text
-      || "";
-    const draft = appendQuoteToDraft(existing, text);
-    const attached = workbenchSideChatsOf(workbench, parent).find((chat) => chat.draftDestination);
-    if (attached && isSameWorkbenchSession(workbench.secondary, attached)) {
-      setPendingChatSeed(draft);
-    } else {
-      saveSessionDraft(sessionDraftScope, destination.workspaceId, newSessionDraftSlot(destination), { text: persistableComposerDraftText(draft), mode: "prompt" });
-      composer.setDraft(ownerKey, draft);
-      const tab = { workspaceId: parent.workspaceId, workspaceTitle: parent.workspaceTitle, sessionId: newSessionDraftSlot(destination), title: "Draft", draftDestination: destination };
-      workbench.openSideChatForOwner(parent, tab, openSidePaneOptions());
-    }
-    focusPromptSoon();
-  }, [canStartParentSideChat, openSidePaneOptions, parentSideChatsEnabled, sessionDraftScope, sideChatActionsEnabled, sideChatDraftLifecycle, sideQuestionsEnabled]);
+    handleCreateSplitTaskInWorkspace(parent.workspaceId, false, text);
+  }, [handleCreateSplitTaskInWorkspace, sideChatDraftLifecycle, sideQuestionsEnabled]);
 
   const sessionTabNavRef = useRef<{
     options: OpenSessionTab[];
@@ -4475,7 +4455,7 @@ export function SessionRoute() {
     <ConnectionCardResolverProvider value={cloudCodingSlots.resolveCard}>
     <SessionExtensionsProvider value={sessionExtensions}>
     <ComputerAccessBridge>
-    {cloudEngine ? cloudFolder.dialog : null}
+    {cloudEngine || projects.active ? cloudFolder.dialog : null}
     <CloudFileRenderer.Provider value={cloudEngine ? CloudFileChip : null}>
     <CloudEngineCatalogContext.Provider value={engineCatalog}>
     <SessionPage
@@ -4689,6 +4669,24 @@ export function SessionRoute() {
       sidebar={{
         projects,
         onNewChat: createNewChat,
+        onConnectFolder: projects.active && isDesktopRuntime() ? async () => {
+          if (checkDesktopRestriction({ restriction: "allowMultipleWorkspaces" })) {
+            toast.info(t("projects.restricted"));
+            return;
+          }
+          try {
+            const folder = singlePickedDirectory(await pickDirectory({ title: t("onboarding.authorize_folder") }));
+            if (!folder) return;
+            const existing = workspacesRef.current.find(item => normalizeDirectoryPath(item.path) === normalizeDirectoryPath(folder));
+            if (existing) {
+              openNewSessionDraft({ workspaceId: existing.id }, navigate);
+              return;
+            }
+            await handleCreateWorkspace("starter", folder, { projectName: folderNameFromPath(folder) });
+          } catch (error) {
+            toast.error(describeWorkspaceCreateError(error));
+          }
+        } : undefined,
         workspaceSessionGroups,
         desktopRuns,
         selectedWorkspaceId,
@@ -4882,13 +4880,6 @@ export function SessionRoute() {
     {projectDialogOpen && projects.active && projects.homeId && <ProjectDialog
       homeId={projects.homeId}
       onClose={() => setProjectDialogOpen(false)}
-      restricted={checkDesktopRestriction({ restriction: "allowMultipleWorkspaces" })}
-      pickFolder={isDesktopRuntime() ? async () => singlePickedDirectory(await pickDirectory({ title: t("onboarding.authorize_folder") })) : undefined}
-      createFolder={async (projectName, folder) => {
-        if (checkDesktopRestriction({ restriction: "allowMultipleWorkspaces" })) throw new Error(t("projects.restricted"));
-        if (workspaces.some((item) => normalizeDirectoryPath(item.path) === normalizeDirectoryPath(folder))) throw new Error("This folder is already connected. Choose another folder.");
-        await handleCreateWorkspace("starter", folder, { projectName });
-      }}
       openGroup={(groupId) => {
         if (projects.homeId) openNewSessionDraft({ workspaceId: projects.homeId, groupId }, navigate);
       }}

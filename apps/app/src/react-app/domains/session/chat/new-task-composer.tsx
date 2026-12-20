@@ -474,7 +474,7 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
   };
 
   const folderReview = useCloudFolderReview();
-  const foldersSupported = (inCloud || isCloudEngineScope(workspaceId)) && !registeredSession;
+  const foldersSupported = (inCloud || isCloudEngineScope(workspaceId) || Boolean(context?.projectHomeId)) && !registeredSession;
   const handleAttachFolder = (source: FolderSource) => {
     const holder = continuationHolderRef.current;
     void addFolder(source, {

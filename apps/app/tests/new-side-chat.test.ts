@@ -29,4 +29,17 @@ describe("Open side chat", () => {
     openNewSessionDraft({ workspaceId: "ws", parent: main }, () => undefined);
     expect(useWorkbenchStore.getState().sideChats[workbenchSessionKey(main)]).toEqual(first);
   });
+
+  test("keeps independent populated drafts beside the same main chat in single-pane mode", () => {
+    for (let i = 0; i < 12; i++) {
+      openNewSessionDraft({ workspaceId: "ws", parent: main }, () => undefined,
+        { singleSlot: true, preservePane: tab => Boolean(tab.draftDestination) });
+    }
+    const state = useWorkbenchStore.getState();
+    const drafts = state.sideChats[workbenchSessionKey(main)]!;
+    expect(drafts).toHaveLength(12);
+    expect(new Set(drafts.map(tab => newSessionDraftSlot(tab.draftDestination!))).size).toBe(12);
+    expect(drafts.every(tab => tab.draftDestination?.parent?.sessionId === main.sessionId)).toBe(true);
+    expect(state.secondary).toEqual(drafts.at(-1));
+  });
 });

@@ -196,6 +196,7 @@ export type SessionPageHistoryControls = {
 export type SessionPageSidebarProps = {
   projects?: ChatProjects;
   onNewChat?: () => void;
+  onConnectFolder?: () => void;
   workspaceSessionGroups: WorkspaceSessionGroup[];
   desktopRuns: ReadonlyMap<string, ReadonlySet<string>>;
   selectedWorkspaceId: string;
@@ -1698,8 +1699,7 @@ export function SessionPage(props: SessionPageProps) {
     }
   };
 
-  const primaryIsOwnedSideChat = workbenchPrimary && ownedSideChatKeys?.has(workbenchSessionKey(workbenchPrimary));
-  const showStartSideChat = sideChatDraftLifecycle && !primaryIsOwnedSideChat && Boolean(workbenchPrimary && props.selectedSessionId && !props.primarySlot
+  const showStartSideChat = sideChatDraftLifecycle && Boolean(workbenchPrimary && props.selectedSessionId && !props.primarySlot
     && !hasMainContentTakeover && !archivedInWorkspace(props.selectedWorkspaceId, props.selectedSessionId));
   const openSideChatPanes = useMemo(() => parentSideChatsEnabled ? new Map(
     (canRenderSplitSurface && !props.primarySlot && !hasMainContentTakeover ? visibleSidePanes : [])
@@ -2066,6 +2066,7 @@ export function SessionPage(props: SessionPageProps) {
         <AppSidebar
           projects={projects}
           onNewChat={props.sidebar.onNewChat}
+          onConnectFolder={props.sidebar.onConnectFolder}
           sessionNumberShortcuts={props.sessionNumberShortcuts}
           sideChatActionsEnabled={sideChatActionsEnabled}
           singleSlotSidePaneEnabled={props.singleSlotSidePaneEnabled}
@@ -2307,7 +2308,7 @@ export function SessionPage(props: SessionPageProps) {
                           />
                         ) : null}
                         <div className="min-h-0 flex-1" ref={setPrimaryChatElement}>
-                          {props.onStartSideChatWithQuote && !primaryIsOwnedSideChat ? (
+                          {props.onStartSideChatWithQuote ? (
                             <SelectionSideChat scope={primaryChatElement} onStart={props.onStartSideChatWithQuote} />
                           ) : null}
                           <SessionSurface

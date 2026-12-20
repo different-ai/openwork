@@ -10,7 +10,7 @@ Use the split icon beside the right panel toggle to start a new side chat. The p
 
 Turning the flag on leaves existing linked side chats in the sidebar: their links record where they started, not ownership. Only new side chats started with the feature on, without a group, get the ownership marker. Pins and group assignments remain standalone, even if a session has an ownership marker. Opening an existing chat in split view does not change its ownership.
 
-Side chats can only be started from a top-level chat. Older linked chats that would sit below a sidebar sub-row stay visible at the top level.
+Start another side chat from a full-screen side chat to open a sibling beside the original main chat. The header, command palette and text selection all use that same main chat. Each unfinished draft keeps its own contents. Starting another side chat can reuse a blank pane, but never replaces a populated draft. There is no per-parent count limit. Older linked chats that would sit below a sidebar sub-row stay visible at the top level.
 
 **Open full screen** changes only the view. The chat stays under its parent, remains selected there, and is still covered by the parent's archive and delete safeguards. **Make top-level chat**, **Pin**, and **Move to group** detach an owned side chat. OpenWork saves the promotion locally immediately, then clears the ownership marker through the OpenCode v2 session metadata API without removing the original parent link. If the server cannot save it, the local promotion still applies, but other devices may not see it. A verified workspace refresh removes redundant entries and entries for deleted sessions from the local promotion store.
 

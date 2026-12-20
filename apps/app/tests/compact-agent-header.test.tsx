@@ -51,6 +51,7 @@ function sessionPageProps(sessionId: string): SessionPageProps {
     onOpenSettings: noop,
     onOpenExtensions: noop,
     sidebar: {
+      desktopRuns: new Map(),
       selectedWorkspaceId: workspace.id,
       selectedSessionId: sessionId,
       workspaceSessionGroups: [{ workspace, sessions: [agentSession, ordinarySession], status: "ready" }],
@@ -245,7 +246,6 @@ test.each([
     const currentSession = { workspaceId: workspace.id, sessionId: selected };
     const newSplitDisabledReason = parentSideChats ? sideChatCreationDisabledReason({
       parentSideChatsEnabled: true, engineRoutingReady: true, supportsOwnedSideChats: true,
-      parentIsOwnedSideChat: index.keys.has(workbenchSessionKey(currentSession)),
     }) : undefined;
     return <><SessionPage {...initial} selectedSessionId={selected} sideChatActionsEnabled={sideChatActions} parentSideChatIndex={parentSideChats ? index : undefined} singleSlotSidePaneEnabled={singleSlot} runtimeWorkspaceId={workspace.id} opencodeBaseUrl="http://localhost:7/opencode2"
       openworkServerToken="fixture" openworkServerClient={client} surface={surface}
@@ -338,8 +338,8 @@ test.each([
       expect(document.querySelector(parentToggle)?.getAttribute("aria-expanded")).toBe("false");
       await click(sideButtons, "Open full screen");
       expect(promote).not.toHaveBeenCalled();
-      expect(document.querySelector('[data-start-side-chat-button]')).toBeNull();
-      expect(document.querySelector('[data-fixture-selection-side-chat]')).toBeNull();
+      expect(document.querySelector('[data-start-side-chat-button]')).not.toBeNull();
+      expect(document.querySelector('[data-fixture-selection-side-chat]')).not.toBeNull();
       if (singleSlot) {
         const isMac = /Mac/i.test(navigator.platform);
         const togglePalette = () => act(async () => window.dispatchEvent(new KeyboardEvent("keydown", {
@@ -347,12 +347,10 @@ test.each([
         })));
         await togglePalette();
         const action = '[data-command-palette-item="new-split"]';
-        expect(document.querySelector(action)?.getAttribute("aria-disabled")).toBe("true");
-        expect(document.querySelector(action)?.textContent).toContain("Start a side chat from a top-level chat instead.");
+        expect(document.querySelector(action)?.getAttribute("aria-disabled")).not.toBe("true");
         const before = createSide.mock.calls.length;
         await click(action);
-        expect(createSide).toHaveBeenCalledTimes(before);
-        await togglePalette();
+        expect(createSide).toHaveBeenCalledTimes(before + 1);
       }
       expect(document.querySelector('[data-testid="sidebar-session-side-fixture"]')).toBeNull();
       expect(document.querySelector(parentToggle)?.getAttribute("aria-expanded")).toBe("true");

@@ -50,6 +50,17 @@ afterEach(() => {
 });
 
 describe("ownership, sidebar and Feed", () => {
+  test("a full-screen side chat can start another sibling even in a large family", async () => {
+    const { sideChatOwner } = await import("../src/react-app/domains/session/chat/side-chat-creation");
+    const chats = [session("main"), ...Array.from({ length: 250 }, (_, i) => session(`side-${i}`, "main"))];
+    const { parentById } = buildParentSideChats(chats);
+    const owner = sideChatOwner({ workspaceId: "ws", sessionId: "side-249" }, parentById);
+    const updated = buildParentSideChats([session("another", owner.sessionId), ...chats]);
+    expect(updated.childrenOf("main")).toHaveLength(251);
+    expect(updated.childrenOf("side-249")).toEqual([]);
+    expect(updated.archiveOrder("main")).toHaveLength(251);
+  });
+
   test("valid unarchived side links are workspace-scoped and independent of pane state", () => {
     const keys = parentSideChatKeys(inventory, {});
     expect([...keys]).toEqual([key("side")]);
