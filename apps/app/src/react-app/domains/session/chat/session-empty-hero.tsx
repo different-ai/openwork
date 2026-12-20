@@ -182,11 +182,11 @@ export function SessionEmptyHero(props: SessionEmptyHeroProps) {
   useEffect(() => {
     const seed = () => {
       if (!props.composer) return;
-      const pending = consumePendingChatSeed();
+      const pending = consumePendingChatSeed(props.composer.destination?.parent ? props.composer.draftOwnerKey : undefined);
       if (!pending) return;
       if (pending.agent) props.composer.onSelectAgent(pending.agent);
       if (pending.draft) setPrompt(pending.draft);
-      window.dispatchEvent(new Event("openwork:focusPrompt"));
+      if (!props.composer.destination?.parent) window.dispatchEvent(new Event("openwork:focusPrompt"));
     };
     seed();
     window.addEventListener(pendingChatSeedEvent, seed);

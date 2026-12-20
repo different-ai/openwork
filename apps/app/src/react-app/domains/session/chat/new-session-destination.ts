@@ -8,11 +8,14 @@ export type NewSessionDestination = {
   workspaceId: string;
   groupId?: string;
   parent?: WorkbenchSessionTab;
+  sideDraftId?: string;
 };
 
 export function newSessionDraftSlot(destination: NewSessionDestination): string {
   if (!destination.groupId && !destination.parent) return NEW_TASK_DRAFT_SESSION_ID;
-  return `${NEW_TASK_DRAFT_SESSION_ID}${JSON.stringify([destination.groupId ?? null, destination.parent?.sessionId ?? null])}`;
+  const slot = [destination.groupId ?? null, destination.parent?.sessionId ?? null];
+  if (destination.parent && destination.sideDraftId) slot.push(destination.sideDraftId);
+  return `${NEW_TASK_DRAFT_SESSION_ID}${JSON.stringify(slot)}`;
 }
 
 export function newSessionDraftOwnerKey(scope: string | null | undefined, destination: NewSessionDestination) {
@@ -34,15 +37,21 @@ export function draftWorkspaceChangeBlocked(source: string, destination: string,
 
 export function openSideChatDraft(destination: NewSessionDestination & { parent: WorkbenchSessionTab }, options?: OpenSideChatOptions) {
   const workbench = useWorkbenchStore.getState();
-  const unsentDraft = workbenchSideChatsOf(workbench, destination.parent).find((chat) => chat.draftDestination);
-  const tab = unsentDraft ?? {
+  const drafts = workbenchSideChatsOf(workbench, destination.parent).filter(chat => chat.draftDestination);
+  const slot = newSessionDraftSlot(destination);
+  const reusable = drafts.find(chat => !chat.pendingConversationId && !options?.additionalPane
+    && chat.draftDestination?.groupId === destination.groupId && !options?.preservePane?.(chat));
+  const next = !reusable && drafts.some(chat => chat.sessionId === slot)
+    ? { ...destination, sideDraftId: crypto.randomUUID() } : destination;
+  const tab = reusable ?? {
     workspaceId: destination.parent.workspaceId,
     workspaceTitle: destination.parent.workspaceTitle,
-    sessionId: newSessionDraftSlot(destination),
+    sessionId: newSessionDraftSlot(next),
     title: "Draft",
-    draftDestination: destination,
+    draftDestination: next,
   };
   workbench.openSideChatForOwner(destination.parent, tab, options);
+  return tab;
 }
 
 export function openNewSessionDraft(destination: NewSessionDestination, navigate: (path: string) => void, sidePaneOptions?: OpenSideChatOptions) {

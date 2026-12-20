@@ -17,6 +17,7 @@ export function hasSideChatDraftContent(pane: WorkbenchSessionTab, scope?: strin
   if (pane.pendingConversationId && usePendingConversationStore.getState().conversations[pane.pendingConversationId]) return true;
   const key = newSessionDraftOwnerKey(scope, pane.draftDestination);
   return Boolean((key && composerSessionHasContent(useComposerStateStore.getState().sessions[key]))
+    || (key && usePendingComputerStore.getState().choices[key])
     || getSessionDraft(scope, pane.workspaceId, pane.sessionId)?.text.trim());
 }
 

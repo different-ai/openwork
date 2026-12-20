@@ -44,7 +44,7 @@ export function NewTaskDestinationMenu(props: Props) {
   const workspaces = destinationWorkspaces(props.destination, props.workspaces);
   const hasGroups = workspaces.some((workspace) => (props.groupsByWorkspace[workspace.id]?.length ?? 0) > 0);
   const canChooseWorkspace = workspaces.length > 1;
-  const findLabel = props.projectHomeId ? t("projects.find") : FIND_LABEL;
+  const findLabel = props.projectHomeId ? t("projects.find_destination") : FIND_LABEL;
   if ((!hasGroups && !canChooseWorkspace && !props.projectHomeId) || (props.projectHomeId && props.destination.parent)) {
     return props.hasDraft ? <DraftActionsMenu disabled={props.disabled} onDiscard={props.onDiscard} /> : null;
   }
@@ -66,7 +66,7 @@ export function NewTaskDestinationMenu(props: Props) {
   const choose = (option: DestinationOption) => {
     if (option.disabled) return;
     close();
-    props.onChange({ workspaceId: option.workspaceId, groupId: option.groupId, parent: props.destination.parent });
+    props.onChange({ ...props.destination, workspaceId: option.workspaceId, groupId: option.groupId });
   };
 
   return (

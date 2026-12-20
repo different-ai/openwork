@@ -108,7 +108,7 @@ import {
 } from "@/components/ui/select";
 
 import { SidebarContext, useSidebarContext } from "./app-sidebar-provider";
-import { projectLabel, type ChatProjects } from "./chat-projects";
+import type { ChatProjects } from "./chat-projects";
 import { RemoteTaskSidebarRows } from "./remote-task-sidebar-rows";
 import { AccountStatusMenu, type AccountStatusMenuProps } from "./account-status-menu";
 import { ActivationCard } from "../../cloud/activation/activation-card";
@@ -584,6 +584,7 @@ function WorkspaceActionsMenu({ workspace, className }: WorkspaceActionsMenuProp
 export type AppSidebarProps = {
   projects?: ChatProjects;
   onNewChat?: () => void;
+  onConnectFolder?: () => void;
   sideChatActionsEnabled?: boolean;
   singleSlotSidePaneEnabled?: boolean;
   parentSideChatIndex?: ParentSideChatIndex;
@@ -913,7 +914,7 @@ export function AppSidebar(props: AppSidebarProps) {
               <GlobalPinnedSessions entries={pinnedSessions} />
             ) : null}
             <extensions.SidebarSection />
-            {projects?.active ? <ProjectsList groups={visibleWorkspaceGroups} projects={projects} create={props.onOpenCreateWorkspace} /> : (
+            {projects?.active ? <ProjectsList groups={visibleWorkspaceGroups} projects={projects} create={props.onOpenCreateWorkspace} connect={props.onConnectFolder} /> : (
             <div className={cn("group/workspaces-header flex h-6 shrink-0 items-center mt-4", SIDEBAR_SECTION_LANE)}>
               <SidebarViewSwitch
                 view={feedView ? "feed" : "workspaces"}
@@ -1023,10 +1024,11 @@ function ProjectsOffer({ projects }: { projects: ChatProjects }) {
   );
 }
 
-function ProjectsList({ groups, projects, create }: {
+function ProjectsList({ groups, projects, create, connect }: {
   groups: WorkspaceSessionGroup[];
   projects: ChatProjects;
   create: () => void;
+  connect?: () => void;
 }) {
   const states = useSessionManagementStore(state => state.groupsByWorkspace);
   const [search, setSearch] = React.useState(false);
@@ -1035,16 +1037,29 @@ function ProjectsList({ groups, projects, create }: {
   const folders = groups.filter(group => group.workspace.id !== projects.homeId);
   const chatGroups = home ? states[home.workspace.id]?.groups ?? [] : [];
   const matches = (name: string) => !search || name.toLowerCase().includes(query.trim().toLowerCase());
-  const items = [
-    ...folders.filter(group => matches(workspaceLabel(group.workspace))).map(group => (
-      <ProjectItem key={group.workspace.id} workspace={group.workspace} />
-    )),
-    ...(home ? chatGroups.filter(group => matches(group.label)).map(group => (
-      <ProjectItem key={group.id} workspace={home.workspace} group={group} />
-    )) : []),
-  ];
+  const items = home ? chatGroups.filter(group => matches(group.label)).map(group => (
+    <ProjectItem key={group.id} workspace={home.workspace} group={group} />
+  )) : [];
   return <>
     <SidebarGroup data-projects className="pb-0 pt-4">
+      {(folders.length > 0 || connect) && <Collapsible className="group/folders mb-3">
+        <div className="flex h-7 items-center pe-2 ps-3">
+          <CollapsibleTrigger className={cn(SIDEBAR_SECTION_LABEL, "flex items-center gap-1 hover:text-foreground")}>
+            {t("projects.by_folder")}
+            <ChevronRight className="size-3.5 transition-transform group-data-open/folders:rotate-90" />
+          </CollapsibleTrigger>
+          {connect && <button type="button" className={cn("ms-auto", SIDEBAR_HEADER_ICON_BUTTON)} onClick={connect}
+            aria-label={t("projects.folder")} title={t("projects.folder")}><Plus className="size-3.5" /></button>}
+        </div>
+        <CollapsibleContent>
+          <SidebarMenu>
+            {folders.map(({ workspace }) => <ProjectItem key={workspace.id} workspace={workspace} />)}
+            {!folders.length && connect && <SidebarMenuItem>
+              <SidebarMenuButton onClick={connect} className="ps-3 text-muted-foreground"><Folder />{t("projects.folder")}</SidebarMenuButton>
+            </SidebarMenuItem>}
+          </SidebarMenu>
+        </CollapsibleContent>
+      </Collapsible>}
       <div className="flex h-6 items-center pe-2 ps-3">
         <button className={cn(SIDEBAR_SECTION_LABEL, "hover:text-foreground")} aria-expanded={search}
           onClick={() => { setSearch(!search); setQuery(""); }}>{t("projects.title")}</button>
@@ -1056,7 +1071,7 @@ function ProjectsList({ groups, projects, create }: {
         placeholder={t("projects.find")} aria-label={t("projects.find")} />}
       <SidebarMenu>
         {items}
-        {!items.length && home && <SidebarMenuItem>
+        {!items.length && home && !query && <SidebarMenuItem>
           <SidebarMenuButton onClick={create} className="ps-3 text-muted-foreground"><Plus />{t("projects.new_project")}</SidebarMenuButton>
         </SidebarMenuItem>}
       </SidebarMenu>
@@ -1080,8 +1095,8 @@ function ProjectItem({ workspace, group }: { workspace: WorkspaceSessionGroup["w
   const draft = useNewSessionDraft(workspace.id, group?.id);
   const selected = ctx.selectedWorkspaceId === workspace.id && !ctx.selectedSessionId
     && (new URLSearchParams(location.search).get("draftGroup") || undefined) === group?.id;
-  return <SidebarMenuItem className={cn("group/separator flex items-center rounded-md pe-2 hover:bg-sidebar-accent", selected && "bg-sidebar-accent")}>
-    <SidebarMenuButton className="min-w-0 flex-1 ps-3 text-[13px] hover:bg-transparent data-active:bg-transparent" isActive={selected}
+  return <SidebarMenuItem className={cn("group/separator flex items-center rounded-md pe-2 hover:bg-black/5 focus-within:bg-black/5 has-data-popup-open:bg-black/5 dark:hover:bg-white/10 dark:focus-within:bg-white/10 dark:has-data-popup-open:bg-white/10", selected && "bg-black/5 dark:bg-white/10")}>
+    <SidebarMenuButton className="min-w-0 flex-1 ps-3 text-[13px] bg-transparent!" isActive={selected}
       title={group ? label : workspace.path} onClick={() => ctx.onCreateTaskInWorkspace(workspace.id, group?.id)}>
       {group ? <Layers className="size-4 text-muted-foreground" /> : <Folder className="size-4 text-muted-foreground" />}
       <span className="min-w-0 flex-1 truncate">{label}</span>
@@ -1089,7 +1104,7 @@ function ProjectItem({ workspace, group }: { workspace: WorkspaceSessionGroup["w
     </SidebarMenuButton>
     {group ? <SessionGroupActions workspaceId={workspace.id} group={group} groups={state?.groups ?? []}
       count={Object.values(state?.assignments ?? {}).filter(id => id === group.id).length} />
-      : <WorkspaceActionsMenu workspace={workspace} className="text-muted-foreground opacity-0 group-hover/separator:opacity-100 group-focus-within/separator:opacity-100 data-popup-open:opacity-100 pointer-coarse:opacity-100" />}
+      : <WorkspaceActionsMenu workspace={workspace} className="bg-transparent! text-muted-foreground opacity-0 group-hover/separator:opacity-100 group-focus-within/separator:opacity-100 data-popup-open:opacity-100 pointer-coarse:opacity-100" />}
   </SidebarMenuItem>;
 }
 
@@ -1296,7 +1311,7 @@ function useFeedSubtitle() {
     const workspace = workspaceLabel(group.workspace);
     const state = groupsByWorkspace[group.workspace.id];
     const groupId = state?.assignments[session.id];
-    if (projects) return projectLabel(group.workspace.id, group.workspace.chatHome ? group.workspace.id : undefined, workspace, state, groupId);
+    if (projects) return "";
     const groupLabel = groupId ? state?.groups.find((candidate) => candidate.id === groupId)?.label : undefined;
     return groupLabel ? `${workspace} · ${groupLabel}` : workspace;
   }, [groupsByWorkspace, projects]);
@@ -1982,7 +1997,7 @@ function SessionGroupActions({ group, groups, workspaceId, count }: {
               ref={actionsTrigger}
               variant="ghost"
               size="icon-xs"
-              className="absolute inset-0 size-5 rounded text-muted-foreground opacity-0 hover:bg-sidebar-accent focus-visible:opacity-100 data-popup-open:opacity-100 group-hover/separator:opacity-100 group-focus-within/separator:opacity-100 pointer-coarse:opacity-100"
+              className={cn("absolute inset-0 size-5 rounded text-muted-foreground opacity-0 hover:bg-sidebar-accent focus-visible:opacity-100 data-popup-open:opacity-100 group-hover/separator:opacity-100 group-focus-within/separator:opacity-100 pointer-coarse:opacity-100", ctx.projects && "bg-transparent!")}
               aria-label={(ctx.projects ? t("projects.actions") : t("session_management.group_actions")) + ": " + group.label}
             >
               <MoreHorizontal aria-hidden="true" className="size-3.5" />
@@ -2421,7 +2436,7 @@ function SideChatDisclosureButton({ sessionId, count, expanded, feed, compact, o
         "absolute z-10 gap-0.5 rounded-full border-0 px-0 text-muted-foreground transition-colors duration-150 ease-out hover:bg-sidebar-accent hover:text-sidebar-foreground motion-reduce:transition-none",
         SIDE_CHAT_DISCLOSURE_WIDTH,
         compact ? "end-3 top-1/2 h-5 -translate-y-1/2" : feed ? feedTitleLinePlacement : workspacesPlacementBeforeMetadata,
-        projects && feed && "end-1 h-6 w-6",
+        projects && feed && "end-1 h-6 w-9",
         projects && feed && !compact && "top-1",
       )}
       aria-expanded={expanded}
@@ -2688,7 +2703,7 @@ export function SessionMenuItem({
   const disclosureStyle: (React.CSSProperties & { "--session-metadata-width": string }) | undefined = hasSideChats ? {
     "--session-metadata-width": ctx.sessionNumberShortcutOs === "macos" ? "2rem" : "2.75rem",
   } : undefined;
-  const disclosureSpace = hasSideChats ? <span aria-hidden="true" className={cn(ctx.projects && feedRow ? "w-6" : SIDE_CHAT_DISCLOSURE_WIDTH, "shrink-0")} /> : null;
+  const disclosureSpace = hasSideChats ? <span aria-hidden="true" className={cn(SIDE_CHAT_DISCLOSURE_WIDTH, "shrink-0")} /> : null;
   const waitingKind = isNeedsAttentionSessionStatus(sessionActivityStatus) ? ctx.sessionAttentionKindById?.[session.id] : undefined;
   const decisionLabel = !feedRow || !isNeedsAttentionSessionStatus(sessionActivityStatus) ? null
     : waitingKind === "permission" ? t("common.permission")
@@ -2722,7 +2737,7 @@ export function SessionMenuItem({
       isPinned={isPinned}
       isArchived={isArchived}
       className={feedRow
-        ? cn("absolute bottom-1 end-3 z-10", compact && "bottom-1.5", compact && hasSideChats && "end-8", shortcutDigit !== undefined && "invisible data-popup-open:visible focus-visible:visible")
+        ? cn("absolute bottom-1 end-3 z-10", compact && "bottom-1.5", compact && hasSideChats && "end-11", shortcutDigit !== undefined && "invisible data-popup-open:visible focus-visible:visible")
         : cn("absolute end-2.5 top-1/2 z-10 -translate-y-1/2", shortcutDigit !== undefined && "invisible data-popup-open:visible focus-visible:visible")}
     />
   );
@@ -2828,7 +2843,7 @@ export function SessionMenuItem({
               feed={Boolean(feedRow)} compact={compact} onToggle={() => disclosure.toggle(workspaceId, session.id)} />
           ) : null}
           {feedRow ? <FeedArchiveButton sessionId={session.id} workspaceId={workspaceId} isArchived={isArchived} hidden={shortcutDigit !== undefined}
-            className={cn(compact && "bottom-1.5", compact && hasSideChats && "end-[54px]")} /> : null}
+            className={cn(compact && "bottom-1.5", compact && hasSideChats && "end-[66px]")} /> : null}
           {menu}
         </div>
       </SessionContextMenu>
