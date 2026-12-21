@@ -1,0 +1,43 @@
+name: Windows local sandbox
+
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - .github/workflows/windows-local-sandbox.yml
+      - apps/server/src/*sandbox*.ts
+      - apps/server/src/managed-desktop-policy.ts
+      - apps/server/src/computers/picker.ts
+      - apps/server/src/computers/service.ts
+      - apps/server/src/opencode-plugins/openwork-sandbox-v2.ts
+      - apps/server/test/windows-local-sandbox.test.ts
+      - apps/server/package.json
+      - packages/sandbox/**
+      - packages/sandbox-microsandbox/**
+      - packages/features/src/flags/windows-local-sandbox.ts
+      - package.json
+      - pnpm-lock.yaml
+      - pnpm-workspace.yaml
+
+permissions:
+  contents: read
+
+jobs:
+  windows-sandbox:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - run: pnpm --filter openwork-server... install --frozen-lockfile --ignore-scripts
+      - name: Check Windows path boundaries and Force policy without a hypervisor
+        working-directory: apps/server
+        run: node --conditions=development --import tsx --test test/windows-local-sandbox.test.ts
+      - name: Check the local provider contract
+        working-directory: packages/sandbox-microsandbox
+        run: node --conditions=development --import tsx --test src/provider.test.ts

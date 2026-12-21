@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { resolve } from "node:path"
 import { test } from "node:test"
 import { isSandboxError, type SandboxErrorCode, type SandboxProvider, type SandboxSpec } from "@openwork/sandbox"
 import { sandboxBlockConformanceCases, sandboxProviderConformanceCases } from "@openwork/sandbox/testing"
@@ -122,7 +123,7 @@ test("every sandbox gets the provider's mounts and network, and nothing a spec a
   const options: MicrosandboxProviderOptions = {
     image: "alpine",
     network: { egress: "allow-list", domains: ["registry.npmjs.org"] },
-    mounts: [{ hostPath: "/Users/someone/project", guestPath: "/workspace", access: "ro" }],
+    mounts: [{ hostPath: resolve("project"), guestPath: "/workspace", access: "ro" }],
   }
   const { provider, guests } = providerWith(options)
   await provider.create(spec("configured", { env: { CI: "1" }, resources: { cpu: 2, memoryGb: 1.5, diskGb: 4 }, lifecycle: { autoStopMinutes: 10, autoDeleteMinutes: -1 } }), opts)
