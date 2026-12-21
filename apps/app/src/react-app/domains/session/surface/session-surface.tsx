@@ -1761,6 +1761,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
         return { outcome: "blocked", reason: "auto-access", wall };
       }
       if (isPromptAdmissionUnknown(nextError)) {
+        turn?.reject(nextError);
         dispatchQueuedDrain(props.sessionId, { type: "send_unknown", itemId, messageID: messageId, at: Date.now(), deferred: Boolean(nextDraft.command) });
         if (activeSessionOwnerRef.current === sessionOwner) setAwaitingAssistantBaseline(null);
         const failure = promptAdmissionFailure(nextError);

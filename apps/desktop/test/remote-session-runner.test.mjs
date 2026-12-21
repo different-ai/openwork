@@ -55,6 +55,37 @@ async function until(check, message) {
   }
 }
 
+test("a claimed Desktop schedule reports runtime and completion status independently", async t => {
+  const lifecycle = []
+  let claimed = false
+  let completions = 0
+  const assignment = { runId: "schedule-fixture", attempt: 1, instructions: "private instructions" }
+  const runner = createDesktopAutomationRunner({
+    getLocalRuntime: () => null,
+    onRunLifecycle: event => lifecycle.push(event),
+    fetchImpl: async (input, init) => {
+      const path = new URL(input).pathname
+      if (path === "/v1/automation-runner/work") return json({ items: claimed ? [] : [{ runId: assignment.runId }] })
+      if (path.endsWith("/claim")) { claimed = true; return json({ assignment }) }
+      if (path.endsWith("/complete")) {
+        completions += 1
+        assert.equal(JSON.parse(init.body).status, "failed")
+        return json({ error: "private delivery failure" }, 503)
+      }
+      if (path.endsWith(`/${assignment.runId}/events`)) return json({})
+      return json({}, 404)
+    },
+  })
+  t.after(() => runner.stop())
+  runner.configure({ baseUrl: den, runnerId: account.runnerId, token })
+  await until(() => lifecycle.some(event => event.phase === "finished"), "finish lifecycle")
+  assert.equal(completions, 2)
+  assert.deepEqual(lifecycle, [
+    { phase: "started" },
+    { phase: "finished", outcome: "failed", failureCategory: "runner", delivered: false },
+  ])
+})
+
 async function journalFixture(t, ids = ["retired"]) {
   const root = await mkdtemp(join(tmpdir(), "openwork-session-runner-test-"))
   const runners = []

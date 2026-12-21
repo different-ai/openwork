@@ -95,9 +95,12 @@ export function sendSessionCommand(baseUrl: string, client: Client, parameters: 
       throw new PromptAdmissionUnknownError({ cause, messageID });
     });
     if (result.error) {
-      if ((result.response.status >= 400 && result.response.status < 500)
-        || result.response.status === 501) unwrap(result);
-      throw new PromptAdmissionUnknownError({ cause: result.error, messageID });
+      const status = result.response.status;
+      if ((status >= 400 && status < 500 && status !== 408) || status === 501) {
+        try { unwrap(result); }
+        catch (error) { throw error instanceof Error ? Object.assign(error, { status }) : error; }
+      }
+      throw new PromptAdmissionUnknownError({ cause: result.error, messageID, timedOut: status === 408 || status === 504 });
     }
     return result;
   }, messageID, true);

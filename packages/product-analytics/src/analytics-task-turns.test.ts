@@ -75,7 +75,7 @@ test("a bare failure racing admission is emitted only if the request was accepte
   const { tracker, events } = fixture();
   const first = tracker.start("session", "first", "composer", model, {});
   tracker.fail("session", () => ({ reason: "rate_limited" }), { aborted: false });
-  tracker.reject(first, { reason: "rate_limited" });
+  tracker.reject(first, "explicit_rejection", { reason: "rate_limited", reason_source: "http_status" });
   assert.equal(events.length, 2);
   const second = tracker.start("session", "second", "composer", model, {});
   tracker.fail("session", () => ({ reason: "rate_limited" }), { aborted: false });
@@ -100,6 +100,25 @@ test("a confirmed admission rejection and a late stream event cannot emit two te
   assert.deepEqual(events.map(({ event }) => event), ["task_message_sent", "task_send_failed"]);
   assert.equal(events[1]?.properties.turn_id, turn);
   assert.equal(events[1]?.properties.reason, "rate_limited");
+  assert.equal(events[1]?.properties.failure_stage, "confirmed_non_admission");
+  assert.equal(events[1]?.properties.admission_verified_absent, true);
+});
+
+test("an admission deadline is a failure only after absence is verified", () => {
+  const { tracker, events } = fixture();
+  const accepted = tracker.start("session", "accepted", "composer", model, {});
+  tracker.admissionUnknown(accepted, true);
+  tracker.user("session", "accepted");
+  tracker.notAdmitted("session", "accepted");
+  const absent = tracker.start("session", "absent", "composer", model, {});
+  tracker.admissionUnknown(absent, true);
+  assert.equal(events.filter(({ event }) => event === "task_send_failed").length, 0);
+  tracker.notAdmitted("session", "absent");
+  assert.deepEqual(events.filter(({ event }) => event === "task_send_failed")
+    .map(({ properties: { reason, reason_source, failure_stage, admission_verified_absent } }) =>
+      ({ reason, reason_source, failure_stage, admission_verified_absent })), [
+    { reason: "send_timeout", reason_source: "deadline", failure_stage: "timeout", admission_verified_absent: true },
+  ]);
 });
 
 test("an abort arriving before Stop confirmation terminates only once and is not an error", () => {
@@ -139,7 +158,7 @@ test("recovery emits each open submission once, even without acceptance, and sto
   const f = fixture();
   const open = f.tracker.start("private-session", "private-engine-message", "queue", model, { text_length: 80 });
   const rejected = f.tracker.start("private-session", "not admitted", "queue", model, {});
-  f.tracker.reject(rejected, { reason: "unknown" });
+  f.tracker.reject(rejected, "unknown", { reason: "unknown" });
   f.tracker.accept(open);
   const pending = f.tracker.start("private-session", "waiting for acceptance", "queue", model, {});
   const completed = f.tracker.start("private-session", "completed message", "queue", model, {});
