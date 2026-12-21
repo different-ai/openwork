@@ -2,7 +2,6 @@
 // On a merge conflict here, keep either side and run `pnpm features:sync`.
 export { default as adminComputerSetup } from "@openwork/features/flags/admin-computer-setup"
 export { default as adminComputerStop } from "@openwork/features/flags/admin-computer-stop"
-export { default as administratorRecovery } from "@openwork/features/flags/administrator-recovery"
 export { default as agentSlackDm } from "@openwork/features/flags/agent-slack-dm"
 export { default as artifactWindows } from "@openwork/features/flags/artifact-windows"
 export { default as artifactsCli } from "@openwork/features/flags/artifacts-cli"

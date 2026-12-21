@@ -82,23 +82,6 @@ config:
     # Required when URL is set. Use a separate existing Secret in this release namespace.
     apiKeySecret: ""
     apiKeyKey: DEN_SANDBOX_LINK_API_KEY
-  administratorRecovery:
-    # Processed only with config.features.administratorRecovery on. Flag off is a
-    # silent recovery no-op; normal database upgrades remain unchanged.
-    # Flag on defaults to read-only check. Use apply only for the chosen team;
-    # the normal application/database upgrade must already have completed.
-    mode: check
-    # Optional active roster count. Mismatch refuses before any recovery writes.
-    # Count does not detect a same-size swap; exact roster binding is still pending.
-    expectedMembers: null
-    # Organization ID or exact slug. May be empty only when exactly one org exists.
-    organization: ""
-    # Existing designated non-SCIM Admin team ID or exact name. Check prints its ID;
-    # pin that ID for apply, because names can be renamed. No roster fingerprint yet.
-    team: ""
-    # Alternative batch/legacy form: organization ID or slug -> team ID or exact name.
-    # Use this map OR organization/team above, never both. Apply needs the feature on.
-    teams: {}
   tenancy:
     mode: single_org
     singleOrgName: OpenWork
@@ -502,12 +485,7 @@ migrations:
   # lack the database name needed for the committed-migration phase).
   enabled: true
   hook: true
-  # Recovery uses this normal policy in both Secret modes; no retention override.
-  # Capture the result DURING the upgrade in a second terminal as the Job appears:
-  # kubectl --namespace my-openwork get jobs -w
-  # kubectl --namespace my-openwork logs -f job/<name-ending-in-migrate> > recovery.log
-  # Keep recovery.log privately. With this default policy, a refused/failed Job
-  # stays available with its log until the next upgrade.
+  # Default cleanup: replace a failed Job on retry; delete after success.
   hookDeletePolicy: before-hook-creation,hook-succeeded
   writersStoppedFor0097: false
   # Acknowledge an external write fence for the supplementary text repair only.

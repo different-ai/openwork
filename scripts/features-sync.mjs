@@ -303,7 +303,7 @@ function httpRouteSchema() {
 function renderSchema(full) {
   const lockValue = { enum: ["", "true", "false", true, false] }
   const httpRoute = httpRouteSchema()
-  const constraints = "Constrains config.auth.scimRateLimitMax, config.deployment, config.features, config.administratorRecovery, inference.ingress, httpRoute, inference.httpRoute and workbot.httpRoute."
+  const constraints = "Constrains config.auth.scimRateLimitMax, config.deployment, config.features, inference.ingress, httpRoute, inference.httpRoute and workbot.httpRoute."
   const schema = {
     $schema: "http://json-schema.org/draft-07/schema#",
     $comment: full
@@ -348,17 +348,6 @@ function renderSchema(full) {
       config: {
         type: "object",
         properties: {
-          administratorRecovery: {
-            type: "object",
-            additionalProperties: false,
-            properties: {
-              mode: { type: "string", enum: ["check", "apply"], default: "check", description: "Only processed with the recovery feature on. Check is read-only; apply grants access." },
-              expectedMembers: { type: ["integer", "null"], minimum: 0, default: null, description: "Optional active team roster count; mismatch refuses without recovery writes." },
-              organization: { type: "string", default: "", description: "Organization ID or exact slug; optional only for one organization." },
-              team: { type: "string", default: "", description: "Designated non-SCIM Admin team ID or exact name." },
-              teams: { type: "object", additionalProperties: { type: "string", minLength: 1 }, default: {}, description: "Alternative organization ID or slug to team ID or name map." },
-            },
-          },
           auth: {
             type: "object",
             properties: {
@@ -410,21 +399,10 @@ function renderSchema(full) {
   return `${JSON.stringify(schema, null, 2)}\n`
 }
 
-// Features declared before internal docs were required. This list only
-// shrinks: write the doc, set `docs`, and remove the key here.
-const FEATURES_WITHOUT_DOCS = new Set([
-  "administratorRecovery",
-])
-
 /** The internal doc exists under docs/ (not the published packages/docs) and its images resolve. */
 function featureDocsProblems(key, docs) {
   if (docs === undefined) {
-    return FEATURES_WITHOUT_DOCS.has(key)
-      ? []
-      : [`Feature "${key}" needs docs: an internal doc such as docs/features/${key}/README.md that explains it, with a screenshot next to it if it is visual (see .opencode/skills/add-a-feature).`]
-  }
-  if (FEATURES_WITHOUT_DOCS.has(key)) {
-    return [`Feature "${key}" has docs now: remove it from FEATURES_WITHOUT_DOCS in scripts/features-sync.mjs.`]
+    return [`Feature "${key}" needs docs: an internal doc such as docs/features/${key}/README.md that explains it, with a screenshot next to it if it is visual (see .opencode/skills/add-a-feature).`]
   }
   if (typeof docs !== "string" || !/^docs\/.+\.md$/.test(docs) || docs.includes("..")) {
     return [`Feature "${key}" docs must be a Markdown file under docs/ (internal docs, not packages/docs), got ${JSON.stringify(docs)}.`]

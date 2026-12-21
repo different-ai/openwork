@@ -116,6 +116,7 @@ export const RETIRED_FEATURE_KEYS = [
   "artifactStorage", "landingAdConsent", "landingDownloadLinkEmail", "mcpLibrary",
   "desktopEarlyComposer", "resumeDesktopSession", "smartRouterModelOrder",
   "onboardingEmails", "poppyDiscovery", "toolPermissions", "usageAlertEmails",
+  "administratorRecovery",
 ] as const
 
 export function isFeatureKey(value: string): value is FeatureKey {

@@ -56,7 +56,7 @@ test("resumable Helm and Cloud migrations on disposable native MySQL", { skip: !
     const url = new URL(fixtureUrl!)
     url.pathname = `/${name}`
     const env = { ...process.env, DATABASE_URL: url.href, DEN_DB_ENCRYPTION_KEY: "disposable-migration-test-key-1234567890",
-      DEN_ADMINISTRATOR_RECOVERY_MODE: "", DEN_DB_0097_WRITERS_STOPPED: "", DEN_DB_UTF8MB4_WRITERS_STOPPED: "", DEN_DB_UTF8MB4_DECODE_FOLDED: "" }
+      DEN_DB_0097_WRITERS_STOPPED: "", DEN_DB_UTF8MB4_WRITERS_STOPPED: "", DEN_DB_UTF8MB4_DECODE_FOLDED: "" }
     const db: Executor = { query: async (sql, args = []) => {
       const connection = conn ?? await connect()
       try {
