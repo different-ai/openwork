@@ -38,6 +38,7 @@ const OPEN_ENDED_CHECK_MS = 6 * 60 * 60_000
 const FEATURE_OFF_CHECK_MS = 10 * 60_000
 const FULL_QUEUE_RETRY_MS = 60_000
 const ENDED_RETRY_MS = 5 * 60_000
+const ACCESS_LOST_CHECK_MS = 5 * 60_000
 const MORE_EVENTS_MS = 1000
 const MAX_RETRY_MS = 60 * 60_000
 const FAILURES_BEFORE_ATTENTION = 3
@@ -133,7 +134,7 @@ function ownerOf(listener: WatchedListener): Owner {
 }
 
 async function subscribeRemote(listener: WatchedListener, watch: ListenerWatch, connection: ExternalMcpConnectionRow) {
-  const held = watch.remote_id !== null && (watch.remote_expires_at === null || watch.remote_expires_at.getTime() > Date.now())
+  const held = watch.attention !== "connection_unavailable" && watch.remote_id !== null && (watch.remote_expires_at === null || watch.remote_expires_at.getTime() > Date.now())
   const first = watch.interval_ms === null
   const result = subscribedSchema.parse(await send(connection, ownerOf(listener), "events/subscribe", {
     name: listener.event_name, arguments: JSON.parse(watch.arguments), delivery: { mode: "webhook", url: receiverUrl(watch.receiver_id), secret: watch.secret },
@@ -265,15 +266,16 @@ export async function sourceUsable(listener: WatchedListener, watch: ListenerWat
     return true
   } catch (error) {
     if (!(error instanceof ListenerSourceError)) throw error
-    await changeWatch(watch.listener_id, { attention: error.attention })
+    if (watch.attention !== error.attention) await changeWatch(watch.listener_id, { attention: error.attention, next_check_at: later(ACCESS_LOST_CHECK_MS) })
     return false
   }
 }
 
 export async function receiveEvent({ listener, watch }: ListenerReceiver, event: McpEvent) {
   const outcome = await acceptEvent(listener, event)
-  if (event.cursor !== undefined || outcome === "too_large") {
-    await changeWatch(watch.listener_id, { ...(event.cursor === undefined ? {} : { cursor: event.cursor }), ...(outcome === "too_large" ? { missed_events: true } : {}) })
+  const cursor = watch.attention === "connection_unavailable" ? undefined : event.cursor
+  if (cursor !== undefined || outcome === "too_large") {
+    await changeWatch(watch.listener_id, { ...(cursor === undefined ? {} : { cursor }), ...(outcome === "too_large" ? { missed_events: true } : {}) })
   }
 }
 

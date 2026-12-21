@@ -135,6 +135,7 @@ async function checkNow(id: string) {
   await db.update(ListenerWatchTable).set({ next_check_at: new Date(Date.now() - 1000) }).where(eq(ListenerWatchTable.listener_id, listenerKey(id)))
   return (await Promise.all([checkDueWatch(), checkDueWatch()])).filter(Boolean).length
 }
+const access = (memberIds: string[]) => asDana("PUT", `/v1/mcp-connections/${connectionId}/access`, { access: { orgWide: false, memberIds, teamIds: [] } })
 async function drain() { for (let i = 0; i < 20 && await dispatchListenerDelivery(); i++) {} }
 async function until<T>(get: () => Promise<T>, ready: (value: T) => boolean): Promise<T> {
   for (let attempt = 0; attempt < 120; attempt++) {
@@ -222,7 +223,6 @@ test("an app that stops answering, skips events or takes access away is reported
   assert.equal(field(list(field(back.body, "listeners"))[0], "source", "attention"), null)
   assert.equal(field(list(field(back.body, "listeners"))[0], "source", "missedEvents"), true)
 
-  const access = (memberIds: string[]) => asDana("PUT", `/v1/mcp-connections/${connectionId}/access`, { access: { orgWide: false, memberIds, teamIds: [] } })
   assert.equal((await access([sam.memberId])).status, 200)
   feed.push({ eventId: "no-access", data: { title: "Private", priority: "high" } })
   const before = polls.length
@@ -271,6 +271,55 @@ test("a subscription is renewed before it ends, and taken up again after it was 
   assert.equal(subscribes.at(-1)?.cursor, "at-b2")
   assert.equal((await watchOf(webhookId)).attention, null)
   assert.equal((await callback(build("b3"))).status, 202)
+  await drain()
+})
+
+test("events refused while the owner has no access are asked for again, or reported as missed", async () => {
+  assert.equal((await callback({ ...build("b4"), cursor: "at-b4" })).status, 202)
+  assert.equal((await access([sam.memberId])).status, 200)
+  assert.equal((await callback({ ...build("b5"), cursor: "at-b5" })).status, 410)
+  const lost = await watchOf(webhookId)
+  assert.equal(lost.attention, "connection_unavailable")
+  assert.ok(lost.next_check_at && lost.next_check_at.getTime() <= Date.now() + 5 * 60_000, "it looks again soon, not at the next renewal")
+  assert.equal((await callback({ ...build("b5"), cursor: "at-b5" })).status, 410)
+  assert.equal((await watchOf(webhookId)).next_check_at?.getTime(), lost.next_check_at.getTime(), "more refused events do not put that off")
+
+  assert.equal((await access([dana.memberId])).status, 200)
+  assert.equal((await callback({ ...build("b6"), cursor: "at-b6" })).status, 202)
+  await db.update(ListenerWatchTable).set({ missed_events: false }).where(eq(ListenerWatchTable.listener_id, listenerKey(webhookId)))
+  await checkNow(webhookId)
+  assert.equal(subscribes.at(-1)?.cursor, "at-b4", "it continues from before the refused event")
+  const back = await watchOf(webhookId)
+  assert.equal(back.attention, null)
+  assert.equal(back.missed_events, false)
+
+  assert.equal((await access([sam.memberId])).status, 200)
+  assert.equal((await callback(build("b7"))).status, 410)
+  assert.equal((await access([dana.memberId])).status, 200)
+  await checkNow(webhookId)
+  assert.equal(subscribes.at(-1)?.cursor, null)
+  assert.equal((await watchOf(webhookId)).missed_events, true, "without a position the gap is reported")
+  await drain()
+})
+
+test("one listener stores at most 120 events a minute, and the rest are kept by the app", async () => {
+  const { createDenTypeId } = await import("@openwork-ee/utils/typeid")
+  for (const id of [webhookId, polledId]) {
+    const [sample] = await deliveries(id)
+    assert.ok(sample)
+    await db.insert(ListenerDeliveryTable).values(Array.from({ length: 120 }, (_, index) => ({ ...sample, id: createDenTypeId("listenerDelivery"), dedupe_key: `minute-${index}`, run_key: `minute-${id}-${index}`, run_id: null, status: "delivered", created_at: new Date() })))
+  }
+  const position = (await watchOf(polledId)).cursor
+  feed.push({ eventId: "over-limit", data: { title: "Busy app", priority: "high" } })
+  await checkNow(polledId)
+  assert.equal((await watchOf(polledId)).cursor, position)
+  assert.equal((await callback(build("b1"))).status, 202, "a repeated event is still acknowledged")
+  assert.equal((await callback(build("b8"))).status, 503)
+
+  await db.update(ListenerDeliveryTable).set({ created_at: new Date(Date.now() - 61_000) })
+  await checkNow(polledId)
+  assert.notEqual((await watchOf(polledId)).cursor, position)
+  assert.equal((await callback(build("b8"))).status, 202)
   await drain()
 })
 

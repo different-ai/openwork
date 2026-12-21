@@ -6,6 +6,7 @@ import { verifyWebhook } from "../mcp-events/protocol.js"
 
 export const LISTENER_MAX_BODY_BYTES = 256 * 1024
 export const LISTENER_MAX_EVENT_CHARS = 80_000
+export const LISTENER_MAX_EVENTS_PER_MINUTE = 120
 export const LISTENER_MAX_PER_MEMBER = 25
 export const LISTENER_MAX_FILTER_CLAUSES = 8
 export const LISTENER_SIGNATURE_TOLERANCE_MS = 300_000

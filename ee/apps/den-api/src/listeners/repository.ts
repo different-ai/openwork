@@ -1,11 +1,11 @@
-import { and, asc, desc, eq, getTableColumns, inArray, isNull, lt, lte, sql } from "@openwork-ee/den-db/drizzle"
+import { and, asc, desc, eq, getTableColumns, gt, inArray, isNull, lt, lte, sql } from "@openwork-ee/den-db/drizzle"
 import { AutomationRunTable, ListenerDeliveryTable as Delivery, ListenerTable as Listener, ListenerWatchTable as Watch, MemberTable, type ListenerFilterClause } from "@openwork-ee/den-db/schema"
 import { createDenTypeId, isDenTypeId, type DenTypeId } from "@openwork-ee/utils/typeid"
 import { automationOccurrenceIdentity } from "@openwork/automations"
 import { db } from "../db.js"
 import { organizationFeatureEnabled } from "../features.js"
 import type { NewListenerWatch } from "./watches.js"
-import { LISTENER_MAX_PER_MEMBER, listenerDedupeKey, type ListenerEvent, type ListenerProvider } from "./protocol.js"
+import { LISTENER_MAX_EVENTS_PER_MINUTE, LISTENER_MAX_PER_MEMBER, listenerDedupeKey, type ListenerEvent, type ListenerProvider } from "./protocol.js"
 import { WATCH_LEASE_MS } from "./watch-repository.js"
 
 type OrganizationId = DenTypeId<"organization">
@@ -118,6 +118,9 @@ export async function acceptDelivery(listener: ListenerRow, event: ListenerEvent
       const [waiting] = await tx.select({ count: sql<number>`count(*)` }).from(Delivery)
         .where(and(eq(Delivery.listener_id, listener.id), eq(Delivery.status, "pending")))
       if (Number(waiting?.count) >= LISTENER_MAX_WAITING_DELIVERIES) return "busy" as const
+      const [recent] = await tx.select({ count: sql<number>`count(*)` }).from(Delivery)
+        .where(and(eq(Delivery.listener_id, listener.id), gt(Delivery.created_at, new Date(Date.now() - 60_000))))
+      if (Number(recent?.count) >= LISTENER_MAX_EVENTS_PER_MINUTE) return "busy" as const
       await tx.insert(Delivery).values({
         id, listener_id: listener.id, organization_id: listener.organization_id, dedupe_key: dedupeKey,
         event_name: event.name.slice(0, 160), payload, status: "pending", run_key: runKey,

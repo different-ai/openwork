@@ -175,7 +175,7 @@ export function buildInputPatterns(target, options = {}) {
       "packaging/docker/docker-compose.web-local.yml", "packaging/docker/docker-compose.ci-mysql.yml",
       "examples/declarative-org/sandbox-link.config.json",
       "packages/docs/self-host/export-import-configuration.mdx",
-      ...closure("openwork-server"),
+      ...closure("openwork-server", "@openwork/cli"),
       ".spectral.yaml", ".spectral-baseline.json", "scripts/api-lint.mjs",
       CI_WORKFLOW, ".github/workflows/quick-check.yml", ".github/scripts/classify-ci-changes.mjs", ".github/actions/setup-tests/**",
     ]; break;

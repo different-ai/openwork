@@ -57,9 +57,10 @@ With `mcp:<connected-app>/<event>` OpenWork asks the app's MCP server for its ev
 
 - When the app can send events, OpenWork subscribes and renews before the subscription ends. When it cannot, or cannot reach OpenWork, OpenWork checks it every one to five minutes. There is no end date.
 - Only events after the listener was created count. OpenWork moves its position forward only after the events are stored, so a full queue or a restart loses nothing, and an event read twice starts one run.
-- The owner's access to the connection is checked before each check, for each event received and again before a run starts. Without access nothing is read and nothing runs.
+- The owner's access to the connection is checked before each check, for each event received and again before a run starts. Without access nothing is read and nothing runs. When access returns, OpenWork subscribes again from its last position so the app can send what was refused.
+- At most 120 events are stored a minute for each listener. The rest wait at the app and are read or sent again.
 - `listeners list` shows `needs attention` when the owner lost access (`connection_unavailable`), the app failed three times in a row (`source_failed`), or it ended the subscription (`ended_by_source`). OpenWork keeps trying, at most an hour apart, and the message clears by itself.
-- `missedEvents` is set when the app says it skipped events, or sent one OpenWork could not keep. It stays set until the listener is created again.
+- `missedEvents` is set when the app says it skipped events, sent one OpenWork could not keep, or gave no position to continue from after the owner lost access. It stays set until the listener is created again.
 
 ### What the address answers
 

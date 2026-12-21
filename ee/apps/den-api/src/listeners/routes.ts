@@ -12,6 +12,7 @@ import { checkRateLimit } from "../utils/rate-limit.js"
 import {
   LISTENER_MAX_BODY_BYTES,
   LISTENER_MAX_EVENT_CHARS,
+  LISTENER_MAX_EVENTS_PER_MINUTE,
   listenerEventMatches,
   listenerEventNameSchema,
   listenerFilterMatches,
@@ -29,7 +30,6 @@ import { findReceiver, receiveControl, receiveEvent, receiverOpen } from "./watc
 
 const base = "/v1/listeners"
 const OFF = "Listeners are not turned on for this organization."
-const EVENTS_PER_MINUTE = 120
 
 const errorSchema = z.object({ error: z.string(), message: z.string() })
 const idParamsSchema = z.object({ id: z.string().min(1).max(160) })
@@ -127,7 +127,7 @@ export function registerListenerRoutes<T extends { Variables: OrgRouteVariables 
       if (bytes === "too_large") return reply(413)
       const provider = webhookProviderSchema.safeParse(listener.provider)
       if (!provider.success || !verifyListenerSignature(provider.data, listener.secret, c.req.raw.headers, bytes)) return reply(401)
-      const limited = await checkRateLimit(`listener:${listener.id}`, EVENTS_PER_MINUTE, 60_000, Date.now())
+      const limited = await checkRateLimit(`listener:${listener.id}`, LISTENER_MAX_EVENTS_PER_MINUTE, 60_000, Date.now())
       if (limited !== null) return reply(429, { "Retry-After": String(limited) })
       let text: string
       let body: unknown
