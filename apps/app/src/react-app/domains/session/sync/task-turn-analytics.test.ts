@@ -7,6 +7,7 @@ if (ownedDom) GlobalRegistrator.register({ url: "http://localhost/" });
 const { __applySessionSyncEventForTest, __createWorkspaceSessionSyncForTest } = await import("./session-sync");
 const { taskTurns, taskTurnScope, trackTaskTurn, withTaskTurnInterruption } = await import("./task-turn-analytics");
 const { createClient, PromptAdmissionUnknownError } = await import("@/app/lib/opencode");
+const { createClientV2 } = await import("@/app/lib/opencode-v2-adapter");
 after(async () => { if (ownedDom) await GlobalRegistrator.unregister(); });
 
 const model = { providerID: "direct-provider", modelID: "requested-model" };
@@ -38,19 +39,29 @@ test("a bodyless rejection remains a rejection and captures only the HTTP status
 });
 
 test("uncertain acceptance is observed without reissuing the prompt", async () => {
-  const baseUrl = "http://127.0.0.1:9";
+  const baseUrl = "http://127.0.0.1:9/opencode2";
   const sessionId = "uncertain-acceptance";
   const messageId = "uncertain-message";
   const turn = trackTaskTurn({ baseUrl, sessionId, origin: "composer", textLength: 0,
     draft: { messageId, text: "", parts: [], attachments: [] } });
+  const originalFetch = globalThis.fetch;
   let posts = 0;
-  await assert.rejects(turn.send(async () => {
+  globalThis.fetch = async (input) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    if (!url.pathname.endsWith("/prompt")) return Response.json({ data: [] });
     posts += 1;
-    throw new PromptAdmissionUnknownError({ timedOut: true });
-  }), error => {
-    turn.reject(error);
-    return true;
-  });
+    return new Response(null, { status: 504 });
+  };
+  try {
+    const client = createClientV2(baseUrl, undefined, {});
+    await assert.rejects(turn.send(() => client.session.promptAsync({ sessionID: sessionId, messageID: messageId, parts: [], model })), error => {
+      assert.ok(error instanceof PromptAdmissionUnknownError && error.timedOut);
+      turn.reject(error);
+      return true;
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
   const scope = taskTurnScope(baseUrl, sessionId);
   taskTurns.user(scope, messageId);
   taskTurns.notAdmitted(scope, messageId);

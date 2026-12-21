@@ -105,13 +105,15 @@ export function trackTaskTurn(input: {
       if (error instanceof Error) {
         try { structured = rejection?.error ?? JSON.parse(error.message); } catch {}
       }
-      if (rejection) structured = { ...(typeof structured === "object" && structured !== null ? structured : { message: String(structured) }),
-        status: rejection.status };
+      const status = rejection?.status ?? (error instanceof Error && "status" in error ? error.status : undefined);
+      if (typeof status === "number") structured = { ...(typeof structured === "object" && structured !== null ? structured : { message: String(structured) }),
+        status };
       const presentation = presentOpencodeSessionError(structured);
       const details = taskRunErrorAnalytics(structured, kind ? { ...presentation, kind } : presentation,
         selected ? { providerId: selected.providerID, modelId: selected.modelID } : model, model);
       const classifiedStage = details.reason === "provider_timeout" || (error instanceof Error && error.name === "TimeoutError") ? "timeout"
-        : rejection && rejection.status < 500 ? "explicit_rejection" : requested ? "unknown" : "preparation";
+        : requested && details.http_status !== null && (details.http_status < 500 || details.http_status === 501)
+          ? "explicit_rejection" : requested ? "unknown" : "preparation";
       taskTurns.reject(turnId, stage ?? classifiedStage, details);
     },
     cancel() { taskTurns.cancelPending(turnId); },

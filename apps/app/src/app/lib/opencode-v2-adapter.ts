@@ -27,7 +27,7 @@ import type {
   UnknownError,
 } from "@opencode-ai/sdk/v2/client";
 
-import { createClient, createDesktopFetch, isPromptAdmissionUnknown, type FieldsResult } from "./opencode";
+import { createClient, createDesktopFetch, isPromptAdmissionUnknown, PromptAdmissionUnknownError, type FieldsResult } from "./opencode";
 import { featureAnalytics } from "./analytics";
 import { nativeSkillAnalyticsIdentity } from "@openwork/product-analytics";
 import { AUTO_ROUTER_SESSION_ROUTES_KEY, autoRouterReplyRoutes } from "@openwork/types/den/auto-router";
@@ -3338,7 +3338,15 @@ export function createClientV2(
           metadata: { openwork: { showReasoning: readShowThinkingPreference(), ...(readActivitySummaryPreference() ? { activitySummary: true } : {}) } },
         },
         options?.signal,
-      );
+      ).catch((cause: unknown) => {
+        throw new PromptAdmissionUnknownError({ cause, messageID: parameters.messageID });
+      });
+      const status = promptResult.response.status;
+      if (status === 408 || status >= 500) {
+        throw new PromptAdmissionUnknownError({
+          cause: promptResult.payload, messageID: parameters.messageID, timedOut: status === 408 || status === 504,
+        });
+      }
       if (promptResult.response.ok) {
         for (const skill of skills) featureAnalytics.skillInvoked(nativeSkillAnalyticsIdentity(skill.id));
       }
