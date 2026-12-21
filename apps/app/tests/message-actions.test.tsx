@@ -29,7 +29,7 @@ const answer = (id: string): UIMessage => ({ id, role: "assistant", parts: [{ ty
 // The native engine ends each turn with an empty assistant message.
 const completionMarker = (id: string): UIMessage => ({ id, role: "assistant", parts: [] })
 
-async function render(messages: UIMessage[], status: "ready" | "streaming" = "ready") {
+async function render(messages: UIMessage[], status: "ready" | "streaming" = "ready", forkingMessageId?: string) {
   const container = document.createElement("div")
   document.body.append(container)
   const root = createRoot(container)
@@ -40,7 +40,7 @@ async function render(messages: UIMessage[], status: "ready" | "streaming" = "re
       workspaceId: "workspace_fixture", sessionId: "session_fixture",
       showThinking: true, developerMode: false, displaySuggestions: false, providerConnectedCount: 0,
       dispatchAction: () => {}, setPrompt: () => {}, onRevertToUserMessage: () => {},
-      onForkAtMessage: () => {}, onEditUserMessage: () => {},
+      onForkAtMessage: () => {}, forkingMessageId, onEditUserMessage: () => {},
       onMcpReconnect: async () => {}, onMcpReopenAuthorization: async () => {},
       children: createElement(MessageList, { messages, status, activityStatus: status === "streaming" ? "responding" : "idle" }),
     }),
@@ -57,8 +57,21 @@ test("a reply offers copy and branch, even when the turn ends with a completion 
   expect(replies.length).toBe(2)
   for (const reply of replies) {
     expect(buttonLabels(reply)).toEqual(["Copy message", "Branch in new chat"])
-    expect([...reply.querySelectorAll("button")].map(button => button.textContent)).toEqual(["Copy", "Branch"])
+    expect([...reply.querySelectorAll("button")].map(button => button.textContent)).toEqual(["", ""])
+    expect(reply.querySelector('button[aria-label="Copy message"] svg.lucide-copy')).not.toBeNull()
+    expect(reply.querySelector('button[aria-label="Branch in new chat"] svg.lucide-split')).not.toBeNull()
   }
+})
+
+test("the busy branch icon keeps its accessible label and status", async () => {
+  const container = await render([user("u1"), answer("a1")], "ready", "a1")
+  const actions = container.querySelector('[data-testid="reply-actions"]')!
+  const button = actions.querySelector<HTMLButtonElement>('button[aria-label="Branching..."]')!
+  expect(button.disabled).toBe(true)
+  expect(button.getAttribute("aria-busy")).toBe("true")
+  expect(button.querySelector("svg.lucide-loader-circle")?.classList.contains("motion-safe:animate-spin")).toBe(true)
+  expect(button.textContent).toBe("")
+  expect(actions.querySelector('[role="status"].sr-only')?.textContent).toBe("Branching...")
 })
 
 async function openMenu(target: Element | null) {
