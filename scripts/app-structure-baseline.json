@@ -2066,12 +2066,6 @@
       "count": 1
     },
     {
-      "file": "apps/app/src/react-app/domains/settings/pages/mcp-view.tsx",
-      "rule": "cross-domain",
-      "target": "apps/app/src/react-app/domains/session/surface/composer/connector-token",
-      "count": 1
-    },
-    {
       "file": "apps/app/src/react-app/domains/settings/pages/openwork-models-row.ts",
       "rule": "cross-domain",
       "target": "apps/app/src/react-app/domains/models/model-catalog",
@@ -2366,7 +2360,6 @@
     "apps/app/src/components/chat/tool-aggregate-group.tsx",
     "apps/app/src/components/chat/utils.ts",
     "apps/app/src/components/descriptive-button.tsx",
-    "apps/app/src/components/dither-backdrop.tsx",
     "apps/app/src/components/find-field.tsx",
     "apps/app/src/components/markdown/github-references.ts",
     "apps/app/src/components/markdown/link-action-menu.tsx",

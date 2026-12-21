@@ -9,6 +9,7 @@ import { connectorsMcpArea } from "./areas/connectors-mcp.js"
 import { connectorsOAuthClientsArea } from "./areas/connectors-oauth-clients.js"
 import { desktopPoliciesArea } from "./areas/desktop-policies.js"
 import { membersAgentPermissionsArea } from "./areas/members-agent-permissions.js"
+import { membersAutomationsArea } from "./areas/members-automations.js"
 import { membersDefaultModelsArea } from "./areas/members-default-models.js"
 import { membersPeopleArea } from "./areas/members-people.js"
 import { membersPromptsArea } from "./areas/members-prompts.js"
@@ -23,6 +24,7 @@ import { settingsBrandArea } from "./areas/settings-brand.js"
 import { settingsCollectionsArea } from "./areas/settings-collections.js"
 import { settingsFeaturesArea } from "./areas/settings-features.js"
 import { settingsGeneralArea } from "./areas/settings-general.js"
+import { settingsSandboxLinkArea } from "./areas/settings-sandbox-link.js"
 import { settingsWebOriginsArea } from "./areas/settings-web-origins.js"
 import { workbotProactiveArea } from "./areas/workbot-proactive.js"
 import { workbotSettingsArea } from "./areas/workbot-settings.js"
@@ -38,11 +40,13 @@ const AREAS_BY_KEY: Record<ConfigAreaKey, ConfigArea> = {
   "ai-gateway.byok": aiGatewayByokArea,
   "desktop-policies": desktopPoliciesArea,
   "settings.general": settingsGeneralArea,
+  "settings.sandbox-link": settingsSandboxLinkArea,
   "settings.web-origins": settingsWebOriginsArea,
   "settings.advanced.collections": settingsCollectionsArea,
   "members.agent-permissions": membersAgentPermissionsArea,
   "members.default-models": membersDefaultModelsArea,
   "members.prompts": membersPromptsArea,
+  "members.automations": membersAutomationsArea,
   "ai-gateway.limits": aiGatewayLimitsArea,
   "ai-gateway.smart-routers": aiGatewaySmartRoutersArea,
   "ai-gateway.openwork-models": aiGatewayOpenWorkModelsArea,

@@ -80,7 +80,7 @@ jobs:
         if: steps.guard.outputs.stable == 'true'
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version: 24.22.1
+          node-version: 24.24.0
 
       - name: Gather release facts
         if: steps.guard.outputs.stable == 'true' && steps.dedupe.outputs.documented == 'false'
@@ -237,7 +237,7 @@ jobs:
         if: steps.guard.outputs.stable == 'true'
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version: 24.22.1
+          node-version: 24.24.0
 
       # Collected again here, by this checkout's script, so the check below does
       # not rely on anything the drafting job produced.

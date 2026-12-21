@@ -14,6 +14,11 @@ export function incomingComputerWorkRefusal(target: Computer, capabilities: read
   return refusal("not_available_yet", target)
 }
 
+export async function organizationAllowsComputerWork(organizationId: DenTypeId<"organization">) {
+  const [org] = await db.$primary.select({ metadata: OrganizationTable.metadata }).from(OrganizationTable).where(eq(OrganizationTable.id, organizationId)).limit(1)
+  return !!org && readOrganizationComputerRules(org.metadata).rules.runCode
+}
+
 export async function loadComputerPolicy(
   organizationId: DenTypeId<"organization">,
   targetId: DenTypeId<"remoteDevice">,

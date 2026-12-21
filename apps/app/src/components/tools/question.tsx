@@ -1,5 +1,7 @@
 "use client"
 
+import { MessageCircleQuestion } from "lucide-react"
+
 import { Tool } from "@/components/ui/tool"
 import type { QuestionToolPart } from "@/lib/build-in-tools"
 import { toolDisplayTitle, truncateText } from "@/components/tools/path"
@@ -23,10 +25,6 @@ function getFirstQuestionLabel(part: QuestionToolPart) {
 function getQuestionToolTitle(part: QuestionToolPart): string | null {
   const label = getFirstQuestionLabel(part)
   const count = part.input?.questions?.length ?? 0
-
-  if (part.state === "output-error") {
-    return label ?? "Asked a question"
-  }
 
   if (part.state !== "output-available") {
     return null
@@ -75,6 +73,18 @@ export function QuestionTool({ part }: QuestionToolProps) {
   const answers = questionToolAnswers(part)
   const summary = questionAnswerSummary(answers)
   const questions = part.input?.questions ?? []
+
+  if (part.state === "output-error") {
+    const asked = questions[0]?.question?.trim() || questions[0]?.header?.trim()
+    return (
+      <div className="text-muted-foreground flex min-w-0 items-center gap-2 text-sm" data-unanswered-question="">
+        <span className="inline-flex size-4 shrink-0 items-center justify-center">
+          <MessageCircleQuestion className="size-3.5" />
+        </span>
+        <span className="min-w-0 truncate" title={asked}>{asked ? `Not answered · ${asked}` : "Not answered"}</span>
+      </div>
+    )
+  }
 
   if (!summary || !answers) {
     return (

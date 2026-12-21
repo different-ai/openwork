@@ -14,7 +14,7 @@ import type { DesktopApplication } from "@/app/lib/desktop";
 import { getCachedDesktopHomeDir, getDesktopApplicationsForFile } from "@/app/lib/desktop";
 import type { OpenTarget } from "@/react-app/domains/session/artifacts/open-target";
 import { usePlatform } from "@/react-app/kernel/platform";
-import { useOpenTargets, type OpenTargetFileActionController, type OpenTargetOptions } from "@/lib/target-provider";
+import { useOfficeVisualReview, useOpenTargets, type OpenTargetFileActionController, type OpenTargetOptions } from "@/lib/target-provider";
 import { filePathForCopy, nativeFileAction, resolveCollectibleOpenTarget } from "@/react-app/domains/session/artifacts/resolve-open-target";
 
 const noEditorState = () => undefined;
@@ -124,7 +124,8 @@ export function LinkActionMenu({ target, anchor, onOpenTarget, onClose }: LinkAc
     return () => { cancelled = true; };
   }, [target, client, workspaceId, sessionId]);
   const effectiveTarget = resolvedTarget ?? target;
-  const canOpenInPanel = effectiveTarget.kind === "file" && canPreviewInPanel({ preview: effectiveTarget.preview, path: effectiveTarget.value });
+  const officeVisualReview = useOfficeVisualReview();
+  const canOpenInPanel = effectiveTarget.kind === "file" && canPreviewInPanel({ preview: effectiveTarget.preview, path: effectiveTarget.value }, officeVisualReview);
   const native = isLocalWorkspace && platform.capabilities.revealInFileManager && effectiveTarget.kind === "file"
     ? nativeFileAction(workspaceRoot, effectiveTarget.resolvedPath ?? effectiveTarget.value, { homeDir }) : null;
   const canOpenExternally = native !== null;

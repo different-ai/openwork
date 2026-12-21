@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:https";
 import { join } from "node:path";
 import type { Seed } from "@openwork/env";
@@ -10,7 +10,7 @@ import { packagedLaunchWorld } from "./packaged-first-launch.ts";
 async function issueLoopbackCertificate(dir: string) {
   const ca = join(dir, "fixture-ca.pem");
   const leaf = join(dir, "fixture-leaf.pem");
-  await writeFile(join(dir, "leaf.ext"), "basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nsubjectAltName=IP:127.0.0.1,DNS:localhost\n");
+  await writeFile(join(dir, "leaf.ext"), "basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:den.openwork.test\n");
   function openssl(...args: string[]) {
     execFileSync("openssl", args, { cwd: dir, stdio: "pipe", timeout: 10_000 });
   }
@@ -21,6 +21,7 @@ async function issueLoopbackCertificate(dir: string) {
 }
 
 async function startActivationDen(cert: Awaited<ReturnType<typeof issueLoopbackCertificate>>) {
+  const proxy = process.env.OPENWORK_EVAL_DEN_PROXY === "1";
   const grant = randomUUID();
   const token = randomUUID();
   const user = { id: "fixture-member", email: "member@example.com", name: null };
@@ -30,10 +31,12 @@ async function startActivationDen(cert: Awaited<ReturnType<typeof issueLoopbackC
   const orgList = Promise.withResolvers<void>();
   const server = createServer({ key: cert.key, cert: cert.cert }, (request, response) => {
     const serve = async () => {
-      const path = (request.url ?? "").split("?", 1)[0];
-      if (path === "/api/runtime-config") return sendJson(response, 200, {});
-      if (path === "/api/den/v1/app-version") return sendJson(response, 200, { minAppVersion: "0.0.0", latestAppVersion: "0.0.0" });
-      if (path === "/api/den/v1/auth/desktop-handoff/exchange" && request.method === "POST") {
+      const route = (request.url ?? "").split("?", 1)[0];
+      if (route === "/api/runtime-config") return sendJson(response, 200, { denApiUrl: proxy ? "/api/den" : origin });
+      if (proxy && !route.startsWith("/api/den/")) return sendJson(response, 404, { error: "expected_proxy" });
+      const path = proxy ? route.slice("/api/den".length) : route;
+      if (path === "/v1/app-version") return sendJson(response, 200, { minAppVersion: "0.0.0", latestAppVersion: "0.0.0" });
+      if (path === "/v1/auth/desktop-handoff/exchange" && request.method === "POST") {
         const body: unknown = JSON.parse(await readBody(request));
         if (!isRecord(body) || body.grant !== grant || exchangeCount !== 0) return sendJson(response, 403, { error: "invalid_grant" });
         exchangeCount++;
@@ -41,29 +44,29 @@ async function startActivationDen(cert: Awaited<ReturnType<typeof issueLoopbackC
       }
       if (request.headers.authorization !== `Bearer ${token}`) return sendJson(response, 401, { error: "unauthenticated" });
       switch (path) {
-        case "/api/den/v1/me": return sendJson(response, 200, { user });
-        case "/api/den/v1/me/orgs":
+        case "/v1/me": return sendJson(response, 200, { user });
+        case "/v1/me/orgs":
           await orgList.promise;
           return sendJson(response, 200, { orgs: [org], activeOrgId: selectedOrg });
-        case "/api/den/v1/me/active-organization": {
+        case "/v1/me/active-organization": {
           const body: unknown = JSON.parse(await readBody(request));
           if (request.method !== "POST" || !isRecord(body) || body.organizationId !== org.id) return sendJson(response, 400, { error: "invalid_organization" });
           selectedOrg = org.id;
           return sendJson(response, 200, { activeOrgId: selectedOrg });
         }
-        case "/api/den/v1/me/desktop-config": return sendJson(response, 200, { desktopUpdatePolicy: { mode: "managed", organizationId: org.id, memberId: user.id }, connectEnabled: false });
-        case "/api/den/v1/llm-providers": return sendJson(response, 200, { llmProviders: [] });
-        case "/api/den/v1/inference-providers": return sendJson(response, 200, { inferenceProviders: [] });
-        case "/api/den/v1/org": return sendJson(response, 200, {
+        case "/v1/me/desktop-config": return sendJson(response, 200, { desktopUpdatePolicy: { mode: "managed", organizationId: org.id, memberId: user.id }, connectEnabled: false });
+        case "/v1/llm-providers": return sendJson(response, 200, { llmProviders: [] });
+        case "/v1/inference-providers": return sendJson(response, 200, { inferenceProviders: [] });
+        case "/v1/org": return sendJson(response, 200, {
           organization: org, currentMember: { id: user.id, role: org.role, permissions: [] },
           capabilities: {}, features: {}, members: [], teams: [],
         });
-        case "/api/den/v1/me/library": return sendJson(response, 200, { items: [], nextCursor: null });
-        case "/api/den/v1/mcp-connections": return sendJson(response, 200, { connections: [] });
-        case "/api/den/v1/notifications": return sendJson(response, 200, { notifications: [], nextCursor: null });
-        case "/api/den/v1/personal-agents": return sendJson(response, 200, { items: [], nextCursor: null });
-        case "/api/den/v1/resources": return sendJson(response, 200, { organizationId: org.id, orgMemberId: user.id, teamIds: [], resources: {} });
-        case "/api/den/v1/marketplaces": return sendJson(response, 200, { items: [] });
+        case "/v1/me/library": return sendJson(response, 200, { items: [], nextCursor: null });
+        case "/v1/mcp-connections": return sendJson(response, 200, { connections: [] });
+        case "/v1/notifications": return sendJson(response, 200, { notifications: [], nextCursor: null });
+        case "/v1/personal-agents": return sendJson(response, 200, { items: [], nextCursor: null });
+        case "/v1/resources": return sendJson(response, 200, { organizationId: org.id, orgMemberId: user.id, teamIds: [], resources: {} });
+        case "/v1/marketplaces": return sendJson(response, 200, { items: [] });
         default: return sendJson(response, 404, { error: "no_fixture_route" });
       }
     };
@@ -75,9 +78,10 @@ async function startActivationDen(cert: Awaited<ReturnType<typeof issueLoopbackC
   });
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("HTTPS fixture failed to bind a TCP port");
-  const origin = `https://127.0.0.1:${address.port}`;
+  const origin = `https://den.openwork.test:${address.port}`;
   return {
     origin,
+    apiBaseUrl: proxy ? `${origin}/api/den` : origin,
     code: `openwork://den-auth?${new URLSearchParams({ grant, denBaseUrl: origin })}`,
     exchanges: () => exchangeCount,
     selectedOrg: () => selectedOrg,
@@ -99,11 +103,18 @@ export async function enterpriseFirstLaunchActivationWorld(seed: Seed) {
   };
   try {
     const cert = await issueLoopbackCertificate(dir);
+    // Electron's net.fetch uses Chromium's NSS trust store, not Node's extra CAs.
+    const db = join(dir, ".pki", "nssdb");
+    await mkdir(db, { recursive: true });
+    execFileSync("certutil", ["-N", "-d", `sql:${db}`, "--empty-password"]);
+    execFileSync("certutil", ["-A", "-d", `sql:${db}`, "-n", "Smoke Den", "-t", "C,,", "-i", cert.ca]);
     const den = await startActivationDen(cert);
     closeDen = den.close;
     const launch = await packagedLaunchWorld("enterprise-first-launch-activation", undefined, {
+      HOME: dir,
       NODE_EXTRA_CA_CERTS: cert.ca,
       OPENWORK_DESKTOP_BOOTSTRAP_PATH: bootstrapPath,
+      OPENWORK_ENTERPRISE_ACTIVATION_AUTO_CONFIRM: "1",
     });
     return {
       ...launch,

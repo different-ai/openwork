@@ -12,6 +12,22 @@ export function scoreExternalTool(connectionName: string, tool: SearchableExtern
   )
 }
 
+export const EXTERNAL_MCP_INPUT_MATCH_SCORE = 0.5
+
+const GENERIC_INPUT_TERMS = new Set(["id", "limit", "cursor", "page", "offset", "description", "query", "name"])
+
+export function externalInputSearchTerms(queryTokens: readonly string[]): Set<string> {
+  return new Set(queryTokens.filter((term) => term.length >= 3 && !GENERIC_INPUT_TERMS.has(term)))
+}
+
+export function externalInputMatches(inputSchema: unknown, terms: ReadonlySet<string>): boolean {
+  if (!inputSchema || typeof inputSchema !== "object" || !("type" in inputSchema) || inputSchema.type !== "object"
+    || !Object.hasOwn(inputSchema, "properties") || !("properties" in inputSchema)) return false
+  const { properties } = inputSchema
+  if (!properties || typeof properties !== "object" || Array.isArray(properties)) return false
+  return Object.keys(properties).some((key) => tokenize(key).some((token) => terms.has(token)))
+}
+
 export function selectExternalMcpSearchConnections<T extends { name: string }>(
   connections: readonly T[],
   queryTokens: string[],

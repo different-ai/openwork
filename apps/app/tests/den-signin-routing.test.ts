@@ -25,10 +25,11 @@ describe("den sign-in gate routing", () => {
     expect(route({ authChecking: true, requireSignin: true })).toBeNull();
   });
 
-  test("forced sign-in still holds an unprepared, signed-out desktop at /signin", () => {
+  test("forced sign-in keeps /signin reachable for an unprepared, signed-out Enterprise Desktop", () => {
     expect(route({ requireSignin: true })).toBe("/signin");
     expect(route({ requireSignin: true, onOnboarding: true })).toBe("/signin");
     expect(route({ requireSignin: true, onSignin: true })).toBeNull();
+    expect(shouldRenderPreparedRedirect({ ...base, requireSignin: true, onSignin: true })).toBe(false);
   });
 
   test("forced sign-in shows a prepared, signed-out desktop its Setup complete page", () => {

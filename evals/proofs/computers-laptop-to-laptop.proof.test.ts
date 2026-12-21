@@ -108,7 +108,7 @@ test("Maya runs work from Travel MacBook inside Studio Mac's sandbox without sha
     return carrying?.text ?? "";
   }
 
-  await step("before: Studio Mac is not taking work from other computers", async () => {
+  await step("Computers is on by default on self-hosted Den, but Studio Mac has not allowed incoming work", async () => {
     await settings(studio, studioAgent);
     await studio.see(sharing, wait);
     await sharingReady(false);
@@ -297,7 +297,7 @@ test("Maya runs work from Travel MacBook inside Studio Mac's sandbox without sha
     await other.screenshot();
   });
 
-  await step("Turning Computers off removes both Settings and the chat's computer tool", async () => {
+  await step("Turning Computers off on self-hosted Den removes both Settings and the chat's computer tool", async () => {
     await world.turnOffComputers();
     await travel.reload();
     await settings(travel, travelAgent);

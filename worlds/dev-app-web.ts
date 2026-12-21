@@ -1,5 +1,5 @@
 export const summary = "Your working tree as the local server plus web app, keeping its state between runs. Add --browser for a headless Chrome you can drive over CDP.";
-export const supportedTargets = ["local/host"];
+export const supportedTargets = ["local/host", "cua/linux"];
 
 import { fileURLToPath } from "node:url";
 import { chrome } from "../evals/packages/hosts/src/browser.ts";

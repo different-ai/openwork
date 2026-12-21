@@ -93,7 +93,8 @@ export async function v2FileProviderReload() {
     }
     const session = await request("POST", `${api}/session`, { title: "Custom provider chat", model: { providerID: provider, id: model } });
     if (!isRecord(session) || !isRecord(session.data) || typeof session.data.id !== "string") throw new Error("The fixture chat was not created.");
-    const sessionPath = `${api}/session/${encodeURIComponent(session.data.id)}`;
+    const encodedSessionId = encodeURIComponent(session.data.id);
+    const sessionPath = `${api}/session/${encodedSessionId}`;
     return {
       async modelIsListed() {
         const limit = Date.now() + 10_000;
@@ -112,7 +113,7 @@ export async function v2FileProviderReload() {
       },
       async chat() {
         await request("POST", `${sessionPath}/prompt`, { text: "Say hello." });
-        await request("POST", `${api}/experimental/session/${encodeURIComponent(session.data.id)}/wait`);
+        await request("POST", `${api}/experimental/session/${encodedSessionId}/wait`);
         const context = JSON.stringify(await request("GET", `${sessionPath}/context`));
         return {
           answered: context.includes(answer),

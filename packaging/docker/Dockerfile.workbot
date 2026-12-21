@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1.7
 # Workbot: the chat app whose turns run on the headless runner. Same build as
 # the documented Render deploy.
-FROM node:24.22.1-bookworm-slim
+FROM node:24.24.0-bookworm-slim
 
 RUN corepack enable
 

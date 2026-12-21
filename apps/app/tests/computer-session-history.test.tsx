@@ -398,3 +398,24 @@ test("opening an agent from the crew points the chat's live view at it until the
   store.setAgent("chat", null)
   expect(useComputerSessionHistoryStore.getState().agents).toEqual({})
 })
+
+test("active computer session shows loader and shimmer until work finishes", async () => {
+  const runningHistory = collectComputerSessionHistory([{
+    id: "a", role: "assistant",
+    parts: [{ type: "dynamic-tool", toolName: "computer_observe", toolCallId: "observe", state: "input-available", input: {} }],
+  }])!
+  const container = document.createElement("div")
+  document.body.append(container)
+  const root = createRoot(container)
+  try {
+    await act(async () => root.render(createElement(TooltipProvider, { children: createElement(ComputerSessionHistory, { history: runningHistory, active: true, renderAction: () => null }) })))
+    expect(container.querySelector("[data-computer-session-history] .ow-dot-matrix-dot")).not.toBeNull()
+    expect(container.querySelector("[data-computer-session-history] .ow-text-shimmer")?.textContent).toContain("Using computer")
+    await act(async () => root.render(createElement(TooltipProvider, { children: createElement(ComputerSessionHistory, { history: runningHistory, active: false, renderAction: () => null }) })))
+    expect(container.querySelector("[data-computer-session-history] .ow-dot-matrix-dot")).toBeNull()
+    expect(container.querySelector("[data-computer-session-history] .ow-text-shimmer")).toBeNull()
+  } finally {
+    await act(async () => root.unmount())
+    container.remove()
+  }
+})

@@ -1,7 +1,6 @@
-# Save data in an artifact (`artifactStorage`)
+# Save data in an artifact
 
-- **Feature key:** `artifactStorage`
-- **Deployments:** Cloud only for now, off by default; self-hosted later
+- **Deployments:** OpenWork Cloud only
 - **Author:** @benjaminshafii
 
 ## What people get
@@ -12,12 +11,10 @@ still there. No connection is needed for data that belongs to the artifact.
 
 ![Two members' equipment requests in one saved list](shared-rows.png)
 
-With the feature off, or with no storage backend, the same artifact reports
-that its data is kept but unavailable:
+If the storage backend cannot be reached, the artifact reports that its data
+is unavailable and hides write controls. It does not show an empty list.
 
-![The artifact with saved data turned off](unavailable.png)
-
-## Opt in
+## Add saved data to an artifact
 
 Pass `storage: { collections: [...] }` to `prepare_app` and `create_app`. Each
 collection names its fields, their types (text, number, boolean, or date), and
@@ -82,36 +79,21 @@ and `DEN_ARTIFACT_STORAGE_WORKERD_TOKEN` on Den. Development can use
 Watch `artifact_storage_backend_unavailable` for an unavailable backend and
 `mcp_app_storage_failed` for storage operations that fail unexpectedly.
 
-### An install without a backend
+### Self-hosted installs
 
-An install that sets none of these has no storage backend, and nothing else
-changes for it. Den starts and answers `/health` as before, agents get no
-storage tools, turning the feature on for an organization is refused, and
-artifacts that keep no data build, open and delete as they always did. That
-holds even with the flag forced on. The Den image does not contain the
-Worker, the Helm chart has no setting for it, and deploying the Worker
-rebuilds no image. `test/api/self-hosted-artifact-storage-off.api.test.ts`
-runs a self-hosted Den this way on every pull request that changes the Den
-API and on every `dev` push.
-
-## Off
-
-Turning the flag off removes the storage tools and stops reads and writes.
-The artifact says "Saved data is unavailable. An OpenWork admin can turn it
-back on." It does not show an empty list. Nothing is deleted; turning the flag
-back on restores access to the same rows.
+Self-hosted installations do not expose artifact storage tools or admin
+exports. Artifacts without saved data still build, open, and delete normally.
+The Den image does not contain the Worker and the Helm chart has no storage
+backend setting. The self-hosted API test verifies this boundary.
 
 ## Try it
 
-1. Configure a storage backend and turn `artifactStorage` on for your Cloud
-   organization in `/admin`.
-2. Ask an agent to build a shared request tracker that keeps its own rows.
-   Add a request, change its status, and reopen the artifact. The request
-   should still show its updated status.
-3. Share the artifact with another member and check the collection's access
+1. In OpenWork Cloud, ask an agent to build a shared request tracker that
+   keeps its own rows. Add a request, change its status, and reopen the
+   artifact. The request should still show its updated status.
+2. Share the artifact with another member and check the collection's access
    rules. Ask in chat how many requests are open without opening the artifact.
-4. Turn the flag off and reopen the artifact. Check that saved data is blocked
-   and write controls are absent. Turn it back on and confirm the rows return.
+3. As an organization admin, export the rows from the artifact's Plugin page.
 
 ## Hosted storage
 
@@ -119,10 +101,6 @@ The [artifact Worker](../../../ee/apps/artifact-storage-cell/README.md) stores o
 
 ## Known limitation
 
-- A running desktop app learns its tool list when it connects. After the
-  feature is turned on for an organization, an agent in an app that was
-  already open has no `read_app_data` or `write_app_data`, and no `storage`
-  on `create_app`, until the app is restarted.
 - A write whose answer is lost on the way back from the backend may have been
   saved; trying again then adds a second row. There is no request id yet.
 - An export taken while people are writing is not a single snapshot.

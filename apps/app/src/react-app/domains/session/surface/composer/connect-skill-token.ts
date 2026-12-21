@@ -1,25 +1,11 @@
 import { t } from "@/i18n";
-
-export type ConnectSkillToken = {
-  slug: string;
-  name: string;
-  marketplace: string;
-  capability: string;
-};
+import type { ConnectSkillToken } from "@/react-app/kernel/capability-draft";
+export { encodeConnectSkillToken, type ConnectSkillToken } from "@/react-app/kernel/capability-draft";
 
 const FIELD_SEPARATOR = "|";
 
-function encodeField(value: string) {
-  return value.replaceAll("%", "%25").replaceAll("|", "%7C").replaceAll("]", "%5D");
-}
-
 function decodeField(value: string) {
   return value.replaceAll("%5D", "]").replaceAll("%7C", "|").replaceAll("%25", "%");
-}
-
-export function encodeConnectSkillToken(token: ConnectSkillToken) {
-  const fields = [token.slug, token.name, token.marketplace, token.capability].map(encodeField);
-  return `[connect-skill ${fields.join(FIELD_SEPARATOR)}]`;
 }
 
 export function parseConnectSkillToken(segment: string): ConnectSkillToken | null {

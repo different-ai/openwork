@@ -53,10 +53,10 @@ function StepIndicator({ step, onGo }: { step: WizardStep; onGo: (step: WizardSt
         const current = entry.step === step;
         const content = (
           <>
-            <span className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-medium ${current ? "bg-gray-900 text-white" : done ? "bg-gray-200 text-gray-700" : "border border-gray-200 text-gray-400"}`}>
+            <span className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-medium ${current ? "bg-gray-900 text-white" : done ? "bg-gray-200 text-gray-700" : "border border-gray-200 text-[color:var(--dls-text-secondary)]"}`}>
               {done ? <Check className="h-3 w-3" aria-hidden="true" strokeWidth={2} /> : entry.step}
             </span>
-            <span className={current ? "font-medium text-gray-900" : done ? "text-gray-700" : "text-gray-400"}>{entry.label}</span>
+            <span className={current ? "font-medium text-gray-900" : done ? "text-gray-700" : "text-[color:var(--dls-text-secondary)]"}>{entry.label}</span>
           </>
         );
         return (
@@ -179,8 +179,8 @@ function Wizard({ store, embedded }: { store: WizardStore; embedded: boolean }) 
     <div className={embedded ? "pb-28" : "mx-auto max-w-[860px] px-6 py-6 pb-28"} data-testid="custom-provider-wizard" data-step={state.step}>
       <nav className="text-[12px] text-gray-500" aria-label="Breadcrumb">
         <Link href={getAiGatewayProvidersRoute(orgSlug)} className="hover:text-gray-900">AI Providers</Link>
-        <span className="mx-1.5 text-gray-300">/</span><Link href={getNewAiGatewayProviderRoute(orgSlug)} className="hover:text-gray-900">Add a provider</Link>
-        <span className="mx-1.5 text-gray-300">/</span><span className="text-gray-900">{state.databricks ? "Databricks AI Gateway" : "Another provider"}</span>
+        <span className="mx-1.5 text-[color:var(--dls-text-secondary)]">/</span><Link href={getNewAiGatewayProviderRoute(orgSlug)} className="hover:text-gray-900">Add a provider</Link>
+        <span className="mx-1.5 text-[color:var(--dls-text-secondary)]">/</span><span className="text-gray-900">{state.databricks ? "Databricks AI Gateway" : "Another provider"}</span>
       </nav>
       <Heading className="mt-3 text-[20px] font-medium tracking-[-0.02em] text-gray-900" data-testid="gateway-provider-title">Add {state.name.trim() || "a provider"}</Heading>
       <StepIndicator step={state.step} onGo={state.goTo} />

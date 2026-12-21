@@ -1,6 +1,10 @@
 /** @jsxImportSource react */
+import { documentExcerpt, documentTitle } from "@openwork/artifacts/artifact";
+import { FileText } from "lucide-react";
 import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 
+import { Button } from "@/components/ui/button";
 import {
   Dialog,
   DialogContent,
@@ -9,7 +13,7 @@ import {
 import { cn } from "@/lib/utils";
 import { desktopBridge } from "@/app/lib/desktop";
 import { isElectronRuntime } from "@/app/lib/runtime-env";
-import { useOpenTargets } from "@/lib/target-provider";
+import { useFileListPresenter, useOfficeVisualReview, useOpenTargets } from "@/lib/target-provider";
 import { useSessionReferencesMaybe } from "@/components/chat/session-reference-context";
 import { useUntrustedMarkdown } from "./untrusted-markdown";
 import { contextualizeFileTarget, precedingDirectory } from "@/react-app/domains/session/artifacts/path-reference-context";
@@ -21,11 +25,13 @@ import {
   CODE_RUN_BUTTON_HTML,
   createStreamingMarkdownRenderer,
   hasFencedCodeBlock,
+  isDocumentOutputPath,
   renderHighlightedMarkdownHtml,
   renderMarkdownHtml,
   setCopyButtonState,
   setCodeWrapButtonState,
   syncMarkdownImagePreviews,
+  workspaceDocumentLinks,
   type MarkdownBlockHtml,
 } from "./markdown-primitive";
 import { LinkActionMenu, UnifiedLinkActionMenu, markdownFileActionTarget, type MarkdownFileMenuState } from "./link-action-menu";
@@ -61,6 +67,7 @@ type MarkdownBlockInnerProps = {
   className?: string;
   text: string;
   streaming?: boolean;
+  finalAssistantReply?: boolean;
   sessionReferences?: boolean;
   highlightQuery?: string;
   githubReferences?: boolean;
@@ -90,10 +97,17 @@ type RenderedMarkdown =
   | { kind: "document"; html: string; source: string }
   | { kind: "blocks"; blocks: MarkdownBlockHtml[]; source: string };
 
+type DocumentCardContents = { target: OpenTarget; title: string; excerpt: string };
+type DocumentCard = DocumentCardContents & { slot: HTMLElement; href: string };
+const MAX_DOCUMENT_LINKS = 3;
+const MAX_DOCUMENT_METADATA_BYTES = 64 * 1024;
+const MAX_THUMBNAIL_BYTES = 8 * 1024 * 1024;
+
 function MarkdownBlockInner({
   className,
   text,
   streaming,
+  finalAssistantReply = false,
   sessionReferences = false,
   highlightQuery,
   githubReferences = false,
@@ -105,7 +119,7 @@ function MarkdownBlockInner({
   const videoCleanups = useRef(new Map<HTMLVideoElement, () => void>());
   const localImageUrls = useRef(new Map<string, Promise<string | null>>());
   const codeCopyResetTimers = useRef(new Map<HTMLButtonElement, number>());
-  const codeWrapStates = useRef(new Map<number, boolean>());
+  const codeWrapStates = useMemo(() => new Map<number, boolean>(), [text]);
   const { openTargets, sessionFileEvidence, onOpenTarget, client, workspaceId, workspaceRoot, sessionId, unifiedFileActionsEnabled, fileActionController } = useOpenTargets();
   const targetAt = useCallback((value: string, node: Element, decode = true) => {
     const literal = openTargetFromLocalPath(value, { decode });
@@ -155,6 +169,8 @@ function MarkdownBlockInner({
   const [expandedTableMarkdown, setExpandedTableMarkdown] = useState<string | null>(null);
   const references = useSessionReferencesMaybe();
   const untrusted = useUntrustedMarkdown();
+  const officeVisualReview = useOfficeVisualReview();
+  const presentFileLists = useFileListPresenter();
   const presentation = untrusted ? (unifiedFileActionsEnabled ? "remote-file-actions" : "remote")
     : !unifiedFileActionsEnabled ? "chat" : fileActionController ? "chat-file-actions" : "chat-clientless-file-actions";
   const runCommand = onRunCommand && !untrusted && !streaming ? onRunCommand : null;
@@ -201,14 +217,10 @@ function MarkdownBlockInner({
     for (const [index, codeBlock] of root.querySelectorAll("[data-openwork-code-block]").entries()) {
       const button = codeBlock.querySelector("[data-openwork-code-wrap]");
       if (button instanceof HTMLButtonElement) {
-        setCodeWrapButtonState(button, codeWrapStates.current.get(index) ?? false);
+        setCodeWrapButtonState(button, codeWrapStates.get(index) ?? false);
       }
     }
-  }, []);
-
-  useEffect(() => {
-    codeWrapStates.current.clear();
-  }, [text]);
+  }, [codeWrapStates]);
 
   useEffect(() => {
     const timers = codeCopyResetTimers.current;
@@ -228,19 +240,114 @@ function MarkdownBlockInner({
   }, [highlightedHtml, streamedBlocks, streaming, syncHtml, text, resolveReference]);
   const rendered = useSelectionStableValue(rootRef, candidate);
   const renderedSource = onRenderedMarkdown ? rendered.source : null;
+  const documentSource = officeVisualReview && finalAssistantReply && !streaming && !untrusted && rendered.kind === "document" ? rendered : null;
+  const documentController = unifiedFileActionsEnabled ? fileActionController : undefined;
+  const canOpenDocument = Boolean(documentController || onOpenTarget);
+  const [documentCards, setDocumentCards] = useState<DocumentCard[]>([]);
+  const documentText = documentSource?.source;
+  const documentHtml = documentSource?.html;
+  const documentReads = useMemo(() => new Map<string, Promise<DocumentCardContents | null>>(), [client, workspaceId, sessionId, documentText]);
+  const documentFiles = useRef({ openTargets, sessionFileEvidence });
+  const watchDocumentLinks = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    documentFiles.current = { openTargets, sessionFileEvidence };
+    watchDocumentLinks.current?.();
+  }, [openTargets, sessionFileEvidence]);
+  const attachDocumentCards = useCallback((node: HTMLDivElement) => {
+    if (documentText === undefined || documentHtml === undefined || !client || !workspaceId || !canOpenDocument) return;
+    setDocumentCards((current) => current.length ? [] : current);
+    const thumbnails = new Map<string, Promise<string | null>>();
+    const restoreLists = presentFileLists?.(node, (path) => {
+      const reference = openTargetFromLocalPath(path);
+      const pending = thumbnails.get(path) ?? (reference ? (async () => {
+        const found = (await client.resolveArtifacts(workspaceId, [{ ...reference, fileScope: "workspace" }], { search: false })).items
+          .find((file) => file.kind === "file" && file.value === path && file.fileScope === "workspace");
+        if (!found?.exists || (found.size ?? 0) > MAX_THUMBNAIL_BYTES) return null;
+        const file = await client.downloadWorkspaceFile(workspaceId, path, { fileScope: "workspace" });
+        return URL.createObjectURL(new Blob([file.data], { type: file.contentType ?? "" }));
+      })().catch(() => null) : Promise.resolve(null));
+      thumbnails.set(path, pending);
+      return pending;
+    });
+    const detachLists = () => {
+      restoreLists?.();
+      for (const pending of thumbnails.values()) void pending.then((url) => { if (url) URL.revokeObjectURL(url); });
+    };
+    const allowed = workspaceDocumentLinks(documentText);
+    if (allowed.size === 0 || allowed.size > MAX_DOCUMENT_LINKS) return detachLists;
+    const unrecorded = new Set([...node.querySelectorAll<HTMLAnchorElement>("a[data-openwork-link-href]")].filter((link) => (
+      allowed.has(occurrenceHref(link)) && !link.querySelector("code, img") && !link.closest("pre, code")
+    )).slice(0, MAX_DOCUMENT_LINKS));
+    let cancelled = false;
+    const replacements = new Map<HTMLElement, HTMLElement>();
+    const observers: (() => void)[] = [];
+    const showCard = (link: HTMLElement) => {
+      const chip = link.parentElement;
+      const href = occurrenceHref(link);
+      const path = allowed.get(href);
+      if (!path || !chip?.querySelector(":scope > button[data-openwork-link-chevron]")) return;
+      let pending = documentReads.get(path);
+      if (!pending) {
+        const reference = openTargetFromLocalPath(path);
+        if (!reference) return;
+        pending = (async () => {
+          const matchesPath = (file: OpenTarget) => file.kind === "file" && file.value === path && file.fileScope === "workspace";
+          const known = documentFiles.current.openTargets.find(matchesPath);
+          const result = known ?? (await client.resolveArtifacts(workspaceId, [{ ...reference, fileScope: "workspace" }], { search: false })).items.find(matchesPath);
+          if (!result?.exists || result.preview !== "markdown") return null;
+          const target: OpenTarget = { ...result, name: reference.name, verification: "verified-present" };
+          const content = result.size !== undefined && result.size > 0 && result.size <= MAX_DOCUMENT_METADATA_BYTES
+            ? await client.readWorkspaceFile(workspaceId, path, { fileScope: "workspace" }).then((file) => file.content.slice(0, MAX_DOCUMENT_METADATA_BYTES)).catch(() => undefined)
+            : undefined;
+          return { target, title: documentTitle(target.name, content), excerpt: content ? documentExcerpt(content) : "" };
+        })().catch(() => null);
+        documentReads.set(path, pending);
+      }
+      void pending.then((contents) => {
+        if (!contents || cancelled || !node.contains(link)) return;
+        const slot = document.createElement("span");
+        chip.replaceWith(slot);
+        replacements.set(slot, chip);
+        setDocumentCards((current) => [...current, { ...contents, slot, href }]);
+      });
+    };
+    const watchRecorded = () => {
+      const evidence = documentFiles.current.sessionFileEvidence;
+      const recorded = [...unrecorded].filter((link) => {
+        const path = allowed.get(occurrenceHref(link));
+        if (!path) return false;
+        const absolutePath = workspaceRoot ? `${workspaceRoot.replace(/\/$/, "")}/${path}` : undefined;
+        return isDocumentOutputPath(path) || Boolean(evidence?.some((file) => file.kind === "file" && file.fileScope !== "conversation"
+          && (file.value === path || file.value === absolutePath)));
+      });
+      if (!recorded.length) return;
+      for (const link of recorded) unrecorded.delete(link);
+      observers.push(enhanceNearViewport(recorded, showCard));
+    };
+    watchDocumentLinks.current = watchRecorded;
+    watchRecorded();
+    return () => {
+      cancelled = true;
+      if (watchDocumentLinks.current === watchRecorded) watchDocumentLinks.current = null;
+      for (const stopObserving of observers) stopObserving();
+      for (const [slot, chip] of replacements) slot.replaceWith(chip);
+      detachLists();
+    };
+  }, [canOpenDocument, client, documentReads, documentText, documentHtml, presentFileLists, workspaceId, workspaceRoot]);
+  const attachCards = documentSource ? attachDocumentCards : undefined;
   const setRootRef = useCallback((node: HTMLDivElement | null) => {
     rootRef.current = node;
-    if (!node || !onRenderedMarkdown || renderedSource === null) return;
-    const cleanup = onRenderedMarkdown(node, renderedSource);
+    if (!node || (!onRenderedMarkdown && !attachCards)) return;
+    const cleanup = renderedSource !== null ? onRenderedMarkdown?.(node, renderedSource) : undefined;
+    const detachCards = attachCards?.(node);
     return () => {
       cleanup?.();
+      detachCards?.();
       if (rootRef.current === node) rootRef.current = null;
     };
-  }, [renderedSource, onRenderedMarkdown]);
-  const stableInnerHtml = useMemo(
-    () => ({ __html: rendered.kind === "document" ? rendered.html : "" }),
-    [rendered],
-  );
+  }, [renderedSource, onRenderedMarkdown, attachCards]);
+  const html = rendered.kind === "document" ? rendered.html : "";
+  const stableInnerHtml = useMemo(() => ({ __html: html }), [html]);
   const isEmpty = rendered.kind === "document"
     ? !rendered.html
     : rendered.blocks.every((block) => !block.__html);
@@ -284,7 +391,7 @@ function MarkdownBlockInner({
       syncCodeWrapStates();
       syncCodeRunButtons(root, runCommand !== null);
     });
-  }, [highlightQuery, rendered, runCommand]);
+  }, [highlightQuery, rendered, runCommand, syncCodeWrapStates]);
 
   useEffect(() => {
     const root = rootRef.current;
@@ -302,25 +409,43 @@ function MarkdownBlockInner({
         videoCleanups.current.delete(video);
       }
     }
+    if (streaming) return;
     for (const video of root.querySelectorAll("video[data-openwork-video-path]")) {
       if (!(video instanceof HTMLVideoElement)) continue;
       if (videoCleanups.current.has(video)) continue;
       let cancelled = false;
       let objectUrl: string | null = null;
       const href = video.dataset.openworkVideoPath ?? "";
+      const box = video.closest("[data-openwork-video-container]");
+      const player = video.closest<HTMLElement>("[data-openwork-video-loaded]");
+      const fallback = box?.querySelector<HTMLElement>(":scope > [data-openwork-video-fallback]");
+      if (!box || !player || !fallback) continue;
       const showError = () => {
-        const box = video.closest("[data-openwork-video]");
-        const fallback = box?.querySelector(":scope > [data-openwork-video-fallback]");
-        if (!box || !(fallback instanceof HTMLElement)) return;
-        box.replaceWith(...Array.from(fallback.childNodes));
+        fallback.hidden = false;
+        if (player.contains(document.activeElement)) fallback.querySelector<HTMLElement>("a, button, [tabindex]")?.focus({ preventScroll: true });
+        player.remove();
+        videoCleanups.current.get(video)?.();
+        videoCleanups.current.delete(video);
       };
+      const showPlayer = () => {
+        if (!video.videoWidth || !video.videoHeight) return showError();
+        player.hidden = false;
+        if (fallback.contains(document.activeElement)) video.focus({ preventScroll: true });
+        fallback.hidden = true;
+      };
+      video.addEventListener("loadeddata", showPlayer);
       video.addEventListener("error", showError);
       videoCleanups.current.set(video, () => {
         cancelled = true;
+        video.removeEventListener("loadeddata", showPlayer);
         video.removeEventListener("error", showError);
         if (objectUrl) URL.revokeObjectURL(objectUrl);
       });
-      if (/^https?:/i.test(href)) continue;
+      if (/^https?:/i.test(href)) {
+        if (video.error) showError();
+        else if (video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) showPlayer();
+        continue;
+      }
       const target = targetAt(href, video, video.dataset.openworkPathDecode === "true");
       if (!client || !workspaceId || !target) {
         showError();
@@ -341,10 +466,11 @@ function MarkdownBlockInner({
         const contentType = result.contentType && result.contentType !== "application/octet-stream" ? result.contentType : fallbackType;
         const url = URL.createObjectURL(new Blob([result.data], { type: contentType }));
         objectUrl = url;
+        video.preload = "auto";
         video.src = url;
       })().catch(() => { if (!cancelled) showError(); });
     }
-  }, [client, workspaceId, workspaceRoot, sessionId, sessionFileEvidence, targetAt, rendered]);
+  }, [client, workspaceId, workspaceRoot, sessionId, sessionFileEvidence, targetAt, rendered, streaming]);
 
   const loadLocalImage = useCallback(async (href: string, node: Element, decode: boolean) => {
     const literal = openTargetFromLocalPath(href, { decode })?.value;
@@ -497,8 +623,8 @@ function MarkdownBlockInner({
         const codeBlocks = Array.from(root.querySelectorAll("[data-openwork-code-block]"));
         const index = codeBlock ? codeBlocks.indexOf(codeBlock) : -1;
         if (index >= 0) {
-          const wrapped = !(codeWrapStates.current.get(index) ?? false);
-          codeWrapStates.current.set(index, wrapped);
+          const wrapped = !(codeWrapStates.get(index) ?? false);
+          codeWrapStates.set(index, wrapped);
           setCodeWrapButtonState(wrapButton, wrapped);
         }
         return;
@@ -613,7 +739,7 @@ function MarkdownBlockInner({
       root.removeEventListener("contextmenu", handleContextMenu);
       root.removeEventListener("keydown", handleKeyDown);
     };
-  }, [fileActionController, handleCopy, onOpenTarget, openLinkMenu, targetAt, rendered, references, resolveReference, sessionReferences, runCommand, tableExpand, unifiedFileActionsEnabled]);
+  }, [codeWrapStates, fileActionController, handleCopy, onOpenTarget, openLinkMenu, targetAt, rendered, references, resolveReference, sessionReferences, runCommand, tableExpand, unifiedFileActionsEnabled]);
 
   if (isEmpty) {
     return null;
@@ -643,6 +769,22 @@ function MarkdownBlockInner({
           {...props}
         />
       )}
+      {documentSource ? documentCards.map(({ slot, target, href, title, excerpt }, index) => createPortal(
+        <span data-openwork-document-path={target.value} data-openwork-link-href={href}
+          className="my-2 flex w-full min-w-0 max-w-xl items-start gap-3 rounded-lg border border-border bg-background px-3 py-2.5">
+          <FileText aria-hidden="true" className="mt-1 size-4 shrink-0 text-muted-foreground" />
+          <span className="min-w-0 flex-1">
+            <span className="line-clamp-2 wrap-anywhere text-sm font-medium text-foreground">{title}</span>
+            {excerpt ? <span className="mt-0.5 line-clamp-2 wrap-anywhere text-xs text-muted-foreground">{excerpt}</span> : null}
+          </span>
+          <Button type="button" variant="outline" size="sm" className="shrink-0" aria-label={`Open ${title}`} onClick={() => {
+            if (documentController) void documentController.execute(documentController.normalizeTarget(target), { kind: "preview" });
+            else onOpenTarget?.(target, { intent: "preview" });
+          }}>
+            Open
+          </Button>
+        </span>, slot, index,
+      )) : null}
       {unifiedFileActionsEnabled && linkMenu?.kind === "unified" && linkMenu.owner === menuOwner ? (
         <UnifiedLinkActionMenu key={linkMenu.id} menu={linkMenu} controller={fileActionController}
           onClose={() => setLinkMenu((current) => current?.kind === "unified" && current.id === linkMenu.id ? null : current)} />

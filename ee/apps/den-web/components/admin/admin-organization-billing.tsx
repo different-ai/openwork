@@ -3,7 +3,7 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { Lock } from "lucide-react";
 import type { AdminOrganizationDetail } from "@openwork/types/den/admin-organization";
-import { organizationPlanStateSchema, type OrganizationPlanState } from "@openwork/types/den/billing-plans";
+import { BILLING_PLAN_TIERS, isBillingPlanTier, organizationPlanStateSchema, type OrganizationPlanState } from "@openwork/types/den/billing-plans";
 import { DenButton } from "../../app/(den)/_components/ui/button";
 import { DenInput } from "../../app/(den)/_components/ui/input";
 import { DenSelect } from "../../app/(den)/_components/ui/select";
@@ -11,6 +11,8 @@ import { DenSwitch } from "../../app/(den)/_components/ui/switch";
 import { countLabel, formatPlanDate, planName, type PlanTierName } from "../../app/(den)/_lib/plan-display";
 import type { AdminFeatureAccessFailure } from "./admin-organization-feature-controls";
 import { sendAdmin } from "./admin-request";
+import { EnterpriseCheckout } from "./enterprise-checkout";
+import { EnterpriseAdoption } from "./enterprise-adoption";
 
 type Organization = AdminOrganizationDetail["organization"];
 type Draft = { tier: PlanTierName; users: string; endsAt: string };
@@ -68,7 +70,7 @@ export function AdminOrganizationBilling({ organization, onSaved, onAccessFailur
   const users = Number(draft.users);
   const usersValid = Number.isInteger(users) && users >= FREE_USERS && users <= 100_000;
   const paidInStripe = plan.paidBy !== "none";
-  const teamStillBilled = plan.paidBy === "stripe_team" && draft.tier === "enterprise";
+  const teamStillBilled = plan.paidBy === "stripe" && draft.tier !== plan.tier;
   const joined = organization.people?.joined ?? plan.users;
   const invited = organization.people?.invited ?? 0;
   const limit = plan.userLimit;
@@ -144,18 +146,18 @@ export function AdminOrganizationBilling({ organization, onSaved, onAccessFailur
         ) : null}
       </div>
 
-      <form className="mt-4 grid max-w-xl gap-3" onSubmit={savePlan} data-testid="admin-billing-plan-form">
+      {plan.tier === "enterprise" && plan.source === "manual" && !paidInStripe ? <EnterpriseAdoption key={organization.id} path={organizationPath(organization.id)} onSaved={onSaved} /> : null}
+      {plan.tier === "enterprise" && plan.source === "manual" && !paidInStripe ? <EnterpriseCheckout key={organization.id} path={organizationPath(organization.id)} /> : null}
+      {plan.contracted ? <p className="mt-3 text-[13px]">Enterprise agreement linked to Stripe.</p> : <form className="mt-4 grid max-w-xl gap-3" onSubmit={savePlan} data-testid="admin-billing-plan-form">
         <div className="grid gap-3 sm:grid-cols-3">
           <label className="grid min-w-0 gap-1.5 text-xs font-medium text-[color:var(--dls-text-secondary)]">
             Plan
             <DenSelect aria-label="Plan" value={draft.tier} disabled={saving}
               onChange={(event) => {
-                const tier = event.target.value === "team" || event.target.value === "enterprise" ? event.target.value : "free";
+                const tier = isBillingPlanTier(event.target.value) ? event.target.value : "free";
                 setDraft({ ...draft, tier });
               }}>
-              <option value="free">Free</option>
-              <option value="team">Team</option>
-              <option value="enterprise">Enterprise</option>
+              {BILLING_PLAN_TIERS.map((tier) => <option key={tier} value={tier}>{planName(tier)}</option>)}
             </DenSelect>
           </label>
           <label className="grid min-w-0 gap-1.5 text-xs font-medium text-[color:var(--dls-text-secondary)]">
@@ -173,7 +175,7 @@ export function AdminOrganizationBilling({ organization, onSaved, onAccessFailur
         {!usersValid ? <p className="text-xs text-[color:var(--dls-text-secondary)]">Users allowed is a whole number, at least {FREE_USERS}.</p> : null}
         {teamStillBilled ? (
           <p role="status" data-testid="admin-billing-team-still-billed" className="rounded-md bg-amber-50 px-3 py-2 text-xs text-amber-900">
-            This workspace still pays for Team by card. Saving Enterprise does not change Stripe: the card keeps being charged and the users allowed are not enforced until you cancel the Team subscription in Stripe.
+            This workspace still pays for {planName(plan.tier)} by card. Saving {planName(draft.tier)} does not change Stripe: the card keeps being charged and the users allowed are not enforced until you cancel the {planName(plan.tier)} subscription in Stripe.
           </p>
         ) : null}
         <div className="flex items-center gap-2">
@@ -181,7 +183,7 @@ export function AdminOrganizationBilling({ organization, onSaved, onAccessFailur
           {changed ? <DenButton type="button" size="sm" variant="ghost" disabled={saving} onClick={() => setDraft(saved)}>Discard</DenButton> : null}
         </div>
         {error ? <p role="alert" className="text-xs text-red-700">{error}</p> : null}
-      </form>
+      </form>}
 
       <div className="mt-6 max-w-xl">
         <Row label="Stripe" testId="admin-billing-stripe-row">{subscriptionLabel(organization)}</Row>

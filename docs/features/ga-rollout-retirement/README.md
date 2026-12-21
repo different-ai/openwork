@@ -17,6 +17,10 @@ The November follow-up makes `workbotAgentBrief`, `workbotProfileComputers`, `wo
 
 The November cleanup removes the opt-in paths for `connectEngineTools`, `connectStandardTools`, `connectionMcpServers`, `sandboxGateway`, and `workbotDocumentEditing`. The previous off behavior remains; historical overrides and operator locks are ignored.
 
+Deploy-time `administratorRecovery` was also removed rather than graduated.
+Upgrades accept and ignore its legacy Helm values and leave any already-granted
+roles and historical feature rows in place.
+
 - Connect: `googleCalendarRecurrence`, `googleDrivePdfText`, `desktopPersonalConnectors`, `outlookAttachments`.
 - Artifacts: `appToolRepair`, `publicApps`, `appSites`.
 - Desktop: `plainFreeModel`, `settledSessions`, `composerBackgroundTasks`, `agentQuestions`, `steadyLiveTurn`, `remoteSessionPush`.
@@ -33,7 +37,7 @@ GA does not mean unrestricted. Authentication, membership, roles, public-artifac
 
 `standardCodeMode` no longer chooses an interpreter by rollout. Previously saved Workflows still use their recorded interpreter; retirement does not rewrite them.
 
-After the second pass, 26 flags remain: unfinished rollouts and operational controls, including the two MCP event rollouts added since the first pass. They are not promoted based on age or merely having an organization override. In particular, managed deployments and administrator recovery remain separately controlled.
+At the end of the second pass, 26 flags remained: unfinished rollouts and operational controls, including the two MCP event rollouts added since the first pass. This is a historical count, before later retirements. Age or an organization override alone does not justify graduation; managed deployments remain separately controlled.
 
 ## Compatibility
 
@@ -130,7 +134,6 @@ These remain controlled rollouts or operational switches. Neither a stale code d
 | Key | Feature |
 | --- | --- |
 | `remoteDesktopDeviceLogin` | Remote desktop device sign-in |
-| `administratorRecovery` | Deploy-time administrator recovery |
 | `opencodeV2Only` | OpenCode v2 only |
 | `managedDeployments` | Managed deployments |
 | `browserDemonstrations` | Workbot: teach browser tasks |

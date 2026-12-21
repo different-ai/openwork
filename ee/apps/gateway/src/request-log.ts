@@ -12,8 +12,7 @@ import type {
 import type { InferenceReporter } from "./inference-reporting.js"
 import type { InferenceContext } from "./middleware/inference-auth.js"
 import type { GatewayContext } from "./middleware/gateway-auth.js"
-import { estimateCostMicroUsd, loadPricingCatalogFromFile } from "./pricing.js"
-import type { PricingCatalog } from "./pricing.js"
+import { estimateCostMicroUsd, loadPricingCatalogFromFile, type PricingCatalog } from "./pricing.js"
 import { gatewayUsageWrites, UsageWriteAdmissionError } from "./usage-write-queue.js"
 
 export type GatewayRequestLogRow = typeof GatewayRequestLogTable.$inferInsert
@@ -69,6 +68,8 @@ export type RequestLogFinishInput = {
   errorCode?: string | null
   upstreamRequestId?: string | null
   responseBytes?: number | null
+  reportedCostOnly?: boolean
+  resolvedModel?: string | null
 }
 
 export type RequestLogRecorderDependencies = {
@@ -150,12 +151,13 @@ function hasUsageTokens(usage: RequestLogUsageInput) {
     .some((value) => typeof value === "number")
 }
 
-function estimateCost(started: RequestLogStartInput, usage: RequestLogUsageInput | null, upstreamModel: string | null, pricing: PricingCatalog) {
+function estimateCost(started: RequestLogStartInput, usage: RequestLogUsageInput | null, upstreamModel: string | null, pricing: PricingCatalog, resolvedModel: string | null | undefined) {
   if (!usage || !upstreamModel || !hasUsageTokens(usage)) return null
   return estimateCostMicroUsd({
     providerId: started.upstreamProviderId,
     modelId: upstreamModel,
     responseModel: usage.upstreamModel,
+    resolvedModel,
     protocol: started.protocol,
     inputTokens: usage.inputTokens ?? null,
     outputTokens: usage.outputTokens ?? null,
@@ -165,7 +167,11 @@ function estimateCost(started: RequestLogStartInput, usage: RequestLogUsageInput
   }, pricing)
 }
 
-export function createRequestLogRecorder(dependencies: RequestLogRecorderDependencies): RequestLogRecorder {
+type RequestLogStartResult = "started" | "cancelled" | "failed"
+
+export function createRequestLogRecorder(dependencies: RequestLogRecorderDependencies): RequestLogRecorder & {
+  startResult(): Promise<RequestLogStartResult>
+} {
   const now = dependencies.now ?? (() => new Date())
   let started: RequestLogStartInput | null = null
   let startedAt: Date | null = null
@@ -173,7 +179,7 @@ export function createRequestLogRecorder(dependencies: RequestLogRecorderDepende
   let usage: RequestLogUsageInput | null = null
   let finished = false
   let pending: GatewayRequestLogRow | null = null
-  let startWrite: Promise<boolean> = Promise.resolve(false)
+  let startWrite: Promise<RequestLogStartResult> = Promise.resolve("failed")
   let finishWrite: Promise<void> | null = null
 
   function report(reason: string) {
@@ -196,15 +202,19 @@ export function createRequestLogRecorder(dependencies: RequestLogRecorderDepende
     return false
   }
 
-  async function persistStart(write: (signal: AbortSignal) => Promise<void>, clientSignal?: AbortSignal) {
+  async function persistStart(write: (signal: AbortSignal) => Promise<void>, clientSignal?: AbortSignal): Promise<RequestLogStartResult> {
     const deadline = AbortSignal.timeout(dependencies.startDeadlineMs ?? REQUEST_LOG_START_DEADLINE_MS)
     const signal = clientSignal ? AbortSignal.any([clientSignal, deadline]) : deadline
     for (let attempt = 0; ; attempt += 1) {
       const began = performance.now()
       try {
         await write(signal)
-        return true
+        return "started"
       } catch (error) {
+        if (clientSignal?.aborted && signal.reason === clientSignal.reason &&
+            (error === signal.reason || error instanceof UsageWriteAdmissionError && error.code === "usage_start_cancelled")) {
+          return "cancelled"
+        }
         console.warn("[gateway-usage]", {
           stage: "request_log_persist",
           attempt: attempt + 1,
@@ -218,7 +228,7 @@ export function createRequestLogRecorder(dependencies: RequestLogRecorderDepende
       if (signal.aborted) break
     }
     report("request_log_insert_failed")
-    return false
+    return "failed"
   }
 
   return {
@@ -261,7 +271,10 @@ export function createRequestLogRecorder(dependencies: RequestLogRecorderDepende
       const row = pending
       startWrite = persistStart((signal) => dependencies.insertRequestLog(row, { signal }), input.signal)
     },
-    whenStarted() {
+    async whenStarted() {
+      return await startWrite === "started"
+    },
+    startResult() {
       return startWrite
     },
     markFirstByte() {
@@ -292,11 +305,21 @@ export function createRequestLogRecorder(dependencies: RequestLogRecorderDepende
         ?? (started.identity.kind === "models" && started.protocol !== "passthrough" ? started.requestedModel : null)
       const reported = costMicroUsd(usage?.costUsd)
       const tracking = started.spendTracking !== false
-      const cost = tracking ? reported ?? estimateCost(started, usage, upstreamModel, pricing) : null
+      const resolvedModel = input.resolvedModel
+      const resolved = resolvedModel != null ? pricing.resolveUpstreamModel?.(resolvedModel) : undefined
+      const verifiedResolvedModel = resolved?.kind === "target" ? resolved.id : null
+      const resolvedModelUnverified = tracking && reported === null && pricing.kind === "virtual_route" && resolved?.kind === "unverified"
+      const cost = tracking ? reported ?? (input.reportedCostOnly ? null : estimateCost(started, usage, upstreamModel, pricing, resolvedModel)) : null
+      if (resolvedModelUnverified) {
+        console.warn("[gateway-usage] TrueFoundry resolved model could not be verified", {
+          stage: "settlement", reason: "resolved_model_unverified", costSource: cost === null ? "unknown" : "selected_model_estimate",
+        })
+      }
       let costSource = "unknown"
       if (cost !== null) {
-        costSource = reported === null ? "catalog_estimate" : "upstream"
-        if (reported === null && started.pricing && responseModel && started.upstreamModel &&
+        costSource = reported !== null ? "upstream" : resolvedModelUnverified ? "selected_model_estimate" : "catalog_estimate"
+        if (reported === null && !resolvedModelUnverified && upstreamModel && pricing.getModelPrice(started.upstreamProviderId, upstreamModel, responseModel, resolvedModel)?.source === "provider_manifest") costSource = "provider_manifest"
+        if (costSource === "catalog_estimate" && started.pricing && started.pricing.kind !== "virtual_route" && responseModel && started.upstreamModel &&
             started.pricing.getModelPrice(started.upstreamProviderId, started.upstreamModel)) {
           const selectedFamily = modelFamily(started.upstreamModel)
           const responseFamily = modelFamily(responseModel)
@@ -345,15 +368,17 @@ export function createRequestLogRecorder(dependencies: RequestLogRecorderDepende
         metadata: {
           ...pending.metadata,
           ...(started.pricing && responseModel ? { response_model: responseModel } : {}),
+          ...(verifiedResolvedModel ? { resolved_model: verifiedResolvedModel } : {}),
+          ...(resolvedModelUnverified ? { resolved_model_unverified: true } : {}),
           ...(!tracking ? { spend_tracking: "disabled" } : {}),
           cost_source: costSource,
-          cost_complete: outcome === "ok" && cost !== null && usage?.complete !== false &&
+          cost_complete: outcome === "ok" && !resolvedModelUnverified && cost !== null && usage?.complete !== false &&
             (reported !== null || typeof usage?.inputTokens === "number" && typeof usage?.outputTokens === "number"),
         },
       }
       finishWrite = (async () => {
         try {
-          if (!await startWrite) return
+          if (await startWrite !== "started") return
           const saved = await persist(() => (dependencies.updateRequestLog ?? updateRequestLogInDb)(row), "request_log_update_failed")
           if (!saved) report("request_log_not_finalized")
         } finally { gatewayUsageWrites.releaseFailedSettlement(row.openwork_request_id) }

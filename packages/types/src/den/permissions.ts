@@ -134,6 +134,13 @@ export const PERMISSIONS = {
     defaultOn: ADMIN,
     sensitive: true,
   },
+  "notifications.send_to_members": {
+    area: "members",
+    label: "Notify members",
+    description: "Send a notification to other members, or to everyone in the organization: their OpenWork notification list, and when asked a desktop banner, Slack DM or email.",
+    defaultOn: OWNER_ONLY,
+    sensitive: true,
+  },
   "teams.view": {
     area: "members",
     label: "View any team",

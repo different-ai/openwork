@@ -38,7 +38,7 @@ export function pendingMessageParts(text: string, attachments: ComposerAttachmen
   const matched = new Set<number>();
   let attachmentsReady = true;
   for (const attachment of attachments) {
-    const filename = resolveAttachmentFileMetadata(attachment.file).filename;
+    const filename = attachment.path ?? resolveAttachmentFileMetadata(attachment.file).filename;
     const compressedFilename = attachment.kind === "image"
       ? resolveAttachmentFileMetadata({ name: `${attachment.file.name.replace(/\.[^.]+$/, "") || "image"}.jpg`, type: "image/jpeg" }).filename
       : filename;
@@ -51,7 +51,7 @@ export function pendingMessageParts(text: string, attachments: ComposerAttachmen
       : /^(data:|file:\/\/|https?:\/\/)/.test(part.url));
     if (usable) continue;
     attachmentsReady = false;
-    const preview = { type: "file", filename: attachment.name, mediaType: attachment.mimeType, url: attachment.previewUrl ?? "" } satisfies UIMessage["parts"][number];
+    const preview = { type: "file", filename: attachment.path ?? attachment.name, mediaType: attachment.mimeType, url: attachment.previewUrl ?? "" } satisfies UIMessage["parts"][number];
     if (part) parts[parts.indexOf(part)] = preview;
     else parts.push(preview);
   }

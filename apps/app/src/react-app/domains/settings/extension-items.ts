@@ -11,6 +11,7 @@ import type {
 } from "../../../app/lib/den";
 import type { McpServerEntry, SkillCard } from "../../../app/types";
 import { connectionNeedsReconnect } from "../connections/native-provider-connections";
+import { isOrgMcpConnectionReady } from "@/react-app/kernel/connector-ready";
 import {
   resolveConnectRowGroup,
   resolveConnectionRowGroup,
@@ -122,12 +123,7 @@ function cloudPluginStatus(imported: CloudImportedPlugin | null, plugin: DenOrgP
 
 type PersonalKeyReadiness = Partial<Pick<DenExternalMcpConnection, "authType" | "credentialHealth">>;
 
-export function isOrgMcpConnectionReady(connection: Pick<DenExternalMcpConnection, "credentialMode" | "connected" | "connectedForMe" | "needsReconnect" | "missingFeatures"> & PersonalKeyReadiness) {
-  if (connection.credentialMode === "per_member" && connection.authType === "apikey") {
-    return connection.connectedForMe && connection.credentialHealth !== "reconnect_required" && !connectionNeedsReconnect(connection);
-  }
-  return connection.credentialMode === "shared" ? connection.connected : connection.connectedForMe && !connectionNeedsReconnect(connection);
-}
+export { isOrgMcpConnectionReady };
 
 export function nativeProviderDisplayName(nativeProviderKey: string | null | undefined): string | null {
   if (nativeProviderKey === "google-workspace") return "Google Workspace";

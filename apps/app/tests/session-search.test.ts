@@ -45,6 +45,11 @@ describe("rankSearchableSessions", () => {
     expect(ids(rankSearchableSessions(sessions, "report", 50))).toEqual(["partial-new", "exact-old"]);
   });
 
+  test("breaks undated Cloud chat ties in favor of the exact title", () => {
+    const sessions = [searchable("other", "Timing chat B", 0), searchable("exact", "Timing chat A", 0)];
+    expect(ids(rankSearchableSessions(sessions, "Timing chat A", 50))[0]).toBe("exact");
+  });
+
   test("matches every word across title and workspace", () => {
     const sessions = [
       searchable("both", "Budget review", NOW - 5 * MINUTE, "Finance"),

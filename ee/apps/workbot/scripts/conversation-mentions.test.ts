@@ -126,6 +126,7 @@ test("sendWorkbotMessage and editWorkbotMessage gate references behind conversat
 test("Workbot /v1/workbot/sessions and /v1/workbot/messages honor conversationMentions flag and proxy Den session list", async () => {
   let flagOn = false
   let denSessionsCalls = 0
+  const runnerOrgs = new Set<string | string[] | undefined>()
   const runnerPrompts: string[] = []
   const denServer = createServer((req, res) => {
     const url = new URL(req.url ?? "/", "http://den")
@@ -158,6 +159,7 @@ test("Workbot /v1/workbot/sessions and /v1/workbot/messages honor conversationMe
     res.end(JSON.stringify({ error: "not_found" }))
   })
   const runnerServer = createServer((req, res) => {
+    runnerOrgs.add(req.headers["x-openwork-workbot-org"])
     const chunks: Buffer[] = []
     req.on("data", (chunk) => chunks.push(chunk))
     req.on("end", () => {
@@ -216,10 +218,11 @@ test("Workbot /v1/workbot/sessions and /v1/workbot/messages honor conversationMe
 
     const offSend = await app.request("/v1/workbot/messages", {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", "x-openwork-workbot-org": "org_other" },
       body: JSON.stringify({ id: "msg_off_route", text: "Hello @Q4 launch plan", references: [reference] }),
     })
     assert.equal(offSend.status, 202)
+    assert.deepEqual([...runnerOrgs], ["org_1"])
     assert.equal(runnerPrompts[0], "Hello @Q4 launch plan")
 
     flagOn = true

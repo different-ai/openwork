@@ -19,7 +19,6 @@ import { getToolActivityLabel, isToolPartInFlight } from "@/lib/tool-activity"
 import { cn } from "@/lib/utils"
 import {
   Bot,
-  BookOpenCheck,
   Check,
   Copy,
   ExternalLink,
@@ -48,7 +47,7 @@ function toolIcon(part: ToolPart) {
     case "lsp":
       return SquareCode
     case "skill":
-      return BookOpenCheck
+      return null
     case "todowrite":
       return ListTodo
     case "question":
@@ -169,7 +168,6 @@ const Tool = ({
       : null
   const inputDiff = getInputDiff(input)
   const Icon = toolIcon(toolPart)
-  const isSkill = toolPart.type === "dynamic-tool" && toolPart.toolName === "skill"
   const [copied, setCopied] = useState(false)
   const ReconnectIcon = reconnectState === "opening"
     ? LoaderCircle
@@ -205,13 +203,9 @@ const Tool = ({
         <CollapsibleTrigger
           className="group text-muted-foreground hover:text-foreground flex min-w-0 flex-1 cursor-pointer items-center justify-start gap-2 overflow-hidden text-start text-sm transition-colors"
         >
-          <span className="inline-flex size-4 shrink-0 items-center justify-center">
-            {inFlight ? (
-              <LoaderCircle className="size-4 animate-spin" />
-            ) : (
-              <Icon className={cn("size-3.5", isSkill && "text-violet-11")} />
-            )}
-          </span>
+          {Icon && <span data-tool-icon="" className="inline-flex size-4 shrink-0 items-center justify-center">
+            {inFlight ? <LoaderCircle className="size-4 animate-spin" /> : <Icon className="size-3.5" />}
+          </span>}
           <span className="min-w-0 truncate" title={detail}>{detail ? `${label} · ${detail}` : label}</span>
           {errorAttribution ? (
             <span

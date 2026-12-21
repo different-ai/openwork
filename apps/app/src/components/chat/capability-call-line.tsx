@@ -6,13 +6,13 @@ import { ChevronRight, ExternalLink, LoaderCircle, Lock, Monitor, RefreshCcw } f
 
 import { useCreatedSkills } from "@/components/chat/created-skill-card"
 import { useOptionalMessageList } from "@/components/chat/message-list-provider"
-import { describeChatToolFailure, toolErrorMessage } from "@/components/tools/error-attribution"
+import { describeChatToolFailure, openWorkAgentToolErrorText, toolErrorMessage } from "@/components/tools/error-attribution"
 import {
   useChatToolReconnect,
   type ChatToolReconnectCallbacks,
 } from "@/components/tools/use-chat-tool-reconnect"
 import { Button } from "@/components/ui/button"
-import { getCapabilityCallSentence, type CapabilityCallSentence } from "@/lib/capability-call"
+import { getCapabilityCallSentence, isOpenWorkAgentTool, type CapabilityCallSentence } from "@/lib/capability-call"
 import { shortFailureText } from "@/lib/code-mode-summary"
 import { codeModeScriptError } from "@/lib/code-mode-tools"
 import {
@@ -224,10 +224,17 @@ export function DetailsToggle({ open, onToggle, label, alwaysVisible = false }: 
 
 export function isOpenWorkActivity(part: DynamicToolUIPart): boolean {
   if (OPENWORK_NATIVE_TOOL.test(part.toolName)) return true
-  if (!/^(?:(?:openwork|openwork-cloud)_|(?:execute_capability|search_capabilities|request_agent_connector_access)$)/.test(part.toolName)) return false
+  if (!isOpenWorkAgentTool(part.toolName) && !/^(?:(?:openwork|openwork-cloud)_|request_agent_connector_access$)/.test(part.toolName)) return false
   const input = part.input
   const name = typeof input === "object" && input !== null && "name" in input && typeof input.name === "string" ? input.name : ""
   return !/^(?:mcp|native|plugin):/.test(name)
+}
+
+function capabilityFailureReason(part: DynamicToolUIPart, reportedFailure?: string | null) {
+  const error = (part.state === "output-error" ? part.errorText : reportedFailure) ?? ""
+  if (!isOpenWorkAgentTool(part.toolName)) return shortFailureText(toolErrorMessage(error).message)
+  const detail = openWorkAgentToolErrorText(error)
+  return detail?.full ? detail.message : shortFailureText(detail?.message)
 }
 
 export function CapabilityCallLine({
@@ -302,7 +309,7 @@ export function CapabilityCallLine({
   if (isFailed && quietFailure && !reconnectAction) {
     const sentence = sentenceFor(false)
     const label = sentence.failure ?? `${sentence.past} failed`
-    const quietReason = shortFailureText(codeModeScriptError(part))
+    const quietReason = isOpenWorkAgentTool(part.toolName) ? capabilityFailureReason(part) : shortFailureText(codeModeScriptError(part))
     return (
       <div data-capability-call={part.toolName} className={cn(RAIL_ROW, className)}>
         <div className={RAIL_LINE}>
@@ -322,7 +329,7 @@ export function CapabilityCallLine({
     const reason = reconnectState === "connected"
       ? "Connection restored. Check whether the action finished before retrying."
       : reconnectAction ? failureInstruction(part, reconnectAction.connectionName)
-        : shortFailureText(toolErrorMessage((part.state === "output-error" ? part.errorText : reportedFailure) ?? "").message)
+        : capabilityFailureReason(part, reportedFailure)
     return (
       <div data-capability-call={part.toolName} className={cn(RAIL_ROW, className)}>
         <div className="flex min-h-6.5 min-w-0 items-center gap-2 text-sm">

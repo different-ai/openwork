@@ -238,7 +238,7 @@ export function CustomProviderManageScreen({ provider, reload, embedded = false 
     <div className={embedded ? "pb-28" : "mx-auto max-w-[860px] px-6 py-6 pb-28"} data-testid="custom-provider-manage">
       <nav className="text-[12px] text-gray-500" aria-label="Breadcrumb">
         <Link href={getAiGatewayProvidersRoute(orgSlug)} className="hover:text-gray-900">AI Providers</Link>
-        <span className="mx-1.5 text-gray-300">/</span><span className="text-gray-900">{provider.name}</span>
+        <span className="mx-1.5 text-[color:var(--dls-text-secondary)]">/</span><span className="text-gray-900">{provider.name}</span>
       </nav>
       <div className="mt-3 flex items-center gap-3">
         <DenBrandMark name={provider.name} className="h-8 w-8 rounded-[8px]" imageClassName="h-4 w-4" />

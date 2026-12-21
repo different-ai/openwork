@@ -52,7 +52,6 @@ import { orgOnboardingVisibilityEvent } from "../../shell/reload-coordinator";
 import { setOrgOnboardingOnScreen } from "../../shell/org-onboarding-visibility";
 import {
   Page,
-  PageBackground,
   PageContainer,
   PageContent,
   PageDescription,
@@ -301,7 +300,6 @@ function PreparedWorkspacePage({ prepared }: { prepared: PreparedBootstrapSummar
 
   return (
     <Page>
-      <PageBackground />
       <PageTitlebarRegion />
       <PageContainer>
         <PageHeader>
@@ -532,7 +530,6 @@ export function OrgOnboardingPage() {
   if (!authToken || isPending || (!isFetchedAfterMount && !error)) {
     return (
       <Page>
-        <PageBackground />
         <PageTitlebarRegion />
         <PageContainer>
           <PageHeader>
@@ -557,7 +554,6 @@ export function OrgOnboardingPage() {
   if (error) {
     return (
       <Page>
-        <PageBackground />
         <PageTitlebarRegion />
         <PageContainer>
           <PageHeader>
@@ -593,7 +589,6 @@ export function OrgOnboardingPage() {
   if (postListStep.kind === "auto-select-single-org") {
     return (
       <Page>
-        <PageBackground />
         <PageTitlebarRegion />
         <PageContainer>
           <PageHeader>
@@ -814,7 +809,6 @@ export function ResourceSelectionPage({ autoContinue = false, previousOrgId = ""
   if (preparingBranding) {
     return (
       <Page>
-        <PageBackground />
         <PageTitlebarRegion />
         <PageContainer>
           <PageHeader>
@@ -837,7 +831,6 @@ export function ResourceSelectionPage({ autoContinue = false, previousOrgId = ""
   if (brandingRestart) {
     return (
       <Page>
-        <PageBackground />
         <PageTitlebarRegion />
         <PageContainer>
           <PageHeader>
@@ -885,7 +878,6 @@ export function ResourceSelectionPage({ autoContinue = false, previousOrgId = ""
   if (autoContinuePending) {
     return (
       <Page>
-        <PageBackground />
         <PageTitlebarRegion />
         <PageContainer>
           <PageHeader>
@@ -904,7 +896,6 @@ export function ResourceSelectionPage({ autoContinue = false, previousOrgId = ""
 
   return (
     <Page ref={resourcesRef}>
-      <PageBackground />
       <PageTitlebarRegion />
 
       <PageContainer>
@@ -1250,7 +1241,6 @@ function OrganizationSelectionPage({
 
   return (
     <Page ref={organizationRef}>
-      <PageBackground />
       <PageTitlebarRegion />
       <PageContainer>
         <PageHeader>

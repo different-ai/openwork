@@ -7,7 +7,7 @@ const workflow = (name) => read(`.github/workflows/${name}.yml`);
 
 test("release workflows and their local actions use immutable external action revisions", () => {
   const pending = ["alpha-macos-aarch64", "release-macos-aarch64", "managed-stable-release", "publish-ee-images",
-    "publish-opencode-plugin", "production-deploy", "aur-validate", "npm-release-smoke-check", "daytona-eval-image"]
+    "publish-opencode-plugin", "production-deploy", "aur-validate", "npm-release-smoke-check", "daytona-eval-image", "ee-update-feed"]
     .map((name) => `.github/workflows/${name}.yml`);
   const seen = new Set();
   for (const file of pending) {
@@ -105,4 +105,24 @@ test("desktop release stores restore only their channel, architecture and lockfi
       assert.doesNotMatch(store, /restore-keys:/);
     }
   }
+});
+
+test("the update feed lists a chart only after every image it runs is pushed", () => {
+  const publish = workflow("publish-ee-images");
+  const job = publish.match(/^  update-feed:\n([\s\S]*?)(?=^  [\w-]+:\n)/m)?.[1];
+  assert.ok(job, "publish-ee-images.yml has no update-feed job");
+  const needs = job.match(/^    needs:\s*\[([^\]]*)\]/m)?.[1].split(",").map((name) => name.trim());
+  assert.ok(needs?.includes("helm-chart"), "update-feed must wait for the pushed chart");
+  assert.ok(needs?.includes("ee-images"), "update-feed must wait for the chart's images");
+  // Every image the chart names is built by ee-images (den-gateway, built by its own job, is not in the
+  // chart), so waiting for that job is waiting for all of them.
+  const chart = ["packaging/helm/openwork-ee/values.yaml", ...globSync("packaging/helm/openwork-ee/templates/*.{yaml,tpl}")]
+    .map((file) => read(file)).join("\n");
+  const images = new Set([...chart.matchAll(/repository:\s*ghcr\.io\/different-ai\/(openwork-[\w-]+)/g)].map((m) => m[1]));
+  const built = read(".github/scripts/ee-image-inputs.mjs").split("\n");
+  for (const image of images) {
+    const entry = built.find((line) => line.includes(`image: "${image}"`));
+    assert.ok(entry && !entry.includes('target: "client-web"'), `${image} is in the chart but not built by ee-images`);
+  }
+  assert.ok(images.size >= 5, `the chart names ${images.size} images: ${[...images].join(", ")}`);
 });

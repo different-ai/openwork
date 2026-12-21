@@ -22,4 +22,12 @@ fi
 awk -v from="$source_floor" -v to="$release_floor" '$0 == from { $0 = to } { print }' "$stack" > "$stack.new"
 mv "$stack.new" "$stack"
 
+# Differently refuses a chart whose update.keys are not Ed25519 public keys,
+# and trusts the update feed only when one of them signed it.
+key_line='^    - ed25519:[A-Za-z0-9+/]{43}=$'
+if ! grep -qE "$key_line" "$stack" || grep -E '^    - ed25519:' "$stack" | grep -qvE "$key_line"; then
+  printf 'stack.yaml update.keys must list the ed25519: lines differently feed keygen prints\n' >&2
+  exit 1
+fi
+
 helm package "$stage/openwork-ee" --version "$version" --app-version "$version" --destination "$destination"

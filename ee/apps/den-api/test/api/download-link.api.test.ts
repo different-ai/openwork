@@ -15,14 +15,7 @@ async function lastEmail() {
   return { to: list(field(listed.body, "emails")).map((email) => email.to), html: preview.text.replaceAll("&amp;", "&") }
 }
 
-test("nothing is emailed until the feature is turned on", async () => {
-  const refused = await ask(`early+${den.stamp}@example.test`)
-  assert.equal(refused.status, 404, summary(refused))
-  assert.deepEqual((await lastEmail()).to, [])
-})
-
-test("a phone visitor from an ad gets the download link with that ad's campaign on it", async () => {
-  assert.equal((await den.asPlatformAdmin("PUT", "/v1/admin/features/landingDownloadLinkEmail", { enabled: true })).status, 200)
+test("a cloud phone visitor from an ad gets the download link with that ad's campaign on it", async () => {
   const email = `Reader+${den.stamp}@Example.test`
   const sent = await ask(email, { campaign: { utm_source: "reddit", utm_medium: "paid-social", utm_campaign: "reddit-cowork-alt", utm_content: "a3" } })
   assert.equal(sent.status, 200, summary(sent))
@@ -60,12 +53,6 @@ test("one mailbox cannot be flooded, whoever asks", async () => {
     statuses.push((await ask(email, {}, `192.0.2.${attempt + 1}`)).status)
   }
   assert.deepEqual(statuses, [200, 200, 200, 429])
-})
-
-test("turning the feature off stops the emails", async () => {
-  assert.equal((await den.asPlatformAdmin("PUT", "/v1/admin/features/landingDownloadLinkEmail", { killed: true })).status, 200)
-  const refused = await ask(`late+${den.stamp}@example.test`)
-  assert.equal(refused.status, 404, summary(refused))
 })
 
 test("a member's email links to Den, where a new session downloads the approved release", async () => {

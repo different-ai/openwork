@@ -56,12 +56,21 @@ helm template openwork-ee "$chart_dir" --set inference.enabled=true > "$default_
 assert_all_image_tags "$default_rendered" "$chart_app_version"
 assert_not_contains "$default_rendered" ':latest"'
 
-# 2. Published shape: `helm package --version X --app-version X` pins images to X.
+# 2. Published shape: generate the strict feature schema before packaging.
 published_version="0.99.123"
-bash "$chart_dir/package.sh" "$published_version" "$tmp_dir" > /dev/null
+cp -R "$chart_dir" "$tmp_dir/published-chart"
+node "$chart_dir/../../../scripts/features-sync.mjs" --chart "$tmp_dir/published-chart" > /dev/null
+bash "$tmp_dir/published-chart/package.sh" "$published_version" "$tmp_dir" > /dev/null
 tar -xzOf "$tmp_dir/openwork-ee-$published_version.tgz" openwork-ee/stack.yaml > "$tmp_dir/stack.yaml"
 assert_contains "$tmp_dir/stack.yaml" '  from: ">=0.18.76"'
 assert_not_contains "$tmp_dir/stack.yaml" '>=0.2.0'
+assert_contains "$tmp_dir/stack.yaml" '  feed: https://github.com/different-ai/openwork/releases/download/openwork-ee-update-feed/feed.signed.json'
+cp -R "$chart_dir" "$tmp_dir/unsigned"
+sed -E 's/^    - ed25519:.*/    - ed25519:not-a-key/' "$chart_dir/stack.yaml" > "$tmp_dir/unsigned/stack.yaml"
+if bash "$tmp_dir/unsigned/package.sh" "$published_version" "$tmp_dir/unsigned-out" > /dev/null 2>&1; then
+  printf 'Expected package.sh to refuse a stack.yaml whose update.keys are not Ed25519 keys\n' >&2
+  exit 1
+fi
 published_rendered="$tmp_dir/published.yaml"
 helm template openwork-ee "$tmp_dir/openwork-ee-$published_version.tgz" --set inference.enabled=true > "$published_rendered"
 assert_all_image_tags "$published_rendered" "$published_version"
@@ -82,6 +91,10 @@ for example in "$chart_dir"/examples/values.*.yaml; do
   example_rendered="$tmp_dir/$(basename "$example").rendered.yaml"
   helm template openwork-ee "$chart_dir" -f "$example" > "$example_rendered"
   example_tag="$(sed -n -E 's/^  tag: *"?([^"]+)"?$/\1/p' "$example" | head -n 1)"
+  if [[ "$example" == */values.standard.yaml || "$example" == */values.minimal.yaml ]]; then
+    [[ -z "$example_tag" ]] || { echo 'Installation profiles must inherit the release tag' >&2; exit 1; }
+    example_tag="$chart_app_version"
+  fi
   if [[ -z "$example_tag" ]]; then
     printf 'Expected %s to set image.tag\n' "$example" >&2
     exit 1
@@ -95,48 +108,50 @@ assert_contains "$default_rendered" '"helm.sh/hook-delete-policy": "before-hook-
 assert_contains "$default_rendered" 'activeDeadlineSeconds: 1800'
 assert_contains "$default_rendered" 'backoffLimit: 2'
 
-# 6. Recovery always uses normal Job cleanup in both Secret modes.
-# All values below are synthetic; no deployment credentials are read.
-for mode in check apply; do
-  recovery_created="$tmp_dir/recovery-created-$mode.yaml"
-  helm template openwork-ee "$chart_dir" --show-only templates/migration-job.yaml \
-    --set secret.create=true --set config.administratorRecovery.mode="$mode" \
-    --set config.administratorRecovery.team=admins > "$recovery_created"
-  assert_contains "$recovery_created" '"helm.sh/hook-delete-policy": "before-hook-creation,hook-succeeded"'
-  assert_not_contains "$recovery_created" '"helm.sh/hook-delete-policy": before-hook-creation'
+# 6. Existing Secret references and custom or omitted hook cleanup policy.
+existing_job="$tmp_dir/existing-secret-job.yaml"
+helm template openwork-ee "$chart_dir" --show-only templates/migration-job.yaml \
+  --set secret.create=false --set secret.existingSecret=migration-test-secret > "$existing_job"
+assert_contains "$existing_job" '"helm.sh/hook-delete-policy": "before-hook-creation,hook-succeeded"'
+assert_contains "$existing_job" 'name: DATABASE_URL'
+assert_contains "$existing_job" 'name: DEN_DB_ENCRYPTION_KEY'
+assert_contains "$existing_job" 'name: migration-test-secret'
+[[ "$(grep -c 'secretKeyRef:' "$existing_job")" -eq 2 ]]
+assert_not_contains "$existing_job" 'value: "mysql://'
 
-  recovery_existing="$tmp_dir/recovery-existing-$mode.yaml"
+for create in true false; do
+  custom_job="$tmp_dir/migration-$create-custom-policy.yaml"
   helm template openwork-ee "$chart_dir" --show-only templates/migration-job.yaml \
-    --set secret.create=false --set secret.existingSecret=recovery-test-secret \
-    --set config.administratorRecovery.mode="$mode" \
-    --set config.administratorRecovery.team=admins > "$recovery_existing"
-  assert_contains "$recovery_existing" '"helm.sh/hook-delete-policy": "before-hook-creation,hook-succeeded"'
-  assert_not_contains "$recovery_existing" '"helm.sh/hook-delete-policy": before-hook-creation'
-  credentials="$tmp_dir/recovery-existing-$mode-credential-env.yaml"
-  sed -n '/- name: DATABASE_URL/,$p' "$recovery_existing" > "$credentials"
-  assert_contains "$credentials" 'name: DATABASE_URL'
-  assert_contains "$credentials" 'name: DEN_DB_ENCRYPTION_KEY'
-  assert_contains "$credentials" 'name: recovery-test-secret'
-  [[ "$(grep -c 'secretKeyRef:' "$credentials")" -eq 2 ]]
-  assert_not_contains "$credentials" 'value:'
+    --set secret.create="$create" --set secret.existingSecret=migration-test-secret \
+    --set migrations.hookDeletePolicy=hook-succeeded > "$custom_job"
+  assert_contains "$custom_job" '"helm.sh/hook-delete-policy": "hook-succeeded"'
+  assert_not_contains "$custom_job" 'before-hook-creation'
+
+  no_policy_job="$tmp_dir/migration-$create-no-policy.yaml"
+  helm template openwork-ee "$chart_dir" --show-only templates/migration-job.yaml \
+    --set secret.create="$create" --set secret.existingSecret=migration-test-secret \
+    --set-string migrations.hookDeletePolicy= > "$no_policy_job"
+  assert_not_contains "$no_policy_job" '"helm.sh/hook-delete-policy"'
 done
 
-# Recovery never overrides a custom or omitted normal deletion policy.
-for create in true false; do
-  recovery_custom="$tmp_dir/recovery-$create-custom-policy.yaml"
-  helm template openwork-ee "$chart_dir" --show-only templates/migration-job.yaml \
-    --set secret.create="$create" --set secret.existingSecret=recovery-test-secret \
-    --set config.administratorRecovery.team=admins \
-    --set migrations.hookDeletePolicy=hook-succeeded > "$recovery_custom"
-  assert_contains "$recovery_custom" '"helm.sh/hook-delete-policy": "hook-succeeded"'
-  assert_not_contains "$recovery_custom" 'before-hook-creation'
-
-  recovery_no_policy="$tmp_dir/recovery-$create-no-policy.yaml"
-  helm template openwork-ee "$chart_dir" --show-only templates/migration-job.yaml \
-    --set secret.create="$create" --set secret.existingSecret=recovery-test-secret \
-    --set config.administratorRecovery.team=admins \
-    --set-string migrations.hookDeletePolicy= > "$recovery_no_policy"
-  assert_not_contains "$recovery_no_policy" '"helm.sh/hook-delete-policy"'
+# 7. A legacy values file must pass the published schema and leave the Job unchanged.
+published_chart="$tmp_dir/openwork-ee-$published_version.tgz"
+helm template openwork-ee "$published_chart" --show-only templates/migration-job.yaml > "$tmp_dir/published-job.yaml"
+for lock in false true; do
+  cat > "$tmp_dir/legacy-values.yaml" <<YAML
+config:
+  features:
+    administratorRecovery: "$lock"
+  administratorRecovery:
+    mode: apply
+    team: admins
+    expectedMembers: 4
+YAML
+  helm lint "$published_chart" -f "$tmp_dir/legacy-values.yaml"
+  helm template openwork-ee "$published_chart" -f "$tmp_dir/legacy-values.yaml" \
+    --show-only templates/migration-job.yaml > "$tmp_dir/legacy-job.yaml"
+  diff -u "$tmp_dir/published-job.yaml" "$tmp_dir/legacy-job.yaml"
+  assert_not_contains "$tmp_dir/legacy-job.yaml" 'DEN_ADMINISTRATOR_RECOVERY_'
 done
 
 printf 'image-tag-and-migration-hook chart checks passed\n'

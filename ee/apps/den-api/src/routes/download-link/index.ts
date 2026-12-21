@@ -3,7 +3,7 @@ import type { Env, Hono } from "hono"
 import { describeRoute } from "hono-openapi"
 import { z } from "zod"
 import { OPENWORK_DOWNLOAD_URL } from "../../CONSTS.js"
-import { deploymentFeatureEnabled } from "../../features.js"
+import { env } from "../../env.js"
 import { jsonValidator, publicRoute } from "../../middleware/index.js"
 import { jsonResponse } from "../../openapi.js"
 import { requestClientIpKey } from "../../request-client-ip.js"
@@ -61,11 +61,11 @@ export function registerDownloadLinkRoutes<T extends Env>(app: Hono<T>) {
       tags: ["System"],
       security: [],
       summary: "Email someone the OpenWork desktop download link",
-      description: "Sends the desktop download link to an email address typed on the website, for people who are on a phone and will install at a computer. The email always has the same content. Each address, each caller and the deployment as a whole are limited.",
+      description: "On OpenWork Cloud, sends the desktop download link to an email address typed on the website, for people who are on a phone and will install at a computer. The email always has the same content. Each address, each caller and the deployment as a whole are limited.",
       responses: {
         200: jsonResponse("Download link email sent.", downloadLinkResponseSchema),
         400: jsonResponse("The email address or campaign was invalid.", z.object({ error: z.literal("invalid_request") })),
-        404: jsonResponse("Emailed download links are not turned on for this deployment.", z.object({ error: z.literal("not_found") })),
+        404: jsonResponse("Emailed download links are only available on OpenWork Cloud.", z.object({ error: z.literal("not_found") })),
         429: jsonResponse("Too many download link emails were requested.", downloadLinkRateLimitedSchema),
         502: jsonResponse("The email could not be sent.", downloadLinkEmailFailedSchema),
       },
@@ -73,7 +73,7 @@ export function registerDownloadLinkRoutes<T extends Env>(app: Hono<T>) {
     publicRoute,
     jsonValidator(downloadLinkRequestSchema),
     async (c) => {
-      if (!(await deploymentFeatureEnabled("landingDownloadLinkEmail"))) {
+      if (env.features.deployment !== "cloud") {
         return c.json({ error: "not_found" as const }, 404)
       }
 

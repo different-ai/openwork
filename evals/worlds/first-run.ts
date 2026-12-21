@@ -99,7 +99,7 @@ export async function appSmokeWorld(seed: Seed) {
           }
         };
         return {
-          floatingBrowser: probePopout("openwork-floating-smoke"),
+          floatingBrowser: probePopout("openwork-floating-browser"),
           computerWatch: probePopout("openwork-computer-view-999"),
         };
       });

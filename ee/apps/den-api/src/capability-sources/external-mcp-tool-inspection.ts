@@ -63,7 +63,7 @@ function requestBodyText(body: BodyInit | null | undefined): string | null {
   return null
 }
 
-function isToolCallRequest(init?: RequestInit): boolean {
+export function isToolCallRequest(init?: RequestInit): boolean {
   const body = requestBodyText(init?.body)
   if (!body) return false
   try {

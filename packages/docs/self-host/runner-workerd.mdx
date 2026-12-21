@@ -1,0 +1,227 @@
+---
+title: "Move the self-hosted runner to workerd"
+description: "Stage a private fleet and verify the handoff before changing traffic."
+---
+
+Use a chart and matching runner image that include `headlessRunner.runtime`. Run
+`helm show values "$CHART" --version "$VERSION"` and check for the workerd option.
+Cloud changes leave self-hosted installations alone. The chart still defaults to Node.
+This change affects **all callers of this runner**, including Slack and automations.
+Keep the Den database, session secrets, runner API, grant and callback keys unchanged.
+
+## Set up the fleet
+
+Start with the [Workbot values](/self-host/workbot-kubernetes) for your release.
+Use two private buckets on one path-style S3 endpoint. Reserve an unused prefix
+of the first for the cluster. Use an empty second bucket for new files, or the
+existing files bucket for a celld handoff. Enable backups and restrict access.
+The fleet stores executable deployments with secret bindings and conversation data.
+Allow encrypted private pod traffic on TCP 7000, private caller access on 8795,
+and egress to storage, Gateway and Den. Do not expose the runner through Ingress.
+Use IPv4 pod addresses. A restart can interrupt active turns.
+
+Create a separate Kubernetes Secret from a protected env file outside your repo.
+Include `AWS_REGION`, `AWS_ENDPOINT_URL` (HTTPS origin), `AWS_ACCESS_KEY_ID`,
+`AWS_SECRET_ACCESS_KEY`, `HEADLESS_S3_BUCKET` (files bucket name),
+and `WORKERD_CLUSTER_KEY` (generate once with `openssl rand -hex 32`).
+The key pair needs list, read, write and delete access to both locations.
+Use long-lived keys with a rotation plan. Only offline staging and the historical migration build accept an independent
+`CELL_TRANSFER_TOKEN` generated the same way. This token grants full read and
+replace access. Keep it off command lines and out of logs.
+
+```bash
+kubectl -n "$NAMESPACE" create secret generic runner-fleet --from-env-file="$FLEET_ENV"
+```
+
+Save this overlay as `fleet.yaml`. Keep existing persistence values in your base file.
+The chart retains the old claim and leaves it unmounted. For a fresh installation
+without a claim set `headlessRunner.persistence.enabled` to false.
+
+```yaml
+headlessRunner:
+  runtime: workerd-staging
+  workerd:
+    replicas: 2
+    existingSecret: runner-fleet
+    bucket: s3://my-runner-cluster/production
+```
+
+**Stop and back up the old writer before applying this overlay.** Staging replaces
+the Node Deployment and disconnects the runner Service. Plan a maintenance window.
+For a Node upgrade, follow [Convert the default Node volume](#convert-the-default-node-volume) before running the commands below. For an existing celld deployment, keep the external source available separately.
+
+```bash
+upgrade_runner() {
+  helm upgrade "$RELEASE" "$CHART" --version "$VERSION" -n "$NAMESPACE" \
+    --reset-values -f openwork-values.yaml -f fleet.yaml "$@"
+}
+upgrade_runner
+kubectl -n "$NAMESPACE" get deployment,pvc
+# Set RUNNER to the name ending in -headless-runner.
+kubectl -n "$NAMESPACE" rollout status "deployment/$RUNNER"
+kubectl -n "$NAMESPACE" port-forward "deployment/$RUNNER" 8795:8795
+```
+
+In another terminal run `curl -fsS http://127.0.0.1:8795/health`.
+For a new installation proceed to activation. For an existing installation
+verify the migration first. Health alone says nothing about existing conversations.
+
+## Convert the default Node volume
+
+Use this path for the chart's `headless.sqlite` and `files/` volume.
+Do not set any `CELL_MOVE_*` variables. Only use a new fleet prefix and empty
+file bucket. Keep the original volume and take an independent storage snapshot.
+The converter works offline. Budget space for the source, backup, a database
+copy and the encoded cells. Keep temporary storage and all copies private and encrypted.
+
+1. Record the existing Helm values and image version. Pause Workbot, Slack,
+   automations and any other client. Wait for running and queued turns to finish.
+   Stop reconciliations that could restart Node. Set `RUNNER` to the current
+   runner Deployment name. Run `kubectl -n "$NAMESPACE" scale deployment "$RUNNER" --replicas=0`
+   and wait until the original pod is gone. Snapshot the claim.
+2. Mount the stopped claim or its snapshot **read-only** in a trusted maintenance
+   environment. Use the directory containing `headless.sqlite` as `SOURCE`.
+   Keep the WAL alongside it. Do not extract individual tables or copy from
+   a live writer. For example, on Kubernetes you can mount the snapshot clone
+   in a temporary pod and use `kubectl cp -n "$NAMESPACE" "$POD:/var/data/." "$SOURCE"`
+   to copy the whole directory to an empty local directory. The pod needs tar.
+3. Use Node 24.24.0 in your maintenance environment. Set `RUNNER_IMAGE` to
+   the matching release image including its tag or digest. Extract the standalone
+   tool without starting the container. Set `SOURCE` to the stopped volume copy
+   and choose a new backup path on a separate disk.
+
+```bash
+set -euo pipefail
+umask 077
+tool_container=$(docker create "$RUNNER_IMAGE")
+docker cp "$tool_container:/app/ee/apps/headless-runner/dist/runner-migrate.mjs" ./runner-migrate.mjs
+docker rm -v "$tool_container"
+node runner-migrate.mjs --help
+export BACKUP=/protected-backups/runner-before-workerd
+node runner-migrate.mjs inspect --source "$SOURCE"
+node runner-migrate.mjs backup --source "$SOURCE" --backup "$BACKUP" --stopped
+node runner-migrate.mjs plan --backup "$BACKUP"
+```
+
+For a source build, install the matching checkout with the pinned pnpm and
+`pnpm install --frozen-lockfile --filter '@openwork-ee/headless-runner...'`.
+Run `pnpm --filter @openwork-ee/headless-runner build` and
+`pnpm --filter @openwork-ee/headless-runner build:migration`.
+Use the file in `ee/apps/headless-runner/dist/` and run the same inspect, backup and plan commands.
+
+Check the reported sessions, turns, messages, owner memory and file counts against
+the stopped installation. Inspect and plan perform no remote writes. The backup
+contains original files plus SHA-256 checksums. Preserve the manifest separately.
+Schema upgrades run only on a disposable copy. The planner handles the original
+unversioned schema and versions 1 through 9. It checks integrity, foreign keys,
+row counts and referenced file sizes, plus existing hashes for segments and large
+outputs. It rejects unknown layouts, incompatible ownership, Pi sessions, active
+turns, pending deletions, unresolved cell migrations and archives over 64 MiB per cell.
+Resolve these on the original runtime and take a new backup. Never delete rows
+or files to force a pass.
+
+4. Apply the staging overlay and port-forward as described above.
+   In the CLI terminal load the same AWS settings, `HEADLESS_S3_BUCKET`
+   and `CELL_TRANSFER_TOKEN` from the secret manager. Set `CELL_HOST_BUCKET`
+   to exactly the URI in `fleet.yaml`. Keep the transfer token until verification finishes.
+   The operator must be able to reach both the port-forward and the S3 endpoint.
+   Use the same endpoint origin without a trailing slash.
+
+```bash
+export CELL_HOST_BUCKET=s3://my-runner-cluster/production
+target=(--backup "$BACKUP" --to http://127.0.0.1:8795)
+node runner-migrate.mjs status "${target[@]}"
+node runner-migrate.mjs start "${target[@]}" --canary
+node runner-migrate.mjs status "${target[@]}"
+node runner-migrate.mjs start "${target[@]}"
+node runner-migrate.mjs verify "${target[@]}"
+```
+
+The canary copies **all disk objects** and the first owner and their chats,
+or one independent session. Application routes return 503 while staging.
+The transfer preserves session IDs, row IDs and file keys. It rebuilds the
+owner's list of per-chat sessions. The CLI reads every uploaded object back,
+checks every cell digest and skips exact matches on retry. A nonmatching object,
+cell or unexpected fleet ID stops the run. A failed transfer can leave partial
+data in staging. Repeat with the same backup and destination after resolving
+connectivity problems. For conflicting data, investigate and use a fresh isolated
+destination. Never use a replace override.
+
+5. Require `complete: true`, zero missing cells and files, and matching counts on
+   the full verify command. Then [activate](#activate). Keep the original claim
+   and backup, and capture new backups of both S3 locations together.
+
+### Recover before accepting writes
+
+While clients are paused, restore your saved Node Helm values, original image
+and original claim. Check that exactly one Node pod is ready and reopen a chat.
+If the claim itself was damaged, restore into a new directory on a clean volume.
+
+```bash
+node runner-migrate.mjs rollback --backup "$BACKUP" --restore-to /recovery/new --stopped
+```
+
+This checks checksums and creates a new copy only. It never changes traffic,
+overwrites the source or merges workerd writes into SQLite. Use the restored
+contents at the root of an empty claim and set the chart's
+`headlessRunner.persistence.existingClaim` to that claim. After any new workerd
+writes, freeze callers, retain both stores and recover the current fleet.
+Reverting to the old PVC at that point would hide newer messages and files.
+
+## Move an existing celld fleet
+
+The current image serves workerd directly. It rejects transfer settings and has no peer endpoints.
+For an existing fleet, use the [last dual-host revision](https://github.com/different-ai/openwork/tree/493073f54eba5afbe7ed44c5134d5fc87b22f581)
+for both migration images and the handoff rehearsal. Use the following steps with that version only.
+Keep the regular Service disconnected throughout the handoff. Use a source bundle with cell-move support. Back up the celld fleet and files,
+drain all writers and freeze new placements. Keep identical script and class names
+(`openwork-headless-runner`, `HeadlessCell`) and file settings. Set distinct
+`CELL_TRANSFER_TOKEN` values and reciprocal `CELL_MOVE_PEER_URL` and
+`CELL_MOVE_PEER_TOKEN` bindings. Both private origins must reach their peer.
+During staging use a private admin-only route directly to a workerd pod because
+the regular Service has no endpoints. Leave `CELL_MOVE_PULL` unset on celld
+and set it to `canary` on workerd. Apply peer settings before starting the nodes.
+
+Run these commands in `ee/apps/headless-runner` in a matching checkout with
+dependencies installed, celld 0.6.3, jq, and the source bucket credentials.
+Set `SOURCE_TOKEN` and `DEST_TOKEN` through your secret manager. Use private
+origins for `CELLD_RUNNER` and `WORKERD_RUNNER`. Protect the inventory.
+
+```bash
+set -euo pipefail
+umask 077
+celld cell list HeadlessCell --bucket "$CELLD_FLEET" --all --json | jq -er '.id' > cells.txt
+test -s cells.txt
+move_cells() {
+  pnpm cell-move pull --to "$WORKERD_RUNNER" --to-token-env DEST_TOKEN --ids-file "$1"
+  pnpm cell-move verify --at "$CELLD_RUNNER" --token-env SOURCE_TOKEN \
+    --to "$WORKERD_RUNNER" --to-token-env DEST_TOKEN --ids-file "$1"
+}
+head -1 cells.txt > canary.txt
+move_cells canary.txt
+move_cells cells.txt
+```
+
+Verification checks the source moved marker against the active destination generation
+and digest. Retry busy or interrupted moves with the same list. Stop on any mismatch.
+Check a known conversation, shared memory and file access. Before removing peers,
+repeat the inventory and account for every cell. Keep both fleets connected during
+the rollback window. To return, freeze callers, inventory workerd with
+`pnpm exec cell-host cells --bucket "$FLEET" --script openwork-headless-runner --class HeadlessCell --json`
+and reverse the pull and verify origins and tokens for all active workerd IDs,
+including new chats. Route back only after verifying ownership.
+See the [handoff protocol](https://github.com/different-ai/openwork/blob/493073f54eba5afbe7ed44c5134d5fc87b22f581/ee/apps/headless-runner/OWNER-CELLS.md#moving-cells-by-hand).
+
+## Activate
+
+After verifying the transfer, remove transfer tokens and peer settings. Use the current direct image with the same storage configuration.
+Restart the staged Deployment after Secret changes and check both replicas again.
+Keep callers paused until ready. Update the saved overlay to `runtime: workerd`
+and set `activate: true` under `workerd`. Run `upgrade_runner` again.
+Wait for `kubectl -n "$NAMESPACE" rollout status "deployment/$RUNNER"`.
+The chart delays readiness by 25 seconds so a previous leader's 20-second
+lease can expire after a full restart. If a cell is still unavailable, keep
+callers paused and check peer connectivity and bucket access before retrying.
+Check Services in Den, open an existing chat as its owner, download an attachment,
+then send and reopen a new chat. Retain protected backups and the old PVC.
+Never route traffic to a stale database after accepting writes.

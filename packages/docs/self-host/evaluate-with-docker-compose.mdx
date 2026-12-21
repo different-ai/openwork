@@ -3,7 +3,9 @@ title: "Evaluate with Docker Compose"
 description: "Run the OpenWork control plane from published images without cloning or building the repository."
 ---
 
-Use the pull-only Docker Compose stack to evaluate Den web, Den API, and organization management on one machine. The stack downloads published OpenWork images and MySQL, runs database migrations, and starts the browser experience at `http://localhost:3005`.
+Use the pull-only Docker Compose stack to evaluate Den web, Den API, and organization management on one machine. The stack downloads published OpenWork images and MySQL, runs database migrations, and starts the OpenWork dashboard at `http://localhost:3005`.
+
+This pinned evaluation stack (`v0.18.46`) covers Den web, Den API, and MySQL only; it does not include AI Gateway or Workbot.
 
 <Warning>
   This stack is for evaluation only. Its HTTP ports bind to loopback, but it enables public signup by default, uses development credentials, keeps MySQL on one local Docker volume, and uses a stub worker provisioner. Do not change the port bindings to expose it on a network or use it for production data.

@@ -44,6 +44,9 @@ import { z } from "zod"
 import { cache } from "../../cache.js"
 import { db } from "../../db.js"
 import { parseOrganizationPlan } from "../../entitlements.js"
+import { adoptionInput } from "../../enterprise-contract.js"
+import { contractInput } from "../../contract-checkout.js"
+import { adoptEnterpriseContract, createEnterpriseContract } from "../../stripe-billing.js"
 import { adminOrganizationPlanInputSchema, setOrganizationPlanByAdmin } from "../../admin-organization-plan.js"
 import { getOrganizationPlanStates } from "../../organization-plan-state.js"
 import { organizationPlanStateSchema, type PlanPaidBy } from "@openwork/types/den/billing-plans"
@@ -83,7 +86,8 @@ import {
   FEATURE_CATEGORIES,
   FEATURE_CATEGORY_KEYS,
   FEATURE_KEYS,
-  featureAvailableOn,
+  rolloutCatalogKeys,
+  featureConfigurableOn,
   featureDefinition,
   featureDocsUrl,
   featureKeySchema,
@@ -419,7 +423,7 @@ function readAdminFeature(key: FeatureKey, rollouts: FeatureRollouts, changes: P
     docsUrl: featureDocsUrl(key),
     deployments: [...definition.deployments],
     default: definition.default,
-    available: featureAvailableOn(key, env.features.deployment),
+    available: featureConfigurableOn(key, env.features.deployment),
     enabled,
     killed,
     lock: env.features.locks[key] ?? null,
@@ -1846,6 +1850,47 @@ export function registerAdminRoutes<T extends { Variables: AuthContextVariables 
     },
   )
 
+  app.post(
+    "/v1/admin/organizations/:organizationId/enterprise-contract",
+    describeRoute({
+      "x-mcp": false, tags: ["Admin"], summary: "Preview or issue an Enterprise payment link or invoice",
+      description: "Preview customerId, priceId, portalId, minimum, end, interval and collection. Repeat with the matching confirm value to issue the agreement.",
+      responses: {
+        200: jsonResponse("Preview or issued agreement.", z.object({ issued: z.boolean(), confirmation: z.string(), quote: z.object({}).passthrough(), url: z.string().optional(), subscriptionId: z.string().optional() })),
+        400: jsonResponse("Invalid request.", adminRequestErrorSchema),
+        409: jsonResponse("Agreement conflict.", adminConflictErrorSchema), ...adminRouteErrors,
+      },
+    }), adminRoute(), async (c) => {
+      const id = c.req.param("organizationId")
+      const input = contractInput.safeParse(await c.req.json().catch(() => null))
+      if (!isOrganizationId(id) || !input.success) return c.json({ error: "invalid_request", message: "Check the IDs, minimum and future end date." }, 400)
+      const result = await createEnterpriseContract(id, input.data)
+      if (!result) return c.json({ error: "contract_conflict", message: "Check the customer, price, open payments and recent agreement requests in Stripe before retrying." }, 409)
+      c.header("Cache-Control", "no-store")
+      return c.json(result)
+    },
+  )
+
+  app.post(
+    "/v1/admin/organizations/:organizationId/enterprise-adoption",
+    describeRoute({
+      "x-mcp": false, tags: ["Admin"], summary: "Preview or confirm an existing Enterprise subscription",
+      description: "Send subscriptionId for a preview. Repeat with confirm set to the returned confirmation to link the unchanged agreement. Never writes to Stripe.",
+      responses: {
+        200: jsonResponse("Preview or applied contract.", z.object({ applied: z.boolean(), confirmation: z.string(), quote: z.object({}).passthrough() })),
+        400: jsonResponse("Invalid request.", adminRequestErrorSchema),
+        409: jsonResponse("Agreement is not eligible or changed.", adminConflictErrorSchema), ...adminRouteErrors,
+      },
+    }), adminRoute(), async (c) => {
+      const id = c.req.param("organizationId")
+      const input = adoptionInput.safeParse(await c.req.json().catch(() => null))
+      if (!isOrganizationId(id) || !input.success) return c.json({ error: "invalid_request", message: "Enter a valid subscription ID." }, 400)
+      const result = await adoptEnterpriseContract(id, input.data)
+      if (!result) return c.json({ error: "contract_conflict", message: "Verify the existing paid agreement and preview it again." }, 409)
+      return c.json(result)
+    },
+  )
+
   app.patch(
     "/v1/admin/organizations/:organizationId/plan",
     describeRoute({
@@ -2217,8 +2262,8 @@ export function registerAdminRoutes<T extends { Variables: AuthContextVariables 
       for (const key of FEATURE_KEYS) {
         const value = body.data.capabilities[key]
         if (value === undefined) continue
-        if (!featureAvailableOn(key, env.features.deployment)) {
-          return c.json({ error: "invalid_request", message: `${key} is not part of this deployment.` }, 400)
+        if (!featureConfigurableOn(key, env.features.deployment)) {
+          return c.json({ error: "invalid_request", message: `${key} rollout is not part of this deployment.` }, 400)
         }
         changes[key] = value
       }
@@ -2251,7 +2296,7 @@ export function registerAdminRoutes<T extends { Variables: AuthContextVariables 
     adminRoute(),
     async (c) => {
       const [rollouts, changes] = await Promise.all([readFeatureRollouts(db), readLatestFeatureChanges(db)])
-      return c.json({ deployment: env.features.deployment, features: FEATURE_KEYS.map((key) => readAdminFeature(key, rollouts, changes)) })
+      return c.json({ deployment: env.features.deployment, features: rolloutCatalogKeys(env.features.deployment).map((key) => readAdminFeature(key, rollouts, changes)) })
     },
   )
 
@@ -2276,8 +2321,8 @@ export function registerAdminRoutes<T extends { Variables: AuthContextVariables 
       if (!body.success) {
         return c.json({ error: "invalid_request", message: body.error.issues[0]?.message ?? "Invalid feature request." }, 400)
       }
-      if (!featureAvailableOn(key.data, env.features.deployment)) {
-        return c.json({ error: "invalid_request", message: `${key.data} is not part of this deployment.` }, 400)
+      if (!featureConfigurableOn(key.data, env.features.deployment)) {
+        return c.json({ error: "invalid_request", message: `${key.data} rollout is not part of this deployment.` }, 400)
       }
       const rollouts = await updateFeatureRollout({
         key: key.data,

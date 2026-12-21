@@ -37,12 +37,10 @@ let afterUser: { userId: typeof AuthUserTable.$inferSelect.id; userCreatedAt: Da
 
 const kind = LIFECYCLE_EMAIL_KINDS.onboardingFirstTask
 const topic = "onboarding" as const
-const feature = "onboardingEmails" as const
 
 export const onboardingFirstTaskCampaign: LifecycleCampaign = {
   kind,
   topic,
-  feature,
   async run({ now, budget }) {
     if (budget <= 0 || env.features.deployment !== "cloud" || !emailDeliveryConfigured()) return 0
 
@@ -51,25 +49,23 @@ export const onboardingFirstTaskCampaign: LifecycleCampaign = {
         userId: AuthUserTable.id,
         email: AuthUserTable.email,
         userCreatedAt: AuthUserTable.createdAt,
-        organizationId: MemberTable.organizationId,
         hasDesktop: sql<number>`exists (
           select 1 from ${MemberTable} as dm
           join ${RemoteDeviceTable} as d on d.organization_id = dm.organization_id and d.owner_member_id = dm.id
-          where dm.user_id = ${AuthUserTable.id} and dm.is_setup_agent = false and dm.joined_at is not null
+          where dm.user_id = ${AuthUserTable}.${sql.identifier(AuthUserTable.id.name)} and dm.is_setup_agent = false and dm.joined_at is not null
             and d.kind = 'desktop' and d.provider = 'openwork_desktop' and d.source = 'desktop_app'
         )`.mapWith(Number),
       })
       .from(AuthUserTable)
-      .innerJoin(MemberTable, sql`${MemberTable.id} = (
-        select m.id from ${MemberTable} as m
-        where m.user_id = ${AuthUserTable.id} and m.removed_at is null and m.is_setup_agent = false and m.joined_at is not null
-        order by m.created_at, m.id limit 1
-      )`)
       .where(and(
         gte(AuthUserTable.createdAt, new Date(now.getTime() - ONBOARDING_FIRST_TASK_MAX_AGE_MS)),
         lte(AuthUserTable.createdAt, new Date(now.getTime() - ONBOARDING_FIRST_TASK_MIN_AGE_MS)),
         eq(AuthUserTable.emailVerified, true),
         sql`lower(trim(${AuthUserTable.email})) not like '%@example.com'`,
+        sql`exists (
+          select 1 from ${MemberTable} as m
+          where m.user_id = ${AuthUserTable.id} and m.removed_at is null and m.is_setup_agent = false and m.joined_at is not null
+        )`,
         notInManagedOnboarding(),
         afterUser && or(
           lt(AuthUserTable.createdAt, afterUser.userCreatedAt),
@@ -99,8 +95,6 @@ export const onboardingFirstTaskCampaign: LifecycleCampaign = {
       const outcome = await deliverLifecycleEmail({
         kind,
         topic,
-        feature,
-        organizationId: row.organizationId,
         subjectKey: row.userId,
         recipient: row.email,
         userCreatedAt: row.userCreatedAt,

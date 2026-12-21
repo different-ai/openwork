@@ -1,0 +1,65 @@
+# Synthetic GKE GitOps profile. Pin a published chart version in the GitOps
+# source so its appVersion selects the matching images. Replace example.org
+# addresses and provision the referenced resources before a real deployment.
+config:
+  databaseMode: mysql
+  tenancy:
+    mode: single_org
+    singleOrgName: Example
+    singleOrgSlug: example
+    ownerEmails: admin@example.org
+    allowPublicSignup: "false"
+  public:
+    webOrigin: https://openwork.example.org
+    apiOrigin: https://api.openwork.example.org
+    mcpResourceUrl: https://api.openwork.example.org/mcp
+    mcpClaimNamespace: https://openwork.example.org
+    corsOrigins: https://openwork.example.org,https://api.openwork.example.org
+    betterAuthTrustedOrigins: https://openwork.example.org
+    webAppHosts: openwork.example.org
+    authCallbackUrl: https://openwork.example.org
+    bootstrapAdminEmails: admin@example.org
+
+# Sync this operator-managed Secret in the release namespace before the
+# migration hook. Supply DATABASE_URL (private, TLS-enabled Cloud SQL MySQL),
+# BETTER_AUTH_SECRET, DEN_DB_ENCRYPTION_KEY and DATABASE_REDIS_URL (rediss://,
+# required for two API replicas). For fresh installs, supply a one-time
+# DEN_INITIAL_ADMIN_BOOTSTRAP_CODE for /setup. Then configure SAML/OIDC in Den
+# organization settings; the chart does not provision an identity provider.
+secret:
+  create: false
+  existingSecret: openwork-runtime
+
+denApi:
+  replicaCount: 2
+  service:
+    annotations:
+      cloud.google.com/backend-config: '{"default":"openwork-den-api-backend"}'
+      cloud.google.com/neg: '{"ingress":true}'
+
+denWeb:
+  replicaCount: 2
+  service:
+    annotations:
+      cloud.google.com/backend-config: '{"default":"openwork-den-web-backend"}'
+      cloud.google.com/neg: '{"ingress":true}'
+
+# Use a GitOps controller that honors these Helm hooks, or run migrations in
+# a separately ordered stage before syncing Den Deployments.
+migrations:
+  enabled: true
+  hook: true
+
+# Manage the reserved global IP, ManagedCertificate (both hosts), and
+# BackendConfigs (/ready on 8788 and /api/ready on 3005) outside this chart.
+ingress:
+  enabled: true
+  annotations:
+    kubernetes.io/ingress.class: gce
+    kubernetes.io/ingress.global-static-ip-name: openwork-ingress-ip
+    networking.gke.io/managed-certificates: openwork-ingress-cert
+  web:
+    host: openwork.example.org
+  api:
+    enabled: true
+    host: api.openwork.example.org

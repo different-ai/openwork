@@ -1,5 +1,6 @@
 import { desktopConfigSchema, type DesktopConfig } from "@openwork/types/den/desktop-policies-runtime";
 import { existsSync } from "node:fs";
+import { pathToFileURL } from "node:url";
 import { importNodeSqlite, runtimeDbPath } from "./runtime-db.js";
 import type { ServerConfig } from "./types.js";
 import {
@@ -179,6 +180,42 @@ function runtimeOpencodeConfigRow(value: unknown): RuntimeOpencodeConfigRow | nu
   };
 }
 
+const SQLITE_READONLY_RECOVERY = 264;
+const SQLITE_READONLY_ROLLBACK = 776;
+
+function needsWritableSqliteRecovery(error: unknown): boolean {
+  if (!isRecord(error)) return false;
+  if (error.code === "ERR_SQLITE_ERROR") {
+    return error.errcode === SQLITE_READONLY_RECOVERY || error.errcode === SQLITE_READONLY_ROLLBACK;
+  }
+  return error.code === "SQLITE_READONLY_RECOVERY" || error.code === "SQLITE_READONLY_ROLLBACK";
+}
+
+function existingWritableSqliteUri(path: string): string {
+  const url = pathToFileURL(path);
+  const uncPath = url.hostname ? `//${url.hostname}` : "";
+  return `file://${uncPath}${url.pathname}?mode=rw`;
+}
+
+async function queryRuntimeOpencodeConfigRows(path: string, sql: string, readOnly: boolean): Promise<unknown[]> {
+  if (typeof process.versions.bun === "string") {
+    const { Database } = await import("bun:sqlite");
+    const sqlite = new Database(path, readOnly ? { readonly: true, create: false } : { readwrite: true, create: false });
+    try {
+      return sqlite.query(sql).all();
+    } finally {
+      sqlite.close();
+    }
+  }
+  const { DatabaseSync } = await importNodeSqlite();
+  const sqlite = new DatabaseSync(readOnly ? path : existingWritableSqliteUri(path), { readOnly });
+  try {
+    return sqlite.prepare(sql).all();
+  } finally {
+    sqlite.close();
+  }
+}
+
 export async function listRuntimeOpencodeConfigRows(config: ServerConfig): Promise<RuntimeOpencodeConfigRow[]> {
   const path = runtimeDbPath(config);
   if (!existsSync(path)) return [];
@@ -190,40 +227,29 @@ export async function listRuntimeOpencodeConfigRows(config: ServerConfig): Promi
       ${UNSAFE_UPDATED_AT_RAW_SQL} AS unsafeUpdatedAt
     FROM runtime_opencode_configs
   `;
+  let rows: unknown[];
   try {
-    let rows: unknown[];
-    if (typeof process.versions.bun === "string") {
-      const { Database } = await import("bun:sqlite");
-      const sqlite = new Database(path, { readonly: true, create: false });
-      try {
-        rows = sqlite.query(sql).all();
-      } finally {
-        sqlite.close();
-      }
-    } else {
-      const { DatabaseSync } = await importNodeSqlite();
-      const sqlite = new DatabaseSync(path, { readOnly: true });
-      try {
-        rows = sqlite.prepare(sql).all();
-      } finally {
-        sqlite.close();
-      }
+    try {
+      rows = await queryRuntimeOpencodeConfigRows(path, sql, true);
+    } catch (error) {
+      if (config.readOnly || !needsWritableSqliteRecovery(error)) throw error;
+      rows = await queryRuntimeOpencodeConfigRows(path, sql, false);
     }
-    return rows.flatMap((row) => {
-      if (isRecord(row)) {
-        warnUnsafeUpdatedAt(
-          "runtime_opencode_configs",
-          typeof row.workspaceId === "string" ? row.workspaceId : undefined,
-          row.unsafeUpdatedAt,
-        );
-      }
-      const parsed = runtimeOpencodeConfigRow(row);
-      return parsed ? [parsed] : [];
-    });
   } catch (error) {
     if (classifyReadonlySqliteFailure(error) === "table-missing") return [];
     throw error;
   }
+  return rows.flatMap((row) => {
+    if (isRecord(row)) {
+      warnUnsafeUpdatedAt(
+        "runtime_opencode_configs",
+        typeof row.workspaceId === "string" ? row.workspaceId : undefined,
+        row.unsafeUpdatedAt,
+      );
+    }
+    const parsed = runtimeOpencodeConfigRow(row);
+    return parsed ? [parsed] : [];
+  });
 }
 
 export type EditableRuntimeOpencodeConfig = Omit<RuntimeOpencodeConfig, "managedPolicy" | "managedPrompt">;

@@ -3,6 +3,7 @@ import type { Client, ModelOption } from "@/app/types";
 import type { CloudImportedProvider } from "@/app/cloud/import-state";
 import { pendingGatewayModelOptions, type GatewayConnectProvider } from "@/react-app/domains/connections/provider-auth/cloud-provider-config";
 import { useModelCatalog } from "@/react-app/domains/models/use-model-catalog";
+import { resolvePickerMediaCapabilities, type GatewayMediaProvider } from "@/react-app/kernel/model-picker-media";
 import { openModelPickerEvent } from "@/react-app/shell/new-providers-listener";
 
 export type UseModelPickerInput = {
@@ -17,6 +18,8 @@ export type UseModelPickerInput = {
   pendingProviders?: readonly GatewayConnectProvider[];
   disabledProviders?: readonly string[];
   gatewayProviderIds?: ReadonlySet<string>;
+  liveGatewayProviders?: readonly GatewayMediaProvider[] | null;
+  mediaUnderstandingEnabled?: boolean;
 };
 
 function readSeenProviderIds(): Set<string> {
@@ -59,6 +62,10 @@ export function useModelPicker(input: UseModelPickerInput) {
     fallbackOptions: input.fallbackOptions, cloudProvidersEnabled: input.cloudProvidersEnabled, importedProviders: input.importedProviders, pendingOptions,
     disabledProviders: input.disabledProviders, gatewayProviderIds: input.gatewayProviderIds, isNewProvider,
   });
+  const mediaCapabilities = useMemo(
+    () => resolvePickerMediaCapabilities(input.mediaUnderstandingEnabled, input.liveGatewayProviders),
+    [input.mediaUnderstandingEnabled, input.liveGatewayProviders],
+  );
   const { catalogState } = catalog;
   useEffect(() => {
     if (catalog.error) onLoadError?.(catalog.error);
@@ -75,6 +82,7 @@ export function useModelPicker(input: UseModelPickerInput) {
     options: catalog.options,
     knownOptions: catalog.knownOptions,
     actionOptions: catalog.actionOptions,
+    mediaCapabilities,
     setRecentProviderIds,
   };
 }

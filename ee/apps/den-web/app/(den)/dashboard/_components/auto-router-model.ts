@@ -32,6 +32,15 @@ export type RouterDraft = {
   models: RouterModelDraft[];
 };
 
+export function moveRouterModel(draft: RouterDraft, key: string, position: number): RouterDraft {
+  const from = draft.models.findIndex((row) => row.key === key);
+  if (from < 0 || from === position || !Number.isInteger(position) || position < 0 || position >= draft.models.length) return draft;
+  const models = [...draft.models];
+  const [row] = models.splice(from, 1);
+  models.splice(position, 0, row);
+  return { ...draft, models };
+}
+
 export function modelValue(ref: ModelRef): string {
   return `${ref.providerId}::${ref.modelId}`;
 }
