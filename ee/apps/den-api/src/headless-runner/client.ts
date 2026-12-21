@@ -1,4 +1,4 @@
-import { headlessRunnerConfig, type HeadlessRunnerDeps } from "@openwork-ee/headless-protocol"
+import { headlessRunnerConfig, waitForRestart, type HeadlessRunnerDeps } from "@openwork-ee/headless-protocol"
 import { DEN_MCP_HEADLESS_RUN_TOKEN_MAX_TTL_MS } from "../mcp/headless-run-token.js"
 import type { HeadlessIndexKind } from "./session-index.js"
 
@@ -18,5 +18,5 @@ export function defaultHeadlessRunnerDeps(
     return { token, ...(resumeGrant ? { resumeGrant } : {}), ...(modelAccess ? { modelAccess } : {}), ...(indexCapability ? { indexCapability } : {}) }
   }
   const modelAccessRequired: HeadlessRunnerDeps["modelAccessRequired"] = () => true
-  return config ? { config, fetch, mintToken, modelAccessRequired, maxTokenTtlMs: DEN_MCP_HEADLESS_RUN_TOKEN_MAX_TTL_MS } : null
+  return config ? { config, fetch: waitForRestart(fetch), mintToken, modelAccessRequired, maxTokenTtlMs: DEN_MCP_HEADLESS_RUN_TOKEN_MAX_TTL_MS } : null
 }
