@@ -6,6 +6,7 @@ import { resolveMediaCapabilities, recordingMime } from '../../../../packages/ty
 const catalog = name => JSON.parse(readFileSync(new URL(`../src/models/${name}.json`, import.meta.url), 'utf8'))
 const sources = [catalog('base'), catalog('base-v2')]
 const resolve = (npm, upstreamModelId, input) => resolveMediaCapabilities({ npm, upstreamModelId, modalities: { input } })
+const liveSessionVideo = new Set(['gpt-live-1.2'])
 
 for (const [index, source] of sources.entries()) {
   test(`catalog v${index + 1}: all advertised recording routes have a compatible transport`, t => {
@@ -21,7 +22,9 @@ for (const [index, source] of sources.entries()) {
           assert.fail(`${key} added recording inputs. Review Messages API transport before enabling them.`)
         }
         if (vendor === 'openai' && input.some(value => /^video(\/|$)/.test(value)) && !caps.video.length) {
-          assert.fail(`${key} added video. Verify its protocol before adding video support.`)
+          assert.ok(liveSessionVideo.has(id), `${key} added video. Verify its protocol before adding video support.`)
+          assert.ok(!model.type || model.type === 'realtime', `${key} was reviewed as a Live API model whose video is a camera or screen stream. Review it again as a ${model.type} model.`)
+          assert.equal(caps.protocol, null, `${key} takes video only inside a live session, so it must not get a recording route.`)
         }
         if (!caps.protocol) {
           assert.deepEqual([...caps.audio, ...caps.video], [], key)
@@ -57,4 +60,5 @@ test('new models inherit only the intersection of declared media and transport s
   assert.equal(resolve('@ai-sdk/anthropic', 'gpt-6.3-astra', ['audio']).protocol, null)
   assert.equal(resolve('unknown', 'gemini-4-neon', ['audio', 'video']).protocol, null)
   assert.equal(resolve('@ai-sdk/google', 'gemini-future', ['image']).protocol, null)
+  assert.deepEqual(resolve('@ai-sdk/openai', 'gpt-live-1.2', ['text', 'audio/pcm', 'video']), { audio: [], video: [], protocol: null })
 })
