@@ -45,7 +45,7 @@ export function sandboxImageSize(bytes: number | null) {
 export function sandboxEstimateText(ms: number | null) {
   if (ms === null || ms <= 0) return null;
   const count = Math.ceil(ms / 1000);
-  return count === 1 ? t("sandbox.estimate_one") : t("sandbox.estimate", undefined, { count });
+  return count === 1 ? t("sandbox.estimate_one") : t("sandbox.estimate", undefined, { count: String(count) });
 }
 
 const STEP_IDS: SandboxStepId[] = ["download", "start", "folders"];
