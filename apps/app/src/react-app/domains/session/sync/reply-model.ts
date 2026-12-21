@@ -48,10 +48,9 @@ export function mergeReplyMetadata(previous: unknown, next: unknown) {
 }
 
 function replyProviderMark(providerID: string | undefined, modelID: string | undefined, title?: string) {
-  if (!providerID) return undefined;
   if (providerID === AUTO_ROUTER_PROVIDER_ID) return "openwork";
-  if (!isOpaqueProviderId(providerID) && !providerID.startsWith("gwm_")) return providerID;
-  return modelMakerId({ providerID, modelID: modelID ?? "", title }) ?? undefined;
+  if (providerID && !isOpaqueProviderId(providerID) && !/^gwm_/i.test(providerID)) return providerID;
+  return modelMakerId({ providerID: providerID ?? "", modelID: modelID ?? "", title }) ?? undefined;
 }
 
 export function replyModelProvider(
@@ -61,7 +60,7 @@ export function replyModelProvider(
   resolveAutoRouteName?: AutoRouteNameResolver,
 ) {
   const route = autoRouteForReply(message, autoRoutes);
-  if (route) return replyProviderMark(route.provider, route.model, publicLabel(route.name) ?? resolveAutoRouteName?.(route.model));
+  if (route) return replyProviderMark(route.provider, route.model, publicLabel(route.name) ?? publicLabel(resolveAutoRouteName?.(route.model)));
   const model = field(field(message.metadata, "opencode"), "replyModel");
   const requestedProviderID = text(field(model, "requestedProviderID"));
   const requestedModelID = text(field(model, "requestedModelID"));

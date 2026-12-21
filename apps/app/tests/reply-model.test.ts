@@ -124,11 +124,19 @@ test("a routed model without a name uses the catalog name, then a public id, nev
   expect(replyModelProvider(message, [{ ...unnamed, provider: "ipr_fixture" }])).toBe("anthropic")
 })
 
+test.each(["GWM_FIXTURE", ""])("a Smart route with provider %j uses a maker from its model id", (provider) => {
+  const message = autoReply({ created: 1_000, completed: 4_000 })
+  const route = { ...haiku, provider, model: "anthropic/claude-haiku-5-5", name: undefined }
+  expect(replyModelProvider(message, [route])).toBe("anthropic")
+  expect(replyModelProvider(message, [{ ...route, model: "home-server" }])).toBeUndefined()
+})
+
 test("a Smart route with opaque ids uses the route name or catalog title, not the router's branding", () => {
   const message = autoReply({ created: 1_000, completed: 4_000 })
   const route = { ...haiku, provider: "ipr_fixture", model: "gwm_fixture", name: undefined }
   expect(replyModelProvider(message, [{ ...route, name: "Gemini 4 Neon" }])).toBe("google")
   expect(replyModelProvider(message, [route], undefined, () => "GPT-6.2 Sol Fast")).toBe("openai")
+  expect(replyModelProvider(message, [route], undefined, () => "gwm_fixture-claude")).toBeUndefined()
   expect(replyModelProvider(message, [route], "Smart: Engineering")).toBeUndefined()
 })
 
