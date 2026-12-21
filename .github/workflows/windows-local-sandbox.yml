@@ -7,6 +7,7 @@ on:
       - .github/workflows/windows-local-sandbox.yml
       - apps/server/src/*sandbox*.ts
       - apps/server/src/managed-desktop-policy.ts
+      - apps/server/src/workspace-kv-store.ts
       - apps/server/src/computers/picker.ts
       - apps/server/src/computers/service.ts
       - apps/server/src/opencode-plugins/openwork-sandbox-v2.ts

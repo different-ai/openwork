@@ -10,6 +10,7 @@ import { resolveSandboxMounts, sandboxMountFingerprint, sandboxMountFingerprintF
 import { createSandboxToolsBridge } from "../src/sandbox-tools-bridge.js";
 import { serve } from "../src/serve-node.js";
 import type { ServerConfig } from "../src/types.js";
+import { closeWorkspaceKvStoreForTests } from "../src/workspace-kv-store.js";
 
 test("Windows grants keep drive identities and never widen a read-only workspace", () => {
   const grants = sandboxMountGrants("C:\\Work Space", {
@@ -138,6 +139,7 @@ async function exerciseBridge(live: boolean) {
     await runtime.close();
     await policy.clearSession();
     await den.stop();
+    await closeWorkspaceKvStoreForTests(config);
     if (previous === undefined) delete process.env.MSB_HOME;
     else process.env.MSB_HOME = previous;
     await rm(root, { recursive: true, force: true, maxRetries: 5 });
