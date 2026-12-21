@@ -4,7 +4,8 @@ import { observeTaskTurnSnapshot, trackTaskTurn, taskTurns, taskTurnScope } from
 import { getReactQueryClient } from "@/react-app/infra/query-client";
 import { ensureProviderListQuery } from "@/react-app/infra/provider-list-query";
 import { sendWithModelUnavailableRetry } from "./model-unavailable-retry";
-import { createClient, createPromptMessageID, isPromptAdmissionUnknown, readPromptAdmission } from "@/app/lib/opencode";
+import { createClient, createPromptMessageID, isPromptAdmissionUnknown } from "@/app/lib/opencode";
+import { verifyPromptAdmission } from "./durable-inbox";
 import { shellInSession } from "@/app/lib/opencode-session";
 import { composeNativeSessionSnapshot, getNativeSession, getNativeSessionMessages } from "@/app/lib/opencode-session-native";
 import { hasTerminalSessionReply, sendSessionCommand, sessionHasPendingSubmission, sessionWorkHeld, submitAfterInterruption, submitImmediateSessionTurn } from "@/app/lib/opencode-interruption";
@@ -259,10 +260,11 @@ function armObservationProbe(watched: WatchedSession) {
     void (async () => {
       const phase = getQueuedDrainState(watched.sessionId).phase;
       if (phase.kind === "admission_unknown") {
-        const client = createClient(watched.context.opencodeBaseUrl, watched.context.workspaceRoot || undefined, {
+        const createEngineClient = isOpencodeV2BaseUrl(watched.context.opencodeBaseUrl) ? createClientV2 : createClient;
+        const client = createEngineClient(watched.context.opencodeBaseUrl, watched.context.workspaceRoot || undefined, {
           token: watched.context.openworkToken, mode: "openwork",
         });
-        const admission = await readPromptAdmission(client, watched.sessionId, phase.messageID);
+        const admission = await verifyPromptAdmission(client, watched.sessionId, phase.messageID);
         if (watchedSessions.get(watched.sessionId) !== watched) return;
         if (admission === "accepted") {
           taskTurns.user(taskTurnScope(watched.context.opencodeBaseUrl, watched.sessionId), phase.messageID);

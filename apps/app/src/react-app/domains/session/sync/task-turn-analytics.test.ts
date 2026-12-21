@@ -6,9 +6,62 @@ const ownedDom = typeof window === "undefined";
 if (ownedDom) GlobalRegistrator.register({ url: "http://localhost/" });
 const { __applySessionSyncEventForTest, __createWorkspaceSessionSyncForTest } = await import("./session-sync");
 const { taskTurns, taskTurnScope, trackTaskTurn, withTaskTurnInterruption } = await import("./task-turn-analytics");
+const { createClient, PromptAdmissionUnknownError } = await import("@/app/lib/opencode");
 after(async () => { if (ownedDom) await GlobalRegistrator.unregister(); });
 
 const model = { providerID: "direct-provider", modelID: "requested-model" };
+
+test("a bodyless rejection remains a rejection and captures only the HTTP status", async () => {
+  const baseUrl = "http://127.0.0.1:9";
+  const sessionId = "bodyless-rejection";
+  const messageId = "bodyless-message";
+  const client = createClient(baseUrl);
+  const originalFetch = globalThis.fetch;
+  let posts = 0;
+  globalThis.fetch = async () => {
+    posts += 1;
+    return new Response(null, { status: 422, headers: { "X-Private": "private-header" } });
+  };
+  try {
+    const turn = trackTaskTurn({ baseUrl, sessionId, origin: "composer", textLength: 14, model,
+      draft: { messageId, text: "private prompt", parts: [], attachments: [] } });
+    const result = await turn.send(() => client.session.promptAsync({ sessionID: sessionId, messageID: messageId, parts: [] }));
+    assert.ok(result.error);
+    turn.reject(new Error("private error"));
+    assert.equal(posts, 1);
+    const failure = globalThis.__openwork?.events(200).findLast(({ name }) => name === "analytics.task_send_failed");
+    assert.partialDeepStrictEqual(failure?.data, { failure_stage: "explicit_rejection", reason_source: "submission_response", http_status: 422 });
+    assert.doesNotMatch(JSON.stringify(failure?.data), /private/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("uncertain acceptance is observed without reissuing the prompt", async () => {
+  const baseUrl = "http://127.0.0.1:9";
+  const sessionId = "uncertain-acceptance";
+  const messageId = "uncertain-message";
+  const turn = trackTaskTurn({ baseUrl, sessionId, origin: "composer", textLength: 0,
+    draft: { messageId, text: "", parts: [], attachments: [] } });
+  let posts = 0;
+  await assert.rejects(turn.send(async () => {
+    posts += 1;
+    throw new PromptAdmissionUnknownError({ timedOut: true });
+  }), error => {
+    turn.reject(error);
+    return true;
+  });
+  const scope = taskTurnScope(baseUrl, sessionId);
+  taskTurns.user(scope, messageId);
+  taskTurns.notAdmitted(scope, messageId);
+  assert.equal(posts, 1);
+  const events = globalThis.__openwork?.events(200) ?? [];
+  const sent = events.findLast(({ name }) => name === "analytics.task_message_sent")?.data;
+  assert.ok(sent && typeof sent === "object" && "turn_id" in sent);
+  assert.deepEqual(events.filter(({ data }) => data && typeof data === "object" && "turn_id" in data && data.turn_id === sent.turn_id)
+    .map(({ name }) => name), ["analytics.task_message_sent", "analytics.task_message_accepted"]);
+  taskTurns.complete(scope, messageId);
+});
 
 for (const native of [false, true]) test(`${native ? "v2" : "v1"} confirms submission, captures model and text, and deduplicates terminal events`, async () => {
   const sync = { workspaceId: "workspace-fixture", baseUrl: `http://127.0.0.1:9/w/test/opencode${native ? "2" : ""}`, openworkToken: "test-token" };

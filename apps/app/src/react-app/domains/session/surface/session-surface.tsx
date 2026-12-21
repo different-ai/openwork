@@ -1709,7 +1709,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
         : await submitNormally();
       if (result.outcome === "sent" || result.outcome === "accepted") replacement?.confirm();
       if (result.outcome === "cancelled") turn?.cancel();
-      if (result.outcome === "blocked") turn?.reject(result.issue);
+      if (result.outcome === "blocked") turn?.reject(result.issue, undefined, undefined, "preparation");
       if (options.consumeQueuedItem && (result.outcome === "sent" || result.outcome === "accepted")) {
         removeQueuedDraftFromStore(props.sessionId, itemId);
       }
@@ -1761,6 +1761,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
         return { outcome: "blocked", reason: "auto-access", wall };
       }
       if (isPromptAdmissionUnknown(nextError)) {
+        turn?.reject(nextError);
         dispatchQueuedDrain(props.sessionId, { type: "send_unknown", itemId, messageID: messageId, at: Date.now(), deferred: Boolean(nextDraft.command) });
         if (activeSessionOwnerRef.current === sessionOwner) setAwaitingAssistantBaseline(null);
         const failure = promptAdmissionFailure(nextError);

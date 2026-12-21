@@ -87,6 +87,20 @@ function isProviderAuthError(error, raw) {
   return /invalid\s+api\s+key|authentication\s+failed|unauthori[sz]ed|\b401\b/i.test(raw)
 }
 
+export function automationFailureCategory(error, stage) {
+  const status = error?.status ?? error?.statusCode ?? error?.data?.statusCode;
+  if (error?.code === "cancelled") return "cancelled";
+  if (error?.name === "TimeoutError" || error?.code === "execution_timeout" || status === 408 || status === 504) return "timeout";
+  if (status === 401 || status === 403 || error?.name === "ProviderAuthError"
+    || error?.code === "connection_action_required") return "auth";
+  if (stage === "runner" || error?.code === "execution_runtime_unavailable" || error?.code === "runner_lease_lost") return "runner";
+  return "engine_model";
+}
+
+function automationError(code, message) {
+  return Object.assign(new Error(message), { code });
+}
+
 /**
  * Classifies a remote session's first-turn failure. Desktop Automations keep
  * `classifyAutomationExecutionError`; this only adds the credential case.
@@ -805,7 +819,7 @@ function assistantFailure(snapshot) {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index]
     if (message?.role !== "assistant" || !message.error) continue
-    return classifyAutomationExecutionError(message.error)
+    return { ...classifyAutomationExecutionError(message.error), failureCategory: automationFailureCategory(message.error, "engine") }
   }
   return null
 }
@@ -830,7 +844,7 @@ export function resolveAssignmentWorkspace(listed, pinnedWorkspaceId) {
     return pinned
   }
   const workspace = workspaces.find((item) => item?.id === listed?.activeId) ?? workspaces[0]
-  if (!workspace?.id) throw new Error("No local workspace is available")
+  if (!workspace?.id) throw automationError("execution_runtime_unavailable", "No local workspace is available")
   return workspace
 }
 
@@ -871,7 +885,7 @@ export async function selectRunnableWorkItem(items, listWorkspaceIds) {
 /** Runs the assignment as a normal visible local OpenWork thread. */
 export async function executeDesktopAutomation(assignment, options) {
   const local = await options.getLocalRuntime()
-  if (!local?.baseUrl || !local?.token) throw new Error("The desktop runtime is unavailable")
+  if (!local?.baseUrl || !local?.token) throw automationError("execution_runtime_unavailable", "The desktop runtime is unavailable")
   const localRequest = (requestPath, request = {}) => requestJson(
     options.fetchImpl ?? fetch,
     local.baseUrl,
@@ -898,7 +912,7 @@ export async function executeDesktopAutomation(assignment, options) {
     const startedAt = Date.now()
     const deadlineAt = startedAt + assignment.timeoutMs
     while (true) {
-      if (Date.now() > deadlineAt) throw new Error("Desktop Automation execution timed out")
+      if (Date.now() > deadlineAt) throw automationError("execution_timeout", "Desktop Automation execution timed out")
       // The wall-clock check above only runs between awaits. A machine that
       // suspends mid-request can leave this socket half-open with no error,
       // which would make the assignment timeout unreachable: bound each poll
@@ -911,15 +925,15 @@ export async function executeDesktopAutomation(assignment, options) {
           limit: 200,
         })
       } catch (error) {
-        if (!options.signal.aborted && (timeoutSignal.aborted || Date.now() >= deadlineAt)) throw new Error("Desktop Automation execution timed out")
+        if (!options.signal.aborted && (timeoutSignal.aborted || Date.now() >= deadlineAt)) {
+          throw automationError("execution_timeout", "Desktop Automation execution timed out")
+        }
         throw error
       }
       const output = assistantResult(snapshot)
       const snapshotError = assistantFailure(snapshot)
       if (snapshotError) {
-        const error = new Error(snapshotError.message)
-        Object.defineProperty(error, "code", { value: snapshotError.code })
-        throw error
+        throw Object.assign(automationError(snapshotError.code, snapshotError.message), { failureCategory: snapshotError.failureCategory })
       }
       if (snapshot?.status?.type === "idle" && output.hasCompletedOutput) {
         return {
@@ -1828,7 +1842,9 @@ export function createDesktopAutomationRunner(options) {
       },
     )
     if (state.active === active && (response.cancelRequested || response.leaseValid !== true)) {
-      active.controller.abort(new Error("Automation run cancelled or lease lost"))
+      active.controller.abort(response.cancelRequested
+        ? automationError("cancelled", "Automation run cancelled")
+        : automationError("runner_lease_lost", "Automation run lease lost"))
     }
   }
 
@@ -1866,7 +1882,7 @@ export function createDesktopAutomationRunner(options) {
       } catch (error) {
         heartbeatMisses += 1
         if (heartbeatMisses >= heartbeatMissLimit) {
-          controller.abort(new Error(`Automation run heartbeat failed ${heartbeatMisses} times: ${serializedError(error)}`))
+          controller.abort(automationError("runner_lease_lost", `Automation run heartbeat failed ${heartbeatMisses} times: ${serializedError(error)}`))
           return
         }
         options.log?.(`runner heartbeat missed (${heartbeatMisses}/${heartbeatMissLimit}): ${serializedError(error)}`)
@@ -1878,13 +1894,17 @@ export function createDesktopAutomationRunner(options) {
     }
     scheduleHeartbeat()
     let result
+    let stage = "runner"
+    let failureCategory
     try {
       await event("user", { text: assignment.instructions, executionTarget: "desktop" })
+      stage = "engine"
       const output = await executeDesktopAutomation(assignment, {
         getLocalRuntime: options.getLocalRuntime,
         fetchImpl,
         signal: controller.signal,
       })
+      stage = "runner"
       if (output.resultSummary) await event("assistant", {
         text: output.resultSummary,
         sessionId: output.sessionId,
@@ -1898,11 +1918,14 @@ export function createDesktopAutomationRunner(options) {
         const message = connectionBlockerMessage(connectionBlocker)
         await event("warning", { code: "connection_action_required", ...connectionBlocker })
         result = { status: "failed", ...completed, error: { code: "connection_action_required", message, retryable: false } }
+        failureCategory = "auth"
       } else {
         result = { status: "succeeded", ...completed, error: null }
       }
     } catch (error) {
-      const cancelled = controller.signal.aborted && String(controller.signal.reason).toLowerCase().includes("cancel")
+      const failure = controller.signal.reason ?? error
+      failureCategory = failure?.failureCategory ?? automationFailureCategory(failure, stage)
+      const cancelled = failureCategory === "cancelled"
       const classified = classifyAutomationExecutionError(error)
       result = {
         status: cancelled ? "cancelled" : "failed",
@@ -1922,7 +1945,6 @@ export function createDesktopAutomationRunner(options) {
       heartbeatStopped = true
       clearTimeout(heartbeatTimer)
     }
-    reportLifecycle({ phase: "finished", outcome: result.status })
     // Terminal delivery must terminate: reconcile (and with it the whole
     // runner) waits on this step, so a hung or transiently failing request
     // here would otherwise wedge the desktop until the app restarts. Each
@@ -1932,11 +1954,11 @@ export function createDesktopAutomationRunner(options) {
       for (let attempt = 1; attempt <= 2; attempt += 1) {
         try {
           await send()
-          return
+          return true
         } catch (error) {
           const retry = attempt === 1 && isCurrent(state)
           options.log?.(`runner ${label} delivery failed${retry ? ", retrying" : ""}: ${serializedError(error)}`)
-          if (!retry) return
+          if (!retry) return false
         }
       }
     }
@@ -1946,11 +1968,12 @@ export function createDesktopAutomationRunner(options) {
         executionTarget: "desktop",
         sessionId: result.sessionId,
       }))
-      await deliver("completion", () => runnerRequest(state, `/v1/automation-runs/${encodeURIComponent(assignment.runId)}/complete`, {
+      const delivered = await deliver("completion", () => runnerRequest(state, `/v1/automation-runs/${encodeURIComponent(assignment.runId)}/complete`, {
         method: "POST",
         body: { ...result, attempt: assignment.attempt },
         signal: AbortSignal.timeout(lifecycleRequestTimeoutMs),
       }))
+      reportLifecycle({ phase: "finished", outcome: result.status, failureCategory, delivered: delivered === true })
     } finally {
       if (state.active === active) state.active = null
       if (isCurrent(state) && pendingConfiguration) {

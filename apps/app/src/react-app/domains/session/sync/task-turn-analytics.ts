@@ -1,7 +1,7 @@
 import { captureAnalyticsEvent, captureOnboardingEvent, isAnalyticsEnabled, taskRunQuality } from "@/app/lib/analytics";
 import { createPromptMessageID, isPromptAdmissionUnknown } from "@/app/lib/opencode";
 import type { ComposerDraft, ModelRef } from "@/app/types";
-import { createTaskTurnTracker, toolCallOutcomes, type TaskTurnOrigin } from "@openwork/product-analytics";
+import { createTaskTurnTracker, toolCallOutcomes, type TaskSendFailureStage, type TaskTurnOrigin } from "@openwork/product-analytics";
 import type { OpenworkSessionHistory } from "@/app/lib/openwork-server";
 import { presentOpencodeSessionError, taskRunErrorAnalytics, type OpencodeSessionErrorKind } from "./session-error";
 
@@ -81,24 +81,38 @@ export function trackTaskTurn(input: {
     text_length: input.textLength,
     workspace_type: input.workspaceType ?? "unknown",
   });
+  let requested = false;
+  let rejection: { error: unknown; status: number } | undefined;
   return {
-    async send<T extends { error?: unknown } | void>(send: () => Promise<T>) {
+    async send<T extends { error?: unknown; response?: Response } | void>(send: () => Promise<T>) {
+      requested = true;
       const result = await send();
+      if (result?.response && !result.response.ok && !isPromptAdmissionUnknown(result.error)) {
+        rejection = { error: result.error, status: result.response.status };
+      }
       if (!result?.error) {
         taskTurns.accept(turnId);
         if (draft.mode === "shell") taskTurns.completeTurn(turnId);
       }
       return result;
     },
-    reject(error: unknown, kind?: OpencodeSessionErrorKind, selected?: ModelRef) {
-      if (isPromptAdmissionUnknown(error)) return;
-      let structured = error;
-      if (error instanceof Error) {
-        try { structured = JSON.parse(error.message); } catch {}
+    reject(error: unknown, kind?: OpencodeSessionErrorKind, selected?: ModelRef, stage?: TaskSendFailureStage) {
+      if (isPromptAdmissionUnknown(error)) {
+        taskTurns.admissionUnknown(turnId, error.timedOut);
+        return;
       }
+      let structured = rejection?.error ?? error;
+      if (error instanceof Error) {
+        try { structured = rejection?.error ?? JSON.parse(error.message); } catch {}
+      }
+      if (rejection) structured = { ...(typeof structured === "object" && structured !== null ? structured : { message: String(structured) }),
+        status: rejection.status };
       const presentation = presentOpencodeSessionError(structured);
-      taskTurns.reject(turnId, taskRunErrorAnalytics(structured, kind ? { ...presentation, kind } : presentation,
-        selected ? { providerId: selected.providerID, modelId: selected.modelID } : model, model));
+      const details = taskRunErrorAnalytics(structured, kind ? { ...presentation, kind } : presentation,
+        selected ? { providerId: selected.providerID, modelId: selected.modelID } : model, model);
+      const classifiedStage = details.reason === "provider_timeout" || (error instanceof Error && error.name === "TimeoutError") ? "timeout"
+        : rejection && rejection.status < 500 ? "explicit_rejection" : requested ? "unknown" : "preparation";
+      taskTurns.reject(turnId, stage ?? classifiedStage, details);
     },
     cancel() { taskTurns.cancelPending(turnId); },
   };
