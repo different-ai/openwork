@@ -1,10 +1,12 @@
 import { and, asc, desc, eq, getTableColumns, inArray, isNull, lt, lte, sql } from "@openwork-ee/den-db/drizzle"
-import { AutomationRunTable, ListenerDeliveryTable as Delivery, ListenerTable as Listener, MemberTable, type ListenerFilterClause } from "@openwork-ee/den-db/schema"
+import { AutomationRunTable, ListenerDeliveryTable as Delivery, ListenerTable as Listener, ListenerWatchTable as Watch, MemberTable, type ListenerFilterClause } from "@openwork-ee/den-db/schema"
 import { createDenTypeId, isDenTypeId, type DenTypeId } from "@openwork-ee/utils/typeid"
 import { automationOccurrenceIdentity } from "@openwork/automations"
 import { db } from "../db.js"
 import { organizationFeatureEnabled } from "../features.js"
+import type { NewListenerWatch } from "./watches.js"
 import { LISTENER_MAX_PER_MEMBER, listenerDedupeKey, type ListenerEvent, type ListenerProvider } from "./protocol.js"
+import { WATCH_LEASE_MS } from "./watch-repository.js"
 
 type OrganizationId = DenTypeId<"organization">
 type MemberId = DenTypeId<"member">
@@ -58,6 +60,7 @@ export async function insertListener(input: {
   filter: ListenerFilterClause[] | null
   automationId: AutomationId
   secret: string | null
+  watch?: NewListenerWatch
 }): Promise<{ kind: "created"; listener: ListenerRow } | { kind: "name_taken" } | { kind: "limit" }> {
   const id = createDenTypeId("listener")
   try {
@@ -69,6 +72,11 @@ export async function insertListener(input: {
       await tx.insert(Listener).values({
         id, organization_id: input.organizationId, owner_member_id: input.ownerMemberId, name: input.name, provider: input.provider,
         event_name: input.eventName, filter: input.filter, automation_id: input.automationId, secret: input.secret,
+      })
+      if (input.watch) await tx.insert(Watch).values({
+        listener_id: id, organization_id: input.organizationId, connection_id: input.watch.connectionId, connection_name: input.watch.connectionName,
+        arguments: input.watch.arguments, delivery: input.watch.deliveries[0] ?? "poll", receiver_id: input.watch.receiverId, secret: input.watch.secret,
+        next_check_at: new Date(Date.now() + WATCH_LEASE_MS),
       })
       const [listener] = await tx.select().from(Listener).where(eq(Listener.id, id)).limit(1)
       if (!listener) throw new Error("listener_not_durable")
@@ -86,6 +94,7 @@ export async function deleteListener(organizationId: OrganizationId, ownerMember
       .where(and(eq(Listener.id, id), eq(Listener.organization_id, organizationId), eq(Listener.owner_member_id, ownerMemberId))).for("update").limit(1)
     if (!row) return false
     await tx.delete(Delivery).where(eq(Delivery.listener_id, id))
+    await tx.delete(Watch).where(eq(Watch.listener_id, id))
     await tx.delete(Listener).where(eq(Listener.id, id))
     return true
   })
@@ -170,11 +179,12 @@ export function isListenerRunKey(runKey: string) {
 export async function listenerEventForRun(runKey: string, eventOnlyTarget?: { id: string; ownerMemberId: string; organizationId: string; state: string }) {
   const [row] = await db.$primary.select({
     organizationId: Listener.organization_id, userId: MemberTable.userId, ownerMemberId: Listener.owner_member_id, automationId: Listener.automation_id,
-    listener: Listener.name, provider: Listener.provider, eventName: Delivery.event_name, payload: Delivery.payload,
-  }).from(Delivery).innerJoin(Listener, eq(Listener.id, Delivery.listener_id)).innerJoin(MemberTable, activeOwner).where(eq(Delivery.run_key, runKey)).limit(1)
+    listener: Listener.name, provider: Listener.provider, source: Watch.connection_name, eventName: Delivery.event_name, payload: Delivery.payload,
+  }).from(Delivery).innerJoin(Listener, eq(Listener.id, Delivery.listener_id)).innerJoin(MemberTable, activeOwner)
+    .leftJoin(Watch, eq(Watch.listener_id, Listener.id)).where(eq(Delivery.run_key, runKey)).limit(1)
   if (!row?.payload || !row.userId || !await organizationFeatureEnabled(row.organizationId, "eventListeners", { userId: row.userId })) return null
   if (eventOnlyTarget && (eventOnlyTarget.id !== row.automationId || eventOnlyTarget.organizationId !== row.organizationId || eventOnlyTarget.ownerMemberId !== row.ownerMemberId || eventOnlyTarget.state !== "active" || !await organizationFeatureEnabled(row.organizationId, "personalAgents", { userId: row.userId }))) return null
-  return { listener: row.listener, provider: row.provider, eventName: row.eventName, payload: row.payload }
+  return { listener: row.listener, provider: row.source ?? row.provider, eventName: row.eventName, payload: row.payload }
 }
 
 export async function runForKey(runKey: string) {
@@ -195,10 +205,12 @@ export async function deleteMemberListeners(database: Database, organizationId: 
   if (owned.length === 0) return
   const ids = owned.map((row) => row.id)
   await database.delete(Delivery).where(inArray(Delivery.listener_id, ids))
+  await database.delete(Watch).where(inArray(Watch.listener_id, ids))
   await database.delete(Listener).where(inArray(Listener.id, ids))
 }
 
 export async function deleteOrganizationListeners(database: Database, organizationId: OrganizationId): Promise<void> {
   await database.delete(Delivery).where(eq(Delivery.organization_id, organizationId))
+  await database.delete(Watch).where(eq(Watch.organization_id, organizationId))
   await database.delete(Listener).where(eq(Listener.organization_id, organizationId))
 }

@@ -195,7 +195,8 @@ const COMMANDS: Record<string, Record<string, Command>> = {
     list: { usage: "notify list", summary: "List your recent notifications and where each was delivered", run: notify.list },
   },
   listeners: {
-    create: { usage: "listeners create <name> --on webhook:<stripe|github|custom>/<event> --run agent:<id-or-name>|automation:<id> [--filter <condition>]", summary: "Run one of your agents or Cloud Automations once for each signed event a service sends", run: listeners.create },
+    create: { usage: "listeners create <name> --on webhook:<stripe|github|custom>/<event>|mcp:<connected-app>/<event> --run agent:<id-or-name>|automation:<id> [--args <json>] [--filter <condition>]", summary: "Run one of your agents or Cloud Automations once for each event a service or connected app sends", run: listeners.create },
+    sources: { usage: "listeners sources [<connected-app>]", summary: "List your connected apps, or the events one of them offers", run: listeners.sources },
     list: { usage: "listeners list", summary: "List your listeners, what each waits for and what it runs", run: listeners.list },
     test: { usage: "listeners test <id-or-name> [--file <json>]", summary: "Send a listener one test event, so what it runs starts once", run: listeners.test },
     events: { usage: "listeners events <id-or-name>", summary: "Show the last events a listener received and whether each started a run", run: listeners.events },
@@ -279,7 +280,7 @@ const TEXT_OPTIONS = [
   "profile", "org", "role", "team", "base-url", "areas", "out", "mode", "title", "request", "members", "name", "add", "remove",
   "type", "scopes", "from", "to", "action", "actor", "outcome", "limit", "cursor", "format",
   "teams", "file", "brief", "brief-file", "connectors", "budget", "per", "instructions", "at", "on", "timezone", "provider",
-  "credential-set", "credentials", "url", "auth", "routine", "size", "agent", "channel", "as", "allow", "block", "ask", "storage", "input", "workflow", "run", "filter",
+  "credential-set", "credentials", "url", "auth", "routine", "size", "agent", "channel", "as", "allow", "block", "ask", "storage", "input", "workflow", "run", "filter", "args",
   "header", "prefix", "rule", "api", "login", "program", "env", "username", "data", "link", "via", "key",
   "poll", "wait", "set", "instructions-file", "every", "model", "until", "for", "project", "template", "port-mode", "server-version",
 ] as const
@@ -433,6 +434,7 @@ export async function main(argv: string[], io: Io = processIo()): Promise<number
       ask: textOption(values, "ask"),
       run: textOption(values, "run"),
       filter: textOption(values, "filter"),
+      args: textOption(values, "args"),
       reset: values.reset === true,
       storage: textOption(values, "storage"),
       input: textOption(values, "input"),

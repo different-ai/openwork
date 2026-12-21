@@ -11,12 +11,18 @@ export const LISTENER_MAX_FILTER_CLAUSES = 8
 export const LISTENER_SIGNATURE_TOLERANCE_MS = 300_000
 export const LISTENER_ANY_EVENT = "*"
 
-export const listenerProviders = ["stripe", "github", "custom"] as const
+export const listenerEventNameLimit = 128
+
+export const listenerProviders = ["stripe", "github", "custom", "mcp"] as const
 export const listenerProviderSchema = z.enum(listenerProviders)
 export type ListenerProvider = z.infer<typeof listenerProviderSchema>
+export const webhookProviderSchema = listenerProviderSchema.exclude(["mcp"])
+export type WebhookProvider = z.infer<typeof webhookProviderSchema>
 
 export const listenerNameSchema = z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}[a-z0-9]$|^[a-z0-9]$/, "Use lowercase letters, numbers and dashes.")
 export const listenerEventNameSchema = z.string().regex(/^(\*|[A-Za-z0-9_][A-Za-z0-9_.:-]{0,127})$/, "Use the event name the service sends, such as charge.dispute.created, or * for every event.")
+
+export const sourceEventNameSchema = z.string().regex(/^[^\s*]+$/, "Use the event name the connected app offers.").max(listenerEventNameLimit)
 
 export type ListenerEvent = { id: string; name: string; data: unknown }
 
@@ -108,7 +114,7 @@ function verifyGithub(secret: string, headers: Headers, bytes: Uint8Array) {
   return sameHex(header.slice(7), createHmac("sha256", secret).update(bytes).digest())
 }
 
-export function verifyListenerSignature(provider: ListenerProvider, secret: string, headers: Headers, bytes: Uint8Array, now = Date.now()): boolean {
+export function verifyListenerSignature(provider: WebhookProvider, secret: string, headers: Headers, bytes: Uint8Array, now = Date.now()): boolean {
   if (provider === "stripe") return verifyStripe(secret, headers, bytes, now)
   if (provider === "github") return verifyGithub(secret, headers, bytes)
   return verifyWebhook(secret, headers, bytes, now)
@@ -119,7 +125,7 @@ const stripeSchema = z.object({ id: idSchema, type: z.string().min(1).max(128) }
 const githubSchema = z.object({ action: z.string().min(1).max(64).optional() })
 const customSchema = z.object({ type: z.string().min(1).max(128).optional(), name: z.string().min(1).max(128).optional() })
 
-export function readListenerEvent(provider: ListenerProvider, headers: Headers, data: unknown): ListenerEvent | null {
+export function readListenerEvent(provider: WebhookProvider, headers: Headers, data: unknown): ListenerEvent | null {
   if (provider === "stripe") {
     const parsed = stripeSchema.safeParse(data)
     return parsed.success ? { id: parsed.data.id, name: parsed.data.type, data } : null
