@@ -175,8 +175,6 @@ function readJson(filePath: string): unknown {
   return JSON.parse(readFileSync(filePath, "utf8"))
 }
 
-// Google Cloud lists gemini-helium before models.dev's Vertex catalog does.
-// https://docs.cloud.google.com/gemini/platform/models/gemini/helium
 export function includeVertexHelium(catalog: ModelsCatalog, version: 1 | 2) {
   const vertex = catalog["google-vertex"]?.models
   const google = catalog.google?.models
@@ -188,7 +186,6 @@ export function includeVertexHelium(catalog: ModelsCatalog, version: 1 | 2) {
     if (!helium.provider) vertex[id] = { ...helium }
     return
   }
-  // v2 embeds routing per model. Use Vertex's Gemini endpoints and SDKs.
   const neon = vertex["gemini-4-neon"]
   if (!isRecord(neon) || !isRecord(neon.api)) return
   vertex[id] = { ...helium, api: neon.api, recommended_api: neon.recommended_api }
