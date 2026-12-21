@@ -7,6 +7,7 @@ import type { SessionWaitingKind } from "../status/session-activity-store";
 
 export type SidebarContextValue = {
   projects?: boolean;
+  chatGroups?: import("./chat-groups").ChatGroupControls;
   draftScope?: string | null;
   parentSideChats?: boolean;
   sideChatStatusById?: Record<string, string>;

@@ -54,7 +54,7 @@ import {
 } from "./command-palette-search";
 import { useOrganizationNavigation } from "@/react-app/infra/organization-navigation";
 import { buildCommandPaletteSettingsItems } from "./command-palette-settings";
-import { buildSessionGroupActions } from "@/react-app/domains/session/sidebar/session-menu-actions";
+import { assignmentLabel, buildSessionGroupActions, type AssignmentKind } from "@/react-app/domains/session/sidebar/session-menu-actions";
 import { sessionGroupActionsToPalette } from "./command-palette-session-actions";
 
 export type { PaletteItem } from "./command-palette-search";
@@ -128,6 +128,7 @@ export type CommandPaletteProps = {
   onHideAccessibleTarget?: (target: AccessibleTargetOption) => void;
   sessions: SessionOption[];
   sessionGroups?: SessionGroupOption[];
+  assignmentKind?: AssignmentKind;
   currentSessionForGroupMove?: { title: string } | null;
   currentSessionGroupId?: string | null;
   onMoveCurrentSessionToGroup?: (groupId: string | null) => void;
@@ -294,9 +295,9 @@ export function CommandPalette(props: CommandPaletteProps) {
     ...(canMoveCurrentSessionToGroup
       ? [{
           id: "move-to-group",
-          title: t("session_management.move_to_group"),
+          title: assignmentLabel(props.assignmentKind),
           detail: props.currentSessionForGroupMove?.title,
-          meta: sessionGroupCount > 0 ? `${sessionGroupCount.toLocaleString()} groups` : "No groups",
+          meta: props.assignmentKind ? undefined : sessionGroupCount > 0 ? `${sessionGroupCount.toLocaleString()} groups` : "No groups",
           searchText: "move to group add task session folder organize",
           group: ACTIONS_GROUP,
           action: () => {
@@ -516,6 +517,7 @@ export function CommandPalette(props: CommandPaletteProps) {
   }, [agents, props]);
 
   const groupItems = useMemo<PaletteItem[]>(() => sessionGroupActionsToPalette(buildSessionGroupActions({
+    assignmentKind: props.assignmentKind,
     groups: props.sessionGroups ?? [],
     assignedGroupId: props.currentSessionGroupId ?? null,
     onAssignGroup: (groupId) => props.onMoveCurrentSessionToGroup?.(groupId),
@@ -616,7 +618,7 @@ export function CommandPalette(props: CommandPaletteProps) {
               : mode === "agents"
                 ? t("session.cmd_agents_title")
                 : mode === "groups"
-                  ? "Move to Group"
+                  ? assignmentLabel(props.assignmentKind)
                   : mode === "models"
                     ? "Models"
                   : t("session.palette_title_actions")
@@ -671,7 +673,7 @@ export function CommandPalette(props: CommandPaletteProps) {
                       : mode === "agents"
                         ? t("session.palette_placeholder_agents")
                         : mode === "groups"
-                          ? "Search groups..."
+                          ? props.assignmentKind === "project" ? t("projects.find") : "Search groups..."
                           : t("session.palette_placeholder_actions")
                 }
                 onKeyDown={handleBackspace}

@@ -1,4 +1,4 @@
-import { useCallback, useState, useSyncExternalStore } from "react";
+import { useCallback, useMemo, useState, useSyncExternalStore } from "react";
 import type { WorkspaceWire } from "@openwork/types/workspace";
 import { markFeatureUsed, readDenSettings } from "@/app/lib/den";
 import type { OpenworkServerClient } from "@/app/lib/openwork-server";
@@ -10,6 +10,7 @@ import { useCheckDesktopRestriction } from "../domains/cloud/desktop-config-prov
 import { useDesktopFeature } from "../domains/session/status/use-desktop-feature";
 import { resolveSessionDraftScope } from "../domains/session/sync/draft-store";
 import { projectLayout, type LayoutChoice, type ChatProjects } from "../domains/session/sidebar/chat-projects";
+import type { ChatGroupControls } from "../domains/session/sidebar/chat-groups";
 
 const changed = "openwork:chat-layout";
 function subscribe(listener: () => void) {
@@ -57,6 +58,12 @@ export function useChatProjects(workspaces: readonly WorkspaceWire[], client: Op
   }, [initial.active, key]);
   const choice = useSyncExternalStore(subscribeToChoice, () => readChoice(key), () => null);
   const { homeId, ambiguous, active } = projectLayout(available, choice, workspaces);
+  const [selection, setSelection] = useState<Pick<ChatGroupControls, "scope" | "targets"> | null>(null);
+  if (selection && (!active || selection.scope !== scope)) setSelection(null);
+  const chatGroups = useMemo(() => active && scope ? {
+    scope, homeId, targets: selection?.scope === scope ? selection.targets : null,
+    select: (targets: ChatGroupControls["targets"]) => setSelection(targets ? { scope, targets } : null),
+  } : undefined, [active, scope, homeId, selection]);
   const blocked = restricted && !homeId && workspaces.length > 0;
   const [busy, setBusy] = useState(false);
 
@@ -89,5 +96,5 @@ export function useChatProjects(workspaces: readonly WorkspaceWire[], client: Op
       setBusy(false);
     }
   }
-  return { available: available && (!blocked || active), active, homeId, busy, offer: available && !blocked && !active && !choice, switchLayout };
+  return { available: available && (!blocked || active), active, homeId, chatGroups, busy, offer: available && !blocked && !active && !choice, switchLayout };
 }

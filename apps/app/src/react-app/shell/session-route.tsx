@@ -291,7 +291,7 @@ import { CommandPalette, type PaletteItem, type SessionGroupOption } from "./com
 import { buildCommandPaletteSessions } from "./command-palette-sessions";
 import { commandPaletteModelOptions, commandPaletteModelTarget, createCommandPaletteModelControls } from "./command-palette-models";
 import { requestSessionDialog } from "./session-actions-bus";
-import { buildSessionMenuActions } from "@/react-app/domains/session/sidebar/session-menu-actions";
+import { buildSessionMenuActions, chatGroupMenu } from "@/react-app/domains/session/sidebar/session-menu-actions";
 import { sessionMenuActionsToPalette } from "./command-palette-session-actions";
 import type { ThinkingModeShortcutDirection } from "./thinking-mode-shortcut";
 import { SessionSearchDialog } from "./session-search-dialog";
@@ -3899,6 +3899,7 @@ export function SessionRoute() {
     if (cloudEngine && session?.parentID) return [];
     const isArchived = (session?.time?.archived ?? 0) > 0;
     const actions = buildSessionMenuActions({
+      ...chatGroupMenu(projects.chatGroups, [target]),
       isPinned: sessionManagementStore.getState().pinnedIds.includes(target.sessionId),
       isArchived,
       groups: [], assignedGroupId: null,
@@ -3918,7 +3919,7 @@ export function SessionRoute() {
       if (focusedPalettePane) markFeatureUsed("parentSideChats");
       setCommandPaletteOpen(false);
     });
-  }, [archiveSessionInWorkspace, client, cloudEngine, focusedPalettePane, opencodeClient, paletteSessionTarget, promoteSideChat, sessionsByWorkspaceId]);
+  }, [archiveSessionInWorkspace, client, cloudEngine, focusedPalettePane, opencodeClient, paletteSessionTarget, projects.chatGroups, promoteSideChat, sessionsByWorkspaceId]);
 
   const paletteSecondarySession = useWorkbenchStore((state) => state.secondary);
 
@@ -3958,6 +3959,7 @@ export function SessionRoute() {
     const returnEligibility = !currentSessionArchived && workspaceOwned
       ? returnToParentEligibility(sessionsByWorkspaceId[selectedWorkspaceId] ?? [], selectedSessionId, workspaceOwned) : null;
     return buildSessionMenuActions({
+      ...chatGroupMenu(projects.chatGroups, [target]),
       isPinned: currentSessionPinned,
       isArchived: currentSessionArchived,
       groups: paletteSessionGroups,
@@ -3978,7 +3980,7 @@ export function SessionRoute() {
       ...returnToParentMenuProps(returnEligibility, () => restoreSideChatToParent(target.workspaceId, target.sessionId)),
       onDelete: client || cloudEngine ? () => requestSessionDialog({ action: "delete", target }) : undefined,
     });
-  }, [assignSessionToGroup, client, cloudEngine, currentSessionArchive, currentSessionArchived, currentSessionForGroupMove, currentSessionPinned, opencodeClient, ownedSideChatKeys, paletteSessionGroups, parentSideChatIndex, promoteSideChat, restoreSideChatToParent, selectedReadOnlyChild, selectedSessionId, selectedWorkspaceGroupState?.assignments, selectedWorkspaceId, sessionsByWorkspaceId]);
+  }, [assignSessionToGroup, client, cloudEngine, currentSessionArchive, currentSessionArchived, currentSessionForGroupMove, currentSessionPinned, opencodeClient, ownedSideChatKeys, paletteSessionGroups, parentSideChatIndex, projects.chatGroups, promoteSideChat, restoreSideChatToParent, selectedReadOnlyChild, selectedSessionId, selectedWorkspaceGroupState?.assignments, selectedWorkspaceId, sessionsByWorkspaceId]);
 
   const sessionSearchPaletteItem = useMemo<PaletteItem>(() => ({
     id: "session-search.open",
@@ -4958,6 +4960,7 @@ export function SessionRoute() {
       }}
       sessions={paletteSessionOptions}
       sessionGroups={paletteActionGroups?.groups ?? []}
+      assignmentKind={projects.active ? paletteActionWorkspaceId === projects.homeId ? "project" : "folder" : undefined}
       currentSessionForGroupMove={paletteDraftGroupMove ? { title: "this new task" } : paletteSessionTarget}
       currentSessionGroupId={currentSessionGroupId}
       onMoveCurrentSessionToGroup={handleMoveCurrentSessionToGroup}

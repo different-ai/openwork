@@ -1,10 +1,12 @@
 import type { WorkspaceWire } from "@openwork/types/workspace";
 import type { WorkspaceGroupState } from "./session-management-store";
+import type { ChatGroupControls } from "./chat-groups";
 import { sessionActivityAt } from "./session-activity";
 import { getRootSessions, isSessionArchived, type SessionListItem } from "./utils";
 
 export type LayoutChoice = "classic" | "projects" | null;
 export type ChatProjects = {
+  chatGroups?: ChatGroupControls;
   active: boolean;
   available: boolean;
   homeId?: string;

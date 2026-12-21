@@ -4,7 +4,15 @@
 
 Existing profiles can preview the change in the sidebar, choose **Not now**, or switch in **Settings → Appearance**. A new desktop install with a newly created, app-managed chat folder starts in Projects when eligible. A folder name alone never identifies that folder. Restored and previously configured profiles keep Classic until they opt in.
 
-**New chat** and the keyboard and palette actions use the dedicated OpenWork Chat workspace. This is a real directory with the usual runtime permissions. A missing or ambiguous location blocks the shortcut. **By folder** opens existing folder histories and lets desktop users connect another folder. **New project** creates a named group in the chat workspace. Owned side chats follow their main chat's project. Opening a project shows its chats and a scoped composer.
+**New chat** and the keyboard and palette actions use the dedicated OpenWork Chat workspace. This is a real directory with the usual runtime permissions. A missing or ambiguous location blocks the shortcut. **By folder** opens existing folder histories and lets desktop users connect another folder.
+
+**Projects** give a chat an optional home. **Move to project** changes that assignment. Owned side chats follow their main chat's project. Opening a project shows its chats and a scoped composer.
+
+**Groups** are personal lists. Use **Groups → +** or **Add to group** to collect chats across projects and folders. A chat can appear in several groups. For example, "This week" can link a launch plan, a workshop chat from Events, and a standalone lunch chat. Opening a linked side chat opens its original pane. Editing or removing the list leaves the chats, project assignments, drafts and permissions intact.
+
+Existing folder groups appear with their folder name. Their original assignments stay in the folder; extra links and new lists are saved locally for this profile and organization. Archived or unavailable chats are omitted until they return. Switching to Classic hides these lists and preserves them for the next switch back.
+
+[Groups in the sidebar](groups.png) · [Choose chats across projects and folders](group-editor.png)
 
 **Add folder** in the composer reviews files before attaching copies to the message. It does not connect a live folder or change permissions. Copies use the existing attachment storage in the destination workspace. Project membership is not a filesystem boundary.
 

@@ -8,7 +8,7 @@ import type { WorkbenchSnapshot } from "../src/react-app/domains/session/chat/wo
 const ownedDom = typeof window === "undefined";
 if (ownedDom) GlobalRegistrator.register({ url: "http://localhost/" });
 afterAll(async () => { if (ownedDom) await GlobalRegistrator.unregister(); });
-const { buildSessionMenuActions, buildSessionGroupActions, captureSessionActionTarget } = await import("../src/react-app/domains/session/sidebar/session-menu-actions");
+const { buildSessionMenuActions, buildSessionGroupActions, captureSessionActionTarget, chatGroupMenu } = await import("../src/react-app/domains/session/sidebar/session-menu-actions");
 const { sessionMenuActionsToPalette, sessionGroupActionsToPalette } = await import("../src/react-app/shell/command-palette-session-actions");
 const { dispatchMenuAction, serializeMenuActions } = await import("../src/components/ui/action-menu-model");
 const { requestSessionDialog, sessionDialogRequestFromEvent, OPEN_SESSION_ACTION_EVENT } = await import("../src/react-app/shell/session-actions-bus");
@@ -31,6 +31,21 @@ function item(items: readonly MenuAction[], id: string) {
 }
 
 describe("human session actions share one menu/palette definition", () => {
+  test("adding to a group never invokes the separate move-to-project action", async () => {
+    const select = mock(() => {});
+    const move = mock(() => {});
+    const targets = [{ workspaceId: "chat", sessionId: "one" }];
+    const menu = actions({ ...chatGroupMenu({ scope: "local", homeId: "chat", targets: null, select }, targets), onAssignGroup: move });
+    expect(item(menu, "move-to-group").label).toBe("Move to project");
+    expect(item(menu, "add-to-group").label).toBe("Add to group");
+    await dispatchMenuAction(menu, "add-to-group");
+    expect(select).toHaveBeenCalledWith(targets);
+    sessionMenuActionsToPalette(menu, "Session", () => {}).find(entry => entry.id === "session.group.add")?.action();
+    expect(select).toHaveBeenCalledTimes(2);
+    expect(move).not.toHaveBeenCalled();
+    expect(item(actions(), "move-to-group").label).toBe("Move to group");
+  });
+
   test.each([false, true])("active/archived parity (archived=%s), including unchanged pin availability", (isArchived) => {
     const menu = actions({ isArchived, isPinned: true });
     const palette = sessionMenuActionsToPalette(menu, "Main conversation", () => {});

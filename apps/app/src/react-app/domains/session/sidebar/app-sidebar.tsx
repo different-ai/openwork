@@ -27,6 +27,7 @@ import {
   Pin,
   PinOff,
   Plus,
+  Tag,
   Trash2,
   RotateCcw,
   FolderOpen,
@@ -75,7 +76,7 @@ import { ActionContextMenu } from "@/components/ui/action-context-menu";
 import { SessionActionsDropdown, SessionStatusIndicator, SESSION_ROW_BUTTON_CLASS, OUTCOME_DOT_UNREAD, OUTCOME_DOT_NEEDS_ACTION, isSessionActivityStatus } from "./session-row-controls";
 import type { MenuAction } from "@/components/ui/action-menu-model";
 import { COMPACT_MENU_CONTENT_CLASS } from "./compact-menu-style";
-import { buildOwnedSideChatMenuActions, buildSelectedSessionsMenuActions, buildSessionMenuActions } from "./session-menu-actions";
+import { buildOwnedSideChatMenuActions, buildSelectedSessionsMenuActions, buildSessionMenuActions, chatGroupMenu } from "./session-menu-actions";
 import { sessionSelectionKey, useSessionSelectionStore, visibleSessionRowOrder, type SessionSelectionRef } from "./session-selection-store";
 import {
   DropdownMenu,
@@ -109,6 +110,7 @@ import {
 
 import { SidebarContext, useSidebarContext } from "./app-sidebar-provider";
 import type { ChatProjects } from "./chat-projects";
+import { ChatGroupsSection } from "./chat-groups-section";
 import { RemoteTaskSidebarRows } from "./remote-task-sidebar-rows";
 import { AccountStatusMenu, type AccountStatusMenuProps } from "./account-status-menu";
 import { ActivationCard } from "../../cloud/activation/activation-card";
@@ -159,6 +161,7 @@ import { getSessionActivityStatusLabel, useSessionActivityStore, type SessionWai
 import { SessionDotMatrixLoader } from "./session-dot-matrix-loader";
 import {
   SIDEBAR_ROW_LANE,
+  SIDEBAR_HEADER_ICON_BUTTON,
   SIDEBAR_SECTION_LABEL,
   SIDEBAR_SECTION_LANE,
   SidebarGlyphSlot,
@@ -362,6 +365,7 @@ function useSessionMenuActions({
   const returnEligibility = ctx.parentSideChats && !isArchived
     ? ctx.returnToParentEligibilityFor?.(workspaceId, sessionId) ?? null : null;
   return buildSessionMenuActions({
+    ...chatGroupMenu(ctx.chatGroups, [sessionRef]),
     isPinned, isArchived,
     groups, assignedGroupId,
     onTogglePin: () => {
@@ -403,6 +407,7 @@ function useSelectedSessionsMenuActions(row: SessionSelectionRef, workspaceGroup
   const sameWorkspace = selection.every((ref) => ref.workspaceId === row.workspaceId);
   const onArchiveSessions = ctx.onArchiveSessions;
   return buildSelectedSessionsMenuActions({
+    ...chatGroupMenu(ctx.chatGroups, selection),
     count: selection.length,
     archivedCount: archived.length,
     pinnedCount: pinned.length,
@@ -459,6 +464,9 @@ function SessionSelectionBar() {
       <span className="min-w-0 flex-1 truncate text-xs text-sidebar-foreground/70" aria-live="polite">
         {t("session_management.sessions_selected", { count })}
       </span>
+      {ctx.chatGroups && unarchived.length === count && <Button type="button" size="icon" variant="ghost"
+        className="size-7" aria-label={t("chat_groups.add")} title={t("chat_groups.add")}
+        onClick={() => ctx.chatGroups?.select(selected)}><Tag className="size-3.5" /></Button>}
       {canArchive ? (
         <Button
           type="button"
@@ -563,7 +571,7 @@ function WorkspaceActionsMenu({ workspace, className }: WorkspaceActionsMenuProp
         <DropdownMenuSeparator />
         <DropdownMenuItem onClick={() => ctx.onOpenCreateGroupModal?.(workspace.id)}>
           <FolderPlus className="size-4" />
-          {t("session_management.new_group")}
+          {ctx.projects ? t("chat_groups.new_folder") : t("session_management.new_group")}
         </DropdownMenuItem>
         <DropdownMenuSeparator />
         <DropdownMenuItem
@@ -752,6 +760,7 @@ export function AppSidebar(props: AppSidebarProps) {
   const contextValue: SidebarContextValue = {
     prefetchIntent,
     projects: props.projects?.active,
+    chatGroups: props.projects?.chatGroups,
     draftScope: props.draftScope,
     parentSideChats: parentSideChatIndex !== undefined,
     sideChatDisclosure,
@@ -906,7 +915,7 @@ export function AppSidebar(props: AppSidebarProps) {
               <GlobalPinnedSessions entries={pinnedSessions} />
             ) : null}
             <extensions.SidebarSection />
-            {projects?.active ? <ProjectsList groups={visibleWorkspaceGroups} projects={projects} create={props.onOpenCreateWorkspace} connect={props.onConnectFolder} /> : (
+            {projects?.active ? <ProjectsList groups={props.workspaceSessionGroups} projects={projects} sideChats={parentSideChatIndex} create={props.onOpenCreateWorkspace} connect={props.onConnectFolder} /> : (
             <div className={cn("group/workspaces-header flex h-6 shrink-0 items-center mt-4", SIDEBAR_SECTION_LANE)}>
               <SidebarViewSwitch
                 view={feedView ? "feed" : "workspaces"}
@@ -1016,9 +1025,10 @@ function ProjectsOffer({ projects }: { projects: ChatProjects }) {
   );
 }
 
-function ProjectsList({ groups, projects, create, connect }: {
+function ProjectsList({ groups, projects, sideChats, create, connect }: {
   groups: WorkspaceSessionGroup[];
   projects: ChatProjects;
+  sideChats?: ParentSideChatIndex;
   create: () => void;
   connect?: () => void;
 }) {
@@ -1068,6 +1078,7 @@ function ProjectsList({ groups, projects, create, connect }: {
         </SidebarMenuItem>}
       </SidebarMenu>
       {!home && <p role="status" className="px-3 py-1 text-xs text-muted-foreground">{t("projects.missing_home")}</p>}
+      {projects.chatGroups && <ChatGroupsSection key={projects.chatGroups.scope} controls={projects.chatGroups} inventory={groups} states={states} sideChats={sideChats} />}
       <h2 className={cn(SIDEBAR_SECTION_LABEL, "mt-4 flex h-6 items-center ps-3")}><span>{t("projects.recent")}</span></h2>
       <SidebarMenuSub className="pb-0.5 empty:hidden">
         {groups.map(({ workspace }) => <React.Fragment key={workspace.id}>
@@ -1138,7 +1149,6 @@ function GlobalPinnedSessions({ entries }: { entries: GlobalPinnedSessionEntry[]
 
 const SIDEBAR_VIEWS: SidebarView[] = ["workspaces", "feed"];
 
-const SIDEBAR_HEADER_ICON_BUTTON = "flex size-5 items-center justify-center rounded text-muted-foreground/60 transition-colors hover:bg-sidebar-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-50 data-popup-open:bg-sidebar-accent data-popup-open:text-foreground";
 
 function SidebarViewSwitch({ view, onChange }: { view: SidebarView; onChange: (view: SidebarView) => void }) {
   return (
@@ -2477,6 +2487,7 @@ function SideChatSubRow({ session, workspaceId, parentId, workspaceName, connect
   const isSelectedFullScreen = ctx.selectedWorkspaceId === workspaceId && ctx.selectedSessionId === session.id;
   const isActive = Boolean(pane || isSelectedFullScreen);
   const actions = buildOwnedSideChatMenuActions({
+    ...chatGroupMenu(ctx.chatGroups, [identity]),
     onCloseSidePane: pane && ctx.onCloseSidePane ? () => ctx.onCloseSidePane?.(pane) : undefined,
     onOpenAsMain: () => disclosure.onOpenAsMain({ ...identity, title, workspaceTitle: workspaceName }),
     onMoveToSidebar: ctx.onPromoteSideChat ? () => ctx.onPromoteSideChat?.(workspaceId, session.id) : undefined,
