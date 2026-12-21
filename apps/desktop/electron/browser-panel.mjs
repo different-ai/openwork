@@ -50,7 +50,7 @@ const BROWSER_SECURITY_PREFERENCES = Object.freeze({
   webviewTag: false,
 });
 
-export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, checkPolicy, readWebsiteRules, websiteRulesWereInForce = false, onWebsiteRulesInForce, showNativeContextMenu, closeNativeContextMenu,
+export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, readWebsiteRules, websiteRulesWereInForce = false, onWebsiteRulesInForce, showNativeContextMenu, closeNativeContextMenu,
   approveFiles = async () => false, approveCredential = undefined,
   // Secret handles: the app's one store, whether the feature is on (read at each use), and the
   // in-chat question asked before a secret is entered. Without a store nothing here changes.
@@ -196,14 +196,13 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
     return tab.loadError?.code === "page_load_failed" || tab.loadError?.code === "blocked_by_organization";
   }
   /**
-   * Website rules first, then the managed policy. A site under an "Ask first"
-   * rule passes here; the member is asked as its page loads. Opening a link
+   * A site under an "Ask first" rule passes here; the member is asked
+   * as its page loads. Opening a link
    * outside OpenWork is not a built-in browser load.
    */
   async function checkBrowserPolicy(input) {
     const decision = input.external ? { effect: "allow" } : websiteDecision(input.url);
     if (decision.effect === "deny") throw Object.assign(new Error(decision.message), { code: "organization_policy_denied" });
-    await checkPolicy?.(input);
   }
   /** What rules decide for an address, with a site the member approved under "Ask first" allowed. */
   function approvedEffect(rules, approvals, address) {
@@ -307,7 +306,6 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
       const owner = registry.ownerOf(tab?.tabId);
       const documentGeneration = tab?.documentGeneration;
       const guard = details.resourceType === "mainFrame" ? taskHost.navigationGuard(tab?.tabId) : null;
-      const request = { url: details.url, method: details.method, hasUpload: Boolean(details.uploadData?.length) };
       if (tab && details.resourceType !== "mainFrame") rememberRequest(tab, details.url);
       // Browser tasks wait for requests an action started before reporting settled.
       if (tab && details.resourceType !== "webSocket") tab.inFlight.set(details.id, Date.now());
@@ -316,13 +314,8 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
         const page = details.resourceType === "mainFrame";
         await checkWebsiteRules(details.url, { page });
         const checkedRules = websiteRules;
-        await checkPolicy?.(request);
-        let validate;
-        if (guard) {
-          validate = await guard(details.url);
-          await checkPolicy?.(request);
-        }
-        // Rules that changed during those checks apply to this request too.
+        const validate = await guard?.(details.url);
+        // Rules that changed during navigation approval apply to this request too.
         if (websiteRules !== checkedRules) await checkWebsiteRules(details.url, { page });
         return validate;
       })
@@ -444,7 +437,7 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
   }
 
   async function browserTaskAllowed(url) {
-    if (!browserControlEnabled || typeof checkPolicy !== "function") return false;
+    if (!browserControlEnabled || typeof readWebsiteRules !== "function") return false;
     try {
       await checkBrowserPolicy({ url });
       return browserControlEnabled;
@@ -860,7 +853,6 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
         break;
       case "open-external":
         if (request.url && isHttpUrl(request.url)) {
-          await checkPolicy?.({ url: request.url, external: true });
           if (isCurrent()) await shell.openExternal(request.url);
         }
         break;

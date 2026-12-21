@@ -16,7 +16,6 @@ import { loopbackFetch } from "./server-fetch.js";
 import type { CloudProviderDenSession } from "./cloud-provider-sync.js";
 import { ApiError } from "./errors.js";
 import { adoptOriginalHistory, opencodeV1DatabasePath, originalHistoryUsesV2, resolveOpencodeHistoryDatabase } from "./opencode-history.js";
-import { executionRules } from "./managed-policy-rules.js";
 import { agentPermissionEngineMcpDenial, agentPermissionRulesOf } from "./agent-permission-engine.js";
 import { CONNECT_MCP_APP_HOST_CAPABILITY_HEADER, registeredOrganizationMcpServers } from "./connect-mcp-server-catalog.js";
 import { waitForEngineSkillChanges } from "./opencode-v2-skill-settle.js";
@@ -1318,10 +1317,6 @@ export function createEngineV2Preview(options: {
       rootDir,
       instanceId: engineInstanceId(),
       env: { ...systemProxyEnv, OPENCODE_MODELS_URL: opencodeModelsUrl },
-      permissions: async () => {
-        const runtime = await readGlobalRuntimeOpencodeConfig(config);
-        return executionRules(runtime.managedPolicy?.execution);
-      },
       skills: [globalSkills.openwork, globalSkills.agentLegacy],
       agentPermissions: async () => {
         const policy = (await readGlobalRuntimeOpencodeConfig(config)).managedPolicy;

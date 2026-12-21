@@ -24,7 +24,8 @@ async function run() {
   await once(server, "listening");
   const url = `http://127.0.0.1:${server.address().port}/`;
   const host = new BrowserWindow({ show: false, webPreferences: { preload: path.join(import.meta.dirname, "browser-concurrency-host.cjs") } });
-  const panel = createBrowserPanel({ getWindow: () => host, checkPolicy: async () => {} });
+  let websiteRules = [{ action: "webfetch", resource: "*", effect: "deny", source: "Everyone" }];
+  const panel = createBrowserPanel({ getWindow: () => host, readWebsiteRules: async () => websiteRules });
   panel.registerIpc(ipcMain);
   await host.loadURL("about:blank");
   const ui = (expression) => host.webContents.executeJavaScript(`window.browser.${expression}`);
@@ -62,6 +63,11 @@ async function run() {
 
   await ui('selectSession("alpha")');
   await ui('show("alpha")');
+  assert.equal(await ui("refreshWebsiteRules()"), true);
+  const blocked = await panel.browserTask({ sessionId: "alpha", operation: "open", args: { url } });
+  assert.equal(blocked.code, "website_blocked");
+  websiteRules = [];
+  assert.equal(await ui("refreshWebsiteRules()"), true);
   const a = await task("alpha", "open", { url });
   const first = await capture("alpha", a.tabId, "first conversation");
   await ui("hide()");
