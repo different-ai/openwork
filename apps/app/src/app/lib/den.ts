@@ -3755,6 +3755,21 @@ export function createDenClient(options: {
       }
     },
 
+    async startGatewayProviderOAuth(orgId: string, providerId: string, credentialSetId?: string, signal?: AbortSignal) {
+      const query = credentialSetId ? `?credentialSetId=${encodeURIComponent(credentialSetId)}` : "";
+      const payload = await requestJson<unknown>(baseUrls, `/v1/inference-providers/${encodeURIComponent(providerId)}/oauth/start${query}`, {
+        token, organizationId: orgId, signal, cache: "no-store", redirect: "error",
+      });
+      const raw = isRecord(payload) ? payload.authUrl : null;
+      const url = typeof raw === "string" && URL.canParse(raw) ? new URL(raw) : null;
+      if (!url || url.origin !== new URL(baseUrls.baseUrl).origin || url.pathname !== "/gateway/connect"
+        || (url.protocol !== "https:" && !["localhost", "127.0.0.1", "[::1]"].includes(url.hostname))
+        || url.username || url.password || url.hash || !/^\?attempt=entry\.[A-Za-z0-9_-]{43}$/.test(url.search)) {
+        throw new Error("Sign-in did not start. Try again.");
+      }
+      return { authorizationUrl: url.href };
+    },
+
     async listOrgUsableGatewayProviders(orgId: string): Promise<DenOrgUsableGatewayProvider[]> {
       try {
         const payload = await requestJson<unknown>(baseUrls, "/v1/inference-providers?scope=usable", {

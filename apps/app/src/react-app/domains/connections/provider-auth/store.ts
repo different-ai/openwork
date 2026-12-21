@@ -1428,6 +1428,7 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
       if (isCurrent()) {
         rememberManagedGatewayProviders(scope, providers);
         if (publishLive) mutateState((current) => ({ ...current, liveGatewayProviders: providers, liveGatewaySyncedAt: Date.now() }));
+        return true;
       }
     } catch (error) {
       console.warn("[cloud-provider-sync] Could not read AI Gateway providers for Settings.", error);
@@ -2790,13 +2791,18 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
   }
 
   async function startGatewayProviderOAuth(providerId: string, credentialSetId?: string, signal?: AbortSignal) {
-    const orgId = readDenSettings().activeOrgId;
-    const client = options.openworkServer.getSnapshot().openworkServerClient;
-    if (!orgId || !client) throw new Error("Sign in to OpenWork before connecting this provider.");
-    if (getOpenworkGatewayOrigin()) throw new Error("Open My Model Connections in Den to connect your account, then refresh models here.");
+    const { activeOrgId: orgId, authToken: token, baseUrl } = readDenSettings();
+    if (!orgId || !token) throw new Error("Sign in to OpenWork before connecting this provider.");
     const contextKey = getCloudProviderSyncContextKey();
     const isCurrent = () => !disposed && !signal?.aborted && contextKey === getCloudProviderSyncContextKey();
-    if (!isCurrent() || !await pushDenSession() || !isCurrent()) {
+    if (!isCurrent()) throw new Error("The active account or organization changed. Retry sign-in.");
+    if (getOpenworkGatewayOrigin()) {
+      const result = await createDenClient({ baseUrl, token }).startGatewayProviderOAuth(orgId, providerId, credentialSetId, signal);
+      if (!isCurrent()) throw new Error("The active account or organization changed. Retry sign-in.");
+      return result;
+    }
+    const client = options.openworkServer.getSnapshot().openworkServerClient;
+    if (!client || !await pushDenSession() || !isCurrent()) {
       throw new Error("The active account or organization changed, or its session could not be delivered. Retry sign-in.");
     }
     const delivery = syncDenSessionDelivery();
@@ -2881,6 +2887,11 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
         isCurrent,
       ).catch(() => {});
     };
+    if (getOpenworkGatewayOrigin() && syncOptions?.refreshGatewayCatalog) {
+      const refreshed = await refreshLiveGatewayProviders(isCurrent);
+      if (!refreshed || !isCurrent()) throw new Error("Could not confirm provider sign-in.");
+      return { outcome: "handled_server_side" };
+    }
     if (!hasCloudProviderSyncPrerequisites()) {
       await refreshUsageOnly();
       if (!isCurrent()) return;
