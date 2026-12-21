@@ -1,4 +1,4 @@
-import { captureAnalyticsEvent, captureOnboardingEvent, isAnalyticsEnabled, taskRunQuality } from "@/app/lib/analytics";
+import { captureTaskTurnEvent, captureOnboardingEvent, isAnalyticsEnabled, taskRunQuality } from "@/app/lib/analytics";
 import { createPromptMessageID, isPromptAdmissionUnknown } from "@/app/lib/opencode";
 import type { ComposerDraft, ModelRef } from "@/app/types";
 import { createTaskTurnTracker, toolCallOutcomes, type TaskTurnOrigin } from "@openwork/product-analytics";
@@ -9,7 +9,7 @@ export const taskTurns = createTaskTurnTracker({
   quality: taskRunQuality,
   storage: () => typeof window === "undefined" ? undefined : window.localStorage,
   persistEnabled: isAnalyticsEnabled,
-  capture: captureAnalyticsEvent,
+  capture: captureTaskTurnEvent,
 });
 
 export function taskTurnScope(baseUrl: string, sessionId: string) {

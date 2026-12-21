@@ -24,7 +24,8 @@ import { sandboxCurrentStepText, sandboxEffectiveMode, sandboxPillView } from "@
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 
-import { featureAnalytics } from "@/app/lib/analytics";
+import { blockFirstSubmit, featureAnalytics } from "@/app/lib/analytics";
+import { firstSubmitErrorReason } from "../sync/first-submit-error";
 import { taskTurns, taskTurnScope, trackTaskTurn, withTaskTurnInterruption, type TrackedTaskTurn } from "../sync/task-turn-analytics";
 import type { TaskTurnOrigin } from "@openwork/product-analytics";
 import { createSessionInterruptionClient, hasTerminalSessionReply, interruptSessionTurn, sessionHasPendingSubmission, sessionNeedsStop, sessionWorkHeld, submitAfterInterruption, submitImmediateSessionTurn, subscribeSessionInterruption } from "@/app/lib/opencode-interruption";
@@ -1683,7 +1684,10 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
           && readDenSettings().baseUrl === identity.baseUrl,
       });
       if (freeBlock) {
-        if (freeBlock.outcome === "blocked") await rememberRejection(freeBlock.wall);
+        if (freeBlock.outcome === "blocked") {
+          if (origin === "composer") blockFirstSubmit(firstSubmitErrorReason(freeBlock.wall, "policy"));
+          await rememberRejection(freeBlock.wall);
+        }
         dispatchQueuedDrain(props.sessionId, { type: "send_result", itemId, outcome: freeBlock.outcome, at: Date.now() });
         return freeBlock;
       }
@@ -1709,7 +1713,10 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
         : await submitNormally();
       if (result.outcome === "sent" || result.outcome === "accepted") replacement?.confirm();
       if (result.outcome === "cancelled") turn?.cancel();
-      if (result.outcome === "blocked") turn?.reject(result.issue);
+      if (result.outcome === "blocked") {
+        if (origin === "composer") blockFirstSubmit(firstSubmitErrorReason(result.issue));
+        turn?.reject(result.issue);
+      }
       if (options.consumeQueuedItem && (result.outcome === "sent" || result.outcome === "accepted")) {
         removeQueuedDraftFromStore(props.sessionId, itemId);
       }
@@ -1732,6 +1739,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     } catch (nextError) {
       const disposition = client ? sandboxSendDisposition(isPromptAdmissionUnknown(nextError) ? promptAdmissionFailure(nextError) : nextError, sandboxPending || sandboxMode === "force") : null;
       if (disposition?.kind === "deferred" && getQueuedSendGeneration(props.sessionId) === generation) {
+        if (origin === "composer") blockFirstSubmit("runtime");
         turn?.reject(nextError);
         dispatchQueuedDrain(props.sessionId, { type: "send_error", itemId });
         if (activeSessionOwnerRef.current === sessionOwner) {
@@ -1754,6 +1762,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       }
       const wall = client ? autoAccessWallFromError(nextError, sessionModel.selectedModel) : null;
       if (wall && !isPromptAdmissionUnknown(nextError)) {
+        if (origin === "composer") blockFirstSubmit(firstSubmitErrorReason(nextError, "policy"));
         turn?.reject(nextError);
         await rememberRejection(wall);
         dispatchQueuedDrain(props.sessionId, { type: "send_result", itemId, outcome: "blocked", at: Date.now() });
@@ -1779,6 +1788,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       }
       dispatchQueuedDrain(props.sessionId, { type: "send_error", itemId });
       const parsed = parseSessionError(nextError, sessionModel.selectedModel);
+      if (origin === "composer") blockFirstSubmit(parsed.kind === "model-not-found" ? "model" : firstSubmitErrorReason(nextError));
       parsed.retry = options.captureRetry?.(parsed);
       turn ??= trackTaskTurn({ baseUrl: props.opencodeBaseUrl, sessionId: props.sessionId, origin,
         draft: { ...nextDraft, messageId }, model: sessionModel.selectedModel,

@@ -1,4 +1,5 @@
 import type { SendDiagnosticReason } from "../../../../../app/lib/connection-diagnostic-history";
+import type { FirstSubmitBlock } from "@/app/lib/analytics";
 
 export type ComposerDiagnosticInput = {
   disabled: boolean;
@@ -23,6 +24,13 @@ export function composerDiagnosticBlockers(input: ComposerDiagnosticInput): Send
     else reasons.push("send_preparing");
   }
   return reasons;
+}
+
+export function firstSubmitBlock(reasons: readonly SendDiagnosticReason[] | undefined): FirstSubmitBlock {
+  if (reasons?.includes("send_model_unavailable") || reasons?.includes("send_model_transition")) return "model";
+  if (reasons?.includes("send_archive_held")) return "policy";
+  if (reasons?.includes("send_admission_unknown")) return "network";
+  return "runtime";
 }
 
 export function sessionComposerDiagnosticReasons(input: {

@@ -57,7 +57,8 @@ import { ComposerPlusMenu, type ComposerPlusMenuPick } from "./composer-plus-men
 import { ComposerSuggestionMenu, composerSuggestionRowClass } from "./composer-suggestion-menu";
 import type { PlusMenuAgent, PlusMenuConnector, PlusMenuSection } from "./composer-plus-menu-model";
 import { connectionDiagnosticHistory, type ConnectionDiagnosticSource, type SendDiagnosticReason } from "@/app/lib/connection-diagnostic-history";
-import { composerDiagnosticBlockers } from "./composer-diagnostics";
+import { composerDiagnosticBlockers, firstSubmitBlock } from "./composer-diagnostics";
+import { attemptFirstSubmit, blockFirstSubmit, observeFirstComposer, observeFirstSubmitDisabled, startFirstTask, type StarterVariant } from "@/app/lib/analytics";
 import { resolveComposerSubmit } from "./composer-submit";
 import { ModelRecoveryNote } from "./model-recovery-note";
 import { modelRecoveryChatKey, useModelRecoveryStore } from "../model-recovery-store";
@@ -98,6 +99,7 @@ type ComposerProps = CloudCatalogControls & {
   draft: string;
   mentions: Record<string, ComposerMentionKind>;
   onDraftChange: (value: string, options?: { preserveAttachments?: boolean }) => void;
+  firstTaskStarter?: StarterVariant;
   onSend: () => void | Promise<void>;
   onSteer: () => void | Promise<void>;
   onQueue: () => void | Promise<void>;
@@ -437,6 +439,9 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
   }, []);
 
   const handleEditorSubmit = useCallback(async (options: { queue: boolean }) => {
+    const before = latestProps.current;
+    const firstSubmit = Boolean(before.draft.trim() || before.attachments.length);
+    if (firstSubmit) attemptFirstSubmit();
     if (dictation.holdActive) return;
     const current = await prepareVoiceSubmission();
     if (!current) return;
@@ -452,12 +457,14 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
       answeringQuestion: current.answeringQuestion,
     });
     if (catalogUnavailable && !current.answeringQuestion && (action === "send" || action === "queue" || action === "steer")) {
+      if (firstSubmit) blockFirstSubmit("model");
       toast.error(catalog.cloudCatalogMessage || "Couldn’t load models. Try again.");
       return;
     }
     if (action === "send") void current.onSend();
     else if (action === "steer") void current.onSteer();
     else if (action === "queue") void current.onQueue();
+    else if (firstSubmit) blockFirstSubmit(firstSubmitBlock(current.disabled ? current.disabledReasons : current.preparingReasons));
   }, [catalog, catalogUnavailable, dictation, props.childConversation, props.busy, props.disabled, props.editing, props.draft, props.attachments, props.onSend, props.onSteer, props.onQueue, props.submissionPreparing, props.stopping]);
 
   const showStop = props.busy && !props.editing;
@@ -956,6 +963,8 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
   const canSubmitVoice = dictation.localRecording && dictation.state !== "starting";
   const sendPreparing = Boolean(props.submissionPreparing) || dictationSubmitting;
   const sendUnavailable = (!canSend && !canSubmitVoice) || sendPreparing || (dictation.localRecording && dictation.state === "starting");
+  const initialDraft = useRef(canSend);
+  const disabledSubmitReason = firstSubmitBlock(props.disabledReasons);
   const diagnosticsRef = useRef<ConnectionDiagnosticSource | null>(null);
   useEffect(() => {
     const diagnostics = connectionDiagnosticHistory.createSource();
@@ -966,6 +975,15 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
     };
   }, [props.sessionId, props.draftScopeKey]);
   useEffect(() => {
+    if (props.firstTaskStarter !== undefined) {
+      const editable = rootRef.current?.querySelector('[data-composer-editor][contenteditable="true"]') != null;
+      const modelState = catalogUnavailable || props.modelUnavailable ? "unavailable"
+        : props.modelSelectionPending || props.openWorkModelsSyncing ? "pending" : "ready";
+      observeFirstComposer(editable, modelState, props.firstTaskStarter);
+      if (initialDraft.current) startFirstTask(props.attachments.length ? "attachment" : "typed", true);
+      const blocked = props.disabled ? disabledSubmitReason : sendUnavailable && !showStop ? firstSubmitBlock(props.preparingReasons) : null;
+      observeFirstSubmitDisabled(canSend ? blocked : null);
+    }
     diagnosticsRef.current?.blockers(composerDiagnosticBlockers({
       disabled: props.disabled,
       disabledReasons: props.disabledReasons,
@@ -1138,7 +1156,10 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
       toast.warning(props.attachmentsDisabledReason ?? t("composer.attachments_unavailable"));
       return;
     }
-    props.onAttachFolder?.(source);
+    if (props.onAttachFolder) {
+      startFirstTask("attachment");
+      props.onAttachFolder(source);
+    }
   };
 
   const applyConnectorSelection = (name: string) => {
@@ -1526,6 +1547,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
       return;
     }
 
+    startFirstTask("attachment");
     props.onAttachFiles(inputFiles, draftOffset);
   };
 
@@ -1809,13 +1831,22 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
               submitDisabled={props.disabled}
               placeholder={followUpSuggestion ?? extensionPlaceholder ?? t("composer.placeholder")}
               placeholderShortcut={followUpSuggestion ? "Tab" : undefined}
-              onChange={dictation.edit}
+              onChange={(value) => {
+                if (value.trim()) startFirstTask("typed");
+                dictation.edit(value);
+              }}
               onInlineMentionChange={inlineSuggestions || computers?.length ? handleInlineMentionChange : undefined}
               onMentionQueryChange={inlineSuggestions ? undefined : setActiveMentionQuery}
               onSlashQueryChange={inlineSuggestions ? handleSlashTriggerChange : undefined}
               onSessionReferenceQueryChange={!inlineSuggestions && sessionReferencesEnabled ? handleSessionTriggerChange : undefined}
               onOpenSessionReference={sessionReferences?.openReference}
               onSubmit={handleEditorSubmit}
+              onDisabledSubmit={() => {
+                if (!canSend) return;
+                attemptFirstSubmit();
+                blockFirstSubmit(disabledSubmitReason);
+              }}
+              onTextPaste={() => startFirstTask("paste")}
               onExpandPastedText={handleExpandPastedText}
               onExpandAttachment={setExpandedAttachmentId}
               onRemoveAttachment={props.onRemoveAttachment}

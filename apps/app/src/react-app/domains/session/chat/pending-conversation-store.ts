@@ -8,6 +8,8 @@ import { usePendingComputerStore } from "../surface/composer/pending-computer-st
 import { useWorkbenchStore, workbenchSideChatsOf } from "./workbench-store";
 import type { ResolvedWorkspaceEndpoint } from "@/app/lib/workspace-endpoint";
 import { composerAutoSendScopeKey, type ComposerAutoSendPayload } from "../surface/composer-auto-send";
+import { attemptFirstSubmit, blockFirstSubmit } from "@/app/lib/analytics";
+import { firstSubmitErrorReason } from "../sync/first-submit-error";
 
 export type PendingConversation = {
   id: string;
@@ -133,6 +135,7 @@ export function createPendingConversation<T extends { session: Session }>(
         update(id, { error });
         return;
       }
+      blockFirstSubmit(firstSubmitErrorReason(error));
       if (!(error instanceof FirstSendComputerError)) {
         const disposition = sandboxSendDisposition(error);
         if (disposition.kind === "deferred") {
@@ -162,6 +165,7 @@ export function discardPendingSideChat(id: string) {
 }
 
 export function retryPendingConversation(id: string, submitted?: ComposerSessionState) {
+  if (!submitted && retries.has(id)) attemptFirstSubmit();
   if (submitted) update(id, { submitted: snapshotComposerSessionState(submitted) });
   return retries.get(id)?.() ?? Promise.resolve();
 }

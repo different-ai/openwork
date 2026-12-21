@@ -38,6 +38,7 @@ import { consumePendingChatSeed, pendingChatSeedEvent } from "./pending-chat-see
 import { hideEmptyHeroIntroduction } from "./empty-hero-introduction";
 import { hasOrganizationStarterPrompts } from "./connected-app-starters";
 import { onboardingConnectorLogo } from "@/react-app/design-system/connector-logos";
+import { startFirstTask } from "@/app/lib/analytics";
 
 type HeroSuggestion = {
   title: string;
@@ -47,6 +48,7 @@ type HeroSuggestion = {
   requiresEmptyDraft?: boolean;
   icon?: LucideIcon;
   logo?: string;
+  sample?: boolean;
 };
 
 const DEFAULT_SUGGESTIONS: HeroSuggestion[] = [
@@ -58,6 +60,7 @@ const DEFAULT_SUGGESTIONS: HeroSuggestion[] = [
   {
     title: "Clean up a spreadsheet",
     description: "Drop in a CSV and describe the result you want.",
+    sample: true,
     prompt: "Create a sample CSV file with 20 rows of fake customer data (name, email, company, revenue). Then show me a summary of the data.",
   },
   {
@@ -201,7 +204,8 @@ export function SessionEmptyHero(props: SessionEmptyHeroProps) {
     onFreeStarterModel;
 
   const organizationPrompts = orgRestrictions.onboardingPrompts;
-  const suggestions: HeroSuggestion[] = organizationPrompts !== undefined && (!props.onLibraryStart || hasOrganizationStarterPrompts(organizationPrompts))
+  const useOrganizationStarters = organizationPrompts !== undefined && (!props.onLibraryStart || hasOrganizationStarterPrompts(organizationPrompts));
+  const suggestions: HeroSuggestion[] = useOrganizationStarters
     ? organizationPrompts.map((orgPrompt, index) => {
       const card = resolveOrganizationPromptCardContent({
         prompt: orgPrompt,
@@ -270,6 +274,7 @@ export function SessionEmptyHero(props: SessionEmptyHeroProps) {
         onDraftChange={setPrompt}
         onRunTask={submit}
         busy={props.busy ?? false}
+        firstTaskStarter={props.project || !suggestions.length ? "none" : useOrganizationStarters ? "organization" : props.onLibraryStart ? "library" : "default"}
         context={props.composer && openCloudChat ? {
           ...props.composer,
           onOpenCloudChat: (threadKey) => {
@@ -333,7 +338,10 @@ export function SessionEmptyHero(props: SessionEmptyHeroProps) {
             disabled={suggestion.requiresEmptyDraft && Boolean(prompt)}
             title={suggestion.requiresEmptyDraft && prompt ? "Clear the draft to use this starter." : undefined}
             onClick={suggestion.open ?? (() => {
-              if (!suggestion.requiresEmptyDraft || !promptRef.current) fillPrompt(suggestion.prompt);
+              if (!suggestion.requiresEmptyDraft || !promptRef.current) {
+                if (suggestion.prompt) startFirstTask(suggestion.sample ? "sample" : "starter");
+                fillPrompt(suggestion.prompt);
+              }
             })}
           >
             {suggestion.logo ? <img src={suggestion.logo} alt="" className="size-4 shrink-0 object-contain" />
