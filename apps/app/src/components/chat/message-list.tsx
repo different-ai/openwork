@@ -12,6 +12,7 @@ import {
   Download,
   FileIcon,
   FolderOpen,
+  LoaderCircle,
   MoreHorizontal,
   Pencil,
   Split,
@@ -650,7 +651,7 @@ interface CopyMessageButtonProps {
   messages: UIMessage[]
 }
 
-function CopyMessageButton({ messages, compact = false }: CopyMessageButtonProps & { compact?: boolean }) {
+function CopyMessageButton({ messages }: CopyMessageButtonProps) {
   const [copied, setCopied] = React.useState(false)
   const text = React.useMemo(() => getMessagesText(messages), [messages])
 
@@ -670,12 +671,6 @@ function CopyMessageButton({ messages, compact = false }: CopyMessageButtonProps
   if (!text) {
     return null
   }
-
-  if (compact) return (
-    <Button variant="ghost" size="xs" className="px-2 font-normal" aria-label="Copy message" onClick={() => void onCopy()}>
-      {copied ? "Copied" : "Copy"}
-    </Button>
-  )
 
   return (
     <MessageAction tooltip={copied ? "Copied!" : "Copy"}>
@@ -1789,7 +1784,7 @@ function MessageGroup({
   }
   const replyModelMessage = items.findLast(item => item.message.role === "assistant" && replyModelLabel(item.message, resolveReplyModelTitle, autoRoutes, resolveAutoRouteName))?.message
   const resolvedReplyModel = replyModelMessage ? replyModelLabel(replyModelMessage, resolveReplyModelTitle, autoRoutes, resolveAutoRouteName) : null
-  const replyModelProviderId = replyModelMessage ? replyModelProvider(replyModelMessage, autoRoutes) : undefined
+  const replyModelProviderId = replyModelMessage ? replyModelProvider(replyModelMessage, autoRoutes, resolvedReplyModel, resolveAutoRouteName) : undefined
   const latestStep = layout ? items.flatMap(({ message }) => message.parts).findLast(part => isToolUIPart(part) || (part.type === "text" && part.text.trim().length > 0)) : undefined
   const segments = layout ? layout.turnSegments(items) : NO_SEGMENTS
   const current = segments.at(-1) ?? items
@@ -2082,20 +2077,19 @@ function MessageGroup({
         <div className="mx-auto flex w-full max-w-3xl select-none flex-wrap items-center gap-2 px-2 md:px-8">
           <div className={cn("flex items-center gap-2 transition-opacity duration-150 ease-out motion-reduce:transition-none group-hover/message-group:opacity-100 group-focus-within/message-group:opacity-100 pointer-coarse:opacity-100", forkingMessageId && forkingMessageId === lastRealItem?.message.id ? "opacity-100" : "opacity-0")}>
           <MessageActions data-testid="reply-actions" className="flex gap-0">
-            {portableReplyCopy ? portableReplyCopy.renderCopyButton(copyRequest) : <CopyMessageButton compact messages={renderableItems.map((item) => item.message)} />}
+            {portableReplyCopy ? portableReplyCopy.renderCopyButton(copyRequest) : <CopyMessageButton messages={renderableItems.map((item) => item.message)} />}
             {lastRealItem && onForkAtMessage ? (
               <>
                 <MessageAction tooltip={forkingMessageId === lastRealItem.message.id ? "Branching..." : "Branch in new chat"}>
                   <Button
                     variant="ghost"
-                    size="xs"
-                    className="px-2 font-normal"
+                    size="icon"
                     aria-label={forkingMessageId === lastRealItem.message.id ? "Branching..." : "Branch in new chat"}
                     aria-busy={forkingMessageId === lastRealItem.message.id || undefined}
                     disabled={Boolean(forkingMessageId)}
                     onClick={() => onForkAtMessage(lastRealItem.message.id)}
                   >
-                    {forkingMessageId === lastRealItem.message.id ? "Branching…" : "Branch"}
+                    {forkingMessageId === lastRealItem.message.id ? <LoaderCircle className="motion-safe:animate-spin" /> : <Split className="rotate-90" />}
                   </Button>
                 </MessageAction>
                 {forkingMessageId === lastRealItem.message.id ? <span role="status" className="sr-only">Branching...</span> : null}
@@ -2109,9 +2103,9 @@ function MessageGroup({
             className="inline-flex min-w-0 items-center gap-1 text-[11px] text-muted-foreground dark:text-foreground/70 opacity-0 transition-opacity duration-150 ease-out motion-reduce:transition-none group-hover/message-group:opacity-100 group-focus-within/message-group:opacity-100 pointer-coarse:opacity-100"
           >
             <span className="sr-only">Replied with </span>
-            <span aria-hidden="true" className="flex size-3 shrink-0 items-center justify-center">
-              {replyModelProviderId ? <ProviderIcon providerId={replyModelProviderId} size={12} /> : null}
-            </span>
+            {replyModelProviderId ? <span aria-hidden="true" className="flex size-3 shrink-0 items-center justify-center">
+              <ProviderIcon providerId={replyModelProviderId} size={12} />
+            </span> : null}
             <span className="truncate">{resolvedReplyModel}</span>
           </span> : null}
         </div>
@@ -2193,7 +2187,7 @@ export function MessageList({ messages, messageIdReplacements, status, activityS
     const reply = messages.slice(lastUser + 1).findLast((message) => message.role === "assistant")
     const label = reply ? replyModelLabel(reply, resolveReplyModelTitle, autoRoutes, resolveAutoRouteName) : null
     if (!reply || !label) return null
-    const providerId = replyModelProvider(reply, autoRoutes)
+    const providerId = replyModelProvider(reply, autoRoutes, label, resolveAutoRouteName)
     return providerId ? { label, providerId } : { label }
   }, [messages, resolveReplyModelTitle, autoRoutes, resolveAutoRouteName])
   const [stoppingBackground, setStoppingBackground] = React.useState(false)

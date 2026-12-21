@@ -34,7 +34,25 @@ test("gateway requested identities fall back only to a catalog title", () => {
   expect(replyModelLabel(reply({ providerID: "ipr_fixture", modelID: "gwm_fixture", resolved: true }), resolve)).toBe("GPT-6 Luna")
   expect(replyModelLabel(message, () => "gwm_fixture")).toBeNull()
   expect(replyModelLabel(message, () => "ipr_fixture")).toBeNull()
-  expect(replyModelProvider(message)).toBeUndefined()
+  expect(replyModelProvider(message, [], replyModelLabel(message, resolve))).toBe("openai")
+})
+
+test.each([
+  ["ipr_fixture", "Gemini 4 Neon", "google"],
+  ["ipr_fixture", "GPT-6.2 Sol Fast", "openai"],
+  ["ipr_fixture", "Claude Opus 5.5", "anthropic"],
+  ["ipr_fixture", "Home Server model", undefined],
+  ["lpr_fixture", "Claude Opus 5.5", "anthropic"],
+  ["lpr_fixture", "Home Server model", undefined],
+  ["12345678-abcd-4321-abcd-abcdefabcdef", "Gemini 4 Neon", "google"],
+  ["12345678-abcd-4321-abcd-abcdefabcdef", "Home Server model", undefined],
+])("opaque provider %s uses the maker of %s when known", (providerID, name, maker) => {
+  const message = reply({ providerID, modelID: "gwm_fixture", name, resolved: true })
+  expect(replyModelProvider(message)).toBe(maker)
+})
+
+test("an opaque provider can use a recognizable model id without a title", () => {
+  expect(replyModelProvider(reply({ providerID: "lpr_fixture", modelID: "openai/gpt-6" }))).toBe("openai")
 })
 
 test("resolved identity wins over the requested catalog title", () => {
@@ -86,7 +104,7 @@ test("a Smart reply without a decision keeps its router's name", () => {
   expect(replyModelLabel(autoReply({ created: 1_000, completed: 4_000 }), smartTitle, [{ ...haiku, at: 20_000 }])).toBe("Smart: Engineering")
   expect(replyModelLabel(autoReply({ created: 1_000, completed: 4_000 }), smartTitle)).toBe("Smart: Engineering")
   expect(replyModelLabel(autoReply({ completed: 4_000 }), smartTitle, [haiku])).toBe("Smart: Engineering")
-  expect(replyModelProvider(autoReply({ created: 1_000, completed: 4_000 }))).toBe("openwork-auto")
+  expect(replyModelProvider(autoReply({ created: 1_000, completed: 4_000 }), [{ ...haiku, at: 20_000 }])).toBe("openwork")
 })
 
 test("a Smart reply never shows its model id, even when the engine reports it as resolved", () => {
@@ -103,7 +121,15 @@ test("a routed model without a name uses the catalog name, then a public id, nev
   expect(replyModelLabel(message, undefined, [unnamed], id => id === "anthropic/claude-haiku-5-5" ? "Claude Haiku 5.5" : undefined)).toBe("Claude Haiku 5.5 · Low")
   expect(replyModelLabel(message, undefined, [unnamed])).toBe("claude-haiku-5-5 · Low")
   expect(replyModelLabel(message, smartTitle, [{ ...unnamed, model: "gwm_fixture", name: "ipr_fixture" }])).toBe("Smart: Engineering")
-  expect(replyModelProvider(message, [{ ...unnamed, provider: "ipr_fixture" }])).toBeUndefined()
+  expect(replyModelProvider(message, [{ ...unnamed, provider: "ipr_fixture" }])).toBe("anthropic")
+})
+
+test("a Smart route with opaque ids uses the route name or catalog title, not the router's branding", () => {
+  const message = autoReply({ created: 1_000, completed: 4_000 })
+  const route = { ...haiku, provider: "ipr_fixture", model: "gwm_fixture", name: undefined }
+  expect(replyModelProvider(message, [{ ...route, name: "Gemini 4 Neon" }])).toBe("google")
+  expect(replyModelProvider(message, [route], undefined, () => "GPT-6.2 Sol Fast")).toBe("openai")
+  expect(replyModelProvider(message, [route], "Smart: Engineering")).toBeUndefined()
 })
 
 test("routing decisions never relabel other models' replies", () => {

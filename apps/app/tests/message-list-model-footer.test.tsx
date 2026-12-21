@@ -133,26 +133,54 @@ test("a Smart Router reply names the model the gateway chose, with its thinking 
     { providerID: "openwork-auto", modelID: smart, title: "Smart: Engineering", description: "Smart Model Router" },
   ]
   const before = await render([autoAnswer("reply", 1000, 8000)], false, auto)
-  expect(before.querySelector('[data-testid="reply-model"]')?.textContent).toBe("Replied with Smart: Engineering")
+  const unrouted = before.querySelector('[data-testid="reply-model"]')
+  expect(unrouted?.textContent).toBe("Replied with Smart: Engineering")
+  expect(unrouted?.querySelector('svg[aria-label="OpenWork"]')).not.toBeNull()
+  expect(unrouted?.querySelector("img")).toBeNull()
   await act(async () => useAutoRouteStore.getState().publish("session_fixture", [
-    { at: 1500, provider: "anthropic", model: "claude-haiku-5-5", name: "Claude Haiku 5.5", thinking: "high" },
+    { at: 1500, provider: "ipr_fixture", model: "gwm_fixture", name: "Claude Haiku 5.5", thinking: "high" },
   ]))
   const label = before.querySelector('[data-testid="reply-model"]')
   expect(label?.textContent).toBe("Replied with Claude Haiku 5.5 · High")
+  expect(label?.querySelector('svg[role="img"]')).not.toBeNull()
+  expect(label?.querySelector('svg[aria-label="OpenWork"]')).toBeNull()
   expect(before.textContent).not.toContain("openwork-auto")
   expect(before.textContent).not.toContain("openwork-smart-")
 })
 
-test("a gateway reply uses the picker's human title without requesting an opaque provider logo", async () => {
+const geminiLogoSelector = 'img[src="https://cdn.simpleicons.org/googlegemini"]'
+const gatewayIdentity = { providerID: "ipr_fixture", modelID: "gwm_fixture" }
+
+test.each([
+  ["Gemini 4 Neon", geminiLogoSelector],
+  ["GPT-6.2 Sol Fast", 'svg[role="img"]'],
+  ["Claude Opus 5.5", 'svg[role="img"]'],
+])("gateway footer shows %s and its maker logo from the picker title", async (title, logoSelector) => {
   const message = answer("reply")
-  message.metadata = { opencode: { replyModel: { providerID: "ipr_fixture", modelID: "gwm_fixture" } } }
-  const container = await render([message], false, [{ providerID: "ipr_fixture", modelID: "gwm_fixture", title: "GPT-6 Luna", description: "OpenAI" }])
-  const label = container.querySelector('[data-testid="reply-model"]')
-  expect(label?.textContent).toBe("Replied with GPT-6 Luna")
+  message.metadata = { opencode: { replyModel: gatewayIdentity } }
+  const container = await render([message], false, [{ ...gatewayIdentity, title, description: "Gateway" }])
+  const label = container.querySelector('[data-testid="reply-model"]')!
+  expect(label.textContent).toBe(`Replied with ${title}`)
+  expect(label.querySelector('[aria-hidden="true"].size-3')?.querySelector(logoSelector)).toBeTruthy()
   expect(container.textContent).not.toContain("ipr_")
   expect(container.textContent).not.toContain("gwm_")
-  expect(label?.querySelector("img")).toBeNull()
-  expect(label?.querySelector('[aria-hidden="true"]')?.className).toContain("size-3")
+})
+
+test.each(["ipr_fixture", "lpr_fixture"])("an unbranded %s reply has no empty logo box", async (providerID) => {
+  const message = answer("reply")
+  message.metadata = { opencode: { replyModel: { ...gatewayIdentity, providerID, name: "Home Server model", resolved: true } } }
+  const label = (await render([message])).querySelector('[data-testid="reply-model"]')!
+  expect(label.textContent).toBe("Replied with Home Server model")
+  expect(label.querySelector(".size-3")).toBeNull()
+})
+
+test("the Working caption uses the gateway model's maker from the picker title", async () => {
+  const message = streamingAnswer("reply")
+  message.metadata = { opencode: { created: 1000, replyModel: gatewayIdentity } }
+  const container = await render([message], true, [{ ...gatewayIdentity, title: "Gemini 4 Neon", description: "Gateway" }])
+  const caption = container.querySelector("[data-working-model]")!
+  expect(caption.textContent).toBe(" · Writing with Gemini 4 Neon")
+  expect(caption.querySelector("[data-working-model-logo]")?.querySelector(geminiLogoSelector)).toBeTruthy()
 })
 
 test("the footer follows its own session picker's catalog when it arrives", async () => {
