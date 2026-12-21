@@ -89,7 +89,7 @@ test("old operator locks cannot turn graduated features off or enter the active 
 
 const removed = [
   "connectEngineTools", "connectStandardTools", "connectionMcpServers",
-  "sandboxGateway", "workbotDocumentEditing",
+  "sandboxGateway", "workbotDocumentEditing", "administratorRecovery",
 ]
 
 test("removed experiments cannot be enabled with old operator locks", () => {
