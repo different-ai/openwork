@@ -313,6 +313,22 @@ function isMachineText(text: string): boolean {
   return /^<(command-name|command-message|command-args|local-command-stdout|local-command-caveat|system-reminder|bash-input|bash-stdout|bash-stderr)>/.test(trimmed);
 }
 
+// Compacting a session starts a new chain: the boundary row has no parentUuid
+// and points at the last earlier message with logicalParentUuid instead.
+function parentOf(row: JsonRecord): string | undefined {
+  return str(row.parentUuid) ?? (row.subtype === "compact_boundary" ? str(row.logicalParentUuid) : undefined);
+}
+
+// A prompt sent while Claude is working is saved only as an attachment, never
+// as a user row. Task notifications and messages from other agents use the
+// same attachment.
+function queuedPrompt(row: JsonRecord): unknown {
+  const attachment = row.type === "attachment" && isRecord(row.attachment) ? row.attachment : undefined;
+  if (attachment?.type !== "queued_command" || attachment.commandMode !== "prompt" || attachment.isMeta === true) return undefined;
+  const origin = isRecord(attachment.origin) ? str(attachment.origin.kind) : undefined;
+  return origin === undefined || origin === "human" ? attachment.prompt : undefined;
+}
+
 export function readClaudeCodeTranscript(text: string): ImportedConversation {
   if (Buffer.byteLength(text, "utf8") > CLAUDE_IMPORT_LIMITS.transcriptBytes) {
     throw new ClaudeImportError("claude_export_too_large", "This Claude Code session is too large to import.");
@@ -332,8 +348,8 @@ export function readClaudeCodeTranscript(text: string): ImportedConversation {
   const sourceId = str(leaf?.sessionId) ?? str(rows.find((row) => str(row.sessionId))?.sessionId);
   if (!leaf || !sourceId) throw new ClaudeImportError("claude_transcript_unreadable", "This Claude Code session has no messages.");
   const leafIndex = linked.indexOf(leaf);
-  const branch = currentBranch(linked.slice(0, leafIndex + 1), (row) => str(row.uuid), (row) => str(row.parentUuid))
-    .filter((row) => row.type === "user" || row.type === "assistant");
+  const branch = currentBranch(linked.slice(0, leafIndex + 1), (row) => str(row.uuid), parentOf)
+    .filter((row) => row.type === "user" || row.type === "assistant" || queuedPrompt(row) !== undefined);
   const notes = new Set<string>();
   if (rows.some((row) => row.isSidechain === true)) notes.add("Sub-agent work is summarised by its result, not imported step by step.");
 
@@ -351,6 +367,12 @@ export function readClaudeCodeTranscript(text: string): ImportedConversation {
     const message = isRecord(row.message) ? row.message : undefined;
     const time = millis(row.timestamp) ?? 0;
     const id = str(row.uuid) ?? "";
+    const queued = queuedPrompt(row);
+    if (queued !== undefined) {
+      const queuedText = textOf(queued);
+      if (queuedText && !isMachineText(queuedText)) messages.push({ role: "user", sourceId: id, time, text: queuedText });
+      continue;
+    }
     if (!message) continue;
     if (row.type === "user") {
       const userText = textOf(message.content);
