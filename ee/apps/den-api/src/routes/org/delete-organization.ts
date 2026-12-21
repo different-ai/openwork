@@ -20,6 +20,7 @@ import {
   ConfigObjectVersionTable,
   SkillFileBlobTable,
   ConnectedAccountTable,
+  AutomationOwnerCalendarTable,
   ConnectorAccessRequestTable,
   ConnectorAccountTable,
   ConnectorInstanceAccessGrantTable,
@@ -693,6 +694,7 @@ export function registerDeleteOrganizationRoutes<T extends { Variables: OrgRoute
         await tx.delete(OrgOAuthClientTable).where(eq(OrgOAuthClientTable.organizationId, organizationId))
         await tx.delete(ConnectedAccountTable).where(eq(ConnectedAccountTable.organizationId, organizationId))
         await tx.delete(LlmProviderMemberCredentialTable).where(eq(LlmProviderMemberCredentialTable.organizationId, organizationId))
+        await tx.delete(AutomationOwnerCalendarTable).where(eq(AutomationOwnerCalendarTable.organization_id, organizationId))
         await tx.delete(ConnectorAccessRequestTable).where(eq(ConnectorAccessRequestTable.organizationId, organizationId))
         await tx.delete(ExternalMcpConnectionAccessGrantTable).where(eq(ExternalMcpConnectionAccessGrantTable.organizationId, organizationId))
         await tx.delete(PluginMcpRequirementBindingTable).where(eq(PluginMcpRequirementBindingTable.organizationId, organizationId))
