@@ -204,7 +204,10 @@ contextBridge.exposeInMainWorld("__OPENWORK_ELECTRON__", {
       durableAnalyticsEnabled = ipcRenderer.sendSync("openwork:analytics:configure", config) === true;
     },
     enqueue(event, properties) {
-      return durableAnalyticsEnabled ? ipcRenderer.invoke("openwork:analytics:enqueue", event, properties) : false;
+      // The renderer's consented boot outcome may arrive before rollout. Let
+      // main freeze the phase snapshot while the renderer retains its fallback.
+      return durableAnalyticsEnabled || event === "startup_ready" || event === "startup_failed"
+        ? ipcRenderer.invoke("openwork:analytics:enqueue", event, properties) : false;
     },
     flush() { if (durableAnalyticsEnabled) ipcRenderer.send("openwork:analytics:flush"); },
   },

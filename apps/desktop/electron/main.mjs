@@ -493,14 +493,15 @@ const userDataPath = BLANK_SLATE_LAUNCH.userDataPath ?? resolveUserDataPath({
 app.setPath("userData", userDataPath);
 const ownsProfile = app.requestSingleInstanceLock();
 const analyticsAllowed = DESKTOP_DISTRIBUTION.flavor !== "enterprise";
+const desktopStartupLog = createStartupLog({ directory: path.join(userDataPath, "logs") });
 const desktopAnalytics = ownsProfile ? createDesktopAnalytics({
   directory: userDataPath,
   version: resolveAppVersion(app),
   allowed: analyticsAllowed,
+  summarizeStartup: desktopStartupLog.summarize,
   fetchBatch: (destination, batch, signal) => postAnalyticsBatch(electronNet.fetch, destination, batch, signal),
 }) : null;
 let startupFailed = false;
-const desktopStartupLog = createStartupLog({ directory: path.join(userDataPath, "logs") });
 const endAppReady = startupPhase("app.ready");
 app.once("quit", () => desktopStartupLog.close());
 const linuxDesktopIntegration = createLinuxDesktopIntegration({
@@ -3764,6 +3765,7 @@ or use: pnpm dev:worktree`);
     // would block the main thread, and the quit, until someone dismissed it.
     if (quitInProgress()) return;
     startupFailed = true;
+    desktopAnalytics?.startupFailed();
     dialog.showErrorBox(
       `${APP_NAME} could not start`,
       "OpenWork hit an unexpected startup error. Quit and reopen the app. If it continues, switch to a Stable build and share the diagnostics with support.",
