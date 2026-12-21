@@ -205,6 +205,9 @@ function sendFailure(failure: { reason: WorkbotChannelPostFailure; code?: string
 
 type Destination = { target: "me"; threadTs?: string } | { target: "channel"; channelId: string; threadTs?: string }
 
+export const AGENT_SLACK_DM_ONLY_MESSAGE =
+  "Not sent: an agent can only send a Slack DM to the person it runs for. Use target \"me\"; agents can't post in channels."
+
 const OTHER_TARGET_MESSAGE =
   "Not sent: slack_send_as_bot only messages you (target \"me\") or posts in a channel (target \"channel\" with channelId). It can't DM other people; to message someone as yourself, use slack_send_message."
 

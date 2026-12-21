@@ -1,6 +1,6 @@
 import type { ModelPrice } from "./model-prices";
 
-export const anthropicPricingCheckedAt = "2026-11-27";
+export const anthropicPricingCheckedAt = "2026-12-11";
 
 export const pricingSources = [
   { label: "Claude plans", href: "https://claude.com/pricing" },

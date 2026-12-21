@@ -58,17 +58,35 @@ jobs:
       - name: Install the browser for secret-handle regressions
         if: (success() || failure()) && steps.setup.outcome == 'success' && runner.os == 'Linux'
         uses: ./.github/actions/setup-browser
+      - name: Check concurrent browser tasks across conversations and tabs
+        if: (success() || failure()) && steps.setup.outcome == 'success'
+        run: |
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            xvfb-run -a pnpm --dir apps/desktop test:browser-concurrency
+          else
+            pnpm --filter @openwork/types build
+            pnpm --dir apps/desktop test:browser-concurrency
+          fi
       - name: Exercise secret handles on real browser hosts
         if: (success() || failure()) && steps.setup.outcome == 'success'
         run: |
           if [ "$RUNNER_OS" = "Linux" ]; then
             xvfb-run -a node --test apps/desktop/test/browser-secret-swap.test.mjs apps/desktop/test/browser-secret-pages.test.mjs apps/desktop/electron/browser-secret-hosts.review.test.mjs
-            node --conditions=development --test apps/desktop/electron/private-values.test.mjs apps/desktop/electron/private-value-standing.test.mjs
+            node --conditions=development --test apps/desktop/electron/private-values.test.mjs apps/desktop/electron/private-value-standing.test.mjs apps/desktop/electron/private-value-layers.test.mjs
             OPENWORK_TEST_CHROMIUM="$CHROME_BIN" node --test packages/computer-use/browser-secrets-cloud.test.mjs
           else
             node --test apps/desktop/test/browser-secret-swap.test.mjs apps/desktop/test/browser-secret-pages.test.mjs apps/desktop/electron/browser-secret-hosts.review.test.mjs
-            node --conditions=development --test apps/desktop/electron/private-values.test.mjs apps/desktop/electron/private-value-standing.test.mjs
+            node --conditions=development --test apps/desktop/electron/private-values.test.mjs apps/desktop/electron/private-value-standing.test.mjs apps/desktop/electron/private-value-layers.test.mjs
           fi
+      - name: Check Open With app icons
+        if: (success() || failure()) && steps.setup.outcome == 'success'
+        run: node --test apps/desktop/electron/open-with-app-icons.test.mjs
+      - name: Exercise desktop update policy
+        if: (success() || failure()) && steps.setup.outcome == 'success'
+        run: |
+          pnpm --dir apps/desktop test:updater
+          pnpm --dir apps/server exec tsx --conditions=development --test test/desktop-update-mode-cache.test.ts
+          pnpm --dir apps/app exec bun test --isolate tests/electron-updater-managed.test.tsx
       - name: Build server plugins
         if: (success() || failure()) && steps.setup.outcome == 'success'
         run: pnpm --filter openwork-server build
@@ -109,7 +127,7 @@ jobs:
         run: node apps/desktop/scripts/packaged-smoke-macos.mjs --server-built
       - name: Upload macOS packaged evidence and timings
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: packaged-desktop-macos-${{ github.run_attempt }}
           path: |
@@ -118,6 +136,66 @@ jobs:
             evals/results/test-runs/**
           include-hidden-files: true
           retention-days: 7
+
+  den-resumable-migrations:
+    name: Den MySQL upgrade & migration recovery
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+      # This fixture must not share the default development database or port.
+      - name: Start disposable MySQL 8.4
+        run: |
+          docker run -d --name openwork-den-resumable-mysql \
+            --tmpfs /var/lib/mysql:rw \
+            -p 127.0.0.1:3307:3306 \
+            -e MYSQL_ROOT_PASSWORD=password \
+            mysql:8.4 \
+            --default-time-zone=+00:00 \
+            --innodb-flush-log-at-trx-commit=0 \
+            --innodb-doublewrite=OFF \
+            --innodb-flush-method=nosync \
+            --sync-binlog=0 --skip-log-bin
+      - name: Setup dependencies
+        uses: ./.github/actions/setup-tests
+        with:
+          engine: "false"
+          evals: "false"
+      - name: Build Den DB and its workspace dependencies
+        run: |
+          pnpm --filter @openwork/types build
+          pnpm --filter @openwork-ee/den-db build
+      - name: Wait for MySQL 8.4 on the isolated port
+        timeout-minutes: 3
+        run: |
+          for attempt in {1..30}; do
+            if pnpm --filter @openwork-ee/den-db exec node --input-type=module -e '
+              import mysql from "mysql2/promise";
+              const connection = await mysql.createConnection({ host: "127.0.0.1", port: 3307, user: "root", password: "password", connectTimeout: 1000 });
+              try {
+                const [[server]] = await connection.query({ sql: "SELECT VERSION() AS version, @@session.time_zone AS tz", timeout: 1000 });
+                if (!server.version.startsWith("8.4.") || server.tz !== "+00:00") throw new Error("Expected MySQL 8.4 in UTC");
+              } finally { await connection.end(); }
+            '; then
+              exit 0
+            fi
+            echo "Waiting for MySQL (attempt $attempt/30)"
+            sleep 2
+          done
+          docker logs openwork-den-resumable-mysql
+          echo "::error::MySQL 8.4 did not become ready on 127.0.0.1:3307 in UTC"
+          exit 1
+      - name: Run the full MySQL upgrade and recovery suite
+        env:
+          OPENWORK_MIGRATION_TEST_MYSQL_URL: mysql://root:password@127.0.0.1:3307/exp_den_nightly
+        run: pnpm --filter @openwork-ee/den-db exec node --import tsx --test test/resumable-migrate.mysql.test.ts
+      - name: Remove disposable MySQL
+        if: always()
+        run: |
+          if docker container inspect openwork-den-resumable-mysql > /dev/null 2>&1; then
+            docker rm -fv openwork-den-resumable-mysql
+          fi
 
   validate-models-snapshot:
     runs-on: ubuntu-latest
@@ -128,7 +206,7 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v6
         with:
-          node-version: 24.22.1
+          node-version: 24.24.0
 
       - name: Validate models snapshot
         run: |
@@ -204,9 +282,9 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v6
         with:
-          node-version: 24.22.1
+          node-version: 24.24.0
       - name: Setup pnpm
-        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
         with:
           version: 11.4.0
       - name: Validate the docs build

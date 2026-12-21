@@ -154,7 +154,7 @@ export function createBrowserBoundsSync(
   };
 }
 
-const SIDE_OCCLUDER_SELECTOR = '[role="dialog"], [role="alertdialog"]';
+const SIDE_OCCLUDER_SELECTOR = '[role="dialog"], [role="alertdialog"], [role="menu"]';
 const EXTENDED_OCCLUDER_SELECTOR = '[role="dialog"], [role="alertdialog"], dialog, [role="menu"], [role="listbox"], [role="tooltip"]';
 const OCCLUDER_ATTRIBUTE_FILTER = ["role", "open", "hidden", "aria-hidden", "style", "class", "data-state", "data-open", "data-closed", "inert"];
 const LAYOUT_TRANSITION_PROPERTIES = new Set([

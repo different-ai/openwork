@@ -1,7 +1,9 @@
 import type { Hono, MiddlewareHandler } from "hono"
 import { describeRoute, type DescribeRouteOptions } from "hono-openapi"
+import { bodyLimit } from "hono/body-limit"
 import { z } from "zod"
 import {
+  personalAgentImageSchema, personalAgentImageUploadSchema, PERSONAL_AGENT_IMAGE_MAX_BYTES,
   personalAgentCallAppResponseSchema,
   personalAgentCallAppSchema,
   personalAgentChatTurnResponseSchema,
@@ -23,6 +25,7 @@ import { invalidRequestSchema, jsonResponse, notFoundSchema } from "../../openap
 import { personalAgentAccess } from "../../personal-agents/access.js"
 import { desktopViewerOrigin } from "../../personal-agents/desktop-viewer-origin.js"
 import {
+  uploadStandingChatImage,
   downloadStandingChatFile,
   downloadStandingChatFilePreviewPage,
   listStandingChat,
@@ -90,7 +93,25 @@ export function registerPersonalAgentStandingChatRoutes<T extends RouteContext>(
     return result.turn ? c.json({ turn: result.turn }, 202) : c.json({ error: result.error }, 409)
   })
 
+  app.post(`${path}/images`, describeRoute({
+    "x-mcp": false, tags: ["Agents"], operationId: "uploadPersonalAgentStandingChatImage",
+    summary: "Attach an image to your private agent chat",
+    description: "Uploads a base64-encoded image to the signed-in member's private chat with the agent. Include the returned attachment in a subsequent sendPersonalAgentStandingChatMessage request to send it to the agent.",
+    responses: { 201: jsonResponse("Image kept for this member's chat.", personalAgentImageSchema), 400: jsonResponse("Invalid image.", invalidRequestSchema) },
+  }), orgMemberRoute(), gate, paramValidator(params), bodyLimit({ maxSize: 4 * Math.ceil(PERSONAL_AGENT_IMAGE_MAX_BYTES / 3) + 4096 }),
+  jsonValidator(personalAgentImageUploadSchema), async (c) => {
+    const actor = { ...personalAgentCaller(c), userId: c.get("organizationContext").currentMember.userId }
+    const agent = await personalAgentAccess(actor, c.req.valid("param").id, true)
+    if (!agent || agent.state !== "active") return c.json(notFound, 404)
+    const input = c.req.valid("json")
+    const bytes = Buffer.from(input.data, "base64")
+    if (!bytes.length || bytes.length > PERSONAL_AGENT_IMAGE_MAX_BYTES) return c.json({ error: "invalid_image" }, 400)
+    const image = await uploadStandingChatImage(actor, agent, { name: input.name, mediaType: input.mediaType, bytes: Uint8Array.from(bytes).buffer })
+    return image ? c.json(image, 201) : c.json({ error: "image_upload_unavailable" }, 503)
+  })
+
   app.get(`${path}/files/:fileId`, describeRoute({
+    "x-mcp": false,
     tags: ["Agents"], operationId: "getPersonalAgentStandingChatFile",
     summary: "Download a file created in your private chat with an agent",
     description: "Streams one kept artifact file produced in the signed-in member's standing chat with the agent.",
@@ -126,6 +147,7 @@ export function registerPersonalAgentStandingChatRoutes<T extends RouteContext>(
   })
 
   app.get(`${path}/files/:fileId/preview`, describeRoute({
+    "x-mcp": false,
     tags: ["Agents"], operationId: "getPersonalAgentStandingChatFilePreview",
     summary: "Read the rendered page preview manifest for an agent chat file",
     description: "Returns the rendered page count and dimensions for a PDF, document, or slide deck created in the signed-in member's standing chat.",
@@ -143,6 +165,7 @@ export function registerPersonalAgentStandingChatRoutes<T extends RouteContext>(
   })
 
   app.get(`${path}/files/:fileId/preview/:page`, describeRoute({
+    "x-mcp": false,
     tags: ["Agents"], operationId: "getPersonalAgentStandingChatFilePreviewPage",
     summary: "Read one rendered preview page image for an agent chat file",
     description: "Streams a rendered PNG page image for a PDF, document, or slide deck created in the signed-in member's standing chat.",
@@ -174,6 +197,7 @@ export function registerPersonalAgentStandingChatRoutes<T extends RouteContext>(
   })
 
   app.post(`${path}/apps/:appId/open`, describeRoute({
+    "x-mcp": false,
     tags: ["Agents"], operationId: "openPersonalAgentStandingChatApp",
     summary: "Open an interactive OpenWork artifact from an agent chat",
     description: "Loads an interactive OpenWork artifact's HTML and initial launch result as the signed-in member.",
@@ -203,6 +227,7 @@ export function registerPersonalAgentStandingChatRoutes<T extends RouteContext>(
   })
 
   app.post(`${path}/apps/:appId/call`, describeRoute({
+    "x-mcp": false,
     tags: ["Agents"], operationId: "callPersonalAgentStandingChatApp",
     summary: "Call a tool exposed by an interactive OpenWork artifact from an agent chat",
     description: "Executes one tool exposed by an OpenWork artifact as the signed-in member.",
@@ -236,6 +261,7 @@ export function registerPersonalAgentStandingChatRoutes<T extends RouteContext>(
   })
 
   app.post(`${path}/desktop/viewer`, describeRoute({
+    "x-mcp": false,
     tags: ["Agents"], operationId: "openPersonalAgentStandingChatDesktopViewer",
     summary: "Open the live cloud browser or computer viewer for an agent chat",
     description: "Returns a signed live viewer URL (WebSocket screencast / noVNC) or paused state for the agent's cloud computer.",
@@ -257,6 +283,7 @@ export function registerPersonalAgentStandingChatRoutes<T extends RouteContext>(
   })
 
   app.post(`${path}/desktop/action`, describeRoute({
+    "x-mcp": false,
     tags: ["Agents"], operationId: "runPersonalAgentStandingChatDesktopAction",
     summary: "Control the cloud computer for an agent chat",
     description: "Resumes, pauses, hands back control, or rebuilds the agent's cloud computer.",
@@ -277,6 +304,7 @@ export function registerPersonalAgentStandingChatRoutes<T extends RouteContext>(
   })
 
   app.post(`${path}/stop`, describeRoute({
+    "x-mcp": false,
     tags: ["Agents"], operationId: "stopPersonalAgentStandingChatTurn",
     summary: "Stop the active turn in your private chat with an agent",
     description: "Aborts any running turn in the signed-in member's standing chat with the agent.",

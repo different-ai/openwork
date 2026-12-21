@@ -170,12 +170,14 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test:resumable": "node --import tsx --test test/resumable-migrate.test.ts",
     "build:utils": "pnpm --dir ../utils run build",
     "db:baseline": "node --import tsx scripts/baseline-migrations.ts",
     "db:migrate:local": "node --import tsx scripts/dev-migrate.ts",
     "db:bootstrap": "pnpm run build && node dist/scripts/bootstrap.js",
-    "db:generate": "node --conditions=development --import tsx ./node_modules/drizzle-kit/bin.cjs generate --config drizzle.config.ts",
-    "db:migrate": "node --conditions=development --import tsx ./node_modules/drizzle-kit/bin.cjs migrate --config drizzle.config.ts && node --conditions=development --import tsx scripts/ensure-schema-repairs.ts && node --conditions=development --import tsx scripts/reconcile-permissions.ts",
+    "db:generate": "node --conditions=development --import tsx scripts/generate-migrations.ts",
+    "migrations:lint": "node --import tsx scripts/lint-migrations.ts",
+    "db:migrate": "node --conditions=development --import tsx scripts/migrate-cloud.ts && node --conditions=development --import tsx scripts/ensure-schema-repairs.ts && node --conditions=development --import tsx scripts/reconcile-permissions.ts",
     "db:push": "node --conditions=development --import tsx ./node_modules/drizzle-kit/bin.cjs push --config drizzle.config.ts && node --conditions=development --import tsx scripts/ensure-schema-repairs.ts && node --conditions=development --import tsx scripts/reconcile-permissions.ts",
     "db:reconcile-permissions": "node --conditions=development --import tsx scripts/reconcile-permissions.ts",
     "benchmark:admin-scale:mysql": "node --import tsx scripts/admin-scale-benchmark.ts"

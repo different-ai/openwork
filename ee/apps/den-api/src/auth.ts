@@ -3,6 +3,11 @@ import * as crypto from "node:crypto";
 import { recordFreeAutoSignIn } from "@openwork-ee/den-db";
 import { WorkspaceLimitReachedError, recordFounderWithinLimit, recordWorkspaceLimitReached } from "./workspace-create-limit.js";
 import { readOrganizationMetadata } from "@openwork/types/den/managed-models-policy";
+import {
+  expireUsageRequestsForMembers,
+  removeMemberUsageAssignments,
+  withGatewayUsageEntitlementMutation,
+} from "@openwork-ee/den-db/gateway-usage-limits";
 import { invalidateTeamInferenceOAuth, revokeMemberGatewayCredentials } from "./llm/inference-provider-lifecycle.js";
 import { runPostOrganizationMemberChangeHooks } from "./organization-member-hooks.js";
 import { removeMemberWorkbotComputersInBackground } from "./workbot/member-computers.js";
@@ -20,22 +25,27 @@ import { getInitialActiveOrganizationIdForUser } from "./active-organization.js"
 import { db } from "./db.js";
 import { resolveOrganizationMemberAuthority } from "./organization-team-roles.js";
 import { env } from "./env.js";
+import { configRegistrationActor, isDeploymentPrincipalEmail } from "./deployment-principal.js";
+import { isPersonalAgentClient, personalAgentSignInScopes } from "./poppy/sign-in-policy.js";
 import { appLogger } from "./observability/logger.js";
 import {
   deleteMcpOAuthGrantFamilyForSession,
   getMcpSessionLiveness,
 } from "./mcp/session-liveness.js";
 import { contributeMcpGrantClaim } from "./mcp/grant-claims.js";
+import { issuedSignInId, tombstoneRevokedSignIn } from "./mcp/sign-in-liveness.js";
 import {
   assertLiveMcpRefreshGrant,
   McpRefreshGrantRevokedError,
   type McpRefreshGrantRow,
 } from "./mcp/refresh-grant-liveness.js";
-import { deriveDenMcpAgentResource, deriveDenMcpResource, mcpEndpointResource } from "./mcp/resource.js";
+import { deriveDenMcpPublicEndpointResource, deriveDenMcpResource, mcpEndpointResource } from "./mcp/resource.js";
 import { getDenAuthIssuer, getDenJwtOptions } from "./mcp/jwt-policy.js";
 import {
   addRequestedMcpClientScopes,
   DEN_MCP_DEFAULT_CLIENT_SCOPES,
+  DEN_MCP_LIBRARY_SCOPE,
+  DEN_MCP_REGISTRATION_SCOPES,
   DEN_MCP_SCOPES,
 } from "./mcp/scopes.js";
 import {
@@ -69,7 +79,8 @@ import { SCIM_EMAIL_CHANGE_REFUSAL, scimEmailChangeAllowed } from "./scim-email-
 import { createScimExistingUserLinkCheck } from "./scim-existing-user-linking.js";
 import { isUserKnownToScimOrganization, releaseStaleScimAccountForCreate } from "./scim-reprovisioning.js";
 import { fetchCimdMetadataResource, isCimdClientIdUrlAllowed } from "./mcp/cimd-policy.js";
-import { withLoopbackRedirectRelaxation } from "./mcp/cimd-loopback-redirects.js";
+import { createProfiledCimdDiscovery } from "./poppy/client-discovery.js";
+import { assertPoppyClientAuthentication } from "./poppy/client-authentication.js";
 import { syncDenSignupContact } from "./loops.js";
 import { sendEmail } from "./utils/email/send-email.js";
 import { organizationInviteEmailProps } from "./invitation-email.js";
@@ -114,22 +125,23 @@ import {
   findNonSsoSignInBlock,
   carrySessionSsoProofs,
   findSsoAccessBlock,
+  providerOrganization,
   recordDeviceSessionSsoAuthentication,
   recordSessionSsoAuthentication,
   SSO_REQUIRED_MESSAGE,
 } from "./organization-sso-access.js";
 import { normalizeLoginEmail } from "./auth-login-options.js";
-import { getAuthBodyEmail, getSingleOrgEmailSignupPolicyViolation } from "./single-org-signup-policy.js";
-import { authorizeInitialAdminBootstrapSignup, readInitialAdminBootstrapGrantFromBody } from "./initial-admin-bootstrap.js";
+import { getAuthBodyEmail, getSingleOrgEmailSignupPolicyViolation, resolveUserCreationSignupPolicyViolation } from "./single-org-signup-policy.js";
+import { authorizeInitialAdminBootstrapSignup, isFirstOwnerWithoutSetupCode, readInitialAdminBootstrapGrantFromBody } from "./initial-admin-bootstrap.js";
 import { createDenTypeId, normalizeDenTypeId } from "@openwork-ee/utils/typeid";
 import * as schema from "@openwork-ee/den-db/schema";
 import { apiKey } from "@better-auth/api-key";
-import { createCimdClientDiscovery } from "@better-auth/cimd";
 import { extendOAuthProvider, oauthProvider } from "@better-auth/oauth-provider";
 import { scim } from "@better-auth/scim";
 import { sso } from "@better-auth/sso";
 import { betterAuth } from "better-auth";
-import { APIError, createAuthMiddleware } from "better-auth/api";
+import { APIError, createAuthMiddleware, getOAuthState, getSessionFromCtx } from "better-auth/api";
+import { correlateSocialCallbackAttempt, setAuthAttemptReason } from "./routes/auth/attempt-outcome.js";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { deleteSessionCookie } from "better-auth/cookies";
 import { and, eq, gt, sql } from "@openwork-ee/den-db/drizzle";
@@ -144,6 +156,7 @@ import {
 } from "./device-authorization.js";
 import { WORKBOT_OAUTH_CLIENT_ID } from "./workbot/config.js";
 import { DEN_LIMITED_BETTER_AUTH_PATHS } from "./auth-rate-limits.js";
+import { hasScimRateLimitContext } from "./scim-rate-limit.js";
 import { MCP_SESSION_REVOKED_GRANT_DESCRIPTION } from "./oauth-token-rate-limit-observability.js";
 import { CLIENT_IP_IPV6_SUBNET, RESOLVED_CLIENT_IP_HEADER } from "./client-ip.js";
 import { ensureWorkbotOAuthClient } from "./workbot/oauth-client.js";
@@ -201,10 +214,9 @@ function mcpEndpointResourceAliases(resource: string) {
 }
 
 export const DEN_MCP_RESOURCE = env.mcpResourceUrl ?? deriveDenMcpResource(env.betterAuthUrl, env.webAppHosts);
-export const DEN_MCP_OAUTH_RESOURCE = deriveDenMcpAgentResource({
-  apiPublicUrl: env.apiPublicUrl,
-  mcpResource: DEN_MCP_RESOURCE,
-});
+const DEN_MCP_PUBLIC_BASE = { apiPublicUrl: env.apiPublicUrl, mcpResource: DEN_MCP_RESOURCE };
+export const DEN_MCP_OAUTH_RESOURCE = deriveDenMcpPublicEndpointResource({ ...DEN_MCP_PUBLIC_BASE, endpoint: "agent" });
+export const DEN_MCP_LIBRARY_RESOURCE = deriveDenMcpPublicEndpointResource({ ...DEN_MCP_PUBLIC_BASE, endpoint: "library" });
 export const DEN_MCP_FIRST_PARTY_CLIENT_ID = "openwork-desktop";
 const DEN_API_PUBLIC_MCP_RESOURCES = apiPublicMcpResource(env.apiPublicUrl);
 const DEN_MCP_BASE_RESOURCES = [
@@ -230,13 +242,14 @@ export const DEN_MCP_TOKEN_USE_CLAIM = `${env.mcpClaimNamespace}/token_use`;
 export const DEN_MCP_ORG_ID_CLAIM = `${env.mcpClaimNamespace}/org_id`;
 export const DEN_MCP_RESOURCE_CLAIM = `${env.mcpClaimNamespace}/resource`;
 export const DEN_MCP_GRANT_ID_CLAIM = `${env.mcpClaimNamespace}/grant_id`;
+export const DEN_MCP_SIGN_IN_ID_CLAIM = `${env.mcpClaimNamespace}/sign_in_id`;
 export const DEN_MCP_OPAQUE_ACCESS_TOKEN_PREFIX = "ow_mcp_at_";
 const DEN_MCP_REFRESH_TOKEN_PREFIX = "ow_mcp_rt_";
 export { DEN_MCP_SCOPES } from "./mcp/scopes.js";
 
 export function normalizeMcpOAuthResource(resource: string): string | null {
   const normalized = resource.replace(/\/+$/, "");
-  if (normalized === DEN_MCP_OAUTH_RESOURCE) {
+  if (normalized === DEN_MCP_OAUTH_RESOURCE || normalized === DEN_MCP_LIBRARY_RESOURCE) {
     return DEN_MCP_OAUTH_RESOURCE;
   }
   return DEN_MCP_FIRST_PARTY_RESOURCES.includes(normalized) ? DEN_MCP_OAUTH_RESOURCE : null;
@@ -302,7 +315,7 @@ function buildInvitationLink(invitationId: string) {
 }
 
 function hasMcpScope(scopes: readonly string[]) {
-  return scopes.some((scope) => scope.startsWith("mcp:"));
+  return scopes.some((scope) => scope.startsWith("mcp:") || scope === DEN_MCP_LIBRARY_SCOPE);
 }
 
 async function revokeOrganizationMemberCredentials(input: {
@@ -351,6 +364,51 @@ async function deleteOrganizationMemberConnectedAccounts(input: {
   await deleteCloudCodingMemberData({ organizationId, memberId: orgMembershipId });
 }
 
+async function cleanupMemberGatewayUsageOnDelete(input: {
+  organizationId: string;
+  memberId: string;
+  userId?: string | null;
+}) {
+  const organizationId = normalizeDenTypeId("organization", input.organizationId);
+  const memberId = normalizeDenTypeId("member", input.memberId);
+  const userId = input.userId ? normalizeDenTypeId("user", input.userId) : null;
+  const now = new Date();
+  await db.transaction(async (tx) => {
+    await withGatewayUsageEntitlementMutation(
+      tx,
+      organizationId,
+      async () => {
+        const [user] = userId
+          ? await tx
+              .select({ name: schema.AuthUserTable.name, email: schema.AuthUserTable.email })
+              .from(schema.AuthUserTable)
+              .where(eq(schema.AuthUserTable.id, userId))
+              .limit(1)
+          : [];
+        const removedMemberLabels = user ? new Map([[memberId, [user.name, user.email]]]) : undefined;
+        await removeMemberUsageAssignments(tx, {
+          organizationId,
+          memberIds: [memberId],
+          actorId: memberId,
+          now,
+          removedMemberLabels,
+        });
+        await expireUsageRequestsForMembers(tx, [memberId]);
+        await tx
+          .update(schema.GatewayUsageBucketTable)
+          .set({ extensionMicroUsd: 0 })
+          .where(and(
+            eq(schema.GatewayUsageBucketTable.organizationId, organizationId),
+            eq(schema.GatewayUsageBucketTable.memberId, memberId),
+            gt(schema.GatewayUsageBucketTable.resetAt, now),
+          ));
+      },
+      [memberId],
+      now,
+    );
+  });
+}
+
 function throwMemberLifecycleError(message: string): never {
   throw new APIError("BAD_REQUEST", { message });
 }
@@ -378,7 +436,7 @@ async function runAuditHook(name: string, run: () => Promise<void>): Promise<voi
   }
 }
 
-function removedMemberIdentity(value: unknown): { id: string; organizationId: string } | null {
+function removedMemberIdentity(value: unknown): { id: string; organizationId: string; userId: string | null } | null {
   if (!value || typeof value !== "object") {
     return null;
   }
@@ -387,10 +445,11 @@ function removedMemberIdentity(value: unknown): { id: string; organizationId: st
   const candidate = nestedMember && typeof nestedMember === "object" ? nestedMember : value;
   const id = Object.getOwnPropertyDescriptor(candidate, "id")?.value;
   const organizationId = Object.getOwnPropertyDescriptor(candidate, "organizationId")?.value;
+  const userId = Object.getOwnPropertyDescriptor(candidate, "userId")?.value;
   if (typeof id !== "string" || typeof organizationId !== "string") {
     return null;
   }
-  return { id, organizationId };
+  return { id, organizationId, userId: typeof userId === "string" ? userId : null };
 }
 
 const RAW_BETTER_AUTH_MUTATION_DENIALS: readonly (readonly [string, string])[] = [
@@ -471,8 +530,8 @@ function readRequestQueryParam(request: Request | undefined, propertyName: strin
   return value || null;
 }
 
-async function hasPendingInvitationForEmail(input: { invitationIdOrToken: string | null; email: string | null }) {
-  if (!input.invitationIdOrToken || !input.email) {
+async function hasPendingInvitationForEmail(input: { inviteToken: string | null; email: string | null }) {
+  if (!input.inviteToken || !input.email) {
     return false;
   }
 
@@ -480,10 +539,24 @@ async function hasPendingInvitationForEmail(input: { invitationIdOrToken: string
     .select({ inviteToken: schema.InvitationTable.inviteToken })
     .from(schema.InvitationTable)
     .where(and(
-      sql`(${schema.InvitationTable.id} = ${input.invitationIdOrToken} or ${schema.InvitationTable.inviteToken} = ${input.invitationIdOrToken})`,
+      eq(schema.InvitationTable.inviteToken, input.inviteToken),
       eq(schema.InvitationTable.status, "pending"),
       gt(schema.InvitationTable.expiresAt, new Date()),
       sql`lower(${schema.InvitationTable.email}) = ${input.email.trim().toLowerCase()}`,
+    ))
+    .limit(1);
+
+  return Boolean(invitation);
+}
+
+async function hasAnyPendingInvitationForEmail(email: string) {
+  const [invitation] = await db.$primary
+    .select({ id: schema.InvitationTable.id })
+    .from(schema.InvitationTable)
+    .where(and(
+      eq(schema.InvitationTable.status, "pending"),
+      gt(schema.InvitationTable.expiresAt, new Date()),
+      sql`lower(${schema.InvitationTable.email}) = ${email}`,
     ))
     .limit(1);
 
@@ -618,6 +691,17 @@ async function resolveBetterAuthActor(input: { organizationId: string; userId: s
 
 async function resolveBetterAuthActorPermissions(input: { organizationId: string; userId: string }) {
   return (await resolveBetterAuthActor(input))?.permissions ?? null;
+}
+
+const RAW_INVITATION_READ_PATHS = new Set(["/organization/list-invitations", "/organization/get-full-organization"]);
+
+async function withoutInvitationsForNonManagers(returned: unknown, userId: string | undefined) {
+  const invitations = isRecord(returned) ? returned.invitations : returned;
+  const organizationId = Array.isArray(invitations) ? readStringProperty(invitations[0], "organizationId") : null;
+  if (!organizationId) return null;
+  const permissions = userId ? await resolveBetterAuthActorPermissions({ organizationId, userId }) : null;
+  if (permissions?.has("invitations.manage")) return null;
+  return isRecord(returned) ? { ...returned, invitations: [] } : [];
 }
 
 async function assertBetterAuthActorMayInvite(input: {
@@ -840,6 +924,7 @@ export const auth = betterAuth({
       create: {
         before: async (user, context) => {
           const email = normalizeLoginEmail(user.email);
+          if (isDeploymentPrincipalEmail(email)) throw new APIError("FORBIDDEN");
           const ssoProviderId = readStringProperty(context?.params, "providerId");
           if (ssoProviderId && await isScimDeprovisionedEmailForSsoProvider({ ssoProviderId, email })) {
             throw new APIError("FORBIDDEN", { message: SCIM_DEPROVISIONED_SIGN_IN_MESSAGE });
@@ -847,6 +932,19 @@ export const auth = betterAuth({
           const passwordSignup = context?.path === "/sign-up/email";
           const verifiedByBootstrap = passwordSignup
             && Boolean(await authorizeInitialAdminBootstrapSignup({ body: context.body, email }));
+          const emailVerified = !passwordSignup && user.emailVerified === true;
+          const violation = await resolveUserCreationSignupPolicyViolation({
+            path: context?.path,
+            email,
+            hasBootstrapGrant: verifiedByBootstrap,
+            hasInvitation: async () => (emailVerified && await hasAnyPendingInvitationForEmail(email))
+              || await hasPendingInvitationForEmail({ inviteToken: readSignUpInvite(context), email }),
+            isFirstOwner: async () => emailVerified && await isFirstOwnerWithoutSetupCode(email),
+          });
+          if (violation) {
+            setAuthAttemptReason(violation.error);
+            throw new APIError("FORBIDDEN", { code: violation.error, message: violation.message });
+          }
           return {
             data: {
               ...user,
@@ -858,6 +956,7 @@ export const auth = betterAuth({
       },
       update: {
         before: async (user, context) => {
+          if (isDeploymentPrincipalEmail(user.email)) throw new APIError("FORBIDDEN");
           if (typeof user.email === "string" && context?.path === "/scim/v2/Users/:userId") {
             const userId = readStringProperty(context.params, "userId");
             const allowed = userId !== null && await scimEmailChangeAllowed({
@@ -951,6 +1050,11 @@ export const auth = betterAuth({
             organizationId: normalizeDenTypeId("organization", member.organizationId),
             memberId: normalizeDenTypeId("member", member.id),
           });
+          await cleanupMemberGatewayUsageOnDelete({
+            organizationId: member.organizationId,
+            memberId: member.id,
+            userId: member.userId,
+          });
         },
         after: async (member: AuthMemberHookRow) => {
           const organizationId = normalizeDenTypeId("organization", member.organizationId);
@@ -968,17 +1072,27 @@ export const auth = betterAuth({
       create: {
         before: async (session, context) => {
           const userId = normalizeDenTypeId("user", session.userId);
+          if (env.orgMode === "single_org" && configRegistrationActor.getStore() !== userId) {
+            const [identity] = await db.$primary.select({ email: schema.AuthUserTable.email })
+              .from(schema.AuthUserTable).where(eq(schema.AuthUserTable.id, userId)).limit(1);
+            if (isDeploymentPrincipalEmail(identity?.email)) throw new APIError("FORBIDDEN");
+          }
           const deviceCode = context?.path === "/device/token" ? readStringProperty(context.body, "device_code") : null;
           const desktopDevice = context?.path === "/device/token" && readStringProperty(context.body, "client_id") === DEN_DESKTOP_DEVICE_CLIENT_ID;
           const deviceApproval = desktopDevice
             ? requireDesktopDeviceClaim(userId)
             : deviceCode ? await takeDeviceSessionOrganization({ deviceCode, userId }) : null;
-          const activeOrganizationId = deviceApproval?.organizationId ?? await getInitialActiveOrganizationIdForUser(userId);
+          const ssoProviderId = context && SSO_SESSION_PATHS.has(context.path) ? readStringProperty(context.params, "providerId") : null;
+          const invitationProof = {
+            inviteToken: readSignUpInvite(context),
+            ssoOrganizationId: ssoProviderId ? (await providerOrganization(ssoProviderId))?.organizationId ?? null : null,
+          };
+          const activeOrganizationId = deviceApproval?.organizationId ?? await getInitialActiveOrganizationIdForUser(userId, invitationProof);
           if (deviceApproval && !desktopDevice && typeof session.token === "string") {
             deviceApprovedSessionOrganizations.set(session.token, deviceApproval);
           }
           try {
-            await reconcilePendingInvitationsForUser(userId);
+            await reconcilePendingInvitationsForUser(userId, invitationProof);
           } catch (error) {
             logger.error("invitation reconcile failed", { user_id: userId, error });
           }
@@ -1057,6 +1171,7 @@ export const auth = betterAuth({
   },
   hooks: {
     before: createAuthMiddleware(async (ctx) => {
+      await assertPoppyClientAuthentication(ctx);
       if (ctx.path === "/device/token" && readStringProperty(ctx.body, "client_id") === DEN_DESKTOP_DEVICE_CLIENT_ID) {
         beginDesktopDeviceClaim();
       }
@@ -1087,11 +1202,16 @@ export const auth = betterAuth({
       }
 
       if (ctx.path === "/oauth2/authorize") {
-        const clientId = maybeString(ctx.query?.client_id);
+        const formScopes = ctx.method === "POST" ? readStringProperty(ctx.body, "scope")?.split(/\s+/) : undefined;
+        const libraryForm = formScopes?.includes(DEN_MCP_LIBRARY_SCOPE) === true;
+        const clientId = libraryForm ? readStringProperty(ctx.body, "client_id") : maybeString(ctx.query?.client_id);
         if (clientId === WORKBOT_OAUTH_CLIENT_ID) {
           await ensureWorkbotOAuthClient(ctx.context.adapter);
         }
-        const requestedScopes = maybeString(ctx.query?.scope)?.split(/\s+/).filter(Boolean) ?? [];
+        const queryScopes = maybeString(ctx.query?.scope)?.split(/\s+/).filter(Boolean) ?? [];
+        const requestedScopes = libraryForm ? [DEN_MCP_LIBRARY_SCOPE] : ctx.method === "POST"
+          ? queryScopes.filter((scope) => scope !== DEN_MCP_LIBRARY_SCOPE)
+          : queryScopes;
 
         if (clientId) {
           const client = await ctx.context.adapter.findOne<{ scopes?: unknown }>({
@@ -1271,12 +1391,13 @@ export const auth = betterAuth({
       const email = getAuthBodyEmail(ctx.body);
       if (ctx.path === "/sign-up/email") {
         const invitationAllowsSignup = await hasPendingInvitationForEmail({
-          invitationIdOrToken: readSignUpInvite(ctx),
+          inviteToken: readSignUpInvite(ctx),
           email,
         });
         const bootstrapGrant = readInitialAdminBootstrapGrantFromBody(ctx.body);
         const violation = invitationAllowsSignup || bootstrapGrant ? null : await getSingleOrgEmailSignupPolicyViolation(email);
         if (violation) {
+          setAuthAttemptReason(violation.error);
           throw new APIError("FORBIDDEN", { message: violation.message });
         }
       }
@@ -1290,11 +1411,15 @@ export const auth = betterAuth({
         return;
       }
 
+      setAuthAttemptReason("sso_required");
       throw new APIError("FORBIDDEN", {
         message: "This account is managed by an organization. Use SSO to sign in.",
       });
     }),
     after: createAuthMiddleware(async (ctx) => {
+      if (ctx.path === "/oauth2/revoke" && env.poppy.clientIds.length && ctx.context.returned == null) {
+        await tombstoneRevokedSignIn({ body: ctx.body, hash: hashOAuthProviderToken, strip: stripMcpRefreshTokenPrefix });
+      }
       if (env.auditCaptureEnabled && ctx.request && BETTER_AUTH_AUDIT_AFTER_PATHS.has(ctx.path)) {
         try {
           await auditBetterAuthAfter({
@@ -1306,6 +1431,11 @@ export const auth = betterAuth({
         } catch (error) {
           auditHookLogger.warn("better-auth audit attribution after the endpoint failed", { auth_path: ctx.path, error_name: error instanceof Error ? error.name : typeof error });
         }
+      }
+
+      if (RAW_INVITATION_READ_PATHS.has(ctx.path)) {
+        const filtered = await withoutInvitationsForNonManagers(ctx.context.returned, (await getSessionFromCtx(ctx))?.user.id);
+        return filtered ? ctx.json(filtered) : undefined;
       }
 
       if (env.auditCaptureEnabled && ctx.request && BETTER_AUTH_SESSION_AFTER_PATHS.has(ctx.path)) {
@@ -1349,6 +1479,11 @@ export const auth = betterAuth({
             organizationId: member.organizationId,
             orgMembershipId: member.id,
           });
+          await cleanupMemberGatewayUsageOnDelete({
+            organizationId: member.organizationId,
+            memberId: member.id,
+            userId: member.userId,
+          });
         }
         return;
       }
@@ -1388,6 +1523,9 @@ export const auth = betterAuth({
         return;
       }
 
+      const oauthState = await getOAuthState();
+      correlateSocialCallbackAttempt(oauthState?.den_callback_attempt_id);
+
       const newSession = ctx.context.newSession;
       if (!newSession) {
         return;
@@ -1407,6 +1545,7 @@ export const auth = betterAuth({
       await ctx.context.internalAdapter.deleteSession(newSession.session.token);
       await cache.auth.revokeSession(newSession.session.token);
       deleteSessionCookie(ctx);
+      setAuthAttemptReason("sso_required");
       throw ctx.redirect(getEnterpriseAuthRedirectUrl({
         signInPath: requirement.signInPath,
         email: newSession.user.email,
@@ -1500,6 +1639,8 @@ export const auth = betterAuth({
     customRules: {
       ...Object.fromEntries(DEN_LIMITED_BETTER_AUTH_PATHS.map((path) => [path, false] as const)),
       "/oauth2/token": false,
+      "/scim/v2/*": (_request, rule) => hasScimRateLimitContext() ? false : rule,
+      "/scim/v2/*/*": (_request, rule) => hasScimRateLimitContext() ? false : rule,
       "/get-session": {
         window: 60,
         max: 120,
@@ -1520,6 +1661,7 @@ export const auth = betterAuth({
     enabled: true,
     autoSignIn: true,
     requireEmailVerification: env.requireEmailVerification,
+    onExistingUserSignUp: async () => { setAuthAttemptReason("user_already_exists"); },
     revokeSessionsOnPasswordReset: true,
     async sendResetPassword({ user, url }) {
       await sendEmail({
@@ -1705,6 +1847,9 @@ export const auth = betterAuth({
       },
     }),
     oauthProvider({
+      persistentRefreshGrant: isPersonalAgentClient,
+      signInScopes: personalAgentSignInScopes,
+      dpop: { bearerOnlyResource: (client, resources) => isPersonalAgentClient(client) && resources?.length === 1 && resources[0] === DEN_MCP_OAUTH_RESOURCE },
       loginPage: env.betterAuthUrl,
       consentPage: `${env.betterAuthUrl}/mcp/select-organization`,
       scopes: [...DEN_MCP_SCOPES],
@@ -1721,7 +1866,7 @@ export const auth = betterAuth({
       refreshTokenReuseInterval: 30,
       storeTokens: { hash: hashOAuthProviderToken },
       clientRegistrationDefaultScopes: [...DEN_MCP_DEFAULT_CLIENT_SCOPES],
-      clientRegistrationAllowedScopes: [...DEN_MCP_SCOPES],
+      clientRegistrationAllowedScopes: [...DEN_MCP_REGISTRATION_SCOPES],
       advertisedMetadata: {
         scopes_supported: [...DEN_MCP_SCOPES],
         claims_supported: [
@@ -1729,6 +1874,7 @@ export const auth = betterAuth({
           DEN_MCP_ORG_ID_CLAIM,
           DEN_MCP_RESOURCE_CLAIM,
           DEN_MCP_GRANT_ID_CLAIM,
+          ...(env.poppy.clientIds.length ? [DEN_MCP_SIGN_IN_ID_CLAIM] : []),
         ],
       },
       extensions: [{
@@ -1748,6 +1894,8 @@ export const auth = betterAuth({
                 ],
               }),
             });
+            const lineage = await issuedSignInId({ body: ctx.body, clientId: client.clientId, userId: user?.id, grantType, hash: hashOAuthProviderToken, strip: stripMcpRefreshTokenPrefix });
+            if (lineage) claims[DEN_MCP_SIGN_IN_ID_CLAIM] = lineage;
             const resource = resources?.[0];
             noteOAuthTokenIssuance({
               clientId: client.clientId,
@@ -1817,7 +1965,7 @@ export const auth = betterAuth({
       id: "cimd",
       init(ctx) {
         extendOAuthProvider(ctx, {
-          clientDiscovery: withLoopbackRedirectRelaxation(createCimdClientDiscovery({
+          clientDiscovery: createProfiledCimdDiscovery({
             originBoundFields: ["post_logout_redirect_uris", "client_uri"],
             fetchClientMetadataResource: fetchCimdMetadataResource,
             isMetadataDocumentUrlAllowed: (url) => isCimdClientIdUrlAllowed(url),
@@ -1827,7 +1975,7 @@ export const auth = betterAuth({
                 clientName: client.name ?? null,
               });
             },
-          })),
+          }),
         });
       },
     },
@@ -1957,3 +2105,5 @@ export const auth = betterAuth({
     }),
   ],
 });
+
+void auth.$context.catch(() => {});

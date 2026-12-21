@@ -804,6 +804,7 @@ export function registerCloudRoutes<T extends { Variables: OrgRouteVariables }>(
   app.get(
     "/v1/cloud/instance",
     describeRoute({
+      "x-mcp": false,
       tags: ["Cloud"],
       summary: "Get the active organization's Cloud instance",
       description: "Starts the active organization's OpenWork Cloud browser instance when needed and returns its browser URL once ready.",
@@ -858,6 +859,7 @@ export function registerCloudRoutes<T extends { Variables: OrgRouteVariables }>(
   app.post(
     "/v1/cloud/instance/retry",
     describeRoute({
+      "x-mcp": false,
       tags: ["Cloud"],
       summary: "Retry the active organization's Cloud instance",
       description: "Bypasses the passive recovery cooldown and makes one explicit attempt to recover the caller's failed Cloud instance.",
@@ -913,6 +915,7 @@ export function registerCloudRoutes<T extends { Variables: OrgRouteVariables }>(
   app.post(
     "/v1/cloud/instance/update",
     describeRoute({
+      "x-mcp": false,
       tags: ["Cloud"],
       summary: "Request an update for the active organization's Cloud instance",
       description: "Flushes a running Cloud workspace checkpoint and stops the sandbox so the next resolve can recycle it onto the latest snapshot. A sandbox that is mid-task is left running; clients that send { acceptsDeferral: true } learn why (busy or activity_unknown), older clients receive already_current.",
@@ -964,6 +967,7 @@ export function registerCloudRoutes<T extends { Variables: OrgRouteVariables }>(
   app.get(
     "/v1/cloud/gateway/resolve",
     describeRoute({
+      "x-mcp": false,
       tags: ["Cloud"],
       summary: "Resolve the caller's Cloud instance for the browser gateway",
       description: "Starts or wakes the caller's own OpenWork Cloud browser instance when needed and returns the collaborator token only to the trusted gateway.",

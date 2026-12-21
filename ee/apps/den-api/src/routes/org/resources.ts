@@ -255,6 +255,7 @@ export function registerOrgResourceRoutes<T extends { Variables: OrgRouteVariabl
   app.get(
     "/v1/resources/marketplace-capabilities",
     describeRoute({
+      "x-mcp": false,
       tags: ["Resources"],
       summary: "List assigned marketplace capabilities",
       description: "Returns grant-scoped marketplace capability references for the current member. Organization administration visibility never expands this desktop and agent inventory.",
@@ -293,6 +294,7 @@ export function registerOrgResourceRoutes<T extends { Variables: OrgRouteVariabl
   app.get(
     "/v1/resources",
     describeRoute({
+      "x-mcp": false,
       tags: ["Resources"],
       summary: "Get accessible resource snapshot",
       description: "Returns IDs and update timestamps for cloud resources visible to the current organization member.",

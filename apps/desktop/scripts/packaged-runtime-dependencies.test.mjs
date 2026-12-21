@@ -43,11 +43,14 @@ async function archiveWritten(archive) {
   }
 }
 
-async function fixture(t, { omit = [], helperModule = "microsandbox", aliases = false } = {}) {
+async function fixture(t, { omit = [], helperModule = "microsandbox", aliases = false, serverImport = "./provider-budget-transport.js" } = {}) {
   const root = mkdtempSync(join(tmpdir(), "packaged-sandbox-boundary-test-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const source = join(root, "input");
   const files = {
+    "server/dist/embedded.js": 'export { startEmbeddedServer } from "./engine-v2-preview.js";',
+    "server/dist/engine-v2-preview.js": `import ${JSON.stringify(serverImport)}; export const startEmbeddedServer = () => {};`,
+    "server/dist/provider-budget-transport.js": "export const verifyBudgetTransport = () => null;",
     "server/dist/computers/incoming-runner.js": 'import { fixture } from "@openwork/computers"; export { fixture };',
     "node_modules/@openwork/computers/package.json": JSON.stringify({ type: "module", exports: { ".": { development: "./src/index.ts", default: "./dist/index.js" } } }),
     "node_modules/@openwork/computers/dist/index.js": "export const fixture = true;",
@@ -97,6 +100,31 @@ test("electron-builder unpack matcher includes native assets from the staged sou
   }
 });
 
+test("every desktop flavor stamps build info before electron-builder collects app files", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "packaged-build-info-test-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const builderRequire = createRequire(require.resolve("electron-builder"));
+  const { getFileMatchers } = builderRequire("app-builder-lib/out/fileMatcher");
+  const { computeFileSets, getDestinationPath } = builderRequire("app-builder-lib/out/util/appFileCopier");
+  const yaml = require("yaml");
+  for (const suffix of ["", ".cloud", ".enterprise"]) {
+    const flavor = yaml.parse(readFileSync(resolve(here, `../electron-builder${suffix}.yml`), "utf8"));
+    const config = yaml.parse(readFileSync(resolve(here, "..", flavor.extends), "utf8"));
+    const appDir = join(root, suffix || "public");
+    const out = join(root, "out");
+    write(appDir, "electron/generated/openwork-build-info.json", '{"buildEpoch":"stale"}');
+    require(resolve(here, "..", config.beforePack))({ packager: { info: { appDir } } });
+    const matchers = getFileMatchers(config, "files", out, { macroExpander: value => value, customBuildOptions: flavor, globalOutDir: out, defaultSrc: appDir });
+    const sets = await computeFileSets(matchers, null, { info: {} }, false);
+    const stamp = join(appDir, "electron/generated/openwork-build-info.json");
+    const packed = sets.find(set => set.files.includes(stamp));
+    assert.ok(packed, `electron-builder must include the build stamp for ${suffix || "public"}`);
+    assert.equal(getDestinationPath(stamp, packed), join(out, "electron/generated/openwork-build-info.json"));
+    const { buildEpoch } = JSON.parse(readFileSync(stamp, "utf8"));
+    assert.equal(new Date(buildEpoch).toISOString(), buildEpoch);
+  }
+});
+
 test("ASAR extraction skips package directories ending in .js without dropping their module files", async (t) => {
   const { archive, entries } = await fixture(t);
   assert.ok(entries.has("/node_modules/ipaddr.js"));
@@ -114,6 +142,14 @@ test("ASAR extraction resolves directory aliases and module file links inside th
 test("actual packaged ASAR graph resolves lazy adapter and SDK without checkout node_modules", async (t) => {
   const { archive, entries } = await fixture(t);
   assert.doesNotThrow(() => verifyPackagedSandboxDependencies(archive, entries, context));
+});
+
+test("embedded server rejects a transitive plugin import even when the plugin ships beside the archive", async (t) => {
+  const serverImport = "./opencode-plugins/openwork-gateway-quota-v2.js";
+  const { root, archive, entries } = await fixture(t, { serverImport });
+  write(root, "opencode-plugins/openwork-gateway-quota-v2.js", "export default {};");
+  assert.throws(() => verifyPackagedSandboxDependencies(archive, entries, context),
+    /Packaged server import .*openwork-gateway-quota-v2\.js from server\/dist\/engine-v2-preview\.js/);
 });
 
 test("package boundary includes the image helper's dynamically resolved SDK", async (t) => {

@@ -7,7 +7,9 @@ import { workflowRunPreviews } from "../../workflows.js"
 import { listTeamsForMember } from "../../orgs.js"
 import { checkEntitlement } from "../../entitlements.js"
 import { db } from "../../db.js"
+import { requireFeature } from "../../features.js"
 import { keysetCursorQuerySchema, nextCursorSchema } from "../../list-pagination.js"
+import { listMemberToolActivity } from "../../tool-activity-history.js"
 import { orgMemberRoute, queryValidator } from "../../middleware/index.js"
 import { denTypeIdSchema, enterprisePlanRequiredSchema, invalidRequestSchema, jsonResponse, unauthorizedSchema } from "../../openapi.js"
 import type { OrgRouteVariables } from "./shared.js"
@@ -43,6 +45,7 @@ export function registerOrgWorkflowRunRoutes<T extends { Variables: OrgRouteVari
     "/v1/workflow-runs",
     describeRoute({
       tags: ["Workflow Runs"],
+      ...{ "x-mcp": true },
       summary: "List Workflow runs",
       description: "Lists Workflow run receipts visible to the active organization member, newest first. "
         + "Pass nextCursor from the previous page as cursor to continue; nextCursor is null on the last page.",
@@ -94,6 +97,52 @@ export function registerOrgWorkflowRunRoutes<T extends { Variables: OrgRouteVari
         })),
         nextCursor,
       })
+    },
+  )
+
+  app.get(
+    "/v1/tool-activity/me",
+    describeRoute({
+      tags: ["Workflow Runs"],
+      ...{ "x-mcp": false, "x-mcp-reason": "Personal tool activity is for the signed-in member's My Usage page." },
+      summary: "List my tool activity",
+      description: "Search the signed-in member’s own run receipts from the last 30 days, newest first. No tool inputs, outputs, or raw errors.",
+      responses: {
+        200: jsonResponse("The member’s tool activity.", z.object({
+          runs: z.array(z.object({
+            id: denTypeIdSchema("workflowRun"),
+            status: z.enum(["succeeded", "failed"]),
+            toolNames: z.array(z.string()),
+            durationMs: z.number().int(),
+            finishedAt: z.string().datetime(),
+          })),
+          nextCursor: nextCursorSchema,
+        }).meta({ ref: "MemberToolActivityResponse" })),
+        400: jsonResponse("Invalid tool activity search.", invalidRequestSchema),
+        401: jsonResponse("Sign in to see your tool activity.", unauthorizedSchema),
+        404: jsonResponse("The organization was not found, or tool activity is off.", z.object({
+          error: z.enum(["organization_not_found", "feature_disabled"]),
+          feature: z.literal("toolActivityHistory").optional(),
+        })),
+      },
+    }),
+    async (c, next) => {
+      c.header("Cache-Control", "private, no-store")
+      await next()
+    },
+    orgMemberRoute(),
+    requireFeature("toolActivityHistory"),
+    queryValidator(listWorkflowRunsQuerySchema.extend({ q: z.string().trim().max(120).optional() })),
+    async (c) => {
+      const context = c.get("organizationContext")
+      const { limit, cursor, q } = c.req.valid("query")
+      return c.json(await listMemberToolActivity(db, {
+        organizationId: context.organization.id,
+        orgMembershipId: context.currentMember.id,
+        limit,
+        cursor,
+        search: q,
+      }))
     },
   )
 

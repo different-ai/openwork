@@ -6,10 +6,14 @@ import {
   COMPUTER_CONNECTION_NAME,
   COMPUTER_CONNECTION_TOOLS,
   HARNESS_FEEDBACK_AGENT_TOOLS,
+  SUPPORT_TRIAGE_AGENT_TOOLS,
+  TOOL_OUTCOME_AGENT_TOOLS,
+  SLACK_DM_AGENT_TOOLS,
   personalAgentCloudCodingOffered,
+  personalAgentSlackDmOffered,
   personalAgentConnectorState,
 } from "./connector-access.js"
-import { harnessFeedbackReadAvailableForMember } from "../mcp/harness-feedback-capabilities.js"
+import { harnessFeedbackReadAvailableForMember, supportTriageReadAvailableForMember } from "../mcp/harness-feedback-capabilities.js"
 import { normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import type { PersonalAgentToolCatalog, PersonalAgentToolPolicy } from "@openwork/types/den/personal-agents"
 import { externalMcpConnectionReadyForMember, listUsableExternalMcpConnections, type ExternalMcpConnectionRow } from "../capability-sources/external-mcp-connections.js"
@@ -22,11 +26,15 @@ import { organizationFeatureEnabled } from "../features.js"
 import { listTeamsForMember } from "../member-teams.js"
 import { evaluateToolPermission } from "../tool-permissions/evaluate.js"
 import { readSubjectToolPolicies } from "../tool-permissions/rules.js"
-import { catalogOperationAvailableToCapabilities, filterGmailThreadRead, filterPersonalAgents } from "../mcp/catalog-availability.js"
+import { catalogOperationAvailableToCapabilities, filterGmailThreadRead, filterPersonalAgents, filterTeamsMessaging } from "../mcp/catalog-availability.js"
 import type { McpToolOperation } from "../mcp/catalog.js"
 import { isCredentialBoundNativeOperation } from "../mcp/codemode-tools.js"
 import { externalToolsSearchCacheKey } from "../mcp/external-capabilities.js"
-import { getExternalToolsSearchCache, setExternalToolsSearchCache } from "../mcp/external-tools-search-cache.js"
+import { getExternalToolsSearchCache, setExternalToolsSearchCache, type ExternalToolsSearchCacheKey } from "../mcp/external-tools-search-cache.js"
+import { createHash } from "node:crypto"
+import { cache } from "../cache.js"
+import { appLogger } from "../observability/logger.js"
+import { readConnectionToolsSnapshot, type ListedTool } from "./connection-tools-snapshot.js"
 import { nativeOperations } from "../mcp/native-capabilities.js"
 import { env } from "../env.js"
 import { OPENWORK_CONNECTION_ID, OPENWORK_CONNECTION_NAME, REMOTE_SESSION_AGENT_TOOLS, operationTool, personalAgentOperationAlwaysRefused } from "./builtin-connection.js"
@@ -36,6 +44,8 @@ import { organizationToolRule, personalAgentOrganizationRules, personalAgentTool
 import { personalAgentSharedLogins, sharedLoginPerson, supportsPersonalAgentSharedLogin } from "./shared-logins.js"
 import { personalAgentToolIsReadOnly, personalAgentToolTitle } from "./permissions-policy.js"
 
+const logger = appLogger.child({ component: "personal_agent_tools" })
+
 export async function personalAgentUsableConnections(caller: PersonalAgentCaller) {
   const organizationId = normalizeDenTypeId("organization", caller.organizationId)
   const orgMembershipId = normalizeDenTypeId("member", caller.memberId)
@@ -43,47 +53,65 @@ export async function personalAgentUsableConnections(caller: PersonalAgentCaller
   return listUsableExternalMcpConnections({ organizationId, orgMembershipId, teamIds: teams.map((team) => team.id) })
 }
 
+const SLOW_CONNECTION_TOOLS_MS = 3_000
+
+function listedTools(tools: Awaited<ReturnType<typeof listExternalMcpTools>>): ListedTool[] {
+  return tools.map((tool) => ({ name: tool.name, title: personalAgentToolTitle(tool), write: !personalAgentToolIsReadOnly(tool.annotations) }))
+}
+
+function snapshotKey(key: ExternalToolsSearchCacheKey) {
+  const identity = key.credentialMode === "per_member" ? key.orgMembershipId : "shared"
+  return createHash("sha256").update(JSON.stringify([key.organizationId, key.connectionId, key.updatedAt.getTime(), identity])).digest("hex")
+}
+
 export async function personalAgentConnectionTools(caller: PersonalAgentCaller, connection: ExternalMcpConnectionRow) {
   const orgMembershipId = normalizeDenTypeId("member", caller.memberId)
   if (!await externalMcpConnectionReadyForMember(connection, orgMembershipId)) return { available: false, tools: [] }
-  try {
+  const cacheKey = externalToolsSearchCacheKey(connection, { orgMembershipId, teamIds: [] })
+  const list = async () => {
+    const started = performance.now()
     const client = connection.authType === "oauth" ? await getOrgOAuthClient(connection.organizationId, connection.id) : null
     const registered = client?.extra?.registeredRedirectUri
     const redirect = connection.authType !== "oauth" ? "http://127.0.0.1/unused-mcp-oauth-callback" : externalMcpCompatibleCallbackUrl({
       connectionId: connection.id, callbackMode: connection.oauthConfiguration?.callbackMode ?? "legacy-v1", createdAt: connection.createdAt,
       registeredRedirectUri: typeof registered === "string" ? registered : null,
     })
-    const cacheKey = externalToolsSearchCacheKey(connection, { orgMembershipId, teamIds: [] })
-    const cached = cacheKey ? getExternalToolsSearchCache(cacheKey) : undefined
-    const tools = cached?.outcome === "success" ? cached.tools
-      : await listExternalMcpTools(connection, redirect, connection.credentialMode === "per_member" ? { orgMembershipId } : undefined)
-    if (cacheKey && cached?.outcome !== "success") setExternalToolsSearchCache(cacheKey, { outcome: "success", tools })
-    return { available: true, tools: tools.map((tool) => ({ name: tool.name, title: personalAgentToolTitle(tool), write: !personalAgentToolIsReadOnly(tool.annotations) })) }
+    const tools = await listExternalMcpTools(connection, redirect, connection.credentialMode === "per_member" ? { orgMembershipId } : undefined)
+    const durationMs = Math.round(performance.now() - started)
+    if (durationMs >= SLOW_CONNECTION_TOOLS_MS) logger.warn("agent connection tools slow", { connection_id: connection.id, duration_ms: durationMs, tools: tools.length })
+    if (cacheKey) setExternalToolsSearchCache(cacheKey, { outcome: "success", tools })
+    return listedTools(tools)
+  }
+  try {
+    if (!cacheKey) return { available: true, tools: await list() }
+    const cached = getExternalToolsSearchCache(cacheKey)
+    if (cached?.outcome === "success") return { available: true, tools: listedTools(cached.tools) }
+    return { available: true, tools: await readConnectionToolsSnapshot({ key: snapshotKey(cacheKey), store: cache.agentConnectionTools, list }) }
   } catch {
     return { available: false, tools: [] }
   }
 }
-
-type ListedTool = { name: string; title: string; write: boolean }
 
 function operationTools(operations: readonly McpToolOperation[]): ListedTool[] {
   return operations.map(operationTool).filter(({ name }) => name.length <= 128)
     .map((tool) => ({ name: tool.name, title: tool.title, write: !personalAgentToolIsReadOnly(tool.annotations) }))
 }
 
-export async function personalAgentToolCatalog(caller: PersonalAgentCaller, policy: PersonalAgentToolPolicy, agent: PersonalAgentAccess, operations: readonly McpToolOperation[] = []): Promise<PersonalAgentToolCatalog> {
+export async function personalAgentToolCatalog(caller: PersonalAgentCaller & { teamsMessagingEnabled?: boolean }, policy: PersonalAgentToolPolicy, agent: PersonalAgentAccess, operations: readonly McpToolOperation[] = []): Promise<PersonalAgentToolCatalog> {
   const organizationId = normalizeDenTypeId("organization", caller.organizationId)
   const memberId = normalizeDenTypeId("member", caller.memberId)
-  const [teams, organization, memberRulesEnabled, managedDeploymentsEnabled, gmailThreadRead, conversationMentions, cloudCodingOffered, harnessFeedbackOffered] = await Promise.all([
+  const [teams, organization, managedDeploymentsEnabled, gmailThreadRead, conversationMentions, cloudCodingOffered, harnessFeedbackOffered, supportTriageOffered, slackDmOffered] = await Promise.all([
     listTeamsForMember({ organizationId, memberId }),
     personalAgentOrganizationRules(organizationId, { fresh: true }),
-    organizationFeatureEnabled(organizationId, "toolPermissions"),
     organizationFeatureEnabled(organizationId, "managedDeployments"),
     organizationFeatureEnabled(organizationId, "gmailThreadRead"),
     organizationFeatureEnabled(organizationId, "conversationMentions"),
     personalAgentCloudCodingOffered(organizationId),
     harnessFeedbackReadAvailableForMember({ organizationId, memberId }),
+    supportTriageReadAvailableForMember({ organizationId, memberId }),
+    personalAgentSlackDmOffered(organizationId),
   ])
+  const memberRulesEnabled = env.features.deployment === "cloud"
   const computerOffered = true
   const teamIds = teams.map(({ id }) => id)
   const [connections, native, teamPolicies, memberPolicies, agentSkills] = await Promise.all([
@@ -95,7 +123,8 @@ export async function personalAgentToolCatalog(caller: PersonalAgentCaller, poli
   ])
   const callerPolicies = [...teamPolicies?.values() ?? [], ...memberPolicies?.values() ?? []]
   const logins = organization.sharedLogins ? await personalAgentSharedLogins(caller.organizationId, agent.agentId) : null
-  const available = filterPersonalAgents(filterGmailThreadRead(operations, gmailThreadRead), true)
+  const visibleOperations = filterTeamsMessaging(operations, caller.teamsMessagingEnabled)
+  const available = filterPersonalAgents(filterGmailThreadRead(visibleOperations, gmailThreadRead), true)
   const openWork = available.filter((operation) =>
     !isCredentialBoundNativeOperation(operation)
     && !personalAgentOperationAlwaysRefused(operation)
@@ -127,7 +156,9 @@ export async function personalAgentToolCatalog(caller: PersonalAgentCaller, poli
   const openWorkTools: ListedTool[] = [
     ...operationTools(openWork),
     ...(conversationMentions ? REMOTE_SESSION_AGENT_TOOLS.map(({ name, title }) => ({ name, title, write: false })) : []),
-    ...(harnessFeedbackOffered ? HARNESS_FEEDBACK_AGENT_TOOLS.map(({ name, title }) => ({ name, title, write: false })) : []),
+    ...(harnessFeedbackOffered ? HARNESS_FEEDBACK_AGENT_TOOLS.map(({ name, title, annotations }) => ({ name, title, write: !annotations.readOnlyHint })) : []),
+    ...(supportTriageOffered ? [...SUPPORT_TRIAGE_AGENT_TOOLS, ...TOOL_OUTCOME_AGENT_TOOLS].map(({ name, title }) => ({ name, title, write: false })) : []),
+    ...(slackDmOffered ? SLACK_DM_AGENT_TOOLS.map(({ name, title }) => ({ name, title, write: true })) : []),
   ]
   const catalog: PersonalAgentToolCatalog["connections"] = [
     builtIn(OPENWORK_CONNECTION_ID, OPENWORK_CONNECTION_NAME, openWorkTools),

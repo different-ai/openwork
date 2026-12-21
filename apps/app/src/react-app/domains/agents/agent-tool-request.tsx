@@ -11,7 +11,8 @@ import { AgentConnectionLogo } from "./agent-connection-logo";
 import { useAgentToolsQuery, useDecideAgentToolRequest } from "./use-agent-permissions";
 
 export function isVisibleAgentRequest(agent: PersonalAgentDetail, request: PersonalAgentRequest): boolean {
-  if (request.kind !== "tool" || request.status !== "pending" || !request.connectionId || !request.toolName) return true;
+  if (request.kind !== "tool" || request.status !== "pending" || !request.connectionId) return true;
+  if (!request.toolName) return !(request.connectorAccess && agent.revision.toolPolicy.connections[request.connectionId] === "allow");
   return agent.revision.toolPolicy.tools[request.connectionId]?.[request.toolName] !== "block";
 }
 
@@ -58,10 +59,12 @@ export function AgentToolDecision({ runtime, agent, request, onAllowed, onDecide
       details={onChooseTools && (request.toolName || !connectorAccess || agent.role !== "owner") ? { label: t("agents.ask_view_permissions"), run: onChooseTools } : undefined}
       decisions={request.canDecide.filter((choice) => choice !== "approve" && choice !== "turn_on")}
       turnOn={connectorAccess && request.canDecide.includes("turn_on") ? {
-        label: t(agent.role === "manager" ? "agents.connector_ask_request_on" : "agents.connector_ask_turn_on", { connection }),
+        label: agent.role === "manager" ? t("agents.connector_ask_request_on", { connection })
+          : computer ? t("agents.computer_ask_turn_on") : t("agents.connector_ask_turn_on", { connection }),
         run: () => decision.mutate("turn_on"),
+        primary: computer,
       } : undefined}
-      chooseTools={connectorAccess && !request.toolName && agent.role === "owner" && onChooseTools
+      chooseTools={connectorAccess && !computer && !request.toolName && agent.role === "owner" && onChooseTools
         ? { label: t("agents.connector_ask_choose_tools"), run: onChooseTools } : undefined}
       busy={decision.isPending} onDecide={(choice) => decision.mutate(choice)}>
       {decision.isError && <p role="alert" className="mt-2 text-xs text-dls-secondary">{t("agents.connector_ask_decision_failed")}</p>}

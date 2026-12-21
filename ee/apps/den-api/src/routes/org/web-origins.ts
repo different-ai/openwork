@@ -92,6 +92,7 @@ export function registerOrgWebOriginRoutes<T extends { Variables: OrgRouteVariab
   app.get(
     "/v1/org/web-origins",
     describeRoute({
+      "x-mcp": true,
       tags: ["Organizations"],
       summary: "List approved web origins",
       description: "Lists the exact HTTPS origins this organization approved for web sign-in handoff and browser access to the Den API.",
@@ -116,6 +117,7 @@ export function registerOrgWebOriginRoutes<T extends { Variables: OrgRouteVariab
   app.post(
     "/v1/org/web-origins",
     describeRoute({
+      "x-mcp": true,
       tags: ["Organizations"],
       summary: "Approve a web origin",
       description: "Approves one exact HTTPS origin (scheme, host, and optional port) for this organization. Approved origins can receive web sign-in handoffs for this organization and make credentialed browser requests to the Den API. A member confirms each handoff, and the origin receives a session that works in this organization only.",
@@ -162,6 +164,7 @@ export function registerOrgWebOriginRoutes<T extends { Variables: OrgRouteVariab
   app.delete(
     "/v1/org/web-origins/:webOriginId",
     describeRoute({
+      "x-mcp": true,
       tags: ["Organizations"],
       summary: "Remove an approved web origin",
       description: "Removes one approved web origin from this organization. New web sign-in handoffs stop immediately; browser access stops within about 30 seconds on every Den API replica.",

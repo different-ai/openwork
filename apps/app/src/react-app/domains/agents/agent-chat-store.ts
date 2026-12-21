@@ -1,3 +1,5 @@
+import type { ArtifactItem } from "@openwork/artifacts";
+import type { RemoteDesktopTask, RemoteDesktopView } from "@openwork/remote-desktop";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 
@@ -23,20 +25,42 @@ type StoredAgentChat = Omit<AgentChat, "denBaseUrl" | "principal"> & Partial<Pic
 
 export type AgentChatProgress = Partial<Pick<AgentChat, "agentId" | "agentName" | "proposalId" | "routineId" | "routineName" | "firstRunId" | "chatLinkPending">>;
 
-export type AgentPanelView = "overview" | "settings" | "memory";
+export type AgentPanelView = "overview" | "settings" | "memory" | "activity";
+
+export type AgentSettingsScope = "all" | "connectors" | "skills";
+
+export type AgentSideView =
+  | { kind: "artifact"; file: ArtifactItem }
+  | { kind: "desktop"; view: RemoteDesktopView; task?: RemoteDesktopTask };
+
+export type AgentSideState = {
+  opened: AgentSideView | null;
+  control: boolean;
+  held: boolean;
+};
+
+export const EMPTY_AGENT_SIDE: AgentSideState = { opened: null, control: false, held: false };
 
 type AgentChatStore = {
   chats: Record<string, StoredAgentChat>;
-  panel: { chatKey: string; view: AgentPanelView } | null;
+  order: Record<string, string[]>;
+  panel: { chatKey: string; view: AgentPanelView; scope?: AgentSettingsScope } | null;
+  sides: Record<string, AgentSideState>;
+  setSide: (chatKey: string, change: Partial<AgentSideState> | ((current: AgentSideState) => Partial<AgentSideState>)) => void;
   open: (chat: AgentScope & Pick<AgentChat, "workspaceId" | "sessionId"> & AgentChatProgress) => void;
   save: (scope: AgentScope, sessionId: string, progress: AgentChatProgress) => void;
   markAsked: (scope: AgentScope, sessionId: string) => void;
   forget: (scope: AgentScope, sessionId: string) => void;
-  setPanel: (chatKey: string | null, view?: AgentPanelView) => void;
+  setPanel: (chatKey: string | null, view?: AgentPanelView, scope?: AgentSettingsScope) => void;
+  reorder: (scope: AgentScope, keys: string[]) => void;
 };
 
 export function agentChatKey(scope: AgentScope, sessionId: string): string {
   return JSON.stringify([scope.denBaseUrl, scope.organizationId, scope.principal, sessionId]);
+}
+
+export function agentOrderKey(scope: AgentScope): string {
+  return JSON.stringify([scope.denBaseUrl, scope.organizationId, scope.principal]);
 }
 
 function chatInScope(chat: StoredAgentChat, scope: AgentScope): chat is AgentChat {
@@ -50,7 +74,16 @@ export function agentChatsInScope(chats: Record<string, StoredAgentChat>, scope:
 
 export const useAgentChatStore = create<AgentChatStore>()(persist((set) => ({
   chats: {},
+  order: {},
   panel: null,
+  sides: {},
+  setSide: (chatKey, change) => set((state) => {
+    const current = state.sides[chatKey] ?? EMPTY_AGENT_SIDE;
+    const patch = typeof change === "function" ? change(current) : change;
+    const next = { ...current, ...patch };
+    const same = next.opened === current.opened && next.control === current.control && next.held === current.held;
+    return same ? state : { sides: { ...state.sides, [chatKey]: next } };
+  }),
   open: (chat) => set((state) => {
     const key = agentChatKey(chat, chat.sessionId);
     const existing = agentChatFor(state.chats, chat, chat.sessionId) ?? {
@@ -78,12 +111,21 @@ export const useAgentChatStore = create<AgentChatStore>()(persist((set) => ({
     const { [key]: _removed, ...chats } = state.chats;
     return { chats, panel: state.panel?.chatKey === key ? null : state.panel };
   }),
-  setPanel: (chatKey, view = "overview") => set({ panel: chatKey === null ? null : { chatKey, view } }),
+  setPanel: (chatKey, view = "overview", scope) => set({ panel: chatKey === null ? null : { chatKey, view, scope } }),
+  reorder: (scope, keys) => set((state) => ({ order: { ...state.order, [agentOrderKey(scope)]: keys } })),
 }), {
   name: PERSISTED_AGENT_CHAT_STORE_KEY,
   storage: createJSONStorage(() => localStorage),
-  partialize: (state) => ({ chats: state.chats }),
+  partialize: (state) => ({ chats: state.chats, order: state.order }),
 }));
+
+export function takeBackDesktop(chatKey: string): boolean {
+  const store = useAgentChatStore.getState();
+  const side = store.sides[chatKey];
+  if (!side?.control && !side?.held) return false;
+  store.setSide(chatKey, { control: false, held: false });
+  return true;
+}
 
 export function isStandingChat(chat: Pick<AgentChat, "agentId" | "routineId" | "proposalId">): boolean {
   return chat.agentId !== null && (chat.routineId !== null || chat.proposalId === null);

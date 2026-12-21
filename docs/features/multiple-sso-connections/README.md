@@ -2,7 +2,7 @@
 
 - Retired rollout key: `multipleSsoConnections`
 - Deployments: cloud and self-hosted; generally available (no flag)
-- Owner: `OmarMcAdam`
+- Owner: team@openworklabs.com
 
 ## What changes
 

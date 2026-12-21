@@ -1,5 +1,6 @@
 "use client";
 
+import { dashboardLocation } from "../../_lib/dashboard-host";
 import { useEffect, useState } from "react";
 import { SsoSessionRequiredError } from "../../_lib/den-flow";
 import { readOrganizationSsoPolicy } from "@openwork-ee/den-sso";
@@ -69,7 +70,7 @@ export function SsoRequirementSection() {
     } catch (nextError) {
       setError(nextError instanceof Error ? nextError.message : "Could not update SSO settings.");
       if (nextError instanceof SsoSessionRequiredError) {
-        setSsoRecoveryPath(`${nextError.signInPath}?callbackURL=${encodeURIComponent(window.location.href)}`);
+        setSsoRecoveryPath(`${nextError.signInPath}?callbackURL=${encodeURIComponent(dashboardLocation().href)}`);
       }
     }
   }
@@ -78,7 +79,7 @@ export function SsoRequirementSection() {
     <form className="mb-6" onSubmit={handleSave} data-testid="sso-requirement-section">
       <DenCard size="spacious" className="grid gap-6">
         <div className="grid gap-2">
-          <p className="text-[12px] font-semibold uppercase tracking-[0.16em] text-gray-400">
+          <p className="text-[12px] font-semibold uppercase tracking-[0.16em] text-[color:var(--dls-text-secondary)]">
             Authentication
           </p>
           <h2 className="text-[24px] font-semibold tracking-[-0.04em] text-gray-900">

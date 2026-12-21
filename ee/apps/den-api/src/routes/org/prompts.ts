@@ -76,6 +76,7 @@ export function registerOrgPromptRoutes<T extends { Variables: OrgRouteVariables
   app.get(
     "/v1/org/prompts",
     describeRoute({
+      "x-mcp": true,
       tags: ["Organizations"],
       summary: "Get prompts",
       description:
@@ -98,6 +99,7 @@ export function registerOrgPromptRoutes<T extends { Variables: OrgRouteVariables
   app.put(
     "/v1/org/prompts/everyone",
     describeRoute({
+      "x-mcp": true,
       tags: ["Organizations"],
       summary: "Set the prompt for everyone",
       description:
@@ -113,6 +115,7 @@ export function registerOrgPromptRoutes<T extends { Variables: OrgRouteVariables
   app.delete(
     "/v1/org/prompts/everyone",
     describeRoute({
+      "x-mcp": true,
       tags: ["Organizations"],
       summary: "Remove the prompt for everyone",
       description:
@@ -127,6 +130,7 @@ export function registerOrgPromptRoutes<T extends { Variables: OrgRouteVariables
   app.put(
     "/v1/org/prompts/teams/:teamId",
     describeRoute({
+      "x-mcp": true,
       tags: ["Organizations"],
       summary: "Set a team's prompt",
       description:
@@ -143,6 +147,7 @@ export function registerOrgPromptRoutes<T extends { Variables: OrgRouteVariables
   app.delete(
     "/v1/org/prompts/teams/:teamId",
     describeRoute({
+      "x-mcp": true,
       tags: ["Organizations"],
       summary: "Remove a team's prompt",
       description:

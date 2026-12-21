@@ -171,11 +171,13 @@ export const idTypesMapNameToPrefix = {
   personalAgentAudience: "pgu",
   personalAgentSharedLogin: "pgl",
   personalAgentSlackChannel: "pgk",
+  recordPermission: "rcp",
   managedOpencodeConfig: "moc",
   managedOpencodeConfigAssignment: "moa",
   managedOpencodeConfigDelivery: "mod",
   listener: "lsn",
   listenerDelivery: "lsd",
+  memberNotification: "ntf",
   toolPermissionRule: "tpr",
   toolApproval: "tpa",
   cloudCodingInstallation: "cdi",
@@ -188,6 +190,7 @@ export const idTypesMapNameToPrefix = {
   orgSecret: "sec",
   orgSecretGrant: "secg",
   orgSecretRule: "secr",
+  orgSecretUse: "secu",
 } as const
 
 export const denTypeIdPrefixes = idTypesMapNameToPrefix

@@ -335,6 +335,13 @@ export async function listMemberRemoteDevices(actor: RemoteDeviceActor, options:
   return (await listMemberRemoteDeviceRows(actor, options)).map(({ device }) => device)
 }
 
+export async function listOwnedChatVms(actor: RemoteDeviceActor) {
+  return db.$primary.select().from(RemoteDeviceTable).where(and(
+    visibleTo(actor), eq(RemoteDeviceTable.ownerMemberId, actor.memberId),
+    eq(RemoteDeviceTable.kind, "vm"), eq(RemoteDeviceTable.source, "manual"), eq(RemoteDeviceTable.platform, "linux"),
+  )).limit(500)
+}
+
 export async function listMemberRemoteDeviceRows(actor: RemoteDeviceActor, options: { canManageShared: boolean; computersEnabled?: boolean; now?: Date }) {
   const now = options.now ?? new Date()
   await syncDesktopsFromRunners({ organizationId: actor.organizationId, memberId: actor.memberId }, now)

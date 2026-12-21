@@ -123,9 +123,9 @@ export function lineCount(text: string): number {
   return text ? text.split(/\r\n|\r|\n/).length : 0;
 }
 
-export function pastedTextBadge(lines: number): ComposerBadge {
+export function pastedTextBadge(lines: number, links = 0): ComposerBadge {
   return {
-    kind: "pasted", label: "Pasted text", meta: `${lines} line${lines === 1 ? "" : "s"}`,
+    kind: "pasted", label: "Pasted text", meta: `${lines} line${lines === 1 ? "" : "s"}${links ? ` · ${links} link${links === 1 ? "" : "s"}` : ""}`,
     title: "Pasted text", tone: "gray", slot: { icon: "lines" }, disclosure: true,
   };
 }
@@ -231,11 +231,28 @@ export function renderComposerBadgeDom(dom: HTMLElement, badge: ComposerBadge, d
   if (disclosure) dom.append(disclosure);
 }
 
-export function renderAttachmentFileChipDom(dom: HTMLElement, input: { filename: string; mime: string; bytes?: number }) {
+function shortenMiddle(value: string, limit: number) {
+  const characters = Array.from(value);
+  if (characters.length <= limit) return value;
+  const tail = Math.ceil((limit - 1) * 0.6);
+  return `${characters.slice(0, limit - 1 - tail).join("")}…${characters.slice(-tail).join("")}`;
+}
+
+export function shortenAttachmentPath(path: string, limit = 30) {
+  if (path.length <= limit) return path;
+  const [root, ...rest] = path.split("/");
+  if (rest.length < 2) return shortenMiddle(path, limit);
+  let kept = 1;
+  while (kept < rest.length - 1 && `${root}/…/${rest.slice(-kept - 1).join("/")}`.length <= limit) kept += 1;
+  return shortenMiddle(`${root}/…/${rest.slice(-kept).join("/")}`, limit);
+}
+
+export function renderAttachmentFileChipDom(dom: HTMLElement, input: { filename: string; mime: string; bytes?: number; path?: string }) {
   dom.className = ATTACHMENT_CHIP_CLASS;
   const icon = span(ATTACHMENT_CHIP_ICON_CLASS);
   icon.append(createChipIconDom(attachmentChipIcon(input.filename, input.mime), "size-4"));
   const text = span("min-w-0");
-  text.append(span(ATTACHMENT_CHIP_NAME_CLASS, input.filename), span(ATTACHMENT_CHIP_META_CLASS, attachmentChipMeta(input)));
+  const name = input.path ? shortenAttachmentPath(input.path) : input.filename;
+  text.append(span(ATTACHMENT_CHIP_NAME_CLASS, name), span(ATTACHMENT_CHIP_META_CLASS, attachmentChipMeta(input)));
   dom.replaceChildren(icon, text);
 }

@@ -47,7 +47,7 @@ organization's row) or with the admin MCP tools `den_list_features`,
 Every change made in `/admin` or by those tools (on, off, reset, kill switch,
 restore) is appended to the `feature_change` table with who made it and when.
 `/admin` shows the latest one on each row, e.g. "Last change: On for this
-organization by Omar McAdam · 26 Oct 2026, 14:03". Deploy-time operator locks
+organization by Dana Reyes · 26 Oct 2026, 14:03". Deploy-time operator locks
 (`DEN_FEATURE_*`) are not changes and are not recorded.
 
 Member overrides are scoped to a membership, never a user globally. Pass `{ userId }` for caller-specific checks; organization-owned background policy without a person intentionally uses only organization state. The member editor supports true/false and null to restore inheritance.
@@ -204,7 +204,5 @@ Evals turn features on per organization through the admin API:
 Name the feature and its deployments under "How is this implemented?", e.g.
 "Behind `newThing` (cloud and self-hosted, off), safe to kill: falls back to
 the old flow." Link its internal doc. Run `pnpm features:check` before
-pushing: it fails when a feature has no author, when a new feature has no
-`docs`, or when the doc or an image it shows does not exist. Features declared
-before docs were required are listed in `FEATURES_WITHOUT_DOCS` in
-`scripts/features-sync.mjs`; when you add docs for one, remove it there.
+pushing: it fails when a feature has no author or `docs`, or when the doc or
+an image it shows does not exist.

@@ -4,30 +4,41 @@ import * as approvals from "./commands/approvals.ts"
 import * as artifacts from "./commands/artifacts.ts"
 import * as agents from "./commands/agents.ts"
 import * as audit from "./commands/audit.ts"
+import * as automations from "./commands/automations.ts"
 import * as auth from "./commands/auth.ts"
 import * as computers from "./commands/computers.ts"
 import * as config from "./commands/config.ts"
 import * as opencodeConfig from "./commands/opencode-config.ts"
 import * as listeners from "./commands/listeners.ts"
+import * as notify from "./commands/notify.ts"
 import * as secrets from "./commands/secrets.ts"
 import * as connectors from "./commands/connectors.ts"
 import * as invitations from "./commands/invitations.ts"
 import * as limits from "./commands/limits.ts"
 import * as members from "./commands/members.ts"
+import * as modelPreferences from "./commands/model-preferences.ts"
 import * as models from "./commands/models.ts"
 import * as org from "./commands/org.ts"
+import * as permission from "./commands/permission.ts"
+import * as sandboxLink from "./commands/sandbox-link.ts"
 import * as teams from "./commands/teams.ts"
+import * as workbot from "./commands/workbot.ts"
 import type { Context, Flags } from "./context.ts"
 import { AUDIENCE_USAGE } from "./directory.ts"
 import { CliError, processIo, type Io } from "./io.ts"
 
 export const VERSION = "0.1.0"
 
-type Command = { usage: string; summary: string; run(context: Context): Promise<void> }
+type CommandFlags = Flags & sandboxLink.SandboxLinkFlags & { strict: boolean; inherit: boolean; allowBlocked: boolean }
+type Command = { usage: string; summary: string; run(context: Context & { flags: CommandFlags }): Promise<void | number> }
+
+const NOTIFY_OPTIONS = "[--title <text>] [--link <https-url>] [--urgent] [--via auto|desktop,slack,email] [--key <name>]"
+const SANDBOX_LINK_OPTIONS = "[--port-mode native|gateway] [--server-version <40-hex-characters>] [--prompt-key | --file <path>]"
+const TEAM_AUDIENCE = "(--everyone | --teams <ids-or-names>)"
 
 const COMMANDS: Record<string, Record<string, Command>> = {
   auth: {
-    login: { usage: "auth login [--profile <name>] [--base-url <url>] [--force]", summary: "Sign in from the browser with a one-time code", run: auth.login },
+    login: { usage: "auth login [--profile <name>] [--base-url <url>] [--force] [--start | --poll <device-code> [--wait <seconds>]]", summary: "Sign in from the browser with a one-time code; --start and --poll split it into two steps for scripts and agents", run: auth.login },
     logout: { usage: "auth logout [--profile <name>]", summary: "Sign out and delete the saved sign-in", run: auth.logout },
     whoami: { usage: "auth whoami", summary: "Show who is signed in, and to which organization", run: auth.whoami },
     list: { usage: "auth list", summary: "List saved profiles", run: auth.list },
@@ -40,7 +51,7 @@ const COMMANDS: Record<string, Record<string, Command>> = {
   },
   members: {
     list: { usage: "members list", summary: "List the organization's members", run: members.list },
-    add: { usage: "members add <email>... [--file <csv>] [--role <role>] [--team <id-or-name>]", summary: "Invite many people at once, from a list or a CSV file", run: members.add },
+    add: { usage: "members add <email>... [--file <csv>] [--role <role>] [--team <id-or-name>] [--create-team]", summary: "Invite many people at once, from a list or a CSV file", run: members.add },
     "set-role": { usage: "members set-role <id-or-email> --role <role>", summary: "Change a member's role", run: members.setRole },
     remove: { usage: "members remove <id-or-email> [--force]", summary: "Remove a member from the organization", run: members.remove },
   },
@@ -61,7 +72,8 @@ const COMMANDS: Record<string, Record<string, Command>> = {
     presets: { usage: "connectors presets", summary: "List the services OpenWork can add by name", run: connectors.presets },
     add: { usage: `connectors add <name> [--url <url>] [--auth oauth|apikey|none] [--name <label>] [--credentials personal|shared] ${AUDIENCE_USAGE}`, summary: "Add a connector for everyone, teams or people", run: connectors.add },
     access: { usage: `connectors access <id-or-name> ${AUDIENCE_USAGE}`, summary: "Replace who can use a connector", run: connectors.access },
-    tools: { usage: "connectors tools <id-or-name> [--teams <ids-or-names>] [--members <emails>] [--allow <tools>] [--block <tools>] [--ask <tools>] [--reset]", summary: "List a connector's tools, or set per-team or per-person tool subsets", run: connectors.tools },
+    tools: { usage: "connectors tools <id-or-name> [--everyone] [--teams <ids-or-names>] [--members <emails>] [--allow <tools>] [--block <tools>] [--ask <tools>] [--reset]", summary: "List a connector's tools, or set tool rules for everyone, teams or people", run: connectors.tools },
+    "written-rules": { usage: "connectors written-rules [--set <text> | --file <path> | --clear]", summary: "Show or replace the organization's written tool rules: plain-language guidance for every chat and agent", run: connectors.writtenRules },
     "read-only": { usage: "connectors read-only <id-or-name> [--teams <ids-or-names>] [--members <emails>]", summary: "Turn off every tool that can change something, for everyone or chosen teams/people", run: connectors.readOnly },
     "read-write": { usage: "connectors read-write <id-or-name> [--teams <ids-or-names>] [--members <emails>]", summary: "Allow every tool again, or clear per-team/per-person restrictions", run: connectors.readWrite },
   },
@@ -69,6 +81,14 @@ const COMMANDS: Record<string, Record<string, Command>> = {
     list: { usage: "models list", summary: "List who is allowed which models", run: models.list },
     allow: { usage: `models allow <model> [--provider <id-or-name>] [--credential-set <id-or-name>] ${AUDIENCE_USAGE}`, summary: "Allow a model for everyone, teams or people", run: models.allow },
     revoke: { usage: "models revoke <grant-id> [--force]", summary: "Take back one grant from `models list`", run: models.revoke },
+    default: { usage: `models default [<models...>] --for <experience> ${TEAM_AUDIENCE} [--inherit] [--dry-run] [--strict] [--allow-blocked]`, summary: "Preview or set an ordered model list for workbot, slack, desktop, agent-chat or routine; use --inherit instead of models to reset it", run: modelPreferences.setDefault },
+    explain: { usage: "models explain <email-or-id> [--for <experience>]", summary: "Show which models a member gets and why", run: modelPreferences.explain },
+    validate: { usage: "models validate [--for <experience>]", summary: "Check the organization's model defaults for blocked or unverified members", run: modelPreferences.validate },
+  },
+  workbot: {
+    list: { usage: "workbot list", summary: "Show the Workbot switch, which also governs Your agent, and its team overrides", run: workbot.list },
+    enable: { usage: `workbot enable ${TEAM_AUDIENCE} [--dry-run]`, summary: "Turn Workbot on by default or for named teams", run: workbot.enable },
+    disable: { usage: `workbot disable ${TEAM_AUDIENCE} [--dry-run]`, summary: "Turn Workbot off by default or for named teams", run: workbot.disable },
   },
   limits: {
     list: { usage: "limits list", summary: "List spending limits and who they apply to", run: limits.list },
@@ -85,6 +105,7 @@ const COMMANDS: Record<string, Record<string, Command>> = {
     schedule: { usage: "agents schedule <id-or-name> <routine-name> --instructions <text> (--event-only | --at <HH:MM> [--on <days>] [--timezone <zone>])", summary: "Give an agent a routine that runs on a schedule", run: agents.schedule },
     routines: { usage: "agents routines <id-or-name>", summary: "List an agent's routines", run: agents.routines },
     run: { usage: "agents run <id-or-name> [--routine <id-or-name>]", summary: "Run an agent's routine now", run: agents.run },
+    secrets: { usage: "agents secrets add|remove|list <id-or-name> [<secret-name>]", summary: "Give an agent a secret to use on its own, take it away, or list what it has. The agent never sees the value", run: secrets.forAgent },
     budget: { usage: "agents budget <id-or-name> <usd-per-month|none>", summary: "Cap what an agent may spend each month", run: agents.setBudget },
     limit: { usage: "agents limit [<agents-per-member>|none]", summary: "Show or set how many agents each member may have", run: agents.limit },
     pause: { usage: "agents pause <id-or-name>", summary: "Stop an agent's routines from starting new runs", run: agents.pause },
@@ -94,6 +115,21 @@ const COMMANDS: Record<string, Record<string, Command>> = {
     "slack list": { usage: "agents slack list <id-or-name>", summary: "List the Slack channels an agent is in", run: agents.slackList },
     "slack add": { usage: "agents slack add <id-or-name> --channel <#channel-or-id> [--as <name>]", summary: "Put an agent in a Slack channel (invite the bot there first: /invite @openwork)", run: agents.slackAdd },
     "slack remove": { usage: "agents slack remove <id-or-name> --channel <#channel-or-id> [--force]", summary: "Take an agent out of a Slack channel", run: agents.slackRemove },
+  },
+  permission: {
+    grant: { usage: "permission grant <record> <who> --write [--ask-first] [--once|--until <date>]", summary: "Agent record permissions: Skip approval for a specific change to the agent's own record, or require approval with --ask-first even when the tool is allowed", run: permission.grant },
+    revoke: { usage: "permission revoke <record> <who> [--write]", summary: "Agent record permissions: Take away a permission on an agent's own record", run: permission.revoke },
+    list: { usage: "permission list --on <record> | --for <who>", summary: "Agent record permissions: List them by record or by agent, not tool rules (agents connectors tools) or Agent permissions (opencode-config)", run: permission.list },
+    reset: { usage: "permission reset <agent>", summary: "Agent record permissions: Replace an agent's record permissions with its starter permissions", run: permission.reset },
+  },
+  automations: {
+    list: { usage: "automations list [--all]", summary: "List your Cloud Automations, or with --all include archived ones", run: automations.list },
+    get: { usage: "automations get <id-or-name>", summary: "Show a Cloud Automation, its schedule and its latest run", run: automations.get },
+    create: { usage: "automations create <name> (--instructions <text> | --instructions-file <file>) (--at <HH:MM> [--on <days>] | --every <hours> | --once <date-time>) [--timezone <zone>] [--model <model-id> --provider <provider-id>]", summary: "Create a Cloud Automation that runs on a schedule as you", run: automations.create },
+    run: { usage: "automations run <id-or-name>", summary: "Run a Cloud Automation now", run: automations.run },
+    pause: { usage: "automations pause <id-or-name>", summary: "Stop a Cloud Automation's schedule; it can still be run by hand", run: automations.pause },
+    resume: { usage: "automations resume <id-or-name>", summary: "Start a paused Cloud Automation's schedule again", run: automations.resume },
+    delete: { usage: "automations delete <id-or-name> [--force]", summary: "Archive a Cloud Automation; its run history is kept", run: automations.remove },
   },
   approvals: {
     list: { usage: "approvals list [--pending] [--agent <id-or-name>]", summary: "List your Cloud coding push approvals, or filter to pending or one agent", run: approvals.list },
@@ -111,6 +147,12 @@ const COMMANDS: Record<string, Record<string, Command>> = {
     stop: { usage: "computers stop <id-or-name-or-owner> [--force]", summary: "Stop a running cloud computer; it starts again when it is needed", run: computers.stop },
     disconnect: { usage: "computers disconnect <id> [--force]", summary: "Disconnect a member's desktop and sign it out", run: computers.disconnect },
     remove: { usage: "computers remove <id> [--force]", summary: "Take a disconnected computer off the list", run: computers.remove },
+  },
+  "sandbox-link": {
+    show: { usage: "sandbox-link show", summary: "Show where the organization runs sandboxes without showing the key", run: sandboxLink.show },
+    set: { usage: `sandbox-link set --url <https-url> --project <project> --template <name> ${SANDBOX_LINK_OPTIONS}`, summary: "Save the organization's sandbox link. Type the key with --prompt-key, read it with --file, or pipe it in", run: sandboxLink.set },
+    test: { usage: `sandbox-link test [--url <https-url>] [--project <project>] [--template <name>] ${SANDBOX_LINK_OPTIONS}`, summary: "Test the organization's own sandbox link or try new settings without saving them", run: sandboxLink.test },
+    remove: { usage: "sandbox-link remove [--force]", summary: "Remove the organization's own sandbox link and its saved key", run: sandboxLink.remove },
   },
   "api-keys": {
     list: { usage: "api-keys list", summary: "List the organization's API keys", run: apiKeys.list },
@@ -146,6 +188,12 @@ const COMMANDS: Record<string, Record<string, Command>> = {
     unassign: { usage: `policies unassign ${AUDIENCE_USAGE} [--force]`, summary: "Take the managed config away; those people go back to Agent permissions", run: opencodeConfig.unassign },
     remove: { usage: "policies remove <name> [--force]", summary: "Delete a config that is assigned to nobody", run: opencodeConfig.remove }
   },
+  notify: {
+    me: { usage: `notify me <message> ${NOTIFY_OPTIONS}`, summary: "Send yourself a notification: your OpenWork list, and with --urgent or --via a desktop banner, Slack DM or email", run: notify.me },
+    everyone: { usage: `notify everyone <message> ${NOTIFY_OPTIONS} [--force]`, summary: "Send a notification to everyone in the organization, including you", run: notify.everyone },
+    member: { usage: `notify member <email-or-id>[,<email-or-id>...] <message> ${NOTIFY_OPTIONS}`, summary: "Send a notification to members by email address or ID", run: notify.member },
+    list: { usage: "notify list", summary: "List your recent notifications and where each was delivered", run: notify.list },
+  },
   listeners: {
     create: { usage: "listeners create <name> --on webhook:<stripe|github|custom>/<event> --run agent:<id-or-name>|automation:<id> [--filter <condition>]", summary: "Run one of your agents or Cloud Automations once for each signed event a service sends", run: listeners.create },
     list: { usage: "listeners list", summary: "List your listeners, what each waits for and what it runs", run: listeners.list },
@@ -155,15 +203,18 @@ const COMMANDS: Record<string, Record<string, Command>> = {
     remove: { usage: "listeners remove <id-or-name> [--force]", summary: "Remove a listener; its address stops accepting events", run: listeners.remove },
   },
   secrets: {
-    list: { usage: "secrets list", summary: "List write-only organization secrets, their locked targets and blind-use access", run: secrets.list },
-    show: { usage: "secrets show <id-or-name>", summary: "Show a secret's locked type, target, boundary, blind-use principals and rules", run: secrets.show },
-    add: { usage: `secrets add <name> --type <mcp-header|http-header|ssh-key|cli-env> --file <path> [--connector <id-or-name>] [--host <hostname>] [--command <binary>] [--boundary <cloud-only|desktop-allowed>] [--header <name>] [--prefix <text>] [--env-var <NAME>] [--rule <allow|ask|block>] [--everyone | --teams <ids-or-names> | --members <emails> | --agent <id-or-name>]`, summary: "Store a write-only secret locked to a type, target and execution boundary", run: secrets.add },
-    rotate: { usage: "secrets rotate <id-or-name> --file <path>", summary: "Replace a secret's stored value without changing its locked target", run: secrets.rotate },
-    remove: { usage: "secrets remove <id-or-name> [--force]", summary: "Delete a secret and all of its blind-use permissions", run: secrets.remove },
-    allow: { usage: `secrets allow <id-or-name> ${AUDIENCE_USAGE} | secrets allow <id-or-name> --agent <id-or-name>`, summary: "Allow blind use of a secret without letting anyone view or download it", run: secrets.allow },
-    revoke: { usage: `secrets revoke <id-or-name> ${AUDIENCE_USAGE} [--force] | secrets revoke <id-or-name> --agent <id-or-name> [--force]`, summary: "End blind use of a secret for everyone, teams, people or an agent", run: secrets.revoke },
-    rules: { usage: "secrets rules <id-or-name> (--rule <allow|ask|block> | --reset) (--everyone | --team <id-or-name> | --members <email> | --agent <id-or-name>)", summary: "Set or clear an Allow, Ask or Block rule on a secret", run: secrets.rules },
-    "sign-ssh": { usage: "secrets sign-ssh <id-or-name> --host <hostname> --challenge <base64> [--agent <id-or-name>] [--approval <once|always>]", summary: "Sign one SSH challenge in Cloud without downloading the private key", run: secrets.signSsh },
+    list: { usage: "secrets list", summary: "List the organization's secrets: what each is for, who can use it and when it was last used", run: secrets.list },
+    show: { usage: "secrets show <id-or-name>", summary: "Show one secret: what it is for, who can use it, its approval rules and recent activity", run: secrets.show },
+    set: { usage: `secrets set <name> (--api <host> [--header <name>] [--prefix <text>] | --login <host> --username <name> | --program <binary> --env <NAME>) [--file <path>] [--rule <always|ask|never>] [--everyone | --teams <ids-or-names> | --members <emails> | --agent <id-or-name>]`, summary: "Store an API key, a website login or a program's key, or replace the value of one you have. You type or pipe the value; it is never shown again", run: secrets.set },
+    remove: { usage: "secrets remove <id-or-name> [--force]", summary: "Delete a secret and everyone's access to it", run: secrets.remove },
+    allow: { usage: `secrets allow <id-or-name> ${AUDIENCE_USAGE} | secrets allow <id-or-name> --agent <id-or-name>`, summary: "Let everyone, teams, people or an agent use a secret without seeing it", run: secrets.allow },
+    revoke: { usage: `secrets revoke <id-or-name> ${AUDIENCE_USAGE} [--force] | secrets revoke <id-or-name> --agent <id-or-name> [--force]`, summary: "Stop everyone, teams, people or an agent from using a secret", run: secrets.revoke },
+    rules: { usage: "secrets rules <id-or-name> (--rule <always|ask|never> | --reset) (--everyone | --team <id-or-name> | --members <email> | --agent <id-or-name>)", summary: "Decide for the organization whether a secret is used always, after asking, or never", run: secrets.rules },
+    activity: { usage: "secrets activity [<id-or-name>] [--members <email>] [--mine] [--limit <n>]", summary: "See who used which secret, for what, and how it ended", run: secrets.activity },
+    mine: { usage: "secrets mine", summary: "List the secrets shared with you and when you are asked before one is used", run: secrets.mine },
+    "my-rule": { usage: "secrets my-rule <name> (--rule <always|ask|never> | --reset)", summary: "Choose for yourself whether a secret is used always, after asking, or never", run: secrets.myRule },
+    request: { usage: 'secrets request <name> <METHOD> <https-url> [--data <text> | --file <path>] [--header "Name: value"]', summary: "Send a request with an API key that stays in OpenWork Cloud; the response is shown with the key replaced", run: secrets.request },
+    run: { usage: "secrets run <name> -- <command> [arguments]", summary: "Run a command with a command-line secret in its environment; its output is shown with the value replaced", run: secrets.run },
   },
   config: {
     areas: { usage: "config areas", summary: "List the configuration areas you can export or import", run: config.areas },
@@ -196,7 +247,7 @@ const ENVIRONMENT = [
 ]
 
 function withoutOptions(usage: string): string {
-  return usage.split(/ \[?--/)[0] ?? usage
+  return usage.split(/ (?:\[|\()?--/)[0] ?? usage
 }
 
 function commandLines(resources: string[], complete: boolean): string[] {
@@ -229,7 +280,8 @@ const TEXT_OPTIONS = [
   "type", "scopes", "from", "to", "action", "actor", "outcome", "limit", "cursor", "format",
   "teams", "file", "brief", "brief-file", "connectors", "budget", "per", "instructions", "at", "on", "timezone", "provider",
   "credential-set", "credentials", "url", "auth", "routine", "size", "agent", "channel", "as", "allow", "block", "ask", "storage", "input", "workflow", "run", "filter",
-  "host", "connector", "command", "boundary", "header", "prefix", "env-var", "rule", "challenge", "approval",
+  "header", "prefix", "rule", "api", "login", "program", "env", "username", "data", "link", "via", "key",
+  "poll", "wait", "set", "instructions-file", "every", "model", "until", "for", "project", "template", "port-mode", "server-version",
 ] as const
 const OPTIONS_EVERY_COMMAND_TAKES = new Set(["json", "profile", "org", "dry-run", "force", "help", "version"])
 
@@ -241,25 +293,38 @@ function refuseOptionsTheCommandDoesNotTake(command: Command, given: string[]): 
 
 function parse(argv: string[]) {
   try {
-    return parseArgs({
-      args: argv,
-      allowPositionals: true,
-      options: {
-        json: { type: "boolean" },
-        force: { type: "boolean" },
-        "dry-run": { type: "boolean" },
-        "event-only": { type: "boolean" },
-        help: { type: "boolean", short: "h" },
-        version: { type: "boolean", short: "v" },
-        everyone: { type: "boolean" },
-        all: { type: "boolean" },
-        reset: { type: "boolean" },
-        lock: { type: "boolean" },
-        unlock: { type: "boolean" },
-        pending: { type: "boolean" },
-        ...Object.fromEntries(TEXT_OPTIONS.map((option) => [option, { type: "string" } as const])),
-      },
-    })
+    const options = {
+      json: { type: "boolean" },
+      force: { type: "boolean" },
+      "dry-run": { type: "boolean" },
+      "event-only": { type: "boolean" },
+      help: { type: "boolean", short: "h" },
+      version: { type: "boolean", short: "v" },
+      everyone: { type: "boolean" },
+      strict: { type: "boolean" },
+      inherit: { type: "boolean" },
+      "allow-blocked": { type: "boolean" },
+      all: { type: "boolean" },
+      reset: { type: "boolean" },
+      lock: { type: "boolean" },
+      unlock: { type: "boolean" },
+      pending: { type: "boolean" },
+      mine: { type: "boolean" },
+      urgent: { type: "boolean" },
+      start: { type: "boolean" },
+      "create-team": { type: "boolean" },
+      "prompt-key": { type: "boolean" },
+      clear: { type: "boolean" },
+      write: { type: "boolean" },
+      "ask-first": { type: "boolean" },
+      once: { type: "string" },
+      ...Object.fromEntries(TEXT_OPTIONS.map((option) => [option, { type: "string" } as const])),
+    } as const
+    const permissionOptions = { ...options, once: { type: "boolean" } } as const
+    const forPermission = argv.includes("permission") && parseArgs({
+      args: argv, allowPositionals: true, strict: false, options: permissionOptions,
+    }).positionals[0] === "permission"
+    return parseArgs({ args: argv, allowPositionals: true, options: forPermission ? permissionOptions : options })
   } catch (error) {
     throw new CliError("usage", error instanceof Error ? error.message : String(error))
   }
@@ -303,7 +368,7 @@ export async function main(argv: string[], io: Io = processIo()): Promise<number
     const args = nested ? rest.slice(1) : rest
     if (!command) throw new CliError("usage", `Unknown command "${resource} ${verb}". Try: ${Object.keys(verbs).join(", ")}.`)
     refuseOptionsTheCommandDoesNotTake(command, Object.keys(values))
-    const flags: Flags = {
+    const flags: CommandFlags = {
       json,
       force: values.force === true,
       dryRun: values["dry-run"] === true,
@@ -332,6 +397,9 @@ export async function main(argv: string[], io: Io = processIo()): Promise<number
       cursor: textOption(values, "cursor"),
       format: textOption(values, "format"),
       everyone: values.everyone === true,
+      strict: values.strict === true,
+      inherit: values.inherit === true,
+      allowBlocked: values["allow-blocked"] === true,
       all: values.all === true,
       teams: textOption(values, "teams"),
       file: textOption(values, "file"),
@@ -343,6 +411,11 @@ export async function main(argv: string[], io: Io = processIo()): Promise<number
       instructions: textOption(values, "instructions"),
       at: textOption(values, "at"),
       on: textOption(values, "on"),
+      for: textOption(values, "for"),
+      write: values.write === true,
+      askFirst: values["ask-first"] === true,
+      permissionOnce: values.once === true,
+      until: textOption(values, "until"),
       eventOnly: values["event-only"] === true,
       timezone: textOption(values, "timezone"),
       provider: textOption(values, "provider"),
@@ -367,19 +440,43 @@ export async function main(argv: string[], io: Io = processIo()): Promise<number
       lock: values.lock === true,
       unlock: values.unlock === true,
       pending: values.pending === true,
-      host: textOption(values, "host"),
-      connector: textOption(values, "connector"),
-      command: textOption(values, "command"),
-      boundary: textOption(values, "boundary"),
+      mine: values.mine === true,
+      api: textOption(values, "api"),
+      login: textOption(values, "login"),
+      program: textOption(values, "program"),
+      env: textOption(values, "env"),
+      username: textOption(values, "username"),
+      data: textOption(values, "data"),
+      urgent: values.urgent === true,
       header: textOption(values, "header"),
       prefix: textOption(values, "prefix"),
-      envVar: textOption(values, "env-var"),
       rule: textOption(values, "rule"),
-      challenge: textOption(values, "challenge"),
-      approval: textOption(values, "approval"),
+      link: textOption(values, "link"),
+      via: textOption(values, "via"),
+      key: textOption(values, "key"),
+      start: values.start === true,
+      poll: textOption(values, "poll"),
+      wait: textOption(values, "wait"),
+      createTeam: values["create-team"] === true,
+      set: textOption(values, "set"),
+      clear: values.clear === true,
+      instructionsFile: textOption(values, "instructions-file"),
+      every: textOption(values, "every"),
+      once: typeof values.once === "string" ? values.once : undefined,
+      model: textOption(values, "model"),
+      project: textOption(values, "project"),
+      template: textOption(values, "template"),
+      portMode: textOption(values, "port-mode"),
+      serverVersion: textOption(values, "server-version"),
+      promptKey: values["prompt-key"] === true,
     }
-    await command.run({ io, flags, json, args })
-    return 0
+    const exitCode = await command.run({ io, flags, json, args }).catch((error: unknown) => {
+      if (command.run === config.diff || command.run === config.deploy) {
+        io.out(JSON.stringify({ status: "failed", summary: null, skipped: [], blocked: [], errors: [error instanceof Error ? error.message : "Configuration failed."], warnings: [], changeRequestId: null }))
+      }
+      throw error
+    })
+    return typeof exitCode === "number" ? exitCode : 0
   } catch (error) {
     report(io, json, error)
     return 1

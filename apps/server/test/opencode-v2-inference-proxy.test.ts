@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { createChatStreamNormalizer } from "../src/chat-stream-content.js";
 import { createV2ProviderSessionBridge } from "../src/opencode-v2-provider-session.js";
-import { createProviderSecretRedactor } from "../src/opencode-v2-inference-proxy.js";
+import { createProviderSecretRedactor, proxyV2ProviderInference } from "../src/opencode-v2-inference-proxy.js";
 
 const den = { baseUrl: "https://den.example.invalid", token: "host-only-den-inference-secret", orgId: "org_inference" };
 const gatewayKey = "ow_gw_host_only_reusable_gateway_key";
 const providerId = "ipr_fixture";
 const gatewayBase = `https://gateway.example.invalid/api/v1/providers/${providerId}`;
-const connected = () => Response.json({ inferenceProvider: { id: providerId, apiKey: gatewayKey, providerConfig: { options: { baseURL: gatewayBase } } } });
+const connected = (npm?: string) => Response.json({ inferenceProvider: { id: providerId, apiKey: gatewayKey, providerConfig: { npm, options: { baseURL: gatewayBase } } } });
 
 test("HTTP inference resolves raw Gateway auth server-side, translating native protocol keys and preserving semantic data/quota markers", async () => {
   let connects = 0;
@@ -66,6 +67,125 @@ test("HTTP inference resolves raw Gateway auth server-side, translating native p
     assert.equal(inferences, protocols.length);
     assert.equal(connects, protocols.length, "no raw Gateway credential/provider-state cache between requests");
   } finally { await bridge.close(); }
+});
+
+test("Anthropic beta messages and Azure deployment Responses forward only their supported shapes", async () => {
+  let npm = "@ai-sdk/anthropic";
+  const requests: string[] = [];
+  const bridge = await createV2ProviderSessionBridge(() => den, { fetch: async (url, init) => {
+    if (url.startsWith(den.baseUrl)) return connected(npm);
+    requests.push(url);
+    const headers = new Headers(init?.headers);
+    assert.equal(headers.get("authorization"), `Bearer ${gatewayKey}`);
+    assert.equal(headers.get("x-api-key"), null);
+    assert.equal(headers.get("api-key"), null);
+    return Response.json({ output: "approved" });
+  } });
+  try {
+    const metadata = await (await fetch(bridge.url, { headers: { authorization: `Bearer ${bridge.token}` } })).json();
+    const post = (path: string) => fetch(`${metadata.inferenceOrigin}/api/v1/providers/${providerId}/${path}`, {
+      method: "POST", headers: { [npm === "@ai-sdk/azure" ? "api-key" : "x-api-key"]: metadata.inferenceKey }, body: "{}",
+    });
+    const betaPath = "messages?beta=true";
+    const azurePath = "deployments/fixture-v2.1_test/responses?api-version=2025-04-01-preview";
+    for (const variant of ["@ai-sdk/anthropic", "@ai-sdk/google-vertex/anthropic"]) {
+      npm = variant;
+      const response = await post(betaPath);
+      assert.equal(response.status, 200, variant);
+      assert.deepEqual(await response.json(), { output: "approved" });
+    }
+    assert.equal((await post(azurePath)).status, 404);
+    npm = "@ai-sdk/azure";
+    const response = await post(azurePath);
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { output: "approved" });
+    assert.equal((await post(betaPath)).status, 404);
+    for (const path of [
+      "deployments/../fixture/responses", "deployments/%252e%252e/responses", "deployments/a%2Fb/responses",
+      "deployments/a%5Cb/responses", "deployments/a/b/responses", "deployments//responses", "deployments/fixture/responses/",
+      "deployments/fixture/responses?api-version=", "deployments/fixture/responses?api-version=v1&api-version=v1",
+      "responses/compact", "deployments/fixture/responses/compact?api-version=v1", "responses?beta=true",
+    ]) assert.equal((await post(path)).status, 404, path);
+    npm = "@ai-sdk/anthropic";
+    for (const path of ["messages?beta=false", "messages?beta=True", "messages?beta=", "messages?beta=true&beta=true"]) {
+      assert.equal((await post(path)).status, 404, path);
+    }
+    assert.deepEqual(requests, [betaPath, betaPath, azurePath].map(path => `${gatewayBase}/${path}`));
+  } finally { await bridge.close(); }
+});
+
+test("Bedrock native model operations preserve the request path, gateway auth, and binary event stream", async () => {
+  const requestBody = '{"messages":[{"role":"user","content":[{"text":"hello"}]}]}';
+  const eventStream = "application/vnd.amazon.eventstream";
+  const bytes = Uint8Array.of(0x00, 0x80, 0xff, 0x7b, 0x7d);
+  const model = "us.anthropic.claude-fixture-v1:0";
+  const requests: string[] = [];
+  const bridge = await createV2ProviderSessionBridge(() => den, { fetch: async (url, init) => {
+    const headers = new Headers(init?.headers);
+    if (url.startsWith(den.baseUrl)) {
+      assert.equal(headers.get("authorization"), `Bearer ${den.token}`);
+      return connected();
+    }
+    requests.push(url);
+    assert.equal(headers.get("authorization"), `Bearer ${gatewayKey}`);
+    assert.equal(headers.get("content-type"), "application/json");
+    assert.equal(Buffer.from(init?.body instanceof Uint8Array ? init.body : []).toString(), requestBody);
+    if (url.endsWith("stream")) return new Response(new ReadableStream({ start(output) {
+      output.enqueue(bytes.subarray(0, 2));
+      output.enqueue(bytes.subarray(2));
+      output.close();
+    } }), { headers: { "content-type": eventStream } });
+    return Response.json({ output: "approved" });
+  } });
+  try {
+    const metadata = await (await fetch(bridge.url, { headers: { authorization: `Bearer ${bridge.token}` } })).json();
+    const post = (path: string, key = metadata.inferenceKey) => fetch(`${metadata.inferenceOrigin}/api/v1/providers/${providerId}/${path}`, {
+      method: "POST", headers: { authorization: `Bearer ${key}`, "content-type": "application/json" }, body: requestBody,
+    });
+    const paths = [
+      `model/${model}/converse`, `model/${encodeURIComponent(model)}/converse-stream`,
+      `model/${model}/invoke`, `model/${encodeURIComponent(model)}/invoke-with-response-stream`,
+    ];
+    for (const path of paths) {
+      const response = await post(path);
+      assert.equal(response.status, 200, path);
+      if (path.endsWith("stream")) {
+        assert.equal(response.headers.get("content-type"), eventStream);
+        assert.deepEqual(new Uint8Array(await response.arrayBuffer()), bytes);
+      } else assert.deepEqual(await response.json(), { output: "approved" });
+    }
+    for (const path of [
+      "model/../converse", "model/%2e%2e/converse", "model/%252e%252e/converse", "model/a/b/converse",
+      "model/a%2fb/converse", "model/a%5Cb/converse", "model/a%0A/converse", "model/%ZZ/converse", "model//converse",
+      `model/${model}/converse/extra`, `model/${model}/converse/`, `model/${model}/delete`, `model/${model}/converse?unexpected=value`,
+    ]) {
+      const response = await post(path);
+      assert.equal(response.status, 404, path);
+      assert.deepEqual(await response.json(), { error: "not_found" });
+    }
+    const unauthorized = await post(paths[1], "wrong-key");
+    assert.equal(unauthorized.status, 401);
+    assert.deepEqual(await unauthorized.json(), { error: "provider_inference_unauthorized" });
+    assert.deepEqual(requests, paths.map(path => `${gatewayBase}/${path}`));
+  } finally { await bridge.close(); }
+});
+
+test("Bedrock binary streams fail closed if a gateway credential spans chunks", async () => {
+  const localKey = "ow_local_fixture";
+  const active = new Set<AbortController>();
+  const response = await proxyV2ProviderInference({
+    request: new Request(`http://127.0.0.1/api/v1/providers/${providerId}/model/fixture/converse-stream`, {
+      method: "POST", headers: { authorization: `Bearer ${localKey}` }, body: "{}",
+    }),
+    session: den, expectedKey: localKey, current: () => true, active,
+    fetch: async url => url.startsWith(den.baseUrl) ? connected() : new Response(new ReadableStream({ start(output) {
+      output.enqueue(Buffer.from(gatewayKey.slice(0, 8)));
+      output.enqueue(Buffer.from(gatewayKey.slice(8)));
+      output.close();
+    } }), { headers: { "content-type": "application/vnd.amazon.eventstream" } }),
+  });
+  await assert.rejects(response.arrayBuffer(), /Inference stream ended/);
+  assert.equal(active.size, 0);
 });
 
 test("identity-bound ephemeral keys expire on account replacement/bridge close; a new bridge key can infer without a catalog refresh", async () => {
@@ -129,4 +249,52 @@ test("stream redaction spans arbitrary chunk boundaries without holding ordinary
   for (const character of den.token) result += redact(character);
   result += redact("", true);
   assert.equal(result, "[redacted]");
+});
+
+test("compatible chat streams deliver reasoning, tool calls and answer text to the desktop engine", async () => {
+  const localKey = "ow_local_fixture";
+  const chunk = (delta: unknown, finish_reason: string | null = null) =>
+    JSON.stringify({ choices: [{ index: 0, delta, finish_reason }], usage: {} });
+  const reasoning = { type: "reasoning", summary: [{ type: "summary_text", text: "Checking " }, { type: "summary_text", text: "SQL." }] };
+  const tool = { index: 0, id: "call_1", type: "function", function: { name: "execute_sql", arguments: '{"query":"SELECT 1"}' } };
+  const frames = [
+    ": keepalive",
+    "id: 1\r\ndata: " + chunk({ content: [reasoning] }).replace('"usage":', '\r\ndata: "usage":'),
+    "data: " + chunk({ content: [{ type: "text", text: "Vérifying" }, { type: "text", text: " SQL" }] }),
+    "data: " + chunk({ tool_calls: [tool] }, "tool_calls"),
+    "data: [DONE]",
+  ];
+  const bytes = new TextEncoder().encode(frames.join("\r\n\r\n") + "\r\n\r\n");
+  const response = await proxyV2ProviderInference({
+    request: new Request(`http://localhost/api/v1/providers/${providerId}/chat/completions`, {
+      method: "POST", headers: { authorization: `Bearer ${localKey}` }, body: '{"stream":true}',
+    }),
+    session: den, expectedKey: localKey, current: () => true, active: new Set(),
+    fetch: async url => url.startsWith(den.baseUrl) ? connected("@ai-sdk/openai-compatible") : new Response(
+      new ReadableStream({ start(controller) {
+        for (let i = 0; i < bytes.length; i += 3) controller.enqueue(bytes.subarray(i, i + 3));
+        controller.close();
+      } }), { headers: { "content-type": "text/event-stream; charset=utf-8" } },
+    ),
+  });
+  const events = (await response.text()).trimEnd().split(/\r?\n\r?\n/);
+  assert.equal(events[0], ": keepalive");
+  assert.match(events[1], /^id: 1\r?\n/);
+  const json = (frame: string) => JSON.parse(frame.split(/\r?\n/).filter(line => line.startsWith("data:")).map(line => line.slice(5)).join("\n"));
+  assert.deepEqual(json(events[1]), JSON.parse(chunk({ reasoning_content: "Checking SQL." })));
+  assert.deepEqual(json(events[2]), JSON.parse(chunk({ content: "Vérifying SQL" })));
+  assert.equal(events[3], frames[3]);
+  assert.equal(events[4], "data: [DONE]");
+});
+
+test("ordinary, unfamiliar and oversized events pass through, then normalization resumes", () => {
+  const normalize = createChatStreamNormalizer();
+  const frame = (content: unknown) => 'data: ' + JSON.stringify({ choices: [{ delta: { content } }] }) + '\n\n';
+  for (const input of [frame("plain"), frame([{ type: "audio", data: "opaque" }]), "data: [DONE]\n\n"]) {
+    assert.equal(normalize(input, false), input);
+  }
+  const large = frame("a".repeat(2 * 1024 * 1024 + 1));
+  const split = large.length - 8;
+  assert.equal(normalize(large.slice(0, split), false) + normalize(large.slice(split), false), large);
+  assert.equal(normalize(frame([{ type: "text", text: "answer" }]), false), frame("answer"));
 });

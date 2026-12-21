@@ -40,6 +40,33 @@ appVersion. Published charts are packaged with --app-version <release>, so
 {{- .componentTag | default .root.Values.image.tag | default .root.Chart.AppVersion -}}
 {{- end -}}
 
+{{- define "openwork-ee.validateImageLocks" -}}
+{{- if hasKey .Values "imageLocks" -}}
+  {{- if not (kindIs "map" .Values.imageLocks) -}}
+    {{- fail "imageLocks must be a map of repository:tag to sha256 digests" -}}
+  {{- end -}}
+  {{- range $ref, $digest := .Values.imageLocks -}}
+    {{- if not (and (kindIs "string" $digest) (regexMatch `^sha256:[0-9a-f]{64}$` $digest)) -}}
+      {{- fail (printf "imageLocks entry for %q must be sha256: followed by 64 lowercase hexadecimal digits" $ref) -}}
+    {{- end -}}
+  {{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "openwork-ee.image" -}}
+{{- $tag := include "openwork-ee.imageTag" (dict "root" .root "componentTag" .image.tag) -}}
+{{- $ref := printf "%v:%s" .image.repository $tag -}}
+{{- if hasKey .root.Values "imageLocks" -}}
+  {{- include "openwork-ee.validateImageLocks" .root -}}
+  {{- if not (hasKey .root.Values.imageLocks $ref) -}}
+    {{- fail (printf "imageLocks is missing a digest for %q" $ref) -}}
+  {{- end -}}
+  {{- printf "%v@%s" .image.repository (get .root.Values.imageLocks $ref) -}}
+{{- else -}}
+  {{- $ref -}}
+{{- end -}}
+{{- end -}}
+
 {{- define "openwork-ee.componentSelectorLabels" -}}
 {{ include "openwork-ee.selectorLabels" .root }}
 app.kubernetes.io/component: {{ .component }}

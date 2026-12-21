@@ -1,4 +1,5 @@
 import { z } from "zod"
+import { env } from "./env.js"
 
 const retired = z.literal(true).default(true).meta({
   deprecated: true,
@@ -134,10 +135,29 @@ const retiredClientFeaturesSchema = z.object({
   }),
 })
 
-export const clientFeaturesSchema = retiredClientFeaturesSchema.meta({
+const retiredCloudOnly = z.boolean().meta({
+  deprecated: true,
+  description: "Fixed compatibility value for published clients: true on Cloud, false on self-hosted. Not configurable.",
+})
+const retiredCloudClientFeaturesSchema = z.object({
+  artifactStorage: retiredCloudOnly,
+  landingAdConsent: retiredCloudOnly,
+  landingDownloadLinkEmail: retiredCloudOnly,
+  mcpLibrary: retiredCloudOnly,
+  onboardingEmails: retiredCloudOnly,
+  poppyDiscovery: retiredCloudOnly,
+  toolPermissions: retiredCloudOnly,
+  usageAlertEmails: retiredCloudOnly,
+})
+
+export const clientFeaturesSchema = retiredClientFeaturesSchema.extend(retiredCloudClientFeaturesSchema.shape).meta({
   description: "Effective feature state plus deprecated fixed compatibility values for graduated or removed behavior. Compatibility values are not configurable features.",
 }).catchall(z.boolean())
 
-export function clientFeatures(features: Record<string, boolean>): Record<string, boolean> & z.infer<typeof retiredClientFeaturesSchema> {
-  return { ...features, ...retiredClientFeaturesSchema.parse({}) }
+const retiredCloudClientFeatures = retiredCloudClientFeaturesSchema.parse(Object.fromEntries(
+  retiredCloudClientFeaturesSchema.keyof().options.map((key) => [key, env.features.deployment === "cloud"]),
+))
+
+export function clientFeatures(features: Record<string, boolean>): z.infer<typeof clientFeaturesSchema> {
+  return { ...features, ...retiredClientFeaturesSchema.parse({}), ...retiredCloudClientFeatures }
 }

@@ -1,4 +1,4 @@
-import { timingSafeEqual } from "node:crypto"
+import { createHash, timingSafeEqual } from "node:crypto"
 import { foldWorkbotUsage, GatewayProviderOauthStateTable, GatewayRequestLogTable, GatewayUsageRollupTable, GatewayRollupLockTable } from "@openwork-ee/den-db"
 import { assertUsageRetentionSafe } from "@openwork-ee/den-db/gateway-usage-limits"
 import { gatewayRollupDimensionKey } from "@openwork-ee/utils/gateway-rollups"
@@ -49,9 +49,10 @@ export const ROLLUP_OBSERVATION_COLUMNS = [
   "uncountable_upstream_unreachable_count",
   "uncountable_client_aborted_count",
   "uncountable_rejected_count",
+  "upstream_error_count",
 ] as const
 
-export type AggregatedRollup = RollupDimensions & RollupSums & Partial<Record<(typeof ROLLUP_OBSERVATION_COLUMNS)[number], number | null>>
+export type AggregatedRollup = RollupDimensions & { http_status?: number | null } & RollupSums & Partial<Record<(typeof ROLLUP_OBSERVATION_COLUMNS)[number], number | null>>
 
 export type RollupStore = {
   aggregateRawHour(bucketStart: Date, limit: number): Promise<{ ids: (typeof GatewayRequestLogTable.$inferSelect.id)[]; groups: AggregatedRollup[] }>
@@ -105,7 +106,11 @@ export function floorToDay(date: Date) {
   return new Date(Math.floor(date.getTime() / DAY_MS) * DAY_MS)
 }
 
-export const rollupDimensionKey = gatewayRollupDimensionKey
+export function rollupDimensionKey(group: RollupDimensions & { http_status?: number | null }) {
+  const hash = gatewayRollupDimensionKey(group)
+  if (group.http_status == null) return hash
+  return createHash("sha256").update(`openwork-gateway-http-status:${group.http_status}:${hash}`).digest("hex")
+}
 
 export function buildRollupRows(granularity: RollupRow["granularity"], bucketStart: Date, groups: AggregatedRollup[]): RollupRow[] {
   for (const group of groups) for (const column of [...ROLLUP_SUM_COLUMNS, ...ROLLUP_OBSERVATION_COLUMNS]) {
@@ -161,6 +166,7 @@ const rawSums = {
   output_tokens_count: sql<number>`count(${raw.output_tokens})`.mapWith(Number),
   total_tokens_count: sql<number>`count(${raw.total_tokens})`.mapWith(Number),
   uncountable_ok_count: sum(sql`case when ${raw.total_tokens} is null and ${raw.completed_at} is not null and ${raw.outcome} = 'ok' then 1 else 0 end`),
+  upstream_error_count: sum(sql`case when ${raw.completed_at} is not null and ${raw.outcome} = 'upstream_error' then 1 else 0 end`),
   uncountable_upstream_error_count: sum(sql`case when ${raw.total_tokens} is null and ${raw.completed_at} is not null and ${raw.outcome} = 'upstream_error' then 1 else 0 end`),
   uncountable_upstream_unreachable_count: sum(sql`case when ${raw.total_tokens} is null and ${raw.completed_at} is not null and ${raw.outcome} = 'upstream_unreachable' then 1 else 0 end`),
   uncountable_client_aborted_count: sum(sql`case when ${raw.total_tokens} is null and (${raw.completed_at} is null or ${raw.outcome} = 'client_aborted') then 1 else 0 end`),
@@ -217,11 +223,12 @@ function createDbRollupStore(executor: Parameters<Parameters<typeof import("./db
           protocol: raw.protocol,
           upstream_provider_id: raw.upstream_provider_id,
           upstream_model: raw.upstream_model,
+          http_status: raw.status,
           ...rawSums,
         })
         .from(raw)
         .where(inArray(raw.id, ids))
-        .groupBy(raw.organization_id, raw.org_membership_id, raw.gateway_provider_id, raw.model_group_id, raw.credential_set_id, raw.access_grant_id, raw.route, raw.protocol, raw.upstream_provider_id, raw.upstream_model)
+        .groupBy(raw.organization_id, raw.org_membership_id, raw.gateway_provider_id, raw.model_group_id, raw.credential_set_id, raw.access_grant_id, raw.route, raw.protocol, raw.upstream_provider_id, raw.upstream_model, raw.status)
       return { ids, groups }
     },
     async aggregateHourRollupsToDay(dayStart, limit) {
@@ -246,12 +253,13 @@ function createDbRollupStore(executor: Parameters<Parameters<typeof import("./db
           protocol: rollup.protocol,
           upstream_provider_id: rollup.upstream_provider_id,
           upstream_model: rollup.upstream_model,
+          http_status: rollup.http_status,
           ...hourSums,
           ...observations,
         })
         .from(rollup)
         .where(inArray(rollup.id, ids))
-        .groupBy(rollup.organization_id, rollup.org_membership_id, rollup.gateway_provider_id, rollup.model_group_id, rollup.credential_set_id, rollup.access_grant_id, rollup.route, rollup.protocol, rollup.upstream_provider_id, rollup.upstream_model)
+        .groupBy(rollup.organization_id, rollup.org_membership_id, rollup.gateway_provider_id, rollup.model_group_id, rollup.credential_set_id, rollup.access_grant_id, rollup.route, rollup.protocol, rollup.upstream_provider_id, rollup.upstream_model, rollup.http_status)
       return { ids, groups }
     },
     async upsertRollups(rows) {

@@ -13,9 +13,10 @@ no circular mic background, extra help panel, onboarding copy or review row.
 On macOS with the bundled on-device recognizer, a microphone waveform appears
 beside Send while words appear live in the input. Send (or Enter) stops
 recording, waits for final corrections, and submits in one action; no review
-click is required. Stop alone leaves the finalized draft for editing. Cancel
-or Escape stops recording and any pending Send, preserving visible words.
-Errors and timeouts retain the draft without sending. See
+click is required. Stop alone leaves the finalized draft for editing. The
+Discard dictation (X) button restores the draft from before this recording.
+Escape stops recording and preserves visible words. Both interrupt any pending
+Send. Errors and timeouts retain the draft without sending. See
 [local dictation](features/local-dictation/README.md) for the interaction and
 verification limits. Other recognizers retain the compact text-activity indicator.
 

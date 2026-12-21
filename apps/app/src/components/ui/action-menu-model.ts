@@ -7,6 +7,7 @@ export type MenuAction = { type: "separator" } | {
   label: string;
   icon?: ReactNode;
   webContent?: ReactNode;
+  shortcutHint?: string;
   disabled?: boolean;
   disabledReason?: string;
   variant?: "default" | "destructive";
@@ -22,7 +23,8 @@ export function serializeMenuActions(actions: readonly MenuAction[]): NativeCont
     return {
       type: "item",
       id: action.id,
-      label: action.disabledReason ? `${action.label} (${action.disabledReason})` : action.label,
+      label: action.disabledReason ? `${action.label} (${action.disabledReason})`
+        : action.shortcutHint ? `${action.label} (${action.shortcutHint})` : action.label,
       enabled: !action.disabled,
       ...(action.submenu ? { submenu: serializeMenuActions(action.submenu) } : {}),
     };

@@ -47,6 +47,7 @@ export function registerMcpTokenRoutes<T extends { Variables: McpRouteVariables 
   app.post(
     "/v1/mcp/token",
     describeRoute({
+      "x-mcp": false,
       tags: ["Authentication"],
       security: [{ bearerAuth: [] }],
       summary: "Mint MCP access token",

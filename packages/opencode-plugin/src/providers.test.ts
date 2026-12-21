@@ -1,9 +1,72 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { FAST_DEFAULT_VARIANT, fetchGatewayInventory, providerPackage, reasoningVariants, toProviderRecord } from "./providers.ts"
+import { FAST_DEFAULT_VARIANT, fetchGatewayInventory, providerPackage, reasoningVariants, toProviderRecord, type GatewayModel } from "./providers.ts"
 import { API, createFakeDen, GATEWAY_KEY, MODEL_ID, PROVIDER_ID, SESSION_TOKEN } from "./test-den.ts"
 
 const session = { apiBaseUrl: API, token: SESSION_TOKEN, orgId: "org_01m2" }
+
+function gatewayModelInfo(npm: string, upstreamModelId: string | null, config: Record<string, unknown> = {}, id = "gwm_binding") {
+  const model: GatewayModel = { id, name: "Model", upstreamModelId, config, modelGroupName: null, credentialSetName: null }
+  const info = toProviderRecord({
+    id: "ipr_binding", providerId: "test", name: "Provider", credentialStatus: "ready", providerConfig: { npm }, models: [model],
+  }, GATEWAY_KEY).models[0]
+  assert.ok(info)
+  return info
+}
+
+for (const npm of ["@ai-sdk/anthropic", "@ai-sdk/google-vertex/anthropic", "@ai-sdk/amazon-bedrock"]) {
+  for (const upstream of [
+    "claude-fable-5-2", "claude-mythos-5-1", "claude-mythos-5-2", "claude-fable-5-1",
+    "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-opus-6",
+    "global.anthropic.claude-opus-5-5", "us.anthropic.claude-fable-5-2",
+    "claude-fable-5-2@20261101", "anthropic/CLAUDE-MYTHOS-5.1:0",
+    "claude-opus-5-1-20260724", "global.anthropic.claude-opus-5-5-20260901-v1:0",
+  ]) {
+    test(`opaque Gateway ${upstream} on ${npm} enables thinking block binding`, () => {
+      const model = gatewayModelInfo(npm, upstream, { id: "gwm_binding" })
+      assert.deepEqual(model.compatibility, { supportsThinkingBlockBinding: true })
+      assert.equal(model.modelID, "gwm_binding")
+    })
+  }
+  for (const upstream of [
+    "claude-opus-5", "claude-opus-5-0", "claude-sonnet-4-6", "claude-opus-4-6", "gpt-6", "gemini-3.5-flash",
+    "not-claude-opus-5-5", "claude-opus-5-123", "claude-opus-5-20260724", "anthropic.claude-opus-5-20260724-v1:0",
+  ]) {
+    test(`${upstream} on ${npm} does not infer thinking block binding`, () => {
+      assert.equal(gatewayModelInfo(npm, upstream).compatibility, undefined)
+    })
+  }
+}
+
+test("thinking block binding inference requires a supported resolved model package", () => {
+  for (const npm of ["@ai-sdk/openai-compatible", "@ai-sdk/openai", "@ai-sdk/google", "@openrouter/ai-sdk-provider"]) {
+    assert.equal(gatewayModelInfo(npm, "claude-opus-5-5").compatibility, undefined)
+  }
+  const enabled = gatewayModelInfo("@ai-sdk/openai-compatible", "claude-opus-5-5", { provider: { npm: "@ai-sdk/anthropic" } })
+  assert.deepEqual(enabled.compatibility, { supportsThinkingBlockBinding: true })
+  assert.equal(enabled.package, "@opencode/ai/providers/anthropic")
+  assert.equal(gatewayModelInfo("@ai-sdk/anthropic", "claude-opus-5-5", { provider: { npm: "@ai-sdk/openai-compatible" } }).compatibility, undefined)
+})
+
+test("declared compatibility is preserved without mutation or overriding explicit binding controls", () => {
+  for (const supportsThinkingBlockBinding of [false, true]) {
+    const compatibility = { supportsThinkingBlockBinding, cacheFormat: "anthropic", requireReasoning: true }
+    assert.deepEqual(gatewayModelInfo("@ai-sdk/anthropic", "claude-opus-5-5", { compatibility }).compatibility, compatibility)
+  }
+  const compatibility = { cacheFormat: "anthropic", streamUsage: false }
+  assert.deepEqual(gatewayModelInfo("@ai-sdk/anthropic", "claude-opus-5-5", { compatibility }).compatibility, {
+    ...compatibility, supportsThinkingBlockBinding: true,
+  })
+  assert.deepEqual(compatibility, { cacheFormat: "anthropic", streamUsage: false })
+  assert.deepEqual(gatewayModelInfo("@ai-sdk/openai-compatible", "gpt-6", { compatibility }).compatibility, compatibility)
+})
+
+test("thinking block binding uses upstream identity then canonical, config and model ids", () => {
+  assert.deepEqual(gatewayModelInfo("@ai-sdk/anthropic", null, { canonical_model_id: "claude-fable-5-2", id: "gwm_binding" }).compatibility, { supportsThinkingBlockBinding: true })
+  assert.deepEqual(gatewayModelInfo("@ai-sdk/anthropic", null, { id: "claude-fable-5-2" }).compatibility, { supportsThinkingBlockBinding: true })
+  assert.deepEqual(gatewayModelInfo("@ai-sdk/anthropic", null, {}, "claude-fable-5-2").compatibility, { supportsThinkingBlockBinding: true })
+  assert.equal(gatewayModelInfo("@ai-sdk/anthropic", "claude-opus-5", { canonical_model_id: "claude-fable-5-2" }).compatibility, undefined)
+})
 
 test("fetches usable gateway providers and the member's gateway key, like the desktop", async () => {
   const den = createFakeDen()

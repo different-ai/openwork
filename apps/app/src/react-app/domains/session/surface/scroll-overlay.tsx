@@ -1,6 +1,7 @@
 import { memo, useCallback } from "react";
 import { ArrowDown } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { DotMatrixLoader } from "@/components/ui/dot-matrix-loader";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { isDesktopRuntime } from "@/app/lib/runtime-env";
 
@@ -41,10 +42,12 @@ const JumpToStartButton = memo(function JumpToStartButton({
 });
 
 type JumpToLatestButtonProps = {
+  isStreaming: boolean;
   onJumpToLatest: (behavior?: ScrollBehavior) => void;
 };
 
 const JumpToLatestButton = memo(function JumpToLatestButton({
+  isStreaming,
   onJumpToLatest,
 }: JumpToLatestButtonProps) {
   const handleClick = useCallback(() => {
@@ -54,10 +57,11 @@ const JumpToLatestButton = memo(function JumpToLatestButton({
   return (
     <button
       type="button"
-      className="rounded-full px-3 py-1.5 text-xs text-dls-text transition-colors hover:bg-dls-hover"
+      className="flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs text-dls-text transition-colors hover:bg-dls-hover"
       onClick={handleClick}
     >
-      Jump to latest
+      {isStreaming ? <DotMatrixLoader label="Working" aria-hidden="true" className="size-2.5 text-muted-foreground" /> : null}
+      <span>Jump to latest</span>
     </button>
   );
 });
@@ -111,7 +115,7 @@ export const SessionScrollOverlay = memo(function SessionScrollOverlay({
           <JumpToStartButton onJumpToStartOfMessage={onJumpToStartOfMessage} />
         ) : null}
         {showJumpToLatest ? (
-          <JumpToLatestButton onJumpToLatest={onJumpToLatest} />
+          <JumpToLatestButton isStreaming={isStreaming} onJumpToLatest={onJumpToLatest} />
         ) : null}
       </div>
     </div>

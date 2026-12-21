@@ -46,6 +46,14 @@ describe("OpenWork's own app tools read as sentences", () => {
     expect(openWorkNativeSentence(native("openwork_query", { id: "workspace.list" }, {}))?.past).toBe("Looked up workspace list")
   })
 
+  test("collapsed chat search labels omit the query in both tenses without changing expanded rows", () => {
+    const part = native("openwork_query", { id: "session.search", args: { query: "quarterly plan" } })
+    const compact = openWorkNativeSentence(part, { includeQuery: false })
+    expect(compact?.present).toBe("Searching your chats")
+    expect(compact?.past).toBe("Searched your chats")
+    expect(openWorkNativeSentence(part)?.present).toBe("Searching your chats for “quarterly plan”")
+  })
+
   test("a command whose result says it did not happen is a failure", () => {
     const refused = native("openwork_execute", { id: "session.group.remove", args: { groupId: "Done" } }, { ok: false, error: "Unknown group Done" })
     expect(openWorkNativeFailure(refused)).toBe("Unknown group Done")
@@ -105,10 +113,23 @@ describe("the turn's rail", () => {
     expect(container.textContent).not.toMatch(/openwork_|session\.group|grp_|Used context|Searched your connections/)
   })
 
-  test("a turn with a refused command stays open with the failure inline", async () => {
+  test("native Cloud actions keep Plan guidance and hide raw errors in expanded activity", async () => {
+    const refuse: DynamicToolUIPart = { ...native("execute_capability", {}), state: "output-error", errorText: "Plan is read-only. Switch to Build to make changes." }
+    const unavailable: DynamicToolUIPart = { ...native("read_app", { title: "Team tracker" }), state: "output-error", errorText: '{"error":"internal_fixture"}' }
+    const container = await render([refuse, unavailable])
+    const rail = container.querySelector<HTMLElement>('[data-testid="completed-work-rail"]')
+    await act(async () => rail?.click())
+    expect(container.textContent).toContain("Couldn't run the action")
+    expect(container.textContent).toContain("Plan is read-only. Switch to Build to make changes.")
+    expect(container.textContent).toContain("Couldn't read “Team tracker”")
+    expect(container.textContent).not.toContain("internal_fixture")
+  })
+
+  test("an answered turn with a refused command folds and shows it inline when opened", async () => {
     const refused = native("openwork_execute", { id: "session.group.remove", args: { groupId: "Done" } }, { ok: false, error: "Unknown group Done" })
     const container = await render([search, refused])
-    expect(container.querySelector('[data-testid="completed-work-rail"]')).toBeNull()
+    const rail = container.querySelector<HTMLElement>('[data-testid="completed-work-rail"]')
+    await act(async () => rail?.click())
     const failed = [...container.querySelectorAll("[data-capability-call]")].find((row) => row.textContent?.includes("Couldn't remove"))
     expect(failed?.textContent).toContain("Unknown group Done")
     expect(failed?.querySelector('[data-text-step-tone="failed"]')).not.toBeNull()

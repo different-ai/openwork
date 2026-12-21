@@ -1,9 +1,9 @@
 import { isDeepStrictEqual } from "node:util"
-import { bedrockGuardrailSettingsError } from "@openwork/types/den/inference"
+import { bedrockGuardrailSettingsError, vertexGrantMatches, vertexScopeSetting } from "@openwork/types/den/inference"
 import { and, asc, eq, inArray, isNull, or } from "@openwork-ee/den-db/drizzle"
 import { AuthUserTable, GatewayCredentialSetTable, GatewayLiteLlmIssuedKeyTable, GatewayModelGroupModelTable, GatewayModelGroupTable, GatewayProviderAccessTable, GatewayProviderCredentialTable, GatewayProviderModelTable, GatewayProviderOauthStateTable, GatewayProviderTable, GatewayTrueFoundryUserTable, MemberTable, TeamTable } from "@openwork-ee/den-db/schema"
 import { createDenTypeId, normalizeDenTypeId } from "@openwork-ee/utils/typeid"
-import { createGatewayModelAlias, gatewayAudienceKey, isLiteLlmProviderId, isSupportedGatewayNpm, isTrueFoundryProviderId, MICROSOFT_FOUNDRY_PROVIDER_ID, isMicrosoftFoundryResourceName, inferenceCredentialEnvNames, isInferenceCredentialKindSupported, pickInferenceApiKeyFromMap, TRUEFOUNDRY_ADMIN_CREDENTIAL_SUBJECT } from "@openwork-ee/gateway-catalog"
+import { createGatewayModelAlias, gatewayAudienceKey, isLiteLlmProviderId, isSupportedGatewayNpm, isTrueFoundryProviderId, MICROSOFT_FOUNDRY_PROVIDER_ID, isMicrosoftFoundryResourceName, inferenceCredentialEnvNames, isInferenceCredentialKindSupported, pickInferenceApiKeyFromMap, publicTrueFoundryModelConfig, TRUEFOUNDRY_ADMIN_CREDENTIAL_SUBJECT } from "@openwork-ee/gateway-catalog"
 import { isAwsRegion, vertexPublisherBase } from "@openwork-ee/gateway-upstreams"
 import { parseGatewayProviderSecret, type GatewayAccessGrant, type GatewayAccessGrantWrite, type GatewayCredentialSet, type GatewayCredentialSetPatch, type GatewayLiteLlmStatus, type GatewayModelGroup, type GatewayModelGroupPatch, type GatewayProviderDetails, type GatewayProviderSummary, type GatewayUsableModel } from "@openwork/types/den/gateway"
 import { loadProviderAudit, providerAuditMutation, providerSystemAuditContext, recordProviderAttempt, type ProviderAuditCapture } from "../audit/provider.js"
@@ -18,7 +18,7 @@ import { organizationFeatureEnabled } from "../features.js"
 import { listTeamsForMember } from "../member-teams.js"
 import { requestRead } from "../request-reads.js"
 import { shouldReadFromPrimary } from "../read-routing.js"
-import { readTrueFoundrySettings, trueFoundryAttentionMemberIds, trueFoundryCatalogProvider, trueFoundryStatus, type TrueFoundryStatusUserRow } from "./truefoundry-settings.js"
+import { readTrueFoundryHardLimitScopes, readTrueFoundrySettings, trueFoundryAttentionMemberIds, trueFoundryCatalogProvider, trueFoundryStatus, type TrueFoundryStatusUserRow } from "./truefoundry-settings.js"
 import { customCatalogProvider, customProviderStatus } from "./gateway-custom-provider.js"
 import { isGatewayCustomProviderId } from "@openwork/types/den/gateway-custom-providers"
 import { getModelsDevProvider, type ModelsDevProvider } from "./models-dev.js"
@@ -36,12 +36,19 @@ export class GatewayWriteError extends Error {
   constructor(readonly status: 400 | 403 | 404 | 409, readonly code: string, message = code) { super(message) }
 }
 
+export async function providerVertexAiScope(provider: Pick<GatewayProvider, "organization_id" | "settings">): Promise<boolean> {
+  return vertexScopeSetting(provider.settings) ?? await organizationFeatureEnabled(provider.organization_id, "vertexAiScope")
+}
+
 export function validateGatewaySettings(config: Record<string, unknown>, settings: Record<string, unknown>) {
   const guardrailError = bedrockGuardrailSettingsError(typeof config.id === "string" ? config.id : "", settings)
   if (guardrailError) throw new GatewayWriteError(400, "invalid_settings", guardrailError)
   const error = upstreamBaseUrlSettingError(settings) ?? gatewayConfigurationError(config, settings)
   if (error) throw new GatewayWriteError(400, "invalid_settings", error)
   const npm = readProviderConfigNpm(config)
+  if (settings.googleScope !== undefined && npm !== "@ai-sdk/google-vertex" && npm !== "@ai-sdk/google-vertex/anthropic") {
+    throw new GatewayWriteError(400, "invalid_settings", "The Google access scope only applies to Google Vertex AI providers.")
+  }
   if (npm === "@ai-sdk/google-vertex" || npm === "@ai-sdk/google-vertex/anthropic") {
     if (!vertexPublisherBase(settings, npm === "@ai-sdk/google-vertex" ? "google" : "anthropic")) {
       throw new GatewayWriteError(400, "invalid_settings", "Vertex requires a 6-63 character project ID or 6-20 digit project number, and global, eu, us, or a region ending in digits.")
@@ -283,6 +290,14 @@ export async function writeGatewayGroup(tx: GatewayTx, provider: GatewayProvider
   return id
 }
 
+function savedRoleExternalId(credential: Credential): { externalId?: string } {
+  if (credential.kind !== "aws_assume_role" || credential.status !== "active") return {}
+  try {
+    const parsed = parseGatewayProviderSecret(credential.kind, credential.secret)
+    return parsed.kind === "aws_assume_role" ? { externalId: parsed.externalId } : {}
+  } catch { return {} }
+}
+
 export function normalizeCredential(input: GatewayCredentialSetPatch, provider: GatewayProvider, existing?: Credential): CredentialInput | null {
   const envNames = readProviderEnvNames(provider.provider_config)
   let credential = input.credential ?? null
@@ -412,6 +427,10 @@ export async function writeGatewaySet(
   if (credentials.some((row) => row.organization_id !== provider.organization_id || row.gateway_provider_id !== provider.id)) throw new GatewayWriteError(409, "credential_set_inconsistent")
   const orgCredential = credentials.find((row) => row.subject === "org" && row.org_membership_id === null)
   const credential = normalizeCredential(input, provider, mode === existing?.credential_mode ? orgCredential : undefined)
+  if ((credential?.kind === "aws_assume_role" || credential?.kind === "gcp_workload_identity")
+    && !await organizationFeatureEnabled(provider.organization_id, "gatewayCloudFederation", { database: tx, lock: "share" })) {
+    throw new GatewayWriteError(403, "federation_disabled", "Federated inference credentials are disabled.")
+  }
   const awaitingKey = options.awaitOrganizationKey === true && !existing && mode === "org"
   if (mode === "org" && !credential && !awaitingKey && (!existing || modeChanged || enabled && orgCredential?.status !== "active")) {
     throw new GatewayWriteError(400, "credential_required", "Provide a non-empty organization credential to create this set, switch to organization mode, or re-enable it without an active credential.")
@@ -495,6 +514,7 @@ export type GatewaySummaryReads = {
   memberId: GatewayMemberId
   providers: ReadonlyMap<GatewayProvider["id"], GatewaySummaryRows>
   signInDisabled: ReadonlySet<GatewayProvider["id"]>
+  trueFoundryLimitScopes: ReadonlySet<GatewayProvider["id"] | null>
   statusPeople: Array<{ id: GatewayMemberId; name: string | null; email: string | null }>
   teamIds: string[]
 }
@@ -524,6 +544,7 @@ function evaluateGatewayCredentialSetStatus(
   set: GatewaySet,
   memberId: GatewayMemberId,
   credentials: readonly Credential[],
+  vertexAiScope: boolean,
 ): { configured: boolean; credentialStatus: GatewayCredentialSet["credentialStatus"] } {
   const subject = set.credential_mode === "org" ? "org" : memberId
   const token = credentials.find((row) => row.credential_set_id === set.id && row.subject === subject
@@ -540,6 +561,7 @@ function evaluateGatewayCredentialSetStatus(
         && (set.credential_mode === "member"
           ? litellm ? parsed.kind === "api_key" && (!token.expires_at || token.expires_at.getTime() > Date.now())
             : Boolean(method && memberSignInCredentialUsable(method, set, token, parsed, Date.now(), signInScope))
+              && (parsed.kind !== "oauth_google" || vertexGrantMatches(vertexAiScope, token.scopes))
           : parsed.kind !== "oauth_azure" && parsed.kind !== "oauth_oidc" && parsed.kind !== "aws_sso"
             && (parsed.kind !== "oauth_google" || token.last_error !== "invalid_client")
             && (parsed.kind !== "oauth_google" || Boolean(token.expires_at && Number.isFinite(token.expires_at.getTime())))
@@ -643,10 +665,11 @@ export async function resolveGatewayMemberDefaultModel(input: {
     ))
     .orderBy(asc(GatewayProviderCredentialTable.id))
 
+  const vertexAiScope = await providerVertexAiScope(provider)
   const readySetIds = new Set(
     grantedSetIds.filter((setId) => {
       const set = setsById.get(setId)
-      return set ? evaluateGatewayCredentialSetStatus(provider, set, memberId, credentials).credentialStatus === "ready" : false
+      return set ? evaluateGatewayCredentialSetStatus(provider, set, memberId, credentials, vertexAiScope).credentialStatus === "ready" : false
     }),
   )
   if (readySetIds.size === 0) return null
@@ -702,7 +725,7 @@ export async function readGatewaySummaries(input: { identities: boolean; manage:
         isTrueFoundryProviderId(provider.provider_id) && readTrueFoundrySettings(provider.settings) ? [provider.id] : [],
       )
     : []
-  const [[member], catalogModels, groups, sets, links, access, credentials, teams, signInDisabled, liteLlmIssuedKeyRows, trueFoundryUserRows] = await Promise.all([
+  const [[member], catalogModels, groups, sets, links, access, credentials, teams, signInDisabled, liteLlmIssuedKeyRows, trueFoundryUserRows, trueFoundryLimitScopes] = await Promise.all([
     reader.select({ userId: MemberTable.userId }).from(MemberTable).where(and(eq(MemberTable.id, memberId), eq(MemberTable.organizationId, organizationId), isNull(MemberTable.removedAt))),
     providerIds.length ? reader.select().from(GatewayProviderModelTable).where(inArray(GatewayProviderModelTable.gateway_provider_id, providerIds))
       .orderBy(asc(GatewayProviderModelTable.gateway_provider_id), asc(GatewayProviderModelTable.model_id)) : [],
@@ -748,6 +771,7 @@ export async function readGatewaySummaries(input: { identities: boolean; manage:
           .from(GatewayTrueFoundryUserTable)
           .where(inArray(GatewayTrueFoundryUserTable.gateway_provider_id, trueFoundryProviderIds))
       : [],
+    trueFoundryProviderIds.length ? readTrueFoundryHardLimitScopes(reader, organizationId, trueFoundryProviderIds) : new Set<GatewayProvider["id"] | null>(),
   ])
   if (!member?.userId) throw new GatewayWriteError(403, "forbidden")
   const liteLlmIssuedByProvider = rowsByProvider(liteLlmIssuedKeyRows, (row) => row.providerId)
@@ -799,6 +823,7 @@ export async function readGatewaySummaries(input: { identities: boolean; manage:
       trueFoundryUsers: (trueFoundryUsersByProvider.get(id) ?? []).map(({ memberId: tfMemberId, status, message, created }) => ({ memberId: tfMemberId, status, message, created })),
     }])),
     signInDisabled,
+    trueFoundryLimitScopes,
     statusPeople,
     teamIds: teams.map((team) => team.id),
   }
@@ -838,9 +863,10 @@ export async function gatewaySummary(provider: GatewayProvider, memberId: Gatewa
   const activeAccess = access.filter((grant) => activeGroupIds.has(grant.model_group_id) && activeSetIds.has(grant.credential_set_id))
   const grants = provider.status === "active" && !summaryReads.signInDisabled.has(provider.id) ? effectiveGatewayGrants(activeAccess, memberId, summaryReads.teamIds) : []
   const creators = summaryReads.creators
+  const vertexAiScope = await providerVertexAiScope(provider)
   const setSummaries: GatewayCredentialSet[] = sets.map((set) => {
     const creator = creators.find((member) => member.id === set.created_by_org_membership_id)
-    const { configured, credentialStatus } = evaluateGatewayCredentialSetStatus(provider, set, memberId, credentialRows)
+    const { configured, credentialStatus } = evaluateGatewayCredentialSetStatus(provider, set, memberId, credentialRows, vertexAiScope)
     const awsSso = readAwsSsoSettings(set.aws_sso)
     return { id: set.id, name: set.name, credentialMode: set.credential_mode, status: set.status, configured,
       ...(manage ? { createdAt: set.created_at.toISOString() } : {}),
@@ -877,7 +903,7 @@ export async function gatewaySummary(provider: GatewayProvider, memberId: Gatewa
     for (const model of groupModels) {
       const id = createGatewayModelAlias({ modelGroupId: group.id, credentialSetId: grant.credential_set_id, gatewayProviderModelId: model.id })
       const name = model.name
-      targetModels.push({ id, name, config: buildGatewayModelConfig({ id, name, config: model.model_config }), upstreamModelId: model.model_id, modelGroupId: group.id, modelGroupName: group.name, credentialSetId: set.id, credentialSetName: set.name })
+      targetModels.push({ id, name, config: buildGatewayModelConfig({ id, name, config: isTrueFoundryProviderId(provider.provider_id) ? publicTrueFoundryModelConfig(model.model_config) : model.model_config }), upstreamModelId: model.model_id, modelGroupId: group.id, modelGroupName: group.name, credentialSetId: set.id, credentialSetName: set.name })
     }
   }
   for (const request of authorizationRequests) request.models.sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id))
@@ -917,6 +943,7 @@ export async function gatewaySummary(provider: GatewayProvider, memberId: Gatewa
       && credential.org_membership_id === null
       && credential.status === "active"),
     userRows: trueFoundryUsers,
+    activeOpenWorkLimits: { provider: summaryReads.trueFoundryLimitScopes.has(provider.id), organization: summaryReads.trueFoundryLimitScopes.has(null) },
     people: identities ? summaryReads.statusPeople : [],
   })
   const truefoundry = tfStatus && !identities ? { ...tfStatus, controlPlaneUrl: null, gatewayBaseUrl: null, attention: [] } : tfStatus
@@ -927,7 +954,7 @@ export async function gatewaySummary(provider: GatewayProvider, memberId: Gatewa
     && credential.subject === "org" && credential.org_membership_id === null && credential.status === "active")) : undefined
   return { ...summary, ...(litellm ? { litellm } : {}), ...(truefoundry ? { truefoundry } : {}), ...(custom ? { custom } : {}), settings, modelGroups, credentialSets: setSummaries, accessGrants: access.map(gatewayGrantSummary), oauthCallbackUrl: `${baseUrl}/v1/inference-providers/oauth/callback`,
     ...(identities
-      ? { credentials: credentials.map(({ credential, memberName, memberEmail }) => ({ id: credential.id, credentialSetId: credential.credential_set_id, subject: credential.subject, orgMembershipId: credential.org_membership_id, memberName, memberEmail, kind: credential.kind, status: credential.status, expiresAt: credential.expires_at?.toISOString() ?? null })) }
+      ? { credentials: credentials.map(({ credential, memberName, memberEmail }) => ({ id: credential.id, credentialSetId: credential.credential_set_id, subject: credential.subject, orgMembershipId: credential.org_membership_id, memberName, memberEmail, kind: credential.kind, status: credential.status, expiresAt: credential.expires_at?.toISOString() ?? null, ...savedRoleExternalId(credential) })) }
       : { credentialCounts: {
         total: credentials.length,
         active: credentials.filter(({ credential }) => credential.status === "active").length,

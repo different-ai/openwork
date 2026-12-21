@@ -7,7 +7,7 @@ const gatewayModel = {
   modelID: "gwm_01m88mmp6mee19my5q9e2rq8pa_01m88mmp6mee19my5q9e2rq8pb_01m88mmp6mee19my5q9e2rq8pc",
 }
 
-function gatewayFailure(code: "provider_authentication_failed" | "provider_permission_denied", message: string) {
+function gatewayFailure(code: "provider_authentication_failed" | "provider_permission_denied" | "sandbox_trial_ended", message: string) {
   return {
     name: "APIError",
     data: {
@@ -41,6 +41,14 @@ describe("AI Gateway provider credential failures", () => {
     ))
     expect(presentation.kind).toBe("gateway-provider-permission-denied")
     expect(presentation.description).toContain("Ask your administrator")
+    expect(presentation.connectUrl).toBeUndefined()
+  })
+
+  test("explains how to restore an ended sponsored trial and keeps the request ID", () => {
+    const presentation = presentOpencodeSessionError(gatewayFailure("sandbox_trial_ended", "This sandbox trial has ended."))
+    expect(presentation.title).toBe("This sandbox trial has ended")
+    expect(presentation.description).toContain("Ask a platform admin to reopen")
+    expect(presentation.technicalDetails).toContain(requestId)
     expect(presentation.connectUrl).toBeUndefined()
   })
 

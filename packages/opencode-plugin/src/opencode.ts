@@ -133,6 +133,7 @@ export interface ModelInfo {
   readonly settings?: Record<string, unknown>
   readonly headers?: Record<string, string>
   readonly body?: Record<string, unknown>
+  readonly compatibility?: Record<string, unknown>
   readonly capabilities: { readonly tools: boolean; readonly input: readonly string[]; readonly output: readonly string[] }
   readonly variants: readonly ModelVariant[]
   readonly time: { readonly released: number }

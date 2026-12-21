@@ -55,8 +55,15 @@ async function disconnectMemberAccount(
   await client.disconnectMyMcpConnectionAccount(orgId, connection.id);
 }
 
+export type OrgMcpConnectionReady = {
+  isCurrent: () => boolean;
+  complete: (connection: DenExternalMcpConnection) => void;
+};
+
 export type OrgMcpConnectOptions = {
   forceFreshAuthorization?: boolean;
+  onReady?: OrgMcpConnectionReady | null;
+  verifyOnly?: boolean;
 };
 
 export type OrgMcpConnectFailureDetail = ConnectionSignInProblem & { connectionId: string };
@@ -188,6 +195,7 @@ export function useOrgMcpConnections() {
         || (expectedScope && !isActionScopeCurrent(expectedScope))
       ) return;
       setConnections(result);
+      return result;
     } catch (fetchError) {
       if (
         refreshRunRef.current !== run
@@ -206,6 +214,7 @@ export function useOrgMcpConnections() {
   }, [isActionScopeCurrent, setConnections]);
 
   const connect = useCallback(async (connectionId: string, options?: OrgMcpConnectOptions) => {
+    if (options?.onReady && !options.onReady.isCurrent()) return;
     const settings = readDenSettings();
     const token = settings.authToken?.trim() ?? "";
     const orgId = settings.activeOrgId?.trim() ?? "";
@@ -218,18 +227,46 @@ export function useOrgMcpConnections() {
     const previousConnectedAt = previous?.connectedAt ?? null;
     const attempt = { startedAt: Date.now(), previousCheckedAt: previous?.readiness?.checkedAt ?? null };
 
-    if (previous?.authType === "apikey" && previous.credentialMode === "per_member") {
-      const saved = await openMemberApiKeyDialog(connectionId, { connectionName: previous.name, replacing: previous.connectedForMe === true });
-      if (saved) featureAnalytics.connectionSignInSucceeded({ connector_kind: "custom" });
-      await refresh();
-      return;
-    }
-
     stopPolling();
     const pollScope: OrgMcpPollScope = {
       generation: pollGenerationRef.current,
       organizationId: orgId,
     };
+    const reportReady = (connection: DenExternalMcpConnection | undefined) => {
+      if (!connection || !options?.onReady) return;
+      const current = readDenSettings();
+      if (current.baseUrl !== settings.baseUrl || current.authToken?.trim() !== token || current.activeOrgId?.trim() !== orgId) return;
+      options.onReady.complete(connection);
+    };
+
+    if (options?.verifyOnly) {
+      setConnectingId(null);
+      try {
+        const client = createDenClient({ baseUrl: settings.baseUrl, token });
+        const list = () => client.listMcpConnections(orgId, "usable");
+        let match = (await list()).find(entry => entry.id === connectionId);
+        if (!match || !isActionScopeCurrent(pollScope) || !options.onReady?.isCurrent()) return;
+        if (match.readiness?.status !== "ready") {
+          await client.checkMcpConnection(orgId, connectionId);
+          if (!isActionScopeCurrent(pollScope)) return;
+          match = (await list()).find(entry => entry.id === connectionId);
+        }
+        if (isActionScopeCurrent(pollScope) && match?.readiness?.status === "ready") reportReady(match);
+      } catch {
+      }
+      return;
+    }
+
+    if (previous?.authType === "apikey" && previous.credentialMode === "per_member") {
+      setConnectingId(null);
+      const saved = await openMemberApiKeyDialog(connectionId, { connectionName: previous.name, replacing: previous.connectedForMe === true });
+      if (!isActionScopeCurrent(pollScope)) return;
+      if (saved) featureAnalytics.connectionSignInSucceeded({ connector_kind: "custom" });
+      const refreshed = await refresh(pollScope);
+      if (saved && isActionScopeCurrent(pollScope)) reportReady(refreshed?.find(entry => entry.id === connectionId));
+      return;
+    }
+
     setDisconnectingId(null);
     setConnectingId(connectionId);
     setError(null);
@@ -244,9 +281,10 @@ export function useOrgMcpConnections() {
       if (!isActionScopeCurrent(pollScope)) return;
       if (result.status === "connected") {
         if (!previous?.connectedForMe || options?.forceFreshAuthorization) featureAnalytics.connectionSignInSucceeded({ connector_kind: "custom" });
-        await refresh(pollScope);
+        const refreshed = await refresh(pollScope);
         if (!isActionScopeCurrent(pollScope)) return;
         setConnectingId(null);
+        reportReady(refreshed?.find(entry => entry.id === connectionId));
         return;
       }
       if (!result.authorizeUrl) {
@@ -255,6 +293,10 @@ export function useOrgMcpConnections() {
         return;
       }
 
+      if (options?.onReady && !options.onReady.isCurrent()) {
+        setConnectingId(null);
+        return;
+      }
       await openAuthorizationUrl(result.authorizeUrl);
 
       if (!isActionScopeCurrent(pollScope)) return;
@@ -297,6 +339,7 @@ export function useOrgMcpConnections() {
             featureAnalytics.connectionSignInSucceeded({ connector_kind: "custom" });
             stopPolling();
             setConnectingId(null);
+            reportReady(match);
           } else if (outcome.kind === "failed") {
             featureAnalytics.connectionSignInFailed({ connector_kind: "custom" });
             stopPolling();

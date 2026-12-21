@@ -70,13 +70,13 @@
     {
       "file": "apps/app/src/components/chat/capability-call-line.tsx",
       "rule": "legacy-react-app",
-      "target": "apps/app/src/react-app/domains/connections/connector-tool-identity",
+      "target": "apps/app/src/react-app/kernel/connector-tool-identity",
       "count": 1
     },
     {
       "file": "apps/app/src/components/chat/code-mode-tool.tsx",
       "rule": "legacy-react-app",
-      "target": "apps/app/src/react-app/domains/connections/connector-tool-identity",
+      "target": "apps/app/src/react-app/kernel/connector-tool-identity",
       "count": 1
     },
     {
@@ -106,7 +106,7 @@
     {
       "file": "apps/app/src/components/chat/connection-card.tsx",
       "rule": "legacy-react-app",
-      "target": "apps/app/src/react-app/domains/connections/connector-tool-identity",
+      "target": "apps/app/src/react-app/kernel/connector-tool-identity",
       "count": 1
     },
     {
@@ -166,12 +166,6 @@
     {
       "file": "apps/app/src/components/chat/message-list-provider.tsx",
       "rule": "legacy-react-app",
-      "target": "apps/app/src/react-app/domains/connections/connector-tool-identity",
-      "count": 1
-    },
-    {
-      "file": "apps/app/src/components/chat/message-list-provider.tsx",
-      "rule": "legacy-react-app",
       "target": "apps/app/src/react-app/domains/models/model-catalog",
       "count": 1
     },
@@ -212,6 +206,12 @@
       "count": 1
     },
     {
+      "file": "apps/app/src/components/chat/message-list-provider.tsx",
+      "rule": "legacy-react-app",
+      "target": "apps/app/src/react-app/kernel/connector-tool-identity",
+      "count": 1
+    },
+    {
       "file": "apps/app/src/components/chat/message-list.tsx",
       "rule": "legacy-react-app",
       "target": "apps/app/src/react-app/design-system/provider-icon",
@@ -245,18 +245,6 @@
       "file": "apps/app/src/components/chat/message-list.tsx",
       "rule": "legacy-react-app",
       "target": "apps/app/src/react-app/domains/cloud/usage-limit-card",
-      "count": 1
-    },
-    {
-      "file": "apps/app/src/components/chat/message-list.tsx",
-      "rule": "legacy-react-app",
-      "target": "apps/app/src/react-app/domains/cloud/usage-limit-state",
-      "count": 1
-    },
-    {
-      "file": "apps/app/src/components/chat/message-list.tsx",
-      "rule": "legacy-react-app",
-      "target": "apps/app/src/react-app/domains/connections/connector-tool-identity",
       "count": 1
     },
     {
@@ -310,12 +298,6 @@
     {
       "file": "apps/app/src/components/chat/message-list.tsx",
       "rule": "legacy-react-app",
-      "target": "apps/app/src/react-app/domains/session/sync/attachment-file-part",
-      "count": 1
-    },
-    {
-      "file": "apps/app/src/components/chat/message-list.tsx",
-      "rule": "legacy-react-app",
       "target": "apps/app/src/react-app/domains/session/sync/rejected-turn",
       "count": 1
     },
@@ -341,6 +323,12 @@
       "file": "apps/app/src/components/chat/message-list.tsx",
       "rule": "legacy-react-app",
       "target": "apps/app/src/react-app/domains/session/sync/transcript-reconcile",
+      "count": 1
+    },
+    {
+      "file": "apps/app/src/components/chat/message-list.tsx",
+      "rule": "legacy-react-app",
+      "target": "apps/app/src/react-app/kernel/connector-tool-identity",
       "count": 1
     },
     {
@@ -814,12 +802,6 @@
     {
       "file": "apps/app/src/react-app/domains/automations/use-automation-editor-setup.ts",
       "rule": "cross-domain",
-      "target": "apps/app/src/react-app/domains/connections/connector-tool-identity",
-      "count": 1
-    },
-    {
-      "file": "apps/app/src/react-app/domains/automations/use-automation-editor-setup.ts",
-      "rule": "cross-domain",
       "target": "apps/app/src/react-app/domains/connections/use-org-mcp-connections",
       "count": 1
     },
@@ -1097,12 +1079,6 @@
       "file": "apps/app/src/react-app/domains/dashboard/dashboard-availability.ts",
       "rule": "cross-domain",
       "target": "apps/app/src/react-app/domains/cloud/desktop-config-provider",
-      "count": 1
-    },
-    {
-      "file": "apps/app/src/react-app/domains/dashboard/dashboard-connection-card.tsx",
-      "rule": "cross-domain",
-      "target": "apps/app/src/react-app/domains/connections/connector-tool-identity",
       "count": 1
     },
     {
@@ -1526,12 +1502,6 @@
       "count": 1
     },
     {
-      "file": "apps/app/src/react-app/domains/session/sidebar/account-status-menu.tsx",
-      "rule": "cross-domain",
-      "target": "apps/app/src/react-app/domains/settings/cloud/control-plane-url",
-      "count": 1
-    },
-    {
       "file": "apps/app/src/react-app/domains/session/sidebar/app-sidebar.tsx",
       "rule": "cross-domain",
       "target": "apps/app/src/react-app/domains/cloud/activation/activation-card",
@@ -1673,12 +1643,6 @@
       "file": "apps/app/src/react-app/domains/session/surface/session-surface.tsx",
       "rule": "cross-domain",
       "target": "apps/app/src/react-app/domains/connections/cloud-mcp-user-state",
-      "count": 1
-    },
-    {
-      "file": "apps/app/src/react-app/domains/session/surface/session-surface.tsx",
-      "rule": "cross-domain",
-      "target": "apps/app/src/react-app/domains/connections/connector-tool-identity",
       "count": 1
     },
     {
@@ -2102,12 +2066,6 @@
       "count": 1
     },
     {
-      "file": "apps/app/src/react-app/domains/settings/pages/mcp-view.tsx",
-      "rule": "cross-domain",
-      "target": "apps/app/src/react-app/domains/session/surface/composer/connector-token",
-      "count": 1
-    },
-    {
       "file": "apps/app/src/react-app/domains/settings/pages/openwork-models-row.ts",
       "rule": "cross-domain",
       "target": "apps/app/src/react-app/domains/models/model-catalog",
@@ -2375,7 +2333,6 @@
     "apps/app/src/components/chat/credential-prompt-fields.ts",
     "apps/app/src/components/chat/credential-prompt.ts",
     "apps/app/src/components/chat/current-tool-lifecycle-context.tsx",
-    "apps/app/src/components/chat/file-chip.tsx",
     "apps/app/src/components/chat/image-attachment-badge.tsx",
     "apps/app/src/components/chat/image-lightbox.tsx",
     "apps/app/src/components/chat/mcp-app-diagnostics.ts",
@@ -2403,7 +2360,6 @@
     "apps/app/src/components/chat/tool-aggregate-group.tsx",
     "apps/app/src/components/chat/utils.ts",
     "apps/app/src/components/descriptive-button.tsx",
-    "apps/app/src/components/dither-backdrop.tsx",
     "apps/app/src/components/find-field.tsx",
     "apps/app/src/components/markdown/github-references.ts",
     "apps/app/src/components/markdown/link-action-menu.tsx",

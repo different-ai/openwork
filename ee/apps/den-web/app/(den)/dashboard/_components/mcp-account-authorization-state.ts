@@ -22,13 +22,13 @@ export function resolveMcpAuthorizationPollOutcome(input: {
 }
 
 export async function pollMcpAuthorization(input: {
-  authorizationWindow: Pick<Window, "closed">;
+  authorizationWindow: Pick<Window, "closed"> | null;
   readConnected: () => Promise<boolean>;
   startedAt: number;
   timeoutMs: number;
   now?: () => number;
 }): Promise<McpAuthorizationPollOutcome> {
-  const authorizationWindowClosed = input.authorizationWindow.closed;
+  const authorizationWindowClosed = input.authorizationWindow?.closed ?? false;
   const connected = await input.readConnected();
   return resolveMcpAuthorizationPollOutcome({
     connected,

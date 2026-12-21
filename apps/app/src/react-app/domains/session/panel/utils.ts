@@ -42,26 +42,22 @@ function overlapsBounds(overlay: HTMLElement, bounds: BrowserOccluderBounds | nu
     && rect.bottom > bounds.y && rect.top < bounds.y + bounds.height;
 }
 
-export function hasNativeBrowserOccluder(options?: { bounds: BrowserOccluderBounds | null; exclude?: Element | null; doc?: Document }) {
-  if (options) {
-    const doc = options.doc ?? document;
-    for (const overlay of doc.querySelectorAll('[role="dialog"], [role="alertdialog"], dialog[open]')) {
-      if (overlay !== options.exclude && isShownOverlay(overlay)) return true;
-    }
-    for (const overlay of doc.querySelectorAll('[role="menu"], [role="listbox"], [role="tooltip"]')) {
-      if (isShownOverlay(overlay) && !options.exclude?.contains(overlay) && overlapsBounds(overlay, options.bounds)) return true;
-    }
-    return false;
+export function hasNativeBrowserOccluder({ bounds, exclude, doc, extendedOccluders = false }: {
+  bounds: BrowserOccluderBounds | null;
+  exclude?: Element | null;
+  doc: Document;
+  extendedOccluders?: boolean;
+}) {
+  const dialogs = extendedOccluders ? '[role="dialog"], [role="alertdialog"], dialog[open]' : '[role="dialog"], [role="alertdialog"]';
+  const OwnHTMLElement = doc.defaultView?.HTMLElement ?? HTMLElement;
+  for (const overlay of doc.querySelectorAll(dialogs)) {
+    if (overlay === exclude || !(overlay instanceof OwnHTMLElement)) continue;
+    if (extendedOccluders ? isShownOverlay(overlay) : overlay.offsetParent !== null || overlay.getClientRects().length > 0) return true;
   }
-  const overlays = document.querySelectorAll('[role="dialog"], [role="alertdialog"]');
-  for (const overlay of overlays) {
-    if (!(overlay instanceof HTMLElement)) {
-      continue;
-    }
-
-    if (overlay.offsetParent !== null || overlay.getClientRects().length > 0) {
-      return true;
-    }
+  const overlays = extendedOccluders ? '[role="menu"], [role="listbox"], [role="tooltip"]' : '[role="menu"]';
+  for (const overlay of doc.querySelectorAll(overlays)) {
+    const isMenu = overlay.getAttribute("role") === "menu";
+    if ((isMenu || !exclude?.contains(overlay)) && isShownOverlay(overlay) && overlapsBounds(overlay, bounds)) return true;
   }
   return false;
 }

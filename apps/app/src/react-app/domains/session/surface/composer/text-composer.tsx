@@ -7,6 +7,9 @@ import type { MemberSession } from "@openwork/types/den/remote-sessions";
 import { Laptop, Lock, MessageSquare, X } from "lucide-react";
 import { useCallback, useMemo, useRef, useState, type KeyboardEvent } from "react";
 
+import { useNativeDictation } from "@openwork/ui/react";
+import { flushSync } from "react-dom";
+import { isDesktopRuntime } from "@/app/lib/runtime-env";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { t } from "@/i18n";
@@ -19,6 +22,11 @@ import { ComposerSuggestionMenu, composerSuggestionRowClass } from "./composer-s
 import { LexicalPromptEditor, type LexicalPromptEditorHandle } from "./editor";
 import type { MentionTrigger } from "./mention-suggestions";
 
+import { NativeDictationControl } from "./native-dictation-control";
+import { useDesktopSpeechDictation } from "./desktop-speech-dictation";
+import { startNativeDictation } from "./start-native-dictation";
+import { TextComposerTools } from "./text-composer-tools";
+
 const NO_MENTIONS = {};
 
 function emptyMentionReason(mentions: TextComposerConversationMentions, query: string) {
@@ -30,8 +38,12 @@ function emptyMentionReason(mentions: TextComposerConversationMentions, query: s
 }
 
 export function TextComposer({
+  images,
+  scope,
+  tools,
   label,
   draft,
+  focusRequest,
   onDraftChange,
   onSend,
   disabled,
@@ -43,11 +55,39 @@ export function TextComposer({
   onStop,
   conversationMentions,
 }: TextComposerProps) {
+  const fileInput = useRef<HTMLInputElement>(null);
   const anchorRef = useRef<HTMLDivElement | null>(null);
   const editorRef = useRef<LexicalPromptEditorHandle | null>(null);
+  const latest = useRef({ scope, draft, disabled, sending, question, onDraftChange, onSend, images });
+  latest.current = { scope, draft, disabled, sending, question, onDraftChange, onSend, images };
+  const speech = useDesktopSpeechDictation();
+  const dictation = useNativeDictation({
+    enabled: !disabled && !sending && !question,
+    scope,
+    text: draft,
+    onText: onDraftChange,
+    selection: () => editorRef.current?.draftSelectionRange() ?? { start: draft.length, end: draft.length },
+    focusInput: () => editorRef.current?.focus(),
+    startNative: isDesktopRuntime() ? startNativeDictation : undefined,
+    ...speech,
+  });
+  const voiceSubmissionPending = useRef(false);
+  const [finishingVoice, setFinishingVoice] = useState(false);
+  const [stopping, setStopping] = useState(false);
+  const [stopFailed, setStopFailed] = useState(false);
+  const stopPending = useRef(false);
   const [mentionTrigger, setMentionTrigger] = useState<MentionTrigger | null>(null);
   const [dismissedAt, setDismissedAt] = useState<number | null>(null);
   const [highlighted, setHighlighted] = useState(0);
+
+  const focusedRequest = useRef<number | undefined>(undefined);
+  const attachEditor = useCallback((editor: LexicalPromptEditorHandle | null) => {
+    editorRef.current = editor;
+    if (editor && focusRequest && focusedRequest.current !== focusRequest) {
+      focusedRequest.current = focusRequest;
+      editor.focus();
+    }
+  }, [focusRequest]);
 
   const mentionsEnabled = Boolean(conversationMentions?.enabled && !disabled && !sending && !question);
   const mentionOpen = mentionsEnabled && mentionTrigger !== null && dismissedAt !== mentionTrigger.offset;
@@ -95,6 +135,12 @@ export function TextComposer({
   }, [conversationMentions, onDraftChange, notifyMentionOpen]);
 
   const handleKeyDownCapture = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key === "Escape" && !mentionOpen && (dictation.localRecording || dictation.holdActive)) {
+      event.preventDefault();
+      event.stopPropagation();
+      dictation.cancel();
+      return;
+    }
     if (!mentionOpen) return;
     if (event.key === "Escape") {
       event.preventDefault();
@@ -124,13 +170,42 @@ export function TextComposer({
     }
   };
 
-  const canSend = !disabled && !sending && !question && draft.trim().length > 0;
-  const submit = () => {
-    if (!canSend) return;
-    setMentionTrigger(null);
-    setDismissedAt(null);
-    notifyMentionOpen(false);
-    void onSend();
+  const canSend = !disabled && !sending && !question && (draft.trim().length > 0 || Boolean(images?.items.length)) && !images?.busy;
+  const canSubmitVoice = dictation.localRecording && dictation.state !== "starting";
+  const submit = async () => {
+    if (disabled || sending || question || images?.busy || voiceSubmissionPending.current || dictation.holdActive) return;
+    if (dictation.localRecording && dictation.state === "starting") return;
+    voiceSubmissionPending.current = true;
+    const currentScope = scope;
+    const recording = dictation.localRecording;
+    if (recording) setFinishingVoice(true);
+    try {
+      const text = recording ? await dictation.finish() : dictation.commit();
+      const current = latest.current;
+      if (text === null || current.scope !== currentScope || current.disabled || current.sending || current.question || (!text.trim() && !current.images?.items.length)) return;
+      if (text !== current.draft) flushSync(() => current.onDraftChange(text));
+      setMentionTrigger(null);
+      setDismissedAt(null);
+      notifyMentionOpen(false);
+      await latest.current.onSend();
+    } finally {
+      voiceSubmissionPending.current = false;
+      if (recording) setFinishingVoice(false);
+    }
+  };
+  const stop = async () => {
+    if (!onStop || stopPending.current) return;
+    stopPending.current = true;
+    setStopping(true);
+    setStopFailed(false);
+    try { await onStop(); }
+    catch { setStopFailed(true); }
+    finally { stopPending.current = false; setStopping(false); }
+  };
+  const insert = (text: string) => {
+    const selection = editorRef.current?.draftSelectionRange() ?? { start: draft.length, end: draft.length };
+    onDraftChange(`${draft.slice(0, selection.start)}${text}${draft.slice(selection.end)}`);
+    editorRef.current?.focus();
   };
 
   const references = conversationMentions?.references ?? [];
@@ -141,7 +216,20 @@ export function TextComposer({
       {question ? <div data-composer-interaction="question"><QuestionPanel key={question.requestId} {...question} variant="composer" /></div> : null}
       {topAccessory}
     </>}>
-      <div ref={anchorRef} onKeyDownCapture={handleKeyDownCapture} className="px-4 pt-3 pb-2">
+      <div ref={anchorRef}
+        onPasteCapture={event => {
+          const files = Array.from(event.clipboardData.files);
+          if (!images || !files.length) return;
+          event.preventDefault(); event.stopPropagation();
+          if (!disabled && !sending && !question) images.onAdd(files);
+        }}
+        onDragOver={event => { if (images && event.dataTransfer.types.includes("Files")) event.preventDefault(); }}
+        onDrop={event => {
+          if (!images || !event.dataTransfer.files.length) return;
+          event.preventDefault(); event.stopPropagation();
+          if (!disabled && !sending && !question) images.onAdd(Array.from(event.dataTransfer.files));
+        }}
+        onKeyDownCapture={handleKeyDownCapture} className="px-4 pt-3 pb-2">
         {conversationMentions && (
           <ComposerSuggestionMenu
             open={mentionOpen}
@@ -226,26 +314,46 @@ export function TextComposer({
             ))}
           </div>
         ) : null}
+        {images && <>
+          <input ref={fileInput} type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden aria-label="Attach images"
+            disabled={disabled || sending || Boolean(question) || images.busy}
+            onChange={event => { const files = Array.from(event.currentTarget.files ?? []); event.currentTarget.value = ""; if (files.length) images.onAdd(files); }} />
+          {images.items.length > 0 && <div className="mb-2 flex flex-wrap gap-2" data-agent-image-previews>
+            {images.items.map(image => <div key={image.id} className="relative">
+              <img src={image.url} alt={image.name} className="size-16 rounded-md object-cover border border-dls-border" />
+              <button type="button" aria-label={`Remove ${image.name}`} disabled={disabled || sending || images.busy}
+                onClick={() => images.onRemove(image.id)} className="absolute -right-1 -top-1 grid size-5 place-items-center rounded-full bg-dls-surface text-dls-text border border-dls-border"><X className="size-3" /></button>
+            </div>)}
+          </div>}
+          {images.busy && <p role="status" className="mb-2 text-xs text-dls-secondary">Attaching images…</p>}
+          {images.error && <p role="alert" className="mb-2 text-xs text-dls-secondary">{images.error}</p>}
+        </>}
         <LexicalPromptEditor
-          ref={editorRef}
+          ref={attachEditor}
           value={draft}
           mentions={NO_MENTIONS}
-          readOnly={sending}
+          readOnly={sending || Boolean(question)}
           submitDisabled={mentionOpen && matchedSessions.length > 0}
           ariaLabel={label}
           placeholder={label}
-          onChange={onDraftChange}
+          onChange={dictation.edit}
           onInlineMentionChange={mentionsEnabled ? handleInlineMentionChange : undefined}
           onSubmit={submit}
         />
         <div data-composer-toolbar className="mt-2 flex items-center justify-end gap-2">
-          {status && <p role="status" className="me-auto text-xs text-dls-secondary">{status}</p>}
+          {tools && <TextComposerTools tools={tools} disabled={disabled || sending || Boolean(question)} insert={insert} onAttach={images ? () => fileInput.current?.click() : undefined}
+            returnFocus={() => anchorRef.current?.querySelector<HTMLElement>("[contenteditable='true']") ?? null} />}
+          <div className="me-auto min-w-0">
+            {status && <p role="status" className="text-xs text-dls-secondary">{status}</p>}
+            {stopFailed && <p role="alert" className="text-xs text-dls-secondary">Couldn’t stop the agent. Try again.</p>}
+          </div>
+          <NativeDictationControl dictation={dictation} disabled={disabled || sending || Boolean(question)} text={draft} />
           <ComposerSendButton
-            mode={sending ? "preparing" : onStop ? "stop" : "send"}
-            label={!sending && onStop ? t("composer.stop") : sendLabel}
-            disabled={sending || (!onStop && !canSend)}
+            mode={stopping ? "stopping" : sending || finishingVoice ? "preparing" : onStop ? "stop" : "send"}
+            label={stopping ? t("composer.stopping") : !sending && onStop ? t("composer.stop") : sendLabel}
+            disabled={stopping || sending || finishingVoice || (!onStop && !canSend && !canSubmitVoice)}
             ready={canSend}
-            onClick={onStop ? () => void onStop() : submit}
+            onClick={onStop ? () => void stop() : () => void submit()}
           />
         </div>
       </div>

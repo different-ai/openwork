@@ -1,0 +1,85 @@
+.artifact-markdown-reader {
+  background: var(--muted);
+}
+
+.artifact-markdown-reader > .markdown-content {
+  box-sizing: border-box;
+  min-block-size: 100%;
+  max-inline-size: 42rem;
+  margin-inline: auto;
+  padding: clamp(1rem, 5%, 2.5rem);
+  background: var(--background);
+  color: var(--foreground);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.artifact-markdown-reader .markdown-content :is(h1, h2, h3, h4, h5, h6) {
+  margin-block: 1.75em 0.45em;
+  font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: -0.015em;
+}
+
+.artifact-markdown-reader .markdown-content h2 {
+  font-size: var(--text-base);
+}
+
+.artifact-markdown-reader .markdown-content :is(h3, h4, h5, h6) {
+  font-size: inherit;
+}
+
+.artifact-markdown-reader .markdown-content :where(p:not([data-openwork-mermaid-status])) {
+  margin-block: 0.75em;
+  line-height: inherit;
+}
+
+.artifact-markdown-reader .markdown-content > :first-child {
+  margin-block-start: 0;
+}
+
+.artifact-markdown-reader .markdown-content > :last-child {
+  margin-block-end: 0;
+}
+
+.artifact-markdown-reader .markdown-content :is(ul, ol) {
+  padding-inline-start: 1.5em;
+}
+
+.artifact-markdown-reader .markdown-content a {
+  text-decoration: underline;
+  text-underline-offset: 0.16em;
+}
+
+.artifact-markdown-reader [data-openwork-table-scroll] {
+  max-inline-size: 100%;
+  overflow-x: auto;
+}
+
+.artifact-markdown-reader [data-openwork-table-scroll] :is(th, td) {
+  min-inline-size: 8ch;
+  padding: 0.55em 0.75em;
+  border: 0;
+  border-block-end: 1px solid var(--border);
+  vertical-align: top;
+}
+
+.artifact-markdown-reader [data-openwork-table-scroll] th {
+  background: var(--muted);
+  font-weight: 600;
+}
+
+.artifact-markdown-reader [data-openwork-table-scroll] td {
+  font-variant-numeric: tabular-nums;
+}
+
+/* The surface renderer gives highlighted code a single light theme. */
+:is(.dark, [data-theme="dark"]) .artifact-markdown-reader .shiki {
+  background: transparent !important;
+}
+
+:is(.dark, [data-theme="dark"]) .artifact-markdown-reader .shiki,
+:is(.dark, [data-theme="dark"]) .artifact-markdown-reader .shiki span {
+  color: var(--foreground) !important;
+}

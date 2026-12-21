@@ -12,6 +12,11 @@ const BUNDLED_LOGOS: { match: RegExp; iconSrc: string }[] = [
   { match: /\bcontext7\b/i, iconSrc: "/ext-context7.svg" },
 ];
 
+export function onboardingConnectorLogo(name: string) {
+  if (/\b(microsoft|office)[ -]?365\b|\boutlook\b/i.test(name)) return resolveExtensionIconUrl({ iconSrc: "/ext-microsoft-365.svg" });
+  return composerConnectorLogoUrls({ name })[0];
+}
+
 function isPublicServiceUrl(serviceUrl: string): boolean {
   try {
     const host = new URL(serviceUrl).hostname;

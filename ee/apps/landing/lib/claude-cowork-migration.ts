@@ -74,7 +74,7 @@ export const migrationFaq: FaqEntry[] = [
   {
     question: "Can I keep using Claude models after switching from Cowork?",
     answer:
-      "Yes. Add an Anthropic API key, or let your organization provide Claude centrally. OpenWork also runs 50+ other providers and local models, so you are not locked into one vendor."
+      "Yes. Add an Anthropic API key, or let your organization provide Claude centrally. OpenWork also runs 50+ other providers, so you are not locked into one vendor."
   },
   {
     question: "What does not transfer from Claude Cowork?",

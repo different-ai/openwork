@@ -118,6 +118,7 @@ export function registerOrgBrandAssetRoutes<T extends { Variables: OrgRouteVaria
   app.get(
     "/v1/brand-assets/:organizationId/:kind/:version",
     describeRoute({
+      "x-mcp": true,
       tags: ["Organizations"],
       security: [],
       summary: "Read an immutable organization brand asset",
@@ -162,6 +163,7 @@ export function registerOrgBrandAssetRoutes<T extends { Variables: OrgRouteVaria
   app.post(
     "/v1/org/brand-assets",
     describeRoute({
+      "x-mcp": true,
       tags: ["Organizations"],
       summary: "Upload organization brand assets",
       description: "Validates and stores owner-supplied wordmark and app icon files inside the Den deployment.",

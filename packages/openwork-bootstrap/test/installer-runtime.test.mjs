@@ -15,7 +15,7 @@ const fixture = fileURLToPath(new URL("./fixtures/node-version.mjs", import.meta
 const quote = (text) => `'${text.replaceAll("'", "'\\''")}'`
 const installerTest = process.platform === "win32" ? test.skip : test
 
-function install(systemVersion, { privateVersion = "24.22.1", badChecksum = false, override = false } = {}) {
+function install(systemVersion, { privateVersion = "24.24.0", badChecksum = false, override = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "installer-node-test-"))
   try {
     const shims = join(dir, "shims")
@@ -27,7 +27,7 @@ function install(systemVersion, { privateVersion = "24.22.1", badChecksum = fals
     executable(join(shims, "node"), systemVersion === null ? "#!/bin/sh\nexit 127\n" : wrapper(systemVersion))
     executable(join(tree, "node/bin/node"), wrapper(privateVersion))
     const os = process.platform === "darwin" ? "darwin" : "linux"
-    const tarball = `node-v24.22.1-${os}-${process.arch}.tar.gz`
+    const tarball = `node-v24.24.0-${os}-${process.arch}.tar.gz`
     const archive = join(dir, tarball)
     const packed = spawnSync("tar", ["-czf", archive, "-C", tree, "node"], { encoding: "utf8" })
     assert.ifError(packed.error)
@@ -39,7 +39,7 @@ function install(systemVersion, { privateVersion = "24.22.1", badChecksum = fals
     const cli = join(dir, "cli.mjs")
     writeFileSync(cli, 'console.log("CLI_INSTALLED");')
     const trace = join(dir, "requests")
-    const dist = override ? "https://mirror.test/node/v24.22.1" : "https://nodejs.org/dist/v24.22.1"
+    const dist = override ? "https://mirror.test/node/v24.24.0" : "https://nodejs.org/dist/v24.24.0"
     executable(join(shims, "curl"), `#!/bin/sh
 for url do :; done
 printf '%s\\n' "$url" >> ${quote(trace)}
@@ -68,13 +68,13 @@ esac
   }
 }
 
-for (const version of ["24.22.1", "24.22.2", "24.23.0"]) installerTest(`installer reuses supported system Node ${version}`, () => {
+for (const version of ["24.24.0", "24.24.1", "24.25.0"]) installerTest(`installer reuses supported system Node ${version}`, () => {
   const result = install(version)
   assert.equal(result.status, 0, result.stderr)
   assert.match(result.stdout, /CLI_INSTALLED/)
   assert.deepEqual(result.requests, ["https://openworklabs.com/openwork-bootstrap.mjs"])
 })
-for (const version of [null, "20.20.0", "22.13.0", "23.4.0", "24.18.0", "24.21.99", "24.22.0", "25.0.0", "26.0.0", "24.22.1-rc.1", "garbage"]) installerTest(`installer replaces unsupported system Node ${version}`, () => {
+for (const version of [null, "20.20.0", "22.13.0", "23.4.0", "24.18.0", "24.21.99", "24.22.0", "24.22.1", "24.23.0", "24.23.99", "25.0.0", "26.0.0", "24.24.0-rc.1", "garbage"]) installerTest(`installer replaces unsupported system Node ${version}`, () => {
   const result = install(version)
   assert.equal(result.status, 0, result.stderr)
   assert.match(result.stdout, /CLI_INSTALLED/)
@@ -83,7 +83,7 @@ for (const version of [null, "20.20.0", "22.13.0", "23.4.0", "24.18.0", "24.21.9
 installerTest("installer preserves the distribution mirror override and pinned filename", () => {
   const result = install("24.22.0", { override: true })
   assert.equal(result.status, 0, result.stderr)
-  assert.equal(result.requests[0], "https://mirror.test/node/v24.22.1/SHASUMS256.txt")
+  assert.equal(result.requests[0], "https://mirror.test/node/v24.24.0/SHASUMS256.txt")
 })
 installerTest("installer aborts a checksum mismatch before extracting or running the CLI", () => {
   const result = install("24.22.0", { badChecksum: true })

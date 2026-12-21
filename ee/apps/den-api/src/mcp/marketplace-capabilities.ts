@@ -1,3 +1,4 @@
+import { parseMarkdownFrontmatter } from "@openwork-ee/utils"
 import { and, desc, eq, inArray, isNull, notExists } from "@openwork-ee/den-db/drizzle"
 import {
   ConfigObjectAccessGrantTable,
@@ -857,11 +858,11 @@ export type MarketplaceSkillSource =
   | { content: string; provenance: string; files: SkillFileEntry[] }
   | { blocked: { status: string; message: string; action: unknown } }
 
-export async function listAccessibleMarketplaceSkillSources(input: {
+async function accessibleInstructions(input: {
   member: McpMemberIdentity | null
   organizationId: string
-}): Promise<Map<string, MarketplaceSkillSource>> {
-  const sources = new Map<string, MarketplaceSkillSource>()
+}, kind: "skill" | "agent") {
+  const sources = new Map<string, { row: MarketplaceCapabilityRow; source: MarketplaceSkillSource }>()
   if (!input.member) return sources
   const organizationId = normalizeDenTypeId("organization", input.organizationId)
   if (!await getActiveMember(organizationId, input.member)) return sources
@@ -870,7 +871,7 @@ export async function listAccessibleMarketplaceSkillSources(input: {
     organizationId,
     member: input.member,
     rows: (await listActiveCapabilityRows(organizationId))
-      .filter((row) => row.configObject.objectType === "skill"),
+      .filter((row) => row.configObject.objectType === kind),
   })
   const byCapability = new Map<string, MarketplaceCapabilityRow>()
   for (const row of rows) {
@@ -893,23 +894,43 @@ export async function listAccessibleMarketplaceSkillSources(input: {
     const version = versions.get(row.configObject.id)
     if (!version) continue
     const blocking = firstBlockingRequirement(requirements.get(row.plugin.id) ?? [])
-    if (blocking) {
-      sources.set(capability, {
-        blocked: {
-          status: blocking.state,
-          message: requirementHint({ capabilityName: row.configObject.title, requirement: blocking }),
-          action: blocking.action,
-        },
-      })
-      continue
-    }
-    sources.set(capability, {
+    const source = blocking ? {
+      blocked: {
+        status: blocking.state,
+        message: requirementHint({ capabilityName: row.configObject.title, requirement: blocking }),
+        action: blocking.action,
+      },
+    } : {
       content: version.rawSourceText ?? "",
       provenance: provenance(row.plugin.name),
-      files: skillFilesFromPayload(version.normalizedPayloadJson),
-    })
+      files: kind === "skill" ? skillFilesFromPayload(version.normalizedPayloadJson) : [],
+    }
+    sources.set(capability, { row, source })
   }
   return sources
+}
+
+export async function listAccessibleMarketplaceSkillSources(input: { member: McpMemberIdentity | null; organizationId: string }) {
+  const entries = await accessibleInstructions(input, "skill")
+  return new Map([...entries].map(([key, { source }]) => [key, source]))
+}
+
+export async function listAccessiblePluginAgents(input: { member: McpMemberIdentity; organizationId: string }) {
+  const entries = await accessibleInstructions(input, "agent")
+  return [...entries.values()].flatMap(({ row, source }) => {
+    if ("blocked" in source) return []
+    const { data, body } = parseMarkdownFrontmatter(source.content.trim())
+    const mode = data.mode || "all"
+    if (!body.trim() || !["primary", "subagent", "all"].includes(mode)) return []
+    const legacy = row.configObject.title === "---"
+    const name = legacy ? data.title || data.name : row.configObject.title
+    if (!name) return []
+    return [{
+      pluginId: row.plugin.id, configObjectId: row.configObject.id, pluginName: row.plugin.name,
+      name, mode, description: (legacy ? data.description : row.configObject.description) || name,
+      instructions: body.trim(),
+    }]
+  })
 }
 
 export async function readMarketplaceSkillFiles(input: { configObjectId: string; organizationId: string }): Promise<SkillFileEntry[]> {

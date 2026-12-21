@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import type { DynamicToolUIPart } from "ai"
 import { connectionFromChatToolPart } from "../src/components/tools/error-attribution"
 import { isRemoteThreadStatusCheck, remoteThreadFollowUpFromToolPart, remoteThreadFromToolPart } from "../src/lib/remote-session-thread"
-import { resolveConnectorToolIdentity, type ConnectorToolIdentity } from "../src/react-app/domains/connections/connector-tool-identity"
+import { resolveConnectorToolIdentity, type ConnectorToolIdentity } from "../src/react-app/kernel/connector-tool-identity"
 
 /**
  * OpenWork Connect can list every connection action as its own tool

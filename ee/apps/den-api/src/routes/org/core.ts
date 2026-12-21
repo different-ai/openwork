@@ -1,3 +1,4 @@
+import { BILLING_PLAN_SOURCES, BILLING_PLAN_TIERS } from "@openwork/types/den/billing-plans"
 import { memberSandboxStatusSchema } from "@openwork/types/den/sandbox-organizations"
 import { sandboxState } from "../../sandbox-organizations.js"
 import { createHash } from "node:crypto"
@@ -16,12 +17,14 @@ import { verifyBotProtection } from "../../bot-protection.js"
 import { validateBrandIconUrl } from "../../brand-icon-validation.js"
 import { cloudHostingAvailable } from "../../capability-sources/cloud-hosting.js"
 import { db } from "../../db.js"
-import { checkEntitlement, getOrganizationEntitlements, parseOrganizationPlan } from "../../entitlements.js"
+import { checkEntitlement, enterpriseSoldByCard, getOrganizationEntitlements, parseOrganizationPlan } from "../../entitlements.js"
 import { env } from "../../env.js"
 import { clientFeatures, clientFeaturesSchema } from "../../feature-response.js"
 import { deploymentCapabilities } from "../../gateway-deployment.js"
+import { automationAvailabilityFor, headlessAutomationsConfigured } from "../../automations/organization-availability.js"
+import { cloudComputerSizeMachines } from "../../workers/cloud-runtime.js"
 import { cachedOrganizationServiceReadiness } from "../../service-readiness-runtime.js"
-import { canManageDeploymentServices } from "../../middleware/admin.js"
+import { canManageDeploymentServices, isAdminRouteUserId } from "../../middleware/admin.js"
 import { findEnterpriseAuthRequirementForEmailDomain, resolveNonSsoSignInMethodForEmail } from "../../enterprise-auth-requirement.js"
 import { findDomainSsoRequirement, sessionCanRequireOrganizationSso, ssoSignInUrl } from "../../organization-sso-access.js"
 import { organizationRequiresSsoSession } from "@openwork-ee/den-sso"
@@ -29,8 +32,10 @@ import { ADMIN_REAUTH_MINUTES, MAX_SESSION_LENGTH_DAYS, organizationSessionLimit
 import { shortenMemberSessions } from "../../session-security-lifetime.js"
 import { jsonValidator, memberPermissionsForOrganizationContext, orgMemberRoute, orgPermissionRoute, publicRoute, queryValidator, resolveMemberPermissionsMiddleware, resolveMemberTeamsMiddleware, userSessionRoute } from "../../middleware/index.js"
 import { sortedPermissionKeys } from "../../permissions/effective.js"
-import { denTypeIdSchema, enterprisePlanRequiredSchema, forbiddenSchema, invalidRequestSchema, jsonResponse, notFoundSchema, unauthorizedSchema } from "../../openapi.js"
+import { denTypeIdSchema, enterprisePlanRequiredSchema, forbiddenSchema, invalidRequestSchema, jsonResponse, notFoundSchema, singleOrgModeSchema, unauthorizedSchema } from "../../openapi.js"
 import { validateInvitationAcceptVerification } from "../../organization-join-verification.js"
+import { desktopUpdateModeSchema } from "@openwork/types/den/desktop-policies"
+import { roleIncludesPrivileged } from "../../organization-member-guards.js"
 import { normalizeOrganizationMetadata } from "../../organization-limits.js"
 import { workbotOrigin } from "../../workbot/config.js"
 import { isOpenWorkWebAvailableForOrganization } from "../../openwork-web-availability.js"
@@ -61,6 +66,7 @@ const createOrganizationSchema = z.object({
 const updateOrganizationSchema = z.object({
   name: z.string().trim().min(2).max(120).optional(),
   allowedEmailDomains: z.array(z.string().trim().min(1).max(255)).max(100).nullable().optional(),
+  desktopUpdateMode: desktopUpdateModeSchema.optional(),
   allowedDesktopVersions: z.array(z.string().trim().min(1).max(32)).max(200).nullable().optional(),
   requireSso: z.boolean().optional(),
   restrictDomainToSso: z.boolean().optional(),
@@ -71,7 +77,7 @@ const updateOrganizationSchema = z.object({
   brandLogoUrl: z.string().url().max(2048).nullable().optional(),
   brandIconUrl: z.string().url().max(2048).nullable().optional(),
   brandAccentColor: z.string().trim().min(1).max(32).nullable().optional(),
-}).strict().refine((value) => value.name !== undefined || value.allowedEmailDomains !== undefined || value.allowedDesktopVersions !== undefined || value.requireSso !== undefined || value.restrictDomainToSso !== undefined || value.sessionLengthHours !== undefined || value.maxSessionLengthDays !== undefined || value.adminReauthMinutes !== undefined || value.brandAppName !== undefined || value.brandLogoUrl !== undefined || value.brandIconUrl !== undefined || value.brandAccentColor !== undefined, {
+}).strict().refine((value) => value.name !== undefined || value.allowedEmailDomains !== undefined || value.allowedDesktopVersions !== undefined || value.desktopUpdateMode !== undefined || value.requireSso !== undefined || value.restrictDomainToSso !== undefined || value.sessionLengthHours !== undefined || value.maxSessionLengthDays !== undefined || value.adminReauthMinutes !== undefined || value.brandAppName !== undefined || value.brandLogoUrl !== undefined || value.brandIconUrl !== undefined || value.brandAccentColor !== undefined, {
   message: "Provide at least one organization field to update.",
 })
 
@@ -135,11 +141,6 @@ const organizationResponseSchema = z.object({
   organization: z.object({}).passthrough().nullable(),
 }).meta({ ref: "OrganizationResponse" })
 
-const singleOrgModeSchema = z.object({
-  error: z.literal("single_org_mode"),
-  message: z.string(),
-}).meta({ ref: "SingleOrgModeError" })
-
 const organizationOwnerSchema = z.object({
   memberId: denTypeIdSchema("member"),
   userId: denTypeIdSchema("user"),
@@ -177,6 +178,10 @@ const invitationAcceptedResponseSchema = z.object({
   invitationId: denTypeIdSchema("invitation"),
 }).meta({ ref: "InvitationAcceptedResponse" })
 
+const organizationViewQuerySchema = z.object({
+  view: z.literal("settings").optional().describe("Omit the directory and owner profile for organization settings."),
+})
+
 const organizationContextResponseSchema = z.object({
   organization: z.object({
     owner: organizationOwnerSchema.nullable().optional(),
@@ -193,12 +198,34 @@ const organizationContextResponseSchema = z.object({
       deprecated: true,
       description: "Compatibility field, always true. AI Gateway is available to every organization; deployment configuration and authorization still apply.",
     }),
+    enterpriseByCard: z.boolean().meta({ description: "Whether this deployment sells the Enterprise plan by card. When false, Enterprise is sold as a contract." }),
   }).passthrough(),
   features: clientFeaturesSchema.meta({ description: "Effective on/off for every OpenWork feature in this organization, plus fixed deprecated client compatibility values. Treat a missing key as off." }),
   canManageDeploymentServices: z.boolean().meta({ description: "Whether this caller may open installation diagnostics: a self-hosted installation administrator (local allowlist), signed in or using an API key they own. Organization ownership and permissions never grant it. False on hosted deployments and when the lookup fails." }),
   deploymentCapabilities: deploymentCapabilitiesSchema,
   entitlements: z.object({ sso: z.boolean(), desktopPolicies: z.boolean(), orgControls: z.boolean(), analytics: z.boolean(), auditLogs: z.boolean(), scim: z.boolean() }),
 }).passthrough().meta({ ref: "OrganizationContextResponse" })
+
+const organizationSettingsResponseSchema = organizationContextResponseSchema.extend({
+  view: z.literal("settings"),
+  orgMode: z.enum(["single_org", "multi_org"]).optional(),
+  publicApiUrl: z.string().optional(),
+  organization: z.object({
+    id: denTypeIdSchema("organization"),
+    name: z.string(),
+    slug: z.string(),
+    metadata: z.string().nullable(),
+  }).passthrough(),
+  currentMember: organizationContextResponseSchema.shape.currentMember.extend({
+    id: denTypeIdSchema("member"),
+    userId: denTypeIdSchema("user"),
+    role: z.string(),
+    isOwner: z.boolean(),
+    openworkWeb: z.boolean(),
+  }),
+  plan: z.object({ tier: z.enum(BILLING_PLAN_TIERS), source: z.enum(BILLING_PLAN_SOURCES) }).passthrough(),
+  authMethods: z.object({ sso: z.boolean(), scim: z.boolean() }),
+}).meta({ ref: "OrganizationSettingsResponse" })
 
 const userEmailRequiredSchema = z.object({
   error: z.literal("user_email_required"),
@@ -307,6 +334,10 @@ export type UpdateOrganizationInput = z.infer<typeof updateOrganizationSchema>
 
 export async function updateOrganizationAction(c: ResourceActionContext, payload: ResourceOrganizationContext, input: UpdateOrganizationInput) {
 
+      if (input.desktopUpdateMode !== undefined && !roleIncludesPrivileged(payload.currentMember.role)) {
+        return c.json({ error: "forbidden", message: "Only organization admins can change desktop update mode." }, 403)
+      }
+
       const normalizedDomains: { domains: string[] | null | undefined; invalidDomains: string[] } = input.allowedEmailDomains === undefined
         ? { domains: undefined, invalidDomains: [] }
         : normalizeAllowedEmailDomains(input.allowedEmailDomains)
@@ -367,6 +398,7 @@ export async function updateOrganizationAction(c: ResourceActionContext, payload
         name: input.name,
         allowedEmailDomains: normalizedDomains.domains,
         allowedDesktopVersions: input.allowedDesktopVersions,
+        desktopUpdateMode: input.desktopUpdateMode,
         requireSso: input.requireSso,
         restrictDomainToSso: input.restrictDomainToSso,
         sessionLengthHours: input.sessionLengthHours,
@@ -447,6 +479,7 @@ export function registerOrgCoreRoutes<T extends { Variables: OrgRouteVariables }
   app.get(
     "/v1/orgs/invitations/preview",
     describeRoute({
+      "x-mcp": true,
       tags: ["Invitations"],
       security: [],
       summary: "Preview organization invitation",
@@ -476,10 +509,12 @@ export function registerOrgCoreRoutes<T extends { Variables: OrgRouteVariables }
   app.post(
     "/v1/orgs/invitations/accept",
     describeRoute({
+      "x-mcp": false,
+      "x-mcp-reason": "browser_session_only",
       tags: ["Invitations"],
       security: [{ bearerAuth: [] }],
       summary: "Accept organization invitation",
-      description: "Accepts an organization invitation for the current signed-in user and switches their active organization to the accepted workspace.",
+      description: "Accepts an organization invitation for the current signed-in user and switches their active organization to the accepted workspace. Pass the token from the invitation link. An invitation ID is accepted only when the account has verified the invited email address.",
       responses: {
         200: jsonResponse("Invitation accepted successfully.", invitationAcceptedResponseSchema),
         400: jsonResponse("The invitation acceptance request body was invalid.", invalidRequestSchema),
@@ -515,6 +550,7 @@ export function registerOrgCoreRoutes<T extends { Variables: OrgRouteVariables }
       accepted = await acceptInvitationForUser({
         userId: normalizeDenTypeId("user", user.id),
         email,
+        emailVerified: user.emailVerified === true,
         invitationId: input.id,
         beforeEffect: async (invitation) => {
           const attribution = auditSessionUserAttribution(user.id)
@@ -578,15 +614,16 @@ export function registerOrgCoreRoutes<T extends { Variables: OrgRouteVariables }
   app.patch(
     "/v1/org",
     describeRoute({
+      "x-mcp": true,
       tags: ["Organizations"],
       summary: "Update organization",
-      description: "Updates organization fields. Requires the Edit organization settings permission. The slug is immutable to avoid breaking dashboard URLs.",
+      description: "Updates organization fields. Requires the Edit organization settings permission. The slug is immutable to avoid breaking dashboard URLs. Only OpenWork Desktop versions with IT-managed updates support enforce desktopUpdateMode; older versions keep updating themselves.",
       responses: {
         200: jsonResponse("Organization updated successfully.", organizationResponseSchema),
         400: jsonResponse("The organization update request body was invalid, contained malformed email domains, or contained an invalid brand icon URL.", updateOrganizationBadRequestSchema),
         401: jsonResponse("The caller must be signed in to update an organization.", unauthorizedSchema),
         402: jsonResponse("Enabling enforced SSO or desktop version controls requires an Enterprise plan.", enterprisePlanRequiredSchema),
-        403: jsonResponse("The caller does not have permission to update the requested organization fields.", forbiddenSchema),
+        403: jsonResponse("The caller does not have permission to update the requested organization fields. Changing desktopUpdateMode requires an organization admin.", forbiddenSchema),
         404: jsonResponse("The organization could not be found.", notFoundSchema),
         409: jsonResponse("requiring SSO needs the caller's session to have signed in through this organization's SSO.", z.object({ error: z.literal("sso_session_required"), message: z.string(), signInPath: z.string(), signInUrl: z.string().url() })),
       },
@@ -696,6 +733,7 @@ export function registerOrgCoreRoutes<T extends { Variables: OrgRouteVariables }
   )
 
   app.get("/v1/org/sandbox-status", describeRoute({
+    "x-mcp": true,
     tags: ["Organizations"], summary: "Get the current organization's sandbox trial status",
     description: "Returns the sandbox lifecycle state for the signed-in member. A null state means the organization has no sandbox notice.",
     responses: {
@@ -715,19 +753,23 @@ export function registerOrgCoreRoutes<T extends { Variables: OrgRouteVariables }
   app.get(
     "/v1/org",
     describeRoute({
+      "x-mcp": true,
       tags: ["Organizations"],
       summary: "Get active organization",
-      description: "Returns the active organization from the current session, including its owner, the current member record, and their team memberships.",
+      description: "Returns the active organization from the current session, including its owner, the current member record, and their team memberships. Invitations are listed only for callers with the Invite people permission; pending people still appear in members. Set view=settings to skip members, teams, invitations and the owner profile while retaining the current member and their teams.",
       responses: {
-        200: jsonResponse("Organization context returned successfully.", organizationContextResponseSchema),
+        200: jsonResponse("Organization context returned successfully.", z.union([organizationContextResponseSchema, organizationSettingsResponseSchema])),
+        400: jsonResponse("The requested organization view or scope is invalid.", invalidRequestSchema),
         401: jsonResponse("The caller must be signed in to load organization context.", unauthorizedSchema),
         404: jsonResponse("The organization could not be found.", notFoundSchema),
       },
     }),
     orgMemberRoute(),
+    queryValidator(organizationViewQuerySchema),
     resolveMemberTeamsMiddleware,
     resolveMemberPermissionsMiddleware,
     async (c) => {
+      const { view } = c.req.valid("query")
       const payload = c.get("organizationContext")
 
       const memberPermissions = await memberPermissionsForOrganizationContext(payload, c.get("memberTeams"))
@@ -737,7 +779,7 @@ export function registerOrgCoreRoutes<T extends { Variables: OrgRouteVariables }
         && (await getOpenWorkWebAccess(payload.organization.id)).hasAccess
         && payload.currentMember.openworkWeb
       const [directory, ssoRows, scimRows] = await Promise.all([
-        loadOrganizationDirectory(payload.organization.id),
+        view === "settings" ? null : loadOrganizationDirectory(payload.organization.id),
         db
           .select({ id: SsoConnectionTable.id })
           .from(SsoConnectionTable)
@@ -749,12 +791,19 @@ export function registerOrgCoreRoutes<T extends { Variables: OrgRouteVariables }
           .where(eq(ScimProviderTable.organizationId, payload.organization.id))
           .limit(1),
       ])
-      const owner = directory.members.find((member) => member.isOwner) ?? null
       const serviceReadiness = await cachedOrganizationServiceReadiness()
+      const mapEnabled = features.deploymentCapabilitiesView && memberPermissions.keys.has("organization.update")
+      const automation = mapEnabled ? automationAvailabilityFor({
+        metadata: currentOrganization.metadata,
+        headlessRunnerConfigured: headlessAutomationsConfigured(),
+      }) : undefined
+      const session = c.get("session")
+      const canCheckServices = mapEnabled && session && !session.organizationScopeId && !c.get("apiKey")
+        ? await isAdminRouteUserId(payload.currentMember.userId).catch(() => false) : false
+      const showSizes = mapEnabled && memberPermissions.keys.has("computers.view") && (features.adminComputerSetup || features.computerGrants)
 
-      return c.json({
+      const context = {
         ...payload,
-        ...directory,
         currentMember: {
           ...payload.currentMember,
           permissions: sortedPermissionKeys(memberPermissions.keys),
@@ -762,21 +811,21 @@ export function registerOrgCoreRoutes<T extends { Variables: OrgRouteVariables }
         organization: {
           ...payload.organization,
           metadata: serializeMemberFacingOrganizationMetadata(payload.organization.metadata),
-          owner: owner
-            ? {
-              memberId: owner.id,
-              userId: owner.user.id,
-              name: owner.user.name,
-              email: owner.user.email,
-              image: owner.user.image,
-            }
-            : null,
         },
         currentMemberTeams: c.get("memberTeams") ?? [],
         canManageDeploymentServices: await canManageDeploymentServices({ user: c.get("user"), session: c.get("session"), apiKey: c.get("apiKey") }),
         deploymentCapabilities: {
           ...deploymentCapabilities(),
+          deployment: env.features.deployment,
           ...(serviceReadiness ? { serviceReadiness } : {}),
+          ...(automation ? { controlMap: {
+            canCheckServices,
+            automationRuntime: env.automations.runtimeEnabled,
+            desktopEnabled: env.automations.enabled,
+            runnerConfigured: automation.headlessRunnerConfigured,
+            policy: automation.settings,
+            ...(showSizes ? { computerSizesConfigured: Object.values(cloudComputerSizeMachines()).some(Boolean) } : {}),
+          } } : {}),
         },
         plan: parseOrganizationPlan(currentOrganization.metadata),
         entitlements: getOrganizationEntitlements(currentOrganization.metadata),
@@ -791,11 +840,36 @@ export function registerOrgCoreRoutes<T extends { Variables: OrgRouteVariables }
           installLinks: true,
           openworkWeb: isOpenWorkWebAvailableForOrganization(payload.organization.metadata),
           workbot: workbotOrigin() !== null,
+          enterpriseByCard: enterpriseSoldByCard(),
           ...(cloudEnabled ? { cloud: true } : {}),
         },
         authMethods: {
           sso: Boolean(ssoRows[0]),
           scim: Boolean(scimRows[0]),
+        },
+      }
+
+      if (!directory) {
+        c.header("Cache-Control", "private, no-store")
+        return c.json({ ...context, view: "settings", orgMode: env.orgMode, publicApiUrl: env.apiPublicUrl })
+      }
+
+      const owner = directory.members.find((member) => member.isOwner)
+      const managesInvitations = memberPermissions.keys.has("invitations.manage")
+      return c.json({
+        ...context,
+        ...directory,
+        members: managesInvitations ? directory.members : directory.members.map((member) => ({ ...member, inviteId: null })),
+        invitations: managesInvitations ? directory.invitations : [],
+        organization: {
+          ...context.organization,
+          owner: owner ? {
+            memberId: owner.id,
+            userId: owner.user.id,
+            name: owner.user.name,
+            email: owner.user.email,
+            image: owner.user.image,
+          } : null,
         },
       })
     },

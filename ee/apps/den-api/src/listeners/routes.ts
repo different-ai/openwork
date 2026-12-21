@@ -89,6 +89,7 @@ async function readCapped(request: Request): Promise<Uint8Array | "too_large" | 
 
 export function registerListenerRoutes<T extends { Variables: OrgRouteVariables }>(app: Hono<T>) {
   app.post(`${base}/webhooks/:listenerId`, describeRoute({
+    "x-mcp": false,
     tags: ["Webhooks"], summary: "Receive a signed event for a listener", security: [],
     description: "The address a listener gives to Stripe, GitHub or another service. The signature over the raw body is checked with the listener's own secret before anything is read. A matching event is stored once and runs the listener's Automation as its owner; a repeat of the same event, or an event the listener does not ask for, is acknowledged and ignored.",
     responses: {
@@ -140,6 +141,7 @@ export function registerListenerRoutes<T extends { Variables: OrgRouteVariables 
   })
 
   app.get(base, describeRoute({
+    "x-mcp": false,
     tags: ["Listeners"], operationId: "listListeners",
     summary: "List your listeners",
     description: "The caller's own listeners in this organization: what each waits for, which Automation it runs and the address to give the sending service. Signing secrets are never returned here.",
@@ -152,6 +154,7 @@ export function registerListenerRoutes<T extends { Variables: OrgRouteVariables 
   })
 
   app.post(base, describeRoute({
+    "x-mcp": false,
     tags: ["Listeners"], operationId: "createListener",
     summary: "Create a listener",
     description: "Creates a named listener that runs one of the caller's own Cloud Automations, or an agent's only routine, once for each matching signed event. The Automation must run in OpenWork Cloud and give an agent instructions. For GitHub and custom senders the signing secret is generated and returned once in this response; for Stripe, set the secret Stripe shows with the secret endpoint before events are accepted.",
@@ -174,6 +177,7 @@ export function registerListenerRoutes<T extends { Variables: OrgRouteVariables 
   })
 
   app.delete(`${base}/:id`, describeRoute({
+    "x-mcp": false,
     tags: ["Listeners"], operationId: "deleteListener",
     summary: "Remove a listener",
     description: "Removes one of the caller's own listeners and its stored events. Its address stops accepting events at once. Runs that already started are not cancelled.",
@@ -190,6 +194,7 @@ export function registerListenerRoutes<T extends { Variables: OrgRouteVariables 
   })
 
   app.post(`${base}/:id/secret`, describeRoute({
+    "x-mcp": false,
     tags: ["Listeners"], operationId: "setListenerSecret",
     summary: "Set or replace a listener's signing secret",
     description: "For a Stripe listener, stores the signing secret Stripe shows for the endpoint. For GitHub and custom listeners, send no secret: a new one is generated, returned once, and the old one stops working at once.",
@@ -210,6 +215,7 @@ export function registerListenerRoutes<T extends { Variables: OrgRouteVariables 
   })
 
   app.post(`${base}/:id/test`, describeRoute({
+    "x-mcp": false,
     tags: ["Listeners"], operationId: "testListener",
     summary: "Send a test event to a listener",
     description: "Queues one test event for one of the caller's own listeners, as if the service had sent it, so the Automation runs once. The listener's event name and filter apply: a test that does not match is reported and nothing runs.",
@@ -233,6 +239,7 @@ export function registerListenerRoutes<T extends { Variables: OrgRouteVariables 
   })
 
   app.get(`${base}/:id/deliveries`, describeRoute({
+    "x-mcp": false,
     tags: ["Listeners"], operationId: "listListenerDeliveries",
     summary: "See a listener's recent events",
     description: "The last twenty events one of the caller's own listeners accepted: whether each started a run, which run, and why not when it did not. Event contents are not returned.",

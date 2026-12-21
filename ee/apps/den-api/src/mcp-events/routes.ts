@@ -11,6 +11,7 @@ import { acceptForwardedControl, acceptForwardedEvent, forwardedReceiverEnabled,
 
 export function registerMcpEventRoutes<T extends Env>(app: Hono<T>) {
   app.post("/v1/mcp-events/webhooks/:subscriptionId", describeRoute({
+    "x-mcp": false,
     tags: ["Webhooks"], summary: "Receive a signed MCP event for a hosted chat", security: [],
     description: "Standard Webhooks signatures over the raw body authenticate a previously registered subscription. Feature-gated, bounded, and deduplicated before acknowledgement. This endpoint is not an MCP tool.",
     responses: {
@@ -41,6 +42,7 @@ export function registerMcpEventRoutes<T extends Env>(app: Hono<T>) {
   }))
 
   app.post("/v1/mcp-events/forwarded/:upstreamId", describeRoute({
+    "x-mcp": false,
     tags: ["Webhooks"], summary: "Receive a signed MCP event to forward to a member's MCP client", security: [],
     description: "Den's own subscription with a connected MCP server. Same Standard Webhooks checks, timestamp window and 256 KiB cap as hosted chat events. Accepted events are re-signed and delivered to the member's callback. This endpoint is not an MCP tool.",
     responses: {

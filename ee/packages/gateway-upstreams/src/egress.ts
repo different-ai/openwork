@@ -3,10 +3,27 @@ import type { LookupAddress } from "node:dns"
 import { isIP, type LookupFunction } from "node:net"
 import { request as httpRequest } from "node:http"
 import { request as httpsRequest } from "node:https"
-import { Readable } from "node:stream"
+import { pipeline, Readable } from "node:stream"
 import { createBrotliDecompress, createGunzip, createInflate } from "node:zlib"
 
 const toWeb: (stream: Readable, options: { strategy: QueuingStrategy<Uint8Array> }) => ReturnType<typeof Readable.toWeb> = Readable.toWeb
+
+export function hasNoTransformCacheControl(header: string | null): boolean {
+  if (!header) return false
+  const directive = /^[\t ]*no-transform[\t ]*(?:=|$)/i
+  let start = 0
+  let quoted = false
+  for (let index = 0; index < header.length; index += 1) {
+    const char = header[index]
+    if (quoted && char === "\\") index += 1
+    else if (char === '"') quoted = !quoted
+    else if (!quoted && char === ",") {
+      if (directive.test(header.slice(start, index))) return true
+      start = index + 1
+    }
+  }
+  return directive.test(header.slice(start))
+}
 
 export class InferenceEgressError extends Error {
   constructor() { super("Inference egress destination is not permitted."); this.name = "InferenceEgressError" }
@@ -105,6 +122,22 @@ export function createInferenceLookup(resolver: InferenceAddressResolver = (host
   }
 }
 
+const decoderFactories = { gzip: createGunzip, deflate: createInflate, br: createBrotliDecompress }
+type SupportedCoding = keyof typeof decoderFactories
+
+function responseDecodingPlan(encoding: string | null): SupportedCoding[] | null {
+  const plan: SupportedCoding[] = []
+  for (const item of encoding?.split(",") ?? []) {
+    const token = item.replace(/^[\t ]+|[\t ]+$/g, "").toLowerCase()
+    if (!token || token === "identity") continue
+    const coding = token === "x-gzip" ? "gzip" : token
+    if (coding !== "gzip" && coding !== "br" && coding !== "deflate") return null
+    plan.push(coding)
+    if (plan.length > 4) return null
+  }
+  return plan.reverse()
+}
+
 /**
  * Node transport, not resolve/check followed by global fetch. Each connection
  * uses guarded DNS; literal IPs are checked before connecting. HTTPS retains
@@ -148,17 +181,32 @@ export function createInferenceEgressFetch(options: { allowedOrigins?: ReadonlyS
           resolve(new Response(null, { status, headers: responseHeaders }))
           return
         }
-        const encoding = responseHeaders.get("content-encoding")
-        const decompressor = encoding === "gzip" ? createGunzip() : encoding === "deflate" ? createInflate() : encoding === "br" ? createBrotliDecompress() : null
-        if (decompressor) {
-          responseHeaders.delete("content-encoding")
-          responseHeaders.delete("content-length")
-          incoming.on("error", () => decompressor.destroy(new Error("Upstream body failed")))
-          decompressor.on("close", () => incoming.destroy())
+        const plan = hasNoTransformCacheControl(responseHeaders.get("cache-control"))
+          ? null : responseDecodingPlan(responseHeaders.get("content-encoding"))
+        let source: Readable = incoming
+        if (plan?.length) {
+          const decoders = plan.map((coding) => decoderFactories[coding]())
+          for (const name of ["content-length", "content-encoding", "etag", "content-md5", "content-digest", "repr-digest"]) responseHeaders.delete(name)
+          pipeline([incoming, ...decoders], () => {})
+          source = decoders[decoders.length - 1]
         }
-        const body = toWeb(decompressor ? incoming.pipe(decompressor) : incoming, {
+        const web = toWeb(source, {
           strategy: { highWaterMark: 64 * 1024, size: (chunk: Uint8Array) => chunk.byteLength },
-        }) as ReadableStream<Uint8Array>
+        })
+        const reader = web.getReader()
+        const body = new ReadableStream<Uint8Array>({
+          async pull(controller) {
+            const next = await reader.read()
+            if (next.done) {
+              controller.close()
+              return
+            }
+            controller.enqueue(next.value instanceof Uint8Array ? next.value : new Uint8Array(next.value))
+          },
+          cancel(reason) {
+            return reader.cancel(reason)
+          },
+        })
         resolve(new Response(body, { status, headers: responseHeaders }))
       })
       outgoing.on("error", () => reject(new Error("Inference upstream transport failed")))

@@ -9,5 +9,6 @@ export default defineFeature({
   author: "benjaminshafii",
   docs: "docs/features/slack-rich-messages/README.md",
   deployments: everywhere,
-  default: false,
+  graduatedOn: ["cloud"],
+  default: true,
 })

@@ -15,10 +15,10 @@ const { orgId, owner: dana } = await den.createOrg(await den.signUp("Dana Reyes"
 const lee = await den.newMember(dana, orgId, "Lee Park", "admin")
 const sam = await den.newMember(dana, orgId, "Sam Okafor")
 const priya = await den.newMember(dana, orgId, "Priya Nair")
-const omar = await den.newMember(dana, orgId, "Omar Diaz", "admin")
+const ravi = await den.newMember(dana, orgId, "Ravi Diaz", "admin")
 const asLee = den.as(lee, orgId)
 const asSam = den.as(sam, orgId)
-const asOmar = den.as(omar, orgId)
+const asRavi = den.as(ravi, orgId)
 
 const northstar = await den.createOrg(await den.signUp("Noor Haddad", "noor-setup@northstar.test"), "Northstar fixture")
 const asNoor = den.as(northstar.owner, northstar.orgId)
@@ -58,9 +58,9 @@ test("only someone with Set up cloud computers and a recent sign-in may use it",
   const member = await asSam("POST", path, { memberIds: [sam.memberId] })
   assert.deepEqual([member.status, field(member.body, "error"), field(member.body, "requiredPermission")], [403, "forbidden", "computers.create"], summary(member))
 
-  // Omar is an admin who signed in three hours ago.
-  await db.update(AuthSessionTable).set({ createdAt: new Date(Date.now() - 3 * 60 * 60_000) }).where(eq(AuthSessionTable.userId, normalizeDenTypeId("user", omar.userId)))
-  const stale = await asOmar("POST", path, { memberIds: [sam.memberId] })
+  // Ravi is an admin who signed in three hours ago.
+  await db.update(AuthSessionTable).set({ createdAt: new Date(Date.now() - 3 * 60 * 60_000) }).where(eq(AuthSessionTable.userId, normalizeDenTypeId("user", ravi.userId)))
+  const stale = await asRavi("POST", path, { memberIds: [sam.memberId] })
   assert.deepEqual([stale.status, field(stale.body, "reason")], [403, "fresh_auth_required"], summary(stale))
 
   assert.equal((await cloudComputersOf(orgId)).length, 0)

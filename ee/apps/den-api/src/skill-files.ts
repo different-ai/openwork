@@ -180,6 +180,26 @@ export function selectSkillFilesBySize(entries: readonly { path: string; size: n
   return { included, leftOut }
 }
 
+export function checkSkillFileSizes(entries: readonly { path: string; size: number | null }[]): SkillFilesProblem | null {
+  if (entries.length > SKILL_FILES_MAX_COUNT) {
+    return { path: null, message: `A skill can carry at most ${SKILL_FILES_MAX_COUNT} supporting files; this one has ${entries.length}.` }
+  }
+  let total = 0
+  for (const entry of [...entries].sort((a, b) => a.path.localeCompare(b.path))) {
+    const pathProblem = skillFilePathProblem(entry.path)
+    if (pathProblem) return { path: entry.path, message: `Supporting file path ${pathProblem}.` }
+    if (entry.size === null) continue
+    if (entry.size > SKILL_FILE_MAX_BYTES) {
+      return { path: entry.path, message: `A supporting file can be at most ${SKILL_FILE_MAX_BYTES / MiB} MiB; this one is ${formatBytes(entry.size)}.` }
+    }
+    total += entry.size
+    if (total > SKILL_FILES_MAX_TOTAL_BYTES) {
+      return { path: entry.path, message: `A skill's supporting files can total at most ${SKILL_FILES_MAX_TOTAL_BYTES / MiB} MiB.` }
+    }
+  }
+  return null
+}
+
 function formatBytes(bytes: number): string {
   return bytes >= 1024 * 1024 && bytes % (1024 * 1024) === 0 ? `${bytes / (1024 * 1024)} MB` : `${Math.round(bytes / 1024)} KB`
 }
@@ -187,7 +207,7 @@ function formatBytes(bytes: number): string {
 export function skillFilesLeftOutMessage(input: { skillName: string; leftOut: number; total: number; atImport?: boolean }): string {
   const verb = input.atImport ? (input.leftOut === 1 ? "was" : "were") : "will be"
   return `${input.skillName}: ${input.leftOut} of ${input.total} supporting file${input.total === 1 ? "" : "s"} ${verb} left out. `
-    + `An import from GitHub brings text files only, up to ${formatBytes(SKILL_FILE_MAX_BYTES)} each, ${formatBytes(SKILL_FILES_MAX_TOTAL_BYTES)} and ${SKILL_FILES_MAX_COUNT} files in total.`
+    + `An import from GitHub brings files up to ${formatBytes(SKILL_FILE_MAX_BYTES)} each, ${formatBytes(SKILL_FILES_MAX_TOTAL_BYTES)} and ${SKILL_FILES_MAX_COUNT} files in total.`
 }
 
 export function storedSkillFileList(entries: readonly SkillFileEntry[]): Array<{ path: string; sha256: string; size: number }> {

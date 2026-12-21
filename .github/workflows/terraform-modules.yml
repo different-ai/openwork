@@ -134,7 +134,7 @@ jobs:
       - uses: actions/setup-node@v6
         if: matrix.module == 'openwork-gcp-cloud-run'
         with:
-          node-version: '24.22.1'
+          node-version: '24.24.0'
       - name: Cloud SQL Gateway entrypoint compatibility (offline)
         if: matrix.module == 'openwork-gcp-cloud-run'
         run: node --test infra/terraform/modules/openwork-gcp-cloud-run/scripts/cloud-sql-entrypoint.test.mjs

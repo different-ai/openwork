@@ -3,7 +3,7 @@ import { appLogger } from "../observability/logger.js"
 import { defaultWorkbotDirectMessageDeps, workbotSlackCall } from "./direct-message.js"
 import { slackRunnerAvailable } from "./headless.js"
 import { SLACK_CHOICE_PRESSED, SlackApiError, type SlackCall, type SlackEvent } from "./protocol.js"
-import type { InstallationRow } from "./repository.js"
+import type { EventRow, InstallationRow } from "./repository.js"
 import { slackRichEnabled } from "./rich-delivery.js"
 import { SLACK_CHOICE_PREFIX, SLACK_LIMITS } from "./rich-message.js"
 import { slackSafeText } from "./slack-text.js"
@@ -73,14 +73,14 @@ export type SlackChoiceInstallation = Pick<InstallationRow, "connectionId" | "te
 
 export type SlackChoiceDeps = {
   slack: (installation: SlackChoiceInstallation) => Promise<SlackCall | null>
-  record: (installation: SlackChoiceInstallation, eventId: string, event: SlackEvent) => Promise<{ created: boolean; event: SlackEvent } | null>
+  record: (installation: SlackChoiceInstallation, eventId: string, event: SlackEvent, source?: EventRow) => Promise<{ created: boolean; event: SlackEvent } | null>
   available: () => boolean
   enabled: (installation: SlackChoiceInstallation, slackUserId: string) => Promise<boolean>
 }
 
 const defaultChoiceDeps: SlackChoiceDeps = {
   slack: async (installation) => (installation.botToken ? workbotSlackCall(installation.connectionId, installation.botToken, defaultWorkbotDirectMessageDeps) : null),
-  record: async (installation, eventId, event) => (await import("./repository.js")).recordSlackEventOnce(installation, eventId, event),
+  record: async (installation, eventId, event, source) => (await import("./repository.js")).recordSlackEventOnce(installation, eventId, event, source),
   available: slackRunnerAvailable,
   enabled: async (installation, slackUserId) => {
     const { getInstallation, resolveSlackActor } = await import("./repository.js")
@@ -99,7 +99,7 @@ async function tell(slack: SlackCall | null, place: { channel: string; user: str
   }
 }
 
-export async function settleSlackChoice(installation: SlackChoiceInstallation, pressed: SlackEvent, deps: SlackChoiceDeps = defaultChoiceDeps): Promise<SlackChoiceOutcome> {
+export async function settleSlackChoice(installation: SlackChoiceInstallation, pressed: SlackEvent, deps: SlackChoiceDeps = defaultChoiceDeps, source?: EventRow): Promise<SlackChoiceOutcome> {
   const { user, channel, ts: messageTs, choice } = pressed
   const label = pressed.text?.trim() ?? ""
   if (pressed.type !== SLACK_CHOICE_PRESSED || !user || !channel || !messageTs || !choice || !label) return "not_a_choice"
@@ -123,7 +123,7 @@ export async function settleSlackChoice(installation: SlackChoiceInstallation, p
     text: label,
     ts: messageTs,
     thread_ts: pressed.thread_ts ?? messageTs,
-  })
+  }, source)
   if (!recorded) {
     await tell(slack, place, "Too many requests right now. Try again in a minute.")
     return "throttled"

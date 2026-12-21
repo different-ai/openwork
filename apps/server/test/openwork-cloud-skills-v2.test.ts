@@ -44,6 +44,7 @@ describe("native mode", () => {
     expect(mentionedSkillIds("we should release on friday", skills)).toEqual([]);
     expect(mentionedSkillIds("/release v1.2", skills)).toEqual(["openwork-cloud-release"]);
     expect(mentionedSkillIds("the crm-pipeline-syncing job", skills)).toEqual([]);
+    expect(mentionedSkillIds("Notes\n---\nDetails", [{ id: "openwork-cloud-skill-ab12cd34", name: "---" }])).toEqual([]);
   });
 });
 

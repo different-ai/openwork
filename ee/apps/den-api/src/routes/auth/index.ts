@@ -6,7 +6,7 @@ import type { Hono } from "hono"
 import type { Context } from "hono"
 import { describeRoute } from "hono-openapi"
 import { z } from "zod"
-import { auth, DEN_MCP_OAUTH_RESOURCE, normalizeMcpOAuthResource } from "../../auth.js"
+import { auth, DEN_MCP_LIBRARY_RESOURCE, DEN_MCP_OAUTH_RESOURCE, normalizeMcpOAuthResource } from "../../auth.js"
 import { buildLoginOptionsSessionCookieClearHeaders, normalizeLoginEmail, resolveLoginOptionKind } from "../../auth-login-options.js"
 import { verifyBotProtection } from "../../bot-protection.js"
 import {
@@ -32,7 +32,11 @@ import {
   verifyInitialAdminBootstrap,
 } from "../../initial-admin-bootstrap.js"
 import { getInvalidMcpOAuthRedirectUris, isAllowedMcpOAuthRedirectUri, MCP_OAUTH_REDIRECT_URI_ERROR_DESCRIPTION } from "../../mcp/oauth-client-policy.js"
-import { normalizeMcpOAuthClientScope } from "../../mcp/scopes.js"
+import { DEN_MCP_LIBRARY_SCOPE, hasUnsupportedLibraryOAuthScope, normalizeMcpOAuthClientScope } from "../../mcp/scopes.js"
+import { isPoppyClientId } from "../../poppy/client-profile.js"
+import { isPoppySignInGrant, normalizeRefreshGrantError } from "../../poppy/sign-in-policy.js"
+import { withPoppyProtectedResources } from "../../poppy/discovery.js"
+import { publishedPoppyConfig } from "../../poppy/index.js"
 import { ORGANIZATION_BOUND_SESSION_MESSAGE, publicRoute, queryValidator, tokenRoute } from "../../middleware/index.js"
 import { checkOAuthTokenRateLimit, recordOAuthTokenFailure, type OAuthTokenFailureBudgets } from "../../oauth-token-rate-limit.js"
 import {
@@ -50,12 +54,15 @@ import { getAuthRequestEmail, getSingleOrgEmailSignupPolicyViolation, type Singl
 import { samlResponsePolicyMiddleware } from "../../sso-saml-response-middleware.js"
 import { authorizeOrganizationSsoCallback, failOrganizationSsoTestIntent } from "../../sso-test-lifecycle.js"
 import { getRequestSession, readSignedSessionCookieToken, requestHasOrganizationBoundSession, revokeBearerSession, type AuthContextVariables } from "../../session.js"
+import { resolveEmailTransport } from "@openwork/email"
+import { emailConfig } from "../../utils/email/send-email.js"
 import { checkRateLimit } from "../../utils/rate-limit.js"
 import { AUTH_RATE_LIMIT_POLICIES, authRateLimitedResponse, checkAuthRateLimit } from "../../auth-rate-limits.js"
 import { betterAuthRequest, requestClientIpKey, resolveRequestClientIp } from "../../request-client-ip.js"
 import { registerDesktopAuthRoutes } from "./desktop-handoff.js"
 import { exchangePreclaimAssertion, JWT_BEARER_GRANT_TYPE } from "../../workspace-preclaim.js"
 import { withAgentAuthMetadata } from "../../agent-auth-metadata.js"
+import { registerConsentProfileRoute } from "./consent-profile.js"
 import { registerDeviceAuthRoutes } from "./device.js"
 import { normalizeOAuthAuthorizeRedirect } from "./oauth-redirect.js"
 import { registerRawRoleRefusalRoutes } from "./raw-role-refusals.js"
@@ -69,6 +76,7 @@ import {
   isBetterAuthSignOutRequest,
 } from "./request-matchers.js"
 import { registerScimAuthRoutes } from "./scim.js"
+import { authAttemptEndpoint, observeAuthAttempt } from "./attempt-outcome.js"
 
 const logger = appLogger.child({ component: "auth" })
 
@@ -108,7 +116,7 @@ function readOAuthScopeList(scope: string | null) {
 }
 
 function hasMcpOAuthScope(scopes: readonly string[]) {
-  return scopes.some((scope) => scope === "mcp:read" || scope === "mcp:write")
+  return scopes.some((scope) => scope === "mcp:read" || scope === "mcp:write" || scope === DEN_MCP_LIBRARY_SCOPE)
 }
 
 function readStoredOAuthClientScopes(scopes: string | null) {
@@ -123,14 +131,18 @@ function readStoredOAuthClientScopes(scopes: string | null) {
   return readOAuthScopeList(scopes)
 }
 
-async function registeredClientHasMcpScope(clientId: string) {
+async function registeredClientScopes(clientId: string) {
   const [client] = await db.$primary
     .select({ scopes: OAuthClientTable.scopes })
     .from(OAuthClientTable)
     .where(eq(OAuthClientTable.clientId, clientId))
     .limit(1)
 
-  return client ? hasMcpOAuthScope(readStoredOAuthClientScopes(client.scopes)) : false
+  return readStoredOAuthClientScopes(client?.scopes ?? null)
+}
+
+async function registeredClientHasMcpScope(clientId: string) {
+  return hasMcpOAuthScope(await registeredClientScopes(clientId))
 }
 
 function normalizeMcpOAuthResourceParams(searchParams: URLSearchParams, tokenEndpoint: boolean, resourceRequired: boolean): McpOAuthResourceNormalization {
@@ -169,23 +181,51 @@ function normalizeMcpOAuthResourceParams(searchParams: URLSearchParams, tokenEnd
   return { ok: true, changed: true }
 }
 
+function replaceOAuthForm(request: Request, body: URLSearchParams) {
+  const headers = new Headers(request.headers)
+  headers.delete("content-length")
+  return new Request(request.url, { method: request.method, headers, body })
+}
+
 async function normalizeMcpOAuthUrl(request: Request) {
   const url = new URL(request.url)
-  const clientId = url.searchParams.get("client_id")
-  const requestHasMcpScope = hasMcpOAuthScope(readOAuthScopeList(url.searchParams.get("scope")))
-  const registeredClientHasMcp = clientId ? await registeredClientHasMcpScope(clientId) : false
-  if (!requestHasMcpScope && !registeredClientHasMcp) {
-    return request
+  const post = request.method === "POST"
+  if (post && !request.headers.get("content-type")?.toLowerCase().includes("application/x-www-form-urlencoded")) return request
+  const params = post ? new URLSearchParams(await request.clone().text()) : url.searchParams
+  const clientId = params.get("client_id")
+  const personalAgent = isPoppyClientId(clientId)
+  if (params.getAll("client_id").length > 1 && params.getAll("client_id").some(isPoppyClientId)) {
+    return oauthRegistrationError(400, "invalid_request", "client_id must not be repeated.")
   }
 
-  const redirectUri = url.searchParams.get("redirect_uri")
+  const scopeOmitted = !params.has("scope")
+  const libraryResource = params.getAll("resource").some((resource) => resource.replace(/\/+$/, "") === DEN_MCP_LIBRARY_RESOURCE)
+  const scopes = params.getAll("scope").flatMap(readOAuthScopeList)
+  if (libraryResource && scopeOmitted) scopes.push(DEN_MCP_LIBRARY_SCOPE)
+  if (libraryResource && hasUnsupportedLibraryOAuthScope(scopes)) {
+    return oauthRegistrationError(400, "invalid_scope", "The OpenWork Library resource does not support one or more requested scopes.")
+  }
+  if (env.features.deployment !== "cloud" && (libraryResource || scopes.includes(DEN_MCP_LIBRARY_SCOPE))) {
+    return oauthRegistrationError(400, "invalid_scope", "OpenWork Library access is not available.")
+  }
+
+  const requestHasMcpScope = hasMcpOAuthScope(scopes)
+  const clientScopes = clientId && !requestHasMcpScope ? await registeredClientScopes(clientId) : []
+  const legacyDefault = scopeOmitted && clientScopes.includes(DEN_MCP_LIBRARY_SCOPE)
+  if (libraryResource && scopeOmitted) params.set("scope", DEN_MCP_LIBRARY_SCOPE)
+  if (legacyDefault) params.set("scope", clientScopes.filter((scope) => scope !== DEN_MCP_LIBRARY_SCOPE).join(" "))
+  const scopeChanged = scopeOmitted && params.has("scope")
+  if (!personalAgent && !libraryResource && !requestHasMcpScope && !hasMcpOAuthScope(clientScopes)) return request
+
+  const redirectUri = params.get("redirect_uri")
   if (redirectUri && !isAllowedMcpOAuthRedirectUri(redirectUri)) {
     return oauthRegistrationError(400, "invalid_redirect_uri", MCP_OAUTH_REDIRECT_URI_ERROR_DESCRIPTION)
   }
 
-  const result = normalizeMcpOAuthResourceParams(url.searchParams, false, true)
+  const result = normalizeMcpOAuthResourceParams(params, false, !personalAgent)
   if (!result.ok) return result.response
-  return result.changed ? new Request(url, request) : request
+  if (!result.changed && !scopeChanged) return request
+  return post ? replaceOAuthForm(request, params) : new Request(url, request)
 }
 
 export async function normalizeMcpOAuthRequest(request: Request) {
@@ -212,11 +252,11 @@ export async function normalizeMcpOAuthRequest(request: Request) {
 
   const clientId = body.get("client_id") ?? readBasicAuthClientId(headers)
   const resourceRequired = clientId ? await registeredClientHasMcpScope(clientId) : false
-  const inferredRefreshResource = resourceRequired
-    && body.get("grant_type") === "refresh_token"
-    && !body.has("resource")
+  const inferredResource = !body.has("resource") && (
+    (resourceRequired && body.get("grant_type") === "refresh_token") || isPoppySignInGrant(body)
+  )
 
-  if (inferredRefreshResource) {
+  if (inferredResource) {
     body.set("resource", DEN_MCP_OAUTH_RESOURCE)
   }
 
@@ -224,16 +264,8 @@ export async function normalizeMcpOAuthRequest(request: Request) {
   if (!result.ok) {
     return result.response
   }
-  if (!inferredRefreshResource && !result.changed) {
-    return request
-  }
-
-  headers.delete("content-length")
-  return new Request(request.url, {
-    method: request.method,
-    headers,
-    body,
-  })
+  if (!inferredResource && !result.changed) return request
+  return replaceOAuthForm(request, body)
 }
 
 function singleOrgModeResponse() {
@@ -407,7 +439,9 @@ async function rewriteMcpClientRegistrationRequest(request: Request, path: strin
 
   const normalizedScope = normalizeMcpOAuthClientScope(body.scope)
   if (normalizedScope) {
-    body.scope = normalizedScope
+    const registrationScope = readOAuthScopeList(normalizedScope).filter((scope) => scope !== DEN_MCP_LIBRARY_SCOPE).join(" ")
+    if (registrationScope) body.scope = registrationScope
+    else delete body.scope
   }
 
   if (body.application_type === undefined && hasLoopbackRedirectUri(body.redirect_uris)) {
@@ -429,32 +463,18 @@ async function handleMcpClientRegistrationRequest(request: Request, path: string
   return rewritten instanceof Response ? rewritten : auth.handler(betterAuthRequest(rewritten))
 }
 
-async function makeAuthorizationResponseIssuerOptional(response: Response) {
-  const metadata: unknown = await response.clone().json()
-  if (!isRecord(metadata)) {
-    return response
-  }
-
-  const headers = new Headers(response.headers)
-  headers.delete("content-length")
-  metadata.authorization_response_iss_parameter_supported = false
-  return new Response(JSON.stringify(metadata), {
-    status: response.status,
-    headers,
-  })
-}
-
 async function getOAuthAuthorizationServerMetadata(request: Request) {
-  const response = await makeAuthorizationResponseIssuerOptional(await oauthProviderAuthServerMetadata(auth)(request))
+  const response = await oauthProviderAuthServerMetadata(auth)(request)
   const metadata: unknown = await response.clone().json().catch(() => null)
   if (!isRecord(metadata)) return response
   const headers = new Headers(response.headers)
   headers.delete("content-length")
-  return new Response(JSON.stringify(withAgentAuthMetadata(metadata, env.apiPublicUrl ?? env.betterAuthUrl)), { status: response.status, headers })
+  const agentMetadata = withAgentAuthMetadata(metadata, env.apiPublicUrl ?? env.betterAuthUrl)
+  return new Response(JSON.stringify(withPoppyProtectedResources(agentMetadata, await publishedPoppyConfig())), { status: response.status, headers })
 }
 
-async function getOAuthOpenIdConfiguration(request: Request) {
-  return makeAuthorizationResponseIssuerOptional(await oauthProviderOpenIdConfigMetadata(auth)(request))
+function getOAuthOpenIdConfiguration(request: Request) {
+  return oauthProviderOpenIdConfigMetadata(auth)(request)
 }
 
 const authLoginLockedSchema = z.object({
@@ -582,12 +602,12 @@ async function getLoginOptionAccounts(email: string) {
   }))
 }
 
-async function hasPendingInvitationForEmail(invitationIdOrToken: string | undefined, email: string) {
-  return (await findPendingInvitationOrganizationForEmail(invitationIdOrToken, email)) !== null
+async function hasPendingInvitationForEmail(inviteToken: string | undefined, email: string) {
+  return (await findPendingInvitationOrganizationForEmail(inviteToken, email)) !== null
 }
 
-async function findPendingInvitationOrganizationForEmail(invitationIdOrToken: string | undefined, email: string) {
-  if (!invitationIdOrToken) {
+async function findPendingInvitationOrganizationForEmail(inviteToken: string | undefined, email: string) {
+  if (!inviteToken) {
     return null
   }
 
@@ -595,7 +615,7 @@ async function findPendingInvitationOrganizationForEmail(invitationIdOrToken: st
     .select({ organizationId: InvitationTable.organizationId })
     .from(InvitationTable)
     .where(and(
-      sql`(${InvitationTable.id} = ${invitationIdOrToken} or ${InvitationTable.inviteToken} = ${invitationIdOrToken})`,
+      eq(InvitationTable.inviteToken, inviteToken),
       eq(InvitationTable.status, "pending"),
       gt(InvitationTable.expiresAt, new Date()),
       sql`lower(${InvitationTable.email}) = ${email}`,
@@ -726,6 +746,19 @@ function organizationBoundSessionMayCall(request: Request) {
   return (method === "GET" && path === "/get-session") || (method === "POST" && path === "/sign-out")
 }
 
+function verificationEmailUnavailable() {
+  const config = emailConfig()
+  const transport = resolveEmailTransport(config)
+  return transport.status !== "dev" && (transport.status !== "ready" || !config.from)
+}
+
+function verificationEmailUnavailableResponse() {
+  return Response.json({
+    code: "VERIFICATION_EMAIL_UNAVAILABLE",
+    message: "Email verification is required, but this installation cannot send verification codes. Ask your administrator to configure outgoing email, then try again.",
+  }, { status: 503, headers: { "cache-control": "no-store" } })
+}
+
 async function handleAuthRequest(c: Context) {
   const request = c.req.raw
   if (requestHasOrganizationBoundSession(c) && !organizationBoundSessionMayCall(request)) {
@@ -819,6 +852,15 @@ async function handleAuthRequest(c: Context) {
     return initialAdminBootstrapSignupRejectedResponse()
   }
 
+  const cannotSendVerification = env.requireEmailVerification && verificationEmailUnavailable()
+  if (cannotSendVerification && !initialAdminBootstrapAuthorization && isBetterAuthEmailSignupRequest(authRequest)) {
+    return verificationEmailUnavailableResponse()
+  }
+  if (cannotSendVerification && authRequest.method === "POST" && normalizedPath(authRequest) === "/api/auth/email-otp/send-verification-otp") {
+    const body: unknown = await authRequest.clone().json().catch(() => null)
+    if (isRecord(body) && body.type === "email-verification") return verificationEmailUnavailableResponse()
+  }
+
   if (isBetterAuthSignOutRequest(authRequest)) {
     const cookieToken = await readSignedSessionCookieToken(c)
     if (cookieToken) {
@@ -834,14 +876,16 @@ async function handleAuthRequest(c: Context) {
     if (ssoCallbackAuthorization?.ok && ssoCallbackAuthorization.mode === "test") {
       await failOrganizationSsoTestIntent(ssoCallbackAuthorization.intentId, "authentication")
     }
-    const requestId = c.get("requestId")
-    logger.error("better auth handler failed", {
-      auth_session_source: "better_auth_handler",
-      http_method: authRequest.method,
-      http_path: new URL(authRequest.url).pathname,
-      request_id: typeof requestId === "string" ? requestId : undefined,
-      error,
-    })
+    if (!authAttemptEndpoint(authRequest.method, normalizedPath(authRequest))) {
+      const requestId = c.get("requestId")
+      logger.error("better auth handler failed", {
+        auth_session_source: "better_auth_handler",
+        http_method: authRequest.method,
+        http_path: new URL(authRequest.url).pathname,
+        request_id: typeof requestId === "string" ? requestId : undefined,
+        error,
+      })
+    }
     throw error
   }
   if (ssoCallbackAuthorization?.ok && ssoCallbackAuthorization.mode === "test") {
@@ -859,7 +903,12 @@ async function handleAuthRequest(c: Context) {
   }
   if (emailSignInAttempt) {
     await recordEmailSignInResult(emailSignInAttempt, response)
+    if (cannotSendVerification && response.status === 403) {
+      const body: unknown = await response.clone().json().catch(() => null)
+      if (isRecord(body) && body.code === "EMAIL_NOT_VERIFIED") return verificationEmailUnavailableResponse()
+    }
   }
+  if (observabilityRequest) response = await normalizeRefreshGrantError(observabilityRequest, response)
   if (observabilityRequest && oauthTokenRateLimit) {
     await recordOAuthTokenFailureWithLog(oauthTokenRateLimit.failure, observabilityRequest, response)
   }
@@ -873,11 +922,15 @@ async function handleAuthRequest(c: Context) {
 }
 
 export function registerAuthRoutes<T extends { Variables: AuthContextVariables }>(app: Hono<T>) {
+  app.use("/api/auth/*", observeAuthAttempt)
+  app.use("/v1/auth/login-options", observeAuthAttempt)
+  app.use("/v1/orgs/sso/resolve", observeAuthAttempt)
   registerScimAuthRoutes(app)
   registerRawRoleRefusalRoutes(app)
   app.use("/api/auth/sso/saml2/callback/*", samlResponsePolicyMiddleware)
   app.use("/api/auth/sso/saml2/sp/acs/*", samlResponsePolicyMiddleware)
   const oauthAuthorizationServerMetadataRoute = describeRoute({
+    "x-mcp": false,
     tags: ["OAuth"],
     security: [],
     summary: "Get OAuth authorization server metadata",
@@ -885,6 +938,7 @@ export function registerAuthRoutes<T extends { Variables: AuthContextVariables }
     responses: { 200: jsonResponse("Authorization server metadata (RFC 8414).", emptyObjectSchema) },
   })
   const openIdConfigurationRoute = describeRoute({
+    "x-mcp": false,
     tags: ["OAuth"],
     security: [],
     summary: "Get OpenID Connect discovery document",
@@ -892,6 +946,7 @@ export function registerAuthRoutes<T extends { Variables: AuthContextVariables }
     responses: { 200: jsonResponse("OpenID Connect discovery document.", emptyObjectSchema) },
   })
   const dynamicClientRegistrationRoute = describeRoute({
+    "x-mcp": false,
     tags: ["OAuth"],
     security: [],
     summary: "Register an OAuth client dynamically",
@@ -913,6 +968,7 @@ export function registerAuthRoutes<T extends { Variables: AuthContextVariables }
   app.get(
     "/api/auth/oauth2/authorize",
     describeRoute({
+      "x-mcp": false,
       tags: ["OAuth"],
       security: [],
       summary: "Start an OAuth authorization request",
@@ -936,6 +992,7 @@ export function registerAuthRoutes<T extends { Variables: AuthContextVariables }
   app.get(
     "/v1/auth/bootstrap/status",
     describeRoute({
+      "x-mcp": false,
       tags: ["Authentication"],
       security: [],
       summary: "Check initial administrator bootstrap availability",
@@ -954,6 +1011,7 @@ export function registerAuthRoutes<T extends { Variables: AuthContextVariables }
   app.post(
     "/v1/auth/bootstrap/verify",
     describeRoute({
+      "x-mcp": false,
       tags: ["Authentication"],
       security: [],
       summary: "Verify an initial administrator setup code",
@@ -994,6 +1052,7 @@ export function registerAuthRoutes<T extends { Variables: AuthContextVariables }
   app.get(
     "/v1/auth/sso-options",
     describeRoute({
+      "x-mcp": false,
       tags: ["Authentication"],
       security: [],
       summary: "List an organization's SSO sign-in options",
@@ -1028,6 +1087,7 @@ export function registerAuthRoutes<T extends { Variables: AuthContextVariables }
   app.get(
     "/v1/auth/login-options",
     describeRoute({
+      "x-mcp": false,
       tags: ["Authentication"],
       security: [],
       summary: "Resolve deterministic login option",
@@ -1157,4 +1217,5 @@ export function registerAuthRoutes<T extends { Variables: AuthContextVariables }
   )
   registerDesktopAuthRoutes(app)
   registerDeviceAuthRoutes(app)
+  registerConsentProfileRoute(app)
 }

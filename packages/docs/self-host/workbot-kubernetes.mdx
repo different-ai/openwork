@@ -25,11 +25,11 @@ Add Workbot to an existing OpenWork Kubernetes deployment so members can chat fr
    ```
 
    Set `headlessRunner.model.protocol` to match how OpenWork connects to that provider:
-   - `anthropic` for direct Anthropic providers (Messages API)
-   - `openai-responses` for direct OpenAI providers (Responses API)
-   - `openai` (Chat Completions) for OpenAI-compatible providers in OpenWork (such as TrueFoundry, LiteLLM, OpenRouter and custom OpenAI-compatible endpoints)
+   - `anthropic` for Anthropic Messages providers (direct Anthropic, Claude on Vertex AI, and Claude on Microsoft Foundry)
+   - `openai-responses` for OpenAI SDK providers (Responses API, such as OpenAI and Concentrate)
+   - `openai` (Chat Completions) for OpenAI-compatible providers in OpenWork (such as TrueFoundry, LiteLLM, OpenRouter, Amazon Bedrock Mantle, and custom OpenAI-compatible endpoints)
 
-   Choose a different model if your provider does not support one of these runner protocols. The startup model ID does not grant anyone access. Workbot uses each signed-in member's Gateway permissions.
+   Check the **Workbot / cloud agents** column in [AI Gateway provider support](/ai-gateway/provider-support#supported-gateway-providers) to verify whether your provider is eligible before configuring `headlessRunner.model.alias`. Choose a different model if your provider does not support one of these runner protocols. The startup model ID does not grant anyone access. Workbot uses each signed-in member's Gateway permissions.
 
 ## Prepare Secrets, storage and HTTPS
 
@@ -43,6 +43,8 @@ Provision these two Kubernetes Secrets in the Helm release namespace, separate f
 - **`workbot-runtime`:** `WORKBOT_SESSION_SECRET`
 
 Helm references these Secrets but does not create or rotate them. Restrict access to both Secrets, put only their names in Helm values, and reuse the same values across upgrades and if you disable and re-enable the workloads. See [Companion Secrets](https://github.com/different-ai/openwork/blob/dev/packaging/helm/openwork-ee/companions.md#companion-secrets) in the chart reference for each key's purpose, which components receive it, key remapping, and rotation effects.
+
+For a private workerd fleet, follow [Move the self-hosted runner to workerd](/self-host/runner-workerd). The instructions below use the default Node runtime.
 
 Use a ReadWriteOnce volume for the runner and plan to back up its SQLite database and files together. The runner is a single writer and restarts with a brief interruption during upgrades. Keep its Service private on a trusted cluster network. The [chart reference](https://github.com/different-ai/openwork/blob/dev/packaging/helm/openwork-ee/companions.md) covers existing claims, backups and Pod Security requirements. The companion workloads as rendered do not meet Restricted Pod Security admission.
 
@@ -112,6 +114,8 @@ workbot:
 ```
 
 Run the same render and upgrade commands. Check `kubectl --namespace "$NAMESPACE" get deployments,pods,ingress` for a ready `-workbot` Deployment and the Ingress for your Workbot hostname. In **Services**, check that Workbot is **Ready**. A ready pod alone does not prove Den API can reach the Workbot HTTPS endpoint.
+
+To run Workbot computers on your Differently server, see [Run sandboxes on your own server](/self-host/sandbox-link).
 
 ## Select the model and verify a member reply
 

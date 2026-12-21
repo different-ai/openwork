@@ -133,6 +133,7 @@ export function registerOrgApiKeyRoutes<T extends { Variables: OrgRouteVariables
   app.get(
     "/v1/api-keys",
     describeRoute({
+      "x-mcp": true,
       tags: ["API Keys"],
       summary: "List organization API keys",
       description: "Returns the API keys that belong to the selected organization.",
@@ -191,6 +192,7 @@ export function registerOrgApiKeyRoutes<T extends { Variables: OrgRouteVariables
   app.post(
     "/v1/api-keys",
     describeRoute({
+      "x-mcp": false,
       tags: ["API Keys"],
       summary: "Create an organization API key",
       description: "Creates a new API key for the selected organization. `type: \"config\"` creates a config token with `scopes` and an optional `areas` limit; it still acts with the issuing member's permissions.",

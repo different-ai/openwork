@@ -87,11 +87,7 @@ read-only PVC on every replica.
 Customer-facing guidance for this path is published at
 [`packages/docs/start-here/enterprise-desktop-deployment.mdx`](../packages/docs/start-here/enterprise-desktop-deployment.mdx).
 
-Managed deployments can skip the deep-link handoff by deploying a standard
-binary — typically the enterprise distribution
-(`openwork-enterprise-<os>-<arch>-<version>.<ext>`, published on the
-`enterprise` release channel), or the public installer — and writing
-`desktop-bootstrap.json` directly:
+Deploy the Enterprise binary (`openwork-enterprise-<os>-<arch>-<version>.<ext>`, published on the `enterprise` release channel) through MDM. Optionally provision `desktop-bootstrap.json` to pre-fill the workspace address. On first launch, users still confirm the origin and sign in through the browser.
 
 | OS | Canonical path |
 |---|---|
@@ -107,9 +103,7 @@ binary — typically the enterprise distribution
 }
 ```
 
-Current builds still read the older `~/.config/openwork` path for
-compatibility. When both files exist, the valid configuration with the newest
-`writtenAt` wins.
+See the deployment guide above for bootstrap precedence and macOS MDM ownership.
 
 ## Troubleshooting
 

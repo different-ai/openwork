@@ -14,7 +14,11 @@ const START_BUDGET_MS = 25_000
 const LOOK_MS = 6_000
 const HEALTH = `printf %s '{}' | sudo -n ${BRIDGE} call '/health'`
 const STARTED_SILENT = 75
-const viewerSchema = z.object({ token: z.string().regex(/^[A-Za-z0-9_-]{43}$/), paused: z.boolean() })
+const viewerSchema = z.object({
+  token: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+  paused: z.boolean(),
+  refused: z.record(z.string().regex(/^[a-z_]{1,32}$/), z.number().int().nonnegative()).default({}),
+})
 const healthSchema = z.object({ version: z.string(), protocol: z.number().optional() }).loose()
 const versionsSchema = z.object({ image: z.string().regex(/^[a-f0-9]{64}$/), guest: z.string().regex(/^[a-f0-9]{64}$/) })
 export type DesktopView = "browser" | "computer"
@@ -246,7 +250,7 @@ export class Desktop {
     const url = new URL(endpoint.url)
     url.protocol = url.protocol === "https:" ? "wss:" : "ws:"
     url.pathname = `${url.pathname.replace(/\/$/, "")}/vnc/${ticket.token}`
-    return { url: url.toString(), expiresAt: Math.min(Date.now() + 60_000, endpoint.expiresAt?.getTime() ?? Infinity), paused: ticket.paused }
+    return { url: url.toString(), expiresAt: Math.min(Date.now() + 60_000, endpoint.expiresAt?.getTime() ?? Infinity), paused: ticket.paused, refused: ticket.refused }
   }
 }
 

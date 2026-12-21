@@ -28,34 +28,37 @@ test("production with no backend is unavailable with a reason", () => {
   assert.match(config.unavailableReason ?? "", /DEN_ARTIFACT_STORAGE_BACKEND is not set/u)
 })
 
-test("celld requires a token of at least 24 characters and an absolute HTTP(S) URL", () => {
-  assert.deepEqual(resolveArtifactStorageConfig(celld).backend, { kind: "celld", url: "https://storage.example.test", token: celld.celldToken })
-  assert.equal(resolveArtifactStorageConfig({ ...celld, celldUrl: "http://localhost:9876" }).backend?.kind, "celld")
-  assert.throws(() => resolveArtifactStorageConfig({ ...celld, celldUrl: undefined }), /needs.*URL.*TOKEN/u)
-  assert.throws(() => resolveArtifactStorageConfig({ ...celld, celldToken: " " }), /needs.*URL.*TOKEN/u)
-  assert.throws(() => resolveArtifactStorageConfig({ ...celld, celldToken: "t".repeat(23) }), /at least 24/u)
-  for (const celldUrl of ["/storage", "file:///storage", "ftp://storage.example.test"]) {
-    assert.throws(() => resolveArtifactStorageConfig({ ...celld, celldUrl }), /absolute http or https/u)
-  }
+const workerd = { ...defaults, backend: "workerd", workerdUrl: "https://storage.example.test/", workerdToken: "w".repeat(24) }
+
+test("workerd is independently configurable, including an upgrade from a dual-host deployment", () => {
+  const expected = { kind: "workerd", url: "https://storage.example.test", token: workerd.workerdToken }
+  assert.deepEqual(resolveArtifactStorageConfig(workerd).backend, expected)
+  assert.deepEqual(resolveArtifactStorageConfig({ ...workerd, backend: undefined }).backend, expected)
+  const upgraded = resolveArtifactStorageConfig({ ...celld, workerdUrl: workerd.workerdUrl, workerdToken: workerd.workerdToken, cellUrl: "https://old.test", celldUrl: undefined })
+  assert.deepEqual(upgraded.backend, expected)
+  assert.equal(upgraded.legacyCelld?.url, "https://old.test")
+  assert.equal(resolveArtifactStorageConfig({ ...workerd, cellUrl: "https://old.test" }).legacyCelld, undefined)
+  assert.throws(() => resolveArtifactStorageConfig(celld), /needs DEN_ARTIFACT_STORAGE_WORKERD_URL/u)
+  assert.throws(() => resolveArtifactStorageConfig({ ...workerd, backend: "celld", celldUrl: workerd.workerdUrl, celldToken: celld.celldToken }), /must differ/u)
+  assert.throws(() => resolveArtifactStorageConfig({ ...workerd, backend: "celld", cellUrl: "https://other.test", celldUrl: celld.celldUrl }), /must match/u)
 })
 
-test("celld rejects credentials, query strings and fragments", () => {
-  for (const celldUrl of ["http://user@host", "http://:password@host", "http://host/?key=value", "http://host/#section", "http://host/?", "http://host/#"]) {
-    assert.throws(() => resolveArtifactStorageConfig({ ...celld, celldUrl }), /DEN_ARTIFACT_STORAGE_CELLD_URL must not contain credentials, a query string, or a fragment/u)
+test("workerd requires a complete credential pair and a valid HTTP origin", () => {
+  for (const input of [{ workerdUrl: undefined }, { workerdToken: " " }, { workerdToken: "short" }, { workerdUrl: "/storage" }, { workerdUrl: "file:///storage" }, { workerdUrl: "http://user@host" }, { workerdUrl: "http://host/?key=value" }, { workerdUrl: "http://host/#section" }]) {
+    assert.throws(() => resolveArtifactStorageConfig({ ...workerd, ...input }), /DEN_ARTIFACT_STORAGE_WORKERD_/u)
   }
-  assert.equal(resolveArtifactStorageConfig({ ...celld, celldUrl: "http://host/storage%3F%23" }).backend?.kind, "celld")
 })
 
 test("local is available only in dev mode", () => {
   const local = { ...defaults, backend: "local", localDir: " .runtime/storage " }
   const config = resolveArtifactStorageConfig(local)
   assert.equal(config.backend, null)
-  assert.match(config.unavailableReason ?? "", /refused outside dev mode\. Use celld instead/u)
+  assert.match(config.unavailableReason ?? "", /refused outside dev mode\. Use workerd instead/u)
   assert.deepEqual(resolveArtifactStorageConfig({ ...local, devMode: true }).backend, { kind: "local", directory: path.resolve(".runtime/storage") })
 })
 
 test("rejects unknown backend names", () => {
-  assert.throws(() => resolveArtifactStorageConfig({ ...defaults, backend: "sqlite" }), /must be celld or local/u)
+  assert.throws(() => resolveArtifactStorageConfig({ ...defaults, backend: "sqlite" }), /must be workerd or local/u)
 })
 
 test("parses limits and rejects fractions, non-numbers, zero and values over their maxima", () => {

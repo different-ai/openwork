@@ -403,6 +403,10 @@ class MeasuredGroups<T> extends React.Component<MeasuredGroupsProps<T>> {
     const container = this.container
     if (!container || !this.isMeasurable() || sameStructure(this.committed, this.props.segments)) return null
     const bounds = container.getBoundingClientRect()
+    const focusedApp = container.ownerDocument.activeElement?.closest<HTMLElement>("[data-mcp-app-resource]")
+    if (focusedApp && container.contains(focusedApp)) {
+      return { element: focusedApp, top: container.scrollTop, offset: focusedApp.getBoundingClientRect().top - bounds.top, sticky: false }
+    }
     const sticky = Boolean(this.props.viewport?.stickyBottom()) && container.scrollHeight - container.scrollTop - container.clientHeight <= 1
     const reserved = [...this.nodes.values()].some((node) => {
       if (!['history-prefix', 'history-suffix'].includes(node.dataset.threadPlaceholder ?? "")) return false

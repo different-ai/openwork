@@ -46,6 +46,7 @@ import type {
   NukeManifestPreview,
   NukeOptions,
   NukeReceipt,
+  UpdaterEnvironment,
   WorkspaceList,
 } from "./desktop-types";
 import type {
@@ -94,6 +95,21 @@ export type SpeechDictationEvent =
   | { id: string; type: "status"; status: "installing"; progress?: number }
   | { id: string; type: "error"; code: string };
 
+type DesktopStreamHeaders = {
+  type: "headers";
+  status: number;
+  statusText: string;
+  headers: [string, string][];
+  hasBody: boolean;
+};
+
+type DesktopStreamMessage = DesktopStreamHeaders
+  | { type: "chunk"; bytes: Uint8Array }
+  | { type: "end" }
+  | { type: "error"; message: string };
+
+type DesktopStreamControl = { pull: () => void; cancel: () => void };
+
 declare global {
   interface Window {
     __openworkRecoveryControl?: {
@@ -101,16 +117,32 @@ declare global {
       select: (id: string) => Promise<unknown>;
     };
     __OPENWORK_ELECTRON__?: {
+      openFetchStream?: (
+        url: string,
+        init: { method: string; headers: Record<string, string> },
+        notify: (message: DesktopStreamMessage) => void,
+      ) => DesktopStreamControl;
+      analytics?: {
+        launchId: string | null;
+        configure: (config: { host: string; key: string; distinctId: string } | null) => void;
+        enqueue: (event: string, properties: Record<string, string | number | boolean | null>) => false | Promise<boolean>;
+        flush: () => void;
+      };
       invokeDesktop?: <C extends DesktopCommandName>(
         command: C,
         ...args: DesktopCommandArgs<C>
       ) => Promise<DesktopCommandResult<C>>;
+      windowInView?: {
+        get?: () => boolean;
+        onChange?: (callback: (inView: boolean) => void) => () => void;
+      };
       sessionPins?: {
         read: () => { ok: true; pins: string[] | null } | { ok: false; error: string };
         update: (change: { previous: string[]; next: string[] }) => { ok: true; pins: string[] } | { ok: false; error: string };
       };
       computer?: {
         onRequest?: (callback: (payload: { sessionId: string; request: ComputerRequest | null }) => void) => () => void;
+        onPrivateValues?: (callback: (payload: { sessionId: string }) => void) => () => void;
       };
       dictation?: {
         onEvent?: (callback: (payload: SpeechDictationEvent) => void) => () => void;
@@ -176,17 +208,26 @@ declare global {
           channel: "stable" | "alpha";
           feedUrl: string;
           currentVersion: string;
+          managed?: boolean;
+          pending?: boolean;
+          policySource?: "device" | "den" | null;
         }>;
         setChannel?: (channel: "stable" | "alpha") => Promise<{
           channel: "stable" | "alpha";
           feedUrl: string;
           currentVersion: string;
+          managed?: boolean;
+          pending?: boolean;
+          policySource?: "device" | "den" | null;
         }>;
         check?: (channel?: "stable" | "alpha", targetVersion?: string, options?: { preserveStaged?: boolean }) => Promise<{
           available: boolean;
           unsupportedOs?: boolean;
           minimumSystemVersion?: string | null;
           minimumMacOSVersion?: string | null;
+          managed?: boolean;
+          pending?: boolean;
+          policySource?: "device" | "den" | null;
           currentVersion?: string;
           totalBytes?: number | null;
           stagedVersion?: string | null;
@@ -197,8 +238,9 @@ declare global {
           feedUrl?: string;
           reason?: string;
         }>;
-        download?: () => Promise<{ ok: boolean; reason?: string; unsupportedOs?: boolean }>;
-        installAndRestart?: () => Promise<{ ok: boolean; reason?: string; unsupportedOs?: boolean }>;
+        download?: () => Promise<{ ok: boolean; managed?: boolean; pending?: boolean; policySource?: UpdaterEnvironment["policySource"]; reason?: string; unsupportedOs?: boolean }>;
+        discardStaged?: (version: string) => Promise<void>;
+        installAndRestart?: () => Promise<{ ok: boolean; managed?: boolean; pending?: boolean; policySource?: UpdaterEnvironment["policySource"]; reason?: string; unsupportedOs?: boolean }>;
       };
       recovery?: {
         recordHealthy?: () => Promise<unknown>;
@@ -393,26 +435,24 @@ async function desktopFetchThroughMain(
   init?: DesktopFetchRequestInit,
   options: DesktopFetchMainOptions = {},
 ): Promise<Response> {
-  let url: string;
-  let method: string | undefined;
-  let headers: Record<string, string> | undefined;
-  let body: string | undefined;
+  const request = input instanceof Request ? input : undefined;
+  const url = request?.url ?? input.toString();
+  const method = init?.method ?? request?.method;
+  const headersSource = init?.headers ?? request?.headers;
+  let headers = headersSource ? Object.fromEntries(new Headers(headersSource).entries()) : undefined;
+  let body: DesktopFetchInit["body"];
 
-  if (typeof Request !== "undefined" && input instanceof Request) {
-    url = input.url;
-    method = init?.method ?? input.method;
-    const headersSource = init?.headers ? new Headers(init.headers) : input.headers;
-    headers = Object.fromEntries(headersSource.entries());
-    if (typeof init?.body === "string") {
-      body = init.body;
-    } else if (input.body) {
-      body = await input.clone().text();
+  if (typeof init?.body === "string") {
+    body = init.body;
+  } else if (init?.body != null) {
+    const requestWithEncodedBody = new Request(url, { method, body: init.body });
+    const generatedContentType = requestWithEncodedBody.headers.get("content-type");
+    if (headers?.["content-type"] === undefined && generatedContentType !== null) {
+      headers = { ...headers, "content-type": generatedContentType };
     }
-  } else {
-    url = typeof input === "string" ? input : input.toString();
-    method = init?.method;
-    headers = init?.headers ? Object.fromEntries(new Headers(init.headers).entries()) : undefined;
-    body = typeof init?.body === "string" ? init.body : undefined;
+    body = new Uint8Array(await requestWithEncodedBody.arrayBuffer());
+  } else if (request?.body) {
+    body = new Uint8Array(await request.clone().arrayBuffer());
   }
 
   const diagnosticsDeadlineAtMs = options.agentContextDiagnosticsDeadlineAtMs;
@@ -422,11 +462,11 @@ async function desktopFetchThroughMain(
     || isPermissionReplyRequest(url, { method: requestMethod })
     || init?.cancellable === true;
   const signal = cancellable && diagnosticsDeadlineAtMs === undefined
-    ? init?.signal === undefined ? (input instanceof Request ? input.signal : undefined) : init.signal
+    ? init?.signal === undefined ? request?.signal : init.signal
     : undefined;
   const transferId = signal ? desktopTransferId() : undefined;
   const fetchInit: DesktopFetchInit = {
-    ...((init?.redirect ?? (input instanceof Request ? input.redirect : undefined)) === "error"
+    ...((init?.redirect ?? request?.redirect) === "error"
       ? { redirect: "error" satisfies RequestRedirect }
       : {}),
     cancellable,
@@ -471,6 +511,79 @@ export const desktopFetch: typeof globalThis.fetch = async (input, init) => {
 export async function desktopFetchViaMain(input: RequestInfo | URL, init?: DesktopFetchRequestInit, timeoutMs?: number): Promise<Response> {
   return desktopFetchThroughMain(input, init, { timeoutMs });
 }
+
+export function hasDesktopStreamFetch(): boolean {
+  return typeof window !== "undefined" && typeof window.__OPENWORK_ELECTRON__?.openFetchStream === "function";
+}
+
+export const desktopStreamFetch: typeof globalThis.fetch = async (input, init) => {
+  const open = typeof window === "undefined" ? undefined : window.__OPENWORK_ELECTRON__?.openFetchStream;
+  if (!open) throw new TypeError("Desktop streaming fetch bridge is unavailable.");
+  const request = new Request(input, init);
+  const signal = request.signal;
+  signal.throwIfAborted();
+  const metadata = Promise.withResolvers<DesktopStreamHeaders>();
+  let control: DesktopStreamControl | undefined;
+  let stream: ReadableStreamDefaultController<Uint8Array> | undefined;
+  let resolvePull: (() => void) | undefined;
+  let finished = false;
+
+  const stop = () => {
+    if (finished) return false;
+    finished = true;
+    signal.removeEventListener("abort", onAbort);
+    control?.cancel();
+    resolvePull?.();
+    resolvePull = undefined;
+    return true;
+  };
+  const fail = (reason: unknown) => {
+    if (!stop()) return;
+    stream?.error(reason);
+    metadata.reject(reason);
+  };
+  const onAbort = () => fail(signal.reason);
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) { stream = controller; },
+    pull() {
+      const pending = Promise.withResolvers<void>();
+      resolvePull = pending.resolve;
+      try { control?.pull(); } catch (error) { fail(error); }
+      return pending.promise;
+    },
+    cancel() { stop(); },
+  }, { highWaterMark: 0 });
+
+  signal.addEventListener("abort", onAbort, { once: true });
+  try {
+    control = open(request.url, { method: request.method, headers: Object.fromEntries(request.headers) }, (message) => {
+      if (finished) return;
+      if (message.type === "headers") {
+        metadata.resolve(message);
+        if (!message.hasBody && stop()) stream?.close();
+      } else if (message.type === "chunk") {
+        stream?.enqueue(message.bytes);
+        resolvePull?.();
+        resolvePull = undefined;
+      } else if (message.type === "end") {
+        if (stop()) stream?.close();
+      } else {
+        fail(new TypeError(message.message));
+      }
+    });
+    if (finished) control.cancel();
+  } catch (error) {
+    fail(error);
+  }
+  const result = await metadata.promise;
+  try {
+    signal.throwIfAborted();
+    return new Response(result.hasBody ? body : null, result);
+  } catch (error) {
+    stop();
+    throw error;
+  }
+};
 
 export async function desktopFetchAgentContextDiagnostics(
   input: RequestInfo | URL,
@@ -678,6 +791,7 @@ const {
   debugDesktopBootstrapConfig,
   clearDesktopBootstrapConfig,
   setDesktopBootstrapConfig,
+  resolveEnterpriseActivationTarget,
   connectLinkVerify,
   connectLinkAccept,
   nukeOpenworkAndOpencodeConfigPreview,
@@ -720,6 +834,7 @@ export {
   debugDesktopBootstrapConfig,
   clearDesktopBootstrapConfig,
   setDesktopBootstrapConfig,
+  resolveEnterpriseActivationTarget,
   connectLinkVerify,
   connectLinkAccept,
   nukeOpenworkAndOpencodeConfigPreview,

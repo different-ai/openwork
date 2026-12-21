@@ -1,5 +1,6 @@
 "use client";
 
+import { dashboardLocation, replaceDashboardLocation } from "../../_lib/dashboard-host";
 import { type FormEvent, useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { Copy, KeyRound, Trash2 } from "lucide-react";
@@ -322,9 +323,9 @@ export function ApiKeysScreen() {
             setConfigDraft(EMPTY_CONFIG_TOKEN_DRAFT);
             setShowCreateForm(true);
         }
-        const url = new URL(window.location.href);
+        const url = new URL(dashboardLocation().href);
         url.searchParams.delete("new");
-        window.history.replaceState(null, "", url);
+        replaceDashboardLocation(url);
     }, [orgContext, newRequested, access.canManageApiKeys]);
 
     if (!orgContext) {

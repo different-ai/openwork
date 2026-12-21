@@ -325,7 +325,8 @@ export async function bootDesktopPreview(stack: AsyncDisposableStack, place: Pla
  * Owned, disposable infrastructure only. Never attach a preview to an existing
  * test or production sandbox.
  */
-export async function bootDenPreview(stack: AsyncDisposableStack, place: Place, surface: "den" | "full", scenario: PreviewScenario) {
+export async function bootDenPreview(stack: AsyncDisposableStack, place: Place, surface: "den" | "full", scenario: PreviewScenario,
+  chat?: { trustedOrigin: string; env: Record<string, string> }) {
   if (targetFromEnv().os === "windows") throw new Error(`preview-${surface} does not run on Windows; use preview-desktop for a published Windows release.`);
   assertIsolatedInfrastructure();
   const source = await previewSourceRef(place);
@@ -336,12 +337,14 @@ export async function bootDenPreview(stack: AsyncDisposableStack, place: Place, 
   const ownerEmail = `preview-${randomBytes(6).toString("hex")}@example.test`;
   const den = stack.use(await server({
     place, provision: !fresh, web: true,
+    ...(chat ? { trustedOrigins: [chat.trustedOrigin] } : {}),
     daytonaAutoStopMinutes: 0,
     ...(plans
       ? { org: { name: "Northwind Trial", admin: { name: "Preview owner", email: ownerEmail }, members: { quinn: { name: "Quinn Joined" } } } }
       : !fresh ? { org: { name: "Preview team", admin: { name: "Preview owner", email: ownerEmail } } } : {}),
     env: {
       OPENWORK_DEV_MODE: "1", DEN_REQUIRE_EMAIL_VERIFICATION: "false", RESEND_API_KEY: "", SMTP_HOST: "",
+      ...chat?.env,
       ...(stripe ? { ...stripe.denEnv, DEN_PLAN_GATING_ENABLED: "true" } : {}),
     },
   }));

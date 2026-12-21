@@ -39,7 +39,7 @@ import {
   type OrganizationContextVariables,
 } from "../../middleware/index.js"
 import type { AuthContextVariables } from "../../session.js"
-import { invalidRequestSchema, jsonResponse, notFoundSchema, unauthorizedSchema } from "../../openapi.js"
+import { denTypeIdSchema, invalidRequestSchema, jsonResponse, notFoundSchema, unauthorizedSchema } from "../../openapi.js"
 import { requireFeature } from "../../features.js"
 import { hasPermission } from "../org/shared.js"
 import { getAutomationSharing, replaceAutomationSharing, listSharedAutomations, SHARED_AUTOMATION_PAGE_MAX } from "../../automations/sharing.js"
@@ -58,6 +58,7 @@ const paginationSchema = z.object({
   cursor: z.string().min(1).max(160).optional(),
   limit: z.coerce.number().int().min(1).max(100).optional(),
 })
+const automationListQuerySchema = paginationSchema.extend({ cursor: denTypeIdSchema("automation").optional() })
 const runListSchema = z.object({ items: z.array(automationRunSchema), nextCursor: z.string().nullable() }).meta({ ref: "AutomationRunList" })
 const runResponseSchema = z.object({ run: automationRunSchema }).meta({ ref: "AutomationRunResponse" })
 const runnerClaimResponseSchema = z.object({ assignment: automationDesktopRunnerAssignmentSchema.nullable() })
@@ -139,6 +140,9 @@ function failure(error: unknown): { status: 400 | 403 | 404 | 409; body: { error
   }
   if (error.message === "automation_saved_script_forbidden") {
     return { status: 403, body: { error: error.message, message: "The Automation owner does not have access to this Workflow." } }
+  }
+  if (error.message === "automation_not_active") {
+    return { status: 409, body: { error: error.message, message: "This Automation is no longer available to run. Refresh it and try again." } }
   }
   if (error.message === "automation_owner_inactive") {
     return { status: 409, body: { error: error.message, message: "The Automation owner is no longer an active organization member." } }
@@ -444,9 +448,13 @@ export function registerAutomationRoutes<T extends { Variables: RouteVariables }
     describeMcpRoute({
       tags: ["Automations"], operationId: "listAutomations", "x-mcp": true,
       summary: "List Automations", description: routeDescription,
-      responses: { 200: jsonResponse("Automations returned.", automationListSchema), 401: jsonResponse("Sign-in required.", unauthorizedSchema) },
+      responses: {
+        200: jsonResponse("Automations returned.", automationListSchema),
+        400: jsonResponse("Invalid cursor or limit.", invalidRequestSchema),
+        401: jsonResponse("Sign-in required.", unauthorizedSchema),
+      },
     }),
-    orgMemberRoute(), queryValidator(paginationSchema),
+    orgMemberRoute(), queryValidator(automationListQuerySchema),
     async (c) => c.json(await service.list(scope(c), c.req.valid("query"))),
   )
 
@@ -481,7 +489,7 @@ export function registerAutomationRoutes<T extends { Variables: RouteVariables }
     describeMcpRoute({
       tags: ["Automations"], operationId: "createCloudAutomation", "x-mcp": true,
       summary: "Create an active OpenWork Cloud Automation",
-      description: `${routeDescription} This is the Web and Cloud Chat creation surface. Placement is fixed to OpenWork Cloud and the Automation can wake a stopped Cloud container without a desktop. Create only when the person explicitly asks to create or schedule it; there is no draft step.`,
+      description: `${routeDescription} This is the Web and Cloud Chat creation surface. Placement is fixed to OpenWork Cloud and the Automation can wake a stopped Cloud container without a desktop. Create only when the person explicitly asks to create or schedule it; there is no draft step. Leave action.model out unless the person names a model: the Automation then runs on the organization's cloud model.`,
       responses: {
         201: jsonResponse("Active Cloud Automation created.", automationDetailSchema),
         400: jsonResponse("Invalid request.", invalidRequestSchema),
@@ -556,6 +564,7 @@ export function registerAutomationRoutes<T extends { Variables: RouteVariables }
       responses: {
         200: jsonResponse("Automation state returned.", automationDetailSchema),
         ...(action === "activate" ? {
+          400: jsonResponse("The one-time date has passed. Choose a future time.", invalidRequestSchema),
           403: jsonResponse("OpenWork Web access is required to activate a Cloud Automation.", openWorkWebAccessRequiredSchema),
         } : {}),
         404: jsonResponse("Not found.", notFoundSchema),

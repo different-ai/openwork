@@ -22,15 +22,35 @@ const strictUtf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 /**
  * Whether `command` is a program and its arguments that an approval card can show whole. The program is a
  * bare name, found on PATH, or an absolute path: never a path relative to a folder the person cannot see.
- * @param {unknown} command @returns {command is string[]}
+ * @param {unknown} command
+ * @param {number} maxPartLength
+ * @param {number} maxLength
+ * @returns {command is string[]}
  */
-export function validValueCommand(command) {
+function validCommand(command, maxPartLength, maxLength) {
   if (!Array.isArray(command) || command.length < 1 || command.length > MAX_PARTS) return false;
-  if (!command.every((part) => typeof part === "string" && part.length <= MAX_PART_LENGTH && !UNSHOWABLE.test(part))) return false;
+  let length = command.length - 1;
+  for (const part of command) {
+    if (typeof part !== "string" || part.length > maxPartLength || UNSHOWABLE.test(part)) return false;
+    length += part.length;
+    if (length > maxLength) return false;
+  }
   const program = command[0];
   if (!program.trim() || program !== program.trim() || program.startsWith("-")) return false;
   if (/[\\/]/.test(program) && !path.isAbsolute(program)) return false;
-  return command.reduce((total, part) => total + part.length + 1, 0) <= MAX_COMMAND_LENGTH;
+  return true;
+}
+
+/** @param {unknown} command @returns {command is string[]} */
+export function validValueCommand(command) {
+  // Source commands count one separator per part, including the last.
+  return validCommand(command, MAX_PART_LENGTH, MAX_COMMAND_LENGTH - 1);
+}
+
+const MAX_RUN_LENGTH = 16_384;
+/** @param {unknown} command @returns {command is string[]} */
+export function validRunCommand(command) {
+  return validCommand(command, MAX_RUN_LENGTH, MAX_RUN_LENGTH);
 }
 
 /**

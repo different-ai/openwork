@@ -22,10 +22,11 @@ export function recordAnalyticsLaunch(storage: StorageAccess | undefined, now = 
   return { runNumber, firstLaunchAt };
 }
 
-export function analyticsLaunchProperties(launch: ReturnType<typeof recordAnalyticsLaunch>, now = Date.now()) {
+export function analyticsLaunchProperties(launch: ReturnType<typeof recordAnalyticsLaunch>, now = Date.now(), nativeLaunchId?: string | null) {
   return {
     run_number: launch.runNumber,
     install_age_days: Math.max(0, Math.floor((now - launch.firstLaunchAt) / DAY_MS)),
+    ...(nativeLaunchId ? { launch_id: nativeLaunchId } : {}),
   };
 }
 

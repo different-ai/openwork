@@ -104,6 +104,7 @@ function targetOf(target: z.infer<typeof targetSchema>) {
 
 export function registerOrgOpencodeConfigRoutes<T extends { Variables: OrgRouteVariables }>(app: Hono<T>) {
   app.get(base, describeRoute({
+    "x-mcp": false,
     tags: ["Agent Permissions"], operationId: "listManagedOpencodeConfigs",
     summary: "List managed OpenCode configs",
     description: "The OpenCode config files this organization has published and who each is assigned to. File contents are not included. Requires Managed OpenCode config and agent_permissions.view.",
@@ -117,6 +118,7 @@ export function registerOrgOpencodeConfigRoutes<T extends { Variables: OrgRouteV
   })
 
   app.get(statusPath, describeRoute({
+    "x-mcp": false,
     tags: ["Agent Permissions"], operationId: "getManagedOpencodeConfigStatus",
     summary: "See which members have a managed OpenCode config applied",
     description: "One row per current member a managed config applies to: the config, how it reached them (their own assignment, a team or everyone), and whether their desktop app has applied the current version (applied), received it without confirming (delivered), last received an older version or another config (outdated), or has not asked yet (waiting). Status is per member, from the desktop that asked most recently. Requires Managed OpenCode config and agent_permissions.view.",
@@ -129,6 +131,7 @@ export function registerOrgOpencodeConfigRoutes<T extends { Variables: OrgRouteV
   })
 
   app.post(assignmentsBase, describeRoute({
+    "x-mcp": false,
     tags: ["Agent Permissions"], operationId: "assignManagedOpencodeConfig",
     summary: "Assign a managed OpenCode config",
     description: "Assigns one published config to everyone, one team or one current member. Each of those has at most one config, so assigning another replaces it. A member's own assignment wins over a team's, and a team's over everyone's. For the members it reaches, the file replaces the command, file edit, outside folder, web search and local skill rules of Agent permissions. Requires Managed OpenCode config and agent_permissions.manage with a recent sign-in.",
@@ -159,6 +162,7 @@ export function registerOrgOpencodeConfigRoutes<T extends { Variables: OrgRouteV
   })
 
   app.post(`${assignmentsBase}/remove`, describeRoute({
+    "x-mcp": false,
     tags: ["Agent Permissions"], operationId: "unassignManagedOpencodeConfig",
     summary: "Unassign a managed OpenCode config",
     description: "Removes the config assigned to everyone, one team or one member. Members it no longer reaches go back to Agent permissions in full the next time their desktop app checks in. Removing an assignment that is not there answers not_assigned. Requires Managed OpenCode config and agent_permissions.manage with a recent sign-in.",
@@ -178,6 +182,7 @@ export function registerOrgOpencodeConfigRoutes<T extends { Variables: OrgRouteV
   })
 
   app.put(`${base}/:name`, describeRoute({
+    "x-mcp": false,
     tags: ["Agent Permissions"], operationId: "publishManagedOpencodeConfig",
     summary: "Publish a managed OpenCode config",
     description: `Stores an OpenCode config file under a name, or replaces the one already stored under it. Publishing the same content again changes nothing and answers unchanged; new content raises the version and reaches assigned members the next time their desktop app checks in. The file uses the current OpenCode format and may hold any of its keys. Provider ids and MCP server names that OpenWork uses itself are refused, and so are the OpenCode v1 key names. Up to ${MANAGED_OPENCODE_CONFIG_MAX_BYTES} bytes and ${MANAGED_OPENCODE_CONFIG_MAX_PER_ORGANIZATION} configs per organization. Requires Managed OpenCode config and agent_permissions.manage with a recent sign-in.`,
@@ -211,6 +216,7 @@ export function registerOrgOpencodeConfigRoutes<T extends { Variables: OrgRouteV
   })
 
   app.get(`${base}/:name`, describeRoute({
+    "x-mcp": false,
     tags: ["Agent Permissions"], operationId: "getManagedOpencodeConfig",
     summary: "Read a managed OpenCode config",
     description: "One published config with its file contents and who it is assigned to. Requires Managed OpenCode config and agent_permissions.view.",
@@ -226,6 +232,7 @@ export function registerOrgOpencodeConfigRoutes<T extends { Variables: OrgRouteV
   })
 
   app.delete(`${base}/:name`, describeRoute({
+    "x-mcp": false,
     tags: ["Agent Permissions"], operationId: "removeManagedOpencodeConfig",
     summary: "Remove a managed OpenCode config",
     description: "Deletes a published config that is assigned to nobody. A config that is still assigned is refused, so no member loses their rules by accident: unassign it first. Removing a name that is not there answers not_found. Requires Managed OpenCode config and agent_permissions.manage with a recent sign-in.",

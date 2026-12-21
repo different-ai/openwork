@@ -1,7 +1,6 @@
 import type { ComponentProps } from "react";
 import { Loader2 } from "lucide-react";
 
-import { DitherBackdrop } from "@/components/dither-backdrop";
 import { cn } from "@/lib/utils";
 
 function Page({ className, ...props }: ComponentProps<"div">) {
@@ -10,17 +9,6 @@ function Page({ className, ...props }: ComponentProps<"div">) {
       className={cn("relative h-dvh bg-background text-foreground", className)}
       {...props}
     />
-  );
-}
-
-function PageBackground({ className, ...props }: ComponentProps<"div">) {
-  return (
-    <div
-      className={cn("pointer-events-none fixed inset-0 z-0 overflow-hidden opacity-[0.1] dark:invert", className)}
-      {...props}
-    >
-      <DitherBackdrop />
-    </div>
   );
 }
 
@@ -122,7 +110,6 @@ function PageDescription({ className, ...props }: ComponentProps<"p">) {
 
 export {
   Page,
-  PageBackground,
   PageContainer,
   PageContent,
   PageDescription,

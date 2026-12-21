@@ -24,6 +24,41 @@ full list, or `openwork help config` for one group.
 approve it in the browser. No password reaches the command. The sign-in is
 saved as a profile in `~/.openwork/profiles.json`, readable only by you.
 
+Scripts and coding agents can start sign-in and poll for approval separately:
+
+```text
+openwork auth login --start
+openwork auth login --poll <device-code> [--wait <seconds>]
+```
+
+`--start` prints the link and the one-time code without waiting for approval.
+Its JSON output has `verificationUri`, `verificationUriComplete` when available,
+`userCode`, `deviceCode`, `expiresIn` in seconds, `expiresAt` as an ISO timestamp,
+`interval` in seconds, `profile`, `baseUrl` and `next`, the poll command.
+If the profile is already signed in, `--start` reports that and starts nothing
+unless you pass `--force`.
+
+Open the link in a browser to approve sign-in. Pass `deviceCode`, not `userCode`,
+to `--poll`. Treat the device code like a short-lived password: anyone who can
+see it can finish the sign-in after you approve it, until it is used or
+expires after 15 minutes. Keep it out of shared logs and transcripts. If polling returns `authorization_pending`, the wait ended without
+confirmation. Approve sign-in in the browser and run the same poll command again.
+
+`openwork auth whoami` reports whether changes need a new sign-in. In JSON,
+`signIn.at` is the sign-in time as an ISO timestamp or `null`, and
+`signIn.windowMinutes` is the organization's window in minutes or `null` when
+unknown. A window of `0` means a recent sign-in is not required.
+`signIn.state` is one of:
+
+- `ready`: Your sign-in is within the window.
+- `needs_sign_in`: Your sign-in is too old for changes that require a recent sign-in.
+- `not_required`: The organization does not require a recent sign-in, or you are using an API key.
+- `unknown`: The CLI could not tell whether a recent sign-in is needed.
+
+To renew a saved sign-in, run `openwork auth login --force`. With no one at the
+terminal, run `openwork auth login --start --force`, approve in the browser,
+then run `openwork auth login --poll <device-code>`.
+
 Profiles let you keep several sign-ins, for example one per organization or
 one for a self-hosted OpenWork:
 
@@ -62,7 +97,9 @@ Results go to stdout; prompts, progress and errors go to stderr.
 
 ## Changes
 
-- `--dry-run` prints the request a command would send instead of sending it.
+- `--dry-run` normally prints the request a command would send instead of
+  sending it. `models default --dry-run` asks the server for a preview without
+  saving anything.
 - Removing a member and cancelling an invitation ask first. `--force` skips the
   question. With no one at the terminal they stop unless you pass `--force`.
 - Changing roles, removing members and managing invitations need a recent
@@ -98,9 +135,16 @@ ignoring it.
 
 ```bash
 openwork members add kim@example.com sam@example.com --team Design
+openwork members add reviewer@example.com --team Reviewers --create-team
 openwork members add --file people.csv
 openwork connectors add slack --everyone
 openwork connectors add erp --url https://erp.example.com/mcp --auth apikey --teams Finance
+openwork connectors tools jira --everyone
+openwork connectors tools jira --everyone --allow jira_search
+openwork connectors written-rules
+openwork connectors written-rules --set "Ask before changing a shared record."
+openwork connectors written-rules --file ./tool-rules.txt
+openwork connectors written-rules --clear
 openwork models allow opus --everyone
 openwork limits set 50 --per week --everyone
 openwork limits usage sam@example.com
@@ -118,8 +162,13 @@ openwork computers grants build-box
 openwork computers revoke build-box sam@example.com
 openwork opencode-config publish secops ./opencode.json
 openwork opencode-config assign secops --teams "SecOps Pilot"
-openwork secrets add bastion-ssh --type ssh-key --host bastion.example.com --file ./bastion_ed25519 --teams Ops
-openwork secrets allow bastion-ssh --agent "Accounting Bot"
+openwork secrets set billing-api --api api.example.com
+openwork agents secrets add "Accounting Bot" billing-api
+openwork secrets activity billing-api
+openwork secrets mine
+openwork secrets request billing-api GET https://api.example.com/v1/invoices
+openwork secrets run prod-db -- psql -h db.example.com -c "select 1"
+openwork secrets my-rule billing-api --rule always
 openwork opencode-config status secops
 openwork artifacts list
 openwork artifacts deploy ./tracker.tsx --name "Request tracker"
@@ -143,12 +192,22 @@ stops, so a change never reaches more people than you asked for.
   or `--file` with a CSV that has an `email` column (or one address per line).
   Members and people already invited are skipped, so running it again only
   reaches the people it missed. Nobody is invited when one address is not an
-  email.
+  email. Add `--create-team` with `--team` to create the named team if it does
+  not already exist.
 - **Connectors.** A name from `connectors presets` needs nothing else; any other
   server needs `--url` and `--auth`. A sign-in connector is added so each person
   signs in with their own account, unless you pass `--credentials shared`. A key
   is never passed on a command line: enter it in OpenWork. `connectors access`
   replaces who can use a connector.
+- **`connectors tools`** with `--everyone` shows rules for the whole
+  organization. Add `--allow`, `--block`, `--ask` or `--reset` to change them.
+  On a sandbox's sample connectors, the tool list comes from the sample
+  catalog until you connect your own account. JSON output includes `source`
+  to distinguish `catalog` from `live`.
+- **`connectors written-rules`** shows the organization's written rules.
+  Use `--set` to replace them with text, `--file` to replace them with the
+  contents of a file, or `--clear` to empty them. Tool rules and written rules
+  are available to organization admins on OpenWork Cloud.
 - **`connectors read-only`** turns off every tool the server does not mark as
   read-only, and `connectors read-write` allows them all again. When the server
   marks nothing, the command changes nothing. A tool the service adds later is
@@ -156,11 +215,13 @@ stops, so a change never reaches more people than you asked for.
 - **`models allow`** takes a model's id or enough of its name to be the only
   match. It adds access and never takes any away; `models list` shows each grant
   and `models revoke` takes one back. The provider and its key are set up in
-  OpenWork first.
+  OpenWork first. If no model matches, the error shows available model IDs by
+  provider and puts the full list in `details.available` in JSON.
 - **`limits set`** caps what each person may spend on models in a day, week or
   month. It is each person's own allowance, not a shared pot. `limits usage`
   shows what you, or a member you name, have spent. Limits need the
   organization's model gateway.
+- **`sandbox-link`** shows where the organization runs its sandboxes. Use it to save, test, or remove the organization's own link. Run `openwork help sandbox-link` for options.
 - **`computers list`** shows members' desktops and the cloud computers OpenWork
   runs for them. `computers disconnect` signs a desktop out; `computers remove`
   takes a disconnected one off the list.
@@ -201,6 +262,121 @@ stops, so a change never reaches more people than you asked for.
   These need shared computer grants turned on for the organization; creating,
   granting and revoking need the **Set up cloud computers** permission, and
   listing needs **View team computers**.
+
+## Workbot access and model defaults
+
+Set up your organization's Gateway providers and credentials in OpenWork first.
+These examples assume `Engineering` and `Support` already exist, `sam@example.com`
+is a member, and `primary-model` and `fallback-model` are catalog IDs. Substitute
+IDs from your own catalog.
+
+```bash
+openwork models allow primary-model --teams Engineering
+openwork models allow fallback-model --everyone
+openwork limits set 50 --per month --everyone
+openwork limits set 200 --per month --teams Engineering
+
+openwork workbot list
+openwork workbot disable --everyone
+openwork workbot enable --teams Engineering,Support
+openwork connectors access Slack --teams Engineering,Support
+```
+
+`workbot enable` and `workbot disable` require either `--everyone` or `--teams`
+with comma-separated team IDs or names. Add `--dry-run` to see the change
+without applying it. `--everyone` sets the organization baseline and leaves
+team overrides in place. Members whose team overrides disagree follow that
+baseline. These commands use the existing Workbot settings, which also govern
+Your agent, not Slack, desktop or Automations.
+`connectors access` replaces the connector's audience. For Slack replies, an
+admin must also turn on **OpenWork in Slack** for the connector, and each member
+must link their own Slack account.
+
+### Preview, save and inspect defaults
+
+`models default`, `models explain` and `models validate` require the
+`experienceModelPreferences` feature, off by default on Cloud and self-hosted.
+Turn it on for a test organization before migrating. The commands require model
+administration access and permission to see the relevant member and spending
+details. Previewing and saving a default may require a recent sign-in. Defaults
+do not enable an experience or grant access to models, connectors or agents.
+
+```bash
+openwork models default primary-model fallback-model --for workbot --everyone --dry-run
+openwork models default primary-model fallback-model --for workbot --everyone
+openwork models default fallback-model --for desktop --everyone
+openwork models default fallback-model --for slack --everyone
+openwork models default fallback-model --for agent-chat --teams Engineering --strict
+openwork models default fallback-model --for routine --everyone
+openwork models explain sam@example.com --for workbot
+openwork models validate --json
+```
+
+- `models default` takes 1 to 10 unique model IDs in preference order, `--for`
+  one experience, and exactly one of `--everyone` or `--teams` with
+  comma-separated team IDs or names. Use an exact upstream catalog ID or
+  `provider-instance-id/model-id` if the ID is ambiguous. Do not use a member's
+  Gateway alias. A single model has no fallback; `--strict` requires exactly
+  one model.
+- `--dry-run` compares the current and proposed decisions for affected members
+  without saving. In JSON, `previous` is the current decision and `decisions`
+  contains the proposed result. Inherited settings may be unverified.
+  Saving checks the result again. If an eligible member would be blocked or the
+  result cannot be verified, fix the cause and preview again. `--allow-blocked`
+  acknowledges that result and permits saving, but does not let a run bypass
+  access or spending checks. The report distinguishes off and setup states
+  from model policy failures.
+- `models explain <email-or-id>` shows the policy source, selection, skipped
+  models and reasons for one member. `models validate` checks the whole
+  organization after changes to grants, teams, credentials or limits. Use
+  `--for` to check one experience, omit it to check all five, and use `--json`
+  for scripts.
+
+### Precedence, fallback and migration
+
+Existing access checks come first. An explicit chat selection or pinned run
+model wins. Otherwise a team list replaces the organization list for that
+experience. Conflicting team lists use the organization list. If teams conflict
+and there is no organization list, selection stops until an admin resolves the
+conflict. When no rule applies, the experience uses its existing settings. Desktop defaults
+only start new chats; users can still choose another model they can use.
+
+The runtime tries only the selected list, in order, using the actual member's
+model grants, supported capabilities and credentials. Slack uses the linked
+speaker, even for a shared agent mention. Routines keep their existing run-as
+member even if they deliver to Slack. The runtime can skip a confirmed mismatch
+but stops if it cannot verify access or runs out of listed models. It never
+appends another list or retries a partially executed turn on another provider.
+A hard spending limit on the chosen model stops dispatch, with no fallback to a
+cheaper model, another provider or another payer. Gateway allowances are per
+member: within the same scope and timeframe the largest allowance wins ($200,
+not $250, above). A provider-specific scope can replace the default scope.
+If the Gateway cannot confirm spending, including for externally managed
+budgets, the preference is unverified and cannot start a turn.
+Resumes keep the original member and model and must pass current checks.
+
+There is nothing to copy or clear in the legacy settings. Migrate one experience
+at a time by previewing, saving and validating its list. To remove a list, use
+`--inherit` instead of model IDs. Removing a team list restores normal
+organization or legacy selection for that team. Removing the organization list
+leaves team lists in place. Turning the feature off restores legacy defaults
+for new, unpinned selections without deleting saved lists.
+
+```bash
+openwork models default --inherit --for agent-chat --teams Engineering --dry-run
+openwork models default --inherit --for agent-chat --teams Engineering
+```
+
+Removing a default does not revoke access. To revoke one grant, use its grant
+ID, not its model ID. Other grants still apply. Check the effect afterward:
+
+```bash
+openwork models list
+printf 'Grant ID to revoke: '
+IFS= read -r grant_id
+openwork models revoke "$grant_id"
+openwork models validate --for workbot
+```
 
 ## Agents
 
@@ -253,29 +429,140 @@ Agents need to be on for the organization.
 ### An agent in a Slack channel
 
 ```bash
-openwork agents slack add "Accounting Bot" --channel C0123ABCD
+openwork agents slack add "Accounting Bot" --channel "#accounting-help" --as "Accounting Help"
 openwork agents slack list "Accounting Bot"
-openwork agents slack remove "Accounting Bot" --channel C0123ABCD
+openwork agents slack remove "Accounting Bot" --channel "#accounting-help"
 ```
 
 Agents in Slack channels need to be on for the organization, and the
 organization needs Slack connected.
 
 - **`agents slack add`** sends mentions of the bot in one channel to this
-  agent. Give the channel by its id (`C0123ABCD`), found at the bottom of the
-  channel's details in Slack; names are not accepted. Invite the bot to the
-  channel in Slack first: `/invite @openwork`. A channel has one agent; an
-  agent can be in several channels.
+  agent. Use `--channel` with a `#channel-name` or the id at the bottom of
+  the channel's details in Slack. Looking up a name needs Slack's channel
+  list permissions (`channels:read` for public channels, `groups:read` for
+  private channels). Use the id if those permissions are missing. Invite the
+  bot to the channel in Slack first: `/invite @openwork`. A channel has one
+  agent; an agent can be in several channels.
 - Someone who mentions the bot in that channel is let through only when they
   can already use the agent: its owner, a person it is shared with, or a
   member of a team or organization it is shared with. Everyone else gets one
   private line saying they have no access, and nothing runs.
-- Agents do not answer in channels yet. A person who is let through is told so
-  privately, and nothing runs for their message either.
-- **`agents slack remove`** asks before it stops sending the channel's mentions
-  to the agent; pass `--force` to skip the question.
+- Each mention that is let through starts one run. The agent answers in the
+  thread with the tools it has been given. The reply uses the agent's name
+  unless you set a custom name with `--as` when adding the channel. If the
+  agent is paused or has used up its monthly budget, the person who mentioned
+  it gets one private line and nothing runs.
+- **`agents slack remove`** takes the channel id or the name saved when the
+  channel was added by name. It asks before it stops sending the channel's
+  mentions to the agent; pass `--force` to skip the question.
 - You need to be the agent's owner or a manager, hold the Manage connections
   permission and have signed in recently to add or remove a channel.
+
+## Agent record permissions
+
+Use `openwork permission` to control whether an agent can skip approval when
+it changes its own name or brief, edits an existing routine, or adds a note
+to its memory. These permissions do not give the agent access to tools or
+control what it can read. Agent history is not supported.
+
+Use `agent:"Morning Brief"` for its name or `agent:"Morning Brief"/brief` for
+its brief. The other suffixes are `/routines` and `/memory`. Use
+`agent:<name-or-id>` to name who gets the row. It must be the same agent. The
+CLI refuses an email or `team:<name>` because rows for people and teams have
+no effect.
+
+```bash
+openwork permission grant agent:"Morning Brief"/routines agent:"Morning Brief" --write
+openwork permission grant agent:"Morning Brief"/routines agent:"Morning Brief" --write --ask-first
+openwork permission grant agent:"Morning Brief"/routines agent:"Morning Brief" --write --once
+openwork permission grant agent:"Morning Brief"/routines agent:"Morning Brief" --write --until 2027-01-31
+openwork permission revoke agent:"Morning Brief"/routines agent:"Morning Brief" --write
+openwork permission list --on agent:"Morning Brief"/routines
+openwork permission list --for agent:"Morning Brief" --json
+openwork permission reset "Morning Brief" --dry-run
+openwork permission reset "Morning Brief"
+```
+
+- **`permission grant --write`** lets the agent skip approval for the specified
+  change. Add `--ask-first` to require approval for that change even when a
+  broader tool rule says Allow. Use `--once` to skip asking one time. It is
+  spent as soon as the agent skips approval, even if the change later fails
+  for another reason. Do not combine `--once` with `--ask-first` or `--until`. Use
+  `--until` with a future date (end of day UTC) or an ISO date and time with a
+  time zone. The end time must be before 2038 in UTC.
+- **`permission revoke`** removes the matching approval setting. `--write` is
+  optional. Existing tool rules still apply, including a standing Allow. To
+  require approval instead, use `permission grant --write --ask-first`.
+- **`permission list`** shows active rows. Use `--on` with a record, or leave
+  off the suffix for all of that agent's records. Use `--for` to see rows for
+  the agent. Use `--json` for JSON instead of a table.
+- **`permission reset`** replaces active rows with the starter rows. It asks
+  for confirmation unless you pass `--force`. New agents start with four write
+  settings: they can rename themselves and add memory notes without asking,
+  but must ask before changing their brief or editing an existing routine.
+  Older agents start with no rows. Their owner can run `reset` or grant
+  individual rows.
+
+Use `--dry-run` to preview a change without making it. A Block or Ask tool
+rule, or a connector that is off, still wins. Creating a routine asks by
+default, and no row changes that. These rows are not tool rules
+(`agents connectors tools`) or Agent permissions (`opencode-config`). The
+commands need the `personalAgents` feature. Only the agent's owner can change
+the rows, and changes need a recent sign-in.
+
+## Automations
+
+Use `openwork automations` for Cloud Automations that are not attached to an
+agent. Use `openwork agents schedule` to add a routine to an agent.
+
+```bash
+openwork automations list
+openwork automations list --all
+openwork automations get "Daily report"
+openwork automations create "Daily report" --instructions "Summarize open requests." --at 09:00 --on weekdays
+openwork automations create "Status check" --instructions "Check for new requests." --every 4
+openwork automations create "One-time report" --instructions "Summarize the week's requests." --once 2027-01-08T16:00:00Z
+openwork automations run "Daily report"
+openwork automations pause "Daily report"
+openwork automations resume "Daily report"
+openwork automations delete "Daily report"
+```
+
+- **`automations list`** shows Cloud Automations. It leaves out desktop
+  automations and agent routines. It also leaves out archived automations
+  unless you pass `--all`.
+- **`automations get`** shows one Cloud Automation, including its schedule
+  and its latest run if it has one.
+- **`automations create`** schedules an automation at a set time with `--at`,
+  every few hours with `--every`, or once with `--once`. Use `--on` with `--at`
+  to pick days of the week, such as `mon,wed,fri` or `weekdays`. It uses the
+  organization's default model unless you pass `--model` and `--provider`
+  together.
+- **`automations run`** starts a run and does not wait for it to finish.
+- **`automations pause`** stops the schedule. **`automations resume`** starts
+  the schedule again.
+- **`automations delete`** asks first unless you pass `--force`. It archives
+  the automation and keeps its run history.
+
+Every change takes `--dry-run` to show what it would send without sending it.
+
+## Notifications
+
+```bash
+openwork notify me "The export is ready" --urgent
+openwork notify member sam@example.com,kim@example.com "The report is ready"
+openwork notify everyone "Scheduled maintenance starts at 6 pm" --dry-run
+openwork notify list
+```
+
+Notifications must be on for the organization. See the [CLI notifications guide](../docs/cloud/cli/notify.mdx) for all options.
+
+- **`notify me`** sends a notification to you. **`notify list`** shows your own notifications and where they were sent.
+- **`notify member`** takes up to 100 current members by email address or member ID, separated by commas. If any entry doesn't match a member, nothing is sent.
+- **`notify everyone`** includes every current member of the organization, including you. It asks before sending; with no one at the terminal it stops unless you pass `--force`. One send reaches at most 500 people. Use `--dry-run` to preview a send without sending it.
+- Sending to members or everyone requires **Notify members**. Owners and super admins have it by default, and it can be given to a role in permission settings. Other people see a `From <sender name>` line.
+- You can send to members or everyone 5 times a minute and 50 times a day. Each recipient's own limits and once-a-day duplicate check still apply. The command reports how many received it and how many were skipped.
 
 ## Configuration as a file
 
@@ -289,6 +576,7 @@ openwork config push org-config.json          # upload it for review
 openwork config deploy org-config.json        # upload, confirm, apply and wait
 ```
 
+- `diff` and `deploy` print one JSON line on stdout. Exit 0 means unchanged, 2 means changes planned or applied, and 1 means blocked or failed.
 - **Nothing is written by an upload.** Every import is a change request with a
   plan: what would be created, updated, renamed or deleted. `config diff` shows
   the plan without storing anything.

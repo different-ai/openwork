@@ -1391,6 +1391,7 @@ export function registerOrgPermissionRoutes<T extends { Variables: OrgRouteVaria
   app.get(
     "/v1/permissions/catalog",
     describeRoute({
+      "x-mcp": true,
       tags: ["Permissions"],
       summary: "List the permission catalog",
       description: "Lists every permission area and permission key with its label, description and flags: sensitive (needs a recent sign-in), lockedOn (can never be turned off in those default sets) and defaultOn (default sets it starts on in). Available to every member, whether or not Permissions is turned on.",
@@ -1412,6 +1413,7 @@ export function registerOrgPermissionRoutes<T extends { Variables: OrgRouteVaria
   app.get(
     "/v1/permissions/sets",
     describeRoute({
+      "x-mcp": true,
       tags: ["Permissions"],
       summary: "List permission sets",
       description: "Lists Member permissions, Admin permissions, Super admin permissions and every active team permission set, with the linked team, how many permissions each allows and who it applies to. Creates the Member, Admin and Super admin sets if they don't exist yet. Requires permissions.view.",
@@ -1491,6 +1493,7 @@ export function registerOrgPermissionRoutes<T extends { Variables: OrgRouteVaria
   app.get(
     "/v1/permissions/sets/:permissionSetId",
     describeRoute({
+      "x-mcp": true,
       tags: ["Permissions"],
       summary: "Get a permission set",
       description: "Returns one permission set with the status of every catalog permission (allow or deny, whether it is locked on, and who last changed it) and who it applies to: everyone (Member permissions), members with the admin role and Admin teams (Admin permissions), or the linked team and its members. The names and emails of those people, and the email of whoever last changed each permission, are only included when the caller also holds teams.view; otherwise only the counts (and the changer's name) are. Archived team sets are still readable. Requires permissions.view.",
@@ -1611,6 +1614,7 @@ export function registerOrgPermissionRoutes<T extends { Variables: OrgRouteVaria
   app.get(
     "/v1/permissions/sets/:permissionSetId/history",
     describeRoute({
+      "x-mcp": true,
       tags: ["Permissions"],
       summary: "List permission set history",
       description: "Lists every recorded change to a set's permissions, newest first: the permission, the status it was set to, where the change came from (user, seed, reconcile, migration) and who made it. The person's email is only included when the caller also holds teams.view; their name always is. Paginated with cursor and limit. Requires permissions.view.",
@@ -1680,6 +1684,7 @@ export function registerOrgPermissionRoutes<T extends { Variables: OrgRouteVaria
   app.get(
     "/v1/permissions/keys/:permissionKey",
     describeRoute({
+      "x-mcp": true,
       tags: ["Permissions"],
       summary: "Get one permission across sets",
       description: "Returns one catalog permission and its current status in every active set: Member permissions, Admin permissions and each team set. Requires permissions.view.",
@@ -1730,6 +1735,7 @@ export function registerOrgPermissionRoutes<T extends { Variables: OrgRouteVaria
   app.get(
     "/v1/members/:memberId/permissions",
     describeRoute({
+      "x-mcp": true,
       tags: ["Permissions"],
       summary: "Get a member's effective permissions",
       description: "Lists the permissions one member has and, for each, every source that grants it, e.g. \"Admin permissions (admin role)\" or \"Support Permissions (via Support team)\". Members can always read their own; reading someone else's requires permissions.view.",

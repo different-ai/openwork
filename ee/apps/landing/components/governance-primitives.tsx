@@ -49,7 +49,7 @@ export function ModelTrafficPath() {
     <figcaption className="governance-label">The approved model path</figcaption>
     <ol className="mt-6 grid gap-8 md:grid-cols-3">
       {[
-        ["01", "Work on your PC", "OpenWork or OpenCode with the OpenWork plugin. Local files and workspace processing stay on the device."],
+        ["01", "Work on your PC", "OpenWork or OpenCode with the OpenWork plugin. Files and workspace processing stay on the device."],
         ["02", "Use the AI gateway", "Company sign-in, model permissions, centrally configured providers, and visibility into routed usage."],
         ["03", "Reach your provider", "AWS Bedrock or another approved provider receives model requests, including any context supplied to the model."]
       ].map(([number, title, body]) => <li key={number} className="border-t border-[var(--lp-border)] pt-5">

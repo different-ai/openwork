@@ -258,6 +258,8 @@ export const GatewayUsageRollupTable = mysqlTable(
     granularity: mysqlEnum("granularity", GATEWAY_ROLLUP_GRANULARITIES).notNull(),
     bucket_start: timestamp("bucket_start", { fsp: 3 }).notNull(),
     dimension_key: varchar("dimension_key", { length: 64 }).notNull(),
+    http_status: smallint("http_status"),
+    upstream_error_count: bigint("upstream_error_count", { mode: "number" }),
     organization_id: denTypeIdColumn("organization", "organization_id").notNull(),
     org_membership_id: denTypeIdColumn("member", "org_membership_id").notNull(),
     gateway_provider_id: denTypeIdColumn("inferenceProvider", "gateway_provider_id"),

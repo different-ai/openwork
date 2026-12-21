@@ -1,9 +1,10 @@
+import { useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { z } from "zod";
 import { getRequestError, requestJson } from "../../../_lib/den-flow";
 import { ORG_SCOPE_HEADER } from "../../../_lib/org-scope";
 
-export const secretTypeSchema = z.enum(["mcp_header", "http_header", "ssh_key", "cli_env"]);
+export const secretTypeSchema = z.enum(["mcp_header", "http_header", "ssh_key", "cli_env", "web_login"]);
 export type SecretType = z.infer<typeof secretTypeSchema>;
 
 export const secretBoundarySchema = z.enum(["cloud_only", "desktop_allowed"]);
@@ -21,17 +22,15 @@ export const orgSecretSummarySchema = z.object({
   description: z.string().nullable(),
   secretType: secretTypeSchema,
   executionBoundary: secretBoundarySchema,
-  targetConnectionId: z.string().nullable(),
-  targetConnectionName: z.string().nullable(),
   targetHost: z.string().nullable(),
   targetCommand: z.string().nullable(),
   headerName: z.string().nullable(),
   headerPrefix: z.string().nullable(),
   envName: z.string().nullable(),
-  sshPublicKey: z.string().nullable(),
-  sshFingerprint: z.string().nullable(),
+  loginUsername: z.string().nullable(),
   keyProvider: z.string(),
   secretVersion: z.number().int(),
+  lastUsedAt: z.string().nullable(),
   blindUseSummary: z.object({
     everyone: z.boolean(),
     teams: z.number().int(),
@@ -81,14 +80,28 @@ export const orgSecretDetailSchema = z.object({
 export type OrgSecretDetail = z.infer<typeof orgSecretDetailSchema>;
 
 const secretListSchema = z.object({ secrets: z.array(orgSecretSummarySchema) });
-const connectorListSchema = z.object({
-  connections: z.array(z.object({ id: z.string(), name: z.string() })).default([]),
-});
 const agentListSchema = z.object({
   items: z.array(z.object({ id: z.string(), name: z.string() })).default([]),
 });
 
+export const secretActivityEntrySchema = z.object({
+  id: z.string(),
+  at: z.string(),
+  secretId: z.string(),
+  secretName: z.string(),
+  secretType: z.string(),
+  member: z.object({ id: z.string(), name: z.string().nullable(), email: z.string().nullable() }),
+  agent: z.object({ id: z.string(), name: z.string().nullable() }).nullable(),
+  surface: z.enum(["cli", "desktop", "cloud"]),
+  target: z.string(),
+  outcome: z.enum(["released", "approval_required", "blocked", "not_allowed", "wrong_target", "wrong_boundary", "failed"]),
+  approval: z.string().nullable(),
+});
+export type SecretActivityEntry = z.infer<typeof secretActivityEntrySchema>;
+const secretActivitySchema = z.object({ activity: z.array(secretActivityEntrySchema) });
+
 const base = "/v1/org/secrets";
+const activityKey = (orgId: string, secretId: string) => ["org-secret-activity", orgId, secretId] as const;
 const listKey = (orgId: string) => ["org-secrets", orgId] as const;
 const detailKey = (orgId: string, secretId: string) => ["org-secret-detail", orgId, secretId] as const;
 
@@ -123,10 +136,11 @@ export function useOrgSecretDetail(orgId: string, secretId: string) {
   });
 }
 
-export function useManageableConnectorsForSecrets(orgId: string) {
+export function useOrgSecretActivity(orgId: string, secretId: string) {
   return useQuery({
-    queryKey: ["org-secrets-connectors", orgId],
-    queryFn: () => callSecretsApi(orgId, "/v1/mcp-connections?scope=manageable", connectorListSchema),
+    queryKey: activityKey(orgId, secretId),
+    queryFn: () =>
+      callSecretsApi(orgId, `/v1/org/secret-activity?secret=${encodeURIComponent(secretId)}&limit=20`, secretActivitySchema),
   });
 }
 
@@ -143,40 +157,50 @@ export type CreateSecretPayload = {
   description?: string | null;
   secretType: SecretType;
   executionBoundary: SecretBoundary;
-  targetConnectionId?: string;
   targetHost?: string;
   targetCommand?: string;
   headerName?: string;
   envName?: string;
+  loginUsername?: string;
   secretValue: string;
+  allowBlindUse?: BlindUsePatch;
   defaultRule?: SecretRuleDecision;
 };
 
-export function useCreateOrgSecret(orgId: string) {
+function useSecretWrite<T>(orgId: string, save: (input: T) => Promise<OrgSecretDetail>) {
   const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: (body: CreateSecretPayload) =>
-      callSecretsApi(orgId, base, orgSecretDetailSchema, { method: "POST", body }),
-    onSuccess: (detail) => {
+  const sending = useRef(false);
+  const [isPending, setPending] = useState(false);
+
+  async function mutateAsync(input: T) {
+    if (sending.current) throw new Error("This secret is already being saved.");
+    sending.current = true;
+    setPending(true);
+    try {
+      const detail = await save(input);
       queryClient.setQueryData(detailKey(orgId, detail.secret.id), detail);
       void queryClient.invalidateQueries({ queryKey: listKey(orgId) });
-    },
-  });
+      return detail;
+    } finally {
+      sending.current = false;
+      setPending(false);
+    }
+  }
+
+  return { mutateAsync, isPending };
+}
+
+export function useCreateOrgSecret(orgId: string) {
+  return useSecretWrite(orgId, (body: CreateSecretPayload) =>
+    callSecretsApi(orgId, base, orgSecretDetailSchema, { method: "POST", body }));
 }
 
 export function useRotateOrgSecret(orgId: string, secretId: string) {
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: (secretValue: string) =>
-      callSecretsApi(orgId, `${base}/${encodeURIComponent(secretId)}/value`, orgSecretDetailSchema, {
-        method: "PUT",
-        body: { secretValue },
-      }),
-    onSuccess: (detail) => {
-      queryClient.setQueryData(detailKey(orgId, secretId), detail);
-      void queryClient.invalidateQueries({ queryKey: listKey(orgId) });
-    },
-  });
+  return useSecretWrite(orgId, (secretValue: string) =>
+    callSecretsApi(orgId, `${base}/${encodeURIComponent(secretId)}/value`, orgSecretDetailSchema, {
+      method: "PUT",
+      body: { secretValue },
+    }));
 }
 
 export function useDeleteOrgSecret(orgId: string) {

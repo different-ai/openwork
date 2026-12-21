@@ -11,6 +11,7 @@ import type { OrgRouteVariables } from "./shared.js"
 
 export function registerModelsAnalyticsRoutes<T extends { Variables: OrgRouteVariables }>(app: Hono<T>) {
   app.post("/v1/inference/analytics/events", describeRoute({
+    "x-mcp": false,
     tags: ["Inference"], summary: "Report task analytics events for the calling member's OpenWork Models calls",
     description: "Accepts runtime metadata for tasks the member actually ran through OpenWork Models; events for other members' tasks or BYOK calls are dropped. Answers 204 when the organization has not opted into task analytics.",
     responses: {

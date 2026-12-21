@@ -1,4 +1,5 @@
-import { cpSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { cpSync, existsSync, globSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire, isBuiltin } from "node:module";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -22,7 +23,7 @@ export const requiredRoots = [{
   // does not preserve it in the packaged server's resolution tree.
   name: "@openwork/sandbox-microsandbox",
   fromPackageJson: resolve(desktopRoot, "../server/package.json"),
-}, ...["@openwork/computers", "@openwork/sandbox-daytona", "@openwork/sandbox-freestyle"].map(name => ({
+}, ...["@openwork/agent-rules", "@openwork/computers", "@openwork/sandbox-daytona", "@openwork/sandbox-freestyle"].map(name => ({
   name, fromPackageJson: resolve(desktopRoot, "../server/package.json"),
 }))];
 
@@ -87,13 +88,13 @@ function packageRoot(name, fromPackageJson, resolveTarget = name) {
  * checkout most exports resolve to TypeScript source, which Node refuses to
  * run from node_modules, so there every export points at its compiled file.
  */
-export function compiledTypesExports(exports) {
+export function compiledTypesExports(exports, prefix = "./dist/", name = "@openwork/types") {
   return Object.fromEntries(Object.entries(exports).map(([subpath, target]) => {
     const source = target.development;
     if (typeof source !== "string" || !/^\.\/src\/.+\.ts$/.test(source)) {
-      throw new Error(`@openwork/types export ${subpath} has no TypeScript source under "development".`);
+      throw new Error(`${name} export ${subpath} has no TypeScript source under "development".`);
     }
-    return [subpath, source.replace(/^\.\/src\//, "./dist/").replace(/\.ts$/, ".js")];
+    return [subpath, source.replace(/^\.\/src\//, prefix).replace(/\.ts$/, ".js")];
   }));
 }
 
@@ -129,6 +130,21 @@ export function stageRuntimeNodeModules(outdir, { roots = requiredRoots, platfor
     mkdirSync(dirname(destination), { recursive: true });
     if (name === "@openwork/types") {
       stageCompiledTypes(resolvedPackage, destination);
+      return;
+    }
+    if (name === "@openwork/agent-rules") {
+      const { root, packageJson } = resolvedPackage;
+      const exports = compiledTypesExports(packageJson.exports, "./dist/runtime/", name);
+      const missing = Object.values(exports).filter((target) => !globSync(target.replaceAll("*", "**/*"), { cwd: root }).length);
+      if (missing.length > 0) throw new Error(`${name} runtime build is missing: ${missing.join(", ")}`);
+      cpSync(resolve(root, "dist/runtime"), resolve(destination, "dist/runtime"), { recursive: true });
+      writeFileSync(resolve(destination, "package.json"), `${JSON.stringify({
+        name, version: packageJson.version, private: true, type: "module", exports, dependencies: packageJson.dependencies,
+      }, null, 2)}\n`);
+      staged.push(destination.slice(output.length + 1));
+      for (const dependency of Object.keys(packageJson.dependencies)) {
+        stagePackage({ name: dependency, fromPackageJson: resolve(root, "package.json") }, destination);
+      }
       return;
     }
     cpSync(resolvedPackage.root, destination, {
@@ -212,5 +228,11 @@ const outdirIndex = process.argv.indexOf("--outdir");
 if (outdirIndex !== -1) {
   const outdir = process.argv[outdirIndex + 1];
   if (!outdir) throw new Error("--outdir requires a path.");
+  const { root } = packageRoot("@openwork/agent-rules", resolve(desktopRoot, "../server/package.json"));
+  const tsc = createRequire(pathToFileURL(resolve(root, "package.json"))).resolve("typescript/bin/tsc");
+  rmSync(resolve(root, "dist/runtime"), { recursive: true, force: true });
+  const compile = spawnSync(process.execPath, [tsc, "-p", "tsconfig.runtime.json"], { cwd: root, stdio: "inherit" });
+  if (compile.error) throw compile.error;
+  if (compile.status !== 0) process.exit(compile.status ?? 1);
   process.stdout.write(`${JSON.stringify({ staged: stageRuntimeNodeModules(outdir, { arch: targetArch() }) })}\n`);
 }

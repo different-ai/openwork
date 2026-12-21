@@ -1,4 +1,34 @@
-import { sovereigntyLevels, sovereigntySetups } from "../lib/sovereign-ai";
+import Link from "next/link";
+import { sovereignRollout, sovereigntyLevels, sovereigntySetups } from "../lib/sovereign-ai";
+
+export function SovereigntyRollout() {
+  return (
+    <ol className="mt-10 border-b border-[var(--lp-border)]">
+      {sovereignRollout.map((phase) => (
+        <li key={phase.title} className="grid gap-5 border-t border-[var(--lp-border)] py-8 md:grid-cols-[220px_minmax(0,1fr)_260px] md:gap-12">
+          <div>
+            <p className="mono text-xs text-[var(--lp-muted)]">{phase.weeks}</p>
+            <h3 className="mt-2 text-lg font-medium leading-7 tracking-tight">{phase.title}</h3>
+          </div>
+          <ul className="list-disc space-y-2 pl-5 text-base leading-7 text-[var(--lp-body)] marker:text-[var(--lp-muted)]">
+            {phase.steps.map((step) => <li key={step}>{step}</li>)}
+          </ul>
+          <div className="text-sm leading-6">
+            <dl className="space-y-3">
+              <div><dt className="text-[var(--lp-muted)]">Owner</dt><dd className="text-[var(--lp-ink)]">{phase.owner}</dd></div>
+              <div><dt className="text-[var(--lp-muted)]">Done when you have</dt><dd className="text-[var(--lp-ink)]">{phase.proof}</dd></div>
+            </dl>
+            <ul className="mt-4 space-y-1">
+              {phase.links.map((link) => (
+                <li key={link.href}><Link href={link.href} className="underline decoration-[var(--lp-border)] underline-offset-4 hover:decoration-[var(--lp-ink)]">{link.label}</Link></li>
+              ))}
+            </ul>
+          </div>
+        </li>
+      ))}
+    </ol>
+  );
+}
 
 export function SovereigntyLevels() {
   return (

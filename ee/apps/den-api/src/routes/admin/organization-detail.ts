@@ -71,6 +71,7 @@ export function registerAdminOrganizationDetailRoutes<T extends { Variables: Aut
     const insights = section === "insights"
     app.get(`/v1/admin/organizations/:organizationId${section === "members" ? "" : `/${section}`}`,
       describeRoute({
+        "x-mcp": false,
         tags: ["Admin"], summary: insights ? "Get organization activity, people and model insights" : usage ? "Get organization usage and a bounded member page" : "Get an organization and a bounded member page",
         description: insights ? "Returns two 30-day UTC usage periods, 30 daily totals, at most eight people and eight models ranked by requests. Adoption counts current non-setup memberships with recorded gateway use. Totals include historical members, preserve unknown accounting coverage and never read prompts or conversation content." : usage ? "Returns the organization's last 30 UTC days of gateway usage, with requests, reported tokens, recorded cost and accounting coverage. Member usage is bounded to the requested member page; organization totals include all members, including removed members. Raw and retained usage use the same accounting as the organization dashboard." : "Returns organization identity, the resolved plan (tier, who pays, users and the user limit every join path enforces, optional end date), and active memberships. Members are searched and paginated on the server. Does not calculate usage or resolve feature maps.",
         responses: {

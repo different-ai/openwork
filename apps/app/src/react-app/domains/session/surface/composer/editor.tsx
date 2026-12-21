@@ -5,10 +5,17 @@ import { PlainTextPlugin } from "@lexical/react/LexicalPlainTextPlugin.js";
 import { ContentEditable } from "@lexical/react/LexicalContentEditable.js";
 import { LexicalErrorBoundary } from "@lexical/react/LexicalErrorBoundary.js";
 import { OnChangePlugin } from "@lexical/react/LexicalOnChangePlugin.js";
-import { HistoryPlugin } from "@lexical/react/LexicalHistoryPlugin.js";
+import { createEmptyHistoryState, HistoryPlugin, type HistoryState } from "@lexical/react/LexicalHistoryPlugin.js";
 import { useLexicalComposerContext } from "@lexical/react/LexicalComposerContext.js";
 import {
+  $addUpdateTag,
   $applyNodeReplacement,
+  CAN_REDO_COMMAND,
+  CAN_UNDO_COMMAND,
+  HISTORIC_TAG,
+  HISTORY_PUSH_TAG,
+  UNDO_COMMAND,
+  type EditorState,
   $createRangeSelection,
   $createParagraphNode,
   $createTextNode,
@@ -17,6 +24,7 @@ import {
   $getRoot,
   $getSelection,
   $nodesOfType,
+  $parseSerializedNode,
   $setSelection,
   $isElementNode,
   $isRangeSelection,
@@ -61,8 +69,9 @@ import {
   type SessionReferenceTokenValue,
 } from "./session-reference-token";
 import { isComputerTarget } from "./computer-mentions";
-import { shouldCollapsePastedText, splitPastedText } from "./pasted-text";
+import { shouldCollapsePastedText, splitPastedText, type PastedTextChip, type PasteTextOptions } from "./pasted-text";
 import { insertPastedText } from "./pasted-text-insertion";
+import { isHtmlTextPaste, isOfficeTextPaste, isPasteInsideCode, restoreHtmlPasteLinks } from "./html-paste-links";
 import { lineBoundaryMoveForKey } from "./line-boundary-keys";
 import { inlineMentionAtCaret, isSingleWordMentionQuery, type MentionTrigger } from "./mention-suggestions";
 import { slashTriggerAtCaret, type SlashTrigger } from "./slash-command";
@@ -76,6 +85,7 @@ export type ComposerAttachmentToken = {
   previewUrl?: string;
   mime?: string;
   bytes?: number;
+  path?: string;
 };
 
 type EditorProps = {
@@ -84,6 +94,8 @@ type EditorProps = {
   pastedText?: PastedTextToken[];
   attachments?: ComposerAttachmentToken[];
   submitDisabled: boolean;
+  onDisabledSubmit?: () => void;
+  onTextPaste?: () => void;
   readOnly?: boolean;
   ariaLabel?: string;
   placeholder: string;
@@ -99,13 +111,15 @@ type EditorProps = {
   onExpandAttachment?: (id: string) => void;
   onRemoveAttachment?: (id: string) => void;
   onPaste?: React.ClipboardEventHandler<HTMLDivElement>;
-  onPasteText?: (text: string, draftOffset?: number) => void;
+  pasteLinks?: boolean;
+  onPasteText?: (text: string, draftOffset?: number, restoredLinkCount?: number, options?: PasteTextOptions) => void | PastedTextChip;
   onDrop?: React.DragEventHandler<HTMLDivElement>;
   onDragOver?: React.DragEventHandler<HTMLDivElement>;
   onDragLeave?: React.DragEventHandler<HTMLDivElement>;
 };
 
 export type LexicalPromptEditorHandle = {
+  focus: () => void;
   replaceSlashAtSelection: (trigger: SlashTrigger, choice: { kind: "command"; name: string } | { kind: "skill"; name: string; token?: string }) => boolean;
   insertSkillAtSelection: (skillName: string, skillToken?: string) => void;
   insertMentionAtSelection: (kind: ComposerMentionKind, value: string, inline?: boolean) => string | null;
@@ -631,7 +645,8 @@ function renderPastedTextChipDom(dom: HTMLElement, label: string, lines: number)
   expand.setAttribute("aria-label", "Expand pasted text in composer");
   expand.dataset.pastedExpandLabel = label;
   expand.append(createChipIconDom("chevron", "size-3"));
-  renderComposerBadgeDom(dom, pastedTextBadge(lines), expand);
+  const links = Number(/ · (\d+) links$/.exec(label)?.[1] ?? 0);
+  renderComposerBadgeDom(dom, pastedTextBadge(lines, links), expand);
   dom.title = `Pasted text · ${label}`;
 }
 
@@ -726,7 +741,7 @@ function createAttachmentChipDom(attachment: ComposerAttachmentToken) {
   dom.className = "relative mx-0.5 inline-flex h-10 max-w-[240px] shrink-0 items-center align-middle";
   dom.contentEditable = "false";
   dom.setAttribute("spellcheck", "false");
-  dom.title = attachment.name;
+  dom.title = attachment.path ?? attachment.name;
   dom.dataset.attachmentId = attachment.id;
   dom.dataset.attachmentStatus = "ready";
 
@@ -746,7 +761,7 @@ function createAttachmentChipDom(attachment: ComposerAttachmentToken) {
   } else {
     const chip = document.createElement("span");
     chip.dataset.attachmentFileChip = "true";
-    renderAttachmentFileChipDom(chip, { filename: attachment.name, mime: attachment.mime ?? "", bytes: attachment.bytes });
+    renderAttachmentFileChipDom(chip, { filename: attachment.name, mime: attachment.mime ?? "", bytes: attachment.bytes, path: attachment.path });
     dom.append(chip);
   }
 
@@ -788,7 +803,7 @@ export function syncAttachmentChipStatus(root: HTMLElement, status: "uploading" 
 }
 
 function updateAttachmentChipDom(dom: HTMLElement, attachment: ComposerAttachmentToken) {
-  dom.title = attachment.name;
+  dom.title = attachment.path ?? attachment.name;
   const remove = dom.querySelector("button[data-attachment-remove-id]");
   if (remove instanceof HTMLButtonElement) {
     remove.dataset.attachmentRemoveId = attachment.id;
@@ -805,7 +820,7 @@ function updateAttachmentChipDom(dom: HTMLElement, attachment: ComposerAttachmen
     img.alt = attachment.name;
   }
   const chip = dom.querySelector<HTMLElement>("[data-attachment-file-chip]");
-  if (chip) renderAttachmentFileChipDom(chip, { filename: attachment.name, mime: attachment.mime ?? "", bytes: attachment.bytes });
+  if (chip) renderAttachmentFileChipDom(chip, { filename: attachment.name, mime: attachment.mime ?? "", bytes: attachment.bytes, path: attachment.path });
 }
 
 type SerializedComposerAttachmentNode = Spread<
@@ -816,6 +831,7 @@ type SerializedComposerAttachmentNode = Spread<
     attachmentPreviewUrl?: string;
     attachmentMime?: string;
     attachmentBytes?: number;
+    attachmentPath?: string;
     type: "composer-attachment";
     version: 1;
   },
@@ -829,6 +845,7 @@ class ComposerAttachmentNode extends TextNode {
   __attachmentPreviewUrl?: string;
   __attachmentMime?: string;
   __attachmentBytes?: number;
+  __attachmentPath?: string;
 
   static override getType() {
     return "composer-attachment";
@@ -843,6 +860,7 @@ class ComposerAttachmentNode extends TextNode {
         previewUrl: node.__attachmentPreviewUrl,
         mime: node.__attachmentMime,
         bytes: node.__attachmentBytes,
+        path: node.__attachmentPath,
       },
       node.__key,
     );
@@ -856,6 +874,7 @@ class ComposerAttachmentNode extends TextNode {
       previewUrl: serializedNode.attachmentPreviewUrl,
       mime: serializedNode.attachmentMime,
       bytes: serializedNode.attachmentBytes,
+      path: serializedNode.attachmentPath,
     });
   }
 
@@ -867,6 +886,7 @@ class ComposerAttachmentNode extends TextNode {
     this.__attachmentPreviewUrl = attachment.previewUrl;
     this.__attachmentMime = attachment.mime;
     this.__attachmentBytes = attachment.bytes;
+    this.__attachmentPath = attachment.path;
   }
 
   getAttachmentId() {
@@ -882,6 +902,7 @@ class ComposerAttachmentNode extends TextNode {
       attachmentPreviewUrl: this.__attachmentPreviewUrl,
       attachmentMime: this.__attachmentMime,
       attachmentBytes: this.__attachmentBytes,
+      ...(this.__attachmentPath === undefined ? {} : { attachmentPath: this.__attachmentPath }),
       type: "composer-attachment",
       version: 1,
     };
@@ -895,6 +916,7 @@ class ComposerAttachmentNode extends TextNode {
       previewUrl: this.__attachmentPreviewUrl,
       mime: this.__attachmentMime,
       bytes: this.__attachmentBytes,
+      path: this.__attachmentPath,
     });
   }
 
@@ -906,6 +928,7 @@ class ComposerAttachmentNode extends TextNode {
       || prevNode.__attachmentPreviewUrl !== this.__attachmentPreviewUrl
       || prevNode.__attachmentMime !== this.__attachmentMime
       || prevNode.__attachmentBytes !== this.__attachmentBytes
+      || prevNode.__attachmentPath !== this.__attachmentPath
     ) {
       updateAttachmentChipDom(dom, {
         id: this.__attachmentId,
@@ -914,6 +937,7 @@ class ComposerAttachmentNode extends TextNode {
         previewUrl: this.__attachmentPreviewUrl,
         mime: this.__attachmentMime,
         bytes: this.__attachmentBytes,
+        path: this.__attachmentPath,
       });
     }
     return false;
@@ -1312,7 +1336,7 @@ function SyncPlugin(props: {
   return null;
 }
 
-function SubmitPlugin(props: { onSubmit: (options: { queue: boolean }) => void | Promise<void>; disabled: boolean; readOnly?: boolean }) {
+function SubmitPlugin(props: { onSubmit: (options: { queue: boolean }) => void | Promise<void>; onDisabledSubmit?: () => void; disabled: boolean; readOnly?: boolean }) {
   const [editor] = useLexicalComposerContext();
   const onSubmitRef = useRef(props.onSubmit);
 
@@ -1325,18 +1349,22 @@ function SubmitPlugin(props: { onSubmit: (options: { queue: boolean }) => void |
     return editor.registerCommand(
       KEY_ENTER_COMMAND,
       (event: KeyboardEvent | null) => {
-        if (props.disabled || props.readOnly) return false;
+        if (props.readOnly) return false;
         if (event?.isComposing === true || event?.keyCode === 229) return false;
         if (event?.shiftKey) return false;
         const selection = $getSelection();
         if (!$isRangeSelection(selection)) return false;
+        if (props.disabled) {
+          props.onDisabledSubmit?.();
+          return false;
+        }
         event?.preventDefault();
         void onSubmitRef.current({ queue: event?.metaKey === true || event?.ctrlKey === true });
         return true;
       },
       COMMAND_PRIORITY_HIGH,
     );
-  }, [editor, props.disabled, props.readOnly]);
+  }, [editor, props.disabled, props.onDisabledSubmit, props.readOnly]);
 
   return null;
 }
@@ -1381,29 +1409,142 @@ function pastedTextWouldOverflowEditor(text: string, editorElement: HTMLElement 
   }
 }
 
-function PasteChipPlugin(props: { onPasteText?: (text: string, draftOffset?: number) => void }) {
+const PASTE_LINKS_TAG = "composer-paste-links";
+const PASTE_LINKS_UNDO_TAG = "composer-paste-links-undo";
+
+type RestoredPaste = {
+  before: EditorState;
+  rich: EditorState | null;
+  plainText: string;
+  offset: number;
+  endOffset: number;
+  folded: boolean;
+};
+
+function PasteChipPlugin(props: Pick<EditorProps, "onPasteText" | "onTextPaste" | "pasteLinks"> & { history: HistoryState }) {
   const [editor] = useLexicalComposerContext();
-  const onPasteTextRef = useRef(props.onPasteText);
+  const propsRef = useRef(props);
+  propsRef.current = props;
+  const plainPaste = useRef(false);
+  const restoredPaste = useRef<RestoredPaste | null>(null);
+
+  const insertRestoredPaste = useCallback((text: string, folded: boolean, offset: number | null, links?: number) => {
+    if (!folded) return insertPastedText(text);
+    const part = propsRef.current.onPasteText?.(text, offset ?? undefined, links, { editorOwnsDraft: true });
+    const selection = $getSelection();
+    if (!part || !$isRangeSelection(selection)) return false;
+    selection.insertNodes([$createComposerPastedTextNode(part.label, part.lines)]);
+    return true;
+  }, []);
 
   useEffect(() => {
-    onPasteTextRef.current = props.onPasteText;
-  }, [props.onPasteText]);
+    plainPaste.current = false;
+    if (!props.pasteLinks) {
+      restoredPaste.current = null;
+      return;
+    }
+    const unregisterUpdate = editor.registerUpdateListener(({ editorState, tags, dirtyElements, dirtyLeaves }) => {
+      if (tags.has(PASTE_LINKS_UNDO_TAG)) {
+        props.history.current = { editor, editorState };
+        editor.dispatchCommand(CAN_UNDO_COMMAND, props.history.undoStack.length > 0);
+        editor.dispatchCommand(CAN_REDO_COMMAND, true);
+      } else if (tags.has(PASTE_LINKS_TAG)) {
+        if (restoredPaste.current) restoredPaste.current.rich = editorState;
+      } else if (dirtyElements.size || dirtyLeaves.size) {
+        restoredPaste.current = null;
+      }
+    });
+    const unregisterUndo = editor.registerCommand(UNDO_COMMAND, () => {
+      const paste = restoredPaste.current;
+      restoredPaste.current = null;
+      if (!paste?.rich) return false;
+      props.history.redoStack.push({ editor, editorState: paste.rich });
+      const root = $getRoot();
+      root.clear();
+      root.append(...paste.before.toJSON().root.children.map((node) => $parseSerializedNode(node)));
+      $selectDraftOffset(paste.endOffset);
+      const end = $getSelection();
+      const range = $isRangeSelection(end) ? end.clone() : null;
+      $selectDraftOffset(paste.offset);
+      const selection = $getSelection();
+      if ($isRangeSelection(selection) && range) {
+        selection.focus.set(range.focus.key, range.focus.offset, range.focus.type);
+      }
+      insertRestoredPaste(paste.plainText, paste.folded, paste.offset);
+      $addUpdateTag(HISTORIC_TAG);
+      $addUpdateTag(PASTE_LINKS_UNDO_TAG);
+      return true;
+    }, COMMAND_PRIORITY_HIGH);
+    const keydown = (event: KeyboardEvent) => {
+      plainPaste.current = (event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === "v";
+    };
+    const clear = () => { plainPaste.current = false; };
+    const unregisterRoot = editor.registerRootListener((root, previous) => {
+      previous?.removeEventListener("keydown", keydown, true);
+      previous?.removeEventListener("keyup", clear, true);
+      previous?.removeEventListener("blur", clear, true);
+      root?.addEventListener("keydown", keydown, true);
+      root?.addEventListener("keyup", clear, true);
+      root?.addEventListener("blur", clear, true);
+    });
+    return () => {
+      unregisterUpdate();
+      unregisterUndo();
+      unregisterRoot();
+      const root = editor.getRootElement();
+      root?.removeEventListener("keydown", keydown, true);
+      root?.removeEventListener("keyup", clear, true);
+      root?.removeEventListener("blur", clear, true);
+      restoredPaste.current = null;
+    };
+  }, [editor, insertRestoredPaste, props.history, props.pasteLinks]);
 
   useEffect(() => {
     return editor.registerCommand(
       PASTE_COMMAND,
       (event: ClipboardEvent) => {
         if (event.defaultPrevented) return false;
-        const files = event.clipboardData?.files;
-        if (files && files.length > 0) return false;
-        if (event.clipboardData?.getData("text/uri-list").trim()) return false;
-        const text = event.clipboardData?.getData("text/plain") ?? "";
-        if (!text.trim()) return false;
-        const wouldOverflowComposer = pastedTextWouldOverflowEditor(text, editor.getRootElement());
-        if (shouldCollapsePastedText(text, wouldOverflowComposer)) {
-          if (!onPasteTextRef.current) return false;
+        const clipboard = event.clipboardData;
+        const enabled = propsRef.current.pasteLinks === true;
+        const forcePlain = plainPaste.current;
+        plainPaste.current = false;
+        const officeText = enabled && clipboard && isOfficeTextPaste(clipboard);
+        const files = clipboard?.files;
+        if (files && files.length > 0 && !officeText) return false;
+        if (clipboard?.getData("text/uri-list").trim() && !officeText && !(enabled && isHtmlTextPaste(clipboard))) return false;
+        const plainText = clipboard?.getData("text/plain") ?? "";
+        if (!plainText.trim()) return false;
+        propsRef.current.onTextPaste?.();
+        const offset = $draftOffsetAtSelection();
+        const selection = $getSelection();
+        const beforeSelection = $isRangeSelection(selection) ? selection.clone() : null;
+        const endOffset = $draftOffsetAtSelection("end");
+        const draft = enabled ? serializePromptFromRoot() : "";
+        const inCode = enabled && ((offset !== null && isPasteInsideCode(draft, offset)) ||
+          (endOffset !== null && isPasteInsideCode(draft, endOffset)));
+        const { text, restoredLinkCount } = enabled && !forcePlain && !inCode
+          ? restoreHtmlPasteLinks({ plainText, html: clipboard?.getData("text/html") ?? "" })
+          : { text: plainText, restoredLinkCount: 0 };
+        const measurementText = restoredLinkCount ? plainText : text;
+        const wouldOverflowComposer = pastedTextWouldOverflowEditor(measurementText, editor.getRootElement());
+        const folded = shouldCollapsePastedText(measurementText, wouldOverflowComposer);
+        if (restoredLinkCount && beforeSelection && offset !== null && endOffset !== null) {
+          const before = editor.getEditorState().clone(beforeSelection);
           event.preventDefault();
-          onPasteTextRef.current(text, $draftOffsetAtSelection() ?? undefined);
+          const inserted = insertRestoredPaste(text, folded, offset, restoredLinkCount);
+          if (inserted) {
+            propsRef.current.history.current = { editor, editorState: before };
+            $addUpdateTag(HISTORY_PUSH_TAG);
+            $addUpdateTag(PASTE_LINKS_TAG);
+            restoredPaste.current = { before, rich: null, plainText, offset, endOffset, folded };
+          }
+          return inserted;
+        }
+        if (folded) {
+          const onPasteText = propsRef.current.onPasteText;
+          if (!onPasteText) return false;
+          event.preventDefault();
+          onPasteText(text, offset ?? undefined);
           return true;
         }
         event.preventDefault();
@@ -1411,7 +1552,7 @@ function PasteChipPlugin(props: { onPasteText?: (text: string, draftOffset?: num
       },
       COMMAND_PRIORITY_CRITICAL,
     );
-  }, [editor]);
+  }, [editor, insertRestoredPaste]);
 
   return null;
 }
@@ -1683,6 +1824,9 @@ function ImperativeHandlePlugin(props: { editorRef: ForwardedRef<LexicalPromptEd
   const [editor] = useLexicalComposerContext();
 
   useImperativeHandle(props.editorRef, () => ({
+    focus() {
+      editor.getRootElement()?.focus();
+    },
     replaceSlashAtSelection(trigger, choice) {
       let replaced = false;
       editor.update(() => {
@@ -1857,6 +2001,7 @@ function SessionReferenceChipPlugin(props: { onOpenSessionReference?: (reference
 }
 
 export const LexicalPromptEditor = forwardRef<LexicalPromptEditorHandle, EditorProps>(function LexicalPromptEditor(props, ref) {
+  const history = useMemo(createEmptyHistoryState, []);
   const valueRef = useRef(props.value);
   const onChangeRef = useRef(props.onChange);
   const onInlineMentionChangeRef = useRef(props.onInlineMentionChange);
@@ -1937,15 +2082,15 @@ export const LexicalPromptEditor = forwardRef<LexicalPromptEditorHandle, EditorP
           ErrorBoundary={LexicalErrorBoundary}
         />
         <OnChangePlugin onChange={syncPromptFromEditorState} />
-        <HistoryPlugin />
+        <HistoryPlugin externalHistoryState={history} />
         <SyncPlugin
           value={props.value}
           mentions={props.mentions}
           pastedText={props.pastedText}
           attachments={props.attachments}
         />
-        <SubmitPlugin onSubmit={props.onSubmit} disabled={props.submitDisabled} readOnly={props.readOnly} />
-        <PasteChipPlugin onPasteText={props.onPasteText} />
+        <SubmitPlugin onSubmit={props.onSubmit} onDisabledSubmit={props.onDisabledSubmit} disabled={props.submitDisabled} readOnly={props.readOnly} />
+        <PasteChipPlugin onPasteText={props.onPasteText} onTextPaste={props.onTextPaste} pasteLinks={props.pasteLinks} history={history} />
         <PastedTextExpandPlugin pastedText={props.pastedText} onExpandPastedText={props.onExpandPastedText} />
         <AttachmentChipPlugin onRemoveAttachment={props.onRemoveAttachment} onExpandAttachment={props.onExpandAttachment} />
         <SessionReferenceChipPlugin onOpenSessionReference={props.onOpenSessionReference} />

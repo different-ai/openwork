@@ -1,5 +1,6 @@
 import { HEADLESS_SESSION_HEADER } from "@openwork/types/den/workbot-usage"
 import { z } from "zod"
+import { observedFetch, type ModelAttemptObserver } from "./trace/model-observer.js"
 import type { DesktopView, HeadlessModelAccess, Message, ToolCall, ToolSpec } from "./types.js"
 
 export function createModelAdapter(access: HeadlessModelAccess, options: { maxOutputTokens: number; fetch?: typeof fetch }): ModelClient {
@@ -23,6 +24,7 @@ export type ModelRequest = {
   onTool?: OnTool
   cacheAfter?: ReadonlySet<Message>
   continueFrom?: string
+  onAttempt?: ModelAttemptObserver
 }
 export type ModelStep = {
   model?: string
@@ -547,7 +549,7 @@ export function anthropicModel(options: {
   const call = (request: ModelRequest, stream: boolean, continued: string) => {
     const messages = request.cacheAfter ? toAnthropicMessages(request.messages, request.cacheAfter) : withCacheBreakpoint(toAnthropicMessages(request.messages))
     return {
-      fetch: options.fetch ?? fetch,
+      fetch: observedFetch(options.fetch ?? fetch, request.onAttempt),
       sleep,
       url: `${options.baseUrl}/messages`,
       headers: { ...options.headers, "x-api-key": request.apiKey, "anthropic-version": "2023-06-01", ...sessionHeader(request) },
@@ -803,7 +805,7 @@ export function openAIModel(options: { baseUrl: string; maxOutputTokens: number;
     async complete(request) {
       const sleep = options.sleep ?? defaultSleep
       const call = (stream: boolean) => ({
-        fetch: options.fetch ?? fetch,
+        fetch: observedFetch(options.fetch ?? fetch, request.onAttempt),
         sleep,
         url: `${options.baseUrl}/chat/completions`,
         headers: { ...options.headers, authorization: `Bearer ${request.apiKey}`, ...sessionHeader(request) },
@@ -1001,7 +1003,7 @@ export function openAIResponsesModel(options: { baseUrl: string; maxOutputTokens
     async complete(request) {
       const sleep = options.sleep ?? defaultSleep
       const call = (stream: boolean) => ({
-        fetch: options.fetch ?? fetch,
+        fetch: observedFetch(options.fetch ?? fetch, request.onAttempt),
         sleep,
         url: `${options.baseUrl}/responses`,
         headers: { ...options.headers, authorization: `Bearer ${request.apiKey}`, ...sessionHeader(request) },

@@ -1,7 +1,7 @@
 import { CLOUD_MCP_SYNC_MARKER_STORAGE_KEY } from "../../../app/lib/den";
+import { CONNECT_DIRECT_MCP_SERVER_NAME_PREFIX } from "../../kernel/connector-tool-identity";
 
 export const CLOUD_MCP_SERVER_NAME = "openwork-cloud";
-export const CONNECT_DIRECT_MCP_SERVER_NAME_PREFIX = "openwork-direct-";
 
 export function isConnectDirectMcpServerName(name: string): boolean {
   return name.startsWith(CONNECT_DIRECT_MCP_SERVER_NAME_PREFIX);

@@ -31,6 +31,7 @@ export type FeatureDefinition = {
   author: string
   docs?: `docs/${string}.md`
   deployments: readonly FeatureDeployment[]
+  graduatedOn?: readonly FeatureDeployment[]
   default: boolean
   permanent?: boolean
   outcomes?: true

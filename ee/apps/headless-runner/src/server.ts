@@ -3,13 +3,16 @@ import { loadConfig } from "./config.js"
 import { Store } from "./store.js"
 import { nodeSqlite } from "./node-sqlite.js"
 import { createRuntime } from "./runtime.js"
+import { LazyEngine } from "./pi/lazy.js"
 
 const SELF_RESUME_INTERVAL_MS = 60_000
 const BACKGROUND_INTERVAL_MS = 5_000
 
 const config = loadConfig()
 const store = new Store(nodeSqlite(config.dbPath))
-const { app, runner, recovered, steps, blobKind, computer, selfResume, background } = await createRuntime(config, store)
+const { app, shutdown, recovered, steps, blobKind, computer, selfResume, background } = await createRuntime(config, store, undefined, {
+  createEngine: (options) => new LazyEngine(options, async () => (await import("./pi/node-host.js")).nodePiStorageHost(config.dbPath)),
+})
 const server = serve({ fetch: app.fetch, port: config.port }, (info) => {
   console.log(
     `[headless-runner] listening on :${info.port} (${recovered} interrupted turn(s) recovered, ${steps.continued} step-mode turn(s) continued, files: ${blobKind}, computer: ${config.computer && computer ? `${config.computer.kind} ${computer.image}` : "off"}, self-resume: ${selfResume ? "on" : "off"})`,
@@ -40,7 +43,7 @@ async function stop(signal: string) {
   server.close()
   clearInterval(resumeTimer)
   clearInterval(backgroundTimer)
-  await runner.shutdown()
+  await shutdown()
   store.close()
   process.exit(0)
 }

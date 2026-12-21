@@ -23,6 +23,7 @@ export const ORGANIZATION_AUDIT_ACTIONS = {
   scimConnectionDeleted: "organization.scim.connection_deleted",
   scimReconciliationRun: "organization.scim.reconciliation_run",
   scimGroupMappingUpdated: "organization.scim.group_mapping_updated",
+  scimMemberClaimed: "organization.scim.member_claimed",
   ssoConnectionRegistered: "organization.sso.connection_registered",
   ssoConnectionEnabled: "organization.sso.connection_enabled",
   ssoConnectionDisabled: "organization.sso.connection_disabled",

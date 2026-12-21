@@ -33,6 +33,7 @@ export function registerDevRoutes<T extends { Variables: AuthContextVariables }>
   app.get(
     "/v1/dev/emails",
     describeRoute({
+      "x-mcp": false,
       tags: ["Internal"],
       security: [],
       summary: "List captured development emails",
@@ -61,6 +62,7 @@ export function registerDevRoutes<T extends { Variables: AuthContextVariables }>
   app.get(
     "/v1/dev/emails/last",
     describeRoute({
+      "x-mcp": false,
       tags: ["Internal"],
       security: [],
       summary: "Preview the last captured development email",

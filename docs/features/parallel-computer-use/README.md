@@ -20,11 +20,8 @@ screenshot" can run Maps and PowerPoint at once, then Photoshop, then PowerPoint
   in the agent's own thread.
 - Each agent's cursor shows its own name (its short description, such as "Maps") and color;
   the chat's own apps keep "OpenWork".
-- While the person watches the chat, its agents work in view and take turns at the keyboard;
-  out of view they work in the background at the same time.
-- While the person watches the chat, the agents' windows share one stage on OpenWork's screen:
-  OpenWork keeps its column and the agents' windows tile the rest, re-tiling as agents open
-  and close apps. A window the person moved stays where they put it; closing puts each back.
+- The agents work in the background at the same time, whether or not the person watches the
+  chat; the person follows each one in its live view.
 
 - The chat's newest computer card lists its agents as a crew: one row per agent with its cursor
   name and color, app, state (Working, Waiting for its turn, Paused for you, Done), latest step

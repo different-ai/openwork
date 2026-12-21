@@ -48,6 +48,18 @@ test("each prompt carries Settings › Show model reasoning to the engine", asyn
   expect(await sentPromptMetadata()).toEqual({ openwork: { showReasoning: true } });
 });
 
+test("compact chat activity asks the engine for a thought line, for the active organization only", async () => {
+  const { getReactQueryClient } = await import("../src/react-app/infra/query-client");
+  const { readDenSettings, writeDenSettings } = await import("../src/app/lib/den");
+  writeDenSettings({ ...readDenSettings(), authToken: "t", activeOrgId: "org_1" });
+  const queries = getReactQueryClient();
+  queries.setQueryData(["den", "org-features", "org_2"], { compactChatActivity: true });
+  expect(await sentPromptMetadata()).toEqual({ openwork: { showReasoning: false } });
+  queries.setQueryData(["den", "org-features", "org_1"], { compactChatActivity: true });
+  expect(await sentPromptMetadata()).toEqual({ openwork: { showReasoning: false, activitySummary: true } });
+  queries.clear();
+});
+
 test("an unset preference sends the setting's default (off)", async () => {
   expect(await sentPromptMetadata()).toEqual({ openwork: { showReasoning: false } });
 });

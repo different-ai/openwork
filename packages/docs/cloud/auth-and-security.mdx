@@ -63,15 +63,18 @@ Google anywhere in OpenWork.
 
 ### OIDC callback URLs
 
-The OIDC callback is `<callback-origin>/api/auth/sso/callback/<provider-id>`.
-For the first connection, the provider ID is `openwork-sso-<organization-id>`.
-Find the organization ID in **Settings → General**. The callback origin is the
-server's configured public API URL, or its authentication origin when no public
-API URL is configured. Ask your deployment administrator for the actual origin.
+The OIDC callback is `<auth-origin>/api/auth/sso/callback/<provider-id>` on the
+web/auth origin, not a separate public API origin. For self-hosted deployments,
+`BETTER_AUTH_URL` sets this origin; if unset, it is derived from `DEN_BASE_URL`.
 
-Additional connections receive an ID when saved, so their callback cannot be
-derived from the organization ID alone. Use the saved connection's **Redirect URL**
-as the authoritative value, including on deployments with separate web and API hosts.
+<Note>
+  Older releases could show the API origin in the **Redirect URL** on split-origin
+  deployments. If yours does, keep the path and use the web/auth origin.
+</Note>
+
+For the first connection, the provider ID is `openwork-sso-<organization-id>`.
+Find the organization ID in **Settings → General**. Additional connections receive
+a provider ID when saved, so copy the path from the saved connection's **Redirect URL**.
 
 ### Editing and recovery
 
@@ -103,3 +106,20 @@ In **Settings → Auth & Security → User provisioning (SCIM)**, create the
 connector, then give your identity provider the **SCIM base URL** and the
 bearer token shown once after you create or rotate it. Failed syncs are retried
 and listed on the same tab until they are resolved.
+
+By default, OpenWork allows 1,500 authenticated SCIM requests per organization
+in a 60-second window, shared across API replicas. The default averages 25
+requests per second, a target based on what [Microsoft Entra requires for apps
+listed in its App Gallery](https://learn.microsoft.com/en-us/entra/identity/enterprise-apps/app-gallery-user-provisioning-requirements),
+not a general SCIM requirement. Microsoft's [provisioning validation troubleshooting](https://learn.microsoft.com/en-us/entra/identity/enterprise-apps/troubleshoot-user-provisioning-validation)
+recommends the same target when provisioning receives HTTP `429`. OpenWork
+counts requests across the whole window, not against a per-second cap.
+Lookups, writes, and group sync all count toward the same limit. For example, [Okta looks up each user before
+creating them](https://developer.okta.com/docs/api/openapi/okta-scim/guides/scim-20/#determine-if-the-user-already-exists),
+so one new user typically takes two requests. If a sync receives `429 Too Many
+Requests`, wait the number of seconds in `Retry-After` before retrying.
+Microsoft Entra provisioning may continue at its previous rate after a `429`,
+and repeated failures can [quarantine the provisioning job](https://learn.microsoft.com/en-us/entra/identity/app-provisioning/application-provisioning-quarantine-status).
+On self-hosted installations, operators can set `DEN_SCIM_RATE_LIMIT_MAX`
+(60–6000) on every Den API replica, or set `config.auth.scimRateLimitMax` in Helm.
+This limit is separate from the limits for sign-in and organization API keys.

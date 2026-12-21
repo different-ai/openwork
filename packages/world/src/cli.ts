@@ -543,10 +543,10 @@ async function helpText(options: WorldCliOptions): Promise<string> {
   }));
   const composing = Object.entries(WORLD_GUIDES);
   return `Usage:
-  pnpm world up <script-path-or-name> [--detach] [--timeout <ms>] [--stage <value>] [--place <local|daytona|freestyle>] [--os <linux|macos|windows>] [--source <[component=]spec>]... [--seed <preset>] [--env <KEY>]... [--plain] [-- <script args...>]
+  pnpm world up <script-path-or-name> [--detach] [--timeout <ms>] [--stage <value>] [--place <local|daytona|freestyle|cua>] [--os <linux|macos|windows>] [--source <[component=]spec>]... [--seed <preset>] [--env <KEY>]... [--plain] [-- <script args...>]
   pnpm world attach <name> [--stage <value>] [--plain]
   pnpm world outputs <name> [--stage <value>] [--reveal] [--json]
-  pnpm world plan <script-path-or-name> [--stage <value>] [--place <local|daytona|freestyle>] [--os <linux|macos|windows>] [--json]
+  pnpm world plan <script-path-or-name> [--stage <value>] [--place <local|daytona|freestyle|cua>] [--os <linux|macos|windows>] [--json]
   pnpm world down <name> [--stage <value>] [--purge]
   pnpm world list [--json]
   pnpm world forget <name>
@@ -807,7 +807,16 @@ export async function main(argv: string[], options: WorldCliOptions): Promise<nu
       const sources = { ...await resolveSources(command.sources ?? [], resolveRef) };
       const seeds = command.seeds ?? [];
       let scriptArgs = command.args;
-      if (web && ((command.sources?.length ?? 0) > 0 || seeds.length > 0)) {
+      if (place === "cua") {
+        if (command.env?.length) throw new Error("Cua worlds do not forward local --env settings.");
+        if (script.name !== "dev-app-web") {
+          const component = script.name === "preview-desktop" ? "desktop" : preview ? "den" : "*";
+          if (!Object.keys(sources).length) sources[component] = { kind: "sha", sha: await resolveRef("dev") };
+          if (Object.keys(sources).length !== 1 || (sources[component] ?? sources["*"])?.kind !== "sha") {
+            throw new Error(`Cua ${script.name} requires one source revision (sha: or ref:), not a release or local path.`);
+          }
+        }
+      } else if (web && ((command.sources?.length ?? 0) > 0 || seeds.length > 0)) {
         const webSource = sources["*"];
         if (seeds.length > 0 || Object.keys(sources).length !== 1 || !webSource || command.args.includes("--ref")
           || (place === "local" ? webSource.kind !== "local" : webSource.kind !== "sha")) {
@@ -848,9 +857,14 @@ export async function main(argv: string[], options: WorldCliOptions): Promise<nu
         if (!/^[0-9a-f]{40}$/.test(pinned)) throw new Error("Daytona world source must be a full reviewed, pushed commit SHA.");
         env.OPENWORK_EVAL_REF = pinned;
       }
-      if ((preview || evidence) && Object.keys(sources).length > 0) env[SOURCES_ENV] = JSON.stringify(sources);
+      if ((preview || evidence || place === "cua") && Object.keys(sources).length > 0) env[SOURCES_ENV] = JSON.stringify(sources);
       if (preview && seeds.length > 0) env[SEEDS_ENV] = JSON.stringify(seeds);
-      const sourceHash = place === "local" ? await computeLocalSourceHash(options.cwd) : undefined;
+      if (place === "cua") {
+        env.OPENWORK_CUA_SSH = process.env.OPENWORK_CUA_SSH?.trim() ?? "";
+        scriptArgs = [script.name, ...scriptArgs];
+      }
+      const workingTree = place === "local" || (place === "cua" && script.name === "dev-app-web");
+      const sourceHash = workingTree ? await computeLocalSourceHash(options.cwd) : undefined;
       const targetIdentity = command.os === undefined && !process.env[OS_ENV] ? place : formatTarget(target);
       const invocationHash = computeInvocationHash(recipeHash, scriptArgs, targetIdentity, env, sourceHash);
       const snapshotDirectory = scriptWorldSnapshotDirectory(options.cwd);
@@ -947,9 +961,10 @@ export async function main(argv: string[], options: WorldCliOptions): Promise<nu
       let code: number;
       try {
         code = await launchScriptWorld({
-          path: script.path,
+          path: place === "cua" ? join(options.worldsDirectory, "lib/cua/run.ts") : script.path,
           name: script.name,
           args: scriptArgs,
+          ...(place === "cua" ? { timeoutMs: 1_800_000 } : {}),
           snapshotDirectory,
           detach: command.detach === true,
           ...(command.timeoutMs === undefined ? {} : { timeoutMs: command.timeoutMs }),

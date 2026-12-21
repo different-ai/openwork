@@ -47,7 +47,7 @@ for (const [name, target, build] of scopedBuilds) {
     const scope = job(source, "scope");
     assert.doesNotMatch(scope, /\b(?:pnpm|docker)\b|^    (?:services|needs|environment):/m);
     assert.match(scope, /fetch-depth: 2/);
-    assert.match(scope, /node-version: 24\.22\.1/);
+    assert.match(scope, /node-version: 24\.24\.0/);
     assert.match(scope, /continue-on-error: true/);
     assert.ok(scope.includes(`node .github/scripts/build-inputs.mjs --target ${target} --base "$BASE_SHA" --head "$HEAD_SHA"`));
     assert.match(scope, /BASE_SHA: \$\{\{ github\.event\.before \}\}/);

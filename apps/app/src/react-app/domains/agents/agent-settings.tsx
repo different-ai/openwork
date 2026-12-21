@@ -16,6 +16,7 @@ import { currentLocale, t } from "@/i18n";
 import { cn } from "@/lib/utils";
 
 import { searchAgentCatalog } from "./agent-catalog-search";
+import type { AgentSettingsScope } from "./agent-chat-store";
 import { AgentConnectionLogo } from "./agent-connection-logo";
 import { agentOwnerFirstName, agentSpendLine, formatAgentMoney, parseBudgetDollars, toolAccessSummary, toolControlState } from "./agent-permission-words";
 import { firstName } from "./agent-words";
@@ -24,8 +25,6 @@ import { useAgentToolsQuery, useSaveAgentSettings, useShareAgentLogin, useToggle
 import { agentsQueryRoot, pendingRoutineMessage } from "./use-agents";
 
 const BUDGET_OPTIONS = [5_000_000, 10_000_000, 25_000_000, 50_000_000];
-
-type CatalogScope = "all" | "connectors" | "skills";
 
 type ToolRowProps = {
   tool: PersonalAgentTool;
@@ -330,9 +329,10 @@ function MonthlyBudget({ owner, budget, adminBudget, saving, onChange }: {
   );
 }
 
-export function AgentSettings({ runtime, agent, onBack, onClose, titlebar }: {
+export function AgentSettings({ runtime, agent, scope: initialScope = "all", onBack, onClose, titlebar }: {
   runtime: AgentsRuntime;
   agent: PersonalAgentDetail;
+  scope?: AgentSettingsScope;
   onBack: () => void;
   onClose?: () => void;
   titlebar?: boolean;
@@ -343,7 +343,7 @@ export function AgentSettings({ runtime, agent, onBack, onClose, titlebar }: {
   const toggleSkill = useToggleAgentSkill(runtime, agent.agent.id);
   const [confirm, setConfirm] = useState<PersonalAgentConnectionTools | null>(null);
   const [query, setQuery] = useState("");
-  const [scope, setScope] = useState<CatalogScope>("all");
+  const [scope, setScope] = useState<AgentSettingsScope>(initialScope);
   const searchInputRef = useRef<HTMLInputElement>(null);
 
   const directory = useQuery({
@@ -366,7 +366,7 @@ export function AgentSettings({ runtime, agent, onBack, onClose, titlebar }: {
   const totalSkills = catalog.data?.skills?.length ?? 0;
   const hasSkills = totalSkills > 0;
   const hasCatalogItems = totalConnections > 0 || totalSkills > 0;
-  const effectiveScope: CatalogScope = hasSkills ? scope : "connectors";
+  const effectiveScope: AgentSettingsScope = hasSkills ? scope : "connectors";
 
   const search = useMemo(
     () => searchAgentCatalog({ connections: catalog.data?.connections ?? [], skills: catalog.data?.skills ?? [] }, query),
@@ -439,7 +439,6 @@ export function AgentSettings({ runtime, agent, onBack, onClose, titlebar }: {
       <div className="shrink-0 space-y-2.5 border-b border-border/60 px-3.5 pb-3 pt-3">
         <div>
           <h3 className="text-[13px] font-medium text-foreground">{t("agents.permissions_tools")}</h3>
-          <p className="pt-0.5 text-xs text-muted-foreground">{t("agents.permissions_defaults")}</p>
           {agent.role === "manager" && (
             <p className="pt-1 text-xs text-muted-foreground">
               {ownerName ? t("agents.permissions_owner_approves", { name: ownerName }) : t("agents.permissions_the_owner_approves")}

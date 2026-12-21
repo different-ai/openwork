@@ -1709,6 +1709,111 @@
       "when": 1796176524620,
       "tag": "0244_event_only_routines",
       "breakpoints": true
+    },
+    {
+      "idx": 245,
+      "version": "5",
+      "when": 1796244373787,
+      "tag": "0245_mcp_event_poll_delivery",
+      "breakpoints": true
+    },
+    {
+      "idx": 246,
+      "version": "5",
+      "when": 1796247997244,
+      "tag": "0246_member_notification",
+      "breakpoints": true
+    },
+    {
+      "idx": 247,
+      "version": "5",
+      "when": 1796254480673,
+      "tag": "0247_org_secret_logins_and_use",
+      "breakpoints": true
+    },
+    {
+      "idx": 248,
+      "version": "5",
+      "when": 1796258640565,
+      "tag": "0248_gateway_rollup_http_outcome",
+      "breakpoints": true
+    },
+    {
+      "idx": 249,
+      "version": "5",
+      "when": 1796336379916,
+      "tag": "0249_harness_issue_resolution",
+      "breakpoints": true
+    },
+    {
+      "idx": 250,
+      "version": "5",
+      "when": 1796342391381,
+      "tag": "0250_capability_usage_tool_outcome",
+      "breakpoints": true
+    },
+    {
+      "idx": 251,
+      "version": "5",
+      "when": 1796345137787,
+      "tag": "0251_capability_tool_outcome_daily",
+      "breakpoints": true
+    },
+    {
+      "idx": 252,
+      "version": "5",
+      "when": 1796688350387,
+      "tag": "0252_workerd_artifact_migration",
+      "breakpoints": true
+    },
+    {
+      "idx": 253,
+      "version": "5",
+      "when": 1796771062894,
+      "tag": "0253_gateway_federation",
+      "breakpoints": true
+    },
+    {
+      "idx": 254,
+      "version": "5",
+      "when": 1796952522338,
+      "tag": "0254_organization_sandbox_link",
+      "breakpoints": true
+    },
+    {
+      "idx": 255,
+      "version": "5",
+      "when": 1796952522339,
+      "tag": "0255_private_value_rules",
+      "breakpoints": true
+    },
+    {
+      "idx": 256,
+      "version": "5",
+      "when": 1796965265104,
+      "tag": "0256_record_permissions",
+      "breakpoints": true
+    },
+    {
+      "idx": 257,
+      "version": "5",
+      "when": 1797289224818,
+      "tag": "0257_connector_access_requests",
+      "breakpoints": true
+    },
+    {
+      "idx": 258,
+      "version": "5",
+      "when": 1797380659231,
+      "tag": "0258_cloud_connector_write_receipt",
+      "breakpoints": true
+    },
+    {
+      "idx": 259,
+      "version": "5",
+      "when": 1797887021028,
+      "tag": "0259_automation_owner_calendar",
+      "breakpoints": true
     }
   ]
 }

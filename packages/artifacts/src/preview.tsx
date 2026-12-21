@@ -2,8 +2,8 @@
 
 import type { XlsxWorkbook } from "@openwork/workbook";
 import { Menu } from "@base-ui/react/menu";
-import { Check, Download, Ellipsis, ExternalLink, Link, Maximize2, Minimize2, Share, X } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { Check, Copy, Download, Ellipsis, ExternalLink, Link, Maximize2, Minimize2, Share, X } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   downloadArtifactFile,
   fetchArtifactFileUrl,
@@ -16,7 +16,8 @@ import {
   useArtifactTitle,
   type ArtifactHostAdapter,
 } from "./adapter";
-import { artifactKind, extensionOf, openworkAppId, tabType, type ArtifactItem, type ArtifactKind, type ArtifactPreviewManifest } from "./artifact";
+import { OfficeVisualPreview } from "./office-visual-preview";
+import { artifactKind, extensionOf, openworkAppId, visualOfficeKind, tabType, type ArtifactItem, type ArtifactKind, type ArtifactPreviewManifest } from "./artifact";
 import { ArtifactIcon } from "./artifact-card";
 import { ArtifactMarkdown } from "./markdown";
 import { OpenWorkApp } from "./openwork-app";
@@ -40,29 +41,69 @@ const iconButton =
 const itemClass =
   "flex h-9 w-full cursor-default items-center gap-2.5 rounded-lg px-2.5 text-[13px] leading-[18px] text-[var(--oa-text)] outline-none select-none data-[highlighted]:bg-[var(--oa-chip)]";
 
-/** Full artifact preview panel: minimal header (icon, title, More menu, Close) plus the file or OpenWork App reader. */
+export type ArtifactViewAction = { id: "open-tab" | "download" | "copy-link" | "share"; label: string; run: () => Promise<void> };
+
+/** Everything a host needs to draw its own header around ArtifactView's file or OpenWork App reader. */
+export type ArtifactViewChrome = { title: string; kind: ArtifactKind; justUpdated: boolean; actions: readonly ArtifactViewAction[] };
+
+function useArtifactActions(file: ArtifactItem, title: string): ArtifactViewAction[] {
+  const host = useArtifactHost();
+  const kind = artifactKind(file);
+  const shareUrl = host.copyLinkFor ? host.copyLinkFor(file) : null;
+  const canShare = typeof navigator !== "undefined" && typeof navigator.share === "function";
+  const actions: ArtifactViewAction[] = [];
+  if (kind === "html" || (TAB_KINDS.has(kind) && Boolean(tabType(file.name)))) {
+    actions.push({ id: "open-tab", label: "Open in new tab", run: () => openInNewTab(host, file, title) });
+  }
+  if (kind !== "app") actions.push({ id: "download", label: "Download", run: () => downloadArtifactFile(host, file) });
+  if (shareUrl) actions.push({ id: "copy-link", label: "Copy link", run: async () => { await navigator.clipboard?.writeText(shareUrl); } });
+  if (canShare && kind !== "app") {
+    actions.push({
+      id: "share",
+      label: "Share",
+      run: async () => {
+        try {
+          const blob = await host.fetchFileBlob(file.id);
+          const shared = new File([blob], file.name, { type: file.mediaType });
+          if (navigator.canShare?.({ files: [shared] })) await navigator.share({ files: [shared], title });
+          else if (shareUrl) await navigator.share({ title, url: shareUrl });
+        } catch {
+        }
+      },
+    });
+  }
+  return actions;
+}
+
+/**
+ * Full artifact preview panel: minimal header (icon, title, More menu, Close) plus the file or OpenWork App reader.
+ * With `renderChrome` the host draws the header instead, from the title and actions it is given.
+ */
 export function ArtifactView({
   file,
   onClose,
   expanded = false,
   onExpand,
+  renderChrome,
 }: {
   file: ArtifactItem;
   onClose: () => void;
   expanded?: boolean;
   onExpand?: () => void;
+  renderChrome?: (chrome: ArtifactViewChrome) => ReactNode;
 }) {
   const host = useArtifactHost();
   const justUpdated = useJustUpdated(file.updatedAt);
-  const kind = artifactKind(file);
+  const kind = visualOfficeKind(file, host.officeVisualReview) ?? artifactKind(file);
   const title = useArtifactTitle(file);
+  const actions = useArtifactActions(file, title);
   return (
     <div
       className="flex min-h-0 min-w-0 flex-1 flex-col bg-[var(--oa-bg)]"
       data-artifact-view={file.id}
       {...(host.workbotCompat ? { "data-workbot-artifact": file.id } : {})}
     >
-      <header
+      {renderChrome ? renderChrome({ title, kind, justUpdated, actions }) : <header
         className="flex h-14 shrink-0 items-center gap-2.5 pl-4 pr-2.5"
         data-artifact-header=""
         {...(host.workbotCompat ? { "data-workbot-artifact-header": "" } : {})}
@@ -72,11 +113,11 @@ export function ArtifactView({
         <span className="min-w-0 flex-1" aria-live="polite">
           {justUpdated ? <span className="oa-subtitle-enter inline-block whitespace-nowrap text-[12px] leading-4 text-[var(--oa-muted)]">Updated just now</span> : null}
         </span>
-        <ArtifactMenu file={file} title={title} expanded={expanded} onExpand={onExpand} />
+        <ArtifactMenu actions={actions} expanded={expanded} onExpand={onExpand} />
         <button type="button" onClick={onClose} aria-label="Close" title="Close" className={iconButton}>
           <X size={16} strokeWidth={1.75} aria-hidden />
         </button>
-      </header>
+      </header>}
       <div className={`min-h-0 flex-1 bg-[var(--oa-tray)] ${kind === "html" || kind === "app" ? "flex flex-col overflow-hidden" : "overflow-y-auto"}`}>
         <FilePreview key={file.id} file={file} />
       </div>
@@ -118,34 +159,14 @@ async function openInNewTab(host: ArtifactHostAdapter, file: ArtifactItem, title
   }
 }
 
-function ArtifactMenu({ file, title, expanded, onExpand }: { file: ArtifactItem; title: string; expanded: boolean; onExpand?: () => void }) {
+const ACTION_ICONS = { "open-tab": ExternalLink, download: Download, "copy-link": Link, share: Share } as const;
+
+function ArtifactMenu({ actions, expanded, onExpand }: { actions: readonly ArtifactViewAction[]; expanded: boolean; onExpand?: () => void }) {
   const host = useArtifactHost();
-  const kind = artifactKind(file);
   const [copied, setCopied] = useState(false);
   const [open, setOpen] = useState(false);
-  const shareUrl = host.copyLinkFor ? host.copyLinkFor(file) : null;
-  const canShare = typeof navigator !== "undefined" && typeof navigator.share === "function";
-  const canOpenTab = kind === "html" || (TAB_KINDS.has(kind) && Boolean(tabType(file.name)));
-  const canDownload = kind !== "app";
-  const hasSecondaryActions = canOpenTab || canDownload || Boolean(shareUrl) || (canShare && kind !== "app");
-  if (!onExpand && !hasSecondaryActions) return null;
+  if (!onExpand && actions.length === 0) return null;
 
-  const copy = () => {
-    if (!shareUrl) return;
-    void navigator.clipboard?.writeText(shareUrl).then(() => {
-      setCopied(true);
-      setTimeout(() => { setOpen(false); setCopied(false); }, 900);
-    });
-  };
-  const share = async () => {
-    try {
-      const blob = await host.fetchFileBlob(file.id);
-      const shared = new File([blob], file.name, { type: file.mediaType });
-      if (navigator.canShare?.({ files: [shared] })) await navigator.share({ files: [shared], title });
-      else if (shareUrl) await navigator.share({ title, url: shareUrl });
-    } catch {
-    }
-  };
   return (
     <Menu.Root open={open} onOpenChange={(next) => { setOpen(next); if (!next) setCopied(false); }}>
       <Menu.Trigger aria-label="More" title="More" className={iconButton}>
@@ -162,33 +183,30 @@ function ArtifactMenu({ file, title, expanded, onExpand }: { file: ArtifactItem;
                   {expanded ? <Minimize2 size={16} strokeWidth={1.5} aria-hidden className="text-[var(--oa-muted)]" /> : <Maximize2 size={16} strokeWidth={1.5} aria-hidden className="text-[var(--oa-muted)]" />}
                   {expanded ? "Show the chat" : "Expand"}
                 </Menu.Item>
-                {hasSecondaryActions ? <Menu.Separator className="mx-1 my-1 h-px bg-[var(--oa-hairline)]" /> : null}
+                {actions.length ? <Menu.Separator className="mx-1 my-1 h-px bg-[var(--oa-hairline)]" /> : null}
               </>
             ) : null}
-            {canOpenTab ? (
-              <Menu.Item className={itemClass} onClick={() => void openInNewTab(host, file, title)}>
-                <ExternalLink size={16} strokeWidth={1.5} aria-hidden className="text-[var(--oa-muted)]" />
-                Open in new tab
-              </Menu.Item>
-            ) : null}
-            {canDownload ? (
-              <Menu.Item className={itemClass} onClick={() => void downloadArtifactFile(host, file)}>
-                <Download size={16} strokeWidth={1.5} aria-hidden className="text-[var(--oa-muted)]" />
-                Download
-              </Menu.Item>
-            ) : null}
-            {shareUrl ? (
-              <Menu.Item className={itemClass} closeOnClick={false} onClick={copy}>
-                {copied ? <Check size={16} strokeWidth={1.5} aria-hidden className="text-[var(--oa-muted)]" /> : <Link size={16} strokeWidth={1.5} aria-hidden className="text-[var(--oa-muted)]" />}
-                {copied ? "Link copied" : "Copy link"}
-              </Menu.Item>
-            ) : null}
-            {canShare && kind !== "app" ? (
-              <Menu.Item className={itemClass} onClick={() => void share()}>
-                <Share size={16} strokeWidth={1.5} aria-hidden className="text-[var(--oa-muted)]" />
-                Share
-              </Menu.Item>
-            ) : null}
+            {actions.map((action) => {
+              const Icon = action.id === "copy-link" && copied ? Check : ACTION_ICONS[action.id];
+              const copy = action.id === "copy-link";
+              return (
+                <Menu.Item
+                  key={action.id}
+                  className={itemClass}
+                  closeOnClick={!copy}
+                  onClick={() => {
+                    void action.run().then(() => {
+                      if (!copy) return;
+                      setCopied(true);
+                      setTimeout(() => { setOpen(false); setCopied(false); }, 900);
+                    });
+                  }}
+                >
+                  <Icon size={16} strokeWidth={1.5} aria-hidden className="text-[var(--oa-muted)]" />
+                  {copy && copied ? "Link copied" : action.label}
+                </Menu.Item>
+              );
+            })}
           </Menu.Popup>
         </Menu.Positioner>
       </Menu.Portal>
@@ -196,7 +214,31 @@ function ArtifactMenu({ file, title, expanded, onExpand }: { file: ArtifactItem;
   );
 }
 
+function VisualOfficeFile({ file, fallback }: { file: ArtifactItem; fallback: ReactNode }) {
+  const { onOfficeVisualReview } = useArtifactHost();
+  const query = useArtifactFileBytes(file.id, file.updatedAt);
+  const bytes = useMemo(() => query.data ? new Uint8Array(query.data).buffer : null, [query.data]);
+  const reportPreview = useCallback((node: HTMLDivElement | null) => {
+    if (node) onOfficeVisualReview?.();
+  }, [onOfficeVisualReview]);
+  if (query.isError) return fallback;
+  if (!bytes) return <Loading />;
+  return (
+    <div className="h-full" ref={reportPreview}>
+      <OfficeVisualPreview bytes={bytes} filename={file.name} fallback={fallback} />
+    </div>
+  );
+}
+
 function FilePreview({ file }: { file: ArtifactItem }) {
+  const host = useArtifactHost();
+  const visualKind = visualOfficeKind(file, host.officeVisualReview);
+  if (visualKind) {
+    const fallback = visualKind === "sheet"
+      ? <BytesPreview file={file} kind="sheet" />
+      : <OfficePreview file={file} kind={visualKind} />;
+    return <VisualOfficeFile key={file.updatedAt} file={file} fallback={fallback} />;
+  }
   const kind = artifactKind(file);
   if (kind === "app") return <OpenWorkApp appId={openworkAppId(file) ?? ""} title={file.name} />;
   if (kind === "image") return <ImagePreview file={file} />;
@@ -371,15 +413,49 @@ function BytesPreview({ file, kind }: { file: ArtifactItem; kind: Exclude<Artifa
   if (kind === "sheet") return <SheetPreview file={file} bytes={bytes.data} />;
   const text = new TextDecoder().decode(bytes.data.subarray(0, 2_000_000));
   if (kind === "markdown") {
-    return (
-      <div className="mx-auto max-w-[680px] p-8">
-        {host.renderMarkdown ? host.renderMarkdown(text) : <ArtifactMarkdown text={text} />}
-      </div>
-    );
+    const body = host.renderMarkdown ? host.renderMarkdown(text) : <ArtifactMarkdown text={text} />;
+    if (host.officeVisualReview === true) return <MarkdownDocument key={file.updatedAt} empty={!text.trim()}>{body}</MarkdownDocument>;
+    return <div className="mx-auto max-w-[680px] p-8">{body}</div>;
   }
   if (kind === "csv") return <Grid rows={parseDelimited(text, extensionOf(file.name) === "tsv" ? "\t" : ",")} />;
   if (kind === "html") return <iframe srcDoc={text} sandbox="allow-scripts" title={file.name} className="block min-h-0 w-full flex-1 border-0 bg-white" />;
   return <pre className="whitespace-pre-wrap break-words p-6 font-mono text-[12px] leading-5 text-[var(--oa-text)]">{text}</pre>;
+}
+
+function MarkdownDocument({ children, empty }: { children: ReactNode; empty: boolean }) {
+  const content = useRef<HTMLDivElement>(null);
+  const [copyStatus, setCopyStatus] = useState("");
+
+  async function copyText() {
+    const text = content.current?.innerText;
+    if (!text?.trim()) {
+      setCopyStatus("No text to copy");
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopyStatus("Text copied");
+    } catch {
+      setCopyStatus("Couldn't copy text. Select the text to copy it instead.");
+    }
+  }
+
+  return (
+    <article className="oa-markdown-document">
+      {empty ? <p className="text-[var(--oa-muted)]">This document is empty.</p> : (
+        <>
+          <div className="oa-markdown-toolbar">
+            <button type="button" className="oa-markdown-copy" onClick={() => void copyText()}>
+              <Copy size={16} strokeWidth={1.5} aria-hidden />
+              Copy text
+            </button>
+            <span role="status">{copyStatus}</span>
+          </div>
+          <div className="oa-markdown-content" ref={content}>{children}</div>
+        </>
+      )}
+    </article>
+  );
 }
 
 function SheetPreview({ file, bytes }: { file: ArtifactItem; bytes: Uint8Array }) {

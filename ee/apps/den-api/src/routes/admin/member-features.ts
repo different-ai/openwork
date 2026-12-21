@@ -2,7 +2,7 @@ import { and, eq, isNull } from "@openwork-ee/den-db/drizzle"
 import { MemberTable } from "@openwork-ee/den-db/schema"
 import { readFeatureRollouts, readLatestFeatureChanges, readMemberFeatureOverrides, readOrganizationFeatureOverrides, type FeatureOverrideChanges } from "@openwork-ee/den-db/organization-features"
 import { isDenTypeId } from "@openwork-ee/utils/typeid"
-import { FEATURE_KEYS, featureAvailableOn, mapFeatures, resolveFeature } from "@openwork/features"
+import { FEATURE_KEYS, featureConfigurableOn, mapFeatures, resolveFeature } from "@openwork/features"
 import type { Hono } from "hono"
 import { describeRoute } from "hono-openapi"
 import { z } from "zod"
@@ -44,6 +44,7 @@ async function memberStates(organizationId: string, memberId: string, userId: st
 
 export function registerAdminMemberFeatureRoutes<T extends { Variables: AuthContextVariables }>(app: Hono<T>) {
   app.get(path, describeRoute({
+    "x-mcp": false,
     tags: ["Admin"], summary: "Get an organization member's feature overrides",
     description: "Returns effective features for one active organization member. override is the member's setting (null inherits); everyone is the inherited organization value. Deployment restrictions, kill switches and operator locks still win.",
     responses: { 200: jsonResponse("Member feature settings returned.", responseSchema), ...errors },
@@ -58,6 +59,7 @@ export function registerAdminMemberFeatureRoutes<T extends { Variables: AuthCont
   })
 
   app.put(path, describeRoute({
+    "x-mcp": false,
     tags: ["Admin"], summary: "Set an organization member's feature overrides",
     description: "Sets true/false for one member or clears an override with null to inherit the organization setting. Only platform administrators can write. Membership and organization are revalidated under a transaction lock; pending and removed members cannot receive overrides.",
     responses: { 200: jsonResponse("Member feature settings saved.", responseSchema), ...errors },
@@ -69,7 +71,7 @@ export function registerAdminMemberFeatureRoutes<T extends { Variables: AuthCont
     for (const key of FEATURE_KEYS) {
       const value = body.capabilities[key]
       if (value === undefined) continue
-      if (value !== null && !featureAvailableOn(key, env.features.deployment)) return c.json({ error: "invalid_request", message: `${key} is not part of this deployment.` }, 400)
+      if (value !== null && !featureConfigurableOn(key, env.features.deployment)) return c.json({ error: "invalid_request", message: `The ${key} rollout is not part of this deployment.` }, 400)
       changes[key] = value
     }
     const user = c.get("user")

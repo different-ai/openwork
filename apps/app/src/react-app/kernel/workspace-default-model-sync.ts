@@ -111,7 +111,7 @@ const sharedSync = new WorkspaceDefaultModelSync();
 
 export type UseWorkspaceDefaultModelSyncInput = {
   endpoint: (Pick<ResolvedWorkspaceEndpoint, "baseUrl" | "token" | "workspaceId"> & {
-    client: Pick<OpenworkServerClient, "setWorkspaceDefaultModel">;
+    client: Pick<OpenworkServerClient, "setWorkspaceDefaultModel"> | null;
   }) | null;
   connected: boolean;
   model: ModelRef | null;

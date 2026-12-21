@@ -328,7 +328,7 @@ export function parseJournal(value: unknown): Journal {
     version: 1,
     commands: array(v.commands, MAX_COMMAND_ENTRIES, value => {
       const e = object(value)
-      keys(e, ["command", "creation", "sendReplay", "intendedSessionId", "lastObservedAt", "phase", "receipt", "promptMessageId", "turn", "lastMessageId", "completion", "completionAcknowledged", "progress", "reportedProgress"])
+      keys(e, ["command", "creation", "sendReplay", "intendedSessionId", "lastObservedAt", "phase", "receipt", "promptMessageId", "turn", "lastMessageId", "completion", "completionAcknowledged", "progress", "reportedProgress", "reportRetirement"])
       if (e.phase !== "prepared" && e.phase !== "created" && e.phase !== "delivered" && e.phase !== "failed") return invalid()
       const command = parseCommand(e.command)
       const attach = command.kind === "remote_session_attach"
@@ -366,8 +366,11 @@ export function parseJournal(value: unknown): Journal {
       if (e.phase === "created" && lastMessageId !== null && lastMessageId !== promptMessageId) return invalid()
       if (e.phase === "delivered" && command.prompt !== null && lastMessageId === null) return invalid()
       if ((progress || reportedProgress) && e.phase !== "delivered") return invalid()
+      const reportRetirement = e.reportRetirement === undefined ? null : e.reportRetirement
+      if (reportRetirement !== null && ((reportRetirement !== "command_not_found" && reportRetirement !== "command_session_retired")
+        || e.phase !== "delivered" || progress !== null)) return invalid()
       return { command, creation, sendReplay, intendedSessionId, lastObservedAt, phase: e.phase, receipt, promptMessageId, turn, lastMessageId, completion,
-        completionAcknowledged: acknowledged, progress, reportedProgress }
+        completionAcknowledged: acknowledged, progress, reportedProgress, reportRetirement }
     }),
     requests: array(v.requests, MAX_REQUEST_ENTRIES, value => {
       const e = object(value); keys(e, ["request", "sendReplay", "messageId", "turn", "completion", "completionAcknowledged"])
@@ -390,7 +393,7 @@ export function parseJournal(value: unknown): Journal {
   }
   if (new Set(journal.commands.map(e => e.command.commandId)).size !== journal.commands.length
     || new Set(journal.requests.map(e => e.request.requestId)).size !== journal.requests.length) return invalid()
-  const receipts = journal.commands.flatMap(e => e.receipt && e.phase !== "failed" ? [`${e.receipt.workspaceId}\0${e.receipt.sessionId}`] : [])
+  const receipts = journal.commands.flatMap(e => e.receipt && e.phase !== "failed" && e.reportRetirement === null ? [`${e.receipt.workspaceId}\0${e.receipt.sessionId}`] : [])
   if (new Set(receipts).size !== receipts.length) return invalid()
   const intendedIds = journal.commands.filter(e => e.creation === "idempotent" && e.command.kind === "remote_session_create").map(e => e.intendedSessionId)
   if (new Set(intendedIds).size !== intendedIds.length) return invalid()
@@ -400,6 +403,12 @@ export function parseJournal(value: unknown): Journal {
     if (c?.phase !== "delivered" || c.receipt?.sessionId !== e.request.sessionId || c.receipt.workspaceId !== e.request.workspaceId) return invalid()
   }
   return journal
+}
+
+export function serializeJournal(value: Journal): string {
+  const journal = parseJournal(value)
+  return JSON.stringify({ ...journal, commands: journal.commands.map(({ reportRetirement, ...entry }) =>
+    reportRetirement === null ? entry : { ...entry, reportRetirement }) })
 }
 
 const PERMISSION_TITLES: Record<string, string> = {

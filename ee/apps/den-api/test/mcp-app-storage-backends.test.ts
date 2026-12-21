@@ -49,7 +49,7 @@ function contract(name: string, factory: (t: TestContext) => McpAppStorageBacken
       const { backend, newRef } = fixture(t)
       const ref = newRef()
       const small = await backend.write(ref, [insert, { sql: "UPDATE entries SET label = label WHERE id = -1" }, { sql: "UPDATE entries SET note = ? WHERE id = 1", params: [null] }])
-      assert.deepEqual(small.changes, [1, 0, 1])
+      assert.deepEqual(small.changes, [1, 0, 1], "An insert into an indexed table changes one row, regardless of index writes")
       assert.ok(small.sizeBytes > 0)
       assert.deepEqual((await backend.query(ref, select)).rows, [first])
       const large = await backend.write(ref, [{ sql: "INSERT INTO entries (label) VALUES (?)", params: ["x".repeat(120_000)] }])

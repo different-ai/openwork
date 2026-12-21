@@ -1,6 +1,6 @@
 import { cloudComputerCall, cloudComputerFor, cloudComputerJson, startCloudComputerBridge } from "./cloud-computer.js";
 import { invalidateOpenWorkConnectSkillCatalogCache } from "./connect-skill-catalog.js";
-import { createV2SessionHomes, nativeSession, nativeSessionDirectory } from "./opencode-v2-session-home.js";
+import { createV2SessionHomes, nativeSession, nativeSessionDirectory, readPendingSession } from "./opencode-v2-session-home.js";
 import { createNativeCloudMcpResolver, createRoutedCloudMcpRegistrar } from "./cloud-mcp-v2.js";
 import { managedDesktopPolicy } from "./managed-desktop-policy.js";
 import { privateValueEventReportSchema, privateValueFillReportSchema } from "@openwork/types/den/private-value-fills";
@@ -127,9 +127,11 @@ import { readAppliedSandboxSettings, readSandboxSettings, sandboxSettingsUpdateS
 import { closeLocalSandboxRuntime, localSandboxRuntime } from "./local-sandbox-runtime.js";
 import { closeComputerSharing, computerSharing } from "./computers/sharing.js";
 import { registerComputerSharingRoutes } from "./routes/computer-sharing.js";
+import { registerSessionComputerRoutes } from "./routes/session-computer.js";
 import { registerSandboxStatusRoutes } from "./routes/sandbox-status.js";
 import { runtimeDbPath } from "./runtime-db.js";
 import { registerFileRoutes } from "./routes/files.js";
+import { analyzeAttachment } from "./media-analysis.js";
 import { registerOperationRoutes } from "./routes/operations.js";
 import { addRoute, matchRoute, type AuthMode, type RequestContext, type Route } from "./routes/registry.js";
 import { registerSessionGroupRoutes } from "./routes/session-groups.js";
@@ -192,9 +194,12 @@ import { findManagedEngineWorkspace, hasExternalOpencode, managedEngineRootWorks
 import { startThreadApprovalReplayer, type ThreadApprovalReplayer } from "./thread-approvals.js";
 import { CloudProviderSync, parseCloudProviderDenSession } from "./cloud-provider-sync.js";
 import { shareDeviceProvider } from "./device-provider-share.js";
-import { readLocalProviderApiKeys } from "./opencode-v2-local-auth.js";
+import { changeProviderAccount } from "./provider-account.js";
+import { readLocalProviderApiKeys, removeSkippedLocalKey } from "./opencode-v2-local-auth.js";
 import { createEngineV2Preview, shouldSyncLiveProviderOwnerTransition, type EngineV2Preview } from "./engine-v2-preview.js";
+import { AUTOMATION_ENGINE_HEADER, automationEngineRequest } from "./automation-engines.js";
 import { MACHINE_PROVIDER_TEMPLATE_OWNERSHIP, providerConfigFingerprint } from "./provider-config-templates.js";
+import { hasReadyFileBackedProviderEndpoint } from "./file-backed-provider-endpoint.js";
 import pkg from "../package.json" with { type: "json" };
 import constants from "../../../constants.json" with { type: "json" };
 
@@ -770,6 +775,14 @@ function admitSessionCommand(
   return "accepted";
 }
 
+export async function refreshRoutedV2Providers(
+  engine: Pick<EngineV2Preview, "connection" | "refreshProviders">,
+): Promise<{ action: "deferred" } | { action: "updated_live" }> {
+  if (!engine.connection()) return { action: "deferred" };
+  await engine.refreshProviders();
+  return { action: "updated_live" };
+}
+
 const STARTUP_PROVIDER_AUTH_RETRY_DELAYS_MS = [2_000, 10_000, 30_000, 120_000];
 
 export async function startServer(
@@ -840,10 +853,7 @@ export async function startServer(
     env,
     liveProviderSync: async () => engineV2Preview.status().liveProviderSync,
     reloadEngine: async () => {
-      if (engineV2Preview.status().chatRouting) {
-        await engineV2Preview.refreshProviders();
-        return { action: "updated_live" };
-      }
+      if (engineV2Preview.status().chatRouting) return refreshRoutedV2Providers(engineV2Preview);
       return reloadOpencodeEngine(config, resolveEngineRuntimeWorkspace(config), engineMcpServerState,
         { forceStandby: true, reason: "cloud_provider_sync" });
     },
@@ -948,7 +958,7 @@ export async function startServer(
         try {
           const actor = await requireClient(request, config, tokens);
           assertOpencodeProxyAllowed(actor, request.method, mount.restPath);
-          await validateEngineRequestBody(request);
+          const requestBody = await validateEngineRequestBody(request);
           await assertSandboxSendReady(config, request.method, mount.restPath);
           await managedDesktopPolicy(config).assertRequest(request, mount.restPath, true);
           await anonymousInference.assertTaskAccess(request, mount.restPath);
@@ -957,14 +967,15 @@ export async function startServer(
             request.method === "GET" || request.method === "HEAD" ? request.signal : undefined);
           proxyService = "opencode";
           proxyBaseUrl = workspace.baseUrl?.trim() || undefined;
-          const send = () => proxyOpencodeRequest({ config, request, url, workspace, proxyPath: mount.restPath,
+          const send = () => proxyOpencodeRequest({ config, request, url, workspace, proxyPath: mount.restPath, requestBody,
             recoverySignal: taskRecovery?.owns(request) ? request.signal : undefined });
           const response = await sendWithOwnershipProof(ownership,
             () => taskRecovery ? taskRecovery.forward(workspace, "v1", mount.restPath, request, send) : send());
           if (response.ok && engineV2Preview.status().chatRouting
             && ((["PUT", "DELETE"].includes(request.method) && /^\/opencode\/auth\/[^/]+$/.test(mount.restPath))
               || (request.method === "POST" && /^\/opencode\/provider\/[^/]+\/oauth\/callback$/.test(mount.restPath)))) {
-            await engineV2Preview.refreshProviders();
+            const refresh = await refreshRoutedV2Providers(engineV2Preview);
+            if (refresh.action === "deferred") cloudProviderSync.markReloadPending();
             if (!await engineHasActiveSessions(config, workspace)) {
               await reloadOpencodeEngineInPlace(config, workspace, engineMcpServerState, { awaitPostRefreshSync: false })
                 .catch((error) => logger.log("warn", "Could not refresh OpenCode v1 providers after a provider change.", {
@@ -1006,15 +1017,19 @@ export async function startServer(
           if (request.method === "POST" && /\/(?:prompt|generate|compact)\/?$/.test(mount.restPath)) {
             await engineV2Preview.assertSandboxReady(workspace.path);
           }
-          const connection = engineV2Preview.connection();
+          const lease = request.headers.get(AUTOMATION_ENGINE_HEADER);
+          if (lease !== null) requireHostToken(request, config);
+          const resolveConnection = () => lease === null ? engineV2Preview.connection()
+            : engineV2Preview.automation.connection(lease, workspace.path);
+          const connection = resolveConnection();
           if (!connection) {
             throw new ApiError(503, "engine_v2_preview_not_running", "The engine is restarting. Try again in a moment.");
           }
           proxyService = "opencode";
           proxyBaseUrl = connection.url;
           if (!currentTaskAccess) await engineV2Preview.assertProjectConfigReady();
-          if (!currentTaskAccess) engineV2Preview.warmWorkspace(workspace.id, workspace.path);
-          if (needsV2ProviderCatalog(request.method, mount.restPath)) {
+          if (!currentTaskAccess && lease === null) engineV2Preview.warmWorkspace(workspace.id, workspace.path);
+          if (lease === null && needsV2ProviderCatalog(request.method, mount.restPath)) {
             await engineV2Preview.ensureWorkspaceReady(workspace.path);
           }
           const send = () => proxyOpencodeV2Request({
@@ -1024,11 +1039,16 @@ export async function startServer(
             workspace,
             proxyPath: mount.restPath,
             connection,
-            resolveConnection: () => engineV2Preview.connection(),
+            providerMirror: engineV2Preview,
+            resolveConnection,
             currentTaskAccess,
             assertAdmission: currentTaskAccess ? undefined : () => engineV2Preview.assertProjectConfigReady(),
             logWarning: (message, attributes) => logger.log("warn", message, attributes),
             prepareExecution: async (directory) => {
+              if (lease !== null) {
+                engineV2Preview.automation.connection(lease, directory);
+                return;
+              }
               engineV2Preview.warmWorkspace(workspace.id, directory);
               await engineV2Preview.ensureWorkspaceReady(directory);
             },
@@ -1036,7 +1056,7 @@ export async function startServer(
             actor,
             recoverySignal: taskRecovery?.owns(request) ? request.signal : undefined,
           });
-          const response = taskRecovery ? await taskRecovery.forward(workspace, "v2", mount.restPath, request, send) : await send();
+          const response = taskRecovery && lease === null ? await taskRecovery.forward(workspace, "v2", mount.restPath, request, send) : await send();
           return finalizeProxyResponse(response);
         } catch (error) {
           const requestCanceled = isExpectedRequestCancellation(error, request.signal);
@@ -1096,7 +1116,7 @@ export async function startServer(
         try {
           const actor = await requireClient(request, config, tokens);
           assertOpencodeProxyAllowed(actor, request.method, url.pathname);
-          await validateEngineRequestBody(request);
+          const requestBody = await validateEngineRequestBody(request);
           await assertSandboxSendReady(config, request.method, url.pathname);
           await managedDesktopPolicy(config).assertRequest(request, url.pathname, true);
           await anonymousInference.assertTaskAccess(request, url.pathname);
@@ -1106,7 +1126,7 @@ export async function startServer(
             ? assertWorkspaceOwnsProxiedSessionRead(config, workspace, request.method, url.pathname, false,
               request.method === "GET" || request.method === "HEAD" ? request.signal : undefined)
             : Promise.resolve();
-          const send = () => proxyOpencodeRequest({ config, request, url, workspace });
+          const send = () => proxyOpencodeRequest({ config, request, url, workspace, requestBody });
           const response = await sendWithOwnershipProof(ownership,
             () => taskRecovery && workspace ? taskRecovery.forward(workspace, "v1", url.pathname, request, send) : send());
           return finalizeProxyResponse(response);
@@ -1397,6 +1417,7 @@ async function forwardOpencodeV2Request(input: {
   workspace: WorkspaceInfo;
   proxyPath: string;
   connection: { url: string; username: string; password: string };
+  providerMirror?: Pick<EngineV2Preview, "status" | "refreshProviders">;
   resolveConnection?: () => { url: string; username: string; password: string } | undefined;
   currentTaskAccess?: boolean;
   assertAdmission?: () => Promise<void>;
@@ -1417,6 +1438,11 @@ async function forwardOpencodeV2Request(input: {
   const withoutPrefix = input.proxyPath.slice("/opencode2".length);
   const forwardedPath = withoutPrefix || "/";
   const decodedPath = decodeURIComponent(forwardedPath);
+  const disconnectIntegration = method === "DELETE" ? /^\/api\/integration\/([^/]+)\/connections$/.exec(decodedPath)?.[1] : undefined;
+  const accountAction = /^\/api\/integration\/([^/]+)\/connections\/([^/]+)(?:\/(replace|activate))?$/.exec(decodedPath);
+  if ((disconnectIntegration || accountAction) && input.actor.type !== "host" && input.actor.scope !== "owner") {
+    throw new ApiError(403, "forbidden", "Only a workspace owner can change provider credentials");
+  }
   const credentialDelete = method === "DELETE" ? /^\/api\/credential\/([^/]+)$/.exec(decodedPath) : null;
   if (/^\/api\/(?:experimental\/)?credential(?:\/|$)/.test(decodedPath) && !credentialDelete) {
     throw new ApiError(403, "engine_credentials_private", "Provider credentials are private");
@@ -1450,6 +1476,7 @@ async function forwardOpencodeV2Request(input: {
   }
 
   const headers = new Headers(input.request.headers);
+  headers.delete(AUTOMATION_ENGINE_HEADER);
   headers.delete("authorization");
   headers.delete("x-openwork-host-token");
   headers.delete("x-openwork-client-id");
@@ -1468,16 +1495,80 @@ async function forwardOpencodeV2Request(input: {
     }
   };
 
-  const readNative = async (path: string): Promise<unknown> => {
+  const readNative = async (path: string, requestSignal = signal): Promise<unknown> => {
     const url = new URL(path, input.connection.url);
     if (!currentTaskAccess) url.searchParams.set("location[directory]", input.workspace.path);
-    const result = await engineFetch(url.toString(), {
-      headers: { authorization: headers.get("authorization") ?? "" },
-      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(10_000)]) : AbortSignal.timeout(10_000),
-    });
-    if (!result.ok) throw new ApiError(result.status, "session_unavailable", "Conversation could not be read");
-    return result.json();
+    const deadline = AbortSignal.timeout(10_000);
+    const readSignal = requestSignal ? AbortSignal.any([requestSignal, deadline]) : deadline;
+    try {
+      const result = await engineFetch(url.toString(), {
+        headers: { authorization: headers.get("authorization") ?? "" }, signal: readSignal,
+      });
+      if (!result.ok && path.startsWith("/api/integration/")) {
+        throw new ApiError(result.status, "provider_unavailable", "Provider connections could not be read");
+      }
+      if (!result.ok) throw new ApiError(result.status, "session_unavailable", "Conversation could not be read");
+      return await result.json();
+    } catch (error) {
+      if (requestSignal?.aborted || !deadline.aborted || !isExpectedRequestCancellation(error, readSignal)) throw error;
+      throw new ApiError(504, "engine_read_timeout", "The engine took too long to respond. Try again.");
+    }
   };
+  if (accountAction) {
+    const [, provider, account, operation] = accountAction;
+    const action = operation ?? (method === "PATCH" ? "rename" : "remove");
+    if (input.providerMirror?.status().skippedProviders?.some(entry => entry.id === provider && entry.reason === "policy")) {
+      throw new ApiError(403, "provider_account_private", "This provider is managed by your organization.");
+    }
+    return changeProviderAccount({
+      provider, account, action, request: input.request, read: readNative,
+      send: (path, verb, body) => {
+        const url = new URL(path, input.connection.url);
+        url.searchParams.set("location[directory]", input.workspace.path);
+        return engineFetch(url.toString(), {
+          method: verb, signal: AbortSignal.timeout(15_000), redirect: "error",
+          headers: { authorization: headers.get("authorization") ?? "", "content-type": "application/json" },
+          body: body === undefined ? undefined : JSON.stringify(body),
+        });
+      },
+    });
+  }
+  if (disconnectIntegration) {
+    let payload: unknown;
+    try {
+      payload = await readNative(`/api/integration/${encodeURIComponent(disconnectIntegration)}`);
+    } catch (error) {
+      if (!(error instanceof ApiError) || error.status !== 404 || error.code !== "provider_unavailable"
+        || input.workspace.workspaceType !== "local" || !input.providerMirror) throw error;
+      const status = input.providerMirror.status();
+      if (!status.chatRouting || !await removeSkippedLocalKey(input.config, disconnectIntegration, status.skippedProviders)) throw error;
+      await input.providerMirror.refreshProviders();
+      return new Response(null, { status: 204 });
+    }
+    const integration = isRecord(payload) && isRecord(payload.data) ? payload.data : null;
+    if (integration?.id !== disconnectIntegration || !Array.isArray(integration.connections)) {
+      throw new ApiError(502, "invalid_engine_response", "The engine did not return the requested provider connections");
+    }
+    if (input.url.searchParams.get("single") === "true" && integration.connections.filter(item =>
+      isRecord(item) && item.type === "credential" && (item.method === "key" || item.method === "oauth")).length > 1) {
+      throw new ApiError(409, "provider_account_changed", "Choose one account to disconnect.");
+    }
+    for (const connection of integration.connections) {
+      if (!isRecord(connection) || connection.type !== "credential" || (connection.method !== "key" && connection.method !== "oauth")) continue;
+      if (typeof connection.id !== "string" || !connection.id || connection.id === "." || connection.id === "..") {
+        throw new ApiError(502, "invalid_engine_response", "The engine returned an invalid provider credential reference");
+      }
+      const credential = new URL(target);
+      credential.pathname = `/api/credential/${encodeURIComponent(connection.id)}`;
+      const result = await engineFetch(credential.toString(), {
+        method: "DELETE", headers: { authorization: headers.get("authorization") ?? "" }, signal,
+      });
+      if (!result.ok && result.status !== 404) {
+        throw new ApiError(result.status, "provider_disconnect_failed", "The engine could not remove this provider credential");
+      }
+    }
+    return new Response(null, { status: 204 });
+  }
   if (credentialDelete) {
     const integration = await readNative("/api/integration/claude-agent");
     const claude = isRecord(integration) && isRecord(integration.data) ? integration.data : null;
@@ -1492,7 +1583,11 @@ async function forwardOpencodeV2Request(input: {
   const sessionId = sessionMatch?.[1] ? decodeURIComponent(sessionMatch[1]) : null;
   let executionDirectory = input.workspace.path;
   if (sessionId?.startsWith("ses_")) {
-    const session = await readNative(`/api/session/${encodeURIComponent(sessionId)}`);
+    const path = `/api/session/${encodeURIComponent(sessionId)}`;
+    const session = method === "GET" && signal && /^\/api\/session\/[^/]+\/(?:form|permission)\/?$/.test(forwardedPath)
+      ? await readPendingSession(input.config, JSON.stringify([input.connection.url, input.workspace.id, input.workspace.path, sessionId]),
+          signal, sharedSignal => readNative(path, sharedSignal))
+      : await readNative(path);
     if (await homes.resolve(session) !== expectedHome) {
       throw new ApiError(404, "session_not_found", "Session not found");
     }
@@ -1514,8 +1609,11 @@ async function forwardOpencodeV2Request(input: {
     const mcpPayload: unknown = mcpResponse.ok ? await mcpResponse.json() : null;
     const connectReady = isRecord(mcpPayload) && Array.isArray(mcpPayload.data) && mcpPayload.data.some((entry) =>
       isRecord(entry) && entry.name === "openwork-cloud" && isRecord(entry.status) && entry.status.status === "connected");
-    const organizationPrompts = (await readGlobalRuntimeOpencodeConfig(input.config)).managedPrompt;
-    const value = buildOpenWorkV2Instructions(connectReady, organizationPrompts);
+    const [runtimeConfig, officeVisualReview] = await Promise.all([
+      readGlobalRuntimeOpencodeConfig(input.config),
+      managedDesktopPolicy(input.config).officeVisualReviewEnabled(),
+    ]);
+    const value = buildOpenWorkV2Instructions(connectReady, runtimeConfig.managedPrompt, officeVisualReview);
     const configured = ENGINE_IGNORES_CONFIGURED_INSTRUCTIONS
       ? await readConfiguredInstructions(input.workspace.path).catch(() => undefined)
       : null;
@@ -1895,15 +1993,39 @@ export function unwrapOpencodeResult<T, E>(result: OpencodeClientResult<T, E>, p
   });
 }
 
-async function validateEngineRequestBody(request: Request): Promise<void> {
+async function validateEngineRequestBody(request: Request): Promise<unknown> {
   if (["GET", "HEAD", "OPTIONS"].includes(request.method) || !request.body) return;
   const text = await request.clone().text();
   if (!text.trim()) return;
-  try { JSON.parse(text); }
+  try { return JSON.parse(text); }
   catch { throw new ApiError(400, "invalid_request", "Expected a JSON request body."); }
 }
 
-export async function proxyOpencodeRequest(input: Parameters<typeof forwardOpencodeRequest>[0]) {
+async function refreshV1FileBackedProvider(
+  config: ServerConfig,
+  workspace: WorkspaceInfo,
+  model: unknown,
+): Promise<void> {
+  if (workspace.workspaceType !== "local" || hasExternalOpencode(config)) return;
+  if (!isRecord(model) || typeof model.providerID !== "string" || typeof model.modelID !== "string") return;
+  const { providerID, modelID } = model;
+  const directory = resolveOpencodeDirectory(workspace);
+  if (!directory || !await hasReadyFileBackedProviderEndpoint(directory, providerID)) return;
+  await withEngineDirectoryFence(config, workspace, async () => {
+    const client = createWorkspaceOpencodeClient(config, workspace);
+    const result = await client.config.providers({}, { signal: AbortSignal.timeout(3_000) }).catch(() => null);
+    const current = result?.data?.providers.find(provider => provider.id === providerID);
+    if (!current || current.options?.baseURL !== "" || !Object.hasOwn(current.models, modelID)) return;
+    const outcome = await reloadOpencodeEngine(config, workspace, undefined, {
+      manual: true, reason: "file_backed_provider_endpoint", awaitPostRefreshSync: false,
+    });
+    if (!rolloverOutcomeApplied(outcome)) {
+      throw new ApiError(503, "provider_config_reload_pending", "OpenCode is still applying this provider’s endpoint. Try sending again in a moment.");
+    }
+  });
+}
+
+export async function proxyOpencodeRequest(input: Parameters<typeof forwardOpencodeRequest>[0] & { requestBody?: unknown }) {
   const path = decodeURIComponent(input.proxyPath ?? input.url.pathname);
   const assertSendReady = () => assertSandboxSendReady(input.config, input.request.method, path);
   await assertSendReady();
@@ -1916,6 +2038,11 @@ export async function proxyOpencodeRequest(input: Parameters<typeof forwardOpenc
       && !/\/session\/[^/]+\/abort\/?$/.test(path);
     if (chatMutation && !hasExternalOpencode(input.config) && await originalHistoryUsesV2(input.config)) {
       throw new ApiError(409, "engine_v1_history_adopted", "This history is owned by OpenCode v2. Continue the chat on v2 so new messages stay readable.");
+    }
+    if (input.workspace && input.request.method === "POST" && isRecord(input.requestBody)
+      && /^\/session\/[^/]+\/(?:message|prompt_async)$/.test(normalizeOpencodeProxyPath(path))) {
+      ensureWritable(input.config);
+      await refreshV1FileBackedProvider(input.config, input.workspace, input.requestBody.model);
     }
     return await forwardOpencodeRequest(input, async () => {
       await assertSendReady();
@@ -2159,6 +2286,12 @@ async function proxyEngineAggregateRead(input: {
       if (isRecord(result.payload)) Object.assign(merged, result.payload);
     }
     return jsonResponse(merged);
+  }
+
+  const path = normalizeOpencodeProxyPath(input.proxyPath);
+  if ((path === "/question" || path === "/permission") && settled.some((entry) =>
+    entry.status === "rejected" || !entry.value.response.ok || !Array.isArray(entry.value.payload))) {
+    throw new ApiError(502, "opencode_unreachable", "Could not read pending requests from every OpenCode engine");
   }
 
   for (const result of results) {
@@ -2829,6 +2962,7 @@ function createRoutes(
 
   registerSandboxStatusRoutes({ routes, config, requireClientScope, resolveWorkspaceWithoutBootstrap });
   registerComputerSharingRoutes(routes, config);
+  registerSessionComputerRoutes(routes, config, undefined, { engineV2Preview, resolveWorkspaceWithoutBootstrap, ensureWritable, requireClientScope });
 
   registerClaudeImportRoutes({
     routes,
@@ -3493,6 +3627,12 @@ function createRoutes(
     return jsonResponse({ allowed: true });
   });
 
+  addRoute(routes, "GET", "/managed-policy/desktop-update-mode", "client", async (ctx) => {
+    const query = new URL(ctx.request.url).searchParams;
+    const response = jsonResponse(await managedDesktopPolicy(config).desktopUpdateMode(query.get("origin"), query.get("refresh") === "1"));
+    response.headers.set("Cache-Control", "no-store");
+    return response;
+  });
   addRoute(routes, "GET", "/managed-policy", "client", async () =>
     jsonResponse({ policy: await managedDesktopPolicy(config).current() }));
   addRoute(routes, "GET", "/cloud-computer/status", "client", async (ctx) => {
@@ -3526,8 +3666,11 @@ function createRoutes(
     response.headers.set("Cache-Control", "no-store");
     return response;
   });
-  addRoute(routes, "GET", "/managed-policy/private-values", "client", async () =>
-    jsonResponse(await managedDesktopPolicy(config).privateValuePolicy()));
+  addRoute(routes, "GET", "/managed-policy/private-values", "client", async ({ url }) => {
+    const response = jsonResponse(await managedDesktopPolicy(config).privateValuePolicy({ cached: url.searchParams.get("cached") === "1" }));
+    response.headers.set("Cache-Control", "no-store");
+    return response;
+  });
   addRoute(routes, "POST", "/managed-policy/private-values/record", "client", async (ctx) => {
     const report = privateValueFillReportSchema.safeParse(await ctx.request.json().catch(() => null));
     if (!report.success) return jsonResponse({ ok: false, code: "invalid_report" }, 400);
@@ -3571,7 +3714,36 @@ function createRoutes(
   });
 
   addRoute(routes, "GET", "/experimental/engine-v2-preview/status", "client", async () => {
-    return jsonResponse(engineV2Preview.status());
+    return jsonResponse({ ...engineV2Preview.status(), automationEngine: true });
+  });
+
+  addRoute(routes, "POST", "/workspace/:id/automation-engine", "host-token", async (ctx) => {
+    ensureWritable(config);
+    const workspace = await resolveWorkspaceWithoutBootstrap(config, ctx.params.id);
+    const input = automationEngineRequest.safeParse(await readJsonBody(ctx.request));
+    if (!input.success || workspace.id !== ctx.params.id) throw new ApiError(400, "invalid_payload", "Invalid Automation engine request.");
+    await engineV2Preview.automation.acquire(workspace.path, input.data, ctx.request.signal);
+    return jsonResponse({ ready: true });
+  });
+
+  addRoute(routes, "DELETE", "/workspace/:id/automation-engine", "host-token", async (ctx) => {
+    const workspace = await resolveWorkspaceWithoutBootstrap(config, ctx.params.id);
+    const lease = ctx.request.headers.get(AUTOMATION_ENGINE_HEADER);
+    if (!lease || workspace.id !== ctx.params.id) throw new ApiError(400, "invalid_payload", "Invalid Automation engine request.");
+    await engineV2Preview.automation.release(lease, workspace.path);
+    return jsonResponse({ ok: true });
+  });
+
+  addRoute(routes, "POST", "/workspace/:id/v2-provider-budget-transport/:sessionId", "client", async (ctx) => {
+    const workspace = await resolveWorkspaceWithoutBootstrap(config, ctx.params.id);
+    const sessionId = ctx.params.sessionId;
+    const input = await readJsonBody(ctx.request);
+    const transport = isRecord(input?.receipt) && /^ses_[A-Za-z0-9_-]{1,128}$/.test(sessionId)
+      && await resolveV2SessionExecutionDirectory(config, engineV2Preview, workspace, sessionId)
+      ? await engineV2Preview.verifyProviderBudgetTransport(sessionId, input, ctx.request.signal) : null;
+    const response = jsonResponse(transport && { ...transport, workspaceId: workspace.id });
+    response.headers.set("Cache-Control", "no-store");
+    return response;
   });
 
   addRoute(routes, "GET", "/experimental/engine-v2-preview/activity", "client", async () => {
@@ -3898,6 +4070,12 @@ function createRoutes(
     requireClientScope,
     resolveWorkspace,
     reloadOpencodeEngine: async (routeConfig, workspace) => {
+      const { enabled, chatRouting } = engineV2Preview.status();
+      if (enabled && chatRouting) {
+        ensureWritable(routeConfig);
+        await engineV2Preview.reloadConfig(opencodeDisposeTimeoutMs());
+        return;
+      }
       await reloadOpencodeEngine(routeConfig, workspace, engineMcpServerState, { reason: "operation_route", manual: true });
     },
   });
@@ -3905,6 +4083,24 @@ function createRoutes(
   registerUiControlRoutes({
     routes, jsonResponse, readJsonBody, requireClientScope,
     cachedPersonalAgentsEnabled: () => managedDesktopPolicy(config).cachedPersonalAgentsEnabled(),
+  });
+
+  const activeRecordings = new Set<string>();
+  addRoute(routes, "POST", "/workspace/:id/media/analyze", "client", async (ctx) => {
+    requireClientScope(ctx, "collaborator");
+    if (ctx.actor?.tokenHash !== hashToken(config.token)) requireClientScope(ctx, "owner");
+    ensureWritable(config);
+    if (!resolveInboxEnabled()) throw new ApiError(404, "inbox_disabled", "Workspace inbox is disabled");
+    const workspace = await resolveWorkspace(config, ctx.params.id);
+    if (activeRecordings.has(workspace.id)) throw new ApiError(429, "media_busy", "Another recording is being analyzed. Try again shortly.");
+    activeRecordings.add(workspace.id);
+    try {
+      const result = await analyzeAttachment({ workspace: workspace.path, body: await readJsonBody(ctx.request),
+        signal: ctx.request.signal, currentSession: () => cloudProviderSync.currentSession() });
+      const response = jsonResponse(result);
+      response.headers.set("Cache-Control", "no-store");
+      return response;
+    } finally { activeRecordings.delete(workspace.id); }
   });
 
   registerFileRoutes({

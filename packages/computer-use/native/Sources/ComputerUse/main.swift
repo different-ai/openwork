@@ -51,6 +51,7 @@ case "mcp", "mcp-embedded":
         exit(1)
     }
     if SessionControls.embedded { MCPOutput.shared.enableNonblocking() }
+    Diagnostics.emit(.helperStart)
     NSApplication.shared.setActivationPolicy(.accessory)
     let server = MCPServer()
     signal(SIGTERM, SIG_IGN); signal(SIGINT, SIG_IGN)

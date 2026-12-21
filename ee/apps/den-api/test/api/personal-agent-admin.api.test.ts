@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { after, test } from "node:test"
+import { after, mock, test } from "node:test"
 import { automationDetailSchema } from "@openwork/types/automations"
 import {
   personalAgentAdminItemSchema,
@@ -16,14 +16,23 @@ import { bootDen, field, startFakeHttpServer, startFakeMcpServer, summary, text 
 
 const restoreCatalog = stubPublicModelCatalog()
 const runner = await startFakeHttpServer((_request, _raw, response) => response.writeHead(404).end())
-const tracker = await startFakeMcpServer({ tools: [{ name: "create_issue", description: "File an issue", text: "Issue filed" }] })
+const tracker = await startFakeMcpServer({ tools: [
+  { name: "create_issue", description: "File an issue", text: "Issue filed" },
+  { name: "update_issue", description: "Update an issue", text: "Issue updated" },
+  { name: "delete_issue", description: "Delete an issue", text: "Issue deleted" },
+] })
 const den = await bootDen({ env: {
   ...gatewayFixtureEnv,
   DEN_DEPLOYMENT: "cloud",
   DEN_HEADLESS_RUNNER_URL: runner.url,
   DEN_HEADLESS_RUNNER_TOKEN: "fixture-runner-token-at-least-thirty-two-characters",
 } })
-after(async () => { await runner.close(); await tracker.close(); await den.close(); restoreCatalog() })
+const { automationRepository: fixtureRepository } = await import("../../src/automations/repository.js")
+// Exercise durable admission and explicit worker claims without racing the inline cloud dispatcher.
+const inlineDispatch = mock.method(fixtureRepository, "cloudRunTarget", async () => null)
+after(async () => { inlineDispatch.mock.restore(); await runner.close(); await tracker.close(); await den.close(); restoreCatalog() })
+const { env } = await import("../../src/env.js")
+assert.equal(env.features.deployment, "cloud", "Personal agent admin tests require cloud deployment")
 
 const { orgId, owner: dana } = await den.createOrg(await den.signUp("Dana Reyes", "dana-reyes@acme.test"), "Personal agents admin fixture")
 const lee = await den.newMember(dana, orgId, "Lee Park", "admin")
@@ -80,7 +89,7 @@ test("admins can manage agents across owners without getting their briefs", asyn
   assert.equal(connected.status, 200, summary(connected))
   const connectionId = text(field(connected.body, "id"), "connection id")
   const created = await asDana("POST", "/v1/personal-agents", {
-    name: "Bug watcher", brief,
+    name: "Bug watcher", brief, connectorNames: ["Bug tracker"],
     toolPolicy: { tools: { [connectionId]: { create_issue: "allow", update_issue: "ask", delete_issue: "block" } } },
   })
   assert.equal(created.status, 201, summary(created))
@@ -196,6 +205,9 @@ test("admins can manage agents across owners without getting their briefs", asyn
   const movedRoutine = automationDetailSchema.parse(samRoutine.body).automation
   assert.equal(movedRoutine.ownerMemberId, sam.memberId)
   assert.equal(movedRoutine.nextDueAt, dueBeforeTransfer)
+  await assert.rejects(automationRepository.claim({ automation: routine, revision, trigger: "scheduled", scheduledFor: now + 1, leaseOwner: "fixture", leaseMs: 60_000, now }), {
+    message: "automation_ownership_changed",
+  })
   assert.equal(await actorFor(queued.run.id), dana.memberId)
   assert.equal(await actorFor(legacy.run.id), dana.memberId)
   assert.equal((await asSam("GET", `${memberAgent}/runs/${legacy.run.id}`)).status, 404)
@@ -257,4 +269,202 @@ test("admins can manage agents across owners without getting their briefs", asyn
     ["agent.archived", lee.name, { byAdmin: true }], ["agent.transferred", lee.name, { from: dana.name, to: sam.name }],
     ["agent.budget_set", lee.name, { monthlyBudgetMicros: 100_000 }], ["agent.resumed", lee.name, {}], ["agent.paused", lee.name, {}],
   ])
+})
+
+test("member removal suspends owner-bound routines without stopping a run or blocking collaborators", async () => {
+  assert.equal((await den.setFeature(orgId, "personalAgents", true)).status, 200)
+  const sharing = await asLee("PUT", policyPath, { shareMode: "everyone" })
+  assert.equal(sharing.status, 200, summary(sharing))
+  const departing = await den.newMember(dana, orgId, "Departing member")
+  const asDeparting = den.as(departing, orgId)
+  await grantGatewayModels(den, dana, orgId, [departing, sam])
+  const created = await asDeparting("POST", "/v1/personal-agents", { name: "Daily status", brief: "Summarize updates." })
+  assert.equal(created.status, 201, summary(created))
+  const { agent: { id } } = personalAgentDetailSchema.parse(created.body)
+  const memberAgent = `/v1/personal-agents/${id}`
+  const adminAgent = `${agents}/${id}`
+  assert.equal((await asDeparting("PUT", `${memberAgent}/shares/${sam.memberId}`, { role: "manager" })).status, 200)
+  const makeRoutine = async (name: string, event = false) => {
+    const result = await asDeparting("POST", `${memberAgent}/routines`, {
+      name, instructions: "Summarize updates.", schedule: event ? { kind: "event" } : { kind: "daily", hour: 8, minute: 0, timezone: "UTC" },
+    })
+    assert.equal(result.status, 201, summary(result))
+    return automationDetailSchema.parse(result.body)
+  }
+  const active = await makeRoutine("Daily updates")
+  const paused = await makeRoutine("Paused updates")
+  const stale = await makeRoutine("Late scheduler snapshot")
+  assert.equal((await den.setFeature(orgId, "eventListeners", true)).status, 200)
+  const staleListener = await makeRoutine("Late listener delivery", true)
+  assert.equal((await asDeparting("POST", `/v1/automations/${paused.automation.id}/deactivate`)).status, 200)
+  const { automationRepository } = await import("../../src/automations/repository.js")
+  const { db } = await import("../../src/db.js")
+  const { AutomationTable, AutomationRunTable } = await import("@openwork-ee/den-db/schema")
+  const { eq } = await import("@openwork-ee/den-db/drizzle")
+  const { normalizeDenTypeId } = await import("@openwork-ee/utils/typeid")
+  const now = Date.now()
+  const occurrence = (routine: typeof active, scheduledFor: number) => ({
+    ...routine, trigger: "scheduled" as const, scheduledFor, leaseOwner: "fixture", leaseMs: 60_000, now,
+  })
+  const { run } = await automationRepository.claim(occurrence(active, now - 1))
+  const startRun = (runId: string) => automationRepository.claimCloud({ runId, leaseOwner: "fixture", leaseMs: 60_000, now, maxConcurrency: 5 })
+  assert.equal((await startRun(run.id))?.run.status, "running")
+  const { run: collaboratorRun } = await automationRepository.claim({
+    ...occurrence(paused, now), trigger: "manual", actingMemberId: sam.memberId, scheduledFor: null, nonce: "collaborator-fixture",
+  })
+  assert.equal((await startRun(collaboratorRun.id))?.run.status, "running")
+  const { createExternalMcpConnection } = await import("../../src/capability-sources/external-mcp-connections.js")
+  const { upsertConnectedAccount } = await import("../../src/capability-sources/oauth-credentials.js")
+  const { ensurePersonalAgentMember } = await import("../../src/personal-agents/agent-member.js")
+  const { personalAgentCredentialMember } = await import("../../src/personal-agents/shared-logins.js")
+  const { personalAgentRunScope } = await import("../../src/mcp/workbot-turn-limits.js")
+  const organizationId = normalizeDenTypeId("organization", orgId)
+  const actingMemberId = normalizeDenTypeId("member", sam.memberId)
+  const identity = await ensurePersonalAgentMember(organizationId, id)
+  assert.ok(identity)
+  const connection = await createExternalMcpConnection({
+    organizationId, createdByOrgMembershipId: normalizeDenTypeId("member", dana.memberId),
+    name: "Fixture notes", url: `${tracker.url}/mcp`, authType: "oauth", credentialMode: "per_member",
+    access: { orgWide: true, memberIds: [], teamIds: [] },
+  })
+  await upsertConnectedAccount({ organizationId, orgMembershipId: identity.memberId, providerId: connection.id, accessToken: "fixture-agent-access" })
+  const credentialMember = () => personalAgentCredentialMember({
+    scopes: new Set([personalAgentRunScope(collaboratorRun.id)]), connection, actingMemberId,
+  })
+  assert.equal(await credentialMember(), identity.memberId)
+  const removed = await asDana("DELETE", `/v1/members/${departing.memberId}`)
+  assert.equal(removed.status, 204, summary(removed))
+  assert.equal(await credentialMember(), actingMemberId)
+  const adminList = await asLee("GET", agents)
+  assert.equal(adminList.status, 200, summary(adminList))
+  const orphan = personalAgentAdminListSchema.parse(adminList.body).items.find(({ agent }) => agent.id === id)
+  assert.equal(orphan?.agent.state, "active")
+  assert.equal(orphan?.routines.find(({ id }) => id === active.automation.id)?.state, "needs_attention")
+  assert.equal(orphan?.routines.find(({ id }) => id === active.automation.id)?.latestRun?.status, "running")
+  assert.equal(orphan?.routines.find(({ id }) => id === paused.automation.id)?.state, "inactive")
+
+  for (const claim of [occurrence(stale, now), {
+    ...occurrence(staleListener, now), trigger: "manual" as const, listenerDelivery: true, scheduledFor: null, nonce: "listener-fixture",
+  }]) {
+    const staleId = normalizeDenTypeId("automation", claim.automation.id)
+    // Cover routines left active by removals before offboarding suspended them.
+    await db.update(AutomationTable).set({ state: "active", needs_attention_reason: null, next_due_at: new Date(now) })
+      .where(eq(AutomationTable.id, staleId))
+    await assert.rejects(automationRepository.claim(claim), { message: "automation_owner_inactive" })
+    const [suspended] = await db.$primary.select().from(AutomationTable).where(eq(AutomationTable.id, staleId))
+    assert.equal(suspended?.state, "needs_attention")
+    assert.equal(suspended?.needs_attention_reason?.code, "owner_membership_lost")
+    assert.equal(suspended?.next_due_at, null)
+    assert.deepEqual(await db.$primary.select().from(AutomationRunTable).where(eq(AutomationRunTable.automation_id, staleId)), [])
+  }
+
+  const manual = await asSam("POST", `${memberAgent}/run`, { routineId: active.automation.id })
+  assert.equal(manual.status, 202, summary(manual))
+  assert.equal(field(manual.body, "run", "status"), "queued")
+  assert.equal(field(manual.body, "routine", "automation", "state"), "needs_attention")
+  const transferred = await asLee("POST", `${adminAgent}/transfer`, { memberId: sam.memberId })
+  assert.equal(transferred.status, 200, summary(transferred))
+  const moved = personalAgentAdminItemSchema.parse(transferred.body)
+  assert.equal(moved.owner.name, sam.name)
+  assert.equal(moved.routines.find(({ id }) => id === paused.automation.id)?.state, "inactive")
+  const edited = await asSam("PATCH", `/v1/automations/${active.automation.id}`, { instructions: "Summarize open updates." })
+  assert.equal(edited.status, 200, summary(edited))
+  const suspendedAfterEdit = automationDetailSchema.parse(edited.body).automation
+  assert.equal(suspendedAfterEdit.needsAttentionReason?.code, "owner_membership_lost")
+  assert.equal(suspendedAfterEdit.nextDueAt, null)
+  const reactivated = await asSam("POST", `/v1/automations/${active.automation.id}/activate`)
+  assert.equal(reactivated.status, 200, summary(reactivated))
+  const resumed = automationDetailSchema.parse(reactivated.body).automation
+  assert.equal(resumed.state, "active")
+  assert.equal(resumed.needsAttentionReason, null)
+  assert.ok(resumed.nextDueAt !== null && resumed.nextDueAt > now)
+})
+
+test("transfer preserves schedule attention for a departed owner and permits manual runs", async (t) => {
+  assert.equal((await den.setFeature(orgId, "personalAgents", true)).status, 200)
+  assert.equal((await den.setFeature(orgId, "eventListeners", true)).status, 200)
+  const departing = await den.newMember(dana, orgId, "Former routine owner")
+  await grantGatewayModels(den, dana, orgId, [departing, sam])
+  const asDeparting = den.as(departing, orgId)
+  const created = await asDeparting("POST", "/v1/personal-agents", { name: "Routine handover", brief: "Summarize updates." })
+  assert.equal(created.status, 201, summary(created))
+  const { agent: { id } } = personalAgentDetailSchema.parse(created.body)
+  const path = `/v1/personal-agents/${id}`
+  const routine = await asDeparting("POST", `${path}/routines`, {
+    name: "Daily handover", instructions: "Summarize updates.", schedule: { kind: "daily", hour: 8, minute: 0, timezone: "UTC" },
+  })
+  assert.equal(routine.status, 201, summary(routine))
+  const { automation } = automationDetailSchema.parse(routine.body)
+  assert.equal(automation.state, "active")
+  assert.notEqual(automation.nextDueAt, null)
+
+  const deleted = await den.asPlatformAdmin("DELETE", `/v1/admin/users/${departing.userId}`)
+  assert.equal(deleted.status, 200, summary(deleted))
+  const transfer = await asLee("POST", `${agents}/${id}/transfer`, { memberId: sam.memberId })
+  assert.equal(transfer.status, 200, summary(transfer))
+  const item = personalAgentAdminItemSchema.parse(transfer.body)
+  assert.equal(item.owner.memberId, sam.memberId)
+  assert.equal(item.routines[0]?.state, "needs_attention")
+  assert.equal(item.routines[0]?.nextDueAt, null)
+  assert.equal(item.routines[0]?.latestRun, null)
+
+  const manual = await asSam("POST", `${path}/run`, { routineId: automation.id })
+  assert.equal(manual.status, 202, summary(manual))
+  assert.equal(field(manual.body, "run", "status"), "queued")
+  assert.equal(field(manual.body, "routine", "automation", "needsAttentionReason", "code"), "owner_membership_lost")
+  assert.equal(field(manual.body, "routine", "automation", "nextDueAt"), null)
+
+  const listener = await asSam("POST", "/v1/listeners", {
+    name: "handover-listener", provider: "custom", event: "test", target: { automationId: automation.id },
+  })
+  assert.equal(listener.status, 201, summary(listener))
+  const listenerId = text(field(listener.body, "listener", "id"), "listener id")
+  const { dispatchListenerDelivery } = await import("../../src/listeners/worker.js")
+  const { db } = await import("../../src/db.js")
+  const { ListenerDeliveryTable } = await import("@openwork-ee/den-db/schema")
+  const { eq } = await import("@openwork-ee/den-db/drizzle")
+  const { normalizeDenTypeId } = await import("@openwork-ee/utils/typeid")
+  const deliveries = () => db.$primary.select().from(ListenerDeliveryTable)
+    .where(eq(ListenerDeliveryTable.listener_id, normalizeDenTypeId("listener", listenerId)))
+  const deliver = async () => {
+    const sent = await asSam("POST", `/v1/listeners/${listenerId}/test`, {})
+    assert.equal(field(sent.body, "result"), "queued", summary(sent))
+    assert.equal(await dispatchListenerDelivery(), true)
+  }
+  await deliver()
+  const [skipped] = await deliveries()
+  assert.equal(skipped?.status, "skipped")
+  assert.equal(skipped?.error, "target_inactive")
+  assert.equal(skipped?.run_id, null)
+
+  const deactivate = () => asSam("POST", `/v1/automations/${automation.id}/deactivate`)
+  const stillSuspended = await deactivate()
+  assert.equal(stillSuspended.status, 200, summary(stillSuspended))
+  assert.equal(automationDetailSchema.parse(stillSuspended.body).automation.needsAttentionReason?.code, "owner_membership_lost")
+  const activated = await asSam("POST", `/v1/automations/${automation.id}/activate`)
+  assert.equal(activated.status, 200, summary(activated))
+
+  const { automationRepository } = await import("../../src/automations/repository.js")
+  const ownershipChanged = new Error("automation_ownership_changed")
+  const claimRace = t.mock.method(automationRepository, "claim", async () => { throw ownershipChanged })
+  try {
+    const conflict = await asSam("POST", `${path}/run`, { routineId: automation.id })
+    assert.equal(conflict.status, 409, summary(conflict))
+    assert.equal(field(conflict.body, "error"), ownershipChanged.message)
+    await deliver()
+    const retried = (await deliveries()).find((delivery) => delivery.status === "pending")
+    assert.equal(retried?.error, ownershipChanged.message)
+    assert.ok(retried?.payload)
+    assert.equal(retried.run_id, null)
+  } finally {
+    claimRace.mock.restore()
+  }
+
+  const paused = await deactivate()
+  assert.equal(paused.status, 200, summary(paused))
+  await deliver()
+  const delivered = (await deliveries()).find((delivery) => delivery.status === "delivered")
+  assert.ok(delivered?.run_id)
+  const detail = await asSam("GET", `/v1/automations/${automation.id}`)
+  assert.equal(automationDetailSchema.parse(detail.body).automation.state, "inactive")
 })

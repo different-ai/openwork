@@ -10,10 +10,10 @@ const test = spec.world(configPrivateItemsWorld, {
 test("an administrator downloads private work with Whole organization and reviews it in a second Den", async ({ world, user, step }) => {
   const source = user.on(world.sourceWeb);
   const target = user.on(world.targetWeb);
-  await step("the export notice explains that private items are included", async () => {
+  await step("the export notice says to keep the download confidential", async () => {
     await source.see({ role: "tab", label: "Export" }, { timeoutMs: 90_000 });
     await source.click({ role: "tab", label: "Export" });
-    await source.see({ text: /This export can include private server-stored skills and plugins/ });
+    await source.see({ text: "Skill content and Automation prompts are plain text. Keep the download confidential." });
     await source.screenshot();
   });
   await step("the downloaded Config file enters review without a skill mapping decision", async () => {

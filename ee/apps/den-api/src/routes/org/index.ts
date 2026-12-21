@@ -4,6 +4,7 @@ import { delegatedRoute } from "../../middleware/index.js"
 import { registerOrgActivityRoutes } from "./activity.js"
 import { registerOrgAgentPermissionRoutes } from "./agent-permissions.js"
 import { registerOrgDefaultModelRoutes } from "./default-model.js"
+import { registerOrgModelPreferenceRoutes } from "./model-preferences.js"
 import { registerOrgAutoRouterRoutes } from "./auto-router.js"
 import { registerOrgPromptRoutes } from "./prompts.js"
 import { registerOrgApiKeyRoutes } from "./api-keys.js"
@@ -48,8 +49,10 @@ import { registerOrgRemoteDeviceRoutes } from "./remote-devices.js"
 import { registerOrgLlmProviderRoutes } from "./llm-providers.js"
 import { registerOrgMemberRoutes } from "./members.js"
 import { registerOrgPermissionRoutes } from "./permissions.js"
+import { registerConnectorAccessRequestRoutes } from "./connector-access-requests.js"
 import { registerMcpConnectionRoutes } from "./mcp-connections.js"
 import { registerMicrosoft365Routes } from "./microsoft-365.js"
+import { registerSlackUploadRoutes } from "./slack-uploads.js"
 import { registerOAuthProviderRoutes } from "./oauth-providers.js"
 import { registerPluginArchRoutes } from "./plugin-system/routes.js"
 import { registerOrgScimRoutes } from "./scim.js"
@@ -57,12 +60,15 @@ import { registerOrgSsoRoutes } from "./sso.js"
 import { registerOrgResourceRoutes } from "./resources.js"
 import { registerOrgTeamRoutes } from "./teams.js"
 import { registerOrgWebOriginRoutes } from "./web-origins.js"
+import { registerOrgSandboxLinkRoutes } from "./sandbox-link.js"
 import { registerOrgWorkbotReadinessRoutes } from "./workbot-readiness.js"
 import { registerOrgWorkbotSettingsRoutes } from "./workbot-settings.js"
 import { registerOrgWorkbotTeamSettingsRoutes } from "./workbot-team-settings.js"
+import { registerGatewayIpNotifications } from "./gateway-ip-notifications.js"
 import { registerOrgAutomationSettingsRoutes } from "./automation-settings.js"
 import { registerOrgRemoteSessionSettingsRoutes } from "./remote-session-settings.js"
 import { registerOrgGatewayApiKeyRoutes } from "./gateway-api-keys.js"
+import { registerMyOrgSecretRoutes } from "./my-secrets.js"
 import { registerOrgSecretRoutes } from "./secrets.js"
 
 const LEGACY_ORG_PATH_PREFIX = "/v1/orgs/"
@@ -139,20 +145,26 @@ export function registerOrgRoutes<T extends { Variables: OrgRouteVariables & Req
   registerOAuthProviderRoutes(app)
   registerGoogleWorkspaceRoutes(app)
   registerMicrosoft365Routes(app)
+  registerSlackUploadRoutes(app)
+  registerConnectorAccessRequestRoutes(app)
   registerMcpConnectionRoutes(app)
   registerPluginArchRoutes(app)
   registerOrgResourceRoutes(app)
   registerOrgTeamRoutes(app)
   registerOrgWebOriginRoutes(app)
   registerOrgWorkbotSettingsRoutes(app)
+  registerOrgSandboxLinkRoutes(app)
   registerOrgWorkbotTeamSettingsRoutes(app)
+  registerGatewayIpNotifications(app)
   registerOrgAutomationSettingsRoutes(app)
   registerOrgRemoteSessionSettingsRoutes(app)
   registerOrgWorkbotReadinessRoutes(app)
   registerOrgDefaultModelRoutes(app)
+  registerOrgModelPreferenceRoutes(app)
   registerOrgAutoRouterRoutes(app)
   registerOrgPromptRoutes(app)
   registerOrgSecretRoutes(app)
+  registerMyOrgSecretRoutes(app)
 
   app.all("/v1/orgs/:orgId/*", delegatedRoute, async (c) => {
     const url = new URL(c.req.raw.url)

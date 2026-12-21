@@ -178,3 +178,7 @@ export function createPlainClient({ apiKey, fetch: send = globalThis.fetch }: { 
     },
   }
 }
+
+export function plainThreadLink(workspaceId: string, plainThreadId: string) {
+  return `https://app.plain.com/workspace/${encodeURIComponent(workspaceId)}/thread/${encodeURIComponent(plainThreadId)}/`
+}

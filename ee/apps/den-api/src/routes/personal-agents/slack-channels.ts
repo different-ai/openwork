@@ -56,7 +56,7 @@ export function registerPersonalAgentSlackChannelRoutes<T extends { Variables: R
     return { status: 200, access, caller } as const
   }
 
-  const describe = (options: DescribeRouteOptions) => describeRoute({ tags: ["Agents"], ...options })
+  const describe = (options: DescribeRouteOptions) => describeRoute({ "x-mcp": false, tags: ["Agents"], ...options })
 
   app.get("/v1/personal-agents/:id/slack-channels",
     describe({ operationId: "listPersonalAgentSlackChannels", summary: "See an agent's Slack channels", description: "Returns the Slack channels where a mention of OpenWork goes to this agent, oldest first. Only the owner or a manager of the agent can read it.",
