@@ -70,6 +70,8 @@ test("a new person's first conversation records coarse launch and run quality wi
 });
 
 test("a new person’s blocked first send stays correlated through Settings and retry", async ({ world, user, probe, step, evidence }) => {
+  let attemptId: unknown;
+  let blockedAt = 0;
   await step("before: drafting does not count as an attempt to send", async () => {
     await user.see("composer", { editable: true });
     await user.type("composer", "Say hello");
@@ -77,6 +79,7 @@ test("a new person’s blocked first send stays correlated through Settings and 
     const starts = events.filter(({ name }) => name === "analytics.first_task_started");
     expect(starts).toHaveLength(1);
     expect(properties(starts[0]?.data)).toMatchObject({ attempt_id: expect.any(String), source: "typed", restored_draft: false });
+    attemptId = properties(starts[0]?.data).attempt_id;
     expect(events.some(({ name }) => name === "analytics.first_submit_attempted")).toBe(false);
     evidence.recordAssertionEvidence("Drafting is distinguishable from submitting", "One typed draft; zero attempts", starts.length === 1);
   });
@@ -89,6 +92,9 @@ test("a new person’s blocked first send stays correlated through Settings and 
     const events = (await world.events()).filter(({ name }) => /^analytics\.first_submit_(attempted|blocked)$/.test(name));
     expect(events.map(({ name }) => name)).toEqual(["analytics.first_submit_attempted", "analytics.first_submit_blocked"]);
     expect(properties(events[1]?.data)).toMatchObject({ reason: "runtime" });
+    expect(events.map(({ data }) => properties(data).attempt_id)).toEqual([attemptId, attemptId]);
+    expect(JSON.stringify(events)).not.toMatch(/Say hello|private synthetic refusal/);
+    blockedAt = events[1]?.at ?? 0;
     evidence.recordAssertionEvidence("The attempt precedes the blocker", "One attempted send, followed by one runtime blocker; draft still visible", events.length === 2);
     await user.screenshot();
   });
@@ -103,13 +109,12 @@ test("a new person’s blocked first send stays correlated through Settings and 
       within: 120_000, label: "the retried first message is accepted",
       until: events => events.some(({ name }) => name === "analytics.first_submit_recovery"),
     });
-    const funnel = events.filter(({ name }) => /^analytics\.(first_task_started|first_submit_(attempted|blocked|recovery)|task_message_sent)$/.test(name));
+    const funnel = events.filter(({ at, name }) => at > blockedAt && /^analytics\.(first_task_started|first_submit_(attempted|blocked|recovery)|task_message_sent)$/.test(name));
     expect(funnel.map(({ name }) => name)).toEqual([
-      "analytics.first_task_started", "analytics.first_submit_attempted", "analytics.first_submit_blocked",
       "analytics.first_submit_attempted", "analytics.task_message_sent", "analytics.first_submit_recovery",
     ]);
     const ids = new Set(funnel.map(({ data }) => properties(data).attempt_id));
-    expect([...ids]).toEqual([expect.any(String)]);
+    expect([...ids]).toEqual([attemptId]);
     expect(JSON.stringify(events)).not.toMatch(/Say hello|private synthetic refusal/);
     evidence.recordAssertionEvidence("One anonymous attempt follows the draft into the accepted send", "One draft, two attempts, one block, one send, one accepted recovery; no prompt or raw refusal", ids.size === 1);
     await user.screenshot();
