@@ -1,4 +1,5 @@
 import type { WorkspaceSessionGroup } from "../../../../app/types";
+import { getDisplaySessionTitle } from "@/app/lib/session-title";
 import type { FeedFolder, FeedGroupBy, FeedPlacement, FeedSortBy, WorkspaceGroupState } from "./session-management-store";
 import { sessionCreatedAt, sessionLastActivityAt } from "./session-activity";
 import { workbenchSessionKey } from "../chat/workbench-store";
@@ -38,7 +39,7 @@ export function flattenVisibleFeedRows(
   });
 }
 
-export type FeedSection = "today" | "yesterday" | "earlier" | "active" | "inactive" | "all";
+export type FeedSection = "today" | "yesterday" | "earlier" | "active" | "inactive" | "all" | "scheduled";
 const SECTION_ORDER: Record<FeedGroupBy, FeedSection[]> = {
   day: ["today", "yesterday", "earlier"],
   activity: ["active", "inactive"],
@@ -72,7 +73,9 @@ export type SessionFeedContext = {
   feedFolders: readonly FeedFolder[];
   groupsByWorkspace: Readonly<Record<string, WorkspaceGroupState>>;
   groupBy: FeedGroupBy;
-  sortBy: FeedSortBy;
+  sortBy: FeedSortBy | "name";
+  groupedRuns?: ReadonlyMap<string, ReadonlySet<string>>;
+  hiddenRuns?: ReadonlyMap<string, ReadonlySet<string>>;
 };
 
 export function feedActivityKey(
@@ -102,8 +105,9 @@ export function buildSessionFeed(groups: readonly WorkspaceSessionGroup[], conte
     return groupId ? folders.find((folder) => folder.workspaceId === workspaceId && folder.groupId === groupId) : undefined;
   };
   for (const group of groups) {
+    const hidden = context.hiddenRuns?.get(group.workspace.id);
     const roots = getRootSessions(partitionArchivedSessions(group.sessions).active)
-      .filter((session) => !context.pinnedIds.has(session.id) && !(context.parentSideChatKeys
+      .filter((session) => !hidden?.has(session.id) && !context.pinnedIds.has(session.id) && !(context.parentSideChatKeys
         ? hideParentSideChat(context.parentSideChatKeys, group.workspace.id, session.id)
         : shouldHideAttachedSideChat(
           context.attachedSideChatKeys.has(workbenchSessionKey({ workspaceId: group.workspace.id, sessionId: session.id })),
@@ -128,7 +132,10 @@ export function buildSessionFeed(groups: readonly WorkspaceSessionGroup[], conte
     return key;
   };
   const newestFirst = (a: FeedEntry, b: FeedEntry) => timeOf(b.session) - timeOf(a.session);
-  listed.sort(newestFirst);
+  if (context.sortBy === "name") {
+    const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+    listed.sort((a, b) => collator.compare(getDisplaySessionTitle(a.session.title), getDisplaySessionTitle(b.session.title)) || newestFirst(a, b));
+  } else listed.sort(newestFirst);
   for (const folder of folders) {
     folder.entries.sort(newestFirst);
     const ids = folder.entries.map((entry) => entry.session.id);
@@ -149,7 +156,8 @@ export function buildSessionFeed(groups: readonly WorkspaceSessionGroup[], conte
     return isActiveWorkSessionStatus(status) || isNeedsAttentionSessionStatus(status) || context.unreadIds.has(sessionId)
       || (status === "error" && context.sideChatErrorParentIds?.has(sessionId));
   };
-  const sectionOf = ({ session }: FeedEntry): FeedSection => {
+  const sectionOf = ({ group, session }: FeedEntry): FeedSection => {
+    if (context.groupedRuns?.get(group.workspace.id)?.has(session.id)) return "scheduled";
     if (context.groupBy === "none") return "all";
     if (context.groupBy === "activity") {
       return isActive(session.id) ? "active" : "inactive";
@@ -158,6 +166,7 @@ export function buildSessionFeed(groups: readonly WorkspaceSessionGroup[], conte
     return at >= today ? "today" : at >= yesterdayStart ? "yesterday" : "earlier";
   };
   const bySection = new Map(SECTION_ORDER[context.groupBy].map((section): [FeedSection, FeedEntry[]] => [section, []]));
+  if (context.groupedRuns?.size) bySection.set("scheduled", []);
   for (const entry of listed) bySection.get(sectionOf(entry))?.push(entry);
   const sections = [...bySection]
     .filter(([, entries]) => entries.length > 0)

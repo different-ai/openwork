@@ -67,6 +67,30 @@ describe("session activity", () => {
 });
 
 describe("sidebar Feed", () => {
+  test("Recent chats sorts by display name, date created or last activity with different results", () => {
+    const sessions = [
+      { id: "a", title: "Plan 10", time: { created: yesterday, updated: yesterday } },
+      { id: "b", title: "plan 2", time: { created, updated } },
+      { id: "c", title: "Budget", time: { created: earlier, updated: earlier } },
+    ];
+    const sorted = (sortBy: SessionFeedContext["sortBy"]) => sections(feed(sessions, { groupBy: "none", sortBy }));
+    expect(sorted("name")).toEqual([["all", ["c", "b", "a"]]]);
+    expect(sorted("created")).toEqual([["all", ["a", "c", "b"]]]);
+    expect(sorted("activity")).toEqual([["all", ["b", "a", "c"]]]);
+  });
+
+  test("grouping uses run identity, not titles, and keeps scheduled chats sorted without duplicating pinned or archived runs", () => {
+    const groupedRuns = new Map([["ws", new Set(["one", "two", "pinned", "archived"])], ["other", new Set(["manual"])]]);
+    const sessions = [
+      { id: "one", title: "Weekly report" }, { id: "two", title: "Daily check" },
+      { id: "manual", title: "Automation: Planning ideas" }, { id: "archived", title: "Past", time: { archived: 5 } },
+      { id: "pinned", title: "Pinned" },
+    ];
+    expect(sections(feed(sessions, { groupBy: "none", sortBy: "name", groupedRuns, pinnedIds: new Set(["pinned"]) })))
+      .toEqual([["all", ["manual"]], ["scheduled", ["two", "one"]]]);
+    expect(sections(feed(sessions, { groupBy: "none", hiddenRuns: groupedRuns }))).toEqual([["all", ["manual"]]]);
+  });
+
   test("a model change today leaves chats in Earlier and Yesterday based on their last turn", () => {
     const yesterdayChat = { ...recentChat, time: { created, updated, idle: yesterday } };
     expect(sections(feed([oldChat, yesterdayChat]))).toEqual([["yesterday", ["recent"]], ["earlier", ["old"]]]);

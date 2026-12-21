@@ -9,7 +9,7 @@ import { useDenAuth } from "../domains/cloud/den-auth-provider";
 import { useCheckDesktopRestriction } from "../domains/cloud/desktop-config-provider";
 import { useDesktopFeature } from "../domains/session/status/use-desktop-feature";
 import { resolveSessionDraftScope } from "../domains/session/sync/draft-store";
-import { projectLayout, type LayoutChoice, type ChatProjects } from "../domains/session/sidebar/chat-projects";
+import { projectLayout, recentChatOptions, type LayoutChoice, type ChatProjects, type RecentChatOptions } from "../domains/session/sidebar/chat-projects";
 import type { ChatGroupControls } from "../domains/session/sidebar/chat-groups";
 
 const changed = "openwork:chat-layout";
@@ -22,16 +22,20 @@ function subscribe(listener: () => void) {
   };
 }
 
-function readChoice(key: string): LayoutChoice {
+function readStorage(key: string) {
   try {
-    const choice = localStorage.getItem(key);
-    return choice === "classic" || choice === "projects" ? choice : null;
+    return localStorage.getItem(key);
   } catch {
     return null;
   }
 }
 
-function saveChoice(key: string, choice: NonNullable<LayoutChoice>) {
+function readChoice(key: string): LayoutChoice {
+  const choice = readStorage(key);
+  return choice === "classic" || choice === "projects" ? choice : null;
+}
+
+function saveChoice(key: string, choice: string) {
   try {
     localStorage.setItem(key, choice);
     window.dispatchEvent(new Event(changed));
@@ -58,6 +62,16 @@ export function useChatProjects(workspaces: readonly WorkspaceWire[], client: Op
   }, [initial.active, key]);
   const choice = useSyncExternalStore(subscribeToChoice, () => readChoice(key), () => null);
   const { homeId, ambiguous, active } = projectLayout(available, choice, workspaces);
+  const hideRuns = useDesktopFeature("onboardingImprovement");
+  const recentKey = active && scope ? `openwork.recent-chats.v1:${scope}` : null;
+  const raw = useSyncExternalStore(subscribe, () => recentKey ? readStorage(recentKey) : null, () => null);
+  const recent = useMemo(() => recentKey ? {
+    ...recentChatOptions(raw, hideRuns),
+    update: (patch: Partial<RecentChatOptions>) => {
+      const next = { ...recentChatOptions(readStorage(recentKey), hideRuns), ...patch };
+      if (saveChoice(recentKey, JSON.stringify(next))) markFeatureUsed("chatAndProjects");
+    },
+  } : undefined, [recentKey, raw, hideRuns]);
   const [selection, setSelection] = useState<Pick<ChatGroupControls, "scope" | "targets"> | null>(null);
   if (selection && (!active || selection.scope !== scope)) setSelection(null);
   const chatGroups = useMemo(() => active && scope ? {
@@ -96,5 +110,5 @@ export function useChatProjects(workspaces: readonly WorkspaceWire[], client: Op
       setBusy(false);
     }
   }
-  return { available: available && (!blocked || active), active, homeId, chatGroups, busy, offer: available && !blocked && !active && !choice, switchLayout };
+  return { available: available && (!blocked || active), active, homeId, chatGroups, recent, busy, offer: available && !blocked && !active && !choice, switchLayout };
 }

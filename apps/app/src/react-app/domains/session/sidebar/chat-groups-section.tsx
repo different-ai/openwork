@@ -50,17 +50,22 @@ function update(key: string, change: (groups: ChatGroup[]) => ChatGroup[]) {
   return true;
 }
 
-export function ChatGroupsSection({ controls, inventory, states, sideChats }: {
+export function newChatGroup(links: string[] = []): GroupEntry {
+  return { id: crypto.randomUUID(), label: "", links, assigned: new Set() };
+}
+
+export function ChatGroupsSection({ controls, inventory, states, sideChats, editor, setEditor }: {
   controls: ChatGroupControls;
   inventory: readonly WorkspaceSessionGroup[];
   states: Record<string, WorkspaceGroupState>;
   sideChats?: ParentSideChatIndex;
+  editor: GroupEntry | null;
+  setEditor: (group: GroupEntry | null) => void;
 }) {
   const ctx = useSidebarContext();
   const key = `openwork.chat-groups.v1:${controls.scope}`;
   const raw = useSyncExternalStore(subscribe, () => snapshot(key), () => null);
   const saved = useMemo(() => raw === undefined ? null : readChatGroups(raw), [raw]);
-  const [editor, setEditor] = useState<GroupEntry | null>(null);
   const [collapsed, setCollapsed] = useState(false);
   const [expanded, setExpanded] = useState<string[]>([]);
   const { groups, chats } = useMemo(() => chatGroupIndex(inventory, states, controls.homeId, saved ?? [], sideChats),
@@ -70,7 +75,7 @@ export function ChatGroupsSection({ controls, inventory, states, sideChats }: {
     setEditor(null);
     controls.select(null);
   };
-  const create = () => setEditor({ id: crypto.randomUUID(), label: "", links: targets, assigned: new Set() });
+  const create = () => setEditor(newChatGroup(targets));
   const save = (group: ChatGroup) => {
     if (!update(key, current => saveGroup(current, group))) return;
     setCollapsed(false);

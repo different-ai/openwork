@@ -462,13 +462,15 @@ export function SessionPage(props: SessionPageProps) {
   const extensions = useSessionExtensions();
   const hiddenSidebarSessionIds = extensions.hiddenSidebarSessionIds;
   const desktopRuns = props.sidebar.desktopRuns;
-  const sidebarSessionGroups = useMemo(() => hiddenSidebarSessionIds.size === 0 && desktopRuns.size === 0
+  const scheduled = props.sidebar.projects?.recent?.scheduled;
+  const classicHiddenRuns = scheduled === undefined ? desktopRuns : undefined;
+  const sidebarSessionGroups = useMemo(() => hiddenSidebarSessionIds.size === 0 && !classicHiddenRuns?.size
     ? props.sidebar.workspaceSessionGroups
     : props.sidebar.workspaceSessionGroups.map((group) => {
-      const runs = desktopRuns.get(group.workspace.id);
+      const runs = classicHiddenRuns?.get(group.workspace.id);
       return { ...group, sessions: group.sessions.filter((session) => !hiddenSidebarSessionIds.has(session.id) && !runs?.has(session.id)) };
     }),
-  [desktopRuns, hiddenSidebarSessionIds, props.sidebar.workspaceSessionGroups]);
+  [classicHiddenRuns, hiddenSidebarSessionIds, props.sidebar.workspaceSessionGroups]);
   const archivedInWorkspace = (workspaceId: string, sessionId: string | null) => {
     const session = props.sidebar.workspaceSessionGroups.find(group => group.workspace.id === workspaceId)
       ?.sessions.find(session => session.id === sessionId);
@@ -2044,6 +2046,8 @@ export function SessionPage(props: SessionPageProps) {
       >
         <AppSidebar
           projects={projects}
+          groupedRuns={scheduled === "grouped" ? desktopRuns : undefined}
+          hiddenRuns={scheduled === "hidden" ? desktopRuns : classicHiddenRuns}
           onNewChat={props.sidebar.onNewChat}
           onConnectFolder={props.sidebar.onConnectFolder}
           sessionNumberShortcuts={props.sessionNumberShortcuts}

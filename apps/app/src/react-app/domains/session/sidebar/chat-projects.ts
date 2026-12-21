@@ -5,8 +5,24 @@ import { sessionActivityAt } from "./session-activity";
 import { getRootSessions, isSessionArchived, type SessionListItem } from "./utils";
 
 export type LayoutChoice = "classic" | "projects" | null;
+export type RecentChatOptions = {
+  scheduled: "shown" | "grouped" | "hidden";
+  sortBy: "name" | "created" | "activity";
+};
+
+export function recentChatOptions(raw: string | null, hideRuns: boolean): RecentChatOptions {
+  let value: Partial<RecentChatOptions> | null;
+  try { value = raw ? JSON.parse(raw) : null; } catch { value = null; }
+  return {
+    scheduled: value?.scheduled === "shown" || value?.scheduled === "grouped" || value?.scheduled === "hidden"
+      ? value.scheduled : hideRuns ? "hidden" : "shown",
+    sortBy: value?.sortBy === "name" || value?.sortBy === "created" ? value.sortBy : "activity",
+  };
+}
+
 export type ChatProjects = {
   chatGroups?: ChatGroupControls;
+  recent?: RecentChatOptions & { update: (patch: Partial<RecentChatOptions>) => void };
   active: boolean;
   available: boolean;
   homeId?: string;

@@ -109,8 +109,9 @@ import {
 } from "@/components/ui/select";
 
 import { SidebarContext, useSidebarContext } from "./app-sidebar-provider";
-import type { ChatProjects } from "./chat-projects";
-import { ChatGroupsSection } from "./chat-groups-section";
+import type { ChatProjects, RecentChatOptions } from "./chat-projects";
+import type { GroupEntry } from "./chat-groups";
+import { ChatGroupsSection, newChatGroup } from "./chat-groups-section";
 import { RemoteTaskSidebarRows } from "./remote-task-sidebar-rows";
 import { AccountStatusMenu, type AccountStatusMenuProps } from "./account-status-menu";
 import { ActivationCard } from "../../cloud/activation/activation-card";
@@ -587,6 +588,8 @@ function WorkspaceActionsMenu({ workspace, className }: WorkspaceActionsMenuProp
 }
 
 export type AppSidebarProps = {
+  groupedRuns?: ReadonlyMap<string, ReadonlySet<string>>;
+  hiddenRuns?: ReadonlyMap<string, ReadonlySet<string>>;
   projects?: ChatProjects;
   onNewChat?: () => void;
   onConnectFolder?: () => void;
@@ -705,13 +708,14 @@ export function AppSidebar(props: AppSidebarProps) {
 
   const pinnedIds = useSessionManagementStore((state) => state.pinnedIds);
 
-  const { parentSideChatIndex, hiddenSessionIds, openSideChatPanes, onOpenSideChat, onOpenSideChatAsMain } = props;
+  const { parentSideChatIndex, hiddenSessionIds, hiddenRuns, openSideChatPanes, onOpenSideChat, onOpenSideChatAsMain } = props;
   const parentSideChatKeys = parentSideChatIndex?.keys;
   const [sideChatExpansion, setSideChatExpansion] = React.useState<ReadonlyMap<string, boolean>>(() => new Map());
   const childrenOf = React.useCallback((workspaceId: string, parentId: string) => {
     const children = parentSideChatIndex?.byWorkspace.get(workspaceId)?.childrenOf(parentId) ?? [];
-    return hiddenSessionIds?.size ? children.filter((child) => !hiddenSessionIds.has(child.id)) : children;
-  }, [hiddenSessionIds, parentSideChatIndex]);
+    const runs = hiddenRuns?.get(workspaceId);
+    return hiddenSessionIds?.size || runs?.size ? children.filter(child => !hiddenSessionIds?.has(child.id) && !runs?.has(child.id)) : children;
+  }, [hiddenRuns, hiddenSessionIds, parentSideChatIndex]);
   const selectedChildOf = (workspaceId: string, parentId: string) => props.selectedWorkspaceId === workspaceId
     ? childrenOf(workspaceId, parentId).find(child => child.id === props.selectedSessionId)?.id : undefined;
   const isExpandedByDefault = (workspaceId: string, parentId: string) =>
@@ -820,6 +824,9 @@ export function AppSidebar(props: AppSidebarProps) {
   const feed = useSessionFeed(props.workspaceSessionGroups, {
     enabled: projects?.active || sidebarView === "feed",
     recent: projects?.active,
+    recentSort: projects?.recent?.sortBy,
+    groupedRuns: props.groupedRuns,
+    hiddenRuns: projects?.active ? hiddenRuns : undefined,
     statusById: props.sessionStatusById,
     selectedSessionId: props.selectedSessionId,
     parentSideChatKeys,
@@ -915,7 +922,7 @@ export function AppSidebar(props: AppSidebarProps) {
               <GlobalPinnedSessions entries={pinnedSessions} />
             ) : null}
             <extensions.SidebarSection />
-            {projects?.active ? <ProjectsList groups={props.workspaceSessionGroups} projects={projects} sideChats={parentSideChatIndex} create={props.onOpenCreateWorkspace} connect={props.onConnectFolder} /> : (
+            {projects?.active ? <ProjectsList key={projects.chatGroups?.scope} groups={props.workspaceSessionGroups} projects={projects} sideChats={parentSideChatIndex} create={props.onOpenCreateWorkspace} connect={props.onConnectFolder} /> : (
             <div className={cn("group/workspaces-header flex h-6 shrink-0 items-center mt-4", SIDEBAR_SECTION_LANE)}>
               <SidebarViewSwitch
                 view={feedView ? "feed" : "workspaces"}
@@ -1033,6 +1040,7 @@ function ProjectsList({ groups, projects, sideChats, create, connect }: {
   connect?: () => void;
 }) {
   const states = useSessionManagementStore(state => state.groupsByWorkspace);
+  const [editor, setEditor] = React.useState<GroupEntry | null>(null);
   const [search, setSearch] = React.useState(false);
   const [query, setQuery] = React.useState("");
   const home = groups.find(group => group.workspace.id === projects.homeId);
@@ -1078,8 +1086,12 @@ function ProjectsList({ groups, projects, sideChats, create, connect }: {
         </SidebarMenuItem>}
       </SidebarMenu>
       {!home && <p role="status" className="px-3 py-1 text-xs text-muted-foreground">{t("projects.missing_home")}</p>}
-      {projects.chatGroups && <ChatGroupsSection key={projects.chatGroups.scope} controls={projects.chatGroups} inventory={groups} states={states} sideChats={sideChats} />}
-      <h2 className={cn(SIDEBAR_SECTION_LABEL, "mt-4 flex h-6 items-center ps-3")}><span>{t("projects.recent")}</span></h2>
+      {projects.chatGroups && <ChatGroupsSection controls={projects.chatGroups} inventory={groups} states={states} sideChats={sideChats}
+        editor={editor} setEditor={setEditor} />}
+      <div className="mt-4 flex h-6 items-center justify-between pe-2 ps-3">
+        <h2 className={SIDEBAR_SECTION_LABEL}>{t("projects.recent")}</h2>
+        {projects.recent && projects.chatGroups && <RecentChatMenu options={projects.recent} create={() => setEditor(newChatGroup())} />}
+      </div>
       <SidebarMenuSub className="pb-0.5 empty:hidden">
         {groups.map(({ workspace }) => <React.Fragment key={workspace.id}>
           <NewSessionDraftRow workspaceId={workspace.id} />
@@ -1176,6 +1188,7 @@ function SidebarViewSwitch({ view, onChange }: { view: SidebarView; onChange: (v
 }
 
 const FEED_SECTION_LABEL: Record<Exclude<FeedSection, "all">, () => string> = {
+  scheduled: () => t("recent.scheduled"),
   today: () => t("workspace_list.feed_today"),
   yesterday: () => t("workspace_list.feed_yesterday"),
   earlier: () => t("workspace_list.feed_earlier"),
@@ -1193,6 +1206,40 @@ const FEED_SORT_BY_LABEL: Record<FeedSortBy, () => string> = {
   activity: () => t("workspace_list.feed_sort_activity"),
   created: () => t("workspace_list.feed_sort_created"),
 };
+
+function RecentChatMenu({ options, create }: { options: NonNullable<ChatProjects["recent"]>; create: () => void }) {
+  const choice = <T extends string,>(label: string, value: T, labels: Record<T, string>, change: (next: T) => void) => (
+    <DropdownMenuSub>
+      <DropdownMenuSubTrigger>
+        <span className="flex-1">{label}</span>
+        <span className="text-muted-foreground">{labels[value]}</span>
+      </DropdownMenuSubTrigger>
+      <DropdownMenuSubContent className={cn(COMPACT_MENU_CONTENT_CLASS, "min-w-36")}>
+        <DropdownMenuRadioGroup value={value} onValueChange={change} aria-label={label}>
+          {Object.entries<string>(labels).map(([key, text]) => (
+            <DropdownMenuRadioItem key={key} value={key} closeOnClick className="rounded-lg py-1.5 text-[13px] font-normal">
+              {text}
+            </DropdownMenuRadioItem>
+          ))}
+        </DropdownMenuRadioGroup>
+      </DropdownMenuSubContent>
+    </DropdownMenuSub>
+  );
+  return <DropdownMenu>
+    <DropdownMenuTrigger render={<button type="button" className={SIDEBAR_HEADER_ICON_BUTTON} data-recent-chat-options
+      aria-label={t("recent.options")} title={t("recent.options")}><ListFilter className="size-3.5" /></button>} />
+    <DropdownMenuContent align="start" sideOffset={4} className={cn(COMPACT_MENU_CONTENT_CLASS, "min-w-52 w-max")}>
+      {choice(t("recent.scheduled"), options.scheduled, {
+        shown: t("recent.shown"), grouped: t("recent.grouped"), hidden: t("recent.hidden"),
+      }, scheduled => options.update({ scheduled }))}
+      {choice(t("workspace_list.feed_sort_by"), options.sortBy, {
+        name: t("recent.name"), created: t("recent.created"), activity: t("recent.activity"),
+      }, sortBy => options.update({ sortBy }))}
+      <DropdownMenuSeparator />
+      <DropdownMenuItem onClick={create}>{t("chat_groups.new")}</DropdownMenuItem>
+    </DropdownMenuContent>
+  </DropdownMenu>;
+}
 
 function FeedOrderMenu() {
   const groupBy = useSessionManagementStore((state) => state.feedGroupBy);
@@ -1267,8 +1314,11 @@ function FeedOrderMenu() {
   );
 }
 
-function useSessionFeed(groups: WorkspaceSessionGroup[], { enabled, recent, statusById, selectedSessionId, parentSideChatKeys, sideChatErrorParentIds }: {
+function useSessionFeed(groups: WorkspaceSessionGroup[], { enabled, recent, recentSort, groupedRuns, hiddenRuns, statusById, selectedSessionId, parentSideChatKeys, sideChatErrorParentIds }: {
   recent?: boolean;
+  recentSort?: RecentChatOptions["sortBy"];
+  groupedRuns?: ReadonlyMap<string, ReadonlySet<string>>;
+  hiddenRuns?: ReadonlyMap<string, ReadonlySet<string>>;
   sideChatErrorParentIds?: ReadonlySet<string>;
   parentSideChatKeys?: ReadonlySet<string>;
   enabled: boolean;
@@ -1290,7 +1340,9 @@ function useSessionFeed(groups: WorkspaceSessionGroup[], { enabled, recent, stat
     feedFolders: recent ? [] : feedFolders,
     groupsByWorkspace,
     groupBy: recent ? "none" : groupBy,
-    sortBy: recent ? "activity" : sortBy,
+    sortBy: recent ? recentSort ?? "activity" : sortBy,
+    groupedRuns,
+    hiddenRuns,
     pinnedIds: new Set(pinnedIdList),
     attachedSideChatKeys,
     parentSideChatKeys,
@@ -1301,7 +1353,7 @@ function useSessionFeed(groups: WorkspaceSessionGroup[], { enabled, recent, stat
     placementById: recent ? {} : placementById,
     statusById,
     now,
-  }), [attachedSideChatKeys, enabled, recent, feedFolders, groupBy, groups, groupsByWorkspace, now, parentSideChatKeys, pinnedIdList, placementById, selectedSessionId, sideChatErrorParentIds, sortBy, statusById, unreadIdList, workedAtById]);
+  }), [attachedSideChatKeys, enabled, recent, recentSort, groupedRuns, hiddenRuns, feedFolders, groupBy, groups, groupsByWorkspace, now, parentSideChatKeys, pinnedIdList, placementById, selectedSessionId, sideChatErrorParentIds, sortBy, statusById, unreadIdList, workedAtById]);
 }
 
 function useFeedSubtitle() {
@@ -1365,6 +1417,17 @@ function SessionFeedList({ feed }: { feed: SessionFeed }) {
             workspaceName={workspaceLabel(row.parent.group.workspace)} connectToNext={row.connectToNext} />
         )}
       </VirtualFeedRows>
+    );
+    if (key === "scheduled") return (
+      <SidebarGroup key={key} data-sidebar-feed-section={key} className="pb-0 pt-2">
+        <Collapsible defaultOpen className="group/scheduled">
+          <CollapsibleTrigger className={cn(SIDEBAR_SECTION_LABEL, "flex h-6 items-center gap-1 ps-3 hover:text-foreground")}>
+            {label}
+            <ChevronRight className="size-3.5 transition-transform group-data-open/scheduled:rotate-90" />
+          </CollapsibleTrigger>
+          <CollapsibleContent><SidebarMenu><SidebarMenuItem>{list}</SidebarMenuItem></SidebarMenu></CollapsibleContent>
+        </Collapsible>
+      </SidebarGroup>
     );
     return (
       <SidebarGroup key={key} data-sidebar-feed-section={key} className={projects ? "py-0" : "pb-0 pt-2"}>
