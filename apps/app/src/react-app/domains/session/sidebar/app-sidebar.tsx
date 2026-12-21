@@ -2500,7 +2500,8 @@ function SideChatDisclosureButton({ sessionId, count, expanded, feed, compact, o
       variant="ghost"
       size="icon"
       className={cn(
-        "absolute z-10 size-6 rounded hover:bg-sidebar-accent [position-anchor:--side-chat] supports-[anchor-scope:--side-chat]:end-[anchor(end)]",
+        "absolute z-10 size-6 rounded-full transition-colors [position-anchor:--side-chat] supports-[anchor-scope:--side-chat]:end-[anchor(end)]",
+        "before:pointer-events-none before:absolute before:size-4.5 before:rounded-full before:transition-colors before:duration-150 before:ease-out hover:before:bg-sidebar-foreground/5 motion-reduce:before:transition-none",
         feed && !compact ? "top-1" : "top-1/2 -translate-y-1/2",
         compact ? "end-[60px]" : feed ? "end-3" : "end-[calc(var(--session-metadata-width)+1.125rem)]",
       )}

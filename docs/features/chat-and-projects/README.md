@@ -35,6 +35,8 @@ The [main chat and its side chat](recent-selected.png) share the same full-width
 
 | Recent chats | Before | After |
 | --- | --- | --- |
+| Hover over the arrow | ![Square hover](arrow-before.png) | ![Small circular hover](arrow.png) |
+| Latest side chat selected | ![Inset selection below older chats](recent-selected-before.png) | ![Full-width selection at the top](recent-selected.png) |
 | Working | ![Crowded indicators](working-before.png) | ![Main and side chat indicators](working.png) |
 | Shortcuts | ![Bare numbers beside titles](shortcuts-before.png) | ![Aligned shortcuts with activity visible](shortcuts.png) |
 
