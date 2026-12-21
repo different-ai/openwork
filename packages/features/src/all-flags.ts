@@ -60,6 +60,7 @@ export { default as toolActivityHistory } from "@openwork/features/flags/tool-ac
 export { default as toolInputSearch } from "@openwork/features/flags/tool-input-search"
 export { default as unifiedFileActions } from "@openwork/features/flags/unified-file-actions"
 export { default as vertexAiScope } from "@openwork/features/flags/vertex-ai-scope"
+export { default as windowsLocalSandbox } from "@openwork/features/flags/windows-local-sandbox"
 export { default as workbotAdminPane } from "@openwork/features/flags/workbot-admin-pane"
 export { default as workbotConfiguredEntry } from "@openwork/features/flags/workbot-configured-entry"
 export { default as workbotDifferently } from "@openwork/features/flags/workbot-differently"

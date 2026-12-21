@@ -490,7 +490,8 @@ class ManagedDesktopPolicy {
       : inFlight ? "checking" : this.sandboxVerification;
     return this.settingsResponse(local, applied, {
       ...this.sandboxAuthority(), scope: "unverified",
-      enabled: this.sandboxVerification === "verified" && !this.sandboxRulesRestrictive,
+      enabled: this.sandboxVerification === "verified" && !this.sandboxRulesRestrictive
+        && (process.platform !== "win32" || this.sandboxFresh?.access.enabled === true),
     }, verification);
   }
   cachedLocalSandboxAllowed(): boolean {
@@ -531,7 +532,9 @@ class ManagedDesktopPolicy {
         scope = `signed-out:${await this.signedOutDenOrigin()}`;
         this.identityChanged(generation);
       }
-      const access = { ...this.sandboxAuthority(), enabled: !this.sandboxRulesRestrictive, scope };
+      const available = process.platform !== "win32" || (process.arch === "x64" && await this.organizationFeatureEnabled("windowsLocalSandbox"));
+      this.identityChanged(generation);
+      const access = { ...this.sandboxAuthority(), enabled: available && !this.sandboxRulesRestrictive, scope };
       this.sandboxVerification = "verified";
       this.sandboxRetryDelayMs = 0;
       this.sandboxRetryAt = 0;
@@ -736,7 +739,7 @@ class ManagedDesktopPolicy {
     return Boolean(flag && await flag.ready && flag.generation === this.generation);
   }
 
-  private async organizationFeatureEnabled(key: "privateValues" | "officeVisualReview" | "mediaUnderstanding"): Promise<boolean> {
+  private async organizationFeatureEnabled(key: "privateValues" | "officeVisualReview" | "mediaUnderstanding" | "windowsLocalSandbox"): Promise<boolean> {
     const session = this.session;
     const generation = this.generation;
     if (!session) return false;

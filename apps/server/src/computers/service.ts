@@ -8,6 +8,7 @@ import { bindingApprovalId, computerBindings, type ComputerBinding } from "./bin
 import { computersConnecting, computersUnavailable, type createComputersDen } from "./den.js";
 import { computerExecutor } from "./executors/index.js";
 import { translateComputerInput } from "./input.js";
+import { sandboxWorkspace } from "../sandbox-paths.js";
 import { COMPUTER_INTERACTION_THROTTLE_MS } from "./interactions.js";
 import { computerBindingChanged, computerCannotTakeWork, computerUnreachable } from "./messages.js";
 import { computerPermissionRequests } from "./permissions.js";
@@ -128,9 +129,10 @@ export function createComputerService(config: ServerConfig, den: ComputerDen, ex
       }
       if (computerId === LOCAL_SANDBOX_ID) {
         if (!local?.sandbox) return { selected: false, message: localSandboxUnavailable };
-        const shares = computerSandboxScopeSchema.safeParse({ surface: "sandbox", folders: [directory], writableFolders: config.readOnly ? [] : [directory] });
+        const folder = sandboxWorkspace(directory);
+        const shares = computerSandboxScopeSchema.safeParse({ surface: "sandbox", folders: [folder], writableFolders: config.readOnly ? [] : [folder] });
         if (!shares.success) return { selected: false, message: "The local sandbox can't open this project folder." };
-        return bind(directory, rootId, { id: LOCAL_SANDBOX_ID, label: localSandboxLabel, folder: directory, provider: LOCAL_SANDBOX_PROVIDER, shares: shares.data }, `This chat now runs on ${localSandboxLabel}.`);
+        return bind(directory, rootId, { id: LOCAL_SANDBOX_ID, label: localSandboxLabel, folder, provider: LOCAL_SANDBOX_PROVIDER, shares: shares.data }, `This chat now runs on ${localSandboxLabel}.`);
       }
       const computer = computers.find(computer => computer.id === computerId);
       return computer ? bindListed(directory, rootId, computer) : { selected: false, message: "That computer is no longer available to you." };

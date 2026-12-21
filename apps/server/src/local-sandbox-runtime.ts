@@ -7,6 +7,7 @@ import type { ServerConfig } from "./types.js";
 import { managedDesktopPolicy } from "./managed-desktop-policy.js";
 import { runtimeDbPath } from "./runtime-db.js";
 import { sandboxResources } from "./sandbox-resources.js";
+import { sandboxWorkspace } from "./sandbox-paths.js";
 import { isEngineGlobalRuntimeConfigId, onRuntimeOpencodeConfigWrite, readGlobalRuntimeOpencodeConfig, runtimeExternalDirectory } from "./runtime-opencode-config-store.js";
 import { protectedMountPaths, resolveSandboxMounts, SandboxFolderError, sandboxMountFingerprint, sandboxMountFingerprintForWrite, sandboxMountGrants } from "./sandbox-mounts.js";
 import { createSandboxToolHost, SANDBOX_TOOL_NAMES, sandboxToolSchemas, type SandboxToolCall } from "./sandbox-tool-host.js";
@@ -169,7 +170,7 @@ export function createLocalSandboxRuntime(config: ServerConfig, deps: LocalSandb
       if (mode === "off" && reason !== "tool") { await bounded("stop", stop(directory)); return; }
       if (!authority.enabled) { await bounded("stop", stop(directory)); throw disabled(); }
       if (!deps.provider && !platformChecked) {
-        await bounded("platform", checkSandboxPlatform());
+        await bounded("platform", checkSandboxPlatform("local"));
         platformChecked = true;
       }
       const epoch = mountEpoch(directory);
@@ -211,7 +212,10 @@ export function createLocalSandboxRuntime(config: ServerConfig, deps: LocalSandb
         }
       }
       const current = publish();
-      current.folders = mounts.map(mount => ({ path: mount.guestPath, kind: mount.guestPath === directory ? "workspace" : "folder", access: mount.access }));
+      current.folders = mounts.map(mount => ({
+        path: process.platform === "win32" ? mount.hostPath : mount.guestPath,
+        kind: mount.guestPath === sandboxWorkspace(directory) ? "workspace" : "folder", access: mount.access,
+      }));
       readDurations ??= sandboxPreparationDurations.get(config, durationsKey).catch(() => undefined);
       durations = await bounded("durationsRead", readDurations) ?? durations;
       readDurations = Promise.resolve(undefined);
@@ -401,7 +405,7 @@ export function createLocalSandboxRuntime(config: ServerConfig, deps: LocalSandb
       if (call?.signal?.aborted) throw new Error("The sandbox command was canceled. Nothing ran.");
       clearTimeout(timer);
       dispatched = true;
-      const host = createSandboxToolHost({ provider: entry.provider, acquire: async () => entry.handle, cwd: directory });
+      const host = createSandboxToolHost({ provider: entry.provider, acquire: async () => entry.handle, cwd: sandboxWorkspace(directory) });
       const start = performance.now();
       const result = await host.execute(name, input, call);
       deps.onTiming?.("command", { dispatch: Math.round(performance.now() - start) });

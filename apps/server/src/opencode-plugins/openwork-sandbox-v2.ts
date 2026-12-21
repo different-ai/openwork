@@ -226,6 +226,9 @@ export async function setupSandboxTools(context: SandboxPluginContext, dependenc
   for (const name of ["context", "generate", "compaction"] satisfies ("context" | "generate" | "compaction")[]) {
     inference.push(await context.session.hook(name, async event => {
       const current = await readMode().catch(() => lastKnownMode);
+      if (process.platform === "win32" && name === "context" && current !== "off") {
+        event.system.push({ type: "text", text: "For Linux sandbox tools, use /workspace for the project. Other authorized Windows folders use /mnt/<lowercase drive>/<path>, for example /mnt/d/Reference for D:\\Reference. Only granted folders are mounted." });
+      }
       if (current !== "only") {
         if (name === "context" && current === "off" && computerStatus === "enabled" && event.sessionID) {
           const instruction = await computers?.instruction(event.sessionID);
