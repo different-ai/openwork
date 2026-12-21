@@ -93,7 +93,7 @@ test.each(["list", "feed"])("%s shows a failed chat until the next run", async (
   }
 });
 
-test.each(layouts)("$layout ($os) keeps disclosure trailing and independent from opening the row", async ({ layout, os, width }) => {
+test.each(layouts)("$layout ($os) keeps the side-chat count accessible and expansion independent of navigation", async ({ layout, os, width }) => {
   const { createRoot } = await import("react-dom/client");
   const { SessionMenuItem } = await import("../src/react-app/domains/session/sidebar/app-sidebar");
   const { SidebarContext } = await import("../src/react-app/domains/session/sidebar/app-sidebar-provider");
@@ -131,22 +131,9 @@ test.each(layouts)("$layout ($os) keeps disclosure trailing and independent from
     expect(button.parentElement).toBe(row.parentElement);
     expect(button.parentElement?.classList.contains("relative")).toBe(true);
     expect(button.parentElement?.style.getPropertyValue("--session-metadata-width")).toBe(width);
-    expect(button.classList.contains("absolute")).toBe(true);
-    expect(button.classList.contains(layout === "list"
-      ? "end-[calc(var(--session-metadata-width)+0.625rem+0.5rem)]" : "end-3")).toBe(true);
-    expect(button.className.split(" ")).toEqual(expect.arrayContaining(layout === "list"
-      ? ["top-1/2", "h-5", "-translate-y-1/2", "-translate-x-px", "rtl:translate-x-px"]
-      : ["top-1.5", "h-[18px]"]));
-    expect(button.className.split(" ")).toEqual(expect.arrayContaining([
-      "transition-colors", "duration-150", "ease-out", "motion-reduce:transition-none",
-    ]));
-    const spacer = row.querySelector('span.w-9.shrink-0[aria-hidden="true"]');
-    expect(spacer).not.toBeNull();
-    if (layout === "feed") {
-      expect(spacer?.parentElement?.classList.contains("gap-2")).toBe(true);
-      expect(spacer?.parentElement?.nextElementSibling?.hasAttribute("data-session-feed-subtitle")).toBe(true);
-    }
-    expect(button.firstElementChild?.textContent).toBe("2");
+    expect(button.textContent).toBe("");
+    expect(row.querySelector("[data-session-title-slot]")?.textContent).toBe(session.title);
+    expect(Boolean(row.querySelector("[data-session-feed-subtitle]"))).toBe(layout === "feed");
     expect(button.lastElementChild?.matches("svg.lucide-chevron-right[aria-hidden=true]")).toBe(true);
     expect(button.lastElementChild?.classList.contains("rtl:rotate-180")).toBe(true);
     expect(button.getAttribute("aria-expanded")).toBe("false");
@@ -331,7 +318,8 @@ test.each([
     expect(row.firstElementChild).toBe(busySlot);
     expect(busySlot.className.split(" ")).toEqual(expect.arrayContaining(["size-4", "shrink-0"]));
     expect(badge.textContent).toBe(shortcut);
-    expect(button.firstElementChild?.textContent).toBe("1");
+    expect(button.textContent).toBe("");
+    expect(button.getAttribute("aria-label")).toBe("Show 1 side chat");
     expect(button.parentElement).toBe(row.parentElement);
     expect(button.getAttribute("aria-expanded")).toBe("false");
     expect(leafItem.outerHTML).toBe(leafBaseline);

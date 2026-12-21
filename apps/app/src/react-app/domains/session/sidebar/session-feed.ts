@@ -20,7 +20,7 @@ export type FeedEntry = {
 };
 export type VisibleFeedRow =
   | { key: string; kind: "session"; entry: FeedEntry }
-  | { key: string; kind: "side-chat"; parent: FeedEntry; session: SessionListItem; connectToNext: boolean };
+  | { key: string; kind: "side-chat"; parent: FeedEntry; session: SessionListItem };
 
 export function flattenVisibleFeedRows(
   entries: readonly FeedEntry[],
@@ -32,9 +32,8 @@ export function flattenVisibleFeedRows(
     const children = childrenOf?.(workspaceId, parentId) ?? [];
     return [
       { key: workbenchSessionKey({ workspaceId, sessionId: parentId }), kind: "session", entry },
-      ...children.map((session, index): VisibleFeedRow => ({
+      ...children.map((session): VisibleFeedRow => ({
         key: JSON.stringify([workspaceId, parentId, session.id]), kind: "side-chat", parent: entry, session,
-        connectToNext: index < children.length - 1,
       })),
     ];
   });
