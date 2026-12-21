@@ -11,7 +11,7 @@ const { buildSessionFeed } = await import("../src/react-app/domains/session/side
 const { withSideChatActivity } = await import("../src/react-app/domains/session/sidebar/side-chat-status");
 const { createWorkspaceSessionAttentionSelector, sessionAttentionSidebarStatus } = await import("../src/react-app/domains/session/status/session-attention");
 const { useSessionManagementStore } = await import("../src/react-app/domains/session/sidebar/session-management-store");
-const { closeSideChatPane, hasSideChatDraftContent, sidePaneOpenOptions } = await import("../src/react-app/domains/session/chat/close-side-chat-pane");
+const { closeSideChatPane, hasSideChatDraftContent } = await import("../src/react-app/domains/session/chat/close-side-chat-pane");
 const { newSessionDraftOwnerKey, openNewSessionDraft } = await import("../src/react-app/domains/session/chat/new-session-destination");
 const { beginPendingConversation, usePendingConversationStore } = await import("../src/react-app/domains/session/chat/pending-conversation-store");
 const { useWorkbenchStore, workbenchSessionKey, workbenchSideChatsOf } = await import("../src/react-app/domains/session/chat/workbench-store");
@@ -34,9 +34,9 @@ const inventory = [group("ws", [session("main"), session("side", "main"), sessio
   session("legacy", "main", { openworkSessionLink: { kind: "side", parentID: "main" } }),
   session("agent", "main", { openworkSessionLink: { kind: "sub", parentID: "main" } })]), group("other", [session("side"), session("foreign", "main")])];
 
-function feedFor(flag: boolean, selected: string | null, attached: string[], statuses: Record<string, string> = {}, sideChatActionsEnabled = false) {
+function feedFor(flag: boolean, selected: string | null, attached: string[], statuses: Record<string, string> = {}) {
   return buildSessionFeed(inventory, {
-    pinnedIds: new Set(), sideChatActionsEnabled, attachedSideChatKeys: new Set(attached.map(id => key(id))),
+    pinnedIds: new Set(), attachedSideChatKeys: new Set(attached.map(id => key(id))),
     ...(flag ? { parentSideChatKeys: parentSideChatKeys(inventory, {}) } : {}),
     selectedSessionId: selected, unreadIds: new Set(), workedAtById: {}, placementById: {}, statusById: statuses,
     now: 1, feedFolders: [], groupsByWorkspace: {}, groupBy: "none", sortBy: "created",
@@ -50,6 +50,17 @@ afterEach(() => {
 });
 
 describe("ownership, sidebar and Feed", () => {
+  test("a full-screen side chat can start another sibling even in a large family", async () => {
+    const { sideChatOwner } = await import("../src/react-app/domains/session/chat/side-chat-creation");
+    const chats = [session("main"), ...Array.from({ length: 250 }, (_, i) => session(`side-${i}`, "main"))];
+    const { parentById } = buildParentSideChats(chats);
+    const owner = sideChatOwner({ workspaceId: "ws", sessionId: "side-249" }, parentById);
+    const updated = buildParentSideChats([session("another", owner.sessionId), ...chats]);
+    expect(updated.childrenOf("main")).toHaveLength(251);
+    expect(updated.childrenOf("side-249")).toEqual([]);
+    expect(updated.archiveOrder("main")).toHaveLength(251);
+  });
+
   test("valid unarchived side links are workspace-scoped and independent of pane state", () => {
     const keys = parentSideChatKeys(inventory, {});
     expect([...keys]).toEqual([key("side")]);
@@ -83,14 +94,6 @@ describe("ownership, sidebar and Feed", () => {
     expect(feedFor(true, "main", [])).toEqual([key("main"), key("nested"), key("existing"), key("orphan"), key("legacy"), key("agent"), key("side", "other"), key("foreign", "other")]);
     expect(feedFor(true, "side", [])).not.toContain(key("side"));
     expect(inventory[0]?.sessions.map(item => item.id)).toContain("side");
-  });
-
-  test.each([
-    [false, false], [true, false], [false, true], [true, true],
-  ])("Feed does not conflate side actions (%s) with ownership (%s)", (actions, ownership) => {
-    const rows = feedFor(ownership, "main", ["existing", "side"], {}, actions);
-    expect(rows.includes(key("existing"))).toBe(actions || ownership);
-    expect(rows.includes(key("side"))).toBe(actions && !ownership);
   });
 
   test("return-to-parent eligibility covers detached, legacy, archived-parent and 1-level depth guards", () => {
@@ -261,11 +264,7 @@ test("v2 detach and return preserve the link and unrelated metadata", async () =
 });
 
 describe("closing split panes", () => {
-  test.each([
-    { parentSideChats: true, sideChatActions: false },
-    { parentSideChats: false, sideChatActions: true },
-    { parentSideChats: true, sideChatActions: true },
-  ])("opening a draft never creates a session; close clears the draft with $parentSideChats / $sideChatActions", (flags) => {
+  test("opening a draft never creates a session; closing clears that draft", () => {
     useWorkbenchStore.setState({ tabs: [main], primary: main });
     const navigate = mock(() => {});
     const destination = { workspaceId: "ws", parent: main };
@@ -279,33 +278,32 @@ describe("closing split panes", () => {
     useComposerStateStore.getState().setDraft(owner, "Never sent");
     saveSessionDraft("local", "ws", draft.sessionId, { text: "Never sent", mode: "prompt" });
     expect(hasSideChatDraftContent(draft, "local")).toBe(true);
-    expect(closeSideChatPane(draft, { ...flags, draftScope: "local" })).toBe(true);
+    expect(closeSideChatPane(draft, { parentSideChats: true, draftScope: "local" })).toBe(true);
     expect(getSessionDraft("local", "ws", draft.sessionId)).toBeNull();
     expect(useComposerStateStore.getState().sessions[owner]).toBeUndefined();
     expect(useWorkbenchStore.getState().tabs).toEqual([main]);
     expect(workbenchSideChatsOf(useWorkbenchStore.getState(), main)).toEqual([]);
   });
 
-  test("starting a draft replaces a saved pane, but a dirty or creating draft is retained", () => {
+  test("saved panes and unfinished or creating drafts stay side by side", () => {
     useWorkbenchStore.setState({ tabs: [main, standalone], primary: main });
     const store = useWorkbenchStore.getState();
     store.setSideChat(main, standalone);
     const destination = { workspaceId: "ws", parent: main };
-    const options = sidePaneOpenOptions(true, "local");
-    openNewSessionDraft(destination, () => {}, options);
+    openNewSessionDraft(destination, () => {});
     const draft = useWorkbenchStore.getState().secondary!;
-    expect(workbenchSideChatsOf(useWorkbenchStore.getState(), main)).toEqual([draft]);
+    expect(workbenchSideChatsOf(useWorkbenchStore.getState(), main)).toEqual([standalone, draft]);
     expect(draft.draftDestination).toEqual(destination);
     saveSessionDraft("local", "ws", draft.sessionId, { text: "Unfinished", mode: "prompt" });
-    store.openSideChatForOwner(main, standalone, options);
-    expect(workbenchSideChatsOf(useWorkbenchStore.getState(), main)).toEqual([draft, standalone]);
+    store.openSideChatForOwner(main, standalone);
+    expect(workbenchSideChatsOf(useWorkbenchStore.getState(), main)).toEqual([standalone, draft]);
     expect(getSessionDraft("local", "ws", draft.sessionId)?.text).toBe("Unfinished");
-    closeSideChatPane(draft, { parentSideChats: false, sideChatActions: true, draftScope: "local" });
+    closeSideChatPane(draft, { parentSideChats: true, draftScope: "local" });
     const pending = beginPendingConversation({ scope: "local", destination, submitted: { draft: "Send", attachments: [], mentions: {}, pasteParts: [], revertMessageId: null } });
     const creating = { ...draft, pendingConversationId: pending.id };
-    store.openSideChatForOwner(main, creating, options);
-    store.openSideChatForOwner(main, standalone, options);
-    expect(workbenchSideChatsOf(useWorkbenchStore.getState(), main)).toEqual([creating, standalone]);
+    store.openSideChatForOwner(main, creating);
+    store.openSideChatForOwner(main, standalone);
+    expect(workbenchSideChatsOf(useWorkbenchStore.getState(), main)).toEqual([standalone, creating]);
   });
 
   test("a submitted side chat cannot be discarded mid-creation", () => {
@@ -322,7 +320,7 @@ describe("closing split panes", () => {
     useWorkbenchStore.setState({ primary: main, secondary: standalone, focusedPane: "secondary" });
     const toggleMain = mock(() => {});
     const archiveSide = mock(() => {});
-    toggleWorkbenchArchive({ sideChatActions: true, main: { ...main, sessionId: "other-route" }, toggleMain, archiveSide,
+    toggleWorkbenchArchive({ parentSideChats: true, main: { ...main, sessionId: "other-route" }, toggleMain, archiveSide,
       archivedInWorkspace: () => false });
     expect(toggleMain).not.toHaveBeenCalled();
     expect(archiveSide).not.toHaveBeenCalled();
@@ -372,4 +370,48 @@ test("Undo queues behind detach even when detach fails, but other workspaces pro
 test("a blocked Return to parent remains visible with its reason", () => {
   expect(returnToParentMenuProps({ eligible: false, parentId: "main", parentTitle: "Plan", disabledReason: "parent_archived" }, () => {}))
     .toMatchObject({ returnToParentLabel: "Return to Plan", returnToParentDisabledReason: "Parent chat is archived" });
+});
+
+test("returning from Settings restores the unassigned composer only to its owner", () => {
+  const pending = { workspaceId: "" };
+  const owner = newSessionDraftOwnerKey("person-a/org-a", pending);
+  expect(owner).toBeTruthy();
+  const store = useComposerStateStore.getState();
+  store.setDraft(owner, "Unsent");
+  const read = (scope: string | null, workspaceId = "") =>
+    useComposerStateStore.getState().sessions[newSessionDraftOwnerKey(scope, { workspaceId })]?.draft;
+  expect(read("person-a/org-a")).toBe("Unsent");
+  expect(read("person-b/org-a")).toBeUndefined();
+  expect(read("person-a/org-b")).toBeUndefined();
+  expect(read("local")).toBeUndefined();
+  expect(newSessionDraftOwnerKey(null, pending)).toBe("");
+  expect(read("person-a/org-a", "unassigned")).toBeUndefined();
+  expect(getSessionDraft("person-a/org-a", "", "new")).toBeFalsy();
+  store.clearSession(owner);
+  expect(read("person-a/org-a")).toBeUndefined();
+});
+
+test("assigning the first workspace moves the draft once and refuses to overwrite an existing draft", async () => {
+  const { moveNewSessionDraft } = await import("../src/react-app/domains/session/chat/move-new-session-draft");
+  const { newSessionDraftSlot } = await import("../src/react-app/domains/session/chat/new-session-destination");
+  const { clearSessionDraft } = await import("../src/react-app/domains/session/sync/draft-store");
+  const source = { workspaceId: "" };
+  const target = { workspaceId: "studio" };
+  const scope = "person-a/org-a";
+  const from = newSessionDraftOwnerKey(scope, source);
+  const to = newSessionDraftOwnerKey(scope, target);
+  const store = useComposerStateStore.getState();
+  store.setDraft(from, "First draft");
+  store.setDraft(to, "Already here");
+  const move = () => moveNewSessionDraft(scope, source, target, useComposerStateStore.getState().sessions[from]!);
+  expect(move).toThrow("Destination already has a draft");
+  expect(useComposerStateStore.getState().sessions[from]?.draft).toBe("First draft");
+  expect(useComposerStateStore.getState().sessions[to]?.draft).toBe("Already here");
+  store.clearSession(to);
+  move();
+  expect(useComposerStateStore.getState().sessions[from]).toBeUndefined();
+  expect(useComposerStateStore.getState().sessions[to]?.draft).toBe("First draft");
+  expect(getSessionDraft(scope, target.workspaceId, newSessionDraftSlot(target))?.text).toBe("First draft");
+  store.clearSession(to);
+  clearSessionDraft(scope, target.workspaceId, newSessionDraftSlot(target));
 });

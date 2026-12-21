@@ -1,5 +1,6 @@
 "use client";
 
+import { openDashboardUrl } from "../../_lib/dashboard-host";
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -112,7 +113,7 @@ function GithubInstallCompletionRedirect({ installationId, state }: { installati
     }
 
     const nextUrl = getGithubIntegrationAccountRoute(orgSlug, completionQuery.data.connectorAccount.id);
-    window.location.replace(nextUrl);
+    openDashboardUrl(nextUrl, true);
   }, [completionQuery.data, orgSlug, queryClient]);
 
   return (
@@ -666,7 +667,7 @@ function GithubConnectedAccountSelectionPhase({ connectorAccountId }: { connecto
       repositoryFullName: selectedRepo.fullName,
       repositoryId,
     });
-    window.location.assign(getGithubIntegrationSetupRoute(orgSlug, result.connectorInstanceId));
+    openDashboardUrl(getGithubIntegrationSetupRoute(orgSlug, result.connectorInstanceId));
   }
 
   const accessLabel = connection?.account.repositorySelection === "selected"

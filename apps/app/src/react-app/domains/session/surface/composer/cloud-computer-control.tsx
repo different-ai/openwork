@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import type { DenClient } from "@/app/lib/den";
 import type { PickerComputer } from "@openwork/types/computer-picker";
@@ -10,7 +10,12 @@ import { ComputerSetupDialog } from "./computer-setup-dialog";
 
 export type CloudDirectoryClient = Pick<DenClient, "listCloudChatComputers"> & Partial<Pick<DenClient, "listRemoteDevices" | "listMemberSessions">>;
 
-const steps = "On the computer you want to use, open OpenWork → Settings → Devices. Turn on Computer sharing, add a folder and allow Cloud chats. Workbot access is separate.";
+const steps = "On the computer you want to use, open OpenWork → Settings → Devices. Turn on Computer sharing and allow Cloud chats. Sharing folders is optional.";
+const CloudSandboxDialog = lazy(() => import("@/react-app/shell/cloud-sandbox-dialog"));
+
+function supportsRegistration(client: CloudDirectoryClient): client is DenClient {
+  return "registerRemoteDevice" in client && "setComputerAccess" in client && "listComputers" in client;
+}
 
 export function CloudComputerControl(props: {
   client: CloudDirectoryClient;
@@ -39,9 +44,9 @@ export function CloudComputerControl(props: {
     retry: false, gcTime: 0,
   });
   const computers = props.computers.map((computer): PickerComputer => ({
-    id: computer.id, name: computer.label, kind: computer.kind === "local_sandbox" ? "cloud_sandbox" : "desktop",
-    provider: computer.kind === "local_sandbox" ? "other" : "openwork_desktop", platform: null, host: null,
-    lastActiveAt: null, lastInteractedAt: null, online: computer.online, selectable: computer.online,
+    id: computer.id, name: computer.label, kind: computer.kind === "local_sandbox" || computer.kind === "cloud_sandbox" ? "cloud_sandbox" : "desktop",
+    provider: computer.kind === "local_sandbox" || computer.kind === "cloud_sandbox" ? "other" : "openwork_desktop", platform: null, host: null,
+    lastActiveAt: null, lastInteractedAt: null, online: computer.online && !computer.startsWhenNeeded, selectable: computer.online,
     unavailableCode: computer.online ? null : "offline", unavailableReason: null,
   }));
   const sessions = useQuery({
@@ -58,7 +63,8 @@ export function CloudComputerControl(props: {
     unavailableCode: !target.online ? "offline" : target.effectiveAccess === "off" ? "source_not_allowed" : null,
     unavailableReason: null,
   }));
-  const seen = new Set(computers.map(row => row.id));
+  const [register, setRegister] = useState(false);
+  const seen = new Set(computers.flatMap(row => [row.id, row.id.match(/^sandbox_[a-f0-9]{64}_(rdv_[0-9a-z]{26})$/)?.[1]]));
   const inventory = devices.isError || props.error || props.loading ? [] : devices.data ?? [];
   const inventoryRows = inventory.flatMap((device): PickerComputer[] => {
     const { id } = device;
@@ -102,8 +108,12 @@ export function CloudComputerControl(props: {
       onAddComputer={() => setSetup(true)} pending={props.pending} loading={props.loading} error={props.error}
       lockedReason={props.lockedReason} onRetry={props.refresh} onOpenChange={open => { setMenuOpen(open); if (open) props.refresh(); }} />
     <ComputerSetupDialog open={setup} onOpenChange={setSetup} setupInstructions={steps}
+      onRegisterSandbox={supportsRegistration(props.client) ? () => { setSetup(false); setRegister(true); } : undefined}
       target={{ computers: rows, selectedId: props.selectedId, lockedReason: null, lockedCode: null, sandboxMode: null,
         refresh }}
       onOpenSandboxSettings={openDevices} onOpenDevicesSettings={isElectronRuntime() ? openDevices : undefined} />
+    {register && supportsRegistration(props.client) ? <Suspense fallback={null}>
+      <CloudSandboxDialog key={props.scope} client={props.client} org={props.org} onClose={() => { setRegister(false); refresh(); }} />
+    </Suspense> : null}
   </>;
 }

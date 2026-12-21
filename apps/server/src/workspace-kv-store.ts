@@ -295,6 +295,14 @@ export function createWorkspaceKvStore<T>(options: WorkspaceKvStoreOptions<T>) {
   };
 }
 
+export async function closeWorkspaceKvStoreForTests(config: ServerConfig): Promise<void> {
+  const path = runtimeDbPath(config);
+  const connection = dbByPath.get(path);
+  tableDbByPath.delete(path);
+  dbByPath.delete(path);
+  if (connection) (await connection).close();
+}
+
 export function workspaceKvStoreCacheStatsForTests(path: string): { connectionEntries: number; tableEntries: number } {
   return {
     connectionEntries: dbByPath.has(path) ? 1 : 0,

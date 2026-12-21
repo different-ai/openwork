@@ -21,6 +21,7 @@ import { isDesktopRuntime } from "@/app/lib/runtime-env"
 import {
   automationCreationPlacement,
   useAutomationDeploymentEnabled,
+  useAutomationSimpleReview,
   useDesktopAutomationsEnabled,
 } from "@/react-app/domains/automations/automation-availability"
 import {
@@ -133,14 +134,7 @@ export function OpenWorkAutomationProposalTool({ part }: { part: DynamicToolUIPa
   const token = settings.authToken?.trim() ?? ""
   const organizationId = settings.activeOrgId?.trim() ?? ""
   const signedIn = denAuth.isSignedIn && Boolean(token) && Boolean(organizationId)
-  const featuresQuery = useQuery({
-    queryKey: ["den", "org-features", organizationId || null],
-    queryFn: () => createDenClient({ baseUrl: settings.baseUrl, token }).getOrgFeatures(organizationId),
-    enabled: signedIn && automationsEnabled && Boolean(proposal),
-    staleTime: 30_000,
-    retry: false,
-  })
-  const simplerReview = signedIn && automationsEnabled && !featuresQuery.isError && featuresQuery.data?.automationSimpleReview === true
+  const simplerReview = useAutomationSimpleReview(signedIn && automationsEnabled && Boolean(proposal))
   const targetsQuery = useQuery({
     queryKey: ["den", "automations", organizationId, "execution-targets"],
     queryFn: () => createDenClient({ baseUrl: settings.baseUrl, token }).listAutomationRunners(organizationId),

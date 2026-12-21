@@ -706,6 +706,8 @@ export default {
   "status.providers_connected_one": "{count} proveïdor connectat",
   "status.providers_connected_other": "{count} proveïdors connectat",
   "status.ready_for_tasks": "Preparat per a noves tasques",
+  "status.organization_setting": "Configuració de l’organització",
+  "status.organization_settings": "Configuració de l’organització",
   "status.settings": "Configuració",
   "system.reload_body_agents": "OpenCode carrega agents a l'inici. Torna a carregar el motor per posar agents actualitzats disponibles.",
   "system.reload_body_commands": "OpenCode carrega ordres a l'inici. Torna a carregar el motor per fer que les ordres actualitzades estiguin disponibles.",

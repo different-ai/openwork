@@ -101,6 +101,13 @@ async function mount(options: { archived?: boolean; busy?: boolean; v1?: boolean
   }) };
 }
 
+test.each([true, false])("session.tree is registered and reports linking support (v1: %s)", async (v1) => {
+  const fixture = await mount({ v1 });
+  expect(await fixture.query("session.tree", { sessionId: "ses_target" })).toMatchObject({
+    ok: true, result: { ok: true, workspaceId: "two", sessions: [], canStartLinked: !v1 },
+  });
+});
+
 test("nonselected v2 workspace routes to its native engine and normalizes the default effort", async () => {
   const fixture = await mount();
   expect(await fixture.run({ variant: null })).toMatchObject({ ok: true, result: { ok: true, workspaceId: "two", model: { providerId: "rebind", modelId: "model-b", variant: null } } });

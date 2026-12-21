@@ -1,5 +1,6 @@
 "use client";
 
+import { dashboardLocation, replaceDashboardLocation } from "../../_lib/dashboard-host";
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Laptop, Compass, Layers, MessageCircle, ScrollText, ShieldCheck, SquareTerminal } from "lucide-react";
@@ -40,15 +41,15 @@ export function EveryoneScreen({ initialTab }: { initialTab: EveryoneTab | null 
   const [chosenTab, setChosenTab] = useState<EveryoneTab | null>(initialTab);
   useEffect(() => {
     if (!workbotSettingsHref || (initialTab !== "workbot" && chosenTab !== "workbot")) return;
-    const { searchParams, hash } = new URL(window.location.href);
+    const { searchParams, hash } = new URL(dashboardLocation().href);
     const tabs = searchParams.getAll("tab");
     if (tabs.length === 1 && tabs[0] === "workbot") router.replace(`${workbotSettingsHref}${hash}`);
   }, [chosenTab, initialTab, router, workbotSettingsHref]);
   const chooseTab = (tab: EveryoneTab) => {
     setChosenTab(tab);
-    const url = new URL(window.location.href);
+    const url = new URL(dashboardLocation().href);
     url.searchParams.set("tab", tab);
-    window.history.replaceState(null, "", url);
+    replaceDashboardLocation(url);
   };
   const activeTab: EveryoneTab = chosenTab === "agents" && showAgents ? "agents"
     : chosenTab === "browser" && showBrowser ? "browser"

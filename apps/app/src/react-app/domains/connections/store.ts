@@ -48,6 +48,8 @@ import type {
 } from "../../../app/types";
 import { isDesktopRuntime, normalizeDirectoryPath, safeStringify } from "../../../app/utils";
 import { conflictsWithOpenworkConnect } from "./mcp-connection-boundary";
+import { isOpencodeV2Client } from "../../../app/lib/opencode-v2-adapter";
+import { logoutV2Mcp } from "./chat-engine-mcp-auth";
 import { readChatEngineMcpStatus } from "./chat-engine-mcp-status";
 
 import type { OpenworkServerStore } from "./openwork-server-store";
@@ -113,6 +115,7 @@ export type McpConnectResult =
 export function createConnectionsStore(options: {
   checkDesktopAppRestriction: DesktopAppRestrictionChecker;
   client: () => Client | null;
+  chatClient?: () => Client | null;
   setClient: (value: Client | null) => void;
   projectDir: () => string;
   selectedWorkspaceId: () => string;
@@ -453,7 +456,7 @@ export function createConnectionsStore(options: {
     refreshToken: McpStatusRefreshToken,
   ) {
     if (disposed || snapshot.mcpAuthModalOpen || snapshot.mcpConnectingName) return;
-    const activeClient = options.client();
+    const activeClient = options.chatClient?.() ?? options.client();
     const projectDir = options.projectDir().trim();
     if (!activeClient || !projectDir) return;
     const attempted = await attemptSilentMcpReauth({
@@ -1087,8 +1090,9 @@ export function createConnectionsStore(options: {
     mutateState((current) => ({
       ...current,
       mcpAuthEntry:
-        matchingQuickConnect ?? {
+        matchingQuickConnect ? { ...matchingQuickConnect, serverName: entry.name } : {
           name: entry.name,
+          serverName: entry.name,
           description: "",
           type: "remote",
           url: entry.config.url,
@@ -1138,7 +1142,11 @@ export function createConnectionsStore(options: {
     setStateField("mcpStatus", null);
 
     try {
-      if (canUseOpenworkServer && openworkClient && openworkWorkspaceId) {
+      const chatClient = options.chatClient?.();
+      const entry = state.mcpServers.find(server => server.name === safeName);
+      if (chatClient && isOpencodeV2Client(chatClient) && entry && !entry.managedOAuth) {
+        await logoutV2Mcp(chatClient, safeName);
+      } else if (canUseOpenworkServer && openworkClient && openworkWorkspaceId) {
         await openworkClient.logoutMcpAuth(openworkWorkspaceId, safeName);
       } else {
         if (!activeClient || !resolvedProjectDir) {

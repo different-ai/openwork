@@ -8,6 +8,8 @@ import { usePendingComputerStore } from "../surface/composer/pending-computer-st
 import { useWorkbenchStore, workbenchSideChatsOf } from "./workbench-store";
 import type { ResolvedWorkspaceEndpoint } from "@/app/lib/workspace-endpoint";
 import { composerAutoSendScopeKey, type ComposerAutoSendPayload } from "../surface/composer-auto-send";
+import { attemptFirstSubmit, blockFirstSubmit } from "@/app/lib/analytics";
+import { firstSubmitErrorReason } from "../sync/first-submit-error";
 
 export type PendingConversation = {
   id: string;
@@ -15,10 +17,12 @@ export type PendingConversation = {
   destination: NewSessionDestination;
   submitted: ComposerSessionState;
   computerDraftKey: string;
+  bindingRevision?: string;
   phase: "creating" | "creation-failed" | "sandbox-deferred" | "persisted";
   error: unknown;
   sandboxNote?: string;
   sessionId?: string;
+  unpublishedSessionId?: string;
   session?: Session;
   groupAssigned: boolean;
 };
@@ -31,6 +35,7 @@ export function pendingConversationAutoSendPayload(entry: PendingConversation, e
   return {
     scopeKey: composerAutoSendScopeKey({ draftScope: entry.scope, workspaceId: endpoint.workspaceId, opencodeBaseUrl: endpoint.opencodeBaseUrl, sessionId }),
     composer: entry.submitted,
+    ...(entry.bindingRevision ? { bindingRevision: entry.bindingRevision } : {}),
   };
 }
 
@@ -48,8 +53,12 @@ export function bindPendingConversationWorkspace(id: string, workspaceId: string
 export function withPendingSessionPublication(lists: Record<string, Session[]>, conversations: Record<string, PendingConversation>, scope: string | null) {
   const next = { ...lists };
   for (const entry of Object.values(conversations)) {
-    if (entry.scope !== scope || !entry.session) continue;
+    if (entry.scope !== scope) continue;
     const workspaceId = entry.destination.workspaceId;
+    if (entry.unpublishedSessionId && next[workspaceId]) {
+      next[workspaceId] = next[workspaceId].filter(session => session.id !== entry.unpublishedSessionId);
+    }
+    if (!entry.session) continue;
     if (!next[workspaceId]?.some((session) => session.id === entry.sessionId)) next[workspaceId] = [entry.session, ...(next[workspaceId] ?? [])];
   }
   return next;
@@ -106,7 +115,7 @@ export function createPendingConversation<T extends { session: Session }>(
   id: string,
   create: () => Promise<T>,
   publish: (created: T) => void,
-  applyComputer?: (created: T, draftKey: string) => Promise<void>,
+  applyComputer?: (created: T, draftKey: string, retry: boolean) => Promise<void | string>,
 ) {
   const once = createDraftFirstSend<T>();
   const run = () => {
@@ -114,14 +123,19 @@ export function createPendingConversation<T extends { session: Session }>(
     if (!current || current.phase === "persisted") return Promise.resolve();
     update(id, { phase: "creating", error: null, sandboxNote: undefined });
     return once.run(id, create, (created) => publishDraftFirstSend(() => {
-      update(id, { phase: "persisted", sessionId: created.session.id, session: created.session, error: null });
+      update(id, { phase: "persisted", unpublishedSessionId: undefined, sessionId: created.session.id, session: created.session, error: null });
       publish(created);
       retries.delete(id);
-    }, applyComputer && (() => applyComputer(created, current.computerDraftKey)))).catch((error: unknown) => {
+    }, applyComputer && (async () => {
+      update(id, { unpublishedSessionId: created.session.id });
+      const bindingRevision = await applyComputer(created, current.computerDraftKey, current.unpublishedSessionId === created.session.id);
+      if (bindingRevision) update(id, { bindingRevision });
+    }))).catch((error: unknown) => {
       if (usePendingConversationStore.getState().conversations[id]?.sessionId) {
         update(id, { error });
         return;
       }
+      blockFirstSubmit(firstSubmitErrorReason(error));
       if (!(error instanceof FirstSendComputerError)) {
         const disposition = sandboxSendDisposition(error);
         if (disposition.kind === "deferred") {
@@ -151,6 +165,7 @@ export function discardPendingSideChat(id: string) {
 }
 
 export function retryPendingConversation(id: string, submitted?: ComposerSessionState) {
+  if (!submitted && retries.has(id)) attemptFirstSubmit();
   if (submitted) update(id, { submitted: snapshotComposerSessionState(submitted) });
   return retries.get(id)?.() ?? Promise.resolve();
 }

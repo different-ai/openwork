@@ -68,11 +68,6 @@ const privateValues: PrivateValueSettings = {
   remembered: values === "some" ? [
     { id: "deploy-token", label: "$DEPLOY_TOKEN · run node", command: "op read op://Private/Deploy/token", at: Date.UTC(2026, 0, 4, 9, 30), blocked: false },
   ] : [],
-  terminal: values === "some" || values === "org" ? {
-    kept: true, setBy: "Everyone",
-    programs: [{ id: "program:bw", program: "bw", removable: false }, { id: "program:cat", program: "cat", general: true, removable: true }],
-    commands: [{ id: "command:node", command: "node print-token.mjs", removable: false }],
-  } : layers ? { kept: true, setBy: "Everyone at Acme", programs: [{ id: "program:op", program: "op", removable: false }], commands: [] } : { kept: false, programs: [], commands: [] },
   kept: values === "some" ? [
     { id: "code", sessionId: "chat-1", site: "https://bank.example.com", label: "Sign-in code" },
     { id: "key", sessionId: "chat-1", program: "bw", label: "Bitwarden session key" },
@@ -151,7 +146,6 @@ async function invoke(command: string, ...args: unknown[]) {
     case "computerRemovePrivateValue":
       if (args[0] === "always" || args[0] === "grant") privateValues.always = privateValues.always.filter((entry) => entry.id !== args[1])
       else if (args[0] === "remembered") privateValues.remembered = privateValues.remembered.filter((entry) => entry.id !== args[1])
-      else if (args[0] === "source") privateValues.terminal = { ...privateValues.terminal, programs: privateValues.terminal.programs.filter((entry) => entry.id !== args[1]), commands: privateValues.terminal.commands.filter((entry) => entry.id !== args[1]) }
       else if (args[0] === "kept") privateValues.kept = privateValues.kept.filter((entry) => entry.id !== args[1])
       privateValues.secrets = privateValues.secrets.map((secret) => {
         if (args[0] === "ask_anyway" && args[1] === secret.id) return { ...secret, askAnyway: undefined }

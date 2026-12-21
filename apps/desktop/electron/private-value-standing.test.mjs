@@ -1,4 +1,4 @@
-// What the terminal block covers and how far each answer to a card reaches: this once, this chat, or always for the
+// How far each answer to a card reaches: this once, this chat, or always for the
 // signed-in member. Every store here is a temporary folder and every policy is made up; nothing reads this
 // computer's own settings, and no value is ever written.
 import assert from "node:assert/strict";
@@ -6,7 +6,7 @@ import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { createPrivateValues, createPrivateValueSourceStore, privateValueEventReport, privateValueGeneralPurpose, privateValueReport, privateValueReportedTarget, privateValueSourcesNamed } from "./private-values.mjs";
+import { createPrivateValues, privateValueEventReport, privateValueReport, privateValueReportedTarget } from "./private-values.mjs";
 import { createPrivateValueStandingStore, privateValueAccountKey } from "./private-value-standing.mjs";
 
 const SITE = "https://app.example";
@@ -15,8 +15,6 @@ const MEMBER = { baseUrl: "https://den.example", organizationId: "org_1", member
 const OTHER_MEMBER = { ...MEMBER, memberId: "member_2" };
 const BW = { field: "password", command: ["/opt/homebrew/bin/bw", "get", "password", "example.com"] };
 const OP = { field: "password", command: ["op", "read", "op://Private/Example/password"] };
-const READ_FILE = { field: "password", command: ["/bin/cat", `${HOME}/.config/tool/token`] };
-const SCRIPT = { field: "token", command: ["node", "-e", "console.log(process.env.TOKEN)"] };
 const ASKED = { field: "text", ask: "Account number" };
 const DENY_TERMINAL = { action: "private_value_terminal", resource: "*", effect: "deny", source: "Everyone" };
 const rule = (action, effect, resource = "*", source = "Everyone") => ({ action, resource, effect, source });
@@ -30,13 +28,12 @@ async function world({ rules = [DENY_TERMINAL], scope = MEMBER, enabled = true, 
   const state = { policy: /** @type {unknown} */ ({ enabled, rules, scope }), switches: { commands: true, paste: true, keep: true }, asked: [], records: [], events: [],
     answer: /** @type {unknown} */ (answer), chat: [], onAsk: /** @type {(() => void) | null} */ (null) };
   const standing = createPrivateValueStandingStore({ directory: path.join(dir, "standing"), now: () => 1_000 });
-  const sources = createPrivateValueSourceStore({ file: path.join(dir, "sources.json") });
   const values = createPrivateValues({
     readPolicy: async () => { if (state.policy instanceof Error) throw state.policy; return state.policy; },
     switches: { read: async () => ({ ...state.switches }), write: async (next) => { state.switches = { ...next }; } },
     approveValues: async (sessionId, request) => { state.asked.push({ sessionId, ...request }); state.onAsk?.(); return typeof state.answer === "function" ? state.answer(request) : state.answer; },
     grants: { list: () => state.chat, remove: () => { state.chat = []; return true; } },
-    sources, standing,
+    standing,
     secrets: { listAllKept: () => [], forgetAllKept: () => {}, forget: () => false },
     onRecord: (record) => state.records.push(record),
     onEvent: (event) => state.events.push(event),
@@ -44,106 +41,20 @@ async function world({ rules = [DENY_TERMINAL], scope = MEMBER, enabled = true, 
   });
   const approve = (fills, site = SITE, sessionId = "chat") => values.approve(sessionId, { site, fills }, new AbortController().signal);
   const use = (target, fills, sessionId = "chat") => values.approve(sessionId, { use: target, fills, workspace: HOME }, new AbortController().signal);
-  return { dir, values, state, standing, sources, approve, use, done: () => rm(dir, { recursive: true, force: true }) };
+  return { dir, values, state, standing, approve, use, done: () => rm(dir, { recursive: true, force: true }) };
 }
 
-test("a program that holds private values is kept out whole; a general-purpose one only with the arguments it was named with", async () => {
-  for (const name of ["sh", "bash", "node", "python3", "python3.12", "cat", "ssh", "openssl", "git", "curl", "CAT"]) assert.equal(privateValueGeneralPurpose(name), true, name);
-  for (const name of ["bw", "op", "infisical", "pbpaste", "security", "vault-cli", "pass", "gh", "aws", "my-secrets"]) assert.equal(privateValueGeneralPurpose(name), false, name);
-  assert.deepEqual(privateValueSourcesNamed([BW.command, READ_FILE.command, SCRIPT.command, ["C:\\Tools\\vault-cli.exe", "read"], ["sh"]]), {
-    programs: ["bw", "vault-cli"],
-    commands: [["cat", `${HOME}/.config/tool/token`], ["node", "-e", "console.log(process.env.TOKEN)"], ["sh"]],
-  });
-
-  const { values, approve, done } = await world();
-  await approve([BW, READ_FILE]);
-  await approve([SCRIPT]);
-  assert.deepEqual(await values.terminal(), { blocked: true, source: "Everyone", programs: ["bw"], commands: [["cat", `${HOME}/.config/tool/token`], ["node", "-e", "console.log(process.env.TOKEN)"]] });
-  await done();
-});
-
-test("naming a general-purpose program as a source never keeps the whole program out, in this chat or another, now or after a restart", async () => {
-  const first = await world({ answer: { approved: false, values: [], keep: [] } });
-  await first.approve([SCRIPT], SITE, "chat one");
-  const restarted = await world({ folder: first.dir });
-  const block = await restarted.values.terminal();
-  assert.deepEqual(block.programs, [], "node itself is not fill-only");
-  assert.deepEqual(block.commands, [["node", "-e", "console.log(process.env.TOKEN)"]], "the command it was named with still is, after a restart and in every chat");
-  await first.done();
-});
-
-test("an older file of program names is read as it was written and nothing in it is dropped; of those, only programs that hold private values are refused whole", async () => {
-  const dir = await mkdtemp(path.join(os.tmpdir(), "pv-legacy-"));
-  const file = path.join(dir, "sources.json");
-  await writeFile(file, JSON.stringify({ programs: ["bw", "cat", "node", "sh"] }));
-  const store = createPrivateValueSourceStore({ file });
-  assert.deepEqual(await store.list(), { programs: ["bw", "cat", "node", "sh"], commands: [] });
-  await store.add(privateValueSourcesNamed([READ_FILE.command, ["op", "read", "x"]]));
-  assert.deepEqual(JSON.parse(await readFile(file, "utf8")), { programs: ["bw", "cat", "node", "op", "sh"], commands: [["cat", `${HOME}/.config/tool/token`]] });
-  // An older OpenWork reads the same file and still finds every program it wrote.
-  assert.deepEqual(JSON.parse(await readFile(file, "utf8")).programs.filter((name) => ["bw", "cat", "node", "sh"].includes(name)), ["bw", "cat", "node", "sh"]);
-
-  const { values, done } = await world({ folder: dir });
-  assert.deepEqual(await values.terminal(), { blocked: true, source: "Everyone", programs: ["bw", "op"], commands: [["cat", `${HOME}/.config/tool/token`]] });
-  const listed = (await values.list()).terminal;
-  assert.deepEqual(listed.programs.map((entry) => [entry.program, entry.general === true, entry.removable]), [["bw", false, false], ["cat", true, true], ["node", true, true], ["op", false, false], ["sh", true, true]]);
-  assert.deepEqual(JSON.parse(await readFile(file, "utf8")).programs, ["bw", "cat", "node", "op", "sh"], "reading and listing rewrite nothing");
-  await done();
-});
-
-test("the terminal block is in force only with the feature on and the organization's block confirmed", async () => {
-  /** @type {Array<[string, { enabled?: boolean, rules?: unknown[], broken?: unknown }, boolean]>} */
-  const matrix = [
-    ["feature off, no rule", { enabled: false, rules: [] }, false],
-    ["feature off, a stale block still delivered", { enabled: false, rules: [DENY_TERMINAL] }, false],
-    ["feature on, Den's default block for Everyone", { rules: [DENY_TERMINAL] }, true],
-    ["feature on, a team's block", { rules: [rule("private_value_terminal", "deny", "*", "Finance")] }, true],
-    ["feature on, the organization allows the terminal", { rules: [rule("private_value_terminal", "allow")] }, false],
-    ["feature on, an allow after a block: the last rule decides", { rules: [DENY_TERMINAL, rule("private_value_terminal", "allow", "*", "Finance")] }, false],
-    ["feature on, a block after an allow", { rules: [rule("private_value_terminal", "allow"), rule("private_value_terminal", "deny", "*", "Finance")] }, true],
-    ["feature on, no terminal rule delivered", { rules: [rule("private_value_fill", "ask")] }, false],
-    ["the rules cannot be read", { broken: new Error("offline") }, false],
-    ["an answer that is not a confirmed yes", { broken: { enabled: "true", rules: [DENY_TERMINAL] } }, false],
-  ];
-  for (const [name, { enabled = true, rules = [], broken }, blocked] of matrix) {
-    const { values, state, sources, done } = await world({ enabled, rules });
-    await sources.add({ programs: ["bw"], commands: [["cat", "/secrets/token"]] });
-    if (broken !== undefined) state.policy = broken;
-    const block = await values.terminal();
-    assert.equal(block.blocked, blocked, name);
-    if (blocked) assert.deepEqual([block.programs, block.commands], [["bw"], [["cat", "/secrets/token"]]], name);
-    else assert.deepEqual(block, { blocked: false }, name);
-    // Whatever the answer, what was named stays on disk: turning the feature back on finds it again.
-    assert.deepEqual(await sources.list(), { programs: ["bw"], commands: [["cat", "/secrets/token"]] }, name);
-    await done();
-  }
-});
-
-test("Settings lists what is kept out of the terminal, and only a general-purpose program recorded whole can be removed while the organization's block holds", async () => {
-  const { values, state, sources, done } = await world();
-  await sources.add({ programs: ["bw", "cat", "python3"], commands: [["node", "print-token.mjs"]] });
-  const listed = (await values.list()).terminal;
-  assert.deepEqual(listed, { kept: true, setBy: "Everyone",
-    programs: [
-      { id: JSON.stringify(["program", "bw"]), program: "bw", removable: false },
-      { id: JSON.stringify(["program", "cat"]), program: "cat", general: true, removable: true },
-      { id: JSON.stringify(["program", "python3"]), program: "python3", general: true, removable: true },
-    ],
-    commands: [{ id: JSON.stringify(["command", ["node", "print-token.mjs"]]), command: "node print-token.mjs", removable: false }] });
-  assert.deepEqual(await values.remove("source", listed.programs[0].id), { ok: false }, "a program that holds private values stays out while the organization says so");
-  assert.deepEqual(await values.remove("source", listed.commands[0].id), { ok: false }, "so does the exact command a general-purpose program was named with");
-  assert.deepEqual(await values.remove("source", listed.programs[1].id), { ok: true });
-  assert.deepEqual(await values.remove("source", listed.programs[1].id), { ok: false });
-  for (const id of ["not json", JSON.stringify(["program"]), JSON.stringify(["folder", "x"]), JSON.stringify(["command", "cat"])]) assert.deepEqual(await values.remove("source", id), { ok: false }, id);
-  assert.deepEqual((await values.terminal()).programs, ["bw"]);
-  assert.deepEqual((await sources.list()).programs, ["bw", "python3"]);
-  assert.deepEqual(state.events, [{ at: 0, kind: "terminal_source_removed", program: "cat" }]);
-
-  state.policy = { enabled: true, rules: [rule("private_value_terminal", "allow")], scope: MEMBER };
-  const allowed = (await values.list()).terminal;
-  assert.equal(allowed.kept, false);
-  assert.deepEqual(allowed.programs.map((entry) => entry.removable), [true, true]);
-  assert.deepEqual(await values.remove("source", allowed.commands[0].id), { ok: true });
+test("declining and approving private input leave legacy terminal data untouched across restart", async () => {
+  const { dir, approve, done } = await world({ answer: { approved: false, values: [], keep: [] } });
+  const file = path.join(dir, "private-value-sources.json");
+  const legacy = JSON.stringify({ programs: ["gh"], commands: [["node", "read.js"]] });
+  await writeFile(file, legacy);
+  assert.equal((await approve([BW])).approved, false);
+  const restarted = await world({ folder: dir });
+  assert.equal((await restarted.approve([OP])).approved, true);
+  assert.equal("terminal" in await restarted.values.list(), false);
+  assert.deepEqual(await restarted.values.remembered(), []);
+  assert.equal(await readFile(file, "utf8"), legacy);
   await done();
 });
 
@@ -336,7 +247,7 @@ test("nothing kept on disk holds a value, and a file that was changed by hand is
   const files = await readdir(path.join(dir, "standing"));
   assert.deepEqual(files, [`${privateValueAccountKey(MEMBER)}.json`]);
   const written = await readFile(path.join(dir, "standing", files[0]), "utf8");
-  assert.doesNotMatch(written + await readFile(path.join(dir, "sources.json"), "utf8"), new RegExp(pasted));
+  assert.doesNotMatch(written, new RegExp(pasted));
   assert.deepEqual(Object.keys(JSON.parse(written)).sort(), ["askAnyway", "commands", "grants", "places", "version"]);
 
   for (const broken of ["{not json", JSON.stringify({ version: 2, commands: [], grants: [] }), JSON.stringify({ version: 1, commands: [], grants: [{ id: "x", key: "k", site: SITE, field: "password", command: OP.command, at: 0 }] }),

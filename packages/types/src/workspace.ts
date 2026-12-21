@@ -20,6 +20,8 @@ export type WorkspaceWire = {
   path: string;
   preset: string;
   workspaceType: WorkspaceKind;
+  chatHome?: boolean;
+  firstLaunchChatHome?: boolean;
   baseUrl?: string | null;
   directory?: string | null;
   displayName?: string | null;

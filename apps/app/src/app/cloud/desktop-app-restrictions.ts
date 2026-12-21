@@ -1,7 +1,7 @@
 import {
-  desktopPolicyKeyEnforced,
   desktopPolicyUserNotices,
   isLocalModelProviderId,
+  isModelAccessPolicyKey,
   localModelsAllowed,
   type DesktopPolicyKey,
 } from "@openwork/types/den/desktop-policies";
@@ -26,7 +26,7 @@ export function checkDesktopAppRestriction(input: {
   if (input.restriction === "allowLocalModels") {
     return Boolean(input.config) && !localModelsAllowed(input.config);
   }
-  return desktopPolicyKeyEnforced(input.restriction) && input.config?.[input.restriction] === false;
+  return isModelAccessPolicyKey(input.restriction) && input.config?.[input.restriction] === false;
 }
 
 const RETIRED_OPENCODE_ZEN_TERMS = "opencode zen big pickle free";

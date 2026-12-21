@@ -213,6 +213,25 @@ export const AutomationRunEventTable = mysqlTable(
   ],
 )
 
+/**
+ * The next day of one owner's meetings, read for their calendar-triggered
+ * Automations and shared by every Den replica: `checked_at` is the last read
+ * attempt and `reading_until` lets one replica read at a time. The row goes
+ * when the owner has no active calendar Automation.
+ */
+export const AutomationOwnerCalendarTable = mysqlTable(
+  "automation_owner_calendar",
+  {
+    owner_member_id: denTypeIdColumn("member", "owner_member_id").notNull().primaryKey(),
+    organization_id: denTypeIdColumn("organization", "organization_id").notNull(),
+    events: encryptedMediumTextColumn("events"),
+    checked_at: timestamp("checked_at", { fsp: 3 }),
+    read_failed: boolean("read_failed").notNull().default(false),
+    reading_until: timestamp("reading_until", { fsp: 3 }),
+  },
+  (table) => [index("automation_owner_calendar_org").on(table.organization_id)],
+)
+
 export const automationRelations = relations(AutomationTable, ({ one, many }) => ({
   currentRevision: one(AutomationRevisionTable, {
     fields: [AutomationTable.current_revision_id],

@@ -4,7 +4,8 @@
  */
 import assert from "node:assert/strict"
 import { after, test } from "node:test"
-import { createDenTypeId } from "@openwork-ee/utils/typeid"
+import { gatewayUsageStatusSchema } from "@openwork/types/den/gateway-usage-limits"
+import { createDenTypeId, normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import { gatewayMemberUsageResponseSchema } from "@openwork/types/den/gateway-member-usage"
 import { bootDen, field, list, summary, text, type Member } from "./harness.js"
 import { gatewayFixtureEnv, grantGatewayModels } from "./gateway-fixture.js"
@@ -172,6 +173,71 @@ test("team usage includes its filter option and excludes people outside the team
   assert.equal(field(result.body, "usage", "totalCostMicroUsd"), 3000 + 1800 + 8000)
   assert.equal(field(result.body, "usage", "unpricedRequests"), 1)
   assert.ok(list(field(result.body, "usage", "filterOptions")).some((option) => option.id === teamId))
+})
+
+test("usage limits expose untracked LiteLLM modes only to people with active access", async () => {
+  const { eq } = await import("@openwork-ee/den-db/drizzle")
+  const { GatewayCredentialSetTable, GatewayProviderTable } = await import("@openwork-ee/den-db/schema")
+  const { db } = await import("../../src/db.js")
+  const { emptyEntraSettings, emptyOidcSettings, emptySettings } = await import("../../src/llm/litellm-sync.js")
+  const previous = env.features.locks
+  env.features.locks = { ...previous, ssoModelSignIn: true }
+  const id = normalizeDenTypeId("inferenceProvider", providerId)
+  const provider = GatewayProviderTable
+  const set = GatewayCredentialSetTable
+  const [row] = await db.select().from(provider).where(eq(provider.id, id))
+  assert.ok(row)
+  const [credentialSet] = await db.select().from(set).where(eq(set.gateway_provider_id, row.id))
+  assert.ok(credentialSet)
+  const memberStatus = "/v1/gateway/usage-limits/me"
+  const adminStatus = `/v1/gateway/usage-limits/members/${member.memberId}`
+  try {
+    for (const mode of ["org", "member", "issued", "entra", "oidc"] as const) {
+      const litellm = mode === "entra" ? { ...emptyEntraSettings("api://fixture/access"), credentialSetId: credentialSet.id }
+        : mode === "oidc" ? { ...emptyOidcSettings("https://issuer.example.test", "api:access"), credentialSetId: credentialSet.id }
+        : emptySettings(mode === "org" ? "org" : "member", credentialSet.id, { keySource: mode === "issued" ? "issued" : "personal", issueStrategy: "per_team", mirrorFallback: "per_team" })
+      await db.update(provider).set({ provider_id: "litellm", settings: { ...row.settings, litellm } }).where(eq(provider.id, row.id))
+      await db.update(set).set({ credential_mode: mode === "org" ? "org" : "member" }).where(eq(set.id, credentialSet.id))
+      const expected = mode === "org" ? [] : [{ providerId: row.id, providerName: row.name, providerKind: "litellm", mode: "untracked" }]
+      for (const [call, path] of [[asMember, memberStatus], [asOwner, adminStatus]] as const) {
+        const result = await call("GET", path)
+        assert.equal(result.status, 200, summary(result))
+        assert.deepEqual(field(result.body, "externalBudgets"), expected, mode)
+      }
+      assert.deepEqual(field((await asPeer("GET", memberStatus)).body, "externalBudgets"), [])
+    }
+    const litellm = emptySettings("member", credentialSet.id)
+    await db.update(provider).set({ settings: { ...row.settings, litellm } }).where(eq(provider.id, row.id))
+    const providerPath = `/v1/inference-providers/${id}`
+    const detail = await asOwner("GET", providerPath)
+    const groupId = text(list(field(detail.body, "inferenceProvider", "modelGroups"))[0]?.id, "model group ID")
+    const orgSet = await asOwner("POST", `${providerPath}/credential-sets`, { name: "Tracked requests", credentialMode: "org", credential: { kind: "api_key", secret: "fixture-org-key" } })
+    assert.equal(orgSet.status, 201, summary(orgSet))
+    const grant = await asOwner("POST", `${providerPath}/access-grants`, {
+      modelGroupId: groupId, credentialSetId: text(field(orgSet.body, "credentialSet", "id"), "credential set ID"), audience: { type: "member", memberId: member.memberId },
+    })
+    assert.equal(grant.status, 201, summary(grant))
+    const mixed = await asMember("GET", memberStatus)
+    assert.equal(mixed.status, 200, summary(mixed))
+    assert.deepEqual(field(mixed.body, "externalBudgets"), [{ providerId: row.id, providerName: row.name, providerKind: "litellm", mode: "untracked", partial: true }])
+    const policy = await asOwner("POST", "/v1/gateway/usage-limit-policies", { providerId: id, name: "Tracked LiteLLM", hardLimit: true, limits: [{ timeframe: "day", costUsd: "2" }] })
+    assert.equal(policy.status, 200, summary(policy))
+    await db.update(provider).set({ status: "disabled" }).where(eq(provider.id, row.id))
+    assert.deepEqual(field((await asMember("GET", memberStatus)).body, "externalBudgets"), [])
+  } finally {
+    env.features.locks = previous
+  }
+})
+
+test("a failed external budget lookup preserves working limits and does not assert coverage", async () => {
+  const { statusWithExternalBudgets } = await import("../../src/routes/org/gateway-usage-limits.js")
+  const actual = await asMember("GET", "/v1/gateway/usage-limits/me")
+  assert.equal(actual.status, 200, summary(actual))
+  const { externalBudgets: _external, ...base } = gatewayUsageStatusSchema.parse(actual.body)
+  const scope = { organizationId: normalizeDenTypeId("organization", orgId), memberId: normalizeDenTypeId("member", member.memberId) }
+  const status = await statusWithExternalBudgets({ getStatus: async () => base }, scope, undefined, async () => { throw new Error("Fixture coverage read failure") })
+  assert.deepEqual(status, base)
+  assert.equal(Object.hasOwn(status, "externalBudgets"), false)
 })
 
 test("Gateway management off answers the usual gateway_not_enabled", async () => {

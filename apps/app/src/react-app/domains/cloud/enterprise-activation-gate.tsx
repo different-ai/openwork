@@ -15,7 +15,6 @@ import { enterpriseActivationRequired, resolvePrefilledEnterpriseServer } from "
 import { readDesktopDistributionInfo } from "@/app/lib/desktop";
 import { parseManualAuthInput } from "@/app/lib/manual-auth-input";
 import { normalizeOrganizationServerInput } from "@/app/lib/organization-server-input";
-import { DitherBackdrop } from "@/components/dither-backdrop";
 import { PageTitlebarRegion } from "@/components/page";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -252,13 +251,6 @@ function EnterpriseActivationPage({ bootstrap }: { bootstrap: DenBootstrapConfig
       data-state="enterprise-activation"
       data-testid="enterprise-activation-root"
     >
-      <div
-        className="pointer-events-none absolute inset-0 z-0 overflow-hidden opacity-[0.1] dark:invert"
-        data-testid="enterprise-activation-background"
-      >
-        <DitherBackdrop />
-      </div>
-
       <PageTitlebarRegion />
 
       <div

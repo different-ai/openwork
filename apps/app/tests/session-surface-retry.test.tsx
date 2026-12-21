@@ -23,6 +23,7 @@ const { DenAuthProvider } = await import("../src/react-app/domains/cloud/den-aut
 const { DesktopConfigProvider } = await import("../src/react-app/domains/cloud/desktop-config-provider");
 const { IDLE_CLOUD_MCP_SUBMISSION_GATE_STATE } = await import("../src/react-app/domains/connections/cloud-mcp-submit-readiness");
 const { useComposerStateStore } = await import("../src/react-app/domains/session/surface/composer-state-store");
+const { useSessionManagementStore } = await import("../src/react-app/domains/session/sidebar/session-management-store");
 const native = await import("../src/app/lib/opencode-session-native");
 const nativeSnapshot = (id: string): OpenworkSessionHistory => ({
   session: { id, title: "Retry test", version: "1", time: { created: 1, updated: 1 } }, messages: [],
@@ -129,7 +130,7 @@ async function openSurface() {
     const value = useComposerStateStore.getState();
     return { composer: value.sessions[sessionId]?.draft ?? "", failed: Object.values(value.failedDrafts).flat().map((entry) => entry.draft) };
   };
-  return { host, attempts, edit, click, finish, state, seedFailedTurn, seedRunningJob, render, cachedJobs: () => queries.getQueryData(jobsKey) };
+  return { sessionId, host, attempts, edit, click, finish, state, seedFailedTurn, seedRunningJob, render, cachedJobs: () => queries.getQueryData(jobsKey) };
 }
 
 test("archiving hides the transcript's background-agent banner without clearing cached jobs", async () => {
@@ -164,13 +165,16 @@ for (const newerDraft of [false, true]) for (const retrySucceeds of [false, true
 
 test("editing a restored composer removes Retry and sends only the edited draft", async () => {
   const surface = await openSurface();
+  const lastActivity = () => useSessionManagementStore.getState().workedAtById[surface.sessionId];
   await surface.edit(draftText);
   await surface.click(sendSelector);
   await surface.finish(false);
   await surface.edit(otherText);
+  expect(lastActivity()).toBeUndefined();
   expect(surface.host.querySelector(retrySelector)).toBeNull();
   await surface.click(sendSelector);
   await surface.finish(true);
+  expect(lastActivity()).toBeGreaterThan(0);
   expect(surface.attempts.map((attempt) => attempt.text)).toEqual([draftText, otherText]);
   expect(surface.state()).toEqual({ composer: "", failed: [] });
 });

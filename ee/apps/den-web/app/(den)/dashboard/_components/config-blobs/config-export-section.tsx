@@ -201,7 +201,7 @@ export function ConfigExportSection({ omission, onOmission }: {
                               disabled={!isExportable(area)}
                               onCheckedChange={(checked) => toggle([area.key], checked)}
                             />
-                            <span className={isExportable(area) ? undefined : "text-gray-400"}>{areaLeafLabel(area)}</span>
+                            <span className={isExportable(area) ? undefined : "text-[color:var(--dls-text-secondary)]"}>{areaLeafLabel(area)}</span>
                             <AreaMarkers area={area} />
                           </label>
                         ))}

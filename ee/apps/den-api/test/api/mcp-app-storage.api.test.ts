@@ -77,6 +77,53 @@ function appOf(created: Awaited<ReturnType<typeof den.callMcpTool>>) {
   return { appId, pluginId: text(field(created.structured, "app", "pluginId"), "plugin id"), revisionId: text(field(created.structured, "app", "revisionId"), "revision id"), path: `/mcp/agent/connections/${appId}` }
 }
 
+test("Web opens a private artifact without a workspace and rechecks the viewer, revision and action on every call", async () => {
+  const { orgId, owner } = await den.createOrg(await den.signUp("Web owner"), "Web artifacts")
+  const viewer = await den.newMember(owner, orgId, "Web viewer")
+  const asOwner = den.as(owner, orgId)
+  const asViewer = den.as(viewer, orgId)
+  const { created, token } = await build(owner, orgId, "Saved requests")
+  const { appId, pluginId, revisionId } = appOf(created)
+  const path = `/v1/cloud/artifacts/${appId}/${revisionId}`
+  const action = `${path}/call`
+  const read = { name: "storage_read", arguments: { collection: "requests" } }
+  const write = { name: "storage_write", arguments: { collection: "requests", action: "insert", values: { title: "One request" } } }
+  assert.equal((await asOwner("GET", path)).status, 404)
+  assert.equal((await den.setFeature(orgId, "cloudChats", true)).status, 200)
+  await den.asPlatformAdmin("PUT", `/v1/admin/organizations/${orgId}/openwork-web-access`, { enabled: true, reason: "Web artifact test" })
+  assert.equal((await asOwner("POST", `/v1/members/${viewer.memberId}/openwork-web`, { enabled: false })).status, 200)
+  assert.equal((await asViewer("GET", path)).status, 403)
+  for (const member of [owner, viewer]) {
+    assert.equal((await asOwner("POST", `/v1/members/${member.memberId}/openwork-web`, { enabled: true })).status, 200)
+  }
+  const page = await asOwner("GET", path)
+  assert.equal(page.status, 200, summary(page))
+  assert.equal(page.headers.get("cache-control"), "no-store")
+  assert.ok(text(field(page.body, "html"), "artifact document").includes("Requests"))
+  assert.equal((await asViewer("GET", path)).status, 404)
+  assert.equal((await asViewer("POST", action, read)).status, 404)
+  await share(owner, orgId, pluginId, viewer.memberId)
+  const opened = await asViewer("POST", action, { name: "open_app", arguments: { input: { heading: "Mine" } } })
+  assert.equal(field(opened.body, "structuredContent", "input", "heading"), "Mine", summary(opened))
+  assert.equal((await asViewer("POST", action, { name: "not_bound", approved: true })).status, 422)
+  assert.equal((await asViewer("POST", action, write)).status, 422)
+  assert.equal((await asViewer("POST", action, { ...write, approved: true, checkOnly: true })).status, 422)
+  assert.deepEqual(field((await asViewer("POST", action, { ...read, checkOnly: true })).body, "content"), [])
+  assert.equal(field((await asViewer("POST", action, read)).body, "structuredContent", "total"), 0)
+  assert.equal((await asViewer("POST", action, { ...write, approved: true })).status, 200)
+  assert.equal(field((await asOwner("POST", action, read)).body, "structuredContent", "total"), 1)
+  const updated = await den.callMcpTool(token, "update_app", {
+    appId, expectedRevisionId: revisionId, title: "Revised requests", textFallback: "Revised", reactSource: REACT,
+  })
+  assert.equal(updated.isError, false)
+  assert.equal((await asViewer("GET", path)).status, 422)
+  assert.equal((await asViewer("POST", action, { ...write, approved: true })).status, 422)
+  const next = `/v1/cloud/artifacts/${appId}/${text(field(updated.structured, "app", "revisionId"), "new revision")}/call`
+  assert.equal(field((await asViewer("POST", next, read)).body, "structuredContent", "total"), 1)
+  await asOwner("POST", `/v1/members/${viewer.memberId}/openwork-web`, { enabled: false })
+  assert.equal((await asViewer("POST", next, read)).status, 403)
+})
+
 test("on Cloud without rollout setup, two members use storage tools and see the same rows", async () => {
   const { token: ownerToken, created } = await build(main.owner, main.orgId, "Shared requests")
   const app = appOf(created)

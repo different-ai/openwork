@@ -6,7 +6,7 @@ import { isAbsolute, join, relative, resolve, sep } from "node:path"
 import { fileURLToPath } from "node:url"
 
 const workerdPackage = "@cloudflare/workerd-darwin-arm64"
-const dependencies = ["@opencode/sdk@2.4.3", "@opencode/plugin@2.4.3", `${workerdPackage}@1.20261202.1`]
+const dependencies = ["@opencode/sdk@2.4.3", "@opencode/plugin@2.4.3", `${workerdPackage}@1.20261205.1`]
 const repo = fileURLToPath(new URL("../../../../", import.meta.url))
 
 export async function setupChatHost({ parent = tmpdir() } = {}) {

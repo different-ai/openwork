@@ -682,7 +682,7 @@ export function GatewayConnect() {
       </>,
     };
     if (step === "ready" && brand) {
-      const mark = method === "microsoft" ? <MicrosoftMark /> : method === "google" ? <GoogleMark /> : method === "oidc" ? <Building2 aria-hidden="true" strokeWidth={1.5} className="size-3.5 shrink-0" /> : <span aria-hidden="true" className="text-[10px] font-semibold tracking-tight">AWS</span>;
+      const mark = method === "microsoft" ? <MicrosoftMark /> : method === "google" ? <GoogleMark /> : method === "oidc" ? <Building2 aria-hidden="true" strokeWidth={1.5} className="size-3.5 shrink-0" /> : <span aria-hidden="true" className="text-xs font-semibold tracking-tight">AWS</span>;
       const start = method === "aws_sso" ? () => void startAwsSignIn() : () => void continueToProvider();
       return {
         title: `Sign in to ${brand}`,

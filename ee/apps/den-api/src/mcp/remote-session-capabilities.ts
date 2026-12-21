@@ -27,6 +27,8 @@ import {
   cloudChatFilesSchema,
   cloudChatSelectionSchema,
   cloudChatSessionIdSchema,
+  cloudChatDeliverySchema,
+  cloudChatDeliveryReceiptSchema,
   cloudChatTurnSchema,
   cloudRunSchema,
   remoteSessionAttachRequestSchema,
@@ -167,6 +169,7 @@ export const cloudChatSendRequestSchema = sendBodySchema.pick({ model: true }).e
   sessionId: cloudChatSessionIdSchema,
   messageId: cloudRunSchema.shape.messageId.optional(),
   expectedBindingRevision: cloudChatSelectionSchema.shape.revision.optional(),
+  delivery: cloudChatDeliverySchema.optional(),
   files: cloudChatFilesSchema.optional(),
   agent: cloudChatAgentSchema.optional(),
 })
@@ -1493,7 +1496,10 @@ const cloudChatPromptReceiptSchema = z.union([
 ])
 const cloudChatConflictSchema = z.object({ error: z.string().max(100) })
 const cloudChatConflictMessages = new Map([
+  ["no_models_available", "No models are available to you for Cloud chats. Ask an admin for model access."],
   ["binding_changed", "The Computer selection changed. Refresh and try again."],
+  ["cloud_run_queue_full", "The Cloud chat queue is full. Wait for a turn to finish or remove a queued message."],
+  ["cloud_steer_rejected", "Cloud chat could not steer this turn. Your message was not sent."],
   ["cloud_run_busy", "Wait for the current turn to finish before sending another message."],
   ["cloud_run_message_conflict", "This message ID belongs to a different Cloud run request."],
   ["cloud_run_outcome_unknown", "Cloud chat did not confirm this turn. It may have started and will not be sent again."],
@@ -1530,12 +1536,26 @@ async function sendCloudChatTurn(input: RemoteSessionExecuteInput, body: unknown
       retryable: false,
     })
   }
-  if (!response.ok) await response.body?.cancel()
+  if (response.status === 503) {
+    const code = cloudChatConflictSchema.safeParse(await response.json().catch(() => null)).data?.error
+    if (code === "cloud_catalog_unavailable" || code === "cloud_model_not_configured") {
+      const retryable = code === "cloud_catalog_unavailable"
+      const message = retryable ? "Couldn’t load the Cloud chat models. Try again." : "Cloud chats have no model configured on this deployment."
+      return errorResult({ ...identity, error: code, message, retryable })
+    }
+  } else if (!response.ok) await response.body?.cancel()
   if (response.status === 400 || response.status === 413) {
     return errorResult({ ...identity, error: "invalid_capability_arguments", message: "The Cloud chat could not accept this prompt.", retryable: false })
   }
   if (response.ok) {
-    const receipt = cloudChatPromptReceiptSchema.safeParse(await response.json().catch(() => null))
+    const rawReceipt: unknown = await response.json().catch(() => null)
+    if (response.status === 202) {
+      const delivery = cloudChatDeliveryReceiptSchema.safeParse(rawReceipt)
+      if (delivery.success && delivery.data.messageId === messageId && parsed.data.delivery === ("queued" in delivery.data ? "queue" : "steer")) {
+        return jsonResult(delivery.data)
+      }
+    }
+    const receipt = cloudChatPromptReceiptSchema.safeParse(rawReceipt)
     if (receipt.success && "alreadyPresent" in receipt.data) {
       return jsonResult({ ...identity, state: "accepted", alreadyPresent: true })
     }
@@ -1908,7 +1928,7 @@ async function executeRemoteSession(
       toolCalls: message.toolCalls.map((tool) => ({ id: tool.partId, name: tool.name, status: tool.status })),
       parts: cloudTranscriptParts(message, READ_MESSAGE_TEXT_LIMIT),
       ...(input.cloudOnly && message.role === "user" && message.files?.length
-        ? { files: message.files.map(({ name, mime }): CloudChatFileInfo => ({ name, mime })) }
+        ? { files: message.files.map(({ name, mime, path }): CloudChatFileInfo => path === undefined ? { name, mime } : { name, mime, path }) }
         : {}),
     })))
     const cloudStatus = snapshot.status.type === "idle" ? "idle" : pending ? "waiting" : "running"

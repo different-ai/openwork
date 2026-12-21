@@ -96,6 +96,7 @@ export type CloudProvidersViewProps = {
   onConnectGatewayProvider?: (provider: GatewayConnectProvider) => void | Promise<void>;
   onCancelGatewayConnect?: () => void;
   onOpenDen?: () => void;
+  onManageGateway?: () => void;
   onManageProvider?: (id: string) => void;
   onOpenModelConnections?: () => void;
   shareEmptyState?: OrganizationShareEmptyState;
@@ -124,6 +125,7 @@ export function CloudProvidersView({
   onConnectGatewayProvider,
   onCancelGatewayConnect,
   onOpenDen,
+  onManageGateway,
   onManageProvider,
   onOpenModelConnections,
   shareEmptyState,
@@ -359,6 +361,7 @@ export function CloudProvidersView({
       onRefresh={syncNow}
       onRetry={retryProvider}
       onOpenDen={onOpenDen}
+      onManageGateway={onManageGateway}
       onManageProvider={onManageProvider}
       onOpenModelConnections={onOpenModelConnections}
       shareEmptyState={shareEmptyState}

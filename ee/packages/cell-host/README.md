@@ -1,6 +1,6 @@
 # Cell host
 
-`cell-host` runs a bundled cell worker on workerd. It accepts the same `index.js` and `wrangler.json` bundle directory as `celld dev`. It does not build the app, change its bundle, migrate its data, or change the default host. Use Node 24.22.1 and workerd **1.20261202.1** on Linux or macOS. Set `WORKERD_BIN` to the executable or put `workerd` on `PATH`.
+`cell-host` runs a bundled cell worker on workerd. It accepts the same `index.js` and `wrangler.json` bundle directory as `celld dev`. It does not build the app, change its bundle, migrate its data, or change the default host. Use Node 24.24.0 and workerd **1.20261205.1** on Linux or macOS. Set `WORKERD_BIN` to the executable or put `workerd` on `PATH`.
 
 ## Local disk
 
@@ -59,7 +59,7 @@ Each object has one leader. Requests entering a different node go to that leader
 
 On loopback with two workerd processes and a single RustFS process, the integration tests recovered 25 acknowledged writes through the survivor in 19.4 seconds after SIGKILL. Deleting the only node's entire disk and using a new node recovered its row in 20.1 seconds. In a graceful handoff the largest gap between confirmed writes was 563 ms; one request lost its connection, the socket closed with code 1006, and a replacement echoed a message. A publish, roll and rollback had a 636 ms maximum gap, four unsuccessful requests and 430 confirmed writes, all present afterwards. These are single-run observations on small objects, not production latency or bucket-loss guarantees.
 
-Workerd references for this release: [cluster config, deployment rules, network and shutdown](https://github.com/cloudflare/workerd/blob/v1.20261202.1/src/workerd/server/workerd.capnp), [lease timing](https://github.com/cloudflare/workerd/blob/v1.20261202.1/src/workerd/server/cluster/logic/lease.rs), [commit acknowledgement](https://github.com/cloudflare/workerd/blob/v1.20261202.1/src/workerd/server/cluster/leader.rs), [lease contents](https://github.com/cloudflare/workerd/blob/v1.20261202.1/src/workerd/server/cluster/registry.rs), [rolling updates and protocol compatibility](https://github.com/cloudflare/workerd/blob/v1.20261202.1/samples/kubernetes/README.md), [cluster limitations](https://workerd.dev/docs/limitations/#clusters).
+Workerd references for this release: [cluster config, deployment rules, network and shutdown](https://github.com/cloudflare/workerd/blob/v1.20261205.1/src/workerd/server/workerd.capnp), [lease timing](https://github.com/cloudflare/workerd/blob/v1.20261205.1/src/workerd/server/cluster/logic/lease.rs), [commit acknowledgement](https://github.com/cloudflare/workerd/blob/v1.20261205.1/src/workerd/server/cluster/leader.rs), [lease contents](https://github.com/cloudflare/workerd/blob/v1.20261205.1/src/workerd/server/cluster/registry.rs), [rolling updates and protocol compatibility](https://github.com/cloudflare/workerd/blob/v1.20261205.1/samples/kubernetes/README.md), [cluster limitations](https://workerd.dev/docs/limitations/#clusters).
 
 ## Checks
 

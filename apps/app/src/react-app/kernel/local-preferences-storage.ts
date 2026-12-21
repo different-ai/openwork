@@ -1,4 +1,5 @@
 import { readDenSettings } from "@/app/lib/den";
+import { orgFeaturesQueryKey } from "@/react-app/infra/org-feature-query";
 import { getReactQueryClient } from "@/react-app/infra/query-client";
 
 export const LOCAL_PREFERENCES_KEY = "openwork.preferences";
@@ -40,6 +41,6 @@ export function readActivitySummaryPreference(): boolean {
   const settings = readDenSettings();
   const organizationId = settings.activeOrgId?.trim();
   const features = getReactQueryClient().getQueryData<Record<string, boolean>>(
-    organizationId ? ["den", "org-features", organizationId] : ["den", "deployment-features", settings.baseUrl]);
+    organizationId ? orgFeaturesQueryKey(organizationId) : ["den", "deployment-features", settings.baseUrl]);
   return features?.compactChatActivity === true;
 }

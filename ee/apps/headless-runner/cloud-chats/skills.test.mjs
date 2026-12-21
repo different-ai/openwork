@@ -29,9 +29,9 @@ const skill = { name: "unit-skill", description: "A test skill", capability: "pl
 const file = { path: "references/Unit Guide.md", size: 100 }
 const unpack = (result) => JSON.parse(result.content[0].text)
 
-async function setup(fetcher, config = env, member = owner) {
+async function setup(fetcher, config = env, member = owner, { approvalMode = async () => "auto", permission = { hook: async () => {} } } = {}) {
   const tools = new Map()
-  await skillPlugin(config, member, fetcher).setup({ tool: { transform: async (callback) => callback({ add: (tool) => tools.set(tool.name, tool) }) } })
+  await skillPlugin(config, member, { fetcher, approvalMode }).setup({ permission, tool: { transform: async (callback) => callback({ add: (tool) => tools.set(tool.name, tool) }) } })
   return { tools, list: tools.get("cloud_skill_list"), get: tools.get("cloud_skill_get") }
 }
 
@@ -140,4 +140,52 @@ test("cancels an oversized streamed response without consuming or exposing the r
 test("rejects a malformed Den skill response", async () => {
   const { list } = await setup(async () => Response.json({ skills: [{ ...skill, capability: 200 }] }))
   await assert.rejects(list.execute({}, context), /invalid response/)
+})
+
+test("Ask waits for approval of the exact skill and file; listing and Auto do not ask", async () => {
+  let prompted = Promise.withResolvers()
+  let reply = Promise.withResolvers()
+  const requests = []
+  let mode = "ask"
+  let evaluate
+  const call = { ...context, sessionID: "ses_child", agent: "plan", messageID: "msg_fixture", id: "call_fixture" }
+  const { get, list } = await setup(async (_url, init) => {
+    const body = JSON.parse(init.body)
+    requests.push(body)
+    return Response.json(body.action === "list" ? { skills: [skill] } : { name: skill.name, content: "authorized" })
+  }, env, owner, {
+    approvalMode: async actual => { assert.equal(actual, call); return mode },
+    permission: {
+      async hook(name, fn) { assert.equal(name, "evaluate"); evaluate = fn },
+      async assert(request) {
+        const event = { ...request, effect: "allow" }
+        evaluate(event)
+        assert.equal(event.effect, "ask")
+        assert.equal(event.sessionID, call.sessionID)
+        assert.deepEqual(event.source, { type: "tool", messageID: call.messageID, id: call.id })
+        assert.match(event.metadata.description, /plugin:unit-plugin:unit-skill.*references\/Unit Guide\.md/)
+        prompted.resolve()
+        await reply.promise
+      },
+    },
+  })
+  await list.execute({}, call)
+  await assert.rejects(get.execute({ name: skill.capability, file: "../secret" }, call), /exact relative path/)
+  const rejected = assert.rejects(get.execute({ name: skill.capability, file: file.path }, call), /rejected/)
+  await prompted.promise
+  assert.deepEqual(requests, [{ action: "list" }])
+  reply.reject(new Error("rejected"))
+  await rejected
+  assert.equal(requests.length, 1)
+  prompted = Promise.withResolvers()
+  reply = Promise.withResolvers()
+  const approved = get.execute({ name: skill.capability, file: file.path }, call)
+  await prompted.promise
+  assert.equal(requests.length, 1)
+  reply.resolve()
+  assert.equal(unpack(await approved).content, "authorized")
+  assert.deepEqual(requests[1], { action: "get", name: skill.capability, file: file.path })
+  mode = "auto"
+  assert.equal(unpack(await get.execute({ name: skill.capability }, call)).content, "authorized")
+  assert.equal(requests.length, 3)
 })

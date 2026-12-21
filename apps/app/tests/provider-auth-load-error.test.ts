@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { createOpenworkServerClient } from "../src/app/lib/openwork-server";
 import { createClientV2 } from "../src/app/lib/opencode-v2-adapter";
 import { createProviderAuthStore } from "../src/react-app/domains/connections/provider-auth/store";
+import { readSavedProviderList } from "../src/react-app/infra/provider-list-query";
 import { getReactQueryClient } from "../src/react-app/infra/query-client";
 
 // #6283: when the engine cannot list provider sign-in methods (for example a
@@ -183,3 +184,96 @@ test("disconnecting a saved key preserves an OpenAI model still available throug
     fetch.mockRestore();
   }
 });
+
+test("disconnect invalidates the device list even if the unavailable provider had no models", async () => {
+  const cache = getReactQueryClient();
+  const queryKey = ["local-provider-engine-states", "http://localhost:8787", "", "ready"];
+  cache.setQueryData(queryKey, { skippedProviders: [{ id: "missing", reason: "metadata" }] });
+  const fetch = spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const path = new URL(request.url).pathname;
+    if (path.endsWith("/api/info")) return Response.json({ data: { version: "2.4.6", pid: 1 } });
+    if (path.endsWith("/api/integration/missing/connections")) return new Response(null, { status: 204 });
+    if (path.endsWith("/api/model")) return Response.json({ data: [{ providerID: "openai", id: "example" }] });
+    return Response.json({});
+  });
+  const store = createStore();
+  try {
+    await store.disconnectProvider("missing");
+    expect(cache.getQueryState(queryKey)?.isInvalidated).toBe(true);
+  } finally {
+    store.dispose();
+    fetch.mockRestore();
+  }
+});
+
+test("replacement and disconnect target a saved credential on the mounted workspace", async () => {
+  const calls: string[] = [];
+  const fetch = spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const path = new URL(request.url).pathname;
+    if (request.method !== "GET") {
+      calls.push(request.method + " " + path);
+      return new Response(null, { status: 204 });
+    }
+    if (path.endsWith("/api/info")) return Response.json({ data: { version: "2.4.6", pid: 1 } });
+    return Response.json({ data: [{ providerID: "openai", id: "example" }] });
+  });
+  const store = createStore();
+  try {
+    await store.submitProviderApiKey("openai", "fixture", undefined, "cred_old");
+    expect(await store.disconnectProvider("openai", "cred_one")).toContain("Another connection");
+    const base = "/workspace/workspace/opencode2/api/integration/openai/connections/";
+    expect(calls.filter(path => path.includes("/api/integration/"))).toEqual(["POST " + base + "cred_old/replace", "DELETE " + base + "cred_one"]);
+  } finally {
+    store.dispose();
+    fetch.mockRestore();
+  }
+});
+
+for (const scenario of ["in flight before sign-in", "from the previous account", "still empty after sign-in"] as const) {
+  test(`OpenAI sign-in refreshes the open chat when the first model list is ${scenario}`, async () => {
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const overlap = scenario !== "still empty after sign-in";
+    let modelReads = 0;
+    let statusReads = 0;
+    const fetch = spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const request = input instanceof Request ? input : new Request(input, init);
+      const path = new URL(request.url).pathname;
+      if (path.endsWith("/con_login")) {
+        statusReads++;
+        if (overlap) setTimeout(() => release.resolve(), 0);
+        return Response.json({ data: { status: "complete" } });
+      }
+      if (path.endsWith("/api/model")) {
+        if (++modelReads === 1) {
+          started.resolve();
+          if (overlap) await release.promise;
+          const data = scenario === "from the previous account" ? [{ providerID: "openai", id: "previous-chat" }] : [];
+          return Response.json({ data });
+        }
+        return Response.json({ data: [{ providerID: "openai", id: "fixture-chat" }] });
+      }
+      return Response.json({ data: [] });
+    });
+    const store = createStore();
+    try {
+      const previous = overlap ? store.refreshProviders() : null;
+      if (previous) await started.promise;
+      const result = await store.completeProviderAuthOAuth("openai", 1, undefined, "con_login");
+      await previous;
+      expect(result.connected).toBe(true);
+      expect(statusReads).toBe(1);
+      const chat = await store.refreshProviders();
+      expect(chat?.connected).toContain("openai");
+      expect(chat?.all[0]?.models["fixture-chat"]).toBeDefined();
+      expect(readSavedProviderList("/workspace")?.all[0]?.models["fixture-chat"]).toBeDefined();
+      expect(modelReads).toBe(2);
+    } finally {
+      release.resolve();
+      store.dispose();
+      fetch.mockRestore();
+    }
+  });
+}

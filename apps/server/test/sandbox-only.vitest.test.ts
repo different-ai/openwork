@@ -166,6 +166,24 @@ test("Den verification shares one read and expires without losing a restriction 
   } finally { release.resolve(); await den.stop(); await f.cleanup(); }
 });
 
+test("Cloud sharing verifies the signed-in member without browser uploads or a separate profile request", async () => {
+  const f = await fixture();
+  const den = await serve({ hostname: "127.0.0.1", port: 0, fetch: request => {
+    if (new URL(request.url).pathname !== "/v1/me/desktop-config") return new Response(null, { status: 401 });
+    return Response.json({ computerSharingIdentity: { organizationId: "org", memberId: "member", principalId: "person" } });
+  } });
+  const policy = managedDesktopPolicy(f.config);
+  const baseUrl = `http://127.0.0.1:${den.port}`;
+  try {
+    await policy.setSession({ baseUrl, orgId: "org", token: "member" });
+    const verified = await policy.verifyComputerSharingMember(baseUrl, "org", "member");
+    expect(verified?.principalId).toBe("person");
+    expect(await policy.verifyComputerSharingMember(baseUrl, "org", "other")).toBeNull();
+    await policy.setSession({ baseUrl, orgId: "org", token: "different" });
+    expect(verified?.current()).toBe(false);
+  } finally { await den.stop(); await f.cleanup(); }
+});
+
 test("desired intent is durable without changing the applied local policy of active work", async () => {
   const f = await fixture();
   const policy = managedDesktopPolicy(f.config);
@@ -199,6 +217,7 @@ test("verified org deny beats local allow, survives an outage and scoped cold re
   let unavailable = false;
   const headers: (string | null)[] = [];
   const den = await serve({ hostname: "127.0.0.1", port: 0, fetch: request => {
+    if (new URL(request.url).pathname === "/v1/org") return Response.json({ features: {} });
     if (unavailable) return new Response(null, { status: 503 });
     headers.push(request.headers.get("x-openwork-sandbox-only"));
     return Response.json({ agentPermissions: { rules: [{ action: "host_execution", resource: "*", effect: deny ? "deny" : "allow", source: "Everyone" }] } });
@@ -621,7 +640,8 @@ test("sandbox settings GET backs off failed verification and recovers without lo
   let signedIn = false;
   let release = Promise.withResolvers<void>();
   const required = () => Response.json({ agentPermissions: { rules: [{ action: "host_execution", resource: "*", effect: "deny", source: "Everyone" }] } });
-  const den = await serve({ hostname: "127.0.0.1", port: 0, fetch: async () => {
+  const den = await serve({ hostname: "127.0.0.1", port: 0, fetch: async request => {
+    if (new URL(request.url).pathname === "/v1/org") return Response.json({ features: {} });
     if (!signedIn) return required();
     const round = ++reads;
     await release.promise;

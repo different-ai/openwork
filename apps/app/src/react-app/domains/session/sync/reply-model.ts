@@ -5,7 +5,8 @@ import {
   AUTO_ROUTER_THINKING_LEVELS,
   type AutoRouterReplyRoute,
 } from "@openwork/types/den/auto-router";
-import { AUTO_MODEL_ID, SMART_MODEL_FALLBACK_NAME } from "@/react-app/domains/models/model-catalog";
+import { isOpaqueProviderId } from "@openwork/ui/provider-icon";
+import { AUTO_MODEL_ID, modelMakerId, SMART_MODEL_FALLBACK_NAME } from "@/react-app/domains/models/model-catalog";
 
 function field(value: unknown, key: string): unknown {
   return value && typeof value === "object" ? Reflect.get(value, key) : undefined;
@@ -46,16 +47,27 @@ export function mergeReplyMetadata(previous: unknown, next: unknown) {
   } };
 }
 
-export function replyModelProvider(message: UIMessage, autoRoutes: readonly AutoRouterReplyRoute[] = []) {
+function replyProviderMark(providerID: string | undefined, modelID: string | undefined, title?: string) {
+  if (providerID === AUTO_ROUTER_PROVIDER_ID) return "openwork";
+  if (providerID && !isOpaqueProviderId(providerID) && !/^gwm_/i.test(providerID)) return providerID;
+  return modelMakerId({ providerID: providerID ?? "", modelID: modelID ?? "", title }) ?? undefined;
+}
+
+export function replyModelProvider(
+  message: UIMessage,
+  autoRoutes: readonly AutoRouterReplyRoute[] = [],
+  title?: string | null,
+  resolveAutoRouteName?: AutoRouteNameResolver,
+) {
   const route = autoRouteForReply(message, autoRoutes);
-  if (route) return route.provider && !/^(ipr|gwm)_/.test(route.provider) ? route.provider : undefined;
+  if (route) return replyProviderMark(route.provider, route.model, publicLabel(route.name) ?? publicLabel(resolveAutoRouteName?.(route.model)));
   const model = field(field(message.metadata, "opencode"), "replyModel");
   const requestedProviderID = text(field(model, "requestedProviderID"));
   const requestedModelID = text(field(model, "requestedModelID"));
   const providerID = text(field(model, "providerID"));
   if (requestedProviderID === "openwork" || providerID === "openwork"
-    || requestedModelID === AUTO_MODEL_ID) return "openwork";
-  return providerID?.startsWith("ipr_") ? undefined : providerID;
+    || requestedModelID === AUTO_MODEL_ID || requestedProviderID === AUTO_ROUTER_PROVIDER_ID) return "openwork";
+  return replyProviderMark(providerID, text(field(model, "modelID")), title ?? text(field(model, "name")));
 }
 
 export type ReplyModelTitleResolver = (model: { providerID: string; modelID: string }) => string | undefined;

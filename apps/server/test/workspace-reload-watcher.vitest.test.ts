@@ -9,6 +9,7 @@ import { ApprovalService } from "../src/approvals.js";
 import { ReloadEventStore } from "../src/events.js";
 import { matchRoute, type Route } from "../src/routes/registry.js";
 import { registerWorkspaceRoutes } from "../src/routes/workspaces.js";
+import { buildWorkspaceInfos } from "../src/workspaces.js";
 import { TokenService } from "../src/tokens.js";
 import type { ServerConfig, WorkspaceInfo } from "../src/types.js";
 import { UiControlMailbox } from "../src/ui-control.js";
@@ -134,6 +135,39 @@ test("display-name updates are persisted without notifying watcher changes", asy
   expect(JSON.parse(await readFile(configPath, "utf8"))).toMatchObject({
     workspaces: [{ id: "first" }, { id: "second", displayName: "Renamed", name: "Renamed" }],
   });
+  expect(onWorkspacesChanged).not.toHaveBeenCalled();
+});
+
+test("simultaneous chat setup creates one separate root without adopting or switching the active folder", async () => {
+  const { config, configPath, onWorkspacesChanged, request } = await registeredRoutes();
+  config.workspaces[0].name = "OpenWork Chat";
+  const original = config.workspaces.map(entry => entry.path);
+  const results = await Promise.all([1, 2].map(() => request("POST", "/workspaces/local", { chatHome: true, folderPath: original[0] })));
+  const home = config.workspaces.find(entry => entry.chatHome);
+  if (!home) throw new Error("Missing chat home");
+  for (const result of results) expect(await result.json()).toMatchObject({ activeId: home.id, persisted: true });
+  expect(config.workspaces.map(entry => entry.path)).toEqual([...original, home.path]);
+  expect(original).not.toContain(home.path);
+  expect(config.authorizedRoots).toContain(home.path);
+  expect(onWorkspacesChanged).toHaveBeenCalledTimes(1);
+  expect(JSON.parse(await readFile(configPath, "utf8"))).toMatchObject({
+    preserved: "fixture-setting", workspaces: [{ id: "first" }, { id: "second" }, { id: home.id, chatHome: true }],
+  });
+  await expect(request("POST", "/workspaces/local", { folderPath: home.path })).rejects.toThrow("different project folder");
+  const persisted = JSON.parse(await readFile(configPath, "utf8"));
+  config.workspaces = buildWorkspaceInfos(persisted.workspaces, process.cwd());
+  const again = await request("POST", "/workspaces/local", { chatHome: true });
+  expect(await again.json()).toMatchObject({ activeId: home.id });
+  expect(config.workspaces.map(item => item.path)).toEqual([...original, home.path]);
+  expect(onWorkspacesChanged).toHaveBeenCalledTimes(1);
+});
+
+test("an ambiguous chat registry cannot choose a destination or write new storage", async () => {
+  const { config, configPath, request, onWorkspacesChanged } = await registeredRoutes();
+  const before = await readFile(configPath, "utf8");
+  for (const item of config.workspaces) item.chatHome = true;
+  await expect(request("POST", "/workspaces/local", { chatHome: true })).rejects.toThrow("More than one chat location");
+  expect(await readFile(configPath, "utf8")).toBe(before);
   expect(onWorkspacesChanged).not.toHaveBeenCalled();
 });
 

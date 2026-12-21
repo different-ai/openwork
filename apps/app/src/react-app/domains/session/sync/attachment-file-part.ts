@@ -42,6 +42,10 @@ export type ChatAttachmentWorkspaceEndpoint = {
   workspaceId: string;
 };
 
+export type InlineAttachmentParts = {
+  inline: (attachments: ComposerAttachment[]) => Promise<FilePartInput[]>;
+};
+
 type UploadedChatAttachment = {
   filename: string;
   mime: string;

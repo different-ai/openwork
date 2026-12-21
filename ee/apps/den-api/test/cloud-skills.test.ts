@@ -1,8 +1,8 @@
 import assert from "node:assert/strict"
-import { test } from "node:test"
+import { mock, test } from "node:test"
 import { normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import type { RemoteSkillDescriptor } from "../src/mcp/marketplace-capabilities.js"
-import { createCloudChatSkills } from "../src/remote-sessions/cloud-skills.js"
+import { cloudChatSkills, createCloudChatSkills } from "../src/remote-sessions/cloud-skills.js"
 import { sha256Hex } from "../src/skill-files.js"
 
 const suffix = "00000000000000000000000001"
@@ -47,6 +47,31 @@ test("lists authorized skills without reading or exposing source, and filters by
     assert.deepEqual(await (await handle(actor, call({ action: "list", query }))).json(), { skills: [summary(skill)] })
   }
   assert.deepEqual(await (await handle(actor, call({ action: "list", query: "missing" }))).json(), { skills: [] })
+})
+
+test("the Cloud skill service lists and reads the built-in artifact skill with saved-data guidance", async (t) => {
+  const modules = {
+    "env": { env: { appMcpServersEnabled: true } },
+    "mcp/workflow-service": { newWorkflowLanguage: async () => "ecmascript" },
+    "mcp/external-capabilities": { resolveMcpMemberIdentity: deps.resolveMember },
+    "mcp/marketplace-capabilities": { listAccessibleMarketplaceSkillDescriptors: async () => [] },
+    "mcp-app-storage/index": { artifactStorageSupported: true },
+    "skill-file-blobs": { readSkillFileBytes: async () => assert.fail("unexpected file read") },
+    "read-routing": { withPrimaryReads: async (run: () => Promise<Response>) => run() },
+  }
+  for (const [path, exports] of Object.entries(modules)) {
+    t.mock.module(new URL(`../src/${path}.ts`, import.meta.url), { exports })
+  }
+  const list = await cloudChatSkills(actor, call({ action: "list", query: "build-an-app" }))
+  assert.equal(list.status, 200)
+  assert.ok((await list.json()).skills.some((skill: RemoteSkillDescriptor) => skill.capability === builtin.capability))
+  const read = await cloudChatSkills(actor, call({ action: "get", name: "build-an-app" }))
+  assert.equal(read.status, 200)
+  const result = await read.json()
+  assert.equal(result.name, "build-an-app")
+  assert.match(result.content, /## Saved data/)
+  assert.match(result.content, /storage_write/)
+  assert.equal(result.files, undefined)
 })
 
 test("reads normalized markdown by exact name or capability, listing only supporting paths and sizes", async () => {

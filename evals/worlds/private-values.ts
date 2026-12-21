@@ -25,7 +25,7 @@ esac
 const passwordManagerScript = `#!/bin/sh
 dir=$(dirname "$0")
 echo "$*" >> "$dir/runs.log"
-cat "$dir/item"
+if [ "$1" = status ]; then echo signed-in; else cat "$dir/item"; fi
 `;
 
 /**
@@ -86,13 +86,12 @@ export async function privateValuesWorld(seed: Seed) {
         steps: [{ tool: engine === "v2" ? "shell" : "bash", arguments: { command: `cat '${notes[which]}'`, description: `Read the ${which} note` } }],
       }] }),
       /**
-       * The next turn that says `prompt`: the agent runs a password manager's command line in its own terminal (a
-       * stand-in with a name no list knows, which prints a value only it holds), then an ordinary command, then answers.
+       * The next turn that says `prompt`: the agent runs a signed-in status check using the same executable as a private fill.
        */
       scriptTerminalTurn: (prompt: string, reply: string) => modelAdmin("/admin/agent-workloads", { workloads: [{
         promptMarker: prompt, latestUserTurn: true, finalReply: reply,
         steps: [
-          { tool: engine === "v2" ? "shell" : "bash", arguments: { command: `'${passwordManager}' get password billing`, description: "Read the billing password" } },
+          { tool: engine === "v2" ? "shell" : "bash", arguments: { command: `'${passwordManager}' status`, description: "Check sign-in status" } },
           { tool: engine === "v2" ? "shell" : "bash", arguments: { command: `echo terminal-ran-${prompt.split(" ").at(-1)}`, description: "Say the terminal ran" } },
         ],
       }] }),
@@ -149,7 +148,7 @@ export async function privateValuesAdminWorld(seed: Seed) {
       ...world, web,
       /** The rules Den hands this person's desktop for private values, as a desktop that understands them reads them. */
       async deliveredRules(): Promise<{ action: string; resource: string; effect: string }[]> {
-        const read = await seed.api(world.den.admin, "/v1/me/desktop-config", { headers: { "x-openwork-org-id": organizationId, "X-OpenWork-Private-Value-Permissions": "1" } });
+        const read = await seed.api(world.den.admin, "/v1/me/desktop-config", { headers: { "x-openwork-org-id": organizationId, "X-OpenWork-Private-Value-Permissions": "1", "X-OpenWork-Private-Input-Only": "1" } });
         const body: unknown = read.body;
         const permissions: unknown = body && typeof body === "object" ? Reflect.get(body, "agentPermissions") : null;
         const rules: unknown = permissions && typeof permissions === "object" ? Reflect.get(permissions, "rules") : null;
@@ -184,7 +183,7 @@ export async function privateValuesAdminWorld(seed: Seed) {
       /** Puts every private-value permission back to what an organization that set nothing has. */
       async clearRules() {
         const saved = await seed.api(world.den.admin, "/v1/agent-permissions/everyone", {
-          method: "PUT", headers: { "x-openwork-org-id": organizationId, "X-OpenWork-Private-Value-Permissions": "1" }, body: JSON.stringify({ settings: {} }),
+          method: "PUT", headers: { "x-openwork-org-id": organizationId, "X-OpenWork-Private-Value-Permissions": "1", "X-OpenWork-Private-Input-Only": "1" }, body: JSON.stringify({ settings: {} }),
         });
         if (!saved.response.ok) throw new Error(`Clearing the organization's rules failed: HTTP ${saved.response.status} ${saved.text.slice(0, 300)}`);
       },

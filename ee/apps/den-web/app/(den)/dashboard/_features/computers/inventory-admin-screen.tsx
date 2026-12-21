@@ -1,5 +1,6 @@
 "use client";
 
+import { dashboardLocation, replaceDashboardLocation } from "../../../_lib/dashboard-host";
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
@@ -17,10 +18,10 @@ import { InventoryEmpty, InventoryError, InventoryHeader, InventoryOlder, Invent
 import { InventoryRows, InventoryRowsSkeleton } from "./inventory-rows";
 
 function changeInventoryUrl(changes: Partial<InventoryFilters>) {
-  const url = new URL(window.location.href);
+  const url = new URL(dashboardLocation().href);
   const current = readInventoryFilters(url.searchParams);
   writeInventoryFilters(url.searchParams, { ...current, ...changes });
-  window.history.replaceState(null, "", url);
+  replaceDashboardLocation(url);
 }
 
 function InventoryFilter({ search }: { search: string }) {
@@ -56,7 +57,7 @@ export function OrganizationInventoryScreen({ scope, orgSlug, canDisconnect, ded
   const now = Date.now();
   const close = () => changeInventoryUrl({ computer: "" });
   const onRemoved = (id: string) => {
-    if (readInventoryFilters(new URLSearchParams(window.location.search)).computer === id) close();
+    if (readInventoryFilters(new URLSearchParams(dashboardLocation().search)).computer === id) close();
   };
   const { actionsFor, removeSignIn } = useInventoryActions(scope, onRemoved);
   const tabs = ORGANIZATION_COMPUTER_INVENTORY_TABS.map((tab) => ({ value: tab, label: INVENTORY_TAB_LABELS[tab], count: metadata?.counts[tab], icon: TAB_HOOKS[tab] }));

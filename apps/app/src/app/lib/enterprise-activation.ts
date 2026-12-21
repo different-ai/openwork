@@ -1,4 +1,3 @@
-import { DESKTOP_POLICY_ENFORCEMENT_ENABLED } from "@openwork/types/den/desktop-policies";
 import { isHostedDenHost, type DenBootstrapConfig } from "./den";
 import type { DesktopDistributionInfo } from "./desktop";
 import { normalizeOrganizationServerInput } from "./organization-server-input";
@@ -49,11 +48,8 @@ export function enterpriseActivationRequired(
 export function outboundEgressAllowed(
   distribution: DesktopDistributionInfo,
   bootstrap: ActivationBootstrap,
-  options: { desktopConfigLoading?: boolean } = {},
 ) {
-  if (!activationRequirement(distribution, bootstrap)) return true;
-  return !enterpriseActivationRequired(distribution, bootstrap)
-    && (!DESKTOP_POLICY_ENFORCEMENT_ENABLED || options.desktopConfigLoading !== true);
+  return !enterpriseActivationRequired(distribution, bootstrap);
 }
 
 export function externalTelemetryAllowed(distribution: Pick<DesktopDistributionInfo, "flavor">): boolean {

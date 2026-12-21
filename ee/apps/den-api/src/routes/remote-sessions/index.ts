@@ -8,6 +8,7 @@ import {
   boundRemoteSessionsResponseSchema,
   cloudChatListSchema,
   cloudChatSchema,
+  cloudChatDeliveryReceiptSchema,
   createCloudChatSchema,
   memberSessionListResponseSchema,
   remoteSessionAttachRequestSchema,
@@ -40,6 +41,7 @@ import { readRemoteSessionTail } from "../../remote-sessions/tails.js"
 import { createSignalWaiter, hasRemoteSessionSignalPubSub, onRemoteSessionUserUpdate, signalCloudChatChanged } from "../../remote-sessions/work-signal.js"
 import { registerCloudComposerRoutes } from "./cloud-composer.js"
 import { registerCloudComputerRoutes } from "./cloud-computers.js"
+import { registerCloudEngineRoutes } from "./cloud-engine.js"
 import { registerCloudLiveRoutes } from "./cloud-live.js"
 import { registerCloudRunRoutes } from "./cloud-runs.js"
 import { registerCloudServices } from "./cloud-services.js"
@@ -106,9 +108,11 @@ const commonResponses = {
   503: jsonResponse("The computer or cloud workspace that runs the task can't be reached right now; retry.", remoteSessionErrorSchema),
 }
 
-function httpStatus(payload: Record<string, unknown>): 200 | 400 | 404 | 409 | 503 {
+function httpStatus(payload: Record<string, unknown>, cloudDelivery = false): 200 | 202 | 400 | 404 | 409 | 503 {
+  if (cloudDelivery && cloudChatDeliveryReceiptSchema.safeParse(payload).success) return 202
   const code = payload.error
   if (typeof code !== "string") return 200
+  if (code === "cloud_model_not_configured") return 503
   if (code === "invalid_capability_arguments") return 400
   if (code.startsWith("unknown_") || code === "feature_disabled") return 404
   return payload.retryable === true ? 503 : 409
@@ -128,6 +132,7 @@ export function registerRemoteSessionRoutes<T extends { Variables: Partial<Organ
   registerCloudComputerRoutes(app)
   registerCloudRunRoutes(app, cloudDeps.getOpenWorkWebAccess)
   registerCloudLiveRoutes(app, cloudDeps.getOpenWorkWebAccess)
+  registerCloudEngineRoutes(app, cloudDeps.getOpenWorkWebAccess)
   registerCloudComposerRoutes(app, cloudDeps.getOpenWorkWebAccess)
   registerCloudServices(app)
 
@@ -189,7 +194,7 @@ export function registerRemoteSessionRoutes<T extends { Variables: Partial<Organ
     }, cloudOnly ? cloudDeps : options.deps)
     const payload = result.structuredContent ?? {}
     if (cloudOnly && payload.error === OPENWORK_WEB_ACCESS_REQUIRED_CODE) return { payload, status: 403 as const }
-    const status = httpStatus(payload)
+    const status = httpStatus(payload, cloudOnly && action === "send")
     if (cloudOnly && status === 200 && (action === "send" || action === "answer" || action === "stop") && "sessionId" in body) {
       const id = cloudChatSchema.shape.sessionId.safeParse(body.sessionId)
       if (id.success) signalCloudChatChanged({ organizationId, userId }, id.data)
@@ -283,10 +288,11 @@ export function registerRemoteSessionRoutes<T extends { Variables: Partial<Organ
     describeMemberRoute({
       tags: ["Automations"],
       summary: "Send a follow-up to a remote session",
-      description: "Sends the member's follow-up prompt. Cloud chats accept optional attachments (up to 20 MiB total) and agent mode. Supply a stable messageId and pass expectedBindingRevision to guard against a changed Computer selection. An identical retry of an accepted message returns 200 with alreadyPresent true. A conflict or a turn the worker reports as having an unknown outcome returns 409. Desktop sessions may return state pending with a requestId.",
+      description: "Sends the member's follow-up prompt. Cloud chats accept optional attachments (up to 20 MiB total) and agent mode. Supply a stable messageId and pass expectedBindingRevision to guard against a changed Computer selection. While busy, delivery queue adds a message to the inbox and delivery steer sends it to the running turn. Both return 202. Without delivery a busy chat returns 409. An identical retry returns the original queue or steer receipt. A conflict or a turn the worker reports as having an unknown outcome returns 409. Desktop sessions may return state pending with a requestId.",
       "x-mcp": false,
       responses: {
         200: jsonResponse("The follow-up was accepted or is pending.", remoteSessionResultSchema),
+        202: jsonResponse("The Cloud follow-up was queued or steered.", cloudChatDeliveryReceiptSchema),
         413: jsonResponse("The request body exceeds 30 MiB.", remoteSessionErrorSchema),
         ...cloudActionResponses,
       },

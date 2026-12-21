@@ -53,13 +53,15 @@ const SESSION_PROMPT_ASYNC_URL_RE = /\/session\/[^/?#]+\/prompt_async(?:[?#]|$)/
 export class PromptAdmissionUnknownError extends Error {
   readonly admission = "unknown";
 
-  constructor(options?: { cause?: unknown; messageID?: string }) {
+  constructor(options?: { cause?: unknown; messageID?: string; timedOut?: boolean }) {
     super("Message acceptance is unknown. It may already be running; do not resend it while checking the conversation.", { cause: options?.cause });
     this.name = "PromptAdmissionUnknownError";
     this.messageID = options?.messageID;
+    this.timedOut = options?.timedOut === true || (isPromptAdmissionUnknown(options?.cause) && options.cause.timedOut);
   }
 
   readonly messageID?: string;
+  readonly timedOut: boolean;
 }
 
 export function isPromptAdmissionUnknown(error: unknown): error is PromptAdmissionUnknownError {
@@ -161,9 +163,9 @@ async function postSessionRequest<T>(
   }
 
   const text = await response.text();
-  let error: unknown = text;
+  let error: unknown = text || { status: response.status, message: `HTTP ${response.status}` };
   try {
-    error = text ? JSON.parse(text) : text;
+    error = text ? JSON.parse(text) || error : error;
   } catch {
   }
   if (options?.throwOnError) throw error;
@@ -226,7 +228,7 @@ async function fetchWithTimeout(
   try {
     const response = await Promise.race([fetchImpl(input, initWithSignal), timeoutPromise]);
     if (SESSION_PROMPT_ASYNC_URL_RE.test(getRequestUrl(input)) && (response.status >= 500 || response.status === 408)) {
-      throw new PromptAdmissionUnknownError({ cause: await readSettledFailure(response) });
+      throw new PromptAdmissionUnknownError({ cause: await readSettledFailure(response), timedOut: response.status === 408 || response.status === 504 });
     }
     return response;
   } catch (error) {
@@ -367,7 +369,7 @@ export function createClient(baseUrl: string, directory?: string, auth?: Opencod
         directory: requestDirectory ?? directory,
         throwOnError: options?.throwOnError,
         signal,
-      }), () => new PromptAdmissionUnknownError({ messageID: parameters.messageID }));
+      }), () => new PromptAdmissionUnknownError({ messageID: parameters.messageID, timedOut: true }));
     } catch (error) {
       if (isPromptAdmissionUnknown(error)) {
         throw new PromptAdmissionUnknownError({ cause: error, messageID: parameters.messageID });

@@ -10,8 +10,9 @@ import {
 import { isWebDeployment } from "../../app/lib/openwork-deployment";
 import { openworkServerInfo, type OpenworkServerInfo } from "../../app/lib/desktop";
 import { isDesktopRuntime } from "../../app/utils";
+import { settledHostedWebRuntime } from "../kernel/hosted-web-runtime";
 
-export type OpenworkConnectionSource = "desktop-runtime" | "stored-settings" | "same-origin" | "gateway" | "empty";
+export type OpenworkConnectionSource = "desktop-runtime" | "stored-settings" | "same-origin" | "gateway" | "cloud-engine" | "empty";
 
 export type ResolvedOpenworkConnection = {
   normalizedBaseUrl: string;
@@ -42,6 +43,15 @@ export function isStaleStoredDesktopConnection(input: {
 export async function resolveOpenworkConnection(): Promise<ResolvedOpenworkConnection> {
   const gatewayOrigin = getOpenworkGatewayOrigin();
   if (gatewayOrigin) {
+    if (await settledHostedWebRuntime() === "cloud") {
+      return {
+        normalizedBaseUrl: "",
+        resolvedToken: "",
+        resolvedHostToken: "",
+        hostInfo: null,
+        source: "cloud-engine",
+      };
+    }
     return {
       normalizedBaseUrl: normalizeOpenworkServerUrl(gatewayOrigin) ?? "",
       resolvedToken: readOpenworkGatewayDenToken(),

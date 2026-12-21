@@ -34,6 +34,7 @@ export function BillingPlanSwitchDialog({
   const [preview, setPreview] = useState<PlanChangePreview | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     let current = true;
@@ -41,7 +42,7 @@ export function BillingPlanSwitchDialog({
       .then((value) => { if (current) setPreview(value); })
       .catch((reason: unknown) => { if (current) setError(reason instanceof Error ? reason.message : "Could not load the price of this change."); });
     return () => { current = false; };
-  }, [plan]);
+  }, [plan, attempt]);
 
   async function confirm() {
     if (!preview || preview.plan !== plan || busy) return;
@@ -50,6 +51,7 @@ export function BillingPlanSwitchDialog({
     try {
       await onConfirm(preview);
     } catch (reason) {
+      setPreview(null);
       setError(reason instanceof Error ? reason.message : `Could not switch to ${planName(plan)}.`);
       setBusy(false);
     }
@@ -58,7 +60,7 @@ export function BillingPlanSwitchDialog({
   if (typeof document === "undefined") return null;
   const next = preview ? nextChargeLabel(preview) : null;
 
-  return createPortal(
+  const backdrop = (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 px-4 py-6" onClick={busy ? undefined : onCancel}>
       <div
         role="dialog"
@@ -94,12 +96,16 @@ export function BillingPlanSwitchDialog({
 
         <div className="mt-6 flex justify-end gap-2">
           <DenButton variant="ghost" size="sm" disabled={busy} onClick={onCancel}>Cancel</DenButton>
-          <DenButton size="sm" disabled={!preview} loading={busy} onClick={() => void confirm()} data-testid="billing-plan-switch-confirm">
-            Switch to {planName(plan)}
-          </DenButton>
+          {error ? (
+            <DenButton size="sm" onClick={() => { setError(null); setAttempt((n) => n + 1); }}>Check price again</DenButton>
+          ) : (
+            <DenButton size="sm" disabled={!preview} loading={busy} onClick={() => void confirm()} data-testid="billing-plan-switch-confirm">
+              Switch to {planName(plan)}
+            </DenButton>
+          )}
         </div>
       </div>
-    </div>,
-    document.body,
+    </div>
   );
+  return createPortal(<div data-den-portal="" className="contents">{backdrop}</div>, document.body);
 }

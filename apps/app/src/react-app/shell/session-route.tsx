@@ -3,19 +3,27 @@ import { toggleWorkbenchArchive } from "@/react-app/domains/session/chat/workben
 import { cloudMcpModelContext } from "@/react-app/domains/connections/cloud-mcp-model-context";
 import { freeAutoSwitchedOff, modelForNewTask, openComposerModelPickerEvent } from "@/app/lib/inference-access";
 import { useAutoAccess, useObservedAutoAccessSnapshot } from "@/react-app/domains/cloud/auto-access-ui";
-import { newSessionDraftSlot, newSessionDraftOwnerKey, openNewSessionDraft } from "@/react-app/domains/session/chat/new-session-destination";
+import { UnassignedDraftContext } from "../domains/session/chat/unassigned-draft";
+import { moveNewSessionDraft } from "@/react-app/domains/session/chat/move-new-session-draft";
+import { newSessionDraftSlot, newSessionDraftOwnerKey, openNewSessionDraft, openSideChatDraft } from "@/react-app/domains/session/chat/new-session-destination";
 import { canSeedConnectedAppDraft, connectedAppStarter, hasOrganizationStarterPrompts, isConnectedAppReturnCurrent, isReadyStarterConnection, readyConnectedAppStarters } from "@/react-app/domains/session/chat/connected-app-starters";
 import type { OrgMcpConnectionReady } from "@/react-app/domains/connections/use-org-mcp-connections";
-import { sideChatCreationDisabledReason } from "@/react-app/domains/session/chat/side-chat-creation";
-import { getSessionDraft, clearSessionDraft } from "@/react-app/domains/session/sync/draft-store";
-import { canCloseSideChatPane, closeSideChatPane, sidePaneOpenOptions } from "@/react-app/domains/session/chat/close-side-chat-pane";
+import { sideChatCreationDisabledReason, sideChatOwner } from "@/react-app/domains/session/chat/side-chat-creation";
+import { focusPaneComposerSoon } from "@/react-app/domains/session/chat/workbench-pane-focus";
+import { getSessionDraft } from "@/react-app/domains/session/sync/draft-store";
+import { canCloseSideChatPane, closeSideChatPane, hasSideChatDraftContent } from "@/react-app/domains/session/chat/close-side-chat-pane";
 import { acknowledgePendingSession, beginPendingConversation, bindPendingConversationWorkspace, createPendingConversation, ensurePendingConversationGroup, pendingConversationAutoSendPayload, pendingConversationForRoute, publishPendingSideChat, usePendingConversationStore, withPendingSessionPublication, type PendingConversation } from "@/react-app/domains/session/chat/pending-conversation-store";
 import { PendingConversationView } from "@/react-app/domains/session/chat/pending-conversation";
 import { assignNewSessionGroup } from "@/react-app/domains/session/sidebar/session-management-store";
+import { newChatWorkspace } from "@/react-app/domains/session/sidebar/chat-projects";
+import { ProjectDialog } from "@/react-app/domains/session/sidebar/project-dialog";
 import {
+  startTransition,
   useCallback,
   useEffect,
+  useContext,
   useMemo,
+  useOptimistic,
   useReducer,
   useRef,
   useState,
@@ -26,7 +34,6 @@ import { toast } from "@/components/ui/sonner";
 import type { ProviderListResponse } from "@opencode-ai/sdk/v2/client";
 
 import { captureAnalyticsEvent, featureAnalytics, captureOnboardingEvent } from "@/app/lib/analytics";
-import { useOnboardingStep } from "./use-onboarding-step";
 import { trackSessionActive, trackTaskStarted } from "@/app/lib/den-telemetry";
 import { noteActivationConnectionStatuses, noteActivationRunStarted } from "../domains/cloud/activation/use-activation";
 import { buildDiagnosticsBundleJson } from "@/app/lib/diagnostics-bundle";
@@ -35,6 +42,7 @@ import { canCreateWorkspaces } from "@/app/lib/workspace-creation-policy";
 import { proxyFailure, sandboxTransitionNote } from "@/react-app/kernel/sandbox-transition";
 import { createClient, isPromptAdmissionUnknown, unwrap } from "@/app/lib/opencode";
 import { sendWithModelUnavailableRetry } from "@/react-app/domains/session/sync/model-unavailable-retry";
+import { cloudPermissionChildId, useCloudPermissionChildTitle } from "@/react-app/domains/session/sync/cloud-delegation-permission";
 import { createClientV2, isOpencodeV2BaseUrl, isOpencodeV2Client, v2AcknowledgementText } from "@/app/lib/opencode-v2-adapter";
 import { abortSessionSafe, forkSession, listCommands, revertSession, shellInSession, unrevertSession } from "@/app/lib/opencode-session";
 import { composeNativeSessionHistory } from "@/app/lib/opencode-session-native";
@@ -45,6 +53,7 @@ import { getDisplaySessionTitle } from "@/app/lib/session-title";
 import { getSessionDescendantIds } from "@/react-app/domains/session/sidebar/utils";
 import { buildOpenworkWorkspaceBaseUrl } from "@/app/lib/openwork-server";
 import {
+  hasServerClient,
   resolveEngineRootEndpoint,
   resolveWorkspaceEndpoint,
   type ResolvedWorkspaceEndpoint,
@@ -82,6 +91,7 @@ import type {
 import { buildFeedbackUrl } from "@/app/lib/feedback";
 import {
   isDesktopRuntime,
+  isElectronRuntime,
   normalizeDirectoryPath,
   normalizeSessionStatus,
   resolveModelDisplayName,
@@ -143,9 +153,18 @@ import { automationProviderCatalog } from "@/react-app/domains/automations/autom
 import { remoteThreadAttentionBySession, setRemoteSessionLiveSync, useRemoteThreadAttentionKey, useRemoteThreadWorkingSessionIds } from "@/react-app/domains/session/remote-threads/remote-thread-store";
 import { CreatedSkillSharingProvider } from "./created-skill-sharing-provider";
 import { ComputerAccessBridge } from "./computer-access-bridge";
+import { CloudWorkspaceRunControls } from "@/react-app/domains/session/remote-threads/cloud-workspace-run-controls";
 import { RemoteSessionHeader, RemoteSessionSurface } from "@/react-app/domains/session/remote-threads/remote-session-surface";
 import { remoteHelperOrigin } from "@/react-app/domains/session/remote-threads/remote-helper-navigation";
 import { useRemoteHelperScope } from "@/react-app/domains/session/remote-threads/use-remote-helper-scope";
+import { CloudFileChip } from "@/react-app/domains/session/remote-threads/cloud-file-chip";
+import { useCloudFileService } from "@/react-app/domains/session/remote-threads/cloud-file-service";
+import { cloudChatBindingKey, useCloudChatComputerSelection } from "@/react-app/domains/session/remote-threads/cloud-chat-computer-picker";
+import { resolveNewChatComputer } from "@/react-app/domains/session/chat/cloud-computer-preference";
+import type { DurablePrompt } from "@/react-app/domains/session/sync/durable-inbox";
+import { cloudInlineAttachments } from "@/react-app/domains/session/chat/cloud-draft";
+import { useCloudFolderReview } from "@/react-app/domains/session/chat/cloud-folder";
+import { CloudFileRenderer } from "@/components/chat/message-list";
 import { isRemoteSessionRouteId, remoteSessionRouteId, remoteThreadKeyFromRouteId } from "@/lib/remote-session-route";
 import { AppsPage } from "@/react-app/domains/apps/apps-page";
 import { DashboardPage } from "@/react-app/domains/dashboard/dashboard-page";
@@ -158,8 +177,9 @@ import {
   type NewTaskComposerContext,
   type NewTaskComposerHandoff,
 } from "@/react-app/domains/session/chat/new-task-composer";
-import { usePendingComputerStore } from "@/react-app/domains/session/surface/composer/pending-computer-store";
 import { applyPendingSessionComputer } from "@/react-app/domains/session/surface/composer/use-session-computer";
+import { applyCloudDraftComputer } from "@/react-app/domains/session/chat/cloud-draft-computer";
+import { isCloudEngineBaseUrl } from "@/react-app/kernel/cloud-engine";
 import { isDesktopProviderBlocked } from "@/app/cloud/desktop-app-restrictions";
 import { useCheckDesktopRestriction, useOrgRestrictions } from "@/react-app/domains/cloud/desktop-config-provider";
 import { newChatDefaultModel, orgDefaultModelForEngine } from "@/react-app/domains/models/org-default-model";
@@ -199,11 +219,9 @@ import { hasPendingGatewayModelSelection } from "@/react-app/domains/connections
 import { captureFavoriteModelTarget, isFavoriteModelTargetCurrent } from "./favorite-model-shortcut";
 import { getSessionModelSelection, useSessionModelStore } from "@/react-app/domains/session/surface/session-model-store";
 import { getSessionAgentSelection, useSessionAgentSelection, useSessionAgentStore } from "@/react-app/domains/session/surface/session-mode-memory";
-import { isSameWorkbenchSession, useWorkbenchStore, workbenchSessionKey, workbenchSideChatsOf } from "@/react-app/domains/session/chat/workbench-store";
+import { isSameWorkbenchSession, useWorkbenchStore, workbenchSessionKey } from "@/react-app/domains/session/chat/workbench-store";
 import { setPendingChatSeed } from "@/react-app/domains/session/chat/pending-chat-seed";
 import { appendQuoteToDraft } from "@/react-app/domains/session/links/selection-quote";
-import { SIDE_QUESTION_COMMAND } from "@/react-app/domains/session/links/side-question";
-import { showSideChatTab, useSideQuestionStore } from "@/react-app/domains/session/links/side-question-store";
 import { withSideChatActivity } from "@/react-app/domains/session/sidebar/side-chat-status";
 import { useComputerStore } from "@/react-app/domains/session/computer/computer-store";
 import { resolveWorkbenchPaneEndpoint } from "@/react-app/domains/session/chat/pane-runtime";
@@ -234,6 +252,7 @@ import {
 } from "@/react-app/domains/connections/provider-auth/cloud-provider-config";
 import { assignedModelOptions, mergeModelOptions } from "@/react-app/domains/connections/provider-auth/assigned-model-options";
 import { runtimeModelOptions } from "@/react-app/domains/models/catalog";
+import { CloudEngineCatalogContext, cloudEngineCatalogStatus } from "@/react-app/kernel/cloud-catalog-state";
 import { pickerFallbackModels } from "@/react-app/domains/connections/provider-auth/live-provider-sync";
 import { withImportedModelMetadata, isAutoModel, shouldSelectInitialAuto, starterModel, openWorkModelsLunaReplacement, EXPLICIT_MODEL_CHOICE_KEY } from "@/react-app/domains/models/model-catalog";
 import {
@@ -271,11 +290,11 @@ import { CommandPalette, type PaletteItem, type SessionGroupOption } from "./com
 import { buildCommandPaletteSessions } from "./command-palette-sessions";
 import { commandPaletteModelOptions, commandPaletteModelTarget, createCommandPaletteModelControls } from "./command-palette-models";
 import { requestSessionDialog } from "./session-actions-bus";
-import { buildSessionMenuActions } from "@/react-app/domains/session/sidebar/session-menu-actions";
+import { buildSessionMenuActions, chatGroupMenu } from "@/react-app/domains/session/sidebar/session-menu-actions";
 import { sessionMenuActionsToPalette } from "./command-palette-session-actions";
 import type { ThinkingModeShortcutDirection } from "./thinking-mode-shortcut";
 import { SessionSearchDialog } from "./session-search-dialog";
-import { useBootState } from "./boot-state";
+import { useStartupComposer } from "./boot-state";
 import {
   forgetWorkspaceMemory,
   readLastSessionFor,
@@ -302,12 +321,12 @@ import {
 } from "@/react-app/domains/session/surface/composer-state-store";
 import { useControlAction, type OpenworkControlAction } from "./control/control-provider";
 import { useReactRenderWatchdog } from "./react-render-watchdog";
-import { useBootOverlayVisible } from "./boot-state";
 
 import {
   createDenClient,
   isDenOrgAdminRole,
   markFeatureUsed,
+  readDenBootstrapConfig,
   readDenSettings,
   type DenOrgRole,
 } from "@/app/lib/den";
@@ -458,8 +477,9 @@ function personalAgentsOrganizationIdNow(snapshot: { scope: AgentScope; token: s
   return features?.status === "success" && features.data?.personalAgents === true ? scope : null;
 }
 
-function applyCreatedConversationComputer({ session, endpoint }: Awaited<ReturnType<typeof createRouteSessionOnEngine>>, draftKey: string) {
-  return applyPendingSessionComputer({ client: endpoint.client, workspaceId: endpoint.workspaceId, sessionId: session.id, draftKey });
+function attachmentEndpoint(endpoint: ResolvedWorkspaceEndpoint | null) {
+  if (hasServerClient(endpoint)) return { client: endpoint.client, workspaceId: endpoint.workspaceId };
+  return endpoint ? cloudInlineAttachments : null;
 }
 
 export function SessionRoute() {
@@ -524,6 +544,7 @@ export function SessionRoute() {
     && denAuth.verifiedIdentity.organizationId === denSettings.activeOrgId
     ? JSON.stringify([denSettings.baseUrl, denSettings.apiBaseUrl, denAuth.verifiedIdentity.principalId, denAuth.verifiedIdentity.organizationId])
     : null;
+  const pendingDraftKey = useContext(UnassignedDraftContext);
   const sessionDraftScope = resolveSessionDraftScope({
     hasCloudCredential: Boolean(denSettings.authToken?.trim()),
     verifiedIdentity: denAuth.verifiedIdentity,
@@ -532,9 +553,29 @@ export function SessionRoute() {
   const requestedRemoteKey = remoteThreadKeyFromRouteId(routeSessionId);
   const cloudChatScope = useRemoteHelperScope();
   const cloudChatAccess = useCloudChatAccess(cloudChatScope);
+  const computersEnabled = useDesktopFeature("computers");
+  const applyCreatedConversationComputer = useCallback(({ session, endpoint }: Awaited<ReturnType<typeof createRouteSessionOnEngine>>, draftKey: string, retry: boolean) => {
+    if (isCloudEngineBaseUrl(endpoint.opencodeBaseUrl)) {
+      const { client, organizationId: org } = cloudChatAccess;
+      const cache = getReactQueryClient();
+      return applyCloudDraftComputer(draftKey, endpoint.workspaceId, session.id, cloudChatAccess, {
+        retry, scope: cloudChatScope,
+        defaultComputer: computersEnabled && client && org && cloudChatScope
+          ? () => resolveNewChatComputer(cache, client, org, cloudChatScope) : undefined,
+        onBound: binding => cache.setQueryData(cloudChatBindingKey(org, cloudChatScope, session.id), binding),
+      });
+    }
+    return applyPendingSessionComputer({ client: endpoint.client, workspaceId: endpoint.workspaceId, sessionId: session.id, draftKey });
+  }, [cloudChatAccess, cloudChatScope, computersEnabled]);
   const cloudChatRoute = Boolean(cloudChatScope && requestedRemoteKey && remoteHelperOrigin(requestedRemoteKey, cloudChatScope)?.start.cloudChat);
   const pendingConversations = usePendingConversationStore((state) => state.conversations);
-  const requestedPendingId = cloudChatRoute ? null : new URLSearchParams(location.search).get("pendingConversation");
+  const [requestedPendingId, showPending] = useOptimistic(cloudChatRoute ? null : new URLSearchParams(location.search).get("pendingConversation"));
+  const openPending = useCallback((id: string, path: string) => {
+    startTransition(() => {
+      showPending(id);
+      navigate(path);
+    });
+  }, [navigate, showPending]);
   const [automationAlert, setAutomationAlert] = useState<{ scope: string; hint: string } | null>(null);
   const automationScope = JSON.stringify([denSettings.baseUrl, denSettings.activeOrgId, denAuth.verifiedIdentity?.principalId]);
   const automationNotice = automationAlert?.scope === automationScope ? automationAlert.hint : undefined;
@@ -601,13 +642,16 @@ export function SessionRoute() {
   });
   const {
     navigateToWorkspaceSession,
+    projects,
     routeWorkspaceId,
     selectedSessionId,
+    startupSessionPending,
     remoteThreadKey,
     loading,
     effectiveLoading,
     connectionPending,
     client,
+    cloudEngine,
     baseUrl,
     token,
     workspaces,
@@ -747,14 +791,13 @@ export function SessionRoute() {
   }, [dashboardRouteActive, retainedArtifactsScope, endpointForWorkspace, selectedWorkspaceEndpoint, workspaces]);
   const dashboardEndpoint = dashboardEndpoints[0] ?? null;
   const dashboardFallbackEndpoints = useMemo(
-    () => dashboardEndpoints.slice(1).map((endpoint) => ({
+    () => dashboardEndpoints.slice(1).flatMap((endpoint) => hasServerClient(endpoint) ? [{
       client: endpoint.client,
       workspaceId: endpoint.workspaceId,
-    })),
+    }] : []),
     [dashboardEndpoints],
   );
   const cloudWorkspace = useCloudWorkspaceStatus();
-  const bootOverlayVisible = useBootOverlayVisible();
   const previousCloudWorkspaceStatusRef = useRef<typeof cloudWorkspace.viewModel.variant | null>(null);
   useEffect(() => {
     const previousStatus = previousCloudWorkspaceStatusRef.current;
@@ -771,6 +814,23 @@ export function SessionRoute() {
     baseUrl: opencodeBaseUrl,
     directory: selectedWorkspaceRoot || undefined,
   });
+  const refetchProviderList = providerListQuery.refetch;
+  const retryEngineCatalog = useCallback(async () => {
+    await refetchProviderList({ cancelRefetch: false });
+  }, [refetchProviderList]);
+  const engineCatalog = useMemo(() => {
+    if (!isCloudEngineBaseUrl(opencodeBaseUrl)) return null;
+    const catalog = cloudEngineCatalogStatus({
+      data: providerListQuery.data,
+      error: providerListQuery.error,
+      isPlaceholderData: providerListQuery.isPlaceholderData,
+    });
+    return {
+      cloudCatalogState: catalog.state,
+      cloudCatalogMessage: catalog.message,
+      onRetryCloudCatalog: catalog.retryable && opencodeClient ? retryEngineCatalog : undefined,
+    };
+  }, [opencodeBaseUrl, opencodeClient, providerListQuery.data, providerListQuery.error, providerListQuery.isPlaceholderData, retryEngineCatalog]);
   const connectSessionId = useWorkbenchStore((state) => selectedSessionId && state.focusedPane === "secondary"
     && state.secondary?.workspaceId === selectedWorkspaceId
     ? state.secondary.sessionId
@@ -872,10 +932,13 @@ export function SessionRoute() {
   const selectedInteractionSessionIds = useMemo(() => {
     const selected = selectedSessionId?.trim();
     if (!selected) return [];
+    if (cloudEngine) return [selected];
     const sessions = sessionsByWorkspaceId[selectedWorkspaceId] ?? [];
     const children = sessionChildIdsByWorkspaceId[selectedWorkspaceEndpoint?.workspaceId ?? selectedWorkspaceId];
     return [selected, ...getSessionDescendantIds(sessions, selected, children)];
-  }, [selectedSessionId, selectedWorkspaceId, selectedWorkspaceEndpoint?.workspaceId, sessionsByWorkspaceId, sessionChildIdsByWorkspaceId]);
+  }, [cloudEngine, selectedSessionId, selectedWorkspaceId, selectedWorkspaceEndpoint?.workspaceId, sessionsByWorkspaceId, sessionChildIdsByWorkspaceId]);
+  const selectedReadOnlyChild = cloudEngine && Boolean(sessionsByWorkspaceId[selectedWorkspaceId]
+    ?.find(session => session.id === selectedSessionId)?.parentID);
   const activeSelectedWorkspaceSessionIds = useMemo(
     () => Array.from(new Set([
       ...selectedInteractionSessionIds,
@@ -909,12 +972,16 @@ export function SessionRoute() {
     };
   }, [openworkServerHostInfoState?.generation, refreshRouteState, selectedWorkspace?.workspaceType]);
 
+  const serverEndpointForWorkspace = useCallback((workspace: RouteWorkspace | null | undefined) => {
+    const endpoint = endpointForWorkspace(workspace);
+    return hasServerClient(endpoint) ? endpoint : null;
+  }, [endpointForWorkspace]);
   const { engineReloadVersion, reloadWorkspaceEngineFromUi } = useEngineReload({
     client,
     opencodeBaseUrl,
     workspaceId: selectedWorkspaceId,
     workspace: selectedWorkspace,
-    endpointForWorkspace,
+    endpointForWorkspace: serverEndpointForWorkspace,
     activeReloadBlockingSessions,
     onError: setRouteError,
     refreshRouteState,
@@ -963,7 +1030,9 @@ export function SessionRoute() {
     writeLastSessionFor(pendingConversation.destination.workspaceId, pendingConversation.sessionId);
     navigateToWorkspaceSession(pendingConversation.destination.workspaceId, pendingConversation.sessionId);
   }, [pendingConversation?.sessionId, pendingConversation?.destination.workspaceId, navigateToWorkspaceSession]);
-  useSessionGroupSync({ workspaces, endpointForWorkspace });
+  useSessionGroupSync({ workspaces, endpointForWorkspace: serverEndpointForWorkspace });
+  const [projectDialogOpen, setProjectDialogOpen] = useState(false);
+  if (projectDialogOpen && !projects.active) setProjectDialogOpen(false);
   const selectedWorkspaceGroupState = sessionManagementStore((state) => (
     selectedWorkspaceId ? state.groupsByWorkspace[selectedWorkspaceId] : undefined
   ));
@@ -1003,20 +1072,15 @@ export function SessionRoute() {
       && (location.pathname === "/session" || location.pathname === workspaceSessionRoute(selectedWorkspaceId)),
     retry: false,
   });
-  const desktopRuns = useDesktopRunSessions(workspaceSessionGroups, onboardingImprovement && automationsEnabled);
+  const identifyRuns = projects.recent ? projects.recent.scheduled !== "shown" : onboardingImprovement;
+  const desktopRuns = useDesktopRunSessions(workspaceSessionGroups, automationsEnabled && identifyRuns);
   const providerAudience = useDesktopFeature("providerAudience") || onboardingImprovement;
   const remoteSessionLiveSyncEnabled = useDesktopFeature("remoteSessionLiveSync");
   setRemoteSessionLiveSync(remoteSessionLiveSyncEnabled);
   const remoteAttentionKey = useRemoteThreadAttentionKey();
   const remoteWorking = useRemoteThreadWorkingSessionIds(remoteSessionLiveSyncEnabled);
   const sideChats = useWorkbenchStore((state) => state.sideChats);
-  const sideQuestionsEnabled = useDesktopFeature("sideQuestions");
   const parentSideChatsEnabled = useDesktopFeature("parentSideChats");
-  const sideChatActionsEnabled = useDesktopFeature("sideChatActions");
-  const singleSlotSidePaneEnabled = useDesktopFeature("singleSlotSidePane");
-  const openSidePaneOptions = useCallback((additionalPane = false) =>
-    sidePaneOpenOptions(singleSlotSidePaneEnabled, sessionDraftScope, additionalPane), [singleSlotSidePaneEnabled, sessionDraftScope]);
-  const sideChatDraftLifecycle = parentSideChatsEnabled || sideChatActionsEnabled;
   const promotedSideChats = sessionManagementStore(state => parentSideChatsEnabled ? state.promotedSideChatIdsByWorkspace : undefined);
   const sideChatPinnedIds = sessionManagementStore(state => parentSideChatsEnabled ? state.pinnedIds : undefined);
   const sideChatGroups = sessionManagementStore(state => parentSideChatsEnabled ? state.groupsByWorkspace : undefined);
@@ -1080,7 +1144,7 @@ export function SessionRoute() {
       const session = workspaceSessions.find(item => item.id === sessionId);
       const parentTab = { workspaceId, workspaceTitle, sessionId: parentId, title: parentTitle };
       const childTab = { workspaceId, workspaceTitle, sessionId, title: getDisplaySessionTitle(session?.title) };
-      useWorkbenchStore.getState().openSideChatForOwner(parentTab, childTab, { ...openSidePaneOptions(), activateOwner: true });
+      useWorkbenchStore.getState().openSideChatForOwner(parentTab, childTab, { activateOwner: true });
       navigateToWorkspaceSession(workspaceId, parentId);
     }
 
@@ -1101,7 +1165,7 @@ export function SessionRoute() {
       restorePlacement();
       toast.info(t("session_management.side_chat_return_local"));
     });
-  }, [applySideChatPromotion, assignSessionToGroup, navigateToWorkspaceSession, openSidePaneOptions, ownedSideChatsFor, parentSideChatsEnabled, selectedSessionId, selectedWorkspaceId, sessionsByWorkspaceIdRef, workspacesRef, writeSideChatOwnership]);
+  }, [applySideChatPromotion, assignSessionToGroup, navigateToWorkspaceSession, ownedSideChatsFor, parentSideChatsEnabled, selectedSessionId, selectedWorkspaceId, sessionsByWorkspaceIdRef, workspacesRef, writeSideChatOwnership]);
   const restoreSideChatToParentRef = useRef(restoreSideChatToParent);
   restoreSideChatToParentRef.current = restoreSideChatToParent;
   const promoteSideChat = useCallback((workspaceId: string, sessionId: string, options?: { showUndo?: boolean }) => {
@@ -1175,7 +1239,7 @@ export function SessionRoute() {
     const sideChatErrorParentIds = new Set<string>();
     if (!parentSideChatsEnabled) return {
       ...unrolledSidebarAttention,
-      statusById: sideChatActionsEnabled ? statusById : withSideChatActivity(statusById, sideChats, workspaceSessionGroups),
+      statusById: withSideChatActivity(statusById, sideChats, workspaceSessionGroups),
       sideChatErrorParentIds,
     };
     const rolledUp = rollUpParentSideChatAttention(workspaceSessionGroups, sideChatExclusions, statusById);
@@ -1189,7 +1253,7 @@ export function SessionRoute() {
       kinds[parentId] = kind;
     }
     return { statusById: rolledUp.statusById, labelById: labels, sourceById: sources, kindById: kinds, sideChatErrorParentIds };
-  }, [parentSideChatsEnabled, sideChatActionsEnabled, sideChatExclusions, sideChats, unrolledSidebarAttention, workspaceSessionGroups]);
+  }, [parentSideChatsEnabled, sideChatExclusions, sideChats, unrolledSidebarAttention, workspaceSessionGroups]);
   const sidebarSessionStatusById = sidebarSessionAttention.statusById;
   const selectedSidebarSession = useMemo(() => {
     if (!selectedWorkspaceId || !selectedSessionId) return null;
@@ -1700,8 +1764,14 @@ export function SessionRoute() {
 
     autoOpenedUnavailableModelRef.current = selectedModelUnavailableKey;
     const targetSessionId = selectedSessionId;
-    if (!organizationRemovalConfirmed) {
+    const openPicker = () => {
+      const editor = document.activeElement;
+      if (isElectronRuntime() && !targetSessionId
+        && editor?.matches("[data-composer-editor]") && editor.textContent?.trim()) return;
       window.dispatchEvent(new CustomEvent(openComposerModelPickerEvent, { detail: { sessionId: targetSessionId ?? undefined, focusAlternative: true } }));
+    };
+    if (!organizationRemovalConfirmed) {
+      openPicker();
       return;
     }
     const collections = useModelCollectionsStore.getState();
@@ -1717,7 +1787,7 @@ export function SessionRoute() {
     const replacement = previous ? closestAvailableModel(candidates, collections.favorites, collections.recent, previous,
       (option) => resolveModelAvailability(option).status === "available") : null;
     if (!replacement) {
-      window.dispatchEvent(new CustomEvent(openComposerModelPickerEvent, { detail: { sessionId: targetSessionId ?? undefined, focusAlternative: true } }));
+      openPicker();
       return;
     }
     if (targetSessionId) useSessionModelStore.getState().setModel(targetSessionId, replacement, null);
@@ -1745,18 +1815,21 @@ export function SessionRoute() {
   } = useSessionInteractions({
     client: opencodeClient,
     workspaceId: selectedWorkspaceEndpoint?.workspaceId ?? selectedWorkspaceId,
-    sessionId: selectedSessionId,
+    sessionId: selectedReadOnlyChild ? null : selectedSessionId,
     interactionSessionIds: selectedInteractionSessionIds,
+    rootScopedInteractions: cloudEngine,
     workspaceRoot: selectedWorkspaceRoot,
     rememberFileSend: selectedWorkspaceEndpoint?.client?.rememberFileSend,
   });
-  const activePermissionSourceTitle = useMemo(() => {
-    if (!activePermission || activePermission.sessionID === selectedSessionId) return null;
-    const source = (sessionsByWorkspaceId[selectedWorkspaceId] ?? []).find(
-      (session) => session.id === activePermission.sessionID,
-    );
-    return String(source?.title ?? source?.slug ?? "").trim() || t("session.subagent_task");
-  }, [activePermission, selectedSessionId, selectedWorkspaceId, sessionsByWorkspaceId]);
+  const cloudPermissionChild = cloudEngine ? cloudPermissionChildId(activePermission?.metadata) : null;
+  const permissionSourceId = cloudPermissionChild ?? activePermission?.sessionID;
+  const permissionSource = (sessionsByWorkspaceId[selectedWorkspaceId] ?? []).find(session => session.id === permissionSourceId);
+  const hydratedChildTitle = useCloudPermissionChildTitle(opencodeClient,
+    JSON.stringify([sessionDraftScope, opencodeBaseUrl, selectedWorkspaceId]), permissionSource?.title ? null : cloudPermissionChild);
+  const activePermissionSourceTitle = permissionSourceId && permissionSourceId !== selectedSessionId
+    ? (cloudPermissionChild ? getDisplaySessionTitle(permissionSource?.title || hydratedChildTitle, t("session.subagent_task"))
+      : String(permissionSource?.title ?? permissionSource?.slug ?? "").trim() || t("session.subagent_task"))
+    : null;
   const modelUnavailableMessage = organizationModelsEmpty
     ? t("models.organization_models_empty")
     : selectedModelUnavailable
@@ -1835,10 +1908,8 @@ export function SessionRoute() {
   const listSlashCommands = useCallback(async (): Promise<SlashCommandOption[]> => {
     void engineReloadVersion;
     if (!opencodeClient) return [];
-    const commands = await listCommands(opencodeClient, selectedWorkspaceRoot || undefined);
-    if (!sideQuestionsEnabled || !isOpencodeV2Client(opencodeClient) || commands.some((command) => command.name === SIDE_QUESTION_COMMAND)) return commands;
-    return [{ id: "openwork:side-question", name: SIDE_QUESTION_COMMAND, description: t("side_question.command_description"), source: "command" }, ...commands];
-  }, [engineReloadVersion, opencodeClient, selectedWorkspaceRoot, sideQuestionsEnabled]);
+    return listCommands(opencodeClient, selectedWorkspaceRoot || undefined);
+  }, [engineReloadVersion, opencodeClient, selectedWorkspaceRoot]);
 
   const pluginAgents = useOrgFeature("pluginAgents");
   const listAgents = useCallback(async () => {
@@ -1931,6 +2002,7 @@ export function SessionRoute() {
   const remoteHelperNavigation = useMemo(() => ({
     scope: JSON.stringify([opencodeBaseUrl?.trim() ?? "", selectedWorkspaceEndpoint?.workspaceId || null, sessionDraftScope]),
     openParent: (sessionId: string) => navigateToWorkspaceSession(selectedWorkspaceId, sessionId),
+    openThread: (threadKey: string) => navigateToWorkspaceSession(selectedWorkspaceId, remoteSessionRouteId(threadKey)),
     resolveParentTitle: (sessionId: string) => {
       for (const group of workspaceSessionGroups) {
         const match = group.sessions.find((session) => session.id === sessionId);
@@ -1952,8 +2024,13 @@ export function SessionRoute() {
     openRemoteTask(threadKey);
   }, [navigationGeneration, selectedWorkspaceId, sessionDraftScope, cloudChatScope, openRemoteTask]);
 
+  const cloudOrganizationId = denSettings.activeOrgId?.trim() ?? "";
+  const selection = useCloudChatComputerSelection(cloudEngine ? selectedSessionId : null, cloudOrganizationId);
+  const cloudBindingRevision = selection.loadingInitialBinding ? null : selection.expectedBindingRevision;
+  const cloudFiles = useCloudFileService(cloudEngine ? selectedSessionId : null, cloudOrganizationId);
+  const cloudFolder = useCloudFolderReview();
   const surfaceProps = useMemo(() => {
-    if (!client || !selectedWorkspaceId || !selectedSessionId || !opencodeBaseUrl || !token || !opencodeClient) {
+    if ((!client && !cloudEngine) || !selectedWorkspaceId || !selectedSessionId || !opencodeBaseUrl || !token || !opencodeClient) {
       return null;
     }
 
@@ -1997,7 +2074,7 @@ export function SessionRoute() {
       onRefreshOrganizationModels: refreshOrganizationModelAccess,
       onModelPickerOpenChange: (open: boolean) => {
         modelPicker.setCompactOpen(open);
-        if (open) {
+        if (open && !cloudEngine) {
           void refreshCloudProviderSync("model_picker_open");
         }
       },
@@ -2014,7 +2091,11 @@ export function SessionRoute() {
       },
       onOpenLibraryDetail: (detailId: string) => handleOpenExtensions(encodeURIComponent(detailId)),
       skillSharingProvider: CreatedSkillSharingProvider,
-      onSendDraft: async (draft: ComposerDraft, sessionId: string, onPrepared?: (text?: string) => void, agent?: string | null, origin: TaskTurnOrigin = "composer", onTurnStarted?: (turn: TrackedTaskTurn) => void): Promise<CloudMcpSubmissionResult> => {
+      readPromptBindingRevision: cloudEngine ? () => cloudBindingRevision : undefined,
+      onSendDraft: async (draft: ComposerDraft, sessionId: string, onPrepared?: (text?: string) => void, agent?: string | null, origin: TaskTurnOrigin = "composer", onTurnStarted?: (turn: TrackedTaskTurn) => void, delivery?: DurablePrompt): Promise<CloudMcpSubmissionResult> => {
+        if (cloudEngine && delivery && delivery.expectedBindingRevision === undefined) {
+          throw new Error("Couldn’t verify the computer selection. Check it before sending again.");
+        }
         const targetSessionId = sessionId.trim() || selectedSessionId;
         if (!targetSessionId) return { outcome: "cancelled", reason: "context_changed" };
         const generation = getQueuedSendGeneration(targetSessionId);
@@ -2121,7 +2202,7 @@ export function SessionRoute() {
                   }
 
                   const mediaModel = mediaAnalysisModelFor(sendModel);
-                  const parts = await draftToParts(draft, selectedWorkspaceRoot, targetSessionId, selectedWorkspaceEndpoint,
+                  const parts = await draftToParts(draft, selectedWorkspaceRoot, targetSessionId, attachmentEndpoint(selectedWorkspaceEndpoint),
                     mediaModel ? { model: mediaModel, assertCurrent } : undefined);
                   parts.push(...agentPromptNoteParts(targetSessionId, personalAgentsOrganizationIdNow(personalAgentsSnapshot.current)));
                   assertCurrent();
@@ -2143,7 +2224,7 @@ export function SessionRoute() {
                       ...(sendVariant ? { variant: sendVariant } : {}),
                       system,
                     },
-                    send: (request) => promptClient.session.promptAsync(request),
+                    send: (request) => promptClient.session.promptAsync(cloudEngine && delivery ? { ...request, ...delivery } : request),
                     refreshModels: () => ensureProviderListQuery(getReactQueryClient(), {
                       client: promptClient,
                       baseUrl: opencodeBaseUrl,
@@ -2179,6 +2260,17 @@ export function SessionRoute() {
       },
       attachmentsEnabled: true,
       attachmentsDisabledReason: null,
+      folderAttachments: cloudEngine || projects.active ? cloudFolder.review : undefined,
+      readOnlyChildSessions: cloudEngine,
+      preserveQueuedDraftsOnStop: cloudEngine,
+      ...(cloudEngine && cloudOrganizationId ? {
+        permissionScope: "once" as const,
+        cloudRunModeControl: <CloudWorkspaceRunControls
+          workspaceId={selectedWorkspaceEndpoint?.workspaceId ?? selectedWorkspaceId}
+          sessionId={selectedSessionId}
+          organizationId={cloudOrganizationId}
+        />,
+      } : {}),
       modelVariantLabel,
       modelVariant: modelVariantValue,
       modelBehaviorOptions,
@@ -2275,6 +2367,12 @@ export function SessionRoute() {
     };
   }, [
     client,
+    cloudEngine,
+    cloudFolder.review,
+    projects.active,
+    cloudOrganizationId,
+    cloudBindingRevision,
+    selectedWorkspaceEndpoint?.workspaceId,
     modelPicker.options,
     modelPicker.compactOpen,
     mediaAnalysisModelFor,
@@ -2376,6 +2474,7 @@ export function SessionRoute() {
       ...surfaceProps,
       workspaceRoot,
       modelRecoveryScope: JSON.stringify([sessionDraftScope, endpoint.opencodeBaseUrl, workspace.id]),
+      folderAttachments: projects.active || !hasServerClient(endpoint) ? cloudFolder.review : undefined,
       modelUnavailable: false,
       modelUnavailableMessage: null,
       resolveModelAvailability: undefined,
@@ -2498,7 +2597,7 @@ export function SessionRoute() {
                     return;
                   }
                   const mediaModel = mediaAnalysisModelFor(sendModel);
-                  const parts = await draftToParts(draft, workspaceRoot, targetSessionId, endpoint,
+                  const parts = await draftToParts(draft, workspaceRoot, targetSessionId, attachmentEndpoint(endpoint),
                     mediaModel ? { model: mediaModel, assertCurrent } : undefined);
                   parts.push(...agentPromptNoteParts(targetSessionId, personalAgentsOrganizationIdNow(personalAgentsSnapshot.current)));
                   assertCurrent();
@@ -2638,6 +2737,8 @@ export function SessionRoute() {
     setSessionsByWorkspaceId,
     submitWithCloudMcpReadiness,
     surfaceProps,
+    projects.active,
+    cloudFolder.review,
     workspaceConnectionStateById,
     workspaces,
   ]);
@@ -2691,35 +2792,20 @@ export function SessionRoute() {
   }, [navigate, selectedWorkspaceId, sessionDraftScope]);
 
   const newTaskComposerContext = useMemo<NewTaskComposerContext | null>(() => {
+    const destination = { workspaceId: selectedWorkspaceId, groupId: new URLSearchParams(location.search).get("draftGroup") || undefined };
     return {
       client,
       workspaceId: selectedWorkspaceId || null,
-      destination: { workspaceId: selectedWorkspaceId, groupId: new URLSearchParams(location.search).get("draftGroup") || undefined },
-      draftSessionId: newSessionDraftSlot({ workspaceId: selectedWorkspaceId, groupId: new URLSearchParams(location.search).get("draftGroup") || undefined }),
-      draftOwnerKey: newSessionDraftOwnerKey(sessionDraftScope, { workspaceId: selectedWorkspaceId, groupId: new URLSearchParams(location.search).get("draftGroup") || undefined }),
-      workspaceOptions: workspaces.map((workspace) => ({ id: workspace.id, label: workspace.displayNameResolved })),
+      destination,
+      draftSessionId: newSessionDraftSlot(destination),
+      draftOwnerKey: newSessionDraftOwnerKey(sessionDraftScope ?? (!selectedWorkspaceId ? pendingDraftKey : null), destination),
+      projectHomeId: projects.active ? projects.homeId : undefined,
+      workspaceOptions: workspaces.map((workspace) => ({
+        id: workspace.id,
+        label: projects.active && workspace.id === projects.homeId ? t("projects.none") : workspace.displayNameResolved,
+      })),
       onChangeDestination: (source, destination, state) => {
-        const sourceKey = newSessionDraftOwnerKey(sessionDraftScope, source);
-        const targetKey = newSessionDraftOwnerKey(sessionDraftScope, destination);
-        if (!targetKey) throw new Error("Workspace is unavailable. Try again.");
-        const computers = usePendingComputerStore.getState();
-        const computer = computers.choices[sourceKey];
-        const existing = useComposerStateStore.getState().sessions[targetKey];
-        const occupied = existing?.draft || existing?.attachments.length || getSessionDraft(sessionDraftScope, destination.workspaceId, newSessionDraftSlot(destination))?.text || computers.choices[targetKey];
-        if (occupied && (state.draft || state.attachments.length || computer)) {
-          throw new Error("Destination already has a draft. Open or discard it first.");
-        }
-        if (!occupied) {
-          const saved = saveSessionDraft(sessionDraftScope, destination.workspaceId, newSessionDraftSlot(destination), { text: persistableComposerDraftText(state.draft), mode: "prompt" });
-          if (saved.status === "conflict") throw new Error("Destination draft changed. Try again.");
-          useComposerStateStore.setState((current) => ({ sessions: { ...current.sessions, [targetKey]: state } }));
-        }
-        clearSessionDraft(sessionDraftScope, source.workspaceId, newSessionDraftSlot(source));
-        useComposerStateStore.getState().clearSession(sourceKey);
-        if (computer) {
-          computers.choose(targetKey, computer);
-          computers.clear(sourceKey);
-        }
+        moveNewSessionDraft(sessionDraftScope, source, destination, state);
         if (destination.parent) {
           const workbench = useWorkbenchStore.getState();
           const tab = { workspaceId: destination.workspaceId, sessionId: newSessionDraftSlot(destination), title: "Draft", draftDestination: destination };
@@ -2727,7 +2813,7 @@ export function SessionRoute() {
           workbench.openTab(tab);
           const sourceIsSideChat = Object.values(workbench.sideChats).flat().some((chat) => isSameWorkbenchSession(chat, sourceTab));
           if (sourceIsSideChat) useWorkbenchStore.getState().replaceSideChat(sourceTab, tab);
-          else useWorkbenchStore.getState().openSideChatForOwner(destination.parent, tab, openSidePaneOptions());
+          else useWorkbenchStore.getState().openSideChatForOwner(destination.parent, tab);
           useWorkbenchStore.getState().closeTab(sourceTab);
         } else {
           openNewSessionDraft(destination, navigate);
@@ -2744,7 +2830,7 @@ export function SessionRoute() {
       modelPickerOpen: modelPicker.compactOpen,
       onModelPickerOpenChange: (open: boolean) => {
         modelPicker.setCompactOpen(open);
-        if (open) {
+        if (open && !cloudEngine) {
           void sessionProviderAuthStore.refreshCloudOrgProviders({ force: true }).catch(() => undefined);
           void preWorkspaceGatewayModels.refresh().catch(() => undefined);
           void refreshCloudProviderSync("model_picker_open");
@@ -2793,7 +2879,10 @@ export function SessionRoute() {
       skillSharingProvider: CreatedSkillSharingProvider,
     };
   }, [
+    projects.active,
+    projects.homeId,
     client,
+    cloudEngine,
     handleOpenExtensions,
     handleOpenSettings,
     listAgents,
@@ -2810,7 +2899,6 @@ export function SessionRoute() {
     resolveModelAvailability,
     modelPicker,
     opencodeClient,
-    openSidePaneOptions,
     openWorkModelsEntitled,
     openWorkModelsSyncing,
     pickerFallbackOptions,
@@ -2823,6 +2911,7 @@ export function SessionRoute() {
     selectedWorkspaceEndpoint,
     selectedWorkspaceId,
     selectedWorkspaceRoot,
+    pendingDraftKey,
     sessionDraftScope,
     sessionProviderAuthStore,
     setNewTaskAgent,
@@ -2833,6 +2922,11 @@ export function SessionRoute() {
 
   const handleOpenCreateWorkspace = useCallback(() => {
     if (!canCreateWorkspaces()) return;
+    if (projects.active) {
+      if (projects.homeId) setProjectDialogOpen(true);
+      else toast.error("Reconnect chat storage before creating a project.");
+      return;
+    }
     if (
       workspaces.length > 0 &&
       checkDesktopRestriction({ restriction: "allowMultipleWorkspaces" })
@@ -2845,7 +2939,7 @@ export function SessionRoute() {
       return;
     }
     setCreateWorkspaceOpen(true);
-  }, [checkDesktopRestriction, restrictionNotice, workspaces.length]);
+  }, [checkDesktopRestriction, restrictionNotice, workspaces.length, projects.active, projects.homeId]);
 
   const handleOpenRenameWorkspace = useCallback((workspaceId: string) => {
     const workspace = workspaces.find((item) => item.id === workspaceId);
@@ -3013,14 +3107,14 @@ export function SessionRoute() {
           title: session.title,
         };
         const workbench = useWorkbenchStore.getState();
-        if (sideChatOwner) workbench.openSideChatForOwner(sideChatOwner, tab, openSidePaneOptions());
+        if (sideChatOwner) workbench.openSideChatForOwner(sideChatOwner, tab);
         else workbench.openTab(tab);
       }
       return session.id;
     } catch (error) {
       let transition = sandboxTransitionNote(error);
       if (!transition && proxyFailure(error).code === "engine_v2_preview_not_running") {
-        const settings = await endpoint.client.getSandboxSettings(endpoint.workspaceId).catch(() => null);
+        const settings = endpoint.client ? await endpoint.client.getSandboxSettings(endpoint.workspaceId).catch(() => null) : null;
         transition = sandboxTransitionNote(error, Boolean(settings?.pending || settings?.forceSandbox || settings?.effectiveForceSandbox));
       }
       if (transition) {
@@ -3038,7 +3132,7 @@ export function SessionRoute() {
           label: "Retry",
           onClick: () => void handleCreateTaskInWorkspaceWithOpenMode(workspaceId, openAs, source),
         },
-        ...(failure.kind === "not_responding"
+        ...(failure.kind === "not_responding" && hasServerClient(endpoint)
           ? {
               cancel: {
                 label: t("session.engine_reload_action"),
@@ -3063,7 +3157,7 @@ export function SessionRoute() {
       }
       return null;
     }
-  }, [applyWorkspaceDefaultToSession, developerMode, endpointForWorkspace, loading, navigateToWorkspaceSession, newTaskAgent, openSidePaneOptions, parentSideChatsEnabled, refreshCloudProviderSync, refreshRouteState, reloadWorkspaceSessions, rememberPendingCreatedSession, retryingWorkspaceIds, selectedWorkspaceId, sideChatLinkFor, workspaces]);
+  }, [applyWorkspaceDefaultToSession, developerMode, endpointForWorkspace, loading, navigateToWorkspaceSession, newTaskAgent, parentSideChatsEnabled, refreshCloudProviderSync, refreshRouteState, reloadWorkspaceSessions, rememberPendingCreatedSession, retryingWorkspaceIds, selectedWorkspaceId, sideChatLinkFor, workspaces]);
 
   const handleCreateTaskInWorkspace = useCallback((workspaceId: string) => {
     openNewSessionDraft({ workspaceId }, navigate);
@@ -3129,79 +3223,58 @@ export function SessionRoute() {
   }), [agentExtensions, approvalsScope, cloudCodingSlots]);
   const agentNames = useAgentNames(agentsRuntime);
 
-  const createNewSessionInSelectedWorkspace = useCallback(() => {
-    if (selectedWorkspaceId) handleCreateTaskInWorkspace(selectedWorkspaceId);
-  }, [handleCreateTaskInWorkspace, selectedWorkspaceId]);
+  const createNewChat = useCallback(() => {
+    const target = newChatWorkspace({ active: projects.active, homeId: projects.homeId }, selectedWorkspaceId);
+    if (!target) {
+      if (projects.active) toast.error("Chat storage is unavailable. Reconnect and try again.");
+      return;
+    }
+    if (projects.active) markFeatureUsed("chatAndProjects");
+    handleCreateTaskInWorkspace(target);
+  }, [handleCreateTaskInWorkspace, selectedWorkspaceId, projects.active, projects.homeId]);
 
-  const sideChatCreateDisabledReasonFor = useCallback((parentIsOwnedSideChat: boolean) => sideChatCreationDisabledReason({
-    parentSideChatsEnabled, engineRoutingReady, supportsOwnedSideChats: isOpencodeV2BaseUrl(opencodeBaseUrl), parentIsOwnedSideChat,
-  }), [engineRoutingReady, opencodeBaseUrl, parentSideChatsEnabled]);
-  const sideChatCreateDisabledReason = sideChatCreateDisabledReasonFor(Boolean(selectedSessionId
-    && ownedSideChatKeys?.has(workbenchSessionKey({ workspaceId: selectedWorkspaceId, sessionId: selectedSessionId }))));
-  const canStartParentSideChat = useCallback((parent: { workspaceId: string; sessionId: string }) => {
-    const disabledReason = sideChatCreateDisabledReasonFor(isOwnedSideChat(parent));
-    if (disabledReason) {
-      toast.error(disabledReason);
-      return false;
-    }
-    if (!sideChatLinkFor(parent, parent.workspaceId) || !opencodeBaseUrl || sessionWorkHeld(opencodeBaseUrl, parent.sessionId)) {
-      toast.error(t("session_management.side_chat_parent_unavailable"));
-      return false;
-    }
-    return true;
-  }, [isOwnedSideChat, opencodeBaseUrl, sideChatCreateDisabledReasonFor, sideChatLinkFor]);
+  const sideChatCreateDisabledReason = sideChatCreationDisabledReason({
+    parentSideChatsEnabled, engineRoutingReady, supportsOwnedSideChats: isOpencodeV2BaseUrl(opencodeBaseUrl),
+  });
 
   const handleCreateSplitTaskInWorkspace = useCallback(
-    (_workspaceId: string, additionalPane?: boolean) => {
-      const parent = useWorkbenchStore.getState().primary;
-      if (parent) {
-        const groupId = parentSideChatsEnabled ? undefined : sessionManagementStore.getState().groupsByWorkspace[parent.workspaceId]?.assignments[parent.sessionId];
-        if (parentSideChatsEnabled) {
-          if (!canStartParentSideChat(parent)) return;
-          markFeatureUsed("parentSideChats");
+    (workspaceId: string, quote?: string) => {
+      const primary = useWorkbenchStore.getState().primary;
+      if (!primary || primary.workspaceId !== workspaceId) return;
+      const parent = sideChatOwner(primary, parentSideChatsEnabled ? ownedSideChatsFor(workspaceId).parentById : undefined);
+      if (parentSideChatsEnabled) {
+        if (sideChatCreateDisabledReason) {
+          toast.error(sideChatCreateDisabledReason);
+          return;
         }
-        if (sideChatActionsEnabled) markFeatureUsed("sideChatActions");
-        openNewSessionDraft({ workspaceId: parent.workspaceId, groupId, parent }, navigate, openSidePaneOptions(additionalPane));
-        focusPromptSoon();
+        if (!sideChatLinkFor(parent, workspaceId, true) || !opencodeBaseUrl || sessionWorkHeld(opencodeBaseUrl, parent.sessionId)) {
+          toast.error(t("session_management.side_chat_parent_unavailable"));
+          return;
+        }
+        markFeatureUsed("parentSideChats");
       }
+      const groupId = parentSideChatsEnabled ? undefined : sessionManagementStore.getState().groupsByWorkspace[workspaceId]?.assignments[parent.sessionId];
+      const activateOwner = parent.sessionId !== primary.sessionId;
+      const tab = openSideChatDraft({ workspaceId, groupId, parent }, {
+        activateOwner,
+        reuseDraft: pane => !parentSideChatsEnabled && !hasSideChatDraftContent(pane, sessionDraftScope),
+      });
+      if (activateOwner) navigateToWorkspaceSession(workspaceId, parent.sessionId);
+      if (quote && tab.draftDestination) {
+        const key = newSessionDraftOwnerKey(sessionDraftScope, tab.draftDestination);
+        if (key) setPendingChatSeed(appendQuoteToDraft("", quote), undefined, key);
+      }
+      focusPaneComposerSoon("secondary");
     },
-    [canStartParentSideChat, navigate, openSidePaneOptions, parentSideChatsEnabled, sideChatActionsEnabled],
+    [navigateToWorkspaceSession, opencodeBaseUrl, ownedSideChatsFor, parentSideChatsEnabled, sessionDraftScope, sideChatCreateDisabledReason, sideChatLinkFor],
   );
 
   const handleStartSideChatWithQuote = useCallback((text: string) => {
     const workbench = useWorkbenchStore.getState();
     const parent = workbench.primary;
     if (!parent) return;
-    if (sideQuestionsEnabled && !sideChatDraftLifecycle) {
-      useSideQuestionStore.getState().setQuote(parent.sessionId, text);
-      showSideChatTab(parent.sessionId);
-      return;
-    }
-    const groupId = parentSideChatsEnabled ? undefined : sessionManagementStore.getState().groupsByWorkspace[parent.workspaceId]?.assignments[parent.sessionId];
-    const destination = { workspaceId: parent.workspaceId, groupId, parent };
-    const ownerKey = newSessionDraftOwnerKey(sessionDraftScope, destination);
-    if (!ownerKey) return;
-    if (parentSideChatsEnabled) {
-      if (!canStartParentSideChat(parent)) return;
-      markFeatureUsed("parentSideChats");
-    }
-    if (sideChatActionsEnabled) markFeatureUsed("sideChatActions");
-    const composer = useComposerStateStore.getState();
-    const existing = composer.sessions[ownerKey]?.draft
-      || getSessionDraft(sessionDraftScope, destination.workspaceId, newSessionDraftSlot(destination))?.text
-      || "";
-    const draft = appendQuoteToDraft(existing, text);
-    const attached = workbenchSideChatsOf(workbench, parent).find((chat) => chat.draftDestination);
-    if (attached && isSameWorkbenchSession(workbench.secondary, attached)) {
-      setPendingChatSeed(draft);
-    } else {
-      saveSessionDraft(sessionDraftScope, destination.workspaceId, newSessionDraftSlot(destination), { text: persistableComposerDraftText(draft), mode: "prompt" });
-      composer.setDraft(ownerKey, draft);
-      const tab = { workspaceId: parent.workspaceId, workspaceTitle: parent.workspaceTitle, sessionId: newSessionDraftSlot(destination), title: "Draft", draftDestination: destination };
-      workbench.openSideChatForOwner(parent, tab, openSidePaneOptions());
-    }
-    focusPromptSoon();
-  }, [canStartParentSideChat, openSidePaneOptions, parentSideChatsEnabled, sessionDraftScope, sideChatActionsEnabled, sideChatDraftLifecycle, sideQuestionsEnabled]);
+    handleCreateSplitTaskInWorkspace(parent.workspaceId, text);
+  }, [handleCreateSplitTaskInWorkspace]);
 
   const sessionTabNavRef = useRef<{
     options: OpenSessionTab[];
@@ -3392,7 +3465,7 @@ export function SessionRoute() {
   useControlAction(toggleFastModeControlAction);
 
   const toggleFocusedSessionArchive = () => toggleWorkbenchArchive({
-    sideChatActions: sideChatActionsEnabled,
+    parentSideChats: parentSideChatsEnabled,
     main: selectedSessionId ? { workspaceId: selectedWorkspaceId, sessionId: selectedSessionId } : null,
     toggleMain: currentSessionArchive?.toggle,
     archivedInWorkspace: (workspaceId, sessionId) => {
@@ -3400,7 +3473,7 @@ export function SessionRoute() {
       return session ? (session.time.archived ?? 0) > 0 : undefined;
     },
     archiveSide: (sessionId, archived, workspaceId) => {
-      markFeatureUsed("sideChatActions");
+      markFeatureUsed("parentSideChats");
       return archiveSessionRef.current?.(sessionId, archived, workspaceId);
     },
   });
@@ -3413,7 +3486,7 @@ export function SessionRoute() {
     setTerminalOpen,
     sessionNumberShortcuts,
   } = useShellShortcuts({
-    onCreateNewSession: createNewSessionInSelectedWorkspace,
+    onCreateNewSession: createNewChat,
     onNextSessionTab: goToNextSessionTab,
     onPrevSessionTab: goToPrevSessionTab,
     onCycleThinkingMode: cycleThinkingMode,
@@ -3426,7 +3499,7 @@ export function SessionRoute() {
     if (target.type === "skill") { dispatchAppAction(target); return; }
     switch (target.actionId) {
       case "command-palette.toggle": setCommandPaletteOpen((value) => !value); return;
-      case "session.new": createNewSessionInSelectedWorkspace(); return;
+      case "session.new": createNewChat(); return;
       case "session-search.open": setSessionSearchOpen((value) => !value); return;
       case "session.archive.toggle": toggleFocusedSessionArchive(); return;
       case "terminal.toggle": if (platform.capabilities.terminal) setTerminalOpen((value) => !value); return;
@@ -3509,7 +3582,6 @@ export function SessionRoute() {
     refreshRouteState,
     reloadWorkspaceSessions,
     archiveSession,
-    sessionTreeEnabled: true,
     onPinSession: parentSideChatsEnabled ? (workspaceId, sessionId) => promoteSideChat(workspaceId, sessionId, { showUndo: false }) : undefined,
   });
 
@@ -3811,7 +3883,7 @@ export function SessionRoute() {
     ) ?? null;
   }, [paletteSessionOptions, selectedSessionId, selectedWorkspaceId]);
 
-  const paletteSideFocused = useWorkbenchStore(state => sideChatActionsEnabled && state.focusedPane === "secondary");
+  const paletteSideFocused = useWorkbenchStore(state => parentSideChatsEnabled && state.focusedPane === "secondary");
   const focusedPalettePane = useWorkbenchStore(state => paletteSideFocused
     && isSameWorkbenchSession(state.primary, selectedSessionId ? { workspaceId: selectedWorkspaceId, sessionId: selectedSessionId } : null)
     ? state.secondary : null);
@@ -3823,8 +3895,11 @@ export function SessionRoute() {
   const currentSessionActionPaletteItems = useMemo<PaletteItem[]>(() => {
     if (!paletteSessionTarget) return [];
     const target = paletteSessionTarget;
-    const isArchived = (sessionsByWorkspaceId[target.workspaceId]?.find(item => item.id === target.sessionId)?.time?.archived ?? 0) > 0;
+    const session = sessionsByWorkspaceId[target.workspaceId]?.find(item => item.id === target.sessionId);
+    if (cloudEngine && session?.parentID) return [];
+    const isArchived = (session?.time?.archived ?? 0) > 0;
     const actions = buildSessionMenuActions({
+      ...chatGroupMenu(projects.chatGroups, [target]),
       isPinned: sessionManagementStore.getState().pinnedIds.includes(target.sessionId),
       isArchived,
       groups: [], assignedGroupId: null,
@@ -3835,16 +3910,16 @@ export function SessionRoute() {
       },
       onAssignGroup: () => {},
       onRename: opencodeClient ? () => requestSessionDialog({ action: "rename", target }) : undefined,
-      onDelete: client ? () => requestSessionDialog({ action: "delete", target }) : undefined,
+      onDelete: client || cloudEngine ? () => requestSessionDialog({ action: "delete", target }) : undefined,
       onArchive: opencodeClient ? async () => {
         await archiveSessionInWorkspace(target.workspaceId, target.sessionId, !isArchived);
       } : undefined,
     });
     return sessionMenuActionsToPalette(actions, target.title, () => {
-      if (focusedPalettePane) markFeatureUsed("sideChatActions");
+      if (focusedPalettePane) markFeatureUsed("parentSideChats");
       setCommandPaletteOpen(false);
     });
-  }, [archiveSessionInWorkspace, client, focusedPalettePane, opencodeClient, paletteSessionTarget, promoteSideChat, sessionsByWorkspaceId]);
+  }, [archiveSessionInWorkspace, client, cloudEngine, focusedPalettePane, opencodeClient, paletteSessionTarget, projects.chatGroups, promoteSideChat, sessionsByWorkspaceId]);
 
   const paletteSecondarySession = useWorkbenchStore((state) => state.secondary);
 
@@ -3872,18 +3947,19 @@ export function SessionRoute() {
       return;
     }
     if (!paletteSessionTarget) return;
-    if (focusedPalettePane) markFeatureUsed("sideChatActions");
+    if (focusedPalettePane) markFeatureUsed("parentSideChats");
     if (groupId) promoteSideChat(paletteSessionTarget.workspaceId, paletteSessionTarget.sessionId, { showUndo: false });
     assignSessionToGroup(paletteSessionTarget.workspaceId, paletteSessionTarget.sessionId, groupId);
   }, [assignSessionToGroup, focusedPalettePane, paletteDraftGroupMove, paletteSessionTarget, promoteSideChat]);
 
   const currentSessionMenuActions = useMemo(() => {
-    if (!selectedSessionId || !selectedWorkspaceId || !currentSessionForGroupMove) return undefined;
+    if (selectedReadOnlyChild || !selectedSessionId || !selectedWorkspaceId || !currentSessionForGroupMove) return undefined;
     const target = { workspaceId: selectedWorkspaceId, sessionId: selectedSessionId, title: currentSessionForGroupMove.title };
     const workspaceOwned = parentSideChatIndex?.byWorkspace.get(selectedWorkspaceId);
     const returnEligibility = !currentSessionArchived && workspaceOwned
       ? returnToParentEligibility(sessionsByWorkspaceId[selectedWorkspaceId] ?? [], selectedSessionId, workspaceOwned) : null;
     return buildSessionMenuActions({
+      ...chatGroupMenu(projects.chatGroups, [target]),
       isPinned: currentSessionPinned,
       isArchived: currentSessionArchived,
       groups: paletteSessionGroups,
@@ -3902,9 +3978,9 @@ export function SessionRoute() {
       onArchive: currentSessionArchive?.toggle,
       onMoveToSidebar: ownedSideChatKeys?.has(workbenchSessionKey(target)) ? () => promoteSideChat(target.workspaceId, target.sessionId) : undefined,
       ...returnToParentMenuProps(returnEligibility, () => restoreSideChatToParent(target.workspaceId, target.sessionId)),
-      onDelete: client ? () => requestSessionDialog({ action: "delete", target }) : undefined,
+      onDelete: client || cloudEngine ? () => requestSessionDialog({ action: "delete", target }) : undefined,
     });
-  }, [assignSessionToGroup, client, currentSessionArchive, currentSessionArchived, currentSessionForGroupMove, currentSessionPinned, opencodeClient, ownedSideChatKeys, paletteSessionGroups, parentSideChatIndex, promoteSideChat, restoreSideChatToParent, selectedSessionId, selectedWorkspaceGroupState?.assignments, selectedWorkspaceId, sessionsByWorkspaceId]);
+  }, [assignSessionToGroup, client, cloudEngine, currentSessionArchive, currentSessionArchived, currentSessionForGroupMove, currentSessionPinned, opencodeClient, ownedSideChatKeys, paletteSessionGroups, parentSideChatIndex, projects.chatGroups, promoteSideChat, restoreSideChatToParent, selectedReadOnlyChild, selectedSessionId, selectedWorkspaceGroupState?.assignments, selectedWorkspaceId, sessionsByWorkspaceId]);
 
   const sessionSearchPaletteItem = useMemo<PaletteItem>(() => ({
     id: "session-search.open",
@@ -4083,6 +4159,10 @@ export function SessionRoute() {
 
   const publishCreatedConversation = useCallback((pending: PendingConversation, { session, endpoint }: Awaited<ReturnType<typeof createRouteSessionOnEngine>>, agent: string | null, workspaceTitle?: string) => {
     const workspaceId = pending.destination.workspaceId;
+    if (isCloudEngineBaseUrl(endpoint.opencodeBaseUrl) && !pending.bindingRevision) {
+      getReactQueryClient().setQueryData(cloudChatBindingKey(cloudOrganizationId, pending.scope, session.id),
+        { computerId: null, revision: null, folder: null, label: null });
+    }
     seedCreatedSessionSnapshot(endpoint.workspaceId, session);
     useSessionAgentStore.getState().setAgent(session.id, agent);
     if (workspaceId === selectedWorkspaceId) void refreshCloudProviderSync("new_chat");
@@ -4096,13 +4176,13 @@ export function SessionRoute() {
     setSessionsByWorkspaceId(next);
     void reloadWorkspaceSessions(workspaceId);
     publishPendingSideChat(pending, session, workspaceTitle);
-  }, [applyWorkspaceDefaultToSession, refreshCloudProviderSync, reloadWorkspaceSessions, rememberPendingCreatedSession, selectedWorkspaceId, sessionsByWorkspaceIdRef, setSessionsByWorkspaceId]);
+  }, [applyWorkspaceDefaultToSession, cloudOrganizationId, refreshCloudProviderSync, reloadWorkspaceSessions, rememberPendingCreatedSession, selectedWorkspaceId, sessionsByWorkspaceIdRef, setSessionsByWorkspaceId]);
 
   type PreparedChatWorkspace = { workspaceId: string; title: string; path: string; endpoint: ResolvedWorkspaceEndpoint };
   const handleCreateWorkspace = useCallback(async (
     preset: WorkspacePreset,
     folder: string | null,
-    options?: CreateWorkspaceOptions,
+    options?: CreateWorkspaceOptions & { projectName?: string },
     onPrepared?: (workspace: PreparedChatWorkspace) => void,
   ) => {
     if (!folder) return;
@@ -4112,7 +4192,7 @@ export function SessionRoute() {
     setCreateWorkspaceBusy(true);
     setCreateWorkspaceError(null);
     try {
-      const workspaceName = folderNameFromPath(folder);
+      const workspaceName = options?.projectName ?? folderNameFromPath(folder);
       let list: WorkspaceList | null = null;
       let createdOnServer = false;
       if (client) {
@@ -4211,7 +4291,7 @@ export function SessionRoute() {
     } catch (error) {
       captureOnboardingEvent("onboarding_workspace_failed", { reason: "workspace_setup_failed" });
       setCreateWorkspaceError(describeWorkspaceCreateError(error));
-      if (onPrepared || options?.firstTaskPrompt || options?.firstTaskAttachments?.length) throw error;
+      if (onPrepared || options?.projectName || options?.firstTaskPrompt || options?.firstTaskAttachments?.length) throw error;
     } finally {
       setCreateWorkspaceBusy(false);
     }
@@ -4221,12 +4301,15 @@ export function SessionRoute() {
     const pending = beginPendingConversation({ scope: sessionDraftScope, destination: { workspaceId: "" },
       submitted: handoff?.submitted ?? { draft: prompt, attachments: attachments ?? [], mentions: {}, pasteParts: [], revertMessageId: null } });
     handoff?.consume?.();
-    navigate(`/session?pendingConversation=${pending.id}`);
+    openPending(pending.id, `/session?pendingConversation=${pending.id}`);
     let prepared: PreparedChatWorkspace | undefined;
     void createPendingConversation(pending.id, async () => {
       if (!prepared) {
-        const available = workspacesRef.current.find((workspace) => workspace.id === selectedConversationRef.current.workspaceId) ?? workspacesRef.current[0];
+        const available = projects.active
+          ? workspacesRef.current.find((workspace) => workspace.id === projects.homeId && workspace.chatHome)
+          : workspacesRef.current.find((workspace) => workspace.id === selectedConversationRef.current.workspaceId) ?? workspacesRef.current[0];
         const endpoint = available ? endpointForWorkspace(available) : null;
+        if (projects.active && (!available || !endpoint)) throw new Error("Chat storage is unavailable. Reconnect and retry.");
         if (available && endpoint) prepared = { workspaceId: available.id, title: available.displayNameResolved, path: available.path?.trim() || "", endpoint };
       }
       if (!prepared) {
@@ -4256,7 +4339,7 @@ export function SessionRoute() {
       const current = usePendingConversationStore.getState().conversations[pending.id];
       if (current) publishCreatedConversation(current, created, newTaskAgent, prepared?.title);
     }, applyCreatedConversationComputer);
-  }, [endpointForWorkspace, handleCreateWorkspace, handleOpenCreateWorkspace, navigate, newTaskAgent, newTaskModel, publishCreatedConversation, sessionDraftScope, sessionProviderAuthStore, workspacesRef]);
+  }, [applyCreatedConversationComputer, endpointForWorkspace, handleCreateWorkspace, handleOpenCreateWorkspace, openPending, newTaskAgent, newTaskModel, projects.active, projects.homeId, publishCreatedConversation, sessionDraftScope, sessionProviderAuthStore, workspacesRef]);
 
   const createWorkspaceControlAction = useMemo<OpenworkControlAction>(() => ({
     id: "workspace.create",
@@ -4310,7 +4393,14 @@ export function SessionRoute() {
   };
 
   const workspaceTakeover = cloudChatRoute ? null : cloudWorkspaceMainContentTakeover;
-  const composerImpressionRef = useOnboardingStep("composer", !effectiveLoading && !selectedSessionId && !activityRouteActive && !workspaceTakeover);
+  const startupComposerRef = useStartupComposer(
+    isElectronRuntime() &&
+    !startupSessionPending && !selectedSessionId && !routeSessionId &&
+    !cloudEngine && !cloudChatRoute && !workspaceTakeover &&
+    Boolean(selectedWorkspaceId && selectedWorkspaceRoot && sessionDraftScope) &&
+    selectedWorkspace?.workspaceType === "local" &&
+    (denAuth.isSignedIn || (denAuth.status === "signed_out" && !readDenBootstrapConfig().requireSignin)),
+  );
 
   return (
     <WorkspaceProvider
@@ -4351,13 +4441,14 @@ export function SessionRoute() {
     <ConnectionCardResolverProvider value={cloudCodingSlots.resolveCard}>
     <SessionExtensionsProvider value={sessionExtensions}>
     <ComputerAccessBridge>
+    {cloudEngine || projects.active ? cloudFolder.dialog : null}
+    <CloudFileRenderer.Provider value={cloudEngine ? CloudFileChip : null}>
+    <CloudEngineCatalogContext.Provider value={engineCatalog}>
     <SessionPage
       sandboxTrialNotice={<SandboxTrialNotice />}
-      ref={composerImpressionRef}
+      startupComposerRef={startupComposerRef}
       currentSessionArchive={currentSessionArchive}
       currentSessionMenuActions={currentSessionMenuActions}
-      sideChatActionsEnabled={sideChatActionsEnabled}
-      singleSlotSidePaneEnabled={singleSlotSidePaneEnabled}
       parentSideChatIndex={parentSideChatIndex}
       sideChatStatusById={unrolledSidebarAttention.statusById}
       sideChatCreateDisabledReason={sideChatCreateDisabledReason}
@@ -4383,8 +4474,10 @@ export function SessionRoute() {
       opencodeBaseUrl={opencodeBaseUrl}
       workspaces={workspaces}
       clientConnected={canCreateTask}
-      openworkServerStatus={client ? "connected" : "disconnected"}
+      openworkServerStatus={client || cloudEngine ? "connected" : "disconnected"}
       openworkServerClient={selectedWorkspaceEndpoint?.client ?? client}
+      serverlessWorkspace={cloudEngine}
+      fileService={cloudFiles}
       environmentClient={client}
       openworkServerToken={selectedWorkspaceServerToken}
       developerMode={developerMode}
@@ -4417,7 +4510,7 @@ export function SessionRoute() {
       onChatFirstTask={handleChatFirstTask}
       chatFirstBusy={createWorkspaceBusy}
       newTaskComposer={newTaskComposerContext}
-      onOpenCloudChat={cloudChatAccess.enabled && !pendingConversation ? openStartedCloudChat : undefined}
+      onOpenCloudChat={cloudChatAccess.enabled && !cloudEngine && !pendingConversation ? openStartedCloudChat : undefined}
       providerAuthModal={sessionProviderAuthSnapshot.providerAuthModalOpen ? {
         open: true,
         renderPicker: providerAudience ? picker => <ProviderAudiencePicker {...picker}
@@ -4557,6 +4650,26 @@ export function SessionRoute() {
       }}
       runtimeSessionStatusById={runtimeRunAttention.statusById}
       sidebar={{
+        projects,
+        onNewChat: createNewChat,
+        onConnectFolder: projects.active && isDesktopRuntime() ? async () => {
+          if (checkDesktopRestriction({ restriction: "allowMultipleWorkspaces" })) {
+            toast.info(t("projects.restricted"));
+            return;
+          }
+          try {
+            const folder = singlePickedDirectory(await pickDirectory({ title: t("onboarding.authorize_folder") }));
+            if (!folder) return;
+            const existing = workspacesRef.current.find(item => normalizeDirectoryPath(item.path) === normalizeDirectoryPath(folder));
+            if (existing) {
+              openNewSessionDraft({ workspaceId: existing.id }, navigate);
+              return;
+            }
+            await handleCreateWorkspace("starter", folder, { projectName: folderNameFromPath(folder) });
+          } catch (error) {
+            toast.error(describeWorkspaceCreateError(error));
+          }
+        } : undefined,
         workspaceSessionGroups,
         desktopRuns,
         selectedWorkspaceId,
@@ -4615,9 +4728,7 @@ export function SessionRoute() {
           openNewSessionDraft({ workspaceId, groupId }, navigate);
           focusPromptSoon();
         },
-        onCreateSplitTaskInWorkspace: (workspaceId, additionalPane) => {
-          void handleCreateSplitTaskInWorkspace(workspaceId, additionalPane);
-        },
+        onCreateSplitTaskInWorkspace: handleCreateSplitTaskInWorkspace,
         onCreateTaskWithPrompt: async (
           workspaceId,
           prompt,
@@ -4626,6 +4737,10 @@ export function SessionRoute() {
         ) => {
           const destination = handoff?.destination ?? { workspaceId };
           workspaceId = destination.workspaceId;
+          const requiresHome = projects.active && workspaceId === projects.homeId;
+          if (projects.active && !workspacesRef.current.some(item => item.id === workspaceId && (!requiresHome || item.chatHome))) {
+            throw new Error("This chat location is no longer available. Choose a destination and try again.");
+          }
           const agent = newTaskAgent;
           const pending = beginPendingConversation({
             scope: sessionDraftScope, destination,
@@ -4635,16 +4750,19 @@ export function SessionRoute() {
           if (destination.parent) {
             const workbench = useWorkbenchStore.getState();
             const tab = { workspaceId, sessionId: newSessionDraftSlot(destination), title: prompt.trim() || "New session", draftDestination: destination, pendingConversationId: pending.id };
-            workbench.openSideChatForOwner(destination.parent, tab, openSidePaneOptions());
+            workbench.openSideChatForOwner(destination.parent, tab);
           } else {
             const query = new URLSearchParams({ pendingConversation: pending.id });
             if (destination.groupId) query.set("draftGroup", destination.groupId);
-            navigate(`${workspaceSessionRoute(workspaceId)}?${query}`);
+            openPending(pending.id, `${workspaceSessionRoute(workspaceId)}?${query}`);
           }
           const workspace = workspaces.find((item) => item.id === workspaceId);
           void createPendingConversation(pending.id, async () => {
-            const currentWorkspace = workspacesRef.current.find((item) => item.id === workspaceId) ?? workspace;
+            const currentWorkspace = workspacesRef.current.find((item) => item.id === workspaceId) ?? (projects.active ? undefined : workspace);
             if (!currentWorkspace) throw new Error("Workspace is unavailable. Try again.");
+            if (projects.active && (workspace?.path !== currentWorkspace.path || (requiresHome && !currentWorkspace.chatHome))) {
+              throw new Error("The chat location has changed. Reconnect and try again.");
+            }
             const workspaceEndpoint = endpointForWorkspace(currentWorkspace);
             if (!workspaceEndpoint?.token) throw new Error("Workspace is disconnected. Reconnect and try again.");
             if (destination.parent && isOwnedSideChat(destination.parent)) throw new Error(t("session_management.side_chat_needs_top_level_parent"));
@@ -4687,7 +4805,7 @@ export function SessionRoute() {
       safeStringify={safeStringify}
       onRenameSession={opencodeClient ? renameSessionTitle : undefined}
       onDeleteSession={
-        client && selectedWorkspaceId
+        (client || cloudEngine) && selectedWorkspaceId
           ? async (sessionId, workspaceId) => {
               const owner = workspaces.find((workspace) => workspace.id === workspaceId
                 && sessionsByWorkspaceId[workspace.id]?.some((session) => session.id === sessionId));
@@ -4698,7 +4816,7 @@ export function SessionRoute() {
                 throw new Error(t("session_management.delete_parent_with_side_chats"));
               }
               await deleteRouteSession(endpoint, sessionId);
-              if (sideChatDraftLifecycle) useWorkbenchStore.getState().archiveTab({ workspaceId, sessionId });
+              if (parentSideChatsEnabled) useWorkbenchStore.getState().archiveTab({ workspaceId, sessionId });
               if (selectedWorkspaceId === workspaceId && selectedSessionId === sessionId) {
                 navigateToWorkspaceSession(workspaceId);
               }
@@ -4734,10 +4852,19 @@ export function SessionRoute() {
       extensionsActive={extensionsMainOpen}
       onAccessibleTargetsChange={setPaletteAccessibleTargets}
     />
+    </CloudEngineCatalogContext.Provider>
+    </CloudFileRenderer.Provider>
     </ComputerAccessBridge>
     </SessionExtensionsProvider>
     </ConnectionCardResolverProvider>
     </PersonalAgentsProvider>
+    {projectDialogOpen && projects.active && projects.homeId && <ProjectDialog
+      homeId={projects.homeId}
+      onClose={() => setProjectDialogOpen(false)}
+      openGroup={(groupId) => {
+        if (projects.homeId) openNewSessionDraft({ workspaceId: projects.homeId, groupId }, navigate);
+      }}
+    />}
     <CreateWorkspaceModal
       open={createWorkspaceOpen}
       onClose={() => {
@@ -4773,13 +4900,10 @@ export function SessionRoute() {
       open={commandPaletteOpen}
       onClose={() => setCommandPaletteOpen(false)}
       developerMode={developerMode}
-      onCreateNewSession={createNewSessionInSelectedWorkspace}
+      projects={projects.active}
+      onCreateNewSession={createNewChat}
       newSplitDisabledReason={parentSideChatsEnabled ? sideChatCreateDisabledReason : undefined}
       onCreateNewSplitSession={() => {
-        if (sideQuestionsEnabled && !sideChatDraftLifecycle && selectedSessionId) {
-          showSideChatTab(selectedSessionId);
-          return;
-        }
         if (selectedWorkspaceId) {
           void handleCreateSplitTaskInWorkspace(selectedWorkspaceId);
         }
@@ -4787,10 +4911,10 @@ export function SessionRoute() {
       onOpenSession={(workspaceId, sessionId) => navigateToWorkspaceSession(workspaceId, sessionId)}
       currentSession={selectedSessionId ? { workspaceId: selectedWorkspaceId, sessionId: selectedSessionId } : null}
       secondarySession={paletteSecondarySession}
-      onCloseSplitSession={paletteSecondarySession && canCloseSideChatPane(paletteSecondarySession, sideChatDraftLifecycle) ? () => {
-        if (!sideChatDraftLifecycle) useWorkbenchStore.getState().setSplit(null);
+      onCloseSplitSession={paletteSecondarySession && canCloseSideChatPane(paletteSecondarySession, parentSideChatsEnabled) ? () => {
+        if (!parentSideChatsEnabled) useWorkbenchStore.getState().setSplit(null);
         else closeSideChatPane(paletteSecondarySession, {
-          parentSideChats: parentSideChatsEnabled, sideChatActions: sideChatActionsEnabled, owned: ownedSideChatKeys?.has(workbenchSessionKey(paletteSecondarySession)), draftScope: sessionDraftScope,
+          parentSideChats: parentSideChatsEnabled, owned: ownedSideChatKeys?.has(workbenchSessionKey(paletteSecondarySession)), draftScope: sessionDraftScope,
         });
       } : undefined}
       onOpenSessionInSplit={(workspaceId, sessionId) => {
@@ -4804,7 +4928,7 @@ export function SessionRoute() {
           workspaceTitle: option?.workspaceTitle ?? workspaceId,
         };
         const workbench = useWorkbenchStore.getState();
-        if (workbench.primary) workbench.openSideChatForOwner(workbench.primary, tab, openSidePaneOptions());
+        if (workbench.primary) workbench.openSideChatForOwner(workbench.primary, tab);
       }}
       onOpenSettings={(route) => handleOpenSettings(route ?? "/settings/general")}
       onOpenExtensions={(section) => handleOpenExtensions(section)}
@@ -4834,6 +4958,7 @@ export function SessionRoute() {
       }}
       sessions={paletteSessionOptions}
       sessionGroups={paletteActionGroups?.groups ?? []}
+      assignmentKind={projects.active ? paletteActionWorkspaceId === projects.homeId ? "project" : "folder" : undefined}
       currentSessionForGroupMove={paletteDraftGroupMove ? { title: "this new task" } : paletteSessionTarget}
       currentSessionGroupId={currentSessionGroupId}
       onMoveCurrentSessionToGroup={handleMoveCurrentSessionToGroup}

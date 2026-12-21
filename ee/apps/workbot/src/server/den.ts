@@ -67,6 +67,7 @@ export const denSessionSchema = z.object({
   officeVisualReview: z.boolean().catch(false),
   calmChat: z.boolean().default(false),
   model: z.string().nullable().default(null),
+  modelFromRunToken: z.boolean().optional(),
   verifyModel: z.boolean().default(false),
   gatewayModels: z.boolean().default(false),
   stepTurns: z.boolean().default(false),
@@ -77,6 +78,7 @@ export const denSessionSchema = z.object({
 const runTokenSchema = z.object({
   token: z.string(),
   resumeGrant: z.string().optional(),
+  model: z.string().min(1).max(512).optional(),
   modelAccess: headlessModelAccessSchema.optional(),
   indexCapability: z.string().optional(),
 })

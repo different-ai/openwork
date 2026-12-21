@@ -32,6 +32,7 @@ type ItemBase = { id: string; label: string; highlights: number[] };
 
 export type PlusMenuItem =
   | (ItemBase & { kind: "attach" })
+  | (ItemBase & { kind: "attach-folder" })
   | (ItemBase & { kind: "section"; section: PlusMenuSection; count: number })
   | (ItemBase & { kind: "skill"; skill: SkillCard })
   | (ItemBase & { kind: "connector"; connector: PlusMenuConnector })
@@ -73,6 +74,7 @@ export type PlusMenuInput = {
   files: string[];
   recentIds: string[];
   sections?: readonly PlusMenuSection[];
+  folders?: boolean;
 };
 
 const QUERY_GROUP_LIMIT = 5;
@@ -130,8 +132,9 @@ function fileItem(path: string, highlights: number[] = []): PlusMenuItem {
   return { kind: "file", id: `file:${path}`, label: fileLabel(path), highlights, path };
 }
 
-function attachItem(): PlusMenuItem {
-  return { kind: "attach", id: "attach", label: "", highlights: [] };
+function attachItems(input: PlusMenuInput): PlusMenuItem[] {
+  const attach: PlusMenuItem = { kind: "attach", id: "attach", label: "", highlights: [] };
+  return input.folders ? [attach, { kind: "attach-folder", id: "attach-folder", label: "", highlights: [] }] : [attach];
 }
 
 function manageItem(section: PlusMenuSection): PlusMenuItem {
@@ -236,7 +239,7 @@ function recentGroup(input: PlusMenuInput): PlusMenuGroup {
 
 function rootModel(input: PlusMenuInput, query: string): PlusMenuModel {
   if (!query) {
-    const groups: PlusMenuGroup[] = [{ id: "attach", items: [attachItem()] }, recentGroup(input), browseGroup(input)];
+    const groups: PlusMenuGroup[] = [{ id: "attach", items: attachItems(input) }, recentGroup(input), browseGroup(input)];
     return { noMatches: false, groups: groups.filter((group) => group.items.length > 0) };
   }
   const ranked: { id: PlusMenuGroupId; ranked: Ranked }[] = [
@@ -256,7 +259,7 @@ function rootModel(input: PlusMenuInput, query: string): PlusMenuModel {
     noMatches: false,
     groups: [
       ...ordered.map((group): PlusMenuGroup => ({ id: group.id, items: group.ranked.items })),
-      { id: "files", items: [...files.items, attachItem()] },
+      { id: "files", items: [...files.items, ...attachItems(input)] },
     ],
   };
 }

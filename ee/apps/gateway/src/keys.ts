@@ -128,6 +128,32 @@ export async function findActiveGatewayKey(key: GatewayBearerKey): Promise<Activ
   return found
 }
 
+async function lookupMemberGatewayKey(database: SelectDb, organizationId: string, memberId: string): Promise<Extract<ActiveGatewayKey, { source: "member" }> | null> {
+  const org = normalizeDenTypeId("organization", organizationId)
+  const member = normalizeDenTypeId("member", memberId)
+  const [row] = await database.select({
+    id: GatewayKeyTable.id,
+    organization_id: GatewayKeyTable.organization_id,
+    org_membership_id: GatewayKeyTable.org_membership_id,
+  }).from(GatewayKeyTable)
+    .innerJoin(MemberTable, and(eq(MemberTable.id, GatewayKeyTable.org_membership_id), eq(MemberTable.organizationId, GatewayKeyTable.organization_id)))
+    .innerJoin(AuthUserTable, eq(MemberTable.userId, AuthUserTable.id))
+    .where(and(
+      eq(GatewayKeyTable.organization_id, org),
+      eq(GatewayKeyTable.org_membership_id, member),
+      eq(GatewayKeyTable.status, "active"),
+      isNull(GatewayKeyTable.revoked_at),
+      isNull(MemberTable.removedAt),
+    ))
+    .limit(1)
+  return row ? { source: "member", ...row } : null
+}
+
+export async function findActiveMemberGatewayKey(input: { organizationId: string; memberId: string }): Promise<Extract<ActiveGatewayKey, { source: "member" }> | null> {
+  return await lookupMemberGatewayKey(db, input.organizationId, input.memberId)
+    ?? await lookupMemberGatewayKey(db.$primary, input.organizationId, input.memberId)
+}
+
 export async function getOpenRouterProviderKey(organizationId: string): Promise<typeof InferenceOrgUpstreamProviderKeyTable.$inferSelect | null> {
   const rows = await db.select().from(InferenceOrgUpstreamProviderKeyTable)
     .where(and(

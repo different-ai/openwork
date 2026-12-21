@@ -12,6 +12,7 @@ Desktop policies are rules you set in OpenWork Cloud for the OpenWork desktop ap
 The desktop app applies these today:
 
 - **Model access**: whether members can add their own AI providers. Set it in **AI Gateway › AI Providers › Who can use models**. Choose **Only models you provide** to limit members to your organization's models. The **Custom providers** switch in a policy and **Add AI providers** on a team's **Access** tab also affect model access.
+- **Local models**: whether members can use Ollama and LM Studio on their computers. If the organization hasn't set this separately, it follows **Custom providers**.
 - **Organization prompt suggestions**: see [Team prompt cards](/cloud/share-with-your-team/team-prompt-cards).
 - **Required sign-in**: this depends on how your organization's desktop app is installed, not on a policy.
 - **Allowed Desktop Versions**: set it in **Settings › General**.
@@ -29,9 +30,10 @@ To control commands, file edits, websites, and local skills and MCP servers, use
 
 ## What policies control
 
-Each switch in the policy editor is designed to control one part of the desktop app. Apart from **Custom providers**, they don't take effect yet.
+Only the model access switches take effect today.
 
 - **Custom providers**: adding and using models your organization didn't set up in OpenWork Cloud.
+- **Local models**: running models locally with Ollama or LM Studio.
 - **Free starter model (Auto)**: using OpenWork's free, rate-limited Auto model. OpenCode Zen models are retired and never offered, whatever this switch says.
 - **Multiple workspaces**: creating more than one workspace on a computer.
 - **Control Settings**: opening and changing the desktop app's settings.
@@ -73,7 +75,7 @@ A few things to know:
 
 Because switches combine across policies, **Restricted** only locks members down when you apply it to the default policy. A targeted policy in **Restricted** mode doesn't take anything away from other policies.
 
-Today, the only part of **Restricted** that takes effect is that it turns off **Custom providers**.
+Today, **Restricted** only affects model access.
 
 ## Approved websites
 
@@ -119,7 +121,7 @@ Members can see their permissions in the desktop app under **Settings › Accoun
 The **Plugins & connections** list lower on the same tab shows which plugins and connections the team can use. That list is separate from desktop policies and works today.
 
 <Accordion title="Technical details">
-**Enforcement switch.** Enforcement is controlled by `DESKTOP_POLICY_ENFORCEMENT_ENABLED` in `packages/types/src/den/desktop-policies.ts`, currently `false`. Den still stores and resolves every policy. Before the desktop app uses the config, `desktopCapabilityConfig()` removes `execution` and every policy key except `allowCustomProviders` and `showWelcomePage`. Prompt suggestions and `allowedDesktopVersions` pass through. The desktop app does not currently read `showWelcomePage`. Model access never blocks startup, sign-in, or chat: the app uses the last known setting, and allows providers when no setting is known.
+**What the desktop applies.** Den stores and resolves every policy. `desktopCapabilityConfig()` removes `execution` and every policy switch except `allowCustomProviders`, `allowLocalModels` and `showWelcomePage`. The app doesn't use `showWelcomePage`. Agent permissions, prompt suggestions and `allowedDesktopVersions` pass through independently. If Den is unavailable, the app uses the last known model access settings for the signed-in account. Without a known setting, it allows providers.
 
 **Model access storage.** **Only models you provide** is stored as `allowCustomProviders: false` in the default desktop policy. **Admins may still add their own keys on their device** is stored as a policy for the admin role.
 

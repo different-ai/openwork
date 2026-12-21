@@ -1,6 +1,9 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { billingProviderAddress } from "../_lib/billing-recovery";
+import { readInvoicePage } from "../_lib/billing-reads";
 import Link from "next/link";
 import { ArrowLeft, LockKeyhole, RefreshCw } from "lucide-react";
 import { billingInvoicesResponseSchema, type BillingInvoice } from "@openwork/types/den/billing-invoices";
@@ -30,6 +33,7 @@ type LoadState =
 const SKELETON_ROWS = [0, 1, 2, 3];
 
 export function BillingInvoicesScreen() {
+  const queryClient = useQueryClient();
   const { activeOrg, orgContext, runReauthableAction } = useOrgDashboard();
   const activeOrgId = orgContext?.organization.id ?? null;
   const access = getOrgAccessFlags(
@@ -49,15 +53,17 @@ export function BillingInvoicesScreen() {
     const query = new URLSearchParams();
     if (cursor) query.set("cursor", cursor);
     const path = `/v1/billing/stripe/invoices${cursor ? `?${query.toString()}` : ""}`;
-    const result: { page: InvoicePage | null } = { page: null };
-    await runReauthableAction("billing-invoices", async () => {
-      const { response, payload } = await requestJson(path, { method: "GET", headers: { [ORG_SCOPE_HEADER]: expectedOrgId } }, 15000);
-      if (!response.ok) throw getRequestError(payload, response, "Stripe didn't return your invoices.");
-      const parsed = billingInvoicesResponseSchema.safeParse(payload);
-      if (!parsed.success) throw new Error("Stripe didn't return your invoices.");
-      result.page = { invoices: parsed.data.invoices, nextCursor: parsed.data.nextCursor };
+    return readInvoicePage(queryClient, cursor, async () => {
+      const result: { page: InvoicePage | null } = { page: null };
+      await runReauthableAction("billing-invoices", async () => {
+        const { response, payload } = await requestJson(path, { method: "GET", headers: { [ORG_SCOPE_HEADER]: expectedOrgId } }, 15000);
+        if (!response.ok) throw getRequestError(payload, response, "Stripe didn't return your invoices.");
+        const parsed = billingInvoicesResponseSchema.safeParse(payload);
+        if (!parsed.success) throw new Error("Stripe didn't return your invoices.");
+        result.page = { invoices: parsed.data.invoices, nextCursor: parsed.data.nextCursor };
+      });
+      return result.page;
     });
-    return result.page;
   }
 
   async function loadFirstPage() {
@@ -135,7 +141,8 @@ export function BillingInvoicesScreen() {
                       number={invoice.number}
                       amount={formatMoneyMinor(invoice.total, invoice.currency)}
                       status={invoice.status}
-                      href={invoice.hostedInvoiceUrl}
+                      href={billingProviderAddress(invoice.hostedInvoiceUrl)}
+                      pdfHref={billingProviderAddress(invoice.invoicePdfUrl)}
                     />
                   ))}
             </ul>

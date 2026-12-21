@@ -52,6 +52,27 @@ function sealed(lines) {
 
 test("logical transfer on actual storage engines", { skip, timeout: 240000 }, async (t) => {
   const { dir, freshWorkerd } = await setup(t)
+  await t.test("transfer a message larger than half the SQLite row limit", async () => {
+    const name = "large-message"
+    const id = await app(celld, "id", name)
+    await app(celld, "large-message", name)
+    const data = await dump(celld, id)
+    const rows = data
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line))
+      .filter((line) => line.type === "row")
+    assert.deepEqual(
+      rows.map((row) => row.values[1]),
+      [
+        ["i", "1"],
+        ["i", "2"],
+      ],
+    )
+    assert.equal(Buffer.from(rows[1].values[2][1], "base64").length, 1_200_000)
+    assert.equal((await put(workerd, id, data)).status, 200)
+    assert.equal(sha(await dump(workerd, id)), sha(data))
+  })
   await t.test("copy and fail back: same id, SQL, KV, alarm and later write", async () => {
     for (const [source, dest, name] of [
       [celld, workerd, "outbound"],

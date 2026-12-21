@@ -39,6 +39,7 @@ import {
 import { toast } from "@/components/ui/sonner";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { openDesktopUrl } from "@/app/lib/desktop";
+import { accountMethod, type ProviderAccount } from "@/react-app/infra/provider-accounts";
 import { isDesktopRuntime } from "@/app/utils";
 import { compareProviders } from "@/app/utils/providers";
 import { Button } from "@/components/ui/button";
@@ -101,6 +102,8 @@ export type ProviderAuthModalProps = {
   loading: boolean;
   submitting: boolean;
   error: string | null;
+  accounts?: ReadonlyMap<string, { accounts: ProviderAccount[]; environment?: string }>;
+  replacing?: string;
   preferredProviderId?: string | null;
   providers: ProviderAuthProvider[];
   connectedProviderIds: string[];
@@ -239,16 +242,22 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
     const nextEntries = Object.keys(methods)
       .filter((id) => !props.gatewayProviderIds?.has(id))
       .flatMap((id) => {
+        if (props.replacing !== undefined && props.preferredProviderId !== id) return [];
         const provider = providersById.get(id);
         const entryMethods = (methods[id] ?? []).filter((method) => {
+          if (props.replacing !== undefined) return method.type === "api";
           if (isAnthropicProvider(id, provider?.name) && isClaudeProMaxMethod(method)) {
             return false;
           }
           if (!isOpenAiProvider(id, provider?.name)) return true;
           if (method.type !== "oauth") return true;
-          return (Boolean(method.methodID) && !isDesktopRuntime()) || !isOpenAiHeadlessMethod(method);
+          return Boolean(method.methodID) || !isOpenAiHeadlessMethod(method);
         });
         if (entryMethods.length === 0) return [];
+        if (id === "openai") {
+          entryMethods.sort((left, right) =>
+            Number(right.methodID === "chatgpt-token-sharing") - Number(left.methodID === "chatgpt-token-sharing"));
+        }
         return [{
           id,
           name: formatProviderName(id, provider?.name),
@@ -260,7 +269,7 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
       .sort(compareProviders);
 
     return nextEntries.filter((entry) => entry.id !== OPENWORK_MODELS_PROVIDER_ID && entry.id !== "openwork-free");
-  }, [props.authMethods, props.connectedProviderIds, props.gatewayProviderIds, props.keylessProviderIds, props.providers]);
+  }, [props.replacing, props.preferredProviderId, props.authMethods, props.connectedProviderIds, props.gatewayProviderIds, props.keylessProviderIds, props.providers]);
 
   const selectedEntry = useMemo(
     () => entries.find((entry) => entry.id === selectedProviderId) ?? null,
@@ -672,7 +681,7 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
     try {
       await props.onSubmitApiKey(selectedEntry.id, trimmed, selectedMethod?.form ? form.answer : undefined);
       void reportActivationEvent("own_provider");
-      toast.success(`${selectedEntry.name} connected`, {
+      toast.success(props.replacing !== undefined ? "Key replaced" : `${selectedEntry.name} connected`, {
         description: props.renderPicker ? "API key saved on this device." : "API key saved locally by OpenCode.",
       });
       props.onClose();
@@ -811,6 +820,7 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
     if (isOpenAiProvider(entry.id, entry.name) && (label.includes("headless") || label.includes("device"))) {
       return "Use OpenAI's device flow when the local browser callback is unreliable.";
     }
+    if (method.methodID === "chatgpt-token-sharing") return "Use your ChatGPT subscription.";
     if (method.type === "oauth") {
       return "Continue in the browser and let OpenWork finish the connection automatically.";
     }
@@ -822,13 +832,43 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
     return "Paste a secret key that OpenWork stores locally on this device.";
   };
 
+  const isFallback = (entry: ProviderAuthEntry, method: ProviderAuthMethod) =>
+    entry.id === "openai" && (method.methodID === "chatgpt-headless"
+      || (method.methodID === "chatgpt-browser" && entry.methods.some(item => item.methodID === "chatgpt-token-sharing")));
+
+  const renderMethod = (method: ProviderAuthMethod) => {
+    const entry = selectedEntry;
+    if (!entry) return null;
+    return (
+      <button
+        key={`${entry.id}-${method.type}-${method.methodIndex ?? method.label}`}
+        type="button"
+        className={`w-full rounded-xl border px-4 py-3.5 text-left transition-all duration-200 disabled:opacity-60 disabled:cursor-not-allowed ${
+          method.type === "oauth"
+            ? "border-indigo-5/40 bg-indigo-3/20 hover:bg-indigo-4/30 shadow-sm"
+            : "border-gray-5/50 bg-gray-2 hover:bg-gray-3/50 shadow-sm"
+        }`}
+        onClick={() => void handleMethodSelect(method)}
+        disabled={actionDisabled}
+      >
+        <div className="text-sm font-medium text-gray-12">{methodLabel(method)}</div>
+        <div className="mt-1 text-xs text-gray-10">{methodDescription(entry, method)}</div>
+      </button>
+    );
+  };
+
   const searchText = searchQuery.trim().toLowerCase();
   const showIncludedAuto = !props.hideOpenWorkModelsDeviceRow && Boolean(props.openWorkModelsState || props.connectedProviderIds.includes("openwork-free"))
     && (!searchText || "openwork models auto free".includes(searchText));
   const showRetiredZen = showsRetiredOpencodeZen({ providerIds: entries.map((entry) => entry.id), query: searchText });
 
   const entrySubtitle = (entry: ProviderAuthEntry) => {
-    if (entry.connected) return entry.methods.some((method) => method.type === "oauth") ? "Signed in on this device" : "API key on this device";
+    if (entry.connected) {
+      const access = props.accounts?.get(entry.id);
+      const active = access?.accounts[0];
+      if (active) return active.needsAuth ? "Connection needs attention" : accountMethod(entry.id, active);
+      return access?.environment ? "Environment credential" : "Configured on this device";
+    }
     const oauth = entry.methods.some((method) => method.type === "oauth");
     const apiKey = entry.methods.some((method) => method.type === "api");
     const external = entry.methods.some((method) => method.type === "external");
@@ -869,7 +909,7 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
     );
   };
 
-  if (props.renderPicker && props.open && resolvedView === "list") {
+  if (props.replacing === undefined && props.renderPicker && props.open && resolvedView === "list") {
     return props.renderPicker({
       personal: entries, error: errorMessage ?? null, onClose: handleClose, onConnected: props.onConnected,
       onPersonal: id => {
@@ -890,14 +930,16 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
         initialFocus={() => isMobile ? titleRef.current : searchInputRef.current ?? titleRef.current}
         className="flex max-h-[min(680px,calc(100dvh-2rem))] min-h-0 w-[calc(100vw-2rem)] max-w-[34rem] flex-col overflow-hidden sm:max-w-[34rem]">
         <DialogHeader className="pr-8">
-          <DialogTitle ref={titleRef} tabIndex={-1}>{props.renderPicker ? "Add provider just for me" : "Connect a provider"}</DialogTitle>
-          {!props.renderPicker ? <DialogDescription className="text-pretty">
+          <DialogTitle ref={titleRef} tabIndex={-1}>{props.replacing !== undefined ? "Replace API key" : props.renderPicker ? "Add provider just for me" : "Connect a provider"}</DialogTitle>
+          {props.replacing === undefined && !props.renderPicker ? <DialogDescription className="text-pretty">
             Connects a provider on this device only.{props.organizationName ? ` Providers from ${props.organizationName} are already included and managed in Den.` : ""}
           </DialogDescription> : null}
         </DialogHeader>
 
         <div className="flex min-h-0 flex-1 flex-col gap-4">
-          {errorMessage ? (
+          {props.replacing !== undefined && entries.length === 0 && !errorMessage && !props.loading ? (
+            <p role="alert">This key is no longer available. Close this window and choose the account again.</p>
+          ) : errorMessage ? (
             <div className="rounded-xl border border-red-7/30 bg-red-1/40 px-3 py-2 text-xs text-red-11">
               {errorMessage}
             </div>
@@ -909,7 +951,7 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
 
           {!props.loading ? (
             <div className="-mr-1 min-h-0 flex-1 space-y-2 overflow-y-auto pr-1">
-              {resolvedView === "list" ? (
+              {resolvedView === "list" && props.replacing === undefined ? (
                 <div className="space-y-4" role="presentation" onKeyDown={handleListKeyDown}>
                   <div className="sticky top-0 z-10 bg-background pb-1">
                     <Search size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" aria-hidden />
@@ -988,22 +1030,13 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
                     </Button>
                   </div>
                   <div className="grid gap-2">
-                    {selectedEntry.methods.map((method) => (
-                      <button
-                        key={`${selectedEntry.id}-${method.type}-${method.methodIndex ?? method.label}`}
-                        type="button"
-                        className={`w-full rounded-xl border px-4 py-3.5 text-left transition-all duration-200 disabled:opacity-60 disabled:cursor-not-allowed ${
-                          method.type === "oauth"
-                            ? "border-indigo-5/40 bg-indigo-3/20 hover:bg-indigo-4/30 shadow-sm"
-                            : "border-gray-5/50 bg-gray-2 hover:bg-gray-3/50 shadow-sm"
-                        }`}
-                        onClick={() => void handleMethodSelect(method)}
-                        disabled={actionDisabled}
-                      >
-                        <div className="text-sm font-medium text-gray-12">{methodLabel(method)}</div>
-                        <div className="mt-1 text-xs text-gray-10">{methodDescription(selectedEntry, method)}</div>
-                      </button>
-                    ))}
+                    {selectedEntry.methods.filter(method => !isFallback(selectedEntry, method)).map(renderMethod)}
+                    {selectedEntry.methods.some(method => isFallback(selectedEntry, method)) && (
+                      <details className="text-sm">
+                        <summary className="cursor-pointer py-2 text-muted-foreground">Having trouble signing in?</summary>
+                        <div className="grid gap-2">{selectedEntry.methods.filter(method => isFallback(selectedEntry, method)).map(renderMethod)}</div>
+                      </details>
+                    )}
                   </div>
                 </div>
               ) : null}
@@ -1074,6 +1107,7 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
                   <div className="text-xs text-gray-10">
                     {isOpencodeZenProvider(selectedEntry.id)
                       ? "Sign in to OpenCode Zen with an API key from opencode.ai/auth."
+                      : props.replacing !== undefined ? `Replace ${props.replacing || selectedEntry.name} on this device. The previous key will be removed.`
                       : "Paste your API key to connect."}
                   </div>
                   {isOpencodeZenProvider(selectedEntry.id) ? (
@@ -1276,7 +1310,7 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
             {props.submitting ? submittingLabel() : null}
           </div>
           <div className="flex w-full items-center gap-2">
-            {(resolvedView === "api" || resolvedView === "fields" || resolvedView === "external") && selectedEntry ? (
+            {props.replacing === undefined && (resolvedView === "api" || resolvedView === "fields" || resolvedView === "external") && selectedEntry ? (
               <Button variant="outline" onClick={handleBack} disabled={actionDisabled || (resolvedView === "external" && (claudeChecking || claudeSigningIn))}>
                 <ChevronLeft className="size-4" />
                 Back
@@ -1297,7 +1331,7 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
                     Saving…
                   </>
                 ) : (
-                  "Save key"
+                  props.replacing !== undefined ? "Replace key" : "Save key"
                 )}
               </Button>
             ) : null}

@@ -1,4 +1,4 @@
-import { createHeadlessRunnerClient, type RunnerDesktopView, type RunnerLiveEvent } from "@openwork-ee/headless-protocol"
+import type { RunnerDesktopView, RunnerLiveEvent } from "@openwork-ee/headless-protocol"
 import {
   createWorkbot,
   createWorkbotSessionWrites,
@@ -42,6 +42,7 @@ function approvalResponse(result: { status: number; payload: unknown }, schema: 
 }
 import { COMPUTER_ACTION_EVENTS, createComputerReporter } from "./device-reports.js"
 import { observedRunnerFetch, reportError } from "./error-reporting.js"
+import { createWorkbotRunnerClient } from "./runner.js"
 
 const fileIdSchema = z.string().regex(/^fl_[a-f0-9]{32}$/)
 const MAX_MESSAGE_CHARS = WORKBOT_MAX_MESSAGE_CHARS
@@ -73,7 +74,8 @@ const tooLong = (error: z.ZodError) => error.issues.some((issue) => issue.path[0
 const uploadQuerySchema = z.object({ name: z.string().trim().min(1).max(255), timeZone: z.string().max(64).optional() })
 const threadQuerySchema = z.object({ turns: z.coerce.number().int().min(1).max(200).optional() })
 const INLINE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"])
-const EVENTS_MAX_MS = 170_000
+const SOCKET_MAX_MS = 170_000
+const HTTP_EVENTS_MAX_MS = 110_000
 const KEEP_ALIVE_MS = 15_000
 const SOCKET_MIN_MS = 10_000
 const SOCKET_REST_MS = 60_000
@@ -145,10 +147,15 @@ export function registerWorkbotRoutes(app: Hono<AppEnv>, input: { config: Config
   const runnerFor = (member: Member) => ({ ...config.runner, owner: workbotOwner(member.den.organization.id, member.den.memberId) })
 
   const runnerClientFor = (member: Member) =>
-    createHeadlessRunnerClient({
+    createWorkbotRunnerClient({
       config: runnerFor(member),
-      fetch: runnerFetch,
-      modelAccessRequired: () => member.den.gatewayModels,
+      fetch: (input, init) => {
+        const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined))
+        headers.set("x-openwork-workbot-org", member.den.organization.id)
+        return runnerFetch(input, { ...init, headers })
+      },
+      gatewayModels: member.den.gatewayModels,
+      modelFromRunToken: member.den.modelFromRunToken,
       mintToken: ({ readOnly, sessionId, messageId, model, modelAccessRequired }) => den.runToken(member.accessToken, { readOnly, sessionId, messageId, model, modelAccessRequired, gatewayModels: member.den.gatewayModels }),
       maxTokenTtlMs: RUN_TOKEN_TTL_MS,
     })
@@ -161,7 +168,7 @@ export function registerWorkbotRoutes(app: Hono<AppEnv>, input: { config: Config
       remoteStop: input => den.remoteStop(member.accessToken, input),
       desktopViews,
       canSchedule: async () => member.den.canSchedule,
-      model: async () => member.den.model,
+      model: async () => member.den.gatewayModels && member.den.modelFromRunToken ? null : member.den.model,
       verifyModel: !member.den.gatewayModels && member.den.verifyModel,
       workspaceAssistant: async () => member.den.workspaceAssistant,
       guidedNavigation: async () => member.den.guidedNavigation && member.den.documents === true,
@@ -842,7 +849,7 @@ export function registerWorkbotRoutes(app: Hono<AppEnv>, input: { config: Config
     c.header("X-Accel-Buffering", "no")
     return streamSSE(c, async (stream) => {
       stream.onAbort(() => upstream.abort())
-      const deadline = setTimeout(() => upstream.abort(), EVENTS_MAX_MS)
+      const deadline = setTimeout(() => upstream.abort(), SOCKET_MAX_MS)
       const keepAlive = setInterval(() => void stream.write(": keep-alive\n\n").catch(() => undefined), KEEP_ALIVE_MS)
       try {
         await stream.writeSSE({ event: "ready", data: "{}" })
@@ -891,7 +898,7 @@ export function registerWorkbotRoutes(app: Hono<AppEnv>, input: { config: Config
     c.header("X-Accel-Buffering", "no")
     return streamSSE(c, async (stream) => {
       stream.onAbort(() => upstream.abort())
-      const deadline = setTimeout(() => upstream.abort(), EVENTS_MAX_MS)
+      const deadline = setTimeout(() => upstream.abort(), HTTP_EVENTS_MAX_MS)
       const reader = body.pipeThrough(new TextDecoderStream()).getReader()
       let buffer = ""
       try {

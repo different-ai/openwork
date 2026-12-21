@@ -4,7 +4,7 @@ import { createCloudRunStarter } from "../src/react-app/domains/session/chat/use
 
 const emptyBinding: CloudChatBinding = { computerId: null, revision: null, label: null, folder: null }
 
-function fixture() {
+function fixture(defaultComputer?: () => Promise<{ id: string } | undefined>) {
   const start = createCloudRunStarter()
   const creates: { sessionId: string; title: string }[] = []
   const sends: Record<string, unknown>[] = []
@@ -46,7 +46,7 @@ function fixture() {
     },
   }
   return {
-    run: (prompt: string, computerId: string | null = null, scope = "member-a", extra?: Omit<CloudChatTurn, "prompt">) => start({ client, organizationId: "org", scope, draftKey: "draft", isCurrent: () => current }, { prompt, computerId, ...extra }),
+    run: (prompt: string, computerId: string | null = null, scope = "member-a", extra?: Omit<CloudChatTurn, "prompt"> & { noComputer?: boolean }) => start({ client, organizationId: "org", scope, draftKey: "draft", isCurrent: () => current, defaultComputer }, { prompt, computerId, ...extra }),
     creates, sends, selections,
     reads: () => reads,
     accepted: () => sendsAccepted,
@@ -68,6 +68,26 @@ test("starts one Cloud chat and keyed turn without a computer or local settings"
   expect(f.sends).toEqual([{ sessionId, cloudChat: true, messageId: expect.stringMatching(/^msg_[a-f0-9]{32}$/), prompt, expectedBindingRevision: null }])
   expect(f.selections).toEqual([])
   expect(f.reads()).toBe(0)
+})
+
+test("choosing No computer prevents managed adoption on the first turn", async () => {
+  const f = fixture(async () => ({ id: "preferred" }))
+  await f.run("Plan tomorrow", null, "member-a", { noComputer: true })
+  expect(f.selections).toEqual([{ computerId: null, revision: null }])
+  expect(f.sends[0]?.expectedBindingRevision).toBe("revision-a")
+})
+
+test("a retry reconciles the original default even if the preferred Computer has changed", async () => {
+  let id = "preferred"
+  const f = fixture(async () => ({ id }))
+  f.loseBinding(true)
+  await expect(f.run("Read a note")).rejects.toThrow("Lost binding response")
+  id = "other"
+  await f.run("Read a note")
+  expect(f.creates).toHaveLength(1)
+  expect(f.selections).toEqual([{ computerId: "preferred", revision: null }])
+  expect(f.sends).toHaveLength(1)
+  expect(f.sends[0]?.expectedBindingRevision).toBe("revision-a")
 })
 
 test("retry keeps the creation ID if the first result was lost", async () => {

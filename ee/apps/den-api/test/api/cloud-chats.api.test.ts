@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { after, mock, test } from "node:test"
+import { after, mock, test, type TestContext } from "node:test"
 import { bootDen, field, startFakeHttpServer, summary, text, type Call } from "./harness.js"
 
 const path = "/v1/cloud/chats"
@@ -10,6 +10,7 @@ const cellSession = "/api/session"
 const cellChat = `${cellSession}/${chat.sessionId}`
 const cellBinding = `/binding/${chat.sessionId}`
 const cellToken = "test-chat-cell-token"
+const serviceToken = "test-chat-den-token"
 const model = { providerID: "openwork", id: "local-test" }
 const selection = { computerId: "laptop", revision: null }
 const unbound = { computerId: null, revision: null, label: null, folder: null }
@@ -95,6 +96,9 @@ const cell = await startFakeHttpServer(async (request, raw, response) => {
     case "POST /prompt": {
       const messageId = text(field(body, "id"), "message ID")
       const prompt = text(field(body, "text"), "prompt")
+      if (messageId === "msg_steer_rejected") return json({ error: "cloud_steer_rejected" }, 409)
+      if (messageId === "msg_queue_proof" && field(body, "delivery") === "queue") return json({ queued: true, messageId, position: 2 }, 202)
+      if (messageId === "msg_steer_proof" && field(body, "delivery") === "steer") return json({ steered: true, messageId }, 202)
       const existing = row.messages.find(message => message.id === messageId)
       if (existing) {
         if (existing.type !== "user" || existing.text !== prompt) {
@@ -122,6 +126,8 @@ const cell = await startFakeHttpServer(async (request, raw, response) => {
     }
     case "POST /interrupt": {
       row.running = false
+      const ids = field(body, "withdrawInboxIds")
+      if (Array.isArray(ids)) return json({ interrupted: true, withdrawnInboxIds: ids })
       return json({ data: { interrupted: true } })
     }
     default: return json({ error: "unexpected_cell_call" }, 404)
@@ -133,6 +139,7 @@ const den = await bootDen({ env: {
   DEN_DEPLOYMENT: "cloud",
   OPENWORK_CHAT_CELL_URL: cell.url,
   OPENWORK_CHAT_CELL_TOKEN: cellToken,
+  OPENWORK_CHAT_DEN_TOKEN: serviceToken,
   OPENWORK_CHAT_MODEL_ID: model.id,
 } })
 after(() => den.close())
@@ -185,6 +192,7 @@ test("the Cloud chats flag blocks the chat actions and all picker routes before 
     await send("GET", computersPath), await send("GET", bindingPath), await send("PUT", bindingPath, selection),
     await send("POST", actionPath("read"), explicit), await send("POST", actionPath("stop"), explicit),
     await send("POST", actionPath("send"), { ...explicit, prompt: followUp.text }),
+    await send("POST", actionPath("send"), { ...explicit, prompt: followUp.text, messageId: "msg_queue_proof", delivery: "queue" }),
     await send("POST", actionPath("answer"), answer), await send("POST", actionPath("status"), statusBody),
   ]) {
     expectStatus(result, 404)
@@ -232,6 +240,19 @@ test("invalid Cloud requests cannot choose another runtime, mix desktop refs int
     await send("PUT", bindingPath, { ...selection, owner: memberKey }),
     await send("PUT", bindingPath, { ...selection, revision: "" }),
   ]) expectStatus(result, 400)
+  const folderFile = { name: "style.css", path: "site/css/style.css", mime: "text/css", data: "Ym9keXt9" }
+  const folderSend = { ...explicit, prompt: followUp.text, messageId: followUp.id }
+  for (const files of [
+    [{ ...folderFile, path: "../style.css" }],
+    [{ ...folderFile, path: "site/../style.css" }],
+    [{ ...folderFile, path: "/site/style.css" }],
+    [{ ...folderFile, path: "site\\style.css" }],
+    [{ ...folderFile, path: "site//style.css" }],
+    [{ ...folderFile, path: "site/other.css" }],
+    [{ ...folderFile, path: `${"a".repeat(250)}/${"b".repeat(250)}/${"c".repeat(20)}/style.css` }],
+    [{ ...folderFile, path: `${"d/".repeat(16)}style.css` }],
+    [folderFile, folderFile],
+  ]) expectStatus(await send("POST", actionPath("send"), { ...folderSend, files }), 400)
   assert.deepEqual(calls, [])
 })
 
@@ -288,6 +309,69 @@ test("the same session ID cannot escape its organization and user namespace", as
     assert.deepEqual(new Set(calls.slice(start).map(call => call.owner)), new Set([key]))
   }
   assert.deepEqual(storedChat().binding, unbound)
+})
+
+function mockComputerCell(t: TestContext, reply: (init?: RequestInit) => Response) {
+  const previous = { RENDER: process.env.RENDER, OPENWORK_CHAT_CELL_URL: process.env.OPENWORK_CHAT_CELL_URL }
+  process.env.RENDER = "true"
+  process.env.OPENWORK_CHAT_CELL_URL = "http://chat-workerd-test:10000"
+  t.after(() => {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+  })
+  const fetch = globalThis.fetch
+  const handler: typeof fetch = async (input, init) => {
+    if (input !== "http://chat-workerd-test:10000/computers") return fetch(input, init)
+    assert.equal(new Headers(init?.headers).get("x-openwork-chat-owner"), ownerKey)
+    return reply(init)
+  }
+  t.mock.method(globalThis, "fetch", handler)
+}
+
+test("the hosted picker returns Den's registered directory when the cell is unavailable", async (t) => {
+  const { configureManagedSandbox, configuredManagedSandbox } = await import("../../src/computers/managed-sandbox.js")
+  const previous = configuredManagedSandbox()
+  configureManagedSandbox({
+    async execute() { throw new Error("A directory read must not execute a tool") },
+    async readFile() { throw new Error("A directory read must not read a file") },
+  })
+  t.after(() => configureManagedSandbox(previous))
+  let requested = false
+  mockComputerCell(t, () => {
+    requested = true
+    return Response.json({ error: "cell_unavailable" }, { status: 503 })
+  })
+  const directory = await send("GET", computersPath)
+  expectStatus(directory)
+  assert.ok(requested)
+  assert.equal(directory.headers.get("cache-control"), "no-store")
+  assert.deepEqual(directory.body, { computers: [{ id: "managed", label: "Cloud sandbox", kind: "cloud_sandbox", online: true, folder: "/shared" }] })
+})
+
+test("the hosted picker preserves a refusal from the cell", async (t) => {
+  const refusal = { error: "computer_not_allowed", message: "Not authorized." }
+  mockComputerCell(t, () => Response.json(refusal, { status: 403 }))
+  const directory = await send("GET", computersPath)
+  expectStatus(directory, 403)
+  assert.deepEqual(directory.body, refusal)
+})
+
+test("the picker treats a disconnect during the cell request as a cancellation", async (t) => {
+  const abort = new AbortController()
+  mockComputerCell(t, (init) => {
+    abort.abort()
+    assert.ok(init?.signal?.aborted)
+    init.signal.throwIfAborted()
+    throw new Error("Expected an aborted cell request")
+  })
+  const response = await den.app.request(computersPath, {
+    headers: { authorization: `Bearer ${owner.token}`, "x-openwork-org-id": orgId },
+    signal: abort.signal,
+  })
+  assert.equal(response.status, 499)
+  assert.equal(await response.text(), "")
 })
 
 test("the picker forwards only the selection and its revision, and reflects refusal and clearing", async () => {
@@ -393,6 +477,81 @@ test("keyed follow-up, compact status, permission answer and Stop all reach the 
   assert.equal(field(stopped.body, "accepted"), true)
   assert.equal(calls.at(-1)?.url.pathname, `${cellChat}/interrupt`)
   assert.deepEqual(new Set(calls.slice(start).map(call => call.owner)), new Set([ownerKey]))
+})
+
+test("guarded member sends validate and forward Cloud queue and steer receipts without changing their HTTP status", async () => {
+  for (const [delivery, messageId, receipt] of [
+    ["queue", "msg_queue_proof", { queued: true, messageId: "msg_queue_proof", position: 2 }],
+    ["steer", "msg_steer_proof", { steered: true, messageId: "msg_steer_proof" }],
+  ]) {
+    const result = await send("POST", actionPath("send"), { ...explicit, messageId, prompt: "Follow up", delivery })
+    expectStatus(result, 202)
+    assert.deepEqual(result.body, receipt)
+    const forwarded = calls.at(-1)
+    assert.equal(forwarded?.owner, ownerKey)
+    assert.equal(field(forwarded?.body, "delivery"), delivery)
+  }
+  const count = calls.length
+  expectStatus(await send("POST", actionPath("send"), { ...explicit, messageId: "msg_invalid", prompt: "Follow up", delivery: "jump" }), 400)
+  assert.equal(calls.length, count)
+})
+
+test("the member engine forwards a scoped atomic inbox withdrawal, and Den preserves steer refusal", async () => {
+  const result = await send("POST", `${path}/engine/opencode2${cellChat}/interrupt`, { withdrawInboxIds: ["msg_queue_proof"] })
+  expectStatus(result, 200)
+  assert.deepEqual(result.body, { interrupted: true, withdrawnInboxIds: ["msg_queue_proof"] })
+  assert.equal(calls.at(-1)?.owner, ownerKey)
+  const rejected = await send("POST", actionPath("send"), {
+    ...explicit, messageId: "msg_steer_rejected", prompt: "Keep this draft", delivery: "steer",
+  })
+  expectStatus(rejected, 409)
+  assert.equal(field(rejected.body, "error"), "cloud_steer_rejected")
+})
+
+test("internal Computer execution forwards only trusted failure messages and preserves unknown outcomes", async t => {
+  const { chatSandboxes } = await import("../../src/computers/chat-sandboxes.js")
+  const { ManagedSandboxFailure } = await import("../../src/computers/managed-sandbox.js")
+  const execute = (filePath: string) => den.app.request("/v1/internal/cloud-chats/execute", {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${serviceToken}`,
+      "content-type": "application/json",
+      "x-openwork-chat-owner": ownerKey,
+    },
+    body: JSON.stringify({
+      sessionId: chat.sessionId, computerId: `sandbox_${"a".repeat(64)}`, folder: "/shared", revision: "test", callId: "read-fixture",
+      call: { tool: "read", input: { path: filePath } },
+    }),
+  })
+
+  let failure: unknown = new ManagedSandboxFailure(409, "computer_offline", "The sandbox isn’t ready. Select it again when it’s available.")
+  const run = t.mock.method(chatSandboxes, "execute", async () => { throw failure })
+  const notShared = await execute("/outside/notes.txt")
+  assert.equal(notShared.status, 403)
+  assert.deepEqual(await notShared.json(), { error: "folder_not_shared", message: "Use a path inside /shared." })
+  assert.equal(run.mock.callCount(), 0)
+
+  const managed = await execute("/shared/notes.txt")
+  assert.equal(managed.status, 409)
+  assert.deepEqual(await managed.json(), { error: "computer_offline", message: "The sandbox isn’t ready. Select it again when it’s available." })
+
+  failure = Object.assign(new Error("Private provider path: /fixture/private"), { status: 409, code: "tool_failed" })
+  const redacted = await execute("/shared/notes.txt")
+  assert.equal(redacted.status, 409)
+  assert.deepEqual(await redacted.json(), { error: "tool_failed", message: "The selected Computer could not complete this call." })
+
+  for (const error of [
+    new Error("Private provider path: /fixture/private"),
+    new ManagedSandboxFailure(409, "outcome_unknown", "The sandbox did not confirm the result."),
+    new ManagedSandboxFailure(409, "computer_outcome_unknown", "The sandbox did not confirm the result."),
+  ]) {
+    failure = error
+    const uncertain = await execute("/shared/notes.txt")
+    assert.equal(uncertain.status, 409)
+    assert.deepEqual(await uncertain.json(), {
+      error: "outcome_unknown", message: "This call may have run. Check the selected Computer before trying again.",
+    })
+  }
 })
 
 test("turning off Cloud chats hides the chat and its picker without deleting native state", async () => {

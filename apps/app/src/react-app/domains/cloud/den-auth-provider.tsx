@@ -1,6 +1,7 @@
 /** @jsxImportSource react */
 import {
   useCallback,
+  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -8,8 +9,10 @@ import {
   type ReactNode,
 } from "react";
 
+import { QueryClientContext } from "@tanstack/react-query";
 import {
   clearDenSession,
+  isDenSessionSnapshotCurrent,
   createDenClient,
   ensureDenActiveOrganization,
   denOriginComparisonKey,
@@ -179,6 +182,7 @@ function pendingServerSwitchForDeepLink(input: {
 }
 
 export function DenAuthProvider({ children }: DenAuthProviderProps) {
+  const queryClient = useContext(QueryClientContext);
   const [status, setStatus] = useState<DenAuthStatus>("checking");
   const [user, setUser] = useState<DenUser | null>(null);
   const [verifiedIdentity, setVerifiedIdentity] = useState<{
@@ -333,20 +337,34 @@ export function DenAuthProvider({ children }: DenAuthProviderProps) {
 
     if (typeof window === "undefined") return () => diagnosticsRef.current?.dispose();
 
+    let observed = readDenSettings();
     const handleSessionUpdated = () => {
+      observed = readDenSettings();
       resetDiagnostics();
       void refresh();
     };
 
+    const checkSharedSession = () => {
+      if (isDenSessionSnapshotCurrent(observed)) return;
+      updateStatus("checking");
+      setUser(null);
+      updateVerifiedIdentity(null);
+      queryClient?.removeQueries({ queryKey: ["den"] });
+      handleSessionUpdated();
+    };
+    window.addEventListener("storage", checkSharedSession, true);
+    window.addEventListener("focus", checkSharedSession);
     window.addEventListener(denSessionUpdatedEvent, handleSessionUpdated);
     window.addEventListener(denSettingsChangedEvent, handleSessionUpdated);
     return () => {
+      window.removeEventListener("storage", checkSharedSession, true);
+      window.removeEventListener("focus", checkSharedSession);
       window.removeEventListener(denSessionUpdatedEvent, handleSessionUpdated);
       window.removeEventListener(denSettingsChangedEvent, handleSessionUpdated);
       diagnosticsRef.current?.dispose();
       diagnosticsRef.current = null;
     };
-  }, [refresh]);
+  }, [queryClient, refresh, updateStatus, updateVerifiedIdentity]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;

@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { randomBytes, randomUUID } from "node:crypto"
 import { after, test } from "node:test"
 import { eq } from "@openwork-ee/den-db/drizzle"
-import { ComputerCommandTable, MemberTable, RemoteDeviceTable } from "@openwork-ee/den-db/schema"
+import { AuditEventTable, ComputerCommandTable, MemberTable, RemoteDeviceTable } from "@openwork-ee/den-db/schema"
 import { normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import {
   CLOUD_CHAT_SOURCE_ID, COMPUTER_SHELL_RUNNER_CAPABILITY, computerCommandClaimResponseSchema,
@@ -13,7 +13,10 @@ import { cloudChatComputersSchema } from "@openwork/types/den/remote-sessions"
 import { bootDen, field, summary, text, type Call, type Json, type Member, type Method } from "./harness.js"
 
 const serviceToken = randomBytes(32).toString("hex")
-const den = await bootDen({ http: true, env: { DEN_DEPLOYMENT: "cloud", OPENWORK_CHAT_DEN_TOKEN: serviceToken } })
+const den = await bootDen({ http: true, env: {
+  DEN_DEPLOYMENT: "cloud", OPENWORK_CHAT_DEN_TOKEN: serviceToken,
+  DEN_AUDIT_CAPTURE_ENABLED: "true", DEN_AUDIT_SELF_HOSTED_ENABLED: "true",
+} })
 after(() => den.close())
 const { db } = await import("../../src/db.js")
 
@@ -23,6 +26,9 @@ const runnerAccess = "/v1/computer-runners/access"
 const pending = "/v1/computer-runners/commands"
 const claimPath = (id: string) => `/v1/computer-commands/${id}/claim`
 const completePath = (id: string) => `/v1/computer-commands/${id}/complete`
+const sendFile = (token: string, id: string, bytes: Uint8Array<ArrayBuffer>) => den.app.request(`/v1/computer-commands/${id}/file`, {
+  method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/octet-stream" }, body: bytes,
+})
 const sourceFollowPath = (id: string) => `/v1/computer-sources/commands/${id}?waitMs=0`
 const folder = "/fixture-notes"
 const sessionId = `ses_${randomBytes(16).toString("hex")}`
@@ -77,6 +83,27 @@ const other = await desktop(admin, "Fixture Admin Desk")
 const report = async (...grants: ComputerAccessReport["grants"]) => ok(await target.request("PUT", runnerAccess, { choice: "allow", grants }))
 const visibleAccess = async () => computerRunnerAccessResponseSchema.parse(ok(await target.request("GET", runnerAccess)))
 const grantPath = `/v1/computers/${target.id}/sources/${CLOUD_CHAT_SOURCE_ID}`
+
+test("runner access waits for required audit intent before reading or replacing grants", async () => {
+  const { client } = await import("../../src/db.js")
+  if (!("getConnection" in client)) throw new Error("Runner audit fixture requires MySQL")
+  const before = await visibleAccess()
+  await client.query(`CREATE TRIGGER reject_runner_intent BEFORE INSERT ON audit_event FOR EACH ROW
+    BEGIN IF NEW.action IN ('computer.access.read.requested', 'computer.access.report.requested')
+      THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'fixture intent unavailable'; END IF; END`)
+  try {
+    ok(await target.request("GET", runnerAccess), 503)
+    ok(await target.request("PUT", runnerAccess, { choice: "allow", grants: [cloudGrant] }), 503)
+  } finally {
+    await client.query("DROP TRIGGER reject_runner_intent")
+  }
+  assert.deepEqual(await visibleAccess(), before)
+  const events = await db.$primary.select({ action: AuditEventTable.action, operation: AuditEventTable.operation_id })
+    .from(AuditEventTable).where(eq(AuditEventTable.org_id, orgId))
+  const served = events.filter(row => row.action === "computer.access.read.served")
+  assert.equal(served.length, 2)
+  for (const row of served) assert.ok(events.some(event => event.operation === row.operation && event.action === "computer.access.read.requested"))
+})
 
 const unusedFolder = `/shared/${"0".repeat(64)}`
 
@@ -145,6 +172,33 @@ test("internal computer routes require the dedicated service credential and a se
   assert.deepEqual(await commandRows(), before)
 })
 
+test("private VM requires owner consent and provider verification; revocation prevents wake", async () => {
+  const { createFakeProvider } = await import("@openwork/sandbox/testing")
+  const { registered, sandboxDirectory } = await import("../../src/computers/chat-sandboxes.js")
+  const provider = createFakeProvider()
+  const actor = (person: Member) => ({
+    organizationId: normalizeDenTypeId("organization", orgId), memberId: normalizeDenTypeId("member", person.memberId),
+    userId: normalizeDenTypeId("user", person.userId),
+  })
+  const vms = sandboxDirectory((owner, id) => registered(owner, id, () => provider))
+  const externalId = "private-linux"
+  const { device } = remoteDeviceResponseSchema.parse(ok(await asMember("POST", "/v1/remote-devices", {
+    label: "Private build", provider: "daytona", platform: "linux", externalId,
+  }), 201))
+  const access = `/v1/computers/${device.id}/access`
+  assert.deepEqual(await vms.entries(actor(member)), [])
+  ok(await asMember("PUT", access, { choice: "allow", scope: "whole_vm", folders: [folder] }))
+  assert.deepEqual(await vms.entries(actor(member)), [])
+  provider.fake.seed({ idempotencyKey: externalId, state: "stopped", labels: { "openwork-cloud-chat": device.id } })
+  const [entry] = await vms.entries(actor(member))
+  assert.equal(entry.startsWhenNeeded, true)
+  assert.deepEqual(await vms.entries(actor(admin)), [])
+  await assert.rejects(vms.execute(actor(member), entry.id, write, AbortSignal.abort()))
+  ok(await asMember("PUT", access, { choice: "off" }))
+  await assert.rejects(vms.execute(actor(member), entry.id, write, new AbortController().signal))
+  assert.equal(provider.fake.count("start"), 0)
+})
+
 test("only the member's explicit Cloud chats grant lists and authorizes their registered machine", async () => {
   const before = await commandRows()
   ok(await asAdmin("PUT", runnerAccess, { choice: "allow", grants: [cloudGrant] }), 401)
@@ -153,7 +207,8 @@ test("only the member's explicit Cloud chats grant lists and authorizes their re
     assert.deepEqual(await computers(), [])
     assert.equal(field(ok(await begin(), 403), "error"), "computer_not_allowed")
   }
-  await report(cloudGrant)
+  const self = { ...cloudGrant, source: { kind: "computer", id: target.id } } as const
+  await report(self, cloudGrant)
   assert.deepEqual((await visibleAccess()).grants, [{ ...cloudGrant, revokedAt: null }])
   const listed = await computers()
   assert.deepEqual(listed.map(({ id, label, online, kind }) => ({ id, label, online, kind })), [
@@ -184,6 +239,7 @@ test("a regular member dispatches once through Den; only the target runner can c
   ok(await other.request("POST", completePath(id), completion), 404)
   ok(await target.request("GET", sourceFollowPath(id)), 404)
   const { assignment } = computerCommandClaimResponseSchema.parse(ok(await target.request("POST", claimPath(id))))
+  assert.equal((await sendFile(target.token, id, new Uint8Array([1]))).status, 409)
   ok(await target.request("POST", completePath(id), completion))
   assert.deepEqual(ok(await request), { output: "/shared/marker.txt: registered runner fixture marker", truncated: false })
   assert.equal(assignment.source.id, CLOUD_CHAT_SOURCE_ID)
@@ -193,6 +249,37 @@ test("a regular member dispatches once through Den; only the target runner can c
   assert.deepEqual(await commandRows(), [{ id, status: "done", source: CLOUD_CHAT_SOURCE_ID, actor: member.userId, organization: orgId }])
   assert.deepEqual(await db.$primary.select({ id: RemoteDeviceTable.id }).from(RemoteDeviceTable)
     .where(eq(RemoteDeviceTable.id, normalizeDenTypeId("remoteDevice", CLOUD_CHAT_SOURCE_ID))), [])
+})
+
+test("a Desktop preview accepts bytes only once from the claiming runner and never stores them as tool output", async () => {
+  const { readDesktopFile } = await import("../../src/computers/cloud-chat-dispatch.js")
+  const { takeComputerFile } = await import("../../src/remote-sessions/work-signal.js")
+  const actor = { organizationId: normalizeDenTypeId("organization", orgId), memberId: normalizeDenTypeId("member", member.memberId), userId: normalizeDenTypeId("user", member.userId) }
+  await report({ ...cloudGrant, folders: ["/shared"], writableFolders: ["/shared"] })
+  const folder = await bindingFolder()
+  const open = () => readDesktopFile(actor, target.id, folder, "/shared/sample.gif", AbortSignal.timeout(15_000))
+  const bytes = new Uint8Array([0, 255, 128, 9])
+  const request = open()
+  const id = await takePending()
+  assert.equal((await sendFile(target.token, id, bytes)).status, 409)
+  const { assignment } = computerCommandClaimResponseSchema.parse(ok(await target.request("POST", claimPath(id))))
+  assert.equal(assignment.call, undefined)
+  assert.deepEqual(assignment.action, { type: "read", path: "/shared/sample.gif", preview: true })
+  assert.equal((await sendFile(other.token, id, bytes)).status, 404)
+  ok(await target.request("POST", completePath(id), completion), 409)
+  assert.equal((await sendFile(target.token, id, bytes)).status, 200)
+  assert.deepEqual(await request, bytes)
+  assert.equal((await sendFile(target.token, id, bytes)).status, 409)
+  assert.ok(!await takeComputerFile(id))
+  const [row] = await db.$primary.select({ output: ComputerCommandTable.output }).from(ComputerCommandTable)
+    .where(eq(ComputerCommandTable.id, normalizeDenTypeId("computerCommand", id)))
+  assert.equal(row.output, null)
+  const changed = assert.rejects(open(), { status: 409, code: "binding_changed" })
+  const next = await takePending()
+  ok(await target.request("POST", claimPath(next)))
+  await report(cloudGrant)
+  assert.equal((await sendFile(target.token, next, bytes)).status, 200)
+  await changed
 })
 
 test("revoking Cloud chat access after enqueue prevents pickup and blocks later dispatches", async () => {

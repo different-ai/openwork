@@ -66,7 +66,7 @@ export type HeadlessRunnerDeps = {
   fetch: typeof fetch
   mintToken: (
     input: HeadlessRunnerActor & { ttlMs?: number; sessionId?: string; messageId?: string; readOnly?: boolean; scopes?: readonly string[]; model?: string; modelAccessRequired?: boolean },
-  ) => Promise<{ token: string; resumeGrant?: string; modelAccess?: HeadlessModelAccess; indexCapability?: string }>
+  ) => Promise<{ token: string; resumeGrant?: string; model?: string; modelAccess?: HeadlessModelAccess; indexCapability?: string }>
   modelAccessRequired?: (actor: HeadlessRunnerActor) => Promise<boolean> | boolean
   modelAccess?: (actor: HeadlessRunnerActor, selection?: { model?: string; modelAccessRequired?: boolean }) => Promise<HeadlessModelAccess | undefined>
   maxTokenTtlMs: number
@@ -609,6 +609,8 @@ export function createHeadlessRunnerClient(deps: HeadlessRunnerDeps) {
         }
       }
       const { token, resumeGrant, modelAccess, indexCapability } = issued
+      if (model && issued.model && issued.model !== model) return { ok: false, status: 409, error: "headless_saved_model_unavailable" }
+      model ??= issued.model
       const { status, payload } = await request(deps, "POST", `${sessionPath(input.sessionId)}/turns`, {
         messageId: input.messageId,
         prompt: input.prompt,

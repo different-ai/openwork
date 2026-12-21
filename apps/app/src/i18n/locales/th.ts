@@ -706,6 +706,8 @@ export default {
   "status.limited_mode": "โหมดจำกัด",
   "status.providers_connected": "เชื่อมต่อ {count} ผู้ให้บริการ",
   "status.ready_for_tasks": "พร้อมรับงานใหม่",
+  "status.organization_setting": "การตั้งค่าองค์กร",
+  "status.organization_settings": "การตั้งค่าองค์กร",
   "status.settings": "การตั้งค่า",
   "system.reload_body_agents": "OpenCode โหลด agent ตอนเริ่มต้น โหลด engine ใหม่เพื่อให้ agent ที่อัปเดตพร้อมใช้งาน",
   "system.reload_body_commands": "OpenCode โหลดคำสั่งตอนเริ่มต้น โหลด engine ใหม่เพื่อให้คำสั่งที่อัปเดตพร้อมใช้งาน",

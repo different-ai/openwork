@@ -7,9 +7,15 @@ Most users just use the [desktop app](https://openworklabs.com/download). Self-h
 
 Want hosted workspaces, team Collections, or shared providers without running infra? Use [OpenWork Cloud](/cloud/get-started) instead. Rolling this out across a company? [Book a call](https://calendar.app.google/86QpCENvhfEzDFLu5) about [Enterprise](/cloud/enterprise).
 
-<Note>
-  Want to try the self-hosted control plane before planning production infrastructure? Start the [pull-only Docker Compose evaluation stack](/self-host/evaluate-with-docker-compose). It uses published images and does not require cloning or building the repository.
-</Note>
+## Start with what you want to run
+
+- **Try self-hosting on one machine.** [Evaluate with Docker Compose](/self-host/evaluate-with-docker-compose) using published images. No repository clone or build is required.
+- **Roll out desktop workflows for your team.** Start with [Phase 1 of the phased rollout](/self-host/phased-rollout#phase-1-core-control-plane-ai-gateway-and-enterprise-desktop): deploy Den web, Den API, MySQL, and AI Gateway, then connect Enterprise Desktop for local files and workflows.
+- **Let members chat from a browser.** After Phase 1 on Kubernetes, [add Workbot and the private headless runner](/self-host/workbot-kubernetes). Members can chat and use connected MCP tools without a computer sandbox. [OpenWork Web](/cloud/run-in-the-cloud/shared-workspace) is available only on OpenWork Cloud.
+- **Let Workbot operate a browser on your infrastructure.** Opening Workbot in a browser does not give the agent a browser it can operate. Plan a separate computer sandbox and check [which workloads can run in sandboxes on your own server](/self-host/sandbox-link).
+- **Run scheduled work on your infrastructure.** [Run Cloud Automations on your self-hosted runner](/start-here/do-work-with-it/automations#run-an-automation-on-your-self-hosted-runner) without needing to enable browser chat.
+
+For repeatable setup of teams, providers, connectors, and desktop policies, see [Provision organization configuration](/self-host/declarative-configuration).
 
 ## Deployment options
 
@@ -45,11 +51,7 @@ OpenWork is split into normal services:
 - **OpenWork AI Gateway** (optional): model routing and usage metering.
 - **Headless runner and Workbot** (optional, Helm `v0.18.74+`): browser chat, connected MCP tools, and Cloud Automations; optionally pair with [sandboxes on your own server](/self-host/sandbox-link).
 
-Start with **Phase 1** (Den web, Den API, MySQL, AI Gateway, and the [Enterprise desktop app](/start-here/enterprise-desktop-deployment) for local files and workflows). When you are ready for browser chat, Cloud Automations, or self-hosted sandboxes, add [Workbot on Kubernetes](/self-host/workbot-kubernetes) or [talk to our team](/cloud/enterprise) about the setup that fits your infrastructure.
-
-<Note>
-  OpenWork Web is offered on OpenWork Cloud only and is not supported on self-hosted installations. Use [Workbot](/self-host/workbot-kubernetes) for self-hosted browser access.
-</Note>
+See the [phased rollout guide](/self-host/phased-rollout) for the deployment order and what to verify before adding Workbot, Cloud Automations, or self-hosted sandboxes.
 
 For Kubernetes installs, use the published Helm chart:
 

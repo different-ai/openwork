@@ -131,3 +131,41 @@ test("organization rejection directs the member to an admin rather than a person
     else delete initialState.entries[key];
   }
 });
+
+test("personal rows use the active sign-in instead of guessing from the provider", () => {
+  const render = (method: "oauth" | "key", needsAuth = false) => renderToStaticMarkup(
+    <AiSettingsView {...localView} audience connectedProviders={[{ id: "openai", name: "OpenAI", source: "custom",
+      accounts: [{ id: "cred_login", label: "Personal", method, needsAuth }] }]} />,
+  );
+  expect(render("oauth")).toContain("ChatGPT");
+  expect(render("key")).toContain("API key saved");
+  expect(render("oauth", true)).toContain("Sign in again");
+  expect(render("oauth", true)).not.toContain("Replace key");
+});
+
+test("the account picker keeps only connection metadata in engine order", async () => {
+  const { providerAccounts, disconnectError } = await import("@/react-app/infra/provider-accounts");
+  const accounts = providerAccounts([{ id: "openai", connections: [
+    { type: "credential", id: "login", method: "oauth", label: "Personal", status: { status: "needs_auth" }, token: "private" },
+    { type: "credential", id: "key", method: "key", label: "Work", key: "private" },
+    { type: "env", name: "OPENAI_API_KEY" },
+  ] }]);
+  expect(accounts.get("openai")).toEqual({ accounts: [
+    { id: "login", method: "oauth", label: "Personal", needsAuth: true },
+    { id: "key", method: "key", label: "Work", needsAuth: false },
+  ], environment: "OPENAI_API_KEY" });
+  expect(disconnectError(403)).toContain("workspace owner");
+  expect(disconnectError(503)).toContain("reach");
+});
+
+test("a native sign-in takes precedence over a skipped legacy sign-in, never over policy", () => {
+  const render = (state: "not_on_engine" | "managed_by_organization") => renderToStaticMarkup(
+    <AiSettingsView {...localView} audience localProviderStates={new Map([["openai", state]])}
+      connectedProviders={[{ id: "openai", name: "OpenAI", accounts: [
+        { id: "active", label: "Personal", method: "oauth", needsAuth: false },
+        { id: "other", label: "Work", method: "key", needsAuth: false },
+      ] }]} />,
+  );
+  expect(render("not_on_engine")).toContain("Personal · ChatGPT · 2 accounts");
+  expect(render("managed_by_organization")).not.toContain("Personal · ChatGPT");
+});

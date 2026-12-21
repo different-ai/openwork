@@ -7,14 +7,14 @@ import { startTestModel } from "./test-model.mjs"
 
 const prompt = "Stream the parity sample"
 
-async function request(t, messages) {
+async function request(t, messages, timeout = 8000) {
   const model = await startTestModel()
   t.after(() => model.close())
   const response = await fetch(`${model.url}/chat/completions`, {
     method: "POST",
     headers: { "content-type": "application/json", connection: "close" },
     body: JSON.stringify({ model: "local-test", stream: true, user: "metadata-fixture", messages }),
-    signal: AbortSignal.timeout(8000),
+    signal: AbortSignal.timeout(timeout),
   })
   assert.equal(response.status, 200)
   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
@@ -46,7 +46,10 @@ test("the parity sample sends exact incremental content before finishing", { tim
   const reader = await request(t, [
     { role: "system", content: "unrelated-fixture" },
     { role: "user", content: "unrelated-fixture" },
-    { role: "user", content: [{ type: "text", text: prompt }] },
+    { role: "user", content: [
+      { type: "text", text: prompt },
+      { type: "text", text: "Current time (UTC): 2026-01-01T00:00:00.000Z" },
+    ] },
   ])
   const received = []
   const observed = []
@@ -65,6 +68,21 @@ test("the parity sample sends exact incremental content before finishing", { tim
     "[DONE]",
   ])
   assert.ok(observed[5] - observed[1] >= 1900, "the first content arrives well before the final content")
+})
+
+test("the long parity sample sends twelve paced word chunks", { timeout: 20000 }, async t => {
+  const started = performance.now()
+  const reader = await request(t, [{ role: "user", content: "Stream the long parity sample" }], 18000)
+  const observed = []
+  const received = []
+  for await (const frame of frames(reader)) {
+    received.push(frame)
+    if (frame.delta?.content) observed.push(performance.now())
+  }
+  const expected = ["One", " two", " three", " four", " five", " six", " seven", " eight", " nine", " ten", " eleven", " twelve."]
+  assert.deepEqual(received, [choice({ role: "assistant" }), ...expected.map(content => choice({ content })), choice({}, "stop"), "[DONE]"])
+  assert.ok(observed.every((time, index) => time - (observed[index - 1] ?? started) >= 650), "each chunk is independently paced")
+  assert.ok(observed.at(-1) - started >= 9000, "the journey has time to interact with a live reply")
 })
 
 test("canceling after the first parity chunk stops further server writes", { timeout: 10000 }, async t => {

@@ -16,6 +16,7 @@ const PAST_TENSE: Record<string, string> = {
   list: "Listed",
   read: "Read",
   check: "Checked",
+  prepare: "Prepared",
   create: "Created",
   add: "Added",
   send: "Sent",
@@ -48,6 +49,7 @@ const PRESENT_TENSE: Record<string, string> = {
   list: "Listing",
   read: "Reading",
   check: "Checking",
+  prepare: "Preparing",
   create: "Creating",
   add: "Adding",
   send: "Sending",
@@ -214,6 +216,21 @@ function engineToolSentence(action: string, input: Record<string, unknown> | nul
 
 const CONNECT_TOOL_PREFIX = "openwork-cloud_"
 
+const ARTIFACT_CALL = /^(?:openwork-cloud_)?(prepare|create|update|read)_app$/
+
+export function isOpenWorkAgentTool(toolName: string): boolean {
+  return ARTIFACT_CALL.test(toolName) || /^(?:openwork-cloud_)?(?:search_capabilities|execute_capability)$/.test(toolName)
+}
+
+export function getArtifactCallSentence(part: DynamicToolUIPart, knownTitle?: string | null): CapabilityCallSentence | null {
+  const action = ARTIFACT_CALL.exec(part.toolName)?.[1]
+  if (!action) return null
+  const title = parseRecord(part.input)?.title
+  const name = (typeof title === "string" ? title.trim() : "") || knownTitle?.trim()
+  const target = name ? `“${truncate(name, 80)}”` : "an artifact"
+  return sentence(null, `${PRESENT_TENSE[action]} ${target}`, `${PAST_TENSE[action]} ${target}`, `Couldn't ${action} ${target}`)
+}
+
 export const CONNECT_STATUS_TOOL = `${CONNECT_TOOL_PREFIX}connection_status`
 
 const CONNECT_OWN_TOOLS = new Set([
@@ -313,6 +330,8 @@ export function getCapabilityCallSentence(
   options?: { includeQuery?: boolean; connectionName?: string | null },
 ): CapabilityCallSentence {
   const toolName = part.toolName
+  const artifact = getArtifactCallSentence(part)
+  if (artifact) return artifact
   if (toolName === "browser_observe") return sentence(null, "Reading the page", "Read the page", "Couldn’t read the page")
   if (toolName === "browser_click") return sentence(null, "Selecting an item", "Selected an item", "Couldn’t select an item")
   if (toolName === "browser_scroll") return sentence(null, "Scrolling the page", "Scrolled the page", "Couldn’t scroll the page")
@@ -410,11 +429,21 @@ export function getCapabilityCallSentence(
   const query = options?.includeQuery === false ? null : extractQuery(part.input)
   const quoted = query ? ` “${query}”` : ""
 
-  if (toolName.endsWith("search_capabilities")) {
+  if (toolName === "cloud_connector_act" && part.state === "output-error") {
+    const error = part.errorText.toLowerCase()
+    const failure = error.includes("could not confirm whether the connected account changed") ? "Connector outcome unknown — check the account before trying again"
+      : error.includes("user rejected this tool call") ? "Connector action denied — no changes made"
+      : error.includes("organization blocked") ? "Connector action blocked by your organization"
+      : error.includes("separate approval") ? "Connector action needs separate approval"
+      : error.includes("do not have access") ? "Connector action unavailable to your account" : "Couldn’t run the connector action"
+    return sentence(null, "Running a connector action", "Ran a connector action", failure)
+  }
+
+  if (toolName.endsWith("search_capabilities") || toolName === "cloud_connector_search") {
     return {
       service: null,
-      present: `Searching your connections for${quoted || " capabilities"}`,
-      past: `Searched your connections for${quoted || " capabilities"}`,
+      present: `Searching your connections${quoted ? ` for${quoted}` : ""}`,
+      past: `Searched your connections${quoted ? ` for${quoted}` : ""}`,
       failure: "Couldn't search your connections",
     }
   }
@@ -429,7 +458,7 @@ export function getCapabilityCallSentence(
   }
 
   const denOperation = connectDenOperation(toolName)
-  if (toolName.endsWith("execute_capability") || denOperation) {
+  if (toolName.endsWith("execute_capability") || denOperation || toolName === "cloud_connector_read" || toolName === "cloud_connector_act") {
     const name = denOperation ?? (isRecord(part.input) && typeof part.input.name === "string" ? part.input.name : null)
     if (name && /(?:^|:)getOrg$/.test(name)) {
       return {
@@ -439,7 +468,7 @@ export function getCapabilityCallSentence(
         failure: "Couldn't look up people in your organization",
       }
     }
-    const split = name ? splitCapabilityName(name) : null
+    const split = name && !/^(?:mcp|native|plugin|skill):/.test(name) ? splitCapabilityName(name) : null
     if (split) {
       const suffix = quoted ? `:${quoted}` : ""
       return {
@@ -450,25 +479,15 @@ export function getCapabilityCallSentence(
       }
     }
 
-    if (name?.startsWith("mcp:")) {
-      const rawAction = name.split(":").filter(Boolean).at(-1)
-      if (rawAction) return connectionActionSentence(rawAction, options?.connectionName?.trim() || null, quoted)
-    }
+    const rawAction = name ? /^mcp:[^:]+:([^:]+)$/.exec(name)?.[1] : null
+    if (rawAction && rawAction !== "*") return connectionActionSentence(rawAction, options?.connectionName?.trim() || null, quoted)
 
     if (name?.startsWith("plugin:")) {
       const output = parseRecord("output" in part ? part.output : undefined)
-      const kind = typeof output?.kind === "string" ? output.kind : "plugin"
-      const pluginName = typeof output?.plugin === "string"
-        ? output.plugin
-        : typeof output?.name === "string"
-          ? humanize(output.name)
-          : null
-      const label = pluginName ? `${kind} “${pluginName}”` : `a ${kind} capability`
-      return {
-        service: pluginName,
-        present: `Using ${label}`,
-        past: `Used ${label}`,
-      }
+      const kind = output?.kind === "workflow" ? "workflow" : output?.kind === "skill" ? "skill" : "plugin"
+      const pluginName = typeof output?.plugin === "string" ? output.plugin.trim() : ""
+      const label = pluginName ? `${kind} “${pluginName}”` : `a ${kind} action`
+      return sentence(pluginName || null, `Using ${label}`, `Used ${label}`, `Couldn't use ${label}`)
     }
 
     if (name) {
@@ -489,8 +508,9 @@ export function getCapabilityCallSentence(
 
     return {
       service: null,
-      present: `Running a capability${quoted ? ` for${quoted}` : ""}`,
-      past: `Ran a capability${quoted ? ` for${quoted}` : ""}`,
+      present: `Running an action${quoted ? ` for${quoted}` : ""}`,
+      past: `Ran an action${quoted ? ` for${quoted}` : ""}`,
+      failure: "Couldn't run the action",
     }
   }
 

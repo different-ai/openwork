@@ -11,6 +11,7 @@ import type { FileActionOs } from "@/components/ui/file-actions/types"
 import { t } from "@/i18n"
 import { Button } from "@/components/ui/button"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
+import { DotMatrixLoader } from "@/components/ui/dot-matrix-loader"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { Image } from "@/components/ui/image"
 import { toast } from "@/components/ui/sonner"
@@ -115,10 +116,11 @@ export function ComputerSessionHistory({ history, active, renderAction, live, fi
     setSelectedId(next === frames.length - 1 ? null : target.id)
   }
 
+  const running = active && (unfinished || Boolean(live))
   return (
     <Collapsible
       data-computer-session-history=""
-      data-active-work={active && (unfinished || live) ? "" : undefined}
+      data-active-work={running ? "" : undefined}
       role="group"
       aria-label="Computer session history"
       className="w-full min-w-0 overflow-hidden text-sm text-muted-foreground"
@@ -130,7 +132,8 @@ export function ComputerSessionHistory({ history, active, renderAction, live, fi
     >
       <div className="flex min-w-0 items-center">
         <CollapsibleTrigger className="flex min-h-7 min-w-0 cursor-pointer items-center gap-1.5 text-start text-sm hover:text-foreground" aria-label="View computer session history">
-          <span className="min-w-0 wrap-anywhere">{title}{several ? <> in <span data-computer-session-apps="">{history.apps.join(", ")}</span></> : null}</span>
+          {running && <DotMatrixLoader label="Working" aria-hidden="true" className="size-3 text-muted-foreground" />}
+          <span className={cn("min-w-0 wrap-anywhere", running && "ow-text-shimmer")}>{title}{several ? <> in <span data-computer-session-apps="">{history.apps.join(", ")}</span></> : null}</span>
           <ChevronRight aria-hidden="true" className={cn("size-3 shrink-0 transition-transform duration-150 ease-out motion-reduce:transition-none", open && "rotate-90")} />
         </CollapsibleTrigger>
         {latest && !open && <img src={latest.file.url} alt="" className="ms-3 h-7 w-11 shrink-0 rounded object-contain" loading="lazy" decoding="async" />}

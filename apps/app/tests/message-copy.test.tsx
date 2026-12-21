@@ -167,11 +167,16 @@ describe("message Copy", () => {
   });
   test.each([false, true])("real React button gates clipboard route and telemetry: enabled=%s", async (enabled) => {
     const r = request(); r.enabled = enabled; const recorded = mock(() => {});
-    await mount(r, recorded); await clickCopy();
+    await mount(r, recorded);
+    const button = host.querySelector('[aria-label="Copy message"]')!;
+    expect(button.querySelector("svg.lucide-copy")).not.toBeNull();
+    expect(button.textContent).toBe("");
+    await clickCopy();
     expect(write).toHaveBeenCalledTimes(enabled ? 1 : 0);
     expect(plainWrites).toEqual(enabled ? [] : [r.markdown]);
     expect(recorded).toHaveBeenCalledTimes(enabled ? 1 : 0);
-    expect(host.querySelector('[aria-label="Copy message"]')?.textContent).toBe("Copied");
+    expect(button.querySelector("svg.lucide-check")).not.toBeNull();
+    expect(button.textContent).toBe("");
   });
   test("real button falls back cleanly and skips rich telemetry when rendered DOM disappears or ClipboardItem rejects", async () => {
     const recorded = mock(() => {});

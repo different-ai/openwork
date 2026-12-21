@@ -5,7 +5,7 @@ import { expect, test, vi } from "vitest";
 import { computerSharingStateSchema, DEFAULT_COMPUTER_SHARING_SETTINGS } from "@openwork/types/computer-sharing";
 import { RUNNER_ACCESS_CAPABILITY_RECHECK_MS } from "../src/computers/incoming-runner.js";
 import { createComputerSharing } from "../src/computers/sharing.js";
-import { readComputerSharingSettings, validateComputerSharingSettings } from "../src/computers/sharing-settings.js";
+import { incomingFolderGrant, readComputerSharingSettings, validateComputerSharingSettings } from "../src/computers/sharing-settings.js";
 import { getRunnerCredential } from "../src/computers/runner-credential.js";
 import { registerComputerSharingRoutes } from "../src/routes/computer-sharing.js";
 import type { Route } from "../src/routes/registry.js";
@@ -45,6 +45,17 @@ test("validates existing canonical directories, rejects aliases of protected pat
     expect((await issues.updateSettings(body(alias))).settings).toEqual(body(path));
     expect(await readComputerSharingSettings({ ...config })).toEqual(body(path));
   } finally { await issues.close(); await rm(root, { recursive: true, force: true }); }
+});
+
+test("reserves /shared and its descendants for verified Cloud chats without removing a legacy folder", () => {
+  for (const path of ["/shared", "/shared/reference"]) {
+    const folders = [{ path, access: "read" }] as const;
+    expect(incomingFolderGrant([...folders], true)).toBeNull();
+    expect(incomingFolderGrant([...folders], false)).toEqual({ folders: [path], writableFolders: [] });
+  }
+  expect(incomingFolderGrant([{ path: "/shared-reference", access: "read" }], true)).toEqual({
+    folders: ["/shared", "/shared-reference"], writableFolders: ["/shared"],
+  });
 });
 
 test("reports exact grants, rechecks a capability refusal slowly until the credential changes, and exposes policy, Den access, and feature-off states", async () => {
@@ -117,7 +128,10 @@ test("sharing and runner routes require owner or host auth; runner credential ne
   const den = await serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
     const { pathname } = new URL(request.url);
     denRequests.push(`${request.method} ${pathname}`);
-    if (pathname === "/api/den/v1/me/desktop-config") return Response.json({ agentPermissions: { rules: [] } });
+    if (pathname === "/api/den/v1/me/desktop-config") return Response.json({
+      agentPermissions: { rules: [] },
+      computerSharingIdentity: { organizationId: "fixture-org", memberId: "fixture-member", principalId: "fixture-user" },
+    });
     if (pathname === "/api/den/v1/computer-runners/access") return request.method === "PUT"
       ? Response.json({ ok: true }) : Response.json({ organizationAllows: true, choice: "off", grants: [] });
     return new Response(null, { status: 404 });
@@ -131,7 +145,8 @@ test("sharing and runner routes require owner or host auth; runner credential ne
   const owner = { Authorization: `Bearer ${ownerToken.token}` };
   const host = { "x-openwork-host-token": config.hostToken };
   try {
-    const runner = { ...credential, baseUrl: denBaseUrl };
+    const payload = { v: 2, o: "fixture-org", m: "fixture-member", r: "fixture-runner", a: denBaseUrl, e: Date.now() + 60_000 };
+    const runner = { token: `${Buffer.from(JSON.stringify(payload)).toString("base64url")}.fixture`, baseUrl: denBaseUrl };
     const denied = { Authorization: `Bearer ${collaborator.token}` };
     expect((await request("GET", "sharing", denied)).status).toBe(401);
     expect((await request("GET", "sharing/availability", denied)).status).toBe(401);
@@ -151,7 +166,10 @@ test("sharing and runner routes require owner or host auth; runner credential ne
     expect(getRunnerCredential(config)).toEqual(runner);
     await vi.waitFor(async () => {
       const sharing = await request("GET", "sharing", owner);
-      expect(computerSharingStateSchema.parse(await sharing.json())).toMatchObject({ sync: "synced", organizationAllows: true });
+      expect(computerSharingStateSchema.parse(await sharing.json())).toMatchObject({
+        sync: "synced", organizationAllows: true,
+        cloudChatScope: { organizationId: "fixture-org", principalId: "fixture-user", baseUrl: denBaseUrl },
+      });
     });
     const before = [...denRequests];
     const availability = await request("GET", "sharing/availability", owner);

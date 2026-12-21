@@ -23,14 +23,14 @@ export function SidebarBrand({ name }: { name: string }) {
   </div>;
 }
 
-export function SidebarNewSession({ onCreate, disabled }: { onCreate: () => void; disabled?: boolean }) {
+export function SidebarNewSession({ onCreate, disabled, label = t("session.new_task") }: { onCreate: () => void; disabled?: boolean; label?: string }) {
   const mac = isMacPlatform();
   return <SidebarMenuItem>
     <SidebarMenuButton type="button" data-sidebar-new-chat className="text-sidebar-foreground/70"
-      aria-label={t("session.new_task")} tooltip={t("session.new_task")} disabled={disabled} onClick={onCreate}
+      aria-label={label} tooltip={disabled ? undefined : label} disabled={disabled} onClick={onCreate}
       aria-keyshortcuts={mac ? "Meta+N" : "Control+N"}>
       <SquarePen className="size-4" />
-      <span className="flex-1 truncate">{t("session.new_task")}</span>
+      <span className="flex-1 truncate">{label}</span>
       <kbd className="ml-auto font-sans text-[11px] text-sidebar-foreground/50 max-lg:hidden pointer-coarse:hidden">
         {mac ? "⌘N" : "Ctrl+N"}
       </kbd>

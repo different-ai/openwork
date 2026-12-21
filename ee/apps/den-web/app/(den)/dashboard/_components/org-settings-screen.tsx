@@ -1,5 +1,7 @@
 "use client";
 
+import { discardDomainDraft, domainDraft, saveDomainDraft } from "./organization-drafts";
+import { dashboardHost, dashboardLocation } from "../../_lib/dashboard-host";
 import { Check, ChevronRight, Copy, Pencil, SlidersHorizontal, Trash2 } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -22,6 +24,7 @@ import { DenTextarea } from "../../_components/ui/textarea";
 import { DenNotice } from "../../_components/ui/notice";
 import { ComputerRulesSection } from "../_features/computers/computer-rules-section";
 import { SandboxLinkSection } from "../_features/computers/sandbox-link-section";
+import { useWorkbotDraft } from "./workbot-draft-guard";
 import { useOrgDashboard } from "../_providers/org-dashboard-provider";
 import { EnterprisePlanNotice } from "./enterprise-plan-notice";
 import { OrgWebOriginsSection } from "./org-web-origins-section";
@@ -46,7 +49,7 @@ import {
 const MANAGED_UPDATES_MIN_DESKTOP_VERSION: string | null = null;
 
 function focusLinkedModels(section: HTMLDivElement | null) {
-  if (section && window.location.hash === "#models") section.scrollIntoView({ block: "start" });
+  if (section && dashboardLocation().hash === "#models") section.scrollIntoView({ block: "start" });
 }
 
 function toggleAllowedDesktopVersion(
@@ -161,6 +164,8 @@ function DeleteOrganizationDialog({
   );
 }
 
+const pendingNames = new WeakMap<object, { name: string; saved: string; until: number }>();
+
 export function OrgSettingsScreen() {
   const {
     activeOrg,
@@ -176,6 +181,23 @@ export function OrgSettingsScreen() {
   } = useOrgDashboard();
   const [managedUpdatesDraft, setManagedUpdatesDraft] = useState(false);
   const [orgNameDraft, setOrgNameDraft] = useState("");
+  const visit = dashboardHost()?.invitationVisit;
+  const [interrupted, setInterrupted] = useState(() => {
+    const entry = visit && pendingNames.get(visit);
+    return entry && entry.until > Date.now() && entry.saved === orgContext?.organization.name ? entry : null;
+  });
+  function discardName() {
+    if (visit) pendingNames.delete(visit);
+    setInterrupted(null);
+  }
+  function changeName(name: string) {
+    setOrgNameDraft(name);
+    const saved = orgContext?.organization.name;
+    if (visit && saved !== undefined && name !== saved) {
+      pendingNames.set(visit, { name, saved, until: Date.now() + 10 * 60_000 });
+      setInterrupted(null);
+    } else discardName();
+  }
   const [allowedDomainsDraft, setAllowedDomainsDraft] = useState("");
   const [domainRestrictionsEnabled, setDomainRestrictionsEnabled] =
     useState(false);
@@ -282,6 +304,8 @@ export function OrgSettingsScreen() {
     if (!orgContext || !canManageSettings || !dirty || mutationBusy === "update-organization-settings") return;
     clearOrgSettingsCompletion();
     setManagedUpdatesDraft(savedManagedUpdates);
+    discardName();
+    discardDomainDraft(visit);
     setOrgNameDraft(orgContext.organization.name);
     setAllowedDomainsDraft(savedDomains.join("\n"));
     setDomainRestrictionsEnabled(savedDomains.length > 0);
@@ -327,11 +351,16 @@ export function OrgSettingsScreen() {
       (left, right) => sameStringSet(normalizeAllowedEmailDomainsInput(left) ?? [], normalizeAllowedEmailDomainsInput(right) ?? [])));
     setDomainRestrictionsEnabled((current) => refreshedDraft(current, previous?.restricted, next.restricted, sameOrganization));
     if (!sameOrganization) {
-      setDomainEditModeEnabled(false);
+      const draft = canManageSettings && domainDraft(visit, next.domains);
+      if (draft) {
+        setAllowedDomainsDraft(draft.text);
+        setDomainRestrictionsEnabled(draft.enabled);
+      }
+      setDomainEditModeEnabled(Boolean(draft && draft.enabled));
       setPageError(null);
     }
     previousSettings.current = next;
-  }, [orgContext, savedManagedUpdates]);
+  }, [orgContext, savedManagedUpdates, visit, canManageSettings]);
 
   useEffect(() => {
     let cancelled = false;
@@ -423,6 +452,8 @@ export function OrgSettingsScreen() {
     return new Date(orgContext.organization.createdAt).toLocaleDateString();
   }, [orgContext?.organization.createdAt]);
 
+  useWorkbotDraft(Boolean(dirty && canManageSettings), handleSaveSettings, discardChanges);
+
   if (orgBusy && !orgContext) {
     return (
       <div className={DASHBOARD_PAGE_CLASS}>
@@ -461,24 +492,25 @@ export function OrgSettingsScreen() {
 
     setPageError(null);
     clearOrgSettingsCompletion();
+    saveDomainDraft(visit, savedDomains.join("\n"), { text: allowedDomainsDraft, enabled: nextValue });
     setDomainRestrictionsEnabled(nextValue);
     setDomainEditModeEnabled(nextValue && !currentAllowedDomains?.length);
   }
 
-  async function handleSaveSettings(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault();
+  async function handleSaveSettings(event?: React.FormEvent<HTMLFormElement>) {
+    event?.preventDefault();
     setPageError(null);
     clearOrgSettingsCompletion();
 
     if (!canManageSettings) {
       setPageError("You don't have permission to change settings.");
-      return;
+      return false;
     }
 
-    if (mutationBusy === "update-organization-settings" || !dirty) return;
+    if (mutationBusy === "update-organization-settings" || !dirty) return false;
     if (domainRestrictionsEnabled && !hasDraftDomains) {
       setPageError("Enter at least one email domain, or turn off domain restrictions.");
-      return;
+      return false;
     }
     try {
       await updateOrganizationSettings({
@@ -498,13 +530,17 @@ export function OrgSettingsScreen() {
             }
           : {}),
       });
+      discardName();
+      discardDomainDraft(visit);
       setDomainEditModeEnabled(false);
+      return true;
     } catch (error) {
       setPageError(
         error instanceof Error
           ? error.message
           : "Could not update workspace settings.",
       );
+      return false;
     }
   }
 
@@ -566,6 +602,13 @@ export function OrgSettingsScreen() {
       {orgContext && !orgContext.entitlements.orgControls ? (
         <EnterprisePlanNotice feature="Desktop version control" />
       ) : null}
+      {interrupted && canManageSettings && organizationVisible ? (
+        <div role="status" className="mb-4 flex flex-wrap items-center gap-2 text-sm">
+          You have an unsaved organization name.
+          <DenButton type="button" size="sm" variant="secondary" onClick={() => changeName(interrupted.name)}>Restore</DenButton>
+          <DenButton type="button" size="sm" variant="ghost" onClick={discardName}>Discard</DenButton>
+        </div>
+      ) : null}
       {pageError ? (
         <DenNotice
           message={pageError}
@@ -590,7 +633,7 @@ export function OrgSettingsScreen() {
             <DenInput
               type="text"
               value={orgNameDraft}
-              onChange={(event) => setOrgNameDraft(event.target.value)}
+              onChange={(event) => changeName(event.target.value)}
               minLength={2}
               maxLength={120}
               disabled={!canManageSettings}
@@ -634,7 +677,10 @@ export function OrgSettingsScreen() {
               <span className="text-[12px] text-[var(--dls-text-secondary)]">One domain per line, or separated by commas.</span>
               <DenTextarea
                 value={allowedDomainsDraft}
-                onChange={(event) => setAllowedDomainsDraft(event.target.value)}
+                onChange={(event) => {
+                  saveDomainDraft(visit, savedDomains.join("\n"), { text: event.target.value, enabled: domainRestrictionsEnabled });
+                  setAllowedDomainsDraft(event.target.value);
+                }}
                 rows={6}
                 disabled={!canManageSettings}
                 placeholder={"company.com\npartner.org"}

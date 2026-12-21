@@ -24,12 +24,13 @@ import { sandboxCurrentStepText, sandboxEffectiveMode, sandboxPillView } from "@
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 
-import { featureAnalytics } from "@/app/lib/analytics";
+import { blockFirstSubmit, featureAnalytics } from "@/app/lib/analytics";
+import { firstSubmitErrorReason } from "../sync/first-submit-error";
 import { taskTurns, taskTurnScope, trackTaskTurn, withTaskTurnInterruption, type TrackedTaskTurn } from "../sync/task-turn-analytics";
 import type { TaskTurnOrigin } from "@openwork/product-analytics";
 import { createSessionInterruptionClient, hasTerminalSessionReply, interruptSessionTurn, sessionHasPendingSubmission, sessionNeedsStop, sessionWorkHeld, submitAfterInterruption, submitImmediateSessionTurn, subscribeSessionInterruption } from "@/app/lib/opencode-interruption";
-import { createClient, createPromptMessageID, isPromptAdmissionUnknown, promptAdmissionFailure, readPromptAdmission, unwrap } from "@/app/lib/opencode";
-import { createClientV2, isOpencodeV2BaseUrl, isOpencodeV2Client, v2AcknowledgementText, type UndeliveredInput } from "@/app/lib/opencode-v2-adapter";
+import { createClient, createPromptMessageID, isPromptAdmissionUnknown, promptAdmissionFailure, unwrap } from "@/app/lib/opencode";
+import { createClientV2, isOpencodeV2BaseUrl, isOpencodeV2Client, v2AcknowledgementText } from "@/app/lib/opencode-v2-adapter";
 import * as opencodeSessionNative from "@/app/lib/opencode-session-native";
 import type { NativeSessionSnapshotTarget } from "@/app/lib/opencode-session-native";
 import { isDesktopRuntime } from "@/app/lib/runtime-env";
@@ -76,6 +77,7 @@ import { ReactSessionComposer } from "./composer/composer";
 import { sessionComposerDiagnosticReasons } from "./composer/composer-diagnostics";
 import { SessionHeaderComputerPicker } from "./composer/session-computer-header";
 import { useSessionComputer } from "./composer/use-session-computer";
+import { cloudComposerConnectorAvailable } from "../chat/cloud-composer-options";
 import { WorkspaceRunModeMenu } from "./composer/workspace-run-mode-menu";
 import { useSessionModelSelection } from "./session-model-store";
 import { useRestoreSessionModel } from "./use-restore-session-model";
@@ -88,6 +90,7 @@ import { openDesktopUrl } from "@/app/lib/desktop";
 import { parseSlashCommandInvocation } from "./composer/slash-command";
 import type { SentMessageDraft } from "./composer/sent-message-tokens";
 import { COMPOSER_DRAFT_TOKEN_RE, COMPOSER_PILL_TOKEN_GLOBAL_RE, composerPillText, parseComposerPillToken } from "./composer/composer-pills";
+import { addFolder, attachmentTokens, type FolderReview, type FolderSource } from "./composer/folder-attachments";
 import { createPastedTextChip, insertDraftToken, resolvePastedTextPlaceholders, type PasteTextOptions } from "./composer/pasted-text";
 import { parseUserMarkdownLinks } from "./composer/html-paste-links";
 import {
@@ -100,7 +103,6 @@ import {
   subscribeQueuedDrain,
 } from "./queued-drain-machine";
 import { DevProfiler } from "@/react-app/shell/dev-profiler";
-import { PaperGrainGradient } from "@openwork/ui/react";
 import { useShellConfig } from "@/react-app/shell/shell-config";
 import { useReactRenderWatchdog } from "@/react-app/shell/react-render-watchdog";
 import { SessionDebugPanel } from "./debug-panel";
@@ -137,12 +139,11 @@ import { SessionScrollOverlay } from "./scroll-overlay";
 import { SessionFindBar } from "./find-bar";
 import { useSessionFindStore } from "./find-store";
 import { getSessionActivityStatusLabel, useSessionActivityStore, type SessionActivityStatus } from "@/react-app/domains/session/status/session-activity-store";
+import { useSessionManagementStore } from "../sidebar/session-management-store";
 import { PermissionApprovalPanel } from "@/react-app/domains/session/chat/permission-approval-modal";
 import { ComputerRequestPanel } from "@/react-app/domains/session/computer/computer-request-panel";
 import { PrivateValueKeysPill } from "@/react-app/domains/session/computer/private-value-keys-pill";
-import { PrivateValueReceiptList } from "@/react-app/domains/session/computer/private-value-receipts";
-import { usePrivateValueChat } from "@/react-app/domains/session/computer/private-value-chat";
-import { compactActivityLayout, staysInThread } from "./compact-activity";
+import { compactActivityLayout } from "./compact-activity";
 import { clearPrivateInput, useComputerRequest, useComputerStore } from "@/react-app/domains/session/computer/computer-store";
 import { QuestionPanel } from "@/react-app/domains/session/modals/question-modal";
 import { AgentFormCard } from "@/react-app/domains/session/modals/agent-form-card";
@@ -153,8 +154,6 @@ import { sessionBackgroundShells, settleBackgroundShell, useBackgroundShellStore
 import { useDesktopFeature } from "@/react-app/domains/session/status/use-desktop-feature";
 import { useFollowUpDeliveryStore } from "@/react-app/domains/session/status/follow-up-delivery-store";
 import { useFollowUpSuggestion } from "./composer/use-follow-up-suggestion";
-import { parseSideQuestionCommand } from "../links/side-question";
-import { showSideChatTab, useSideQuestionStore } from "../links/side-question-store";
 import { QueuedMessagesPanel } from "@/react-app/domains/session/modals/queued-messages-panel";
 import { deriveOpenTargets, deriveSessionFileEvidence, sameOpenTargets, type OpenTarget } from "@/react-app/domains/session/artifacts/open-target";
 import { usePanelTabStore } from "@/react-app/domains/session/panel/panel-tab-store";
@@ -195,14 +194,14 @@ import {
   type ComposerSessionState,
   useComposerStateStore,
 } from "./composer-state-store";
-import { composerWithWithdrawnFollowUps } from "./composer/undelivered-follow-ups";
-import { ActivityLayoutContext, MessageList, NO_RECEIPTS } from "@/components/chat/message-list";
+import { deleteInboxItem, refreshDurableInbox, inboxComposerItems, restoreUndeliveredInput, useDurableInbox, verifyPromptAdmission, type DurablePrompt } from "../sync/durable-inbox";
+import { ActivityLayoutContext, MessageList } from "@/components/chat/message-list";
 import { MessageListProvider, type DispatchAction } from "@/components/chat/message-list-provider";
 import { createPortableReplyCopyAdapter } from "./message-copy-actions";
 import { NoCreatedSkillSharing, type CreatedSkillSharingProviderProps } from "@/react-app/kernel/created-skill-sharing";
 import { useSessionExtensions } from "@/react-app/kernel/session-extensions";
 import { personalAgentProposalsInParts } from "@/components/tools/openwork-automation-proposal";
-import type { ComponentType } from "react";
+import type { ComponentType, ReactNode } from "react";
 import type {
   ChatToolReconnectAction,
   ChatToolReconnectProgress,
@@ -241,6 +240,7 @@ import { connectPluginsForComposer, EMPTY_CONNECT_CAPABILITY_INVENTORY } from "@
 import {
   consumeComposerAutoSend,
   consumeComposerAutoSendPayload,
+  type ComposerAutoSendPayload,
   getComposerAutoSendPayload,
   hasComposerAutoSend,
 } from "./composer-auto-send";
@@ -271,7 +271,7 @@ type SessionError = SessionErrorCardError & { retry?: DirectSessionRetry };
 
 export type SessionSurfaceProps = {
   onFindShortcut?: () => void;
-  client: OpenworkServerClient;
+  client: OpenworkServerClient | null;
   environmentClient?: OpenworkServerClient | null;
   workspaceId: string;
   workspaceRoot: string;
@@ -304,13 +304,17 @@ export type SessionSurfaceProps = {
   onModelPickerOpenChange: (open: boolean) => void;
   onModelChange: (model: ModelRef, variant?: string | null) => void;
   archived?: boolean;
+  readOnlyChildSessions?: boolean;
+  preserveQueuedDraftsOnStop?: boolean;
   onRestoreSession?: () => Promise<void>;
-  onSendDraft: (draft: ComposerDraft, sessionId: string, onPrepared?: (text?: string) => void, agent?: string | null, origin?: TaskTurnOrigin, onTurnStarted?: (turn: TrackedTaskTurn) => void) => Promise<CloudMcpSubmissionResult>;
+  onSendDraft: (draft: ComposerDraft, sessionId: string, onPrepared?: (text?: string) => void, agent?: string | null, origin?: TaskTurnOrigin, onTurnStarted?: (turn: TrackedTaskTurn) => void, delivery?: DurablePrompt) => Promise<CloudMcpSubmissionResult>;
+  readPromptBindingRevision?: () => string | null | undefined;
   cloudMcpSubmissionState: CloudMcpSubmissionGateState;
   onOpenConnect: () => void;
   onDraftChange: (draft: ComposerDraft) => void;
   attachmentsEnabled: boolean;
   attachmentsDisabledReason: string | null;
+  folderAttachments?: FolderReview;
   modelVariantLabel: string;
   modelVariant: string | null;
   modelBehaviorOptions?: { value: string | null; label: string }[];
@@ -325,6 +329,8 @@ export type SessionSurfaceProps = {
   todos?: TodoItem[];
   activePermission?: PendingPermission | null;
   activePermissionSourceTitle?: string | null;
+  permissionScope?: "once";
+  cloudRunModeControl?: ReactNode;
   permissionReplyBusy?: boolean;
   respondPermission?: (requestID: string, reply: "once" | "always" | "reject", remember?: "always") => void;
   activeQuestion?: PendingQuestion | null;
@@ -434,28 +440,6 @@ function useSharedQueryState<T>(queryKey: readonly unknown[], fallback: T) {
     enabled: false,
   });
   return query.data ?? fallback;
-}
-
-function AssistantWaitingCard({ label = t("session.assistant_thinking") }: { label?: string }) {
-  return (
-    <div className="flex justify-start" role="status" aria-live="polite">
-      <div className="inline-flex items-center gap-1.5 px-1 py-1 text-[12px] text-dls-secondary">
-        <div style={{ width: 20, height: 20, borderRadius: "50%", overflow: "hidden" }}>
-          <PaperGrainGradient
-            speed={12}
-            softness={0.1}
-            intensity={1}
-            noise={0.05}
-            shape="sphere"
-            colors={["#818cf8", "#fb7185", "#fbbf24", "#34d399"]}
-            colorBack="#ffffff00"
-            style={{ backgroundColor: "#818cf8", width: "100%", height: "100%", borderRadius: "50%" }}
-          />
-        </div>
-        <span>{label}</span>
-      </div>
-    </div>
-  );
 }
 
 function AdmissionOutcomeUnknownCard(props: { resuming: boolean; onResume: () => void }) {
@@ -593,25 +577,13 @@ function restoreStoppedQueue(sessionId: string) {
   dispatchQueuedDrain(sessionId, { type: "queue_cleared" });
 }
 
-function restoreUndeliveredInput(sessionId: string, owner: string, input: readonly UndeliveredInput[]) {
-  const withdrawn = new Set(input.map((item) => item.id));
-  const composerState = useComposerStateStore.getState();
-  const sent = new Map((composerState.pendingMessages[owner] ?? []).map((item) => [item.serverMessageId ?? item.draft.messageId, item.composer]));
-  const restored = composerWithWithdrawnFollowUps({
-    draft: getComposerDraft(composerState, sessionId),
-    attachments: getComposerAttachments(composerState, sessionId),
-    mentions: getComposerMentions(composerState, sessionId),
-    pasteParts: getComposerPasteParts(composerState, sessionId),
-    revertMessageId: null,
-  }, input, sent);
-  composerState.setDraft(sessionId, restored.draft);
-  composerState.setAttachments(sessionId, restored.attachments);
-  composerState.setMentions(sessionId, restored.mentions);
-  composerState.setPasteParts(sessionId, restored.pasteParts);
-  useComposerStateStore.setState((state) => ({ pendingMessages: {
-    ...state.pendingMessages,
-    [owner]: (state.pendingMessages[owner] ?? []).filter((item) => !withdrawn.has(item.serverMessageId ?? item.draft.messageId ?? "")),
-  } }));
+function discardPendingInboxDraft(owner: string, id: string) {
+  const state = useComposerStateStore.getState();
+  const pending = state.pendingMessages[owner] ?? [];
+  const target = pending.find((item) => item.draft.messageId === id);
+  if (!target) return;
+  useComposerStateStore.setState({ pendingMessages: { ...state.pendingMessages, [owner]: pending.filter((item) => item !== target) } });
+  revokeUnownedAttachmentPreviews(target.draft.attachments);
 }
 
 function revokeAttachmentPreview(attachment: { previewUrl?: string | undefined }) {
@@ -765,19 +737,23 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
   }, [hydrateComposerDraft, persistDraft, persistedDraftKey, persistedDraftSnapshot, props.sessionId]);
   const queryClient = useQueryClient();
   const rejectedDenBaseUrl = readDenSettings().baseUrl;
-  const localRejectedRuntime = isDesktopRuntime() && isLoopbackOpenworkServerUrl(props.client.baseUrl);
+  const localRejectedRuntime = props.client !== null && isDesktopRuntime() && isLoopbackOpenworkServerUrl(props.client.baseUrl);
   const rejectedOwner = useMemo(() => rejectedTurnOwner({ draftScope: props.draftScope, denBaseUrl: rejectedDenBaseUrl,
     opencodeBaseUrl: props.opencodeBaseUrl, workspaceId: props.workspaceId, sessionId: props.sessionId, localRuntime: localRejectedRuntime,
   }), [props.draftScope, rejectedDenBaseUrl, props.opencodeBaseUrl, props.workspaceId, props.sessionId, localRejectedRuntime]);
   const rejectedTurns = useRejectedTurns(rejectedOwner);
-  const queuedItems = useComposerStateStore((state) => getComposerQueuedDrafts(state, props.sessionId));
+  const localQueuedItems = useComposerStateStore((state) => getComposerQueuedDrafts(state, props.sessionId));
   const sessionAgent = useSessionAgentSelection({
     sessionId: props.sessionId,
     fallbackAgent: props.selectedAgent,
     onFallbackAgentChange: props.onSelectAgent,
   });
   useEffect(() => {
-    if (queuedItems.length === 0) return;
+    if (!props.client) {
+      clearQueuedSendContext(props.sessionId);
+      return;
+    }
+    if (localQueuedItems.length === 0) return;
     const identity = readDenSettings();
     setQueuedSendContext(props.sessionId, {
       owner: sessionHistoryIdentity({ draftScope: props.draftScope, opencodeBaseUrl: props.opencodeBaseUrl,
@@ -811,7 +787,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     props.sessionId,
     props.workspaceId,
     props.workspaceRoot,
-    queuedItems.length,
+    localQueuedItems.length,
     rejectedOwner,
     localRejectedRuntime,
     persistedDraftKey,
@@ -878,8 +854,8 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
   };
   const sandboxConnection = { client: props.client, workspaceId: props.workspaceId };
   const { settings: sandboxSettings } = useSandboxSettings(sandboxConnection);
-  const sandboxPending = sandboxSettings.data?.pending === true;
-  const sandboxMode = sandboxEffectiveMode(sandboxSettings.data);
+  const sandboxPending = props.client !== null && sandboxSettings.data?.pending === true;
+  const sandboxMode = sandboxEffectiveMode(props.client ? sandboxSettings.data : undefined);
   const observeSandbox = sandboxPending || sandboxMode !== "off";
   const { status: sandboxStatus } = useSandboxStatus(sandboxConnection, observeSandbox);
   const sandboxPill = sandboxPillView(sandboxSettings.data, sandboxStatus.data);
@@ -939,6 +915,8 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       : createClient(props.opencodeBaseUrl, props.workspaceRoot.trim() || undefined, { token: props.openworkToken, mode: "openwork" }),
     [props.opencodeBaseUrl, props.openworkToken, props.workspaceRoot],
   );
+  const inboxClient = isOpencodeV2Client(opencodeClient) && opencodeClient.durableInbox ? opencodeClient : null;
+  const inbox = useDurableInbox(inboxClient, props.workspaceId, props.sessionId, sessionOwner);
   const interruptionClient = useMemo(
     () => createSessionInterruptionClient(props.opencodeBaseUrl, opencodeClient, props.workspaceRoot, props.openworkToken),
     [opencodeClient, props.opencodeBaseUrl, props.openworkToken, props.workspaceRoot],
@@ -1023,7 +1001,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
 
   const fullSnapshot = snapshotOwnerMatches && snapshotQuery.data?.session.id === props.sessionId ? snapshotQuery.data : null;
   const hasFullHistory = snapshotOwnerMatches && openingHistory.complete;
-  const currentSnapshot = fullSnapshot ?? openingHistory.snapshot;
+  const currentSnapshot = fullSnapshot ?? (openingHistory.previewing ? null : openingHistory.snapshot);
   const snapshotSession = currentSnapshot?.session;
   useRestoreSessionModel(props.sessionId, snapshotSession);
   const sessionModelPending = !sessionModel.hasSessionOverride && snapshotSession?.id !== props.sessionId;
@@ -1032,6 +1010,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
   }, [snapshotSession, props.sessionId]);
   const archived = Boolean(props.archived || currentSnapshot?.session.time.archived);
   const archiveStateKnown = props.archived !== undefined || currentSnapshot !== null;
+  const childReadOnly = Boolean(props.readOnlyChildSessions && currentSnapshot?.session.parentID);
   const [restoringArchived, setRestoringArchived] = useState(false);
   const inspectorOpencodeBaseUrl = useMemo(() => {
     try {
@@ -1198,6 +1177,17 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     [snapshot, snapshotOwnerMatches, transcriptState, hasFullHistory, openingHistory.latestHistory, openingHistory.pageMessages],
   );
   const pendingMessages = useComposerStateStore((state) => state.pendingMessages[sessionOwner]);
+  const queuedItems = useMemo(() => {
+    if (!inboxClient) return localQueuedItems;
+    const items = inboxComposerItems(inbox.data ?? []);
+    const pending = pendingMessages?.find((item) => item.heldForDelivery && !item.settled);
+    if (pending && !items.some((item) => item.id === pending.draft.messageId)) {
+      items.push({ id: pending.draft.messageId, draft: pending.draft });
+    }
+    if (!items.length) return items;
+    const delivered = new Set(baseRenderedMessages.map((message) => message.id));
+    return items.filter((item) => !delivered.has(item.id));
+  }, [inboxClient, localQueuedItems, inbox.data, pendingMessages, baseRenderedMessages]);
   const waitingFollowUpIds = useFollowUpDeliveryStore((state) =>
     state.booksByWorkspaceId[props.workspaceId]?.[props.sessionId] ?? NO_WAITING_FOLLOW_UPS);
   const [submittedMessage, setSubmittedMessage] = useState<{ owner: string; id: string } | null>(null);
@@ -1214,11 +1204,14 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       const acknowledgementText = item.preparedText ?? (pending.attachments.length ? undefined : text);
       const match = item.autoAccessWall ? undefined : baseRenderedMessages.find((message) => message.role === "user"
         && !matchedIds.has(message.id)
-        && (message.id === (item.serverMessageId ?? pending.messageId) || (!item.serverMessageId && isOpencodeV2BaseUrl(props.opencodeBaseUrl) && !previousMessageIds.includes(message.id)
+        && (message.id === (item.serverMessageId ?? pending.messageId) || (!inboxClient && !item.serverMessageId && isOpencodeV2BaseUrl(props.opencodeBaseUrl) && !previousMessageIds.includes(message.id)
           && Boolean(acknowledgementText?.trim()) && v2AcknowledgementText(message.parts) === acknowledgementText)));
       const { parts, attachmentsReady } = pendingMessageParts(text, pending.attachments, match?.parts, pendingDraftTextParts(pending.parts));
       if (!match) {
-        if (item.heldForDelivery) return [];
+        if (inboxClient && queuedItems.some((queued) => queued.id === pending.messageId)) {
+          return [item.heldForDelivery ? item : { ...item, heldForDelivery: true }];
+        }
+        if (item.heldForDelivery) return inboxClient ? [item] : [];
         const submissionIds = new Set(item.submissionMessageIds);
         const previousIndex = messages.findLastIndex((message) => submissionIds.has(message.id) || precedingPendingIds.has(message.id));
         messages.splice(previousIndex + 1, 0, { id: pending.messageId, role: "user", parts,
@@ -1249,7 +1242,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
         ? { ...item, submissionMessageIds, previousMessageIds: [...item.previousMessageIds, ...claimed] }
         : item;
     }) };
-  }, [baseRenderedMessages, pendingMessages, props.opencodeBaseUrl, rejectedTurns, rejectedOwner, waitingFollowUpIds]);
+  }, [baseRenderedMessages, pendingMessages, props.opencodeBaseUrl, rejectedTurns, rejectedOwner, waitingFollowUpIds, inboxClient, queuedItems]);
   const inputHistory = useMemo(() => deriveComposerHistory(pendingReconciliation.messages), [pendingReconciliation.messages]);
   const remainingPendingMessages = pendingReconciliation.remaining;
   useEffect(() => {
@@ -1336,13 +1329,10 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     props.onOpenTarget?.(target, { ...options, sessionTargets: sessionFileEvidence }, props.sessionId);
   }, [props.onOpenTarget, props.sessionId, sessionFileEvidence]);
   const compactActivity = useDesktopFeature("compactChatActivity");
-  const privateChat = usePrivateValueChat(props.sessionId).data;
-  const receipts = privateChat?.enabled ? privateChat.receipts : NO_RECEIPTS;
-  const threadReceipts = useMemo(() => receipts.filter(staysInThread), [receipts]);
   const unifiedFileActionsEnabled = useDesktopFeature("unifiedFileActions");
   const officeVisualReview = useOfficeVisualReview();
-  const deliveryTracker = useMemo(createMarkdownDeliveryTracker, [sessionOwner, props.client.baseUrl, props.openworkToken]);
-  const observeDelivery = officeVisualReview && props.isControlTarget && !archived && !archiveHeld && !stopping
+  const deliveryTracker = useMemo(createMarkdownDeliveryTracker, [sessionOwner, props.client?.baseUrl, props.openworkToken]);
+  const observeDelivery = props.client !== null && officeVisualReview && props.isControlTarget && !archived && !archiveHeld && !stopping
     && snapshotOwnerMatches && !revertMessageId && !extensionOwnsSession;
   const deliveryReady = observeDelivery && Boolean(snapshot);
   const deliveryRunning = observeDelivery && chatStreaming;
@@ -1408,7 +1398,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       setVerifiedOpenTargets((current) => sameOpenTargets(current, targets) ? current : targets);
     };
     async function verifyTargets() {
-      if (!openTargets.length) {
+      if (!props.client || !openTargets.length) {
         updateVerifiedOpenTargets([]);
         return;
       }
@@ -1424,7 +1414,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     const target = deliveryTracker.observe({ observing: observeDelivery, ready: deliveryReady,
       running: deliveryRunning, blocked: deliveryBlocked, messages: deliveryTranscript });
     const last = deliveryTranscript.at(-1);
-    if (!target || !last) return;
+    if (!props.client || !target || !last) return;
     void resolveMarkdownDelivery(props.client, props.workspaceId, target).then((file) => {
       if (file) showMarkdownDelivery(deliveryTracker, last.id, file);
     });
@@ -1511,8 +1501,6 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
   });
   const backgroundTasks = useMemo(() => composerBackgroundTasks(backgroundShells, runningJobs, shellBook?.settled), [backgroundShells, runningJobs, shellBook?.settled]);
   const backgroundTasksShown = backgroundTasks.length > 0 && !archived;
-  const sideQuestionsEnabled = useDesktopFeature("sideQuestions")
-    && props.chatPane !== "secondary" && !snapshot?.session.parentID && isOpencodeV2Client(opencodeClient);
   const composerPasteLinks = useDesktopFeature("composerPasteLinks");
   const portableReplyCopyEnabled = useDesktopFeature("assistantProseClipboard");
   const portableReplyCopy = useMemo(
@@ -1650,24 +1638,30 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     nextDraft: ComposerDraft,
     itemId: string,
     onPrepared?: (text?: string) => void,
-    options: { consumeQueuedItem?: boolean; agent?: string | null; dismissQuestions?: boolean; steer?: boolean; captureRetry?: (error: SessionErrorCardError) => DirectSessionRetry | undefined } = {},
+    options: { consumeQueuedItem?: boolean; agent?: string | null; dismissQuestions?: boolean; steer?: boolean; queue?: boolean; delivery?: DurablePrompt; captureRetry?: (error: SessionErrorCardError) => DirectSessionRetry | undefined } = {},
   ): Promise<CloudMcpSubmissionResult | AutoAccessBlock | { outcome: "unknown" }> => {
+    const client = props.client;
     const agent = options.agent !== undefined ? options.agent : getSessionAgentSelection(props.sessionId, props.selectedAgent);
     const messageId = nextDraft.messageId ?? createPromptMessageID();
     const rememberRejection = async (wall: AutoAccessBlock["wall"]) => {
+      if (!client) return;
       const queued = getComposerQueuedDrafts(useComposerStateStore.getState(), props.sessionId);
       const isQueued = queued.some((item) => item.id === itemId);
       await retainRejectedTurn({ owner: rejectedOwner, opencodeBaseUrl: props.opencodeBaseUrl, draft: { ...nextDraft, messageId }, wall,
         afterMessageId: baseRenderedMessages.at(-1)?.id ?? null,
         ...(isQueued ? { queuedItemId: itemId, remainingQueued: queued.filter((item) => item.id !== itemId).map((item) => persistableComposerDraftText(item.draft.text).trim()).filter(Boolean) } : {}),
-        client: props.client, workspaceRoot: props.workspaceRoot, localRuntime: localRejectedRuntime,
+        client, workspaceRoot: props.workspaceRoot, localRuntime: localRejectedRuntime,
       });
     };
     const generation = getQueuedSendGeneration(props.sessionId);
     const submissionId = Symbol();
     let replacement: ReturnType<typeof taskTurns.intent> | undefined;
     let turn: TrackedTaskTurn | undefined;
-    const origin = nextDraft.revertMessageId ? "edit_resend" : options.steer ? "steer" : options.consumeQueuedItem ? "queue" : "composer";
+    const origin = nextDraft.revertMessageId ? "edit_resend" : options.steer ? "steer" : options.consumeQueuedItem || options.queue ? "queue" : "composer";
+    const delivery = options.delivery ?? (inboxClient && !nextDraft.revertMessageId ? {
+      delivery: options.steer ? "steer" : "queue",
+      expectedBindingRevision: props.readPromptBindingRevision?.(),
+    } satisfies DurablePrompt : undefined);
     if (observeDelivery && activeSessionOwnerRef.current === sessionOwner && !options.steer) {
       deliveryTracker.start(baseRenderedMessages);
     }
@@ -1676,12 +1670,13 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     setError(null);
     setSandboxSendNotice(null);
     try {
+      if (childReadOnly) return { outcome: "cancelled", reason: "context_changed" };
       if (archived || !archiveStateKnown) throw new Error("This session is read-only. Restore it before sending.");
       if (sessionModelPending) throw new Error("The conversation's model is still loading. Retry shortly.");
       const identity = readDenSettings();
-      const freeBlock = nextDraft.mode === "shell" ? null : isAutoModel(sessionModel.selectedModel) && props.openWorkModelsSyncing
+      const freeBlock = !client || nextDraft.mode === "shell" ? null : isAutoModel(sessionModel.selectedModel) && props.openWorkModelsSyncing
         ? { outcome: "blocked", reason: "auto-access", wall: { state: "sync" } } satisfies AutoAccessBlock
-        : await preflightAutoSubmission({ model: sessionModel.selectedModel, client: props.client,
+        : await preflightAutoSubmission({ model: sessionModel.selectedModel, client,
         isCurrent: () => autoSubmissionRef.current.mounted && activeSessionOwnerRef.current === sessionOwner
           && getQueuedSendGeneration(props.sessionId) === generation
           && autoSubmissionRef.current.client === props.client
@@ -1690,7 +1685,10 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
           && readDenSettings().baseUrl === identity.baseUrl,
       });
       if (freeBlock) {
-        if (freeBlock.outcome === "blocked") await rememberRejection(freeBlock.wall);
+        if (freeBlock.outcome === "blocked") {
+          if (origin === "composer") blockFirstSubmit(firstSubmitErrorReason(freeBlock.wall, "policy"));
+          await rememberRejection(freeBlock.wall);
+        }
         dispatchQueuedDrain(props.sessionId, { type: "send_result", itemId, outcome: freeBlock.outcome, at: Date.now() });
         return freeBlock;
       }
@@ -1699,11 +1697,11 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       const submit = async () => {
         if (getQueuedSendGeneration(props.sessionId) !== generation) return { outcome: "cancelled" as const, reason: "context_changed" as const };
         return props.onSendDraft({ ...nextDraft, messageId }, props.sessionId, onPrepared, agent,
-          origin, (tracked) => { turn = tracked; });
+          origin, (tracked) => { turn = tracked; }, delivery);
       };
       const directory = props.workspaceRoot.trim() || undefined;
       const submitWithoutInterrupt = () => submitAfterInterruption(props.opencodeBaseUrl, props.sessionId, submit, messageId);
-      const submitNormally = () => snapshot?.session.parentID
+      const submitNormally = () => delivery || snapshot?.session.parentID
         ? submitWithoutInterrupt()
         : submitImmediateSessionTurn<CloudMcpSubmissionResult>(props.opencodeBaseUrl, interruptionClient, props.sessionId,
           sendMessages, submit, { directory, messageID: messageId });
@@ -1714,11 +1712,21 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
           if (sessionWorkHeld(props.opencodeBaseUrl, props.sessionId)) throw new Error("This conversation is being archived.");
         }, submitWithoutInterrupt, submitNormally)
         : await submitNormally();
-      if (result.outcome === "sent" || result.outcome === "accepted") replacement?.confirm();
+      if (result.outcome === "sent" || result.outcome === "accepted") {
+        replacement?.confirm();
+        useSessionManagementStore.getState().noteActivity(props.sessionId);
+      }
       if (result.outcome === "cancelled") turn?.cancel();
-      if (result.outcome === "blocked") turn?.reject(result.issue);
+      if (result.outcome === "blocked") {
+        if (origin === "composer") blockFirstSubmit(firstSubmitErrorReason(result.issue));
+        turn?.reject(result.issue);
+      }
       if (options.consumeQueuedItem && (result.outcome === "sent" || result.outcome === "accepted")) {
         removeQueuedDraftFromStore(props.sessionId, itemId);
+      }
+      if (delivery && (result.outcome === "sent" || result.outcome === "accepted")) {
+        const refreshed = refreshDurableInbox(queryClient, props.workspaceId, props.sessionId);
+        if (options.queue || options.steer) await refreshed;
       }
       dispatchQueuedDrain(props.sessionId, {
         type: "send_result", itemId, outcome: result.outcome, at: Date.now(),
@@ -1733,8 +1741,9 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       }
       return result;
     } catch (nextError) {
-      const disposition = sandboxSendDisposition(isPromptAdmissionUnknown(nextError) ? promptAdmissionFailure(nextError) : nextError, sandboxPending || sandboxMode === "force");
-      if (disposition.kind === "deferred" && getQueuedSendGeneration(props.sessionId) === generation) {
+      const disposition = client ? sandboxSendDisposition(isPromptAdmissionUnknown(nextError) ? promptAdmissionFailure(nextError) : nextError, sandboxPending || sandboxMode === "force") : null;
+      if (disposition?.kind === "deferred" && getQueuedSendGeneration(props.sessionId) === generation) {
+        if (origin === "composer") blockFirstSubmit("runtime");
         turn?.reject(nextError);
         dispatchQueuedDrain(props.sessionId, { type: "send_error", itemId });
         if (activeSessionOwnerRef.current === sessionOwner) {
@@ -1755,8 +1764,9 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
         }
         throw nextError;
       }
-      const wall = autoAccessWallFromError(nextError, sessionModel.selectedModel);
+      const wall = client ? autoAccessWallFromError(nextError, sessionModel.selectedModel) : null;
       if (wall && !isPromptAdmissionUnknown(nextError)) {
+        if (origin === "composer") blockFirstSubmit(firstSubmitErrorReason(nextError, "policy"));
         turn?.reject(nextError);
         await rememberRejection(wall);
         dispatchQueuedDrain(props.sessionId, { type: "send_result", itemId, outcome: "blocked", at: Date.now() });
@@ -1764,6 +1774,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
         return { outcome: "blocked", reason: "auto-access", wall };
       }
       if (isPromptAdmissionUnknown(nextError)) {
+        turn?.reject(nextError);
         dispatchQueuedDrain(props.sessionId, { type: "send_unknown", itemId, messageID: messageId, at: Date.now(), deferred: Boolean(nextDraft.command) });
         if (activeSessionOwnerRef.current === sessionOwner) setAwaitingAssistantBaseline(null);
         const failure = promptAdmissionFailure(nextError);
@@ -1781,6 +1792,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       }
       dispatchQueuedDrain(props.sessionId, { type: "send_error", itemId });
       const parsed = parseSessionError(nextError, sessionModel.selectedModel);
+      if (origin === "composer") blockFirstSubmit(parsed.kind === "model-not-found" ? "model" : firstSubmitErrorReason(nextError));
       parsed.retry = options.captureRetry?.(parsed);
       turn ??= trackTaskTurn({ baseUrl: props.opencodeBaseUrl, sessionId: props.sessionId, origin,
         draft: { ...nextDraft, messageId }, model: sessionModel.selectedModel,
@@ -1797,7 +1809,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       pendingSendsRef.current.delete(submissionId);
       setPendingSendSessions([...pendingSendsRef.current.values()]);
     }
-  }, [snapshot?.session.parentID, archived, archiveStateKnown, sessionModelPending, interruptionClient, openingHistory.readSendHistory, props.onSendDraft, props.opencodeBaseUrl, props.selectedAgent, props.sessionId, props.workspaceId, props.workspaceRoot, removeQueuedDraftFromStore, renderedMessages.length, sessionOwner, setError, props.client, props.openWorkModelsSyncing, sessionModel.selectedModel, rejectedOwner, localRejectedRuntime, baseRenderedMessages, deliveryTracker, observeDelivery, sandboxPending, sandboxMode]);
+  }, [snapshot?.session.parentID, archived, archiveStateKnown, sessionModelPending, interruptionClient, openingHistory.readSendHistory, props.onSendDraft, props.opencodeBaseUrl, props.selectedAgent, props.sessionId, props.workspaceId, props.workspaceRoot, removeQueuedDraftFromStore, renderedMessages.length, sessionOwner, setError, props.client, props.openWorkModelsSyncing, sessionModel.selectedModel, rejectedOwner, localRejectedRuntime, baseRenderedMessages, deliveryTracker, observeDelivery, sandboxPending, sandboxMode, inboxClient, props.readPromptBindingRevision, queryClient, childReadOnly]);
 
   const clearComposer = useCallback(() => {
     clearPersistedDraft();
@@ -1805,23 +1817,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     props.onDraftChange(buildDraft("", []));
   }, [buildDraft, clearComposerSession, clearPersistedDraft, props.onDraftChange, props.sessionId]);
 
-  const askSideQuestionFromComposer = useCallback(() => {
-    if (!sideQuestionsEnabled || !isOpencodeV2Client(opencodeClient)) return false;
-    const current = useComposerStateStore.getState().sessions[props.sessionId];
-    if (!current || current.attachments.length > 0) return false;
-    const question = parseSideQuestionCommand(current.draft);
-    if (question === null) return false;
-    if (question) {
-      markFeatureUsed("sideQuestions");
-      useSideQuestionStore.getState().ask(opencodeClient, props.sessionId, question);
-    }
-    showSideChatTab(props.sessionId);
-    clearComposer();
-    return true;
-  }, [clearComposer, opencodeClient, props.sessionId, sideQuestionsEnabled]);
-
-  const handleSend = useCallback(async (sourceComposer?: ComposerSessionState, steer = false, retry?: ComposerSessionState) => {
-    if (!sourceComposer && !retry && askSideQuestionFromComposer()) return;
+  const handleSend = useCallback(async (sourceComposer?: ComposerSessionState, steer = false, retry?: ComposerSessionState, queue = false, firstTurn?: ComposerAutoSendPayload) => {
     if (archived || !archiveStateKnown || sessionWorkHeld(props.opencodeBaseUrl, props.sessionId)) return;
     if ([...pendingSendsRef.current.values()].includes(sessionOwner)) return;
     const generation = getQueuedSendGeneration(props.sessionId);
@@ -1844,6 +1840,10 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       draft: originalDraft, attachments: sourceAttachments, mentions, pasteParts, revertMessageId: null,
     });
     const sentAttachments = savedComposer.attachments;
+    const delivery = inboxClient && !savedComposer.revertMessageId ? {
+      delivery: steer ? "steer" : "queue",
+      expectedBindingRevision: firstTurn?.bindingRevision ?? props.readPromptBindingRevision?.(),
+    } satisfies DurablePrompt : undefined;
     const nextDraft = {
       ...buildDraft(text, sentAttachments, savedComposer),
       messageId: createPromptMessageID(),
@@ -1870,6 +1870,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
             ...(state.pendingMessages[sessionOwner] ?? []).map((item) => item.serverMessageId ?? item.draft.messageId),
           ],
           settled: false,
+          ...(delivery && (queue || steer) ? { heldForDelivery: true } : {}),
         }],
       },
     }));
@@ -1904,7 +1905,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     };
     if (sentAttachments.length) setAttachmentsUploading(true);
     try {
-      const result = await sendDraft(nextDraft, nextDraft.messageId, markPrepared, { dismissQuestions, steer, captureRetry: restore });
+      const result = await sendDraft(nextDraft, nextDraft.messageId, markPrepared, { dismissQuestions, steer, queue, delivery, captureRetry: restore });
       if ((result.outcome === "sent" || result.outcome === "accepted")
         && !isDesktopRuntime() && window.matchMedia("(max-width: 1023px)").matches
         && focusedComposer instanceof HTMLElement
@@ -1940,7 +1941,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     } finally {
       setAttachmentsUploading(false);
     }
-  }, [archived, archiveStateKnown, askSideQuestionFromComposer, attachments, baseRenderedMessages, buildDraft, clearComposer, draft, mentions, pasteParts, persistedDraftKey, props.onDraftChange, props.opencodeBaseUrl, props.sessionId, sendDraft, sessionOwner, setError]);
+  }, [archived, archiveStateKnown, attachments, baseRenderedMessages, buildDraft, clearComposer, draft, mentions, pasteParts, persistedDraftKey, props.onDraftChange, props.opencodeBaseUrl, props.sessionId, sendDraft, sessionOwner, setError, inboxClient, props.readPromptBindingRevision]);
 
   useEffect(() => {
     if (model.transitionState !== "idle") return;
@@ -1952,7 +1953,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       if (!sourceComposer.draft.trim() && !sourceComposer.attachments.length) return;
       const payload = consumeComposerAutoSendPayload(props.sessionId, sessionOwner);
       if (!payload) return;
-      void handleSend(payload.composer);
+      void handleSend(payload.composer, false, undefined, false, payload);
       return;
     }
     if (!draft.trim() && !attachments.length) return;
@@ -1970,6 +1971,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       pasteParts: [],
       revertMessageId: null,
     };
+    if (inboxClient) return (await handleSend(syntheticComposer, false, undefined, chatStreaming || sending)) === true;
     if (chatStreaming || sending) {
       const queuedDraft = withoutRevertTarget(buildDraft(message, [], syntheticComposer));
       if (!queuedDraft) return false;
@@ -1977,7 +1979,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       return true;
     }
     return (await handleSend(syntheticComposer)) === true;
-  }, [appendQueuedDraft, archived, archiveStateKnown, buildDraft, chatStreaming, handleSend, props.opencodeBaseUrl, props.sessionId, sending]);
+  }, [appendQueuedDraft, archived, archiveStateKnown, buildDraft, chatStreaming, handleSend, inboxClient, props.opencodeBaseUrl, props.sessionId, sending]);
 
   const continueAfterChatApproval = useCallback(() => {
     sendInlinePrompt("Approved — continue with the previous request.");
@@ -1988,10 +1990,13 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       void handleSend();
       return;
     }
-    if (askSideQuestionFromComposer()) return;
     if (archived || !archiveStateKnown || pendingStopsRef.current.has(sessionOwner)
       || sessionWorkHeld(props.opencodeBaseUrl, props.sessionId)) return;
     if (hasComposerAutoSend(props.sessionId)) return;
+    if (inboxClient) {
+      void handleSend(undefined, steer, undefined, !steer);
+      return;
+    }
     const current = useComposerStateStore.getState().sessions[props.sessionId];
     if (!current || (!current.draft.trim() && current.attachments.length === 0)) return;
     const savedComposer = snapshotComposerSessionState(current);
@@ -2003,7 +2008,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       agent: getSessionAgentSelection(props.sessionId, props.selectedAgent),
     } : undefined);
     clearComposer();
-  }, [archived, archiveStateKnown, appendQueuedDraft, askSideQuestionFromComposer, buildDraft, clearComposer, handleSend, props.opencodeBaseUrl, props.selectedAgent, props.sessionId, sessionOwner]);
+  }, [archived, archiveStateKnown, appendQueuedDraft, buildDraft, clearComposer, handleSend, inboxClient, props.opencodeBaseUrl, props.selectedAgent, props.sessionId, sessionOwner]);
 
   const handleSteer = useCallback(async () => {
     if (pendingStopsRef.current.has(sessionOwner)) return;
@@ -2032,6 +2037,25 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     if (!target) return;
     updateQueuedDraftInStore(props.sessionId, id, draftWithEditedText(target.draft, text));
   }, [props.sessionId, queuedItems, updateQueuedDraftInStore]);
+
+  const withdrawInboxItem = useCallback(async (id: string, restore: boolean) => {
+    const item = inbox.data?.find((entry) => entry.id === id);
+    if (!inboxClient || !item || archived || !archiveStateKnown) return;
+    try {
+      if (!await deleteInboxItem(inboxClient, props.sessionId, id)) return;
+      const active = activeSessionOwnerRef.current === sessionOwner;
+      if (restore) {
+        restoreUndeliveredInput(props.sessionId, sessionOwner, [item], active);
+        if (active && item.reason === "binding_changed") toast.info(t("composer.queue_computer_changed"));
+      } else {
+        discardPendingInboxDraft(sessionOwner, id);
+      }
+    } catch {
+      if (activeSessionOwnerRef.current === sessionOwner) toast.error(t("composer.queue_update_failed"));
+    } finally {
+      void refreshDurableInbox(queryClient, props.workspaceId, props.sessionId);
+    }
+  }, [archiveStateKnown, archived, inbox.data, inboxClient, props.sessionId, props.workspaceId, queryClient, sessionOwner]);
 
   const sendingQueuedId = queuedDrainState.phase.kind === "sending" || queuedDrainState.phase.kind === "admission_unknown"
     ? queuedDrainState.phase.itemId
@@ -2117,13 +2141,13 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     await verifyChildTarget(props.sessionId, childSessionId, baseRenderedMessages,
       useSessionActivityStore.getState().recordsByWorkspaceId[props.workspaceId],
       async id => unwrap(await stopClient.session.get({ sessionID: id, directory })));
-    restoreStoppedQueue(childSessionId);
+    if (!props.preserveQueuedDraftsOnStop) restoreStoppedQueue(childSessionId);
     await withTaskTurnInterruption(props.opencodeBaseUrl, childSessionId, "stopped", () =>
       interruptSessionTurn(props.opencodeBaseUrl, stopClient, childSessionId, directory, {
         onStopped: () => dispatchQueuedDrain(childSessionId, { type: "stop_confirmed" }),
         onStoppedQuestions: (sessionID, rejected, pending, snapshotStartedAt) => settleStoppedSessionQuestions(props.workspaceId, sessionID, rejected, pending, snapshotStartedAt),
       }));
-  }, [baseRenderedMessages, interruptionClient, props.workspaceId, props.sessionId, props.opencodeBaseUrl, props.workspaceRoot]);
+  }, [baseRenderedMessages, interruptionClient, props.workspaceId, props.sessionId, props.opencodeBaseUrl, props.preserveQueuedDraftsOnStop, props.workspaceRoot]);
 
   const stopSubagent = useCallback((childId: string) => {
     const job = runningJobs.find(job => job.kind === "subagent" && job.childSessionId === childId);
@@ -2139,6 +2163,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     try {
       setError(null);
       restoreStoppedQueue(props.sessionId);
+      let inboxWithdrawFailed = false;
       const autoSend = consumeComposerAutoSendPayload(props.sessionId, sessionOwner);
       if (autoSend) useComposerStateStore.setState((state) => ({ failedDrafts: {
         ...state.failedDrafts,
@@ -2151,15 +2176,20 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
           props.workspaceRoot.trim() || undefined, {
             admissionUnknown: phase.kind === "admission_unknown",
             admissionMessageID: phase.kind === "admission_unknown" ? phase.messageID : undefined,
+            durableInbox: inboxClient ? {
+              restore: (input) => restoreUndeliveredInput(props.sessionId, sessionOwner, input, activeSessionOwnerRef.current === sessionOwner),
+              onIncomplete: () => { inboxWithdrawFailed = true; },
+            } : undefined,
             onStopped: () => dispatchQueuedDrain(props.sessionId, { type: "stop_confirmed" }),
             onStoppedQuestions: (sessionID, rejected, pending, snapshotStartedAt) => settleStoppedSessionQuestions(props.workspaceId, sessionID, rejected, pending, snapshotStartedAt),
-            restoreUndeliveredInput: (input) => restoreUndeliveredInput(props.sessionId, sessionOwner, input),
+            restoreUndeliveredInput: inboxClient ? undefined : (input) => restoreUndeliveredInput(props.sessionId, sessionOwner, input),
           }));
       if (isDesktopRuntime() && !isOpencodeV2BaseUrl(props.opencodeBaseUrl)) {
         await openingHistory.refreshFullSnapshot({ desktopTransport: "main" });
       } else {
         await queryClient.refetchQueries({ queryKey: snapshotQueryKey, exact: true });
       }
+      if (inboxWithdrawFailed && activeSessionOwnerRef.current === sessionOwner) toast.error(t("composer.queue_update_failed"));
       return true;
     } catch (error) {
       setError({ message: error instanceof Error ? error.message : t("session.stop_failed") });
@@ -2167,14 +2197,15 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     } finally {
       pendingStopsRef.current.delete(sessionOwner);
       setPendingStopSessions([...pendingStopsRef.current]);
+      if (inboxClient) void refreshDurableInbox(queryClient, props.workspaceId, props.sessionId);
     }
-  }, [composerBusy, opencodeClient, openingHistory.refreshFullSnapshot, props.opencodeBaseUrl, props.openworkToken, props.sessionId, props.workspaceId, props.workspaceRoot, queryClient, sessionOwner, snapshotQueryKey, setError]);
+  }, [inboxClient, composerBusy, opencodeClient, openingHistory.refreshFullSnapshot, props.opencodeBaseUrl, props.openworkToken, props.sessionId, props.workspaceId, props.workspaceRoot, queryClient, sessionOwner, snapshotQueryKey, setError]);
 
   const checkUnknownAdmission = useCallback(async (notify = false) => {
     const phase = getQueuedDrainState(props.sessionId).phase;
     if (phase.kind !== "admission_unknown") return;
     try {
-      const admission = await readPromptAdmission(opencodeClient, props.sessionId, phase.messageID);
+      const admission = await verifyPromptAdmission(opencodeClient, props.sessionId, phase.messageID);
       const scope = taskTurnScope(props.opencodeBaseUrl, props.sessionId);
       if (admission === "accepted") {
         taskTurns.user(scope, phase.messageID);
@@ -2271,7 +2302,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
   }, [checkUnknownAdmission, observationProbeVersion, opencodeClient, props.opencodeBaseUrl, props.sessionId, props.workspaceId, queuedDrainState, sessionOwner, snapshotQuery.refetch]);
 
   useEffect(() => {
-    if (sendingQueued || sessionModelPending) return;
+    if (inboxClient || sendingQueued || sessionModelPending) return;
     if (archived || !archiveStateKnown) return;
     if (sessionWorkHeld(props.opencodeBaseUrl, props.sessionId)) return;
     if (cloudQueueBlockedRef.current) return;
@@ -2301,7 +2332,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
         if (getQueuedSendGeneration(props.sessionId) !== generation) nextDraft.attachments.forEach(revokeAttachmentPreview);
       }
     })();
-  }, [archived, archiveStateKnown, autoSending, chatStreaming, cloudQueueRetryVersion, liveStatus.type, props.opencodeBaseUrl, props.sessionId, queuedDrainState, queuedItems, sendDraft, sendingQueued, sessionModelPending, sessionOwner, stopping]);
+  }, [archived, archiveStateKnown, autoSending, chatStreaming, cloudQueueRetryVersion, liveStatus.type, props.opencodeBaseUrl, props.sessionId, queuedDrainState, queuedItems, inboxClient, sendDraft, sendingQueued, sessionModelPending, sessionOwner, stopping]);
 
   useEffect(() => {
     if (props.cloudMcpSubmissionState.status !== "failed") {
@@ -2355,6 +2386,22 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     setComposerAttachments,
     setComposerDraft,
   ]);
+
+  const handleAttachFolder = useCallback((source: FolderSource) => {
+    const review = props.folderAttachments;
+    const sessionId = props.sessionId;
+    if (!review) return;
+    void addFolder(source, {
+      review,
+      attached: () => getComposerAttachments(useComposerStateStore.getState(), sessionId),
+      attach: (next) => {
+        const current = useComposerStateStore.getState();
+        setComposerAttachments(sessionId, [...getComposerAttachments(current, sessionId), ...next]);
+        setComposerDraft(sessionId, insertDraftToken(getComposerDraft(current, sessionId), attachmentTokens(next)));
+      },
+      unreadable: () => toast.error("Couldn’t read that folder. Try again, or attach the files instead."),
+    });
+  }, [props.folderAttachments, props.sessionId, setComposerAttachments, setComposerDraft]);
 
   const handleRemoveAttachment = useCallback((id: string) => {
     const target = attachments.find((item) => item.id === id);
@@ -2460,8 +2507,8 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     const scope = readCloudInventoryScope();
     const cachedConnect = (scope ? readCachedConnectCapabilities(scope) : null) ?? EMPTY_CONNECT_CAPABILITY_INVENTORY;
     const connectPromise = loadSessionConnectCapabilities();
-    const response = await props.client.listSkills(props.workspaceId, { includeGlobal: true });
-    const localSkills = (response.items ?? []).map((skill) => ({
+    const response = await props.client?.listSkills(props.workspaceId, { includeGlobal: true });
+    const localSkills = (response?.items ?? []).map((skill) => ({
       name: skill.name,
       path: skill.path,
       description: skill.description,
@@ -2483,8 +2530,8 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     const scope = readCloudInventoryScope();
     const cachedConnect = (scope ? readCachedConnectCapabilities(scope) : null) ?? EMPTY_CONNECT_CAPABILITY_INVENTORY;
     const connectPromise = loadSessionConnectCapabilities();
-    const localMcpPromise = props.client.listMcp(props.workspaceId);
-    const directory = props.workspaceRoot.trim();
+    const localMcpPromise = props.client?.listMcp(props.workspaceId);
+    const directory = props.client ? props.workspaceRoot.trim() : "";
     const localStatusesPromise: Promise<McpStatusMap> = directory
       ? (async () => {
         try {
@@ -2495,7 +2542,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       })()
       : Promise.resolve({});
     const [response, localStatuses] = await Promise.all([localMcpPromise, localStatusesPromise]);
-    const localServers = (response.items ?? [])
+    const localServers = (response?.items ?? [])
       .filter((entry) => !isConnectDirectMcpServerName(entry.name))
       .map((entry) => ({
         name: entry.name,
@@ -2662,12 +2709,14 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
   }, [childNavigationScope, props.sessionId, props.chatPane]);
 
   const contentRef = useRef<HTMLDivElement>(null);
+  const providerNoticeVisible = !childReadOnly && (props.providerConnectedCount ?? 0) === 0;
   const sessionScroll = useSessionScrollController({
+    providerNoticeVisible,
     selectedSessionId: props.sessionId,
     geometryOwner: sessionOwner,
     viewOwner: historyViewOwner,
     submittedMessageId: submittedMessage?.owner === sessionOwner ? submittedMessage.id : null,
-    historyReady: snapshot !== null && !pendingSessionLoad,
+    historyReady: (snapshot !== null || openingHistory.previewing) && !pendingSessionLoad,
     historyComplete: hasFullHistory,
     ensureFullHistory: openingHistory.ensureFullSnapshot,
     windowReady: openingHistory.pages.ready && !openingHistory.pages.anchorPending && !pendingSessionLoad,
@@ -2763,7 +2812,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       workspaceId={props.workspaceId}
       part={part}
       latest={latestAgentProposalId === null || latestAgentProposalId === part.toolCallId}
-      readOnly={archived || !archiveStateKnown || archiveHeld}
+      readOnly={childReadOnly || archived || !archiveStateKnown || archiveHeld}
       setPrompt={handleMessageListSetPrompt}
       submitPrompt={sendInlinePrompt}
       submitPromptDisabled={sessionModelUnavailable || sessionModelPending || model.transitionState !== "idle"}
@@ -3239,8 +3288,8 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
             <SessionHistoryBoundary owner={sessionOwner} pending={pendingSessionLoad}
               failed={Boolean(openingHistory.openingError) || snapshotQuery.isError && !snapshotQuery.isFetching} saved={initialScroll}>
             {renderedMessages.length === 0 && effectiveActivityStatus !== "idle" && !error ? (
-              <div className="px-6 py-12">
-                <AssistantWaitingCard label={getSessionActivityStatusLabel(effectiveActivityStatus)} />
+              <div role="status" className="px-2 py-1 text-sm text-muted-foreground md:px-10">
+                <span className="ow-text-shimmer">{getSessionActivityStatusLabel(effectiveActivityStatus)}</span>
               </div>
             ) : renderedMessages.length === 0 && snapshot?.messages.length === 0 && directErrorCard ? (
               directErrorCard
@@ -3251,11 +3300,11 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
               {snapshot && renderedMessages.length === 0 ? <extensions.Greeting sessionId={props.sessionId} setPrompt={handleMessageListSetPrompt} /> : null}
               <DevProfiler id="MessageList">
                 <OpenTargetProvider
-                  client={props.client}
+                  client={props.client ?? undefined}
                   workspaceId={props.workspaceId}
                   workspaceRoot={props.workspaceRoot}
                   sessionId={props.sessionId}
-                  isLocalWorkspace={fileOriginForRuntime({ desktop: isDesktopRuntime(), serverUrl: props.client.baseUrl, sandboxBackend: props.sandboxBackend }) === "local"}
+                  isLocalWorkspace={fileOriginForRuntime({ desktop: isDesktopRuntime(), serverUrl: props.client?.baseUrl, sandboxBackend: props.sandboxBackend }) === "local"}
                   openTargets={verifiedOpenTargets}
                   sessionFileEvidence={sessionFileEvidence}
                   unifiedFileActionsEnabled={unifiedFileActionsEnabled}
@@ -3263,17 +3312,17 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
                   onOpenTarget={handleOpenTarget}
                 >
                   <EnvironmentVariableProvider
-                    client={props.environmentClient ?? props.client}
+                    client={props.client ? props.environmentClient ?? props.client : null}
                     runtimeKey={props.environmentRuntimeKey}
-                    onApplyChanges={props.onApplyEnvironmentChanges}
+                    onApplyChanges={props.client ? props.onApplyEnvironmentChanges : undefined}
                   >
                     <MessageListProvider
                       unifiedFileActionsEnabled={unifiedFileActionsEnabled}
                       fileActionController={fileActionController}
                       uiStateOwner={props.draftScope ? sessionOwner : null}
-                      client={props.client}
+                      client={props.client ?? undefined}
                       mcpAppEngine={isOpencodeV2BaseUrl(props.opencodeBaseUrl) ? "v2" : "v1"}
-                      readOnly={archived || !archiveStateKnown || archiveHeld}
+                      readOnly={childReadOnly || archived || !archiveStateKnown || archiveHeld}
                       userLinkParser={composerPasteLinks ? parseUserMarkdownLinks : undefined}
                       portableReplyCopy={portableReplyCopy}
                       waitingFollowUpIds={waitingFollowUpIds}
@@ -3282,7 +3331,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
                       showThinking={showThinking}
                       highlightQuery={findHighlightQuery}
                       developerMode={props.developerMode}
-                      displaySuggestions={!archived && !extensionOwnsSession && shellConfig.starterCards && snapshot !== null && snapshot.messages.length === 0}
+                      displaySuggestions={!childReadOnly && !archived && !extensionOwnsSession && shellConfig.starterCards && snapshot !== null && snapshot.messages.length === 0}
                       renderAgentProposal={extensions.proposalCards ? renderAgentProposal : undefined}
                       providerConnectedCount={props.providerConnectedCount ?? 0}
                       connectorIdentities={connectorIdentities}
@@ -3295,10 +3344,10 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
                       onEditUserMessage={handleEditUserMessage}
                       onOpenSubagentSession={openChild}
                       onOpenRemoteTask={props.onOpenRemoteTask ? openRemoteTask : undefined}
-                      onStopSubagentSession={archived ? undefined : stopSubagent}
+                      onStopSubagentSession={archived || childReadOnly ? undefined : stopSubagent}
                       composerSubagentToolCallIds={subagentTrackerToolCallIds}
                       onResumeInterrupted={canRetryFailedTurn && retryOwner === "transcript" ? handleResumeInterrupted : undefined}
-                      onRunCommand={!archived && archiveStateKnown && !archiveHeld ? handleRunCommand : undefined}
+                      onRunCommand={!childReadOnly && !archived && archiveStateKnown && !archiveHeld ? handleRunCommand : undefined}
                       onOpenLibraryDetail={props.onOpenLibraryDetail}
                       onMcpReconnect={handleMcpReconnect}
                       onMcpReopenAuthorization={handleMcpReopenAuthorization}
@@ -3314,7 +3363,6 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
                         <SandboxActivityContext.Provider value={sandboxActivity}>
                         <ActivityLayoutContext.Provider value={compactActivity ? compactActivityLayout : null}>
                         <MessageList
-                          activityReceipts={compactActivity ? receipts : undefined}
                           messageIdReplacements={pendingReconciliation.messageIdReplacements}
                           viewport={messageViewport}
                           messages={visibleMessages}
@@ -3336,7 +3384,6 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
                 </OpenTargetProvider>
               </DevProfiler>
               <extensions.TranscriptFooter sessionId={props.sessionId} />
-              {!compactActivity && threadReceipts.length > 0 && <PrivateValueReceiptList sessionId={props.sessionId} receipts={threadReceipts} />}
               </>
             )}
             </SessionHistoryBoundary>
@@ -3366,12 +3413,12 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
         />
       </div>
 
-      <div ref={composerShellRef} className="shrink-0 px-0 pb-2 pt-2 max-lg:pb-0">
+      {!childReadOnly ? <div ref={composerShellRef} className="shrink-0 px-0 pb-2 pt-2 max-lg:pb-0">
         <GatewayUsageApprovalNotice />
         {gatewayNotice && gatewayScope ? <GatewayUsageNotice key={`${gatewayUsage.scopeKey}:${sessionOwner}:${gatewayCloudProviderId ?? ""}`} state={gatewayNotice} status={gatewayScope.status} stale={gatewayUsage.query.isError}
           providerName={gatewayScope.providerName} canSwitchProvider={gatewayCanSwitchProvider} sessionId={recoveryWritable ? props.sessionId : undefined}
           messageSaved={hideGatewayError || hideDirectGatewayError} onRetry={retryGatewayError} /> : null}
-        {(props.providerConnectedCount ?? 0) === 0 ? (
+        {providerNoticeVisible ? (
           <button
             type="button"
             className="mx-3 mb-2 flex w-[calc(100%-1.5rem)] items-center gap-2 rounded-lg border border-dls-border bg-dls-hover px-3 py-2 text-left text-xs text-dls-text transition-colors hover:bg-dls-active"
@@ -3422,8 +3469,10 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
         <SessionHeaderComputerPicker key={props.sessionId} target={computerTarget} />
         <ReactSessionComposer
           inlineSuggestions={true}
-          sandboxModeControl={<><SandboxModePill pill={sandboxPill} onOpenPermissions={() => props.onOpenSettingsSection?.("permissions")} /><PrivateValueKeysPill sessionId={props.sessionId} /></>}
-          runModeControl={<WorkspaceRunModeMenu client={props.client} workspaceId={props.workspaceId} busy={runModeBusy} />}
+          cloudModelCatalog={!props.client}
+          cloudConnectorFilter={props.client ? undefined : cloudComposerConnectorAvailable}
+          sandboxModeControl={props.client ? <><SandboxModePill pill={sandboxPill} onOpenPermissions={() => props.onOpenSettingsSection?.("permissions")} /><PrivateValueKeysPill sessionId={props.sessionId} /></> : null}
+          runModeControl={props.client ? <WorkspaceRunModeMenu client={props.client} workspaceId={props.workspaceId} busy={runModeBusy} /> : props.cloudRunModeControl ?? null}
           computerMentions={computerTarget.visible && !computerTarget.lockedReason && !computerTarget.pending ? {
             computers: computerTarget.computers,
             selectedId: computerTarget.selectedId,
@@ -3474,6 +3523,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
         sessionId={props.sessionId}
         attachments={autoSending && !autoSendPayload ? [] : attachments}
         onAttachFiles={handleAttachFiles}
+        onAttachFolder={props.folderAttachments ? handleAttachFolder : undefined}
         onRemoveAttachment={handleRemoveAttachment}
         attachmentsEnabled={props.attachmentsEnabled}
         attachmentsDisabledReason={props.attachmentsDisabledReason}
@@ -3514,9 +3564,10 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
                 {queuedItems.length > 0 ? (
                   <QueuedMessagesPanel
                     items={queuedItems}
-                    onRemove={removeQueuedDraft}
-                    onSendNow={sendQueuedDraftNow}
-                    onReorder={reorderQueuedItems}
+                    onRemove={inboxClient ? (id) => { void withdrawInboxItem(id, false); } : removeQueuedDraft}
+                    onSendNow={inboxClient ? undefined : sendQueuedDraftNow}
+                    onReorder={inboxClient ? undefined : reorderQueuedItems}
+                    onRestore={inboxClient ? (id) => { void withdrawInboxItem(id, true); } : undefined}
                     onEdit={editQueuedDraft}
                     sending={sendingQueued}
                     sendingId={sendingQueuedId}
@@ -3559,6 +3610,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
                   <PermissionApprovalPanel
                     permission={props.activePermission}
                     sourceTitle={props.activePermissionSourceTitle ?? undefined}
+                    permissionScope={props.permissionScope}
                     busy={props.permissionReplyBusy}
                     respondPermission={props.respondPermission}
                     safeStringify={props.safeStringify}
@@ -3571,7 +3623,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
           }
         />
         </>}
-      </div>
+      </div> : null}
       {props.developerMode && props.isControlTarget ? <SessionDebugPanel
         client={props.client} workspaceId={props.workspaceId} workspaceRoot={props.workspaceRoot}
         opencodeBaseUrl={props.opencodeBaseUrl} openworkToken={props.openworkToken}

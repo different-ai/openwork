@@ -1,6 +1,9 @@
 import { clickTarget, pressKey, typeText } from '../../../evals/packages/cdp/src/input.ts'
 import { waitFor } from '../../../evals/packages/behaviors/src/desktop.ts'
 
+const nativeCloudChat = chat => `[data-remote-session-surface="cloud:${chat}"][data-cloud-native-session] `
+  + `[data-cloud-native-surface] [data-session-surface-id="${chat}"]`
+
 async function checkStreaming(page, views, selector) {
   const prompt = 'Stream the parity sample'
   const final = 'First sample arrives before the final sample.'
@@ -10,7 +13,7 @@ async function checkStreaming(page, views, selector) {
     web: { firstPartialMs: null, finalMs: null },
   }
   const failed = reason => ({ status: 'not verified', reason, measurements })
-  const sendButtons = views.map(view => view.getByRole('button', { name: 'Run task', exact: true }))
+  const sendButtons = views.map(view => view.locator('[data-composer-root]').getByRole('button', { name: 'Run task', exact: true }))
   try {
     await page.bringToFront()
     await views[1].locator('[data-composer-editor]:visible').first().click({ timeout })
@@ -80,11 +83,12 @@ export async function checkPair(desktop, page) {
     await composer.click()
     await page.keyboard.insertText(prompt)
     await page.getByRole('button', { name: 'Run task', exact: true }).click({ timeout: 15000 })
-    const row = page.locator(selector).filter({ hasText: reply }).first()
+    await page.waitForURL(url => /^ses_[\w-]+$/.test(url.searchParams.get('chat') ?? ''), { timeout: 45000 })
+    const chat = new URL(page.url()).searchParams.get('chat')
+    const row = page.locator(nativeCloudChat(chat)).locator(selector).filter({ hasText: /^Echo: hi$/ })
     await row.waitFor({ timeout: 45000 })
     const id = await row.evaluate(el => el.closest('[data-message-id]')?.dataset.messageId)
-    const chat = new URL(page.url()).searchParams.get('chat')
-    if (!id || !chat) throw new Error('Missing chat identity')
+    if (!id) throw new Error('Missing message identity')
     await page.reload()
     await row.waitFor({ timeout: 45000 })
     await picker.waitFor({ timeout: 15000 })
@@ -107,8 +111,7 @@ export async function checkPair(desktop, page) {
     if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click()
     const row = list.locator('button[title="hi"]')
     await row.click({ timeout: 15000 })
-    const thread = `[data-remote-session-surface="cloud:${chat}"]`
-    const views = [app, page].map(surface => surface.locator(thread))
+    const views = [app, page].map(surface => surface.locator(nativeCloudChat(chat)))
     for (const view of views) await view.locator(selector).filter({ hasText: reply }).first().waitFor({ timeout: 10000 })
     const measurements = []
     for (const [index, message] of ['From Desktop', 'From Web'].entries()) {
@@ -118,7 +121,7 @@ export async function checkPair(desktop, page) {
       const editor = views[index].locator('[data-composer-editor]:visible').first()
       await editor.click()
       await sender.keyboard.insertText(message)
-      const send = views[index].getByRole('button', { name: 'Run task', exact: true })
+      const send = views[index].locator('[data-composer-root]').getByRole('button', { name: 'Run task', exact: true })
       const started = performance.now()
       await send.click({ timeout: 15000 })
       await peer.locator('[data-message-role="user"]').filter({ hasText: message }).first().waitFor({ timeout: 8000 })

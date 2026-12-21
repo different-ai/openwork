@@ -36,18 +36,35 @@ function sharedFoldersSchema(max: number) {
   )
 }
 
-const foldersSchema = sharedFoldersSchema(32)
-const sandboxFolderFields = { folders: foldersSchema, writableFolders: foldersSchema.optional() }
+const maxPersonalFolders = 32
+const cloudWorkspace = "/shared"
+const sandboxFoldersSchema = sharedFoldersSchema(maxPersonalFolders + 1)
+const sandboxFolderFields = { folders: sandboxFoldersSchema, writableFolders: sandboxFoldersSchema.optional() }
 
-function writableFoldersAreShared(value: { folders: ComputerFolder[]; writableFolders?: ComputerFolder[] }): boolean {
-  return value.writableFolders?.every((folder) => value.folders.includes(folder)) ?? true
+type SandboxFolders = { folders: ComputerFolder[]; writableFolders?: ComputerFolder[] }
+
+function writableFoldersAreShared({ folders, writableFolders }: SandboxFolders): boolean {
+  return writableFolders?.every((folder) => folders.includes(folder)) ?? true
 }
 const writableFoldersCheck = { path: ["writableFolders"], message: "Writable folders must also be shared folders." }
+
+function usesCloudWorkspaceSlot({ folders }: SandboxFolders): boolean {
+  return folders.length > maxPersonalFolders
+}
+
+function fitsSandboxFolderLimit(scope: SandboxFolders): boolean {
+  return !usesCloudWorkspaceSlot(scope) || (
+    scope.folders[0] === cloudWorkspace && scope.writableFolders?.[0] === cloudWorkspace &&
+    !scope.folders.slice(1).some((folder) => folder.startsWith(`${cloudWorkspace}/`))
+  )
+}
+const sandboxFolderLimitCheck = { path: ["folders"], message: "The 33rd slot requires /shared as the first shared and writable folder, with personal folders outside /shared." }
 
 export const computerSandboxScopeSchema = z.strictObject({
   surface: z.literal("sandbox"),
   ...sandboxFolderFields,
 }).refine(writableFoldersAreShared, writableFoldersCheck)
+  .refine(fitsSandboxFolderLimit, sandboxFolderLimitCheck)
 export type ComputerSandboxScope = z.infer<typeof computerSandboxScopeSchema>
 const workingFolderSchema = z.array(computerFolderSchema).length(1)
 export const computerWholeVmScopeSchema = z.strictObject({
@@ -67,10 +84,17 @@ export const computerSourceRefSchema = z.discriminatedUnion("kind", [
 ])
 export type ComputerSourceRef = z.infer<typeof computerSourceRefSchema>
 
+function isCloudChatSourceRef(source: ComputerSourceRef): boolean {
+  return source.kind === "computer" && source.id === CLOUD_CHAT_SOURCE_ID
+}
+const cloudWorkspaceSourceMessage = "Only the Cloud chats source can use the 33rd folder slot."
+
 export const computerGrantSchema = z.object({
   source: computerSourceRefSchema,
   targetId: z.string(),
   scope: computerGrantScopeSchema,
+}).refine(({ source, scope }) => scope.surface !== "sandbox" || !usesCloudWorkspaceSlot(scope) || isCloudChatSourceRef(source), {
+  path: ["scope", "folders"], message: cloudWorkspaceSourceMessage,
 }).meta({ ref: "ComputerGrant" })
 export type ComputerGrant = z.infer<typeof computerGrantSchema>
 
@@ -81,7 +105,7 @@ export const computerActionSchema = z.discriminatedUnion("type", [
     cwd: computerFolderSchema.optional(),
     timeoutMs: z.number().int().min(1).max(120_000).optional(),
   }),
-  z.object({ type: z.literal("read"), path: computerFolderSchema }),
+  z.object({ type: z.literal("read"), path: computerFolderSchema, preview: z.literal(true).optional() }),
   z.object({ type: z.literal("write"), path: computerFolderSchema }),
   z.object({ type: z.literal("list"), path: computerFolderSchema.optional() }),
   z.object({ type: z.literal("search"), path: computerFolderSchema.optional() }),
@@ -230,6 +254,7 @@ export type ComputerAuthorizeResponse = z.infer<typeof computerAuthorizeResponse
 export const COMPUTER_COMMAND_STATUSES = ["pending", "claimed", "done", "failed", "refused", "expired"] as const
 export type ComputerCommandStatus = (typeof COMPUTER_COMMAND_STATUSES)[number]
 export const COMPUTER_OUTPUT_MAX_BYTES = 32_000
+export const COMPUTER_FILE_MAX_BYTES = 12 * 1024 * 1024
 export const COMPUTER_COMMAND_PICKUP_MS = 30_000
 export const COMPUTER_COMMAND_RETENTION_MS = 15 * 60_000
 
@@ -257,7 +282,11 @@ const computerRunnerSourceSchema = computerSourceRefSchema.refine(
 export const computerAccessReportSchema = z.strictObject({
   choice: ownerChoiceSchema,
   grants: z.array(z.strictObject({ source: computerRunnerSourceSchema, ...sandboxFolderFields })
-    .refine(writableFoldersAreShared, writableFoldersCheck)).max(16),
+    .refine(writableFoldersAreShared, writableFoldersCheck)
+    .refine(fitsSandboxFolderLimit, sandboxFolderLimitCheck)
+    .refine((grant) => !usesCloudWorkspaceSlot(grant) || isCloudChatSourceRef(grant.source), {
+      path: ["folders"], message: cloudWorkspaceSourceMessage,
+    })).max(16),
 })
 export type ComputerAccessReport = z.infer<typeof computerAccessReportSchema>
 
@@ -296,7 +325,9 @@ export const computerCommandAssignmentSchema = z.object({
   call: computerToolCallSchema.optional(),
   scope: computerSandboxScopeSchema,
   expiresAt: expiresAtSchema,
-})
+}).refine(({ source, scope }) => !usesCloudWorkspaceSlot(scope) || (
+  source.id === CLOUD_CHAT_SOURCE_ID && source.kind === "cloud_sandbox" && source.provider === "other" && !!source.ownerMemberId
+), { path: ["scope", "folders"], message: cloudWorkspaceSourceMessage })
 export type ComputerCommandAssignment = z.infer<typeof computerCommandAssignmentSchema>
 
 export const computerCommandClaimResponseSchema = z.object({ assignment: computerCommandAssignmentSchema })

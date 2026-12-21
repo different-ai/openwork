@@ -170,6 +170,7 @@ const openworkWebAndCloudComputers = {
   WORKER_ACTIVITY_BASE_URL: z.string().optional(),
   DAYTONA_API_URL: z.string().optional(),
   DAYTONA_API_KEY: z.string().optional(),
+  CLOUD_CHAT_FREESTYLE_API_KEY: z.string().optional(),
   DAYTONA_TARGET: z.string().optional(),
   DAYTONA_SNAPSHOT: z.string().optional(),
   DAYTONA_SANDBOX_CLASS: z.enum(["container", "linux-vm"]).default("container"),

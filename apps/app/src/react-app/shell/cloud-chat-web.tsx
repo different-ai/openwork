@@ -217,7 +217,7 @@ function CloudChatWebAccess({ org, scope, client, signOut }: { org: string; scop
 function NewWebChat({ org, scope, client, onOpen }: { org: string; scope: string; client: DenClient; onOpen: (key: string) => void }) {
   const draftKey = JSON.stringify(["new-cloud-chat", scope])
   const [draft, setDraft] = useState(() => useComposerStateStore.getState().sessions[draftKey]?.draft ?? "")
-  const [computer, setComputer] = useState<CloudRunComputerChoice | null>(null)
+  const [computer, setComputer] = useState<CloudRunComputerChoice | null>()
   const [sending, setSending] = useState(false)
   const dock = useRef<HTMLDivElement>(null)
   const computers = useOrgFeatureState("computers", { memberScope: scope })
@@ -240,7 +240,7 @@ function NewWebChat({ org, scope, client, onOpen }: { org: string; scope: string
               async send(turn) {
                 if (computer && (!computers.resolved || !computers.enabled)) throw new Error("Couldn’t verify computer access. Try again.")
                 setSending(true)
-                try { await cloud.start({ ...turn, computerId: computer?.id ?? null, ...(computer?.registered === true ? { registered: true } : {}) }) }
+                try { await cloud.start({ ...turn, computerId: computer?.id ?? null, noComputer: computer === null, ...(computer?.registered === true ? { registered: true } : {}) }, computers.resolved && computers.enabled) }
                 finally { setSending(false) }
               },
             }} />
@@ -345,7 +345,7 @@ function CloudChatLayout({ org, scope, client, signOut }: { org: string; scope: 
       if (chatParam !== id.data || taskParam !== null) setParams({ chat: id.data })
     }
   }, [chatParam, taskParam, setOpenMobile, setParams])
-  const navigation = useMemo(() => ({ scope, verifiedCloudChat: cloudStart, openParent: newChat }), [scope, cloudStart, newChat])
+  const navigation = useMemo(() => ({ scope, verifiedCloudChat: cloudStart, openParent: newChat, openThread: openChat }), [scope, cloudStart, newChat, openChat])
   const unavailable = commandRoute ? !commandId || command.data === null : !sessionId || chat.data?.kind === "unavailable"
   const selectedQuery = commandRoute ? command : chat
   const paused = selectedQuery.fetchStatus === "paused"

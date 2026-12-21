@@ -13,7 +13,7 @@ if [[ ${1:-} == --chat-parity ]]; then
   apt-get -o Acquire::Retries=3 install -yq --no-install-recommends xdotool imagemagick >/dev/null
 fi
 apt-get clean
-version=v24.22.1
+version=v24.24.0
 file=node-$version-linux-$arch.tar.xz
 cd /tmp
 curl -fsSL --retry 3 "https://nodejs.org/dist/$version/$file" -o "$file"

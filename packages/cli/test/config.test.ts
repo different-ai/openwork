@@ -88,10 +88,22 @@ test("pull saves the chosen areas to a file and says what was left out", async (
   assert.deepEqual(cli.lastJson(), BLOB)
 })
 
+test("diff accepts a handwritten file and emits a single line including skip reasons", async () => {
+  const preview = { ...PLAN, summary: { ...PLAN.summary, skip: 1 }, areas: [{ area: "members.teams", label: "Teams", items: [{ op: "skip", blob: { name: "Ops" }, reasons: ["Left out by decision"] }] }] }
+  const cli = setUp({ setup: { preview } })
+  writeFileSync(cli.file, JSON.stringify({ areas: { members: { teams: { specVersion: 1, items: [] } } } }))
+  assert.equal(await cli.run("config", "diff", cli.file), 2)
+  assert.equal(cli.out.join("\n").split("\n").length, 1)
+  assert.deepEqual(cli.lastJson().skipped, [{ area: "members.teams", name: "Ops", why: "Left out by decision" }])
+  assert.deepEqual(cli.sent("POST", "/v1/config-blobs/change-requests")[0]?.body, {
+    blob: { format: "openwork.config-blob", formatVersion: 1, scope: ["members.teams"], areas: { members: { teams: { specVersion: 1, items: [] } } } }, mode: "merge",
+  })
+})
+
 test("diff shows the plan at a terminal and stores nothing", async () => {
   const cli = setUp({ interactive: true })
-  assert.equal(await cli.run("config", "diff", cli.file, "--mode", "mirror"), 0)
-  assert.equal(cli.out.at(-1), [
+  assert.equal(await cli.run("config", "diff", cli.file, "--mode", "mirror"), 2)
+  assert.equal(cli.err.at(-1), [
     "Plan (merge): 1 to create, 1 to update (3 unchanged)",
     "Connectors (connectors.mcp)",
     "  + create Docs",
@@ -112,12 +124,12 @@ test("diff prints the server's Automation Review note once above the items", asy
     items: ["Morning", "Evening"].map((name) => ({ op: "create", blob: { name } })),
   }] }
   const cli = setUp({ interactive: true, setup: { preview } })
-  assert.equal(await cli.run("config", "diff", cli.file), 0)
-  assert.match(cli.out.at(-1) ?? "", /Automations \(members\.automations\)\n  Imported Desktop Automations arrive paused with no next run\.\n  \+ create Morning\n  \+ create Evening/)
-  assert.equal(cli.out.at(-1)?.split(note).length, 2)
+  assert.equal(await cli.run("config", "diff", cli.file), 2)
+  assert.match(cli.err.at(-1) ?? "", /Automations \(members\.automations\)\n  Imported Desktop Automations arrive paused with no next run\.\n  \+ create Morning\n  \+ create Evening/)
+  assert.equal(cli.err.at(-1)?.split(note).length, 2)
   const json = setUp({ setup: { preview } })
-  assert.equal(await json.run("config", "diff", json.file), 0)
-  assert.equal(json.lastJson().plan.areas[0].reviewNote, note)
+  assert.equal(await json.run("config", "diff", json.file), 2)
+  assert.equal(json.lastJson().status, "planned")
 })
 
 test("a file the server cannot import fails with its reasons", async () => {
@@ -148,20 +160,19 @@ test("deploy stops before uploading when no one can confirm", async () => {
 
 test("deploy applies the uploaded plan and waits until it is applied", async () => {
   const cli = setUp()
-  assert.equal(await cli.run("config", "deploy", cli.file, "--force"), 0)
+  assert.equal(await cli.run("config", "deploy", cli.file, "--force"), 2)
   assert.equal(cli.uploads().length, 1)
   assert.deepEqual(cli.sent("POST", "/v1/config-blobs/change-requests/ccr_1/apply")[0]?.body, { planHash: "sha256:stored" })
   assert.deepEqual(cli.lastJson(), {
-    deployed: true,
-    changeRequest: { id: "ccr_1", status: "applied" },
-    report: { status: "applied", applied: 2, unchanged: 3, failed: 0, notReached: 0, skipped: 0, failure: null, warnings: [] },
+    status: "applied", summary: PLAN.summary, skipped: [], blocked: [], errors: [],
+    warnings: ["Workbot's model is left as it is."], changeRequestId: "ccr_1",
   })
 })
 
 test("deploy does nothing when the organization already matches the file", async () => {
   const cli = setUp({ setup: { preview: UNCHANGED_PLAN } })
   assert.equal(await cli.run("config", "deploy", cli.file, "--force"), 0)
-  assert.equal(cli.lastJson().deployed, false)
+  assert.equal(cli.lastJson().status, "unchanged")
   assert.equal(cli.uploads().length, 0)
 })
 
@@ -169,6 +180,7 @@ test("deploy leaves a request that needs decisions open and applies nothing", as
   const cli = setUp({ setup: { stored: BLOCKED_PLAN } })
   assert.equal(await cli.run("config", "deploy", cli.file, "--force"), 1)
   assert.equal(cli.lastError().error, "decisions_needed")
+  assert.equal(cli.lastJson().blocked[0].why, "needs_input; Enter the API key.")
   assert.match(cli.lastError().message, /! create Jira\n\s+needs a decision: needs_input; Enter the API key\./)
   assert.match(cli.lastError().message, /openwork config deploy --request ccr_1/)
   assert.equal(cli.sent("POST", "/v1/config-blobs/change-requests/ccr_1/apply").length, 0)
@@ -192,9 +204,9 @@ test("a deploy that fails part-way reports where it stopped", async () => {
 
 test("deploy --request applies an uploaded request without uploading again", async () => {
   const cli = setUp({ setup: { alreadyInReview: true } })
-  assert.equal(await cli.run("config", "deploy", "--request", "ccr_1", "--force"), 0)
+  assert.equal(await cli.run("config", "deploy", "--request", "ccr_1", "--force"), 2)
   assert.equal(cli.sent("POST", "/v1/config-blobs/change-requests").length, 0)
-  assert.equal(cli.lastJson().deployed, true)
+  assert.equal(cli.lastJson().status, "applied")
 })
 
 test("a refused apply keeps the server's reason and the request id", async () => {
@@ -373,7 +385,7 @@ test("pull, diff, push, and deploy support .zip config archives with SHA-256 ski
   })
 
   // diff validates the archive locally and previews without uploading any assets.
-  assert.equal(await cli.run("config", "diff", pulledZip), 0)
+  assert.equal(await cli.run("config", "diff", pulledZip), 2)
   assert.equal(cli.sent("POST", "/v1/config-blobs/skill-files/check").length, 0)
   assert.equal(cli.calls.filter((c) => c.method === "PUT").length, 0)
   assert.deepEqual(cli.sent("POST", "/v1/config-blobs/change-requests")[0]?.body, { blob: archiveBlob, mode: "merge" })
@@ -388,8 +400,8 @@ test("pull, diff, push, and deploy support .zip config archives with SHA-256 ski
   assert.deepEqual(submitted[0]?.body, { blob: archiveBlob, mode: "merge", title: "Archive push" })
 
   // deploy works end-to-end with a .zip archive.
-  assert.equal(await cli.run("config", "deploy", pulledZip, "--force"), 0)
-  assert.equal(JSON.parse(cli.out.at(-1) ?? "null").deployed, true)
+  assert.equal(await cli.run("config", "deploy", pulledZip, "--force"), 2)
+  assert.equal(JSON.parse(cli.out.at(-1) ?? "null").status, "applied")
 
   // A corrupted archive fails locally before any API call is made.
   const corruptedZip = join(cli.configDir, "corrupted.zip")
