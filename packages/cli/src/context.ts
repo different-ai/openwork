@@ -68,6 +68,7 @@ export type Flags = {
   ask?: string
   run?: string
   filter?: string
+  args?: string
   reset: boolean
   storage?: string
   input?: string

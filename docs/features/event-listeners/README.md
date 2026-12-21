@@ -2,7 +2,7 @@
 
 `eventListeners` is off by default and exists on cloud and self-hosted deployments. Owner: `benjaminshafii`.
 
-With it, a member creates a named listener from the terminal. A listener gives one of the member's own Cloud Automations, or the routine of one of their agents, a signed web address. Each time Stripe, GitHub or another service posts a correctly signed event there, the Automation runs once for that event, as the member who owns it, with the event attached as data.
+With it, a member creates a named listener from the terminal. A listener gives one of the member's own Cloud Automations, or the routine of one of their agents, a signed web address. Each time Stripe, GitHub or another service posts a correctly signed event there, the Automation runs once for that event, as the member who owns it, with the event attached as data. A listener can also wait for an event from one of the member's connected apps, when that app's MCP server offers events; then there is no address or secret to set up.
 
 ## What it does
 
@@ -10,6 +10,9 @@ With it, a member creates a named listener from the terminal. A listener gives o
 openwork listeners create stripe-dispute --on webhook:stripe/charge.dispute.created --run agent:"Dispute Desk"
 openwork listeners secret stripe-dispute --file ./stripe-signing-secret.txt
 openwork listeners create pr-clip --on webhook:github/pull_request.labeled --filter 'label.name == "demo"' --run automation:atm_01kr9a00000000000000000000
+openwork listeners sources
+openwork listeners sources Tracker
+openwork listeners create new-issue --on mcp:Tracker/issue.created --args '{"project":"web"}' --run agent:"Triage"
 openwork listeners test stripe-dispute
 openwork listeners events stripe-dispute
 openwork listeners list
@@ -19,12 +22,15 @@ openwork listeners remove pr-clip
 | Route | What it does |
 |---|---|
 | `GET /v1/listeners` | Lists the caller's listeners. Signing secrets are never returned. |
-| `POST /v1/listeners` | Creates a listener. Body: `name`, `provider` (`stripe`, `github` or `custom`), `event`, optional `filter`, and a `target` of `{ "automationId" }` or `{ "agentId" }`. The answer holds the generated signing secret once. |
-| `DELETE /v1/listeners/:id` | Removes a listener and its stored events. |
+| `POST /v1/listeners` | Creates a listener. Body: `name`, `provider` (`stripe`, `github`, `custom` or `mcp`), `event`, for `mcp` a `connectionId` and optional `arguments`, optional `filter`, and a `target` of `{ "automationId" }` or `{ "agentId" }`. The answer holds the generated signing secret once. |
+| `GET /v1/listeners/sources` | The connected apps the caller can use. |
+| `GET /v1/listeners/sources/:id/events` | The events one connected app offers, with the arguments each takes. |
+| `DELETE /v1/listeners/:id` | Removes a listener and its stored events, and tells a connected app to stop sending. |
 | `POST /v1/listeners/:id/secret` | Stores the signing secret Stripe shows (body `secret`), or replaces a generated one (empty body). |
 | `POST /v1/listeners/:id/test` | Queues one test event through the same path a real one takes. Answers `queued`, `filtered` or `event_mismatch`. |
 | `GET /v1/listeners/:id/deliveries` | The last 20 events and whether each started a run. Event contents are not returned. |
 | `POST /v1/listeners/webhooks/:id` | The address a service posts to. No sign-in; the signature is the proof. |
+| `POST /v1/listeners/mcp/:receiverId` | The address OpenWork gives a connected app that sends events. Checked with a secret only OpenWork and that app hold. |
 
 Every signed-in route answers 404 `feature_disabled` while the feature is off, and the address answers 404.
 
@@ -45,6 +51,17 @@ The run is an ordinary run of that Automation: same owner, same model, same conn
 
 A listener waits for one event name, or `*` for all of them. A filter is one or more `path == "text"` comparisons on the event body joined by `&&`.
 
+### Events from a connected app
+
+With `mcp:<connected-app>/<event>` OpenWork asks the app's MCP server for its events, using the listener owner's own connection (MCP Events, SEP-3415). `--args` sets the arguments the event takes, which the app applies; `--filter` works on what the app sends.
+
+- When the app can send events, OpenWork subscribes and renews before the subscription ends. When it cannot, or cannot reach OpenWork, OpenWork checks it every one to five minutes. There is no end date.
+- Only events after the listener was created count. OpenWork moves its position forward only after the events are stored, so a full queue or a restart loses nothing, and an event read twice starts one run.
+- The owner's access to the connection is checked before each check, for each event received and again before a run starts. Without access nothing is read and nothing runs. When access returns, OpenWork subscribes again from its last position so the app can send what was refused.
+- At most 120 events are stored a minute for each listener. The rest wait at the app and are read or sent again.
+- `listeners list` shows `needs attention` when the owner lost access (`connection_unavailable`), the app failed three times in a row (`source_failed`), or it ended the subscription (`ended_by_source`). OpenWork keeps trying, at most an hour apart, and the message clears by itself.
+- `missedEvents` is set when the app says it skipped events, sent one OpenWork could not keep, or gave no position to continue from after the owner lost access. It stays set until the listener is created again.
+
 ### What the address answers
 
 In this order: 404 for an unknown listener or with the feature off; 409 while a Stripe listener has no secret; 413 for a body over 256 KiB; 401 for a missing, wrong or expired signature; 429 over 120 requests a minute; 400 for a body that is not JSON; 202 for an event the listener does not wait for or that its filter drops, which is not stored; 413 for an event over 80,000 characters; 429 while 100 events are waiting; 202 for a stored event. A repeated event is stored once.
@@ -57,7 +74,7 @@ Stored events are started in the background, oldest first. An event starts its A
 |---|---|
 | `pending` | Waiting to start. While the Automation is already running the event waits and is tried again, for up to six hours. |
 | `delivered` | A run started. |
-| `skipped` | No run: the listener was removed or the feature was turned off before it started. |
+| `skipped` | No run: the listener was removed, the feature was turned off or the owner lost access to the connected app before it started. |
 | `failed` | No run: the owner is no longer an active member, the Automation is gone or no longer runs in the cloud, it stayed busy for six hours, or starting failed ten times. |
 
 An event's contents are kept while it waits and for a delivered event, so the run can read them. They are erased when it is skipped or fails, and every stored event is deleted after seven days.
@@ -75,11 +92,12 @@ Creating, removing and re-keying a listener are written to the audit log.
 
 Turn on `eventListeners` for the organization in the feature settings. Cloud Automations must be available to the member, since those are what a listener runs.
 
-While the feature is off, the six signed-in routes answer 404 `feature_disabled`, the address answers 404, and events that were already stored are marked `skipped` instead of starting a run.
+While the feature is off, the eight signed-in routes answer 404 `feature_disabled`, the address answers 404, and events that were already stored are marked `skipped` instead of starting a run. Connected apps are not read, and events from that time do not start runs when the feature is turned on again.
 
 ## Not built
 
-- **Events from a connector** (`--on mcp:...`). Only signed webhooks.
+- **Native connectors as a source.** A connected app is an MCP server that offers MCP Events; the built-in Google, Microsoft and Slack connectors are not listed.
+- **A run history label for events.** A run a listener starts is still labelled `manual`.
 - **Running a computer directly** (`--run computer:...`). A listener runs an agent or a Cloud Automation.
 - **A page in Den or the desktop app, and a listener on the organization map.** This ships as the API and the CLI commands.
 - **A view for admins** of the listeners members have created.
@@ -90,7 +108,9 @@ While the feature is off, the six signed-in routes answer 404 `feature_disabled`
 ## How it was verified
 
 - `ee/apps/den-api/test/api/event-listeners.api.test.ts` covers the flag being off, each provider's signature check, repeated events, event names and filters, isolation from other members and other organizations, the targets that are refused, a run starting exactly once with the event attached, secret replacement, test events, turning the feature off with events waiting, and removal.
+- `ee/apps/den-api/test/api/connected-app-listeners.api.test.ts` runs the real commands against the API with a stand-in MCP server and a stand-in cloud runner, from an app's event to a finished agent run. It covers checking and signed delivery, repeated events, two servers at once, a full queue, renewal, an ended subscription, an app that is down, lost access, the feature being turned off, refusals and removal.
+- No real app's MCP Events were used.
 - `packages/cli/test/listeners.test.ts` covers the commands.
 - No real Stripe or GitHub webhook was sent to a deployed address. Signatures were built in the test the way each service documents them.
-- The run itself was not carried through a cloud runner in the test; the test stops at the run being created and at the prompt it would be given.
+- For webhooks, the run itself was not carried through a cloud runner in the test; the test stops at the run being created and at the prompt it would be given.
 - The agent path was tested only for an agent with no routine.
