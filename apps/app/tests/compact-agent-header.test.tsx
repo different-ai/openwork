@@ -186,13 +186,7 @@ test("Sam can open an agent’s details from the compact chat header without rep
   }
 });
 
-test.each([
-  { sideChatActions: false, parentSideChats: false },
-  { sideChatActions: true, parentSideChats: false },
-  { sideChatActions: false, parentSideChats: true },
-  { sideChatActions: true, parentSideChats: true },
-  { sideChatActions: true, parentSideChats: true, singleSlot: true },
-])("side pane actions and ownership are independent: $sideChatActions / $parentSideChats", async ({ sideChatActions, parentSideChats, singleSlot }) => {
+test.each([false, true])("split view and parent-owned side chats (parentSideChats=%s)", async (parentSideChats) => {
   const { mock, spyOn } = await import("bun:test");
   const { createRoot } = await import("react-dom/client");
   const { createOpenworkServerClient } = await import("../src/app/lib/openwork-server");
@@ -240,32 +234,31 @@ test.each([
     const promoted = useSessionManagementStore(state => state.promotedSideChatIdsByWorkspace);
     const index = buildParentSideChatIndex(inventory, { promoted });
     const { commandPaletteOpen, setCommandPaletteOpen } = useShellShortcuts({ onToggleArchiveSession: () => toggleWorkbenchArchive({
-      sideChatActions, main, toggleMain: () => archive(main.sessionId, true, workspace.id),
+      parentSideChats, main, toggleMain: () => archive(main.sessionId, true, workspace.id),
       archivedInWorkspace: (_workspaceId, id) => id === side.sessionId ? false : undefined, archiveSide: archive,
     }) });
     const currentSession = { workspaceId: workspace.id, sessionId: selected };
     const newSplitDisabledReason = parentSideChats ? sideChatCreationDisabledReason({
       parentSideChatsEnabled: true, engineRoutingReady: true, supportsOwnedSideChats: true,
     }) : undefined;
-    return <><SessionPage {...initial} selectedSessionId={selected} sideChatActionsEnabled={sideChatActions} parentSideChatIndex={parentSideChats ? index : undefined} singleSlotSidePaneEnabled={singleSlot} runtimeWorkspaceId={workspace.id} opencodeBaseUrl="http://localhost:7/opencode2"
+    return <><SessionPage {...initial} selectedSessionId={selected} parentSideChatIndex={parentSideChats ? index : undefined} runtimeWorkspaceId={workspace.id} opencodeBaseUrl="http://localhost:7/opencode2"
       openworkServerToken="fixture" openworkServerClient={client} surface={surface}
       currentSessionArchive={{ archived: false, toggle: () => archive(main.sessionId, true, workspace.id) }}
       onStartSideChatWithQuote={noop}
       onArchiveSession={archive} onDeleteSession={remove} onRenameSession={rename} onPromoteSideChat={promote} onReturnSideChatToParent={returnToParent}
       resolvePaneRuntime={pane => ({ status: "unavailable", workspaceId: pane.workspaceId, workspaceTitle: workspace.name, message: "Fixture pane" })}
       sidebar={{ ...initial.sidebar, selectedSessionId: selected, workspaceSessionGroups: inventory, onCreateSplitTaskInWorkspace: createSide, onOpenSession: (_workspace, id) => setSelected(id) }} />
-      {singleSlot ? <CommandPalette open={commandPaletteOpen} onClose={() => setCommandPaletteOpen(false)}
+      <CommandPalette open={commandPaletteOpen} onClose={() => setCommandPaletteOpen(false)}
         currentSession={currentSession} newSplitDisabledReason={newSplitDisabledReason} onCreateNewSplitSession={createSide}
-        developerMode={false} sessions={[]} onOpenSession={noop} onCreateNewSession={noop} onOpenSettings={noop} onOpenExtensions={noop} /> : null}
+        developerMode={false} sessions={[]} onOpenSession={noop} onCreateNewSession={noop} onOpenSettings={noop} onOpenExtensions={noop} />
     </>;
   }
   const platform = { ...createDefaultPlatform(), os: "macos" as const };
-  const click = async (selector: string, name?: string, key?: string, altKey = false) => {
+  const click = async (selector: string, name?: string, key?: string) => {
     const element = [...document.querySelectorAll<HTMLElement>(selector)].find(node => !name || (node.getAttribute("aria-label") ?? node.textContent ?? "").includes(name));
     if (!element) throw new Error(`Missing ${selector}: ${name}`);
     await act(async () => {
       if (key) { element.focus(); element.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })); }
-      else if (altKey) element.dispatchEvent(new MouseEvent("click", { bubbles: true, altKey }));
       else element.click();
     });
   };
@@ -288,14 +281,12 @@ test.each([
       </ShellConfigProvider></BootStateProvider></QueryClientProvider>));
       const sideButtons = '[data-workbench-pane-header="secondary"] button';
       const sideMenu = '[aria-label="Side research: Session menu"]';
-      expect(Boolean(document.querySelector(sideMenu))).toBe(sideChatActions || parentSideChats);
-      expect(Boolean(document.querySelector('[aria-label="Show only the main chat"]'))).toBe(sideChatActions);
-      expect(Boolean(document.querySelector('[data-start-side-chat-button]'))).toBe(parentSideChats || sideChatActions);
-      if (parentSideChats || sideChatActions) {
-        await click('[data-start-side-chat-button]', undefined, undefined, true);
-        expect(createSide).toHaveBeenCalledWith(workspace.id, true);
-      }
+      expect(Boolean(document.querySelector(sideMenu))).toBe(parentSideChats);
+      expect(Boolean(document.querySelector('[aria-label="Show only the main chat"]'))).toBe(parentSideChats);
+      expect(Boolean(document.querySelector('[data-start-side-chat-button]'))).toBe(parentSideChats);
       if (parentSideChats) {
+        await click('[data-start-side-chat-button]');
+        expect(createSide).toHaveBeenCalledWith(workspace.id);
         const toggle = '[data-parent-side-chats-toggle="primary-fixture"]';
         const child = '[data-sidebar-side-chat-id="other-side"] button';
         expect(document.querySelector(toggle)?.getAttribute("aria-expanded")).toBe("true");
@@ -304,18 +295,15 @@ test.each([
         await click(toggle);
         await click(child, other.title);
         const panes = () => useWorkbenchStore.getState().sideChats[workbenchSessionKey(main)]?.map(tab => tab.sessionId);
-        expect(panes()).toEqual(singleSlot ? [other.sessionId] : [side.sessionId, other.sessionId]);
-        if (singleSlot) {
-          await click('[data-sidebar-side-chat-id="side-fixture"] button', side.title, undefined, true);
-          expect(panes()).toEqual([other.sessionId, side.sessionId]);
-        }
+        expect(panes()).toEqual([side.sessionId, other.sessionId]);
+        await click('[data-sidebar-side-chat-id="side-fixture"] button', side.title);
+        expect(panes()).toEqual([side.sessionId, other.sessionId]);
+        expect(useWorkbenchStore.getState().secondary?.sessionId).toBe(side.sessionId);
         await act(async () => {
           const store = useWorkbenchStore.getState();
           store.removeSideChat(other);
           store.setSideChat(main, side);
         });
-      }
-      if (sideChatActions) {
         await click(sideButtons, "Side research: Session menu");
         await click("[role=menuitem]", "Rename");
         expect(document.querySelector('[role=dialog] input')?.getAttribute("value")).toBe(side.title);
@@ -327,7 +315,7 @@ test.each([
       }
       await act(async () => document.querySelector<HTMLElement>(sideButtons)?.focus());
       await pressArchive();
-      expect(archive.mock.calls.at(-1)).toEqual([sideChatActions ? side.sessionId : main.sessionId, true, workspace.id]);
+      expect(archive.mock.calls.at(-1)).toEqual([parentSideChats ? side.sessionId : main.sessionId, true, workspace.id]);
       if (!parentSideChats) {
         expect(document.querySelector('[data-workbench-pane-header="secondary"] [aria-label="Open as main chat"]')).not.toBeNull();
         return;
@@ -340,7 +328,7 @@ test.each([
       expect(promote).not.toHaveBeenCalled();
       expect(document.querySelector('[data-start-side-chat-button]')).not.toBeNull();
       expect(document.querySelector('[data-fixture-selection-side-chat]')).not.toBeNull();
-      if (singleSlot) {
+      {
         const isMac = /Mac/i.test(navigator.platform);
         const togglePalette = () => act(async () => window.dispatchEvent(new KeyboardEvent("keydown", {
           key: "k", metaKey: isMac, ctrlKey: !isMac, bubbles: true, cancelable: true,
@@ -358,11 +346,6 @@ test.each([
       await click('[data-sidebar-side-chat-id="side-fixture"] button', side.title);
       expect(useWorkbenchStore.getState().primary?.sessionId).toBe(main.sessionId);
       expect(useWorkbenchStore.getState().secondary?.sessionId).toBe(side.sessionId);
-      if (!sideChatActions) {
-        await click(sideButtons, "Side research: Session menu");
-        expect(document.querySelector('[role=menuitem]')?.textContent).toContain("Make top-level chat");
-        await click('[role=menuitem]', "Make top-level chat", "Escape");
-      }
 
       await act(async () => requestSessionDialog({ action: "delete", target: main }));
       const dialog = () => document.querySelector('[role=alertdialog]');
@@ -372,15 +355,9 @@ test.each([
       await click('[role=alertdialog] button', "Archive instead");
       expect(remove).not.toHaveBeenCalled();
       expect(archive.mock.calls.at(-1)).toEqual([main.sessionId, true, workspace.id]);
-      if (!sideChatActions) {
-        await click(sideButtons, "Side research: Session menu");
-        await click("[role=menuitem]", "Make top-level chat");
-        expect(promote).toHaveBeenCalledWith(workspace.id, side.sessionId);
-        expect(document.querySelector(sideMenu)).toBeNull();
-        return;
-      }
 
       await click('[data-workbench-pane-header="secondary"] button', "Side research: Session menu");
+      expect(document.body.textContent).toContain("Make top-level chat");
       await click('[role=menuitem]', "Move to group", "ArrowRight");
       await click('[role=menuitem]', "Review group");
       expect(promote).toHaveBeenCalledWith(workspace.id, side.sessionId, { showUndo: false });

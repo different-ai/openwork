@@ -48,10 +48,10 @@ describe("human session actions share one menu/palette definition", () => {
 
   test("native menu labels retain shortcut hints and prioritize disabled reasons", () => {
     expect(serializeMenuActions([
-      { type: "item", id: "additional", label: "Open in additional pane", shortcutHint: "⌥" },
+      { type: "item", id: "find", label: "Find", shortcutHint: "⌘F" },
       { type: "item", id: "blocked", label: "Open", shortcutHint: "Alt", disabled: true, disabledReason: "Workspace is offline" },
     ])).toEqual([
-      { type: "item", id: "additional", label: "Open in additional pane (⌥)", enabled: true },
+      { type: "item", id: "find", label: "Find (⌘F)", enabled: true },
       { type: "item", id: "blocked", label: "Open (Workspace is offline)", enabled: false },
     ]);
   });

@@ -12,4 +12,11 @@ Existing profiles can preview the change in the sidebar, choose **Not now**, or 
 
 [Preview for existing users](preview.png) · [Independent side chat drafts](projects.png) · [By folder](folder.png) · [Review folder copies](files.png)
 
+In Recent chats, hold Command (macOS) or Control (Windows/Linux) to reveal shortcut keycaps in the same column on every row. The keycap temporarily covers the archive, menu and side-chat count controls. Working indicators keep their own space beside the title, including on expanded side chats.
+
+| Recent chats | Before | After |
+| --- | --- | --- |
+| Working | ![Crowded indicators](working-before.png) | ![Main and side chat indicators](working.png) |
+| Shortcuts | ![Bare numbers beside titles](shortcuts-before.png) | ![Aligned shortcuts with activity visible](shortcuts.png) |
+
 **Verify:** compare flag off and on with the same profile. Test a fresh launch, a restored profile and a same-named user folder. Create a project, find a connected folder, switch between drafts, try a removed group, expand a side chat, then switch back. Check that restricted profiles cannot connect a new directory.

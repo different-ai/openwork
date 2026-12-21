@@ -90,7 +90,6 @@ type SidePanelProps = OpenTargetFileActions & {
   onOpenBrowser?: () => void;
   browserPresentation?: BrowserPresentationControls;
   browserShownElsewhere?: boolean;
-  sideChat?: { content: React.ReactNode; onOpen: () => void };
   onOpenRemoteTask?: (threadKey: string) => void;
 };
 
@@ -219,7 +218,7 @@ function SidePanelTab({ tab, active, onSelect, onClose }: SidePanelTabProps) {
           title={tab.label}
           aria-label={`Select tab: ${tab.label}`}
         >
-          {tab.type === "browser" ? <BrowserTabIcon tab={tab} /> : (tab.type === "app" || tab.type === "mcp-app") ? <Blocks /> : (tab.type === "remote-thread" || tab.type === "side-chat") ? <MessagesSquare /> : (
+          {tab.type === "browser" ? <BrowserTabIcon tab={tab} /> : (tab.type === "app" || tab.type === "mcp-app") ? <Blocks /> : tab.type === "remote-thread" ? <MessagesSquare /> : (
             <ArtifactIcon type={tab.preview} />
           )}
           <span className="min-w-0 flex-1 truncate text-left">{tab.label}</span>
@@ -606,7 +605,6 @@ export function SidePanel({
   onOpenFiles,
   browserPresentation,
   browserShownElsewhere = false,
-  sideChat,
   onOpenRemoteTask,
   compactChrome = false,
   titlebar = false,
@@ -882,7 +880,6 @@ export function SidePanel({
             ) : undefined}
             onOpenBrowser={isBrowserAvailable ? onOpenBrowser ?? createTab : undefined}
             onOpenExtensions={onOpenExtensions}
-            onOpenSideChat={sideChat?.onOpen}
           />
         ) : null}
         {activeTab?.type === "browser" ? (
@@ -896,8 +893,6 @@ export function SidePanel({
           )
         ) : activeTab?.type === "mcp-app" ? (
           <BuiltMcpAppPanel key={activeTab.id} tab={activeTab} onClose={onClose} />
-        ) : activeTab?.type === "side-chat" ? (
-          <div className="min-h-0 flex-1 overflow-hidden">{sideChat?.content}</div>
         ) : activeTab?.type === "remote-thread" ? (
           <div className="min-h-0 flex-1 overflow-hidden">
             <RemoteThreadPanel

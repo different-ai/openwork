@@ -3,7 +3,6 @@ import { Archive, ArchiveRestore, Columns2, CornerLeftUp, FolderPlus, Maximize2,
 import type { MenuAction } from "@/components/ui/action-menu-model";
 import { getDisplaySessionTitle } from "@/app/lib/session-title";
 import { t } from "@/i18n";
-import { isMacPlatform } from "@/app/utils";
 
 export type SessionActionTarget = { workspaceId: string; sessionId: string; title: string };
 
@@ -42,13 +41,6 @@ export function buildMoveToSidebarAction(onSelect: () => void): MenuAction {
   return { type: "item", id: "move-to-sidebar", label: t("session_management.move_to_sidebar"), icon: <PanelLeft className="size-4" />, onSelect };
 }
 
-export function buildOpenAdditionalPaneAction(onSelect: () => void): MenuAction {
-  return {
-    type: "item", id: "open-additional-pane", label: t("session_management.open_in_additional_pane"),
-    icon: <Columns2 className="size-4" />, shortcutHint: isMacPlatform() ? "⌥" : "Alt", onSelect,
-  };
-}
-
 export function buildSessionMenuActions(options: (GroupActionsOptions | { groups: null }) & {
   isPinned: boolean;
   isArchived: boolean;
@@ -56,7 +48,6 @@ export function buildSessionMenuActions(options: (GroupActionsOptions | { groups
   onStartSideChat?: () => void;
   startSideChatDisabledReason?: string;
   onOpenSplit?: () => void;
-  onOpenAdditionalPane?: () => void;
   onCloseSplit?: () => void;
   onMoveToSidebar?: () => void;
   onReturnToParent?: () => void;
@@ -81,7 +72,6 @@ export function buildSessionMenuActions(options: (GroupActionsOptions | { groups
     type: "item", id: "open-split", label: t("session_management.open_in_split_view"), icon: <Columns2 className="size-4" />,
     dataAttributes: { "data-session-menu-open-split": true }, onSelect: options.onOpenSplit,
   });
-  if (options.onOpenAdditionalPane) actions.push(buildOpenAdditionalPaneAction(options.onOpenAdditionalPane));
   if (options.onCloseSplit) actions.push({
     type: "item", id: "close-split", label: t("session_management.close_split_view"), icon: <Columns2 className="size-4" />,
     dataAttributes: { "data-session-menu-close-split": true }, onSelect: options.onCloseSplit,
@@ -115,7 +105,6 @@ export function buildSessionMenuActions(options: (GroupActionsOptions | { groups
 }
 
 export function buildOwnedSideChatMenuActions(options: {
-  onOpenAdditionalPane?: () => void;
   onCloseSidePane?: () => void;
   onOpenAsMain: () => void;
   onMoveToSidebar?: () => void;
@@ -124,7 +113,6 @@ export function buildOwnedSideChatMenuActions(options: {
   onDelete?: () => void;
 }): MenuAction[] {
   const actions: MenuAction[] = [];
-  if (options.onOpenAdditionalPane) actions.push(buildOpenAdditionalPaneAction(options.onOpenAdditionalPane));
   if (options.onCloseSidePane) actions.push({
     type: "item", id: "close-split", label: t("session_management.close_owned_side_pane"),
     icon: <X className="size-4" />, onSelect: options.onCloseSidePane,

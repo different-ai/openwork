@@ -165,8 +165,7 @@ import {
   sidebarRowPaddingInlineStart,
 } from "./sidebar-lanes";
 import { WorkspaceAvatarPicker } from "./workspace-avatar-picker";
-import { sidePaneOpenOptions } from "../chat/close-side-chat-pane";
-import { isSameWorkbenchSession, useWorkbenchStore, workbenchSessionKey, workbenchSideChatsOf, type WorkbenchSessionTab } from "../chat/workbench-store";
+import { isSameWorkbenchSession, useWorkbenchStore, workbenchSessionKey, type WorkbenchSessionTab } from "../chat/workbench-store";
 import { shouldHideAttachedSideChat } from "./side-chat-status";
 import { hideParentSideChat, returnToParentEligibility, returnToParentMenuProps, sideChatStatus, type ParentSideChatIndex } from "./parent-side-chats";
 import { SidebarDestination } from "./sidebar-destination";
@@ -339,12 +338,12 @@ function useSessionMenuActions({
   const primary = useWorkbenchStore((state) => state.primary);
   const secondary = useWorkbenchStore((state) => state.secondary);
   const sessionRef = { workspaceId, sessionId };
-  const isInSplit = Boolean(secondary)
-    && (isSameWorkbenchSession(sessionRef, primary) || isSameWorkbenchSession(sessionRef, secondary));
-  const canOpenInSplit = Boolean(primary)
-    && !isSameWorkbenchSession(sessionRef, primary)
-    && !isSameWorkbenchSession(sessionRef, secondary);
-  const openInSplitView = (additionalPane = false) => {
+  const isPrimary = isSameWorkbenchSession(sessionRef, primary);
+  const sidePane = ctx.sideChatDisclosure?.openPanes.get(workbenchSessionKey(sessionRef))
+    ?? (isSameWorkbenchSession(sessionRef, secondary) ? secondary : null);
+  const paneToClose = isPrimary ? secondary : sidePane;
+  const canOpenInSplit = Boolean(primary) && !isPrimary && !sidePane;
+  const openInSplitView = () => {
     const tab = {
       workspaceId,
       workspaceTitle: workspaceTitle?.trim() || workspaceId,
@@ -352,11 +351,10 @@ function useSessionMenuActions({
       title: sessionTitle,
     };
     const workbench = useWorkbenchStore.getState();
-    if (workbench.primary) workbench.openSideChatForOwner(workbench.primary, tab,
-      sidePaneOpenOptions(Boolean(ctx.singleSlotSidePaneEnabled), ctx.draftScope, additionalPane));
+    if (workbench.primary) workbench.openSideChatForOwner(workbench.primary, tab);
   };
   const closeSplitView = () => {
-    if (ctx.onCloseSidePane && secondary) ctx.onCloseSidePane(secondary);
+    if (ctx.onCloseSidePane && paneToClose) ctx.onCloseSidePane(paneToClose);
     else useWorkbenchStore.getState().setSplit(null);
   };
 
@@ -371,16 +369,15 @@ function useSessionMenuActions({
       store.getState().togglePin(sessionId);
     },
     startSideChatDisabledReason: ctx.sideChatCreateDisabledReason,
-    onStartSideChat: (ctx.parentSideChats || ctx.sideChatActionsEnabled) && isSameWorkbenchSession(sessionRef, primary) && !isArchived
+    onStartSideChat: ctx.parentSideChats && isPrimary && !isArchived
       ? () => ctx.onCreateSplitTaskInWorkspace(workspaceId) : undefined,
     onAssignGroup: (groupId) => {
       if (groupId) ctx.onPromoteSideChat?.(workspaceId, sessionId, { showUndo: false });
       store.getState().assignGroup(workspaceId, sessionId, groupId);
     },
     onCreateGroup: ctx.onOpenCreateGroupModal ? () => ctx.onOpenCreateGroupModal?.(workspaceId) : undefined,
-    onOpenSplit: canOpenInSplit ? () => openInSplitView() : undefined,
-    onOpenAdditionalPane: ctx.singleSlotSidePaneEnabled && canOpenInSplit && secondary ? () => openInSplitView(true) : undefined,
-    onCloseSplit: isInSplit ? closeSplitView : undefined,
+    onOpenSplit: canOpenInSplit ? openInSplitView : undefined,
+    onCloseSplit: paneToClose ? closeSplitView : undefined,
     ...returnToParentMenuProps(returnEligibility, ctx.onReturnSideChatToParent ? () => ctx.onReturnSideChatToParent?.(workspaceId, sessionId) : undefined),
     onRename: ctx.onOpenRenameSession ? () => ctx.onOpenRenameSession?.(sessionId, workspaceId) : undefined,
     onArchive: ctx.onArchiveSession && !ctx.archiveDisabledReason ? () => ctx.onArchiveSession?.(sessionId, !isArchived, workspaceId) : undefined,
@@ -585,8 +582,6 @@ export type AppSidebarProps = {
   projects?: ChatProjects;
   onNewChat?: () => void;
   onConnectFolder?: () => void;
-  sideChatActionsEnabled?: boolean;
-  singleSlotSidePaneEnabled?: boolean;
   parentSideChatIndex?: ParentSideChatIndex;
   hiddenSessionIds?: ReadonlySet<string>;
   openSideChatPanes?: ReadonlyMap<string, WorkbenchSessionTab>;
@@ -616,7 +611,7 @@ export type AppSidebarProps = {
   onOpenSession: (workspaceId: string, sessionId: string) => void;
   onPrefetchSession?: (workspaceId: string, sessionId: string) => void | (() => void);
   onCreateTaskInWorkspace: (workspaceId: string, groupId?: string) => void;
-  onCreateSplitTaskInWorkspace: (workspaceId: string, additionalPane?: boolean) => void;
+  onCreateSplitTaskInWorkspace: (workspaceId: string) => void;
   onOpenRenameSession?: (sessionId: string, workspaceId: string) => void;
   onOpenDeleteSession?: (sessionId: string, workspaceId: string) => void;
   onArchiveSession?: (sessionId: string, archived: boolean, workspaceId: string) => void;
@@ -761,8 +756,6 @@ export function AppSidebar(props: AppSidebarProps) {
     parentSideChats: parentSideChatIndex !== undefined,
     sideChatDisclosure,
     sideChatStatusById: props.sideChatStatusById,
-    sideChatActionsEnabled: props.sideChatActionsEnabled,
-    singleSlotSidePaneEnabled: props.singleSlotSidePaneEnabled,
     onPromoteSideChat: props.onPromoteSideChat,
     onReturnSideChatToParent: props.onReturnSideChatToParent,
     returnToParentEligibilityFor,
@@ -820,7 +813,6 @@ export function AppSidebar(props: AppSidebarProps) {
     recent: projects?.active,
     statusById: props.sessionStatusById,
     selectedSessionId: props.selectedSessionId,
-    sideChatActionsEnabled: props.sideChatActionsEnabled,
     parentSideChatKeys,
     sideChatErrorParentIds: props.sideChatErrorParentIds,
   });
@@ -1265,10 +1257,9 @@ function FeedOrderMenu() {
   );
 }
 
-function useSessionFeed(groups: WorkspaceSessionGroup[], { enabled, recent, statusById, selectedSessionId, parentSideChatKeys, sideChatActionsEnabled, sideChatErrorParentIds }: {
+function useSessionFeed(groups: WorkspaceSessionGroup[], { enabled, recent, statusById, selectedSessionId, parentSideChatKeys, sideChatErrorParentIds }: {
   recent?: boolean;
   sideChatErrorParentIds?: ReadonlySet<string>;
-  sideChatActionsEnabled?: boolean;
   parentSideChatKeys?: ReadonlySet<string>;
   enabled: boolean;
   statusById: Record<string, string> | undefined;
@@ -1293,7 +1284,6 @@ function useSessionFeed(groups: WorkspaceSessionGroup[], { enabled, recent, stat
     pinnedIds: new Set(pinnedIdList),
     attachedSideChatKeys,
     parentSideChatKeys,
-    sideChatActionsEnabled,
     sideChatErrorParentIds,
     selectedSessionId,
     unreadIds: new Set(unreadIdList),
@@ -1301,7 +1291,7 @@ function useSessionFeed(groups: WorkspaceSessionGroup[], { enabled, recent, stat
     placementById: recent ? {} : placementById,
     statusById,
     now,
-  }), [attachedSideChatKeys, enabled, recent, feedFolders, groupBy, groups, groupsByWorkspace, now, parentSideChatKeys, pinnedIdList, placementById, selectedSessionId, sideChatActionsEnabled, sideChatErrorParentIds, sortBy, statusById, unreadIdList, workedAtById]);
+  }), [attachedSideChatKeys, enabled, recent, feedFolders, groupBy, groups, groupsByWorkspace, now, parentSideChatKeys, pinnedIdList, placementById, selectedSessionId, sideChatErrorParentIds, sortBy, statusById, unreadIdList, workedAtById]);
 }
 
 function useFeedSubtitle() {
@@ -1927,8 +1917,8 @@ function DraftSessionRow({ workspaceId, groupId, title, pending }: { workspaceId
         render={<button type="button" />}
         isActive={selected}
         aria-label={metadata ? `${title}, ${metadata}` : title}
-        className={cn(SESSION_ROW_BUTTON_CLASS, "w-full text-start")}
-        style={{ paddingInlineStart: sidebarRowPaddingInlineStart(0) }}
+        className={cn(SESSION_ROW_BUTTON_CLASS, "w-full text-start", ctx.projects && PROJECT_CHAT_LANE)}
+        style={ctx.projects ? undefined : { paddingInlineStart: sidebarRowPaddingInlineStart(0) }}
         onClick={() => {
           if (!pending) { ctx.onCreateTaskInWorkspace(workspaceId, groupId); return; }
           const query = new URLSearchParams({ pendingConversation: pending.id });
@@ -1940,7 +1930,7 @@ function DraftSessionRow({ workspaceId, groupId, title, pending }: { workspaceId
         onFocus={(event) => setFocused(isKeyboardFocus(event.currentTarget))}
         onBlur={() => setFocused(false)}
       >
-        {!ctx.projects && <SessionStatusIndicator isActiveWork={false} isUnread={false} />}
+        <SidebarGlyphSlot />
         <SessionTitle intent={focused ? "focus" : hovered ? "hover" : null} title={title} tooltip={title} />
         <span className={cn("shrink-0", SESSION_ROW_METADATA_CLASS)}>{metadata}</span>
       </SidebarMenuSubButton>
@@ -2412,14 +2402,16 @@ type SessionMenuItemProps = {
 };
 
 const SIDE_CHAT_DISCLOSURE_WIDTH = "w-9";
+const PROJECT_CHAT_LANE = "ps-1.5 gap-1.5";
 const PROJECT_ACTION_SPACE = "group-hover/menu-sub-item:pe-12 group-focus-within/menu-sub-item:pe-12 group-has-data-popup-open/menu-sub-item:pe-12 pointer-coarse:pe-12";
 
-function SideChatDisclosureButton({ sessionId, count, expanded, feed, compact, onToggle }: {
+function SideChatDisclosureButton({ sessionId, count, expanded, feed, compact, covered, onToggle }: {
   sessionId: string;
   count: number;
   expanded: boolean;
   feed: boolean;
   compact?: boolean;
+  covered?: boolean;
   onToggle: () => void;
 }) {
   const { projects } = useSidebarContext();
@@ -2438,6 +2430,7 @@ function SideChatDisclosureButton({ sessionId, count, expanded, feed, compact, o
         compact ? "end-3 top-1/2 h-5 -translate-y-1/2" : feed ? feedTitleLinePlacement : workspacesPlacementBeforeMetadata,
         projects && feed && "end-1 h-6 w-9",
         projects && feed && !compact && "top-1",
+        covered && "invisible focus-visible:visible",
       )}
       aria-expanded={expanded}
       aria-label={label}
@@ -2465,7 +2458,6 @@ function SideChatSubRow({ session, workspaceId, parentId, workspaceName, connect
 }) {
   const ctx = useSidebarContext();
   const disclosure = ctx.sideChatDisclosure;
-  const parentPanes = useWorkbenchStore((state) => workbenchSideChatsOf(state, { workspaceId, sessionId: parentId }));
   const isFeed = useSessionManagementStore((state) => ctx.projects || state.sidebarView === "feed");
   if (!disclosure) return null;
   const title = getDisplaySessionTitle(session.title);
@@ -2476,17 +2468,15 @@ function SideChatSubRow({ session, workspaceId, parentId, workspaceName, connect
   const statusLabel = status === "waiting" ? t("session_management.side_chat_status_waiting")
     : status === "working" ? t("session_management.side_chat_status_working")
     : status === "error" ? t("session_management.side_chat_status_error") : null;
-  const canOpenAdditional = ctx.singleSlotSidePaneEnabled && parentPanes.length > 0 && !parentPanes.some((tab) => isSameWorkbenchSession(tab, identity));
-  const open = (additionalPane = false) => {
+  const open = () => {
     useSessionSelectionStore.getState().clear();
     useSessionManagementStore.getState().clearUnread(session.id);
-    disclosure.onOpen(workspaceId, parentId, session, additionalPane);
+    disclosure.onOpen(workspaceId, parentId, session);
   };
   const canArchive = Boolean(ctx.onArchiveSession) && !ctx.archiveDisabledReason;
   const isSelectedFullScreen = ctx.selectedWorkspaceId === workspaceId && ctx.selectedSessionId === session.id;
   const isActive = Boolean(pane || isSelectedFullScreen);
   const actions = buildOwnedSideChatMenuActions({
-    onOpenAdditionalPane: canOpenAdditional ? () => open(true) : undefined,
     onCloseSidePane: pane && ctx.onCloseSidePane ? () => ctx.onCloseSidePane?.(pane) : undefined,
     onOpenAsMain: () => disclosure.onOpenAsMain({ ...identity, title, workspaceTitle: workspaceName }),
     onMoveToSidebar: ctx.onPromoteSideChat ? () => ctx.onPromoteSideChat?.(workspaceId, session.id) : undefined,
@@ -2512,15 +2502,16 @@ function SideChatSubRow({ session, workspaceId, parentId, workspaceName, connect
           className={cn(
             "h-7 w-full pe-10 text-start",
             isFeed && canArchive && "pe-14",
-            ctx.projects && "ps-2 pe-3",
+            ctx.projects && PROJECT_CHAT_LANE,
+            ctx.projects && "pe-3",
             isActive && "bg-black/[0.06] dark:bg-white/[0.10]",
             isActive || status === "working" || status === "waiting" ? "font-medium text-sidebar-foreground" : "text-sidebar-foreground/75",
           )}
           aria-current={isActive ? true : undefined}
           aria-label={[title, statusLabel].filter(Boolean).join(", ")}
-          onClick={event => open(event.altKey)}
+          onClick={open}
         >
-          <span aria-hidden="true" className={cn("flex w-4 shrink-0 items-center justify-center", ctx.projects && "absolute -start-1")}>
+          <span aria-hidden="true" className="flex w-4 shrink-0 items-center justify-center">
             {status === "waiting" ? <span className="size-2 rounded-full bg-warning" /> :
               status === "working" && statusLabel ? <SessionDotMatrixLoader className="size-3" label={statusLabel} /> :
               status === "error" ? <span className="size-2 rounded-full bg-destructive" /> : null}
@@ -2562,7 +2553,7 @@ function FeedArchiveButton({ sessionId, workspaceId, isArchived, hidden, classNa
   );
 }
 
-function SessionNumberShortcutSlot({ digit, children, sharedWithMenu = false }: { digit: number | undefined; children?: React.ReactNode; sharedWithMenu?: boolean }) {
+function SessionNumberShortcutSlot({ digit, children, sharedWithMenu = false, className }: { digit: number | undefined; children?: React.ReactNode; sharedWithMenu?: boolean; className?: string }) {
   const ctx = useSidebarContext();
   const label = digit === undefined ? null : sessionNumberShortcutLabel(ctx.sessionNumberShortcutOs, digit);
 
@@ -2572,6 +2563,7 @@ function SessionNumberShortcutSlot({ digit, children, sharedWithMenu = false }: 
       className={cn(
         "grid h-[18px] shrink-0 items-center justify-items-end",
         ctx.sessionNumberShortcutOs === "macos" ? "w-8" : "w-11",
+        className,
       )}
     >
       {label === null ? children : (
@@ -2580,7 +2572,7 @@ function SessionNumberShortcutSlot({ digit, children, sharedWithMenu = false }: 
           data-session-shortcut-badge={digit}
           className={cn(
             "col-start-1 row-start-1 inline-flex h-[18px] items-center justify-center rounded-[4px] border border-sidebar-border/70 bg-sidebar-accent/80 px-1.5 font-sans text-[11px] font-medium leading-4 tracking-tight text-sidebar-foreground/60 animate-in fade-in duration-1000 ease-out motion-reduce:animate-none",
-            sharedWithMenu && "group-has-data-popup-open/menu-sub-item:invisible group-has-[[data-session-row-menu]:focus-visible]/menu-sub-item:invisible",
+            sharedWithMenu && "group-has-data-popup-open/menu-sub-item:invisible group-has-[[data-session-row-menu]:focus-visible]/menu-sub-item:invisible group-has-[[data-session-row-archive]:focus-visible]/menu-sub-item:invisible",
           )}
         >
           {label}
@@ -2604,7 +2596,7 @@ export function SessionMenuItem({
   feedRow,
 }: SessionMenuItemProps) {
   const ctx = useSidebarContext();
-  const attachedAsSideChat = useWorkbenchStore((state) => !ctx.parentSideChats && !ctx.sideChatActionsEnabled && Object.values(state.sideChats).flat().some((chat) =>
+  const attachedAsSideChat = useWorkbenchStore((state) => !ctx.parentSideChats && Object.values(state.sideChats).flat().some((chat) =>
     isSameWorkbenchSession(chat, { workspaceId, sessionId: session.id })));
   const [isTitleHovered, setIsTitleHovered] = React.useState(false);
   const [isTitleFocused, setIsTitleFocused] = React.useState(false);
@@ -2644,14 +2636,6 @@ export function SessionMenuItem({
     selection.clear();
     commitPrefetch();
     useSessionManagementStore.getState().clearUnread(session.id);
-    if (event.altKey && ctx.singleSlotSidePaneEnabled && !isArchived) {
-      const workbench = useWorkbenchStore.getState();
-      if (workbench.primary && !isSameWorkbenchSession(workbench.primary, rowRef)) {
-        workbench.openSideChatForOwner(workbench.primary, { ...rowRef, title: displayTitle, workspaceTitle: workspaceName ?? workspaceId },
-          sidePaneOpenOptions(true, ctx.draftScope, true));
-        return;
-      }
-    }
     ctx.onOpenSession(workspaceId, session.id);
   };
 
@@ -2710,8 +2694,12 @@ export function SessionMenuItem({
     : waitingKind === "question" ? t("common.question")
     : null;
   const compact = Boolean(ctx.projects && feedRow && !feedRow.subtitle && !decisionLabel);
+  const shortcutOverlay = Boolean(ctx.projects && feedRow && shortcutDigit !== undefined);
+  const coverDisclosure = shortcutOverlay && compact && hasSideChats;
+  const projectActionSpace = ctx.projects && (shortcutOverlay ? "pe-14" : PROJECT_ACTION_SPACE);
+  const feedActionPosition = cn("absolute end-3", compact ? "bottom-1.5" : "bottom-1", compact && hasSideChats && "end-11");
 
-  const leadingStatus = (
+  const leading = (
     <SessionStatusIndicator
       status={sessionActivityStatus}
       isActiveWork={resolvedActiveWork}
@@ -2721,12 +2709,6 @@ export function SessionMenuItem({
       attentionSource={ctx.sessionAttentionSourceById?.[session.id]}
     />
   );
-  const leading = ctx.projects ? (
-    <span className="absolute start-0 top-1/2 flex w-3 -translate-y-1/2 justify-center">
-      {shortcutDigit === undefined ? leadingStatus :
-        <kbd data-session-shortcut-badge={shortcutDigit} aria-hidden="true" className="font-sans text-[11px] font-medium tabular-nums text-muted-foreground">{shortcutDigit}</kbd>}
-    </span>
-  ) : leadingStatus;
 
   const menu = (
     <SessionRowMenu
@@ -2737,7 +2719,7 @@ export function SessionMenuItem({
       isPinned={isPinned}
       isArchived={isArchived}
       className={feedRow
-        ? cn("absolute bottom-1 end-3 z-10", compact && "bottom-1.5", compact && hasSideChats && "end-11", shortcutDigit !== undefined && "invisible data-popup-open:visible focus-visible:visible")
+        ? cn(feedActionPosition, "z-10", shortcutDigit !== undefined && "invisible data-popup-open:visible focus-visible:visible")
         : cn("absolute end-2.5 top-1/2 z-10 -translate-y-1/2", shortcutDigit !== undefined && "invisible data-popup-open:visible focus-visible:visible")}
     />
   );
@@ -2798,21 +2780,21 @@ export function SessionMenuItem({
               "w-full text-start",
               isMultiSelected && "bg-sidebar-accent text-sidebar-accent-foreground hover:bg-sidebar-accent",
               feedRow && "h-12 translate-x-0 items-start gap-2 rounded-md px-3 pe-3 py-1.5 rtl:translate-x-0",
-              feedRow && ctx.projects && "-translate-x-px rtl:translate-x-px",
+              ctx.projects && PROJECT_CHAT_LANE,
               feedRow && ctx.projects && hasSideChats && "pe-1",
               compact && "h-8 items-center py-0",
             )}
-            style={feedRow ? undefined : rowButtonStyle}
+            style={feedRow || ctx.projects ? undefined : rowButtonStyle}
           >
             {feedRow ? (
               <>
-                {ctx.projects ? leading : <span className="flex h-[18px] w-4 shrink-0 items-center justify-center">{leading}</span>}
+                <span className="flex h-[18px] w-4 shrink-0 items-center justify-center">{leading}</span>
                 <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                  <span className={cn("flex h-[18px] min-w-0 items-center leading-[18px]", hasSideChats && (ctx.projects ? "gap-0.5 tracking-[-0.01em]" : "gap-2"), compact && PROJECT_ACTION_SPACE)}>
+                  <span className={cn("flex h-[18px] min-w-0 items-center leading-[18px]", hasSideChats && "gap-2", compact && projectActionSpace)}>
                     <SessionTitle intent={titleIntent} title={displayTitle} tooltip={itemTitle} />
-                    {disclosureSpace}
+                    {!coverDisclosure && disclosureSpace}
                   </span>
-                  {!compact && <span className={cn("flex h-4 min-w-0 items-center gap-2 text-[11px] leading-4 text-muted-foreground", ctx.projects && PROJECT_ACTION_SPACE)} data-session-feed-subtitle>
+                  {!compact && <span className={cn("flex h-4 min-w-0 items-center gap-2 text-[11px] leading-4 text-muted-foreground", projectActionSpace)} data-session-feed-subtitle>
                     {decisionLabel ? (
                       <span className="me-1 min-w-0 flex-1 truncate" data-session-decision={waitingKind} title={feedRow.subtitle}>{decisionLabel}</span>
                     ) : (
@@ -2821,14 +2803,14 @@ export function SessionMenuItem({
                     {!ctx.projects && <SessionNumberShortcutSlot digit={shortcutDigit} sharedWithMenu />}
                   </span>}
                 </span>
-                <span aria-hidden="true" className="absolute bottom-1 end-3 h-5 w-5" data-session-action-slot="menu" />
+                <span aria-hidden="true" className={cn(feedActionPosition, "size-5")} data-session-action-slot="menu" />
               </>
             ) : (
               <>
                 {leading}
                 <SessionTitle intent={titleIntent} title={displayTitle} tooltip={itemTitle} />
                 {disclosureSpace}
-                <SessionNumberShortcutSlot digit={ctx.projects ? undefined : shortcutDigit} sharedWithMenu>
+                <SessionNumberShortcutSlot digit={shortcutDigit} sharedWithMenu>
                   {relativeTime ? (
                     <span className={cn(SESSION_ROW_METADATA_CLASS, "col-start-1 row-start-1 transition-opacity duration-75 group-hover/menu-sub-item:opacity-0 group-focus-within/menu-sub-item:opacity-0 group-has-data-popup-open/menu-sub-item:opacity-0 pointer-coarse:opacity-0")}>
                       {relativeTime}
@@ -2840,11 +2822,16 @@ export function SessionMenuItem({
           </SidebarMenuSubButton>
           {hasSideChats && disclosure ? (
             <SideChatDisclosureButton sessionId={session.id} count={children.length} expanded={sideChatsExpanded}
-              feed={Boolean(feedRow)} compact={compact} onToggle={() => disclosure.toggle(workspaceId, session.id)} />
+              feed={Boolean(feedRow)} compact={compact} covered={coverDisclosure} onToggle={() => disclosure.toggle(workspaceId, session.id)} />
           ) : null}
           {feedRow ? <FeedArchiveButton sessionId={session.id} workspaceId={workspaceId} isArchived={isArchived} hidden={shortcutDigit !== undefined}
             className={cn(compact && "bottom-1.5", compact && hasSideChats && "end-[66px]")} /> : null}
           {menu}
+          {shortcutOverlay && (
+            <SessionNumberShortcutSlot digit={shortcutDigit} sharedWithMenu
+              className={cn("pointer-events-none absolute end-3 z-20 h-5 w-[42px] justify-items-center group-has-[[data-parent-side-chats-toggle]:focus-visible]/menu-sub-item:invisible",
+                compact ? "bottom-1.5" : "bottom-1")} />
+          )}
         </div>
       </SessionContextMenu>
     </SidebarMenuSubItem>

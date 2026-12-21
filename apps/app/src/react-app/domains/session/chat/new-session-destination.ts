@@ -35,12 +35,14 @@ export function draftWorkspaceChangeBlocked(source: string, destination: string,
   return draftHasWorkspaceFiles(state);
 }
 
-export function openSideChatDraft(destination: NewSessionDestination & { parent: WorkbenchSessionTab }, options?: OpenSideChatOptions) {
+export function openSideChatDraft(destination: NewSessionDestination & { parent: WorkbenchSessionTab }, options?: OpenSideChatOptions & {
+  reuseDraft?: (pane: WorkbenchSessionTab) => boolean;
+}) {
   const workbench = useWorkbenchStore.getState();
   const drafts = workbenchSideChatsOf(workbench, destination.parent).filter(chat => chat.draftDestination);
   const slot = newSessionDraftSlot(destination);
-  const reusable = drafts.find(chat => !chat.pendingConversationId && !options?.additionalPane
-    && chat.draftDestination?.groupId === destination.groupId && !options?.preservePane?.(chat));
+  const reusable = drafts.find(chat => !chat.pendingConversationId && chat.draftDestination?.groupId === destination.groupId
+    && (options?.reuseDraft?.(chat) ?? chat.sessionId === slot));
   const next = !reusable && drafts.some(chat => chat.sessionId === slot)
     ? { ...destination, sideDraftId: crypto.randomUUID() } : destination;
   const tab = reusable ?? {
@@ -50,13 +52,13 @@ export function openSideChatDraft(destination: NewSessionDestination & { parent:
     title: "Draft",
     draftDestination: next,
   };
-  workbench.openSideChatForOwner(destination.parent, tab, options);
+  workbench.openSideChatForOwner(destination.parent, tab, { activateOwner: options?.activateOwner });
   return tab;
 }
 
-export function openNewSessionDraft(destination: NewSessionDestination, navigate: (path: string) => void, sidePaneOptions?: OpenSideChatOptions) {
+export function openNewSessionDraft(destination: NewSessionDestination, navigate: (path: string) => void) {
   if (destination.parent) {
-    openSideChatDraft({ ...destination, parent: destination.parent }, sidePaneOptions);
+    openSideChatDraft({ ...destination, parent: destination.parent });
     return;
   }
   const workbench = useWorkbenchStore.getState();

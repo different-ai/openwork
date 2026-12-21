@@ -1,6 +1,6 @@
 /** @jsxImportSource react */
 import * as React from "react";
-import { ArrowLeft, ArrowRight, FileCode, FileImage, FileSpreadsheet, FileText, Globe, MessagesSquare, Puzzle } from "lucide-react";
+import { ArrowLeft, ArrowRight, FileCode, FileImage, FileSpreadsheet, FileText, Globe, Puzzle } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { buildFileActions } from "@/components/ui/file-actions/build-file-actions";
@@ -8,7 +8,6 @@ import { FileActionMenu } from "@/components/ui/file-actions/file-action-menu";
 import { fileActionOverflow, useFileActionTrigger } from "@/components/ui/file-actions/file-action-trigger";
 import { useFileActionEditorState } from "@/components/ui/file-actions/use-file-action-editor-state";
 import type { OpenTargetFileActionController } from "@/lib/target-provider";
-import { t } from "@/i18n";
 import { cn, formatFileSize } from "@/lib/utils";
 import { formatRelativeTime } from "@/app/utils";
 import type { OpenTarget, OpenTargetPreview } from "../artifacts/open-target";
@@ -19,7 +18,6 @@ export type PanelEmptyActions = {
   onOpenBrowser?: () => void;
   onOpenFiles: () => void;
   onOpenExtensions?: () => void;
-  onOpenSideChat?: () => void;
 };
 
 export function handlePanelEscape(key: string, onClose: () => void) {
@@ -29,7 +27,7 @@ export function handlePanelEscape(key: string, onClose: () => void) {
 }
 
 type PanelDestination = {
-  id: "browser" | "files" | "extensions" | "side-chat";
+  id: "browser" | "files" | "extensions";
   label: string;
   description: string;
   icon: React.ReactNode;
@@ -56,16 +54,6 @@ export function getPanelDestinations(actions: PanelEmptyActions): PanelDestinati
     icon: <FileText aria-hidden="true" />,
     activate: actions.onOpenFiles,
   });
-
-  if (actions.onOpenSideChat) {
-    destinations.push({
-      id: "side-chat",
-      label: t("session_management.split_view"),
-      description: t("side_question.destination_description"),
-      icon: <MessagesSquare aria-hidden="true" />,
-      activate: actions.onOpenSideChat,
-    });
-  }
 
   if (actions.onOpenExtensions) {
     destinations.push({
@@ -223,7 +211,6 @@ export function PanelEmpty({
   onOpenBrowser,
   onOpenFiles,
   onOpenExtensions,
-  onOpenSideChat,
   onOpenFile,
   files = [],
   compact = false,
@@ -280,7 +267,7 @@ export function PanelEmpty({
     );
   }
 
-  const destinations = getPanelDestinations({ onOpenBrowser, onOpenFiles: compact ? () => setCompactFilesOpen(true) : onOpenFiles, onOpenExtensions, onOpenSideChat });
+  const destinations = getPanelDestinations({ onOpenBrowser, onOpenFiles: compact ? () => setCompactFilesOpen(true) : onOpenFiles, onOpenExtensions });
 
   if (compact) {
     return (

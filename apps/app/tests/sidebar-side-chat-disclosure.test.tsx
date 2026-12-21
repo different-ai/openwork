@@ -221,6 +221,47 @@ test.each(layouts)("$layout ($os) preserves the baseline row with parentSideChat
   }
 });
 
+test.each(["macos", "windows"] as const)("Recent chats (%s) keeps activity and disclosure while shortcuts cover the actions", async os => {
+  const { createRoot } = await import("react-dom/client");
+  const { SessionMenuItem } = await import("../src/react-app/domains/session/sidebar/app-sidebar");
+  const { SidebarContext } = await import("../src/react-app/domains/session/sidebar/app-sidebar-provider");
+  const { createDefaultPlatform, PlatformProvider } = await import("../src/react-app/kernel/platform");
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const platform = createDefaultPlatform();
+  const render = (held: boolean) => act(async () => root.render(
+    <PlatformProvider value={platform}>
+      <SidebarContext.Provider value={{
+        ...createSidebarContext(os), projects: true, parentSideChats: true, showSessionActions: true,
+        onArchiveSession: noop, sessionStatusById: { [session.id]: "thinking" },
+        sessionNumberShortcutByTarget: held ? new Map([[sessionNumberShortcutTargetKey(workspaceId, session.id), 2]]) : new Map(),
+        sideChatDisclosure: { childrenOf: () => children, isExpanded: () => false, toggle: noop, openPanes: new Map(), onOpen: noop, onOpenAsMain: noop },
+      }}>
+        <ul><SessionMenuItem session={session} workspaceId={workspaceId} workspaceName="Fixture" feedRow={{ subtitle: "" }} /></ul>
+      </SidebarContext.Provider>
+    </PlatformProvider>,
+  ));
+  try {
+    await render(false);
+    const controls = () => ["session-loading-indicator", "parent-side-chats-toggle", "session-row-archive", "session-row-menu"]
+      .map(name => container.querySelector(`[data-${name}]`));
+    const original = controls();
+    expect(original.every(Boolean)).toBe(true);
+    await render(true);
+    const badge = container.querySelector("[data-session-shortcut-badge]");
+    expect(badge?.textContent).toBe(os === "macos" ? "⌘2" : "Ctrl+2");
+    expect(badge?.closest("[data-session-tab-id]")).toBeNull();
+    expect(controls().every((el, i) => el === original[i])).toBe(true);
+    await render(false);
+    expect(container.querySelector("[data-session-shortcut-badge]")).toBeNull();
+    expect(controls().every((el, i) => el === original[i])).toBe(true);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
 test.each([
   { os: "macos", shortcut: "⌘2" },
   { os: "windows", shortcut: "Ctrl+2" },

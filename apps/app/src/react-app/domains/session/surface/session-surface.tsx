@@ -152,8 +152,6 @@ import { sessionBackgroundShells, settleBackgroundShell, useBackgroundShellStore
 import { useDesktopFeature } from "@/react-app/domains/session/status/use-desktop-feature";
 import { useFollowUpDeliveryStore } from "@/react-app/domains/session/status/follow-up-delivery-store";
 import { useFollowUpSuggestion } from "./composer/use-follow-up-suggestion";
-import { parseSideQuestionCommand } from "../links/side-question";
-import { showSideChatTab, useSideQuestionStore } from "../links/side-question-store";
 import { QueuedMessagesPanel } from "@/react-app/domains/session/modals/queued-messages-panel";
 import { deriveOpenTargets, deriveSessionFileEvidence, sameOpenTargets, type OpenTarget } from "@/react-app/domains/session/artifacts/open-target";
 import { usePanelTabStore } from "@/react-app/domains/session/panel/panel-tab-store";
@@ -1501,8 +1499,6 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
   });
   const backgroundTasks = useMemo(() => composerBackgroundTasks(backgroundShells, runningJobs, shellBook?.settled), [backgroundShells, runningJobs, shellBook?.settled]);
   const backgroundTasksShown = backgroundTasks.length > 0 && !archived;
-  const sideQuestionsEnabled = useDesktopFeature("sideQuestions")
-    && props.chatPane !== "secondary" && !snapshot?.session.parentID && isOpencodeV2Client(opencodeClient);
   const composerPasteLinks = useDesktopFeature("composerPasteLinks");
   const portableReplyCopyEnabled = useDesktopFeature("assistantProseClipboard");
   const portableReplyCopy = useMemo(
@@ -1806,23 +1802,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     props.onDraftChange(buildDraft("", []));
   }, [buildDraft, clearComposerSession, clearPersistedDraft, props.onDraftChange, props.sessionId]);
 
-  const askSideQuestionFromComposer = useCallback(() => {
-    if (!sideQuestionsEnabled || !isOpencodeV2Client(opencodeClient)) return false;
-    const current = useComposerStateStore.getState().sessions[props.sessionId];
-    if (!current || current.attachments.length > 0) return false;
-    const question = parseSideQuestionCommand(current.draft);
-    if (question === null) return false;
-    if (question) {
-      markFeatureUsed("sideQuestions");
-      useSideQuestionStore.getState().ask(opencodeClient, props.sessionId, question);
-    }
-    showSideChatTab(props.sessionId);
-    clearComposer();
-    return true;
-  }, [clearComposer, opencodeClient, props.sessionId, sideQuestionsEnabled]);
-
   const handleSend = useCallback(async (sourceComposer?: ComposerSessionState, steer = false, retry?: ComposerSessionState, queue = false, firstTurn?: ComposerAutoSendPayload) => {
-    if (!sourceComposer && !retry && askSideQuestionFromComposer()) return;
     if (archived || !archiveStateKnown || sessionWorkHeld(props.opencodeBaseUrl, props.sessionId)) return;
     if ([...pendingSendsRef.current.values()].includes(sessionOwner)) return;
     const generation = getQueuedSendGeneration(props.sessionId);
@@ -1946,7 +1926,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     } finally {
       setAttachmentsUploading(false);
     }
-  }, [archived, archiveStateKnown, askSideQuestionFromComposer, attachments, baseRenderedMessages, buildDraft, clearComposer, draft, mentions, pasteParts, persistedDraftKey, props.onDraftChange, props.opencodeBaseUrl, props.sessionId, sendDraft, sessionOwner, setError, inboxClient, props.readPromptBindingRevision]);
+  }, [archived, archiveStateKnown, attachments, baseRenderedMessages, buildDraft, clearComposer, draft, mentions, pasteParts, persistedDraftKey, props.onDraftChange, props.opencodeBaseUrl, props.sessionId, sendDraft, sessionOwner, setError, inboxClient, props.readPromptBindingRevision]);
 
   useEffect(() => {
     if (model.transitionState !== "idle") return;
@@ -1995,7 +1975,6 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       void handleSend();
       return;
     }
-    if (askSideQuestionFromComposer()) return;
     if (archived || !archiveStateKnown || pendingStopsRef.current.has(sessionOwner)
       || sessionWorkHeld(props.opencodeBaseUrl, props.sessionId)) return;
     if (hasComposerAutoSend(props.sessionId)) return;
@@ -2014,7 +1993,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       agent: getSessionAgentSelection(props.sessionId, props.selectedAgent),
     } : undefined);
     clearComposer();
-  }, [archived, archiveStateKnown, appendQueuedDraft, askSideQuestionFromComposer, buildDraft, clearComposer, handleSend, inboxClient, props.opencodeBaseUrl, props.selectedAgent, props.sessionId, sessionOwner]);
+  }, [archived, archiveStateKnown, appendQueuedDraft, buildDraft, clearComposer, handleSend, inboxClient, props.opencodeBaseUrl, props.selectedAgent, props.sessionId, sessionOwner]);
 
   const handleSteer = useCallback(async () => {
     if (pendingStopsRef.current.has(sessionOwner)) return;
