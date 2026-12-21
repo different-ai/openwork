@@ -39,6 +39,17 @@ function resetStore() {
   });
 }
 
+test("an accepted send still updates Last activity when sidebar storage is full", () => {
+  const save = localStorage.setItem;
+  try {
+    localStorage.setItem = () => { throw new DOMException("Storage full", "QuotaExceededError"); };
+    useSessionManagementStore.getState().noteActivity("accepted");
+    expect(useSessionManagementStore.getState().workedAtById.accepted).toBeGreaterThan(0);
+  } finally {
+    localStorage.setItem = save;
+  }
+});
+
 describe("session group management", () => {
   beforeEach(resetStore);
 

@@ -16,7 +16,7 @@ Select a group name to expand it. Hover over the name to see its folder, or use 
 
 The filter beside **Recent chats** opens one menu. **New group** comes first. Checkmarks show the current sort order and scheduled chat visibility.
 
-- **Sort by** last activity, date created or name.
+- **Sort by** last activity, date created or name. Last activity uses the latest work in the main chat or its side chats, even while collapsed. Date created uses the main chat's creation date.
 - **Scheduled** runs can appear alongside other chats, in a collapsible section, or stay hidden from Recent chats. The separate section shows just the run names. Hiding runs keeps group links and pins available and does not pause any automation.
 
 Both choices are saved on this device for the current profile and organization.
@@ -30,6 +30,8 @@ Both choices are saved on this device for the current profile and organization.
 [Preview for existing users](preview.png) · [Independent side chat drafts](projects.png) · [By folder](folder.png) · [Review folder copies](files.png)
 
 In Recent chats, use the chevron after a title to show or hide indented side chats without opening the parent. Hold Command (macOS) or Control (Windows/Linux) to reveal shortcut keycaps in the same column on every row. The keycap temporarily covers Archive and More. The chevron and working indicators stay visible.
+
+The [main chat and its side chat](recent-selected.png) share the same full-width highlight. Only the contents of the side-chat row are indented.
 
 | Recent chats | Before | After |
 | --- | --- | --- |
