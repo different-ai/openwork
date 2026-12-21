@@ -67,6 +67,23 @@ describe("session activity", () => {
 });
 
 describe("sidebar Feed", () => {
+  test("Last activity follows the latest side-chat turn even when the parent is already working", () => {
+    const side = { id: "side", title: "Check dates", time: { created: earlier, busy: updated } };
+    const newer = { ...recentChat, time: { ...recentChat.time, created: threeDaysAgo } };
+    const options: Partial<SessionFeedContext> = {
+      groupBy: "none",
+      activityChildren: (ws, id) => ws === workspace.id && id === oldChat.id ? [side] : [],
+      statusById: { old: "thinking", recent: "thinking" },
+    };
+    const order = (changes: Partial<SessionFeedContext>) =>
+      sections(feed([newer, oldChat], { ...options, ...changes }))[0]?.[1];
+    expect(order({})).toEqual(["old", "recent"]);
+    expect(order({ workedAtById: { recent: updated + 1 } })).toEqual(["recent", "old"]);
+    expect(order({ workedAtById: { recent: updated + 1, side: now } })).toEqual(["old", "recent"]);
+    expect(order({ activityChildren: () => [], workedAtById: { side: now } })).toEqual(["recent", "old"]);
+    expect(order({ sortBy: "created", workedAtById: { side: now } })).toEqual(["recent", "old"]);
+  });
+
   test("Recent chats sorts by display name, date created or last activity with different results", () => {
     const sessions = [
       { id: "a", title: "Plan 10", time: { created: yesterday, updated: yesterday } },

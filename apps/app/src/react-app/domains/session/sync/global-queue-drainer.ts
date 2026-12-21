@@ -18,6 +18,7 @@ import { retainRejectedTurn } from "./rejected-turn";
 import { queuedDraftTexts } from "./queued-draft-persistence";
 import { readStoredDefaultModel } from "@/react-app/kernel/model-config";
 import { useSessionActivityStore } from "../status/session-activity-store";
+import { useSessionManagementStore } from "../sidebar/session-management-store";
 import {
   getComposerQueuedDrafts,
   getNextComposerQueuedDraft,
@@ -458,6 +459,7 @@ async function attemptDrain(sessionId: string) {
     if (outcome === "sent") {
       replacement?.confirm();
       useComposerStateStore.getState().removeQueuedDraft(sessionId, nextItem.id);
+      useSessionManagementStore.getState().noteActivity(sessionId);
     }
     dispatchQueuedDrain(sessionId, {
       type: "send_result",

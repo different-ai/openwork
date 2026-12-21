@@ -828,6 +828,7 @@ export function AppSidebar(props: AppSidebarProps) {
     enabled: projects?.active || sidebarView === "feed",
     recent: projects?.active,
     recentSort: projects?.recent?.sortBy,
+    activityChildren: projects?.active && parentSideChatIndex ? childrenOf : undefined,
     groupedRuns: props.groupedRuns,
     hiddenRuns: projects?.active ? hiddenRuns : undefined,
     statusById: props.sessionStatusById,
@@ -1318,9 +1319,10 @@ function FeedOrderMenu() {
   );
 }
 
-function useSessionFeed(groups: WorkspaceSessionGroup[], { enabled, recent, recentSort, groupedRuns, hiddenRuns, statusById, selectedSessionId, parentSideChatKeys, sideChatErrorParentIds }: {
+function useSessionFeed(groups: WorkspaceSessionGroup[], { enabled, recent, recentSort, activityChildren, groupedRuns, hiddenRuns, statusById, selectedSessionId, parentSideChatKeys, sideChatErrorParentIds }: {
   recent?: boolean;
   recentSort?: RecentChatOptions["sortBy"];
+  activityChildren?: (workspaceId: string, parentId: string) => readonly SessionListItem[];
   groupedRuns?: ReadonlyMap<string, ReadonlySet<string>>;
   hiddenRuns?: ReadonlyMap<string, ReadonlySet<string>>;
   sideChatErrorParentIds?: ReadonlySet<string>;
@@ -1345,6 +1347,7 @@ function useSessionFeed(groups: WorkspaceSessionGroup[], { enabled, recent, rece
     groupsByWorkspace,
     groupBy: recent ? "none" : groupBy,
     sortBy: recent ? recentSort ?? "activity" : sortBy,
+    activityChildren,
     groupedRuns,
     hiddenRuns,
     pinnedIds: new Set(pinnedIdList),
@@ -1357,7 +1360,7 @@ function useSessionFeed(groups: WorkspaceSessionGroup[], { enabled, recent, rece
     placementById: recent ? {} : placementById,
     statusById,
     now,
-  }), [attachedSideChatKeys, enabled, recent, recentSort, groupedRuns, hiddenRuns, feedFolders, groupBy, groups, groupsByWorkspace, now, parentSideChatKeys, pinnedIdList, placementById, selectedSessionId, sideChatErrorParentIds, sortBy, statusById, unreadIdList, workedAtById]);
+  }), [activityChildren, attachedSideChatKeys, enabled, recent, recentSort, groupedRuns, hiddenRuns, feedFolders, groupBy, groups, groupsByWorkspace, now, parentSideChatKeys, pinnedIdList, placementById, selectedSessionId, sideChatErrorParentIds, sortBy, statusById, unreadIdList, workedAtById]);
 }
 
 function useFeedSubtitle() {
@@ -2497,7 +2500,8 @@ function SideChatDisclosureButton({ sessionId, count, expanded, feed, compact, o
       variant="ghost"
       size="icon"
       className={cn(
-        "absolute z-10 size-6 rounded hover:bg-sidebar-accent [position-anchor:--side-chat] supports-[anchor-scope:--side-chat]:end-[anchor(end)]",
+        "absolute z-10 size-6 rounded-full transition-colors [position-anchor:--side-chat] supports-[anchor-scope:--side-chat]:end-[anchor(end)]",
+        "before:pointer-events-none before:absolute before:size-4.5 before:rounded-full before:transition-colors before:duration-150 before:ease-out hover:before:bg-sidebar-foreground/5 motion-reduce:before:transition-none",
         feed && !compact ? "top-1" : "top-1/2 -translate-y-1/2",
         compact ? "end-[60px]" : feed ? "end-3" : "end-[calc(var(--session-metadata-width)+1.125rem)]",
       )}
@@ -2555,7 +2559,7 @@ function SideChatSubRow({ session, workspaceId, parentId, workspaceName }: {
       data-sidebar-side-chat-id={session.id}
       data-sidebar-side-chat-parent={parentId}
       data-open-in-split={pane ? "true" : undefined}
-      className="ms-5 min-w-0"
+      className="min-w-0"
     >
       <ActionContextMenu actions={actions} contentClassName={cn("w-56", COMPACT_MENU_CONTENT_CLASS)} render={<div className="relative min-w-0" />}>
         <SidebarMenuSubButton
@@ -2565,7 +2569,8 @@ function SideChatSubRow({ session, workspaceId, parentId, workspaceName }: {
             "h-7 w-full pe-10 text-start",
             isFeed && canArchive && "pe-14",
             ctx.projects && PROJECT_CHAT_LANE,
-            ctx.projects && "pe-3",
+            isFeed && "translate-x-0 rtl:translate-x-0",
+            ctx.projects && "h-8 pe-3",
             isActive && "bg-black/[0.06] dark:bg-white/[0.10]",
             isActive || status === "working" || status === "waiting" ? "font-medium text-sidebar-foreground" : "text-sidebar-foreground/75",
           )}
@@ -2573,16 +2578,17 @@ function SideChatSubRow({ session, workspaceId, parentId, workspaceName }: {
           aria-label={[title, statusLabel].filter(Boolean).join(", ")}
           onClick={open}
         >
-          <span aria-hidden="true" className="flex w-4 shrink-0 items-center justify-center">
+          <span aria-hidden="true" className="ms-5 flex w-4 shrink-0 items-center justify-center">
             {status === "waiting" ? <span className="size-2 rounded-full bg-warning" /> :
               status === "working" && statusLabel ? <SessionDotMatrixLoader className="size-3" label={statusLabel} /> :
               status === "error" ? <span className="size-2 rounded-full bg-destructive" /> : null}
           </span>
           <span title={title} className={cn("min-w-0 flex-1 truncate text-[12px]", ctx.projects && PROJECT_ACTION_SPACE)}>{title}</span>
         </SidebarMenuSubButton>
-        {isFeed ? <FeedArchiveButton sessionId={session.id} workspaceId={workspaceId} isArchived={false} hidden={false} /> : null}
+        {isFeed ? <FeedArchiveButton sessionId={session.id} workspaceId={workspaceId} isArchived={false} hidden={false}
+          className={ctx.projects ? "bottom-1.5" : undefined} /> : null}
         <SessionActionsDropdown actions={actions} sessionId={session.id} compact
-          className={cn("absolute bottom-1 z-10", isFeed ? "end-3" : "end-2.5")} />
+          className={cn("absolute z-10", ctx.projects ? "bottom-1.5" : "bottom-1", isFeed ? "end-3" : "end-2.5")} />
       </ActionContextMenu>
     </SidebarMenuSubItem>
   );

@@ -63,6 +63,7 @@ export type SessionFeedContext = {
   pinnedIds: ReadonlySet<string>;
   attachedSideChatKeys: ReadonlySet<string>;
   parentSideChatKeys?: ReadonlySet<string>;
+  activityChildren?: (workspaceId: string, parentId: string) => readonly SessionListItem[];
   sideChatErrorParentIds?: ReadonlySet<string>;
   selectedSessionId: string | null;
   unreadIds: ReadonlySet<string>;
@@ -124,17 +125,21 @@ export function buildSessionFeed(groups: readonly WorkspaceSessionGroup[], conte
   }
   const reorderable = context.sortBy === "activity";
   const sortKeyById = new Map<string, number>();
-  const timeOf = (session: SessionListItem) => {
-    let key = sortKeyById.get(session.id);
-    if (key === undefined) {
-      key = reorderable
-        ? feedActivityKey(session, context.workedAtById[session.id], context.placementById[session.id])
-        : sessionCreatedAt(session);
-      sortKeyById.set(session.id, key);
+  const timeOf = ({ group, session }: FeedEntry) => {
+    const saved = sortKeyById.get(session.id);
+    if (saved !== undefined) return saved;
+    let key = sessionCreatedAt(session);
+    if (reorderable) {
+      let workedAt = context.workedAtById[session.id] ?? 0;
+      for (const child of context.activityChildren?.(group.workspace.id, session.id) ?? []) {
+        workedAt = Math.max(workedAt, sessionLastActivityAt(child, context.workedAtById[child.id]));
+      }
+      key = feedActivityKey(session, workedAt, context.placementById[session.id]);
     }
+    sortKeyById.set(session.id, key);
     return key;
   };
-  const newestFirst = (a: FeedEntry, b: FeedEntry) => timeOf(b.session) - timeOf(a.session);
+  const newestFirst = (a: FeedEntry, b: FeedEntry) => timeOf(b) - timeOf(a);
   if (context.sortBy === "name") {
     const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
     const title = (entry: FeedEntry) => entry.rowTitle ?? getDisplaySessionTitle(entry.session.title);
@@ -166,7 +171,7 @@ export function buildSessionFeed(groups: readonly WorkspaceSessionGroup[], conte
     if (context.groupBy === "activity") {
       return isActive(session.id) ? "active" : "inactive";
     }
-    const at = timeOf(session);
+    const at = timeOf({ group, session });
     return at >= today ? "today" : at >= yesterdayStart ? "yesterday" : "earlier";
   };
   const bySection = new Map(SECTION_ORDER[context.groupBy].map((section): [FeedSection, FeedEntry[]] => [section, []]));

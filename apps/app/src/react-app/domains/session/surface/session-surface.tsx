@@ -139,6 +139,7 @@ import { SessionScrollOverlay } from "./scroll-overlay";
 import { SessionFindBar } from "./find-bar";
 import { useSessionFindStore } from "./find-store";
 import { getSessionActivityStatusLabel, useSessionActivityStore, type SessionActivityStatus } from "@/react-app/domains/session/status/session-activity-store";
+import { useSessionManagementStore } from "../sidebar/session-management-store";
 import { PermissionApprovalPanel } from "@/react-app/domains/session/chat/permission-approval-modal";
 import { ComputerRequestPanel } from "@/react-app/domains/session/computer/computer-request-panel";
 import { PrivateValueKeysPill } from "@/react-app/domains/session/computer/private-value-keys-pill";
@@ -1711,7 +1712,10 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
           if (sessionWorkHeld(props.opencodeBaseUrl, props.sessionId)) throw new Error("This conversation is being archived.");
         }, submitWithoutInterrupt, submitNormally)
         : await submitNormally();
-      if (result.outcome === "sent" || result.outcome === "accepted") replacement?.confirm();
+      if (result.outcome === "sent" || result.outcome === "accepted") {
+        replacement?.confirm();
+        useSessionManagementStore.getState().noteActivity(props.sessionId);
+      }
       if (result.outcome === "cancelled") turn?.cancel();
       if (result.outcome === "blocked") {
         if (origin === "composer") blockFirstSubmit(firstSubmitErrorReason(result.issue));

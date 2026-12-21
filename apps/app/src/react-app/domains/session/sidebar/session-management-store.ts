@@ -308,8 +308,13 @@ export const useSessionManagementStore = create<SessionManagementStore>()(
             : state
         )),
 
-      noteActivity: (sessionId) =>
-        set((state) => ({ workedAtById: { ...state.workedAtById, [sessionId]: Date.now() } })),
+      noteActivity: (sessionId) => {
+        try {
+          set((state) => ({ workedAtById: { ...state.workedAtById, [sessionId]: Date.now() } }));
+        } catch (error) {
+          if (!(error instanceof DOMException && (error.name === "QuotaExceededError" || error.name === "SecurityError"))) throw error;
+        }
+      },
 
       placeInFeed: (sessionId, key) =>
         set((state) => (Number.isFinite(key)
