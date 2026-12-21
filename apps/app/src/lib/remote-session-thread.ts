@@ -386,7 +386,9 @@ function transcriptFiles(value: unknown): RemoteTranscriptMessage["files"] {
   if (!Array.isArray(value) || value.length > CLOUD_CHAT_MAX_FILES) return undefined
   const files = value.map((item: unknown) => {
     if (!isRecord(item)) return null
-    const parsed = cloudChatFileInfoSchema.safeParse({ name: item.name, mime: item.mime })
+    const flat = { name: item.name, mime: item.mime }
+    const located = typeof item.path === "string" ? cloudChatFileInfoSchema.safeParse({ ...flat, path: item.path }) : null
+    const parsed = located?.success ? located : cloudChatFileInfoSchema.safeParse(flat)
     return parsed.success ? parsed.data : null
   })
   return files.some(Boolean) ? files : undefined

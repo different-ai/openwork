@@ -16,6 +16,7 @@ export async function productAnalytics(seed: Seed) {
   const mock = app.mocks.agent;
   if (!mock) throw new Error("The deterministic model did not start");
   const workspace = await seed.workspace(app, workspacePath);
+  await seed.evalIn(app, () => localStorage.removeItem("openwork.analytics.launch.v1"));
   await configureProvider(seed, app, workspace.workspaceId, "analytics-fixture", "first", {
     provider: { "analytics-fixture": {
       npm: "@ai-sdk/openai-compatible", name: "Analytics fixture",
@@ -24,10 +25,24 @@ export async function productAnalytics(seed: Seed) {
     } },
   }, "v2");
   await go(app, "/session");
+  // The app still uses its real session endpoint. Fault just one create
+  // request so the retry exercises the normal draft handoff.
+  const failNextConversation = () => seed.evalIn(app, () => {
+    const send = window.fetch;
+    window.fetch = (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : String(input), location.href);
+      const method = init?.method ?? (input instanceof Request ? input.method : "GET");
+      if (method === "POST" && /\/(?:opencode2\/api|opencode)\/session\/?$/.test(url.pathname)) {
+        window.fetch = send;
+        return Promise.resolve(Response.json({ message: "private synthetic refusal" }, { status: 400 }));
+      }
+      return send.call(window, input, init);
+    };
+  });
   const additionalWorkspacePath = join(workspacePath, "additional-workspace");
   await mkdir(additionalWorkspacePath, { recursive: true });
   return {
-    app, additionalWorkspacePath,
+    app, additionalWorkspacePath, failNextConversation,
     // The inspector is the local analytics sink; this observes captures without sending telemetry.
     events: () => seed.evalIn(app, () => (window.__openwork?.events(200) ?? [])
       .filter(event => event.name.startsWith("analytics."))),

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
+import { createHeadlessThreadClient } from "@openwork/headless-threads"
 import { chatCellDeps, chatCellRequest } from "../src/remote-sessions/chat-cell.ts"
 import { cloudChatOperation } from "../src/remote-sessions/cloud-chats.ts"
 
@@ -67,6 +68,57 @@ test("V2 create and list use the native path and the resolved owner, never legac
   })
   assert.deepEqual(requests, [["org_fixture:user_one", "POST"], ["org_fixture:user_one", "POST"], ["org_fixture:user_two", "GET"]])
 })
+
+const createChat = { kind: "create", chat }
+const errorDeps = {
+  ...legacy,
+  resolveRuntime: async () => ({ ok: true, runtime: { workspaceId: "fixture" } }),
+}
+
+for (const [code, status, message, retryable] of [
+  ["no_models_available", 409, "No models are available to you for Cloud chats. Ask an admin for model access."],
+  ["cloud_model_not_configured", 503, "Cloud chats don’t have a model configured. Contact an admin.", false],
+  ["cloud_catalog_unavailable", 503, "Couldn’t load the models for Cloud chats. Try again.", true],
+  ["cloud_runtime_unreachable", 503, "Couldn’t reach the Cloud chat service. Try again.", true],
+  ["cloud_runtime_failed", 503, "The Cloud chat service couldn’t complete the request. Try again.", true],
+]) {
+  const expected = { status, payload: { error: code, message, ...(retryable === undefined ? {} : { retryable }) } }
+  test(`Cloud chat create maps ${code} from a local error`, async () => {
+    const result = await cloudChatOperation(scope, createChat, {
+      ...errorDeps,
+      createClient: () => ({ async createThread() { throw Object.assign(new Error("internal detail"), { code }) } }),
+    })
+    assert.deepEqual(result, expected)
+  })
+
+  test(`Cloud chat create maps ${code} from the cell HTTP error body`, async () => {
+    const client = createHeadlessThreadClient({
+      baseUrl: env.OPENWORK_CHAT_CELL_URL,
+      workspaceId: "fixture",
+      token: "",
+      engine: "v2",
+      defaultModel: { providerId: "openwork", modelId: env.OPENWORK_CHAT_MODEL_ID },
+      fetch: async () => Response.json({ error: code, message: "internal detail" }, { status }),
+    })
+    assert.deepEqual(await cloudChatOperation(scope, createChat, { ...errorDeps, createClient: () => client }), expected)
+  })
+}
+
+for (const [code, status, error, message, retryable] of [
+  ["engine_not_supported", 409, "engine_not_supported", "This deployment does not support Cloud chats."],
+  ["invalid_payload", 409, "engine_not_supported", "This deployment does not support Cloud chats."],
+  ["model_required", 409, "model_required", "The Cloud chat model is not available on this deployment."],
+  ["model_access_lost", 409, "model_access_lost", "The Cloud chat model is not available on this deployment."],
+  ["unexpected", 503, "cloud_chat_unavailable", "Couldn’t reach your Cloud chats. Try again.", true],
+]) {
+  test(`Cloud chat create keeps existing handling for ${code}`, async () => {
+    const result = await cloudChatOperation(scope, createChat, {
+      ...errorDeps,
+      createClient: () => ({ async createThread() { throw Object.assign(new Error("internal detail"), { code }) } }),
+    })
+    assert.deepEqual(result, { status, payload: { error, message, ...(retryable === undefined ? {} : { retryable }) } })
+  })
+}
 
 const managedId = "gwm_configured_model"
 const selectedId = "gwm_member_model"
@@ -202,6 +254,21 @@ test("unspecified and local fixture models keep the original prompt wire", async
   assert.equal(downstream.mock.callCount(), 3)
 })
 
+test("folder files reach the worker with their path, and files without one are unchanged", async t => {
+  configure(t)
+  const flat = { name: "notes.txt", mime: "text/plain", data: "SGVsbG8=" }
+  const nested = { name: "style.css", path: "site/css/style.css", mime: "text/css", data: "Ym9keXt9" }
+  const sent = []
+  t.mock.method(globalThis, "fetch", async (_url, init) => {
+    sent.push(JSON.parse(init.body))
+    return Response.json({ data: { id: turn.messageId, sessionID: chat.sessionId } })
+  })
+  const deps = chatCellDeps(legacy)
+  assert.equal((await deps.sendCloudChatTurn(scope, { ...turn, files: [flat] })).status, 200)
+  assert.equal((await deps.sendCloudChatTurn(scope, { ...turn, files: [flat, nested] })).status, 200)
+  assert.deepEqual(sent, [{ ...turnWire, files: [flat] }, { ...turnWire, files: [flat, nested] }])
+})
+
 test("computer requests forward only the service identity and reject unrelated paths", async (t) => {
   configure(t)
   const body = JSON.stringify({ computerId: null, revision: null })
@@ -220,6 +287,43 @@ test("computer requests forward only the service identity and reject unrelated p
   assert.equal(valid.status, 200)
   for (const path of ["/api/session", "//127.0.0.1:8787/computers", "/binding/ses_fixture?owner=other", "/binding/../computers"]) {
     assert.equal((await chatCellRequest(scope, path)).status, 400)
+  }
+  assert.equal(downstream.mock.callCount(), 1)
+})
+
+test("a shared file read is forwarded only as a POST to the chat's own file path", async (t) => {
+  configure(t)
+  const body = JSON.stringify({ path: "index.html", revision: "rev_one" })
+  const downstream = t.mock.method(globalThis, "fetch", async (url, init) => {
+    assert.equal(url, `${env.OPENWORK_CHAT_CELL_URL}/binding/${chat.sessionId}/file`)
+    assert.equal(init.method, "POST")
+    assert.equal(init.body, body)
+    headers(init, "org_fixture:user_one")
+    return Response.json({ path: "/shared/index.html", content: "<h1>Hi</h1>" })
+  })
+  assert.equal((await chatCellRequest(scope, `/binding/${chat.sessionId}/file`, { method: "POST", body })).status, 200)
+  for (const [path, method] of [[`/binding/${chat.sessionId}/file`, "GET"], [`/binding/${chat.sessionId}/file`, "PUT"],
+    [`/binding/${chat.sessionId}/file/extra`, "POST"], [`/binding/${chat.sessionId}/file?path=/etc/passwd`, "POST"], [`/binding/${chat.sessionId}`, "POST"]]) {
+    assert.equal((await chatCellRequest(scope, path, { method, ...(method === "GET" ? {} : { body }) })).status, 400, `${method} ${path}`)
+  }
+  assert.equal(downstream.mock.callCount(), 1)
+})
+
+test("locating a file's bytes is forwarded only as a POST to the chat's own file target path", async (t) => {
+  configure(t)
+  const body = JSON.stringify({ path: "deck.pptx", revision: "rev_one" })
+  const downstream = t.mock.method(globalThis, "fetch", async (url, init) => {
+    assert.equal(url, `${env.OPENWORK_CHAT_CELL_URL}/binding/${chat.sessionId}/file/target`)
+    assert.equal(init.method, "POST")
+    assert.equal(init.body, body)
+    headers(init, "org_fixture:user_one")
+    return Response.json({ computerId: "managed", path: "/shared/deck.pptx" })
+  })
+  assert.equal((await chatCellRequest(scope, `/binding/${chat.sessionId}/file/target`, { method: "POST", body })).status, 200)
+  for (const [path, method] of [[`/binding/${chat.sessionId}/file/target`, "GET"], [`/binding/${chat.sessionId}/file/target`, "PUT"],
+    [`/binding/${chat.sessionId}/file/target/extra`, "POST"], [`/binding/${chat.sessionId}/file/bytes`, "POST"],
+    [`/binding/${chat.sessionId}/file/target?path=/etc/passwd`, "POST"]]) {
+    assert.equal((await chatCellRequest(scope, path, { method, ...(method === "GET" ? {} : { body }) })).status, 400, `${method} ${path}`)
   }
   assert.equal(downstream.mock.callCount(), 1)
 })

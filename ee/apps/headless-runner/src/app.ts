@@ -398,21 +398,19 @@ export function createApp(input: {
       const queue: string[] = []
       let wake: (() => void) | null = null
       let ended = false
+      const end = () => {
+        ended = true
+        wake?.()
+      }
       const unsubscribe = events.subscribe(
         sessionId,
         (event) => {
           queue.push(JSON.stringify(event))
           wake?.()
         },
-        () => {
-          ended = true
-          wake?.()
-        },
+        end,
       )
-      stream.onAbort(() => {
-        unsubscribe()
-        wake?.()
-      })
+      stream.onAbort(end)
       try {
         await stream.writeSSE({ event: "ready", data: "{}" })
         while (!stream.aborted && !ended) {

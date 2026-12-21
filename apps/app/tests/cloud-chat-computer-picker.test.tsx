@@ -1,7 +1,7 @@
 import { afterAll, expect, test } from "bun:test"
 import { GlobalRegistrator } from "@happy-dom/global-registrator"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
-import type { CloudChatBinding, CloudChatSelection } from "@openwork/types/den/remote-sessions"
+import type { CloudChatBinding, CloudChatComputers, CloudChatSelection } from "@openwork/types/den/remote-sessions"
 import type { RemoteDevice } from "@openwork/types/den/remote-devices"
 
 const ownsDom = !GlobalRegistrator.isRegistered
@@ -21,7 +21,11 @@ const emptyBinding = { computerId: null, revision: null, label: null, folder: nu
 const laptop = { id: "laptop", label: "Laptop", folder: "/shared", online: true }
 const studio = { id: "studio", label: "Studio", folder: "/shared", online: false }
 
-async function mount({ inventoryUnavailable = false } = {}) {
+const sandbox: CloudChatComputers["computers"][number] = { id: "managed", label: "Cloud sandbox", folder: "/shared", online: true, kind: "cloud_sandbox" }
+
+const personal = { ...sandbox, id: `sandbox_${"a".repeat(64)}`, label: "Cloud (Daytona)" }
+
+async function mount({ inventoryUnavailable = false, managed = false, daytona = false } = {}) {
   const host = document.body.appendChild(document.createElement("div"))
   const root = createRoot(host)
   const cache = new QueryClient()
@@ -52,7 +56,7 @@ async function mount({ inventoryUnavailable = false } = {}) {
     },
     async listCloudChatComputers() {
       if (!reachable) throw new Error("Directory unavailable")
-      return { computers: [laptop, studio] }
+      return { computers: managed ? [sandbox, laptop, studio] : daytona ? [personal, laptop, studio] : [laptop, studio] }
     },
     async getCloudChatBinding(org: string, sessionId: string) {
       expect([org, sessionId]).toEqual(["org", "ses_planning"])
@@ -62,7 +66,8 @@ async function mount({ inventoryUnavailable = false } = {}) {
       expect([org, sessionId]).toEqual(["org", "ses_planning"])
       attempts.push(selection)
       if (selection.revision !== binding.revision) throw new DenApiError(409, "binding_changed", "Selection changed")
-      binding = { ...selection, revision: "revision-" + attempts.length, label: selection.computerId ? laptop.label : null, folder: selection.computerId ? laptop.folder : null }
+      const label = [sandbox, personal, laptop, studio].find(item => item.id === selection.computerId)?.label ?? null
+      binding = { ...selection, revision: "revision-" + attempts.length, label, folder: selection.computerId ? laptop.folder : null }
       return binding
     },
   }
@@ -128,6 +133,45 @@ test("chooses an online executor and unbinds it with the current revision; offli
     { computerId: "laptop", revision: null },
     { computerId: null, revision: "revision-1" },
   ])
+})
+
+test("a chat that never chose shows the Cloud sandbox as its computer with a cloud icon, and No computer can still be chosen on purpose", async () => {
+  await using ui = await mount({ managed: true })
+  expect(ui.trigger.textContent).toBe("Cloud sandbox")
+  expect(ui.trigger.getAttribute("data-computer-selected")).toBe("managed")
+  expect(ui.trigger.querySelector("svg")?.getAttribute("class")).toContain("lucide-cloud")
+  await ui.open()
+  const row = ui.option("Cloud sandbox")
+  expect(row.getAttribute("aria-checked")).toBe("true")
+  expect(row.getAttribute("aria-disabled")).not.toBe("true")
+  expect(row.querySelector("svg.lucide-cloud")).not.toBeNull()
+  expect(row.querySelector("svg.lucide-monitor, svg.lucide-laptop")).toBeNull()
+  expect(row.textContent).toBe("Cloud sandboxOnline")
+  expect(ui.option("No computer").getAttribute("aria-checked")).toBe("false")
+  expect(ui.attempts).toEqual([])
+  await ui.click(ui.option("No computer"))
+  expect(ui.attempts).toEqual([{ computerId: null, revision: null }])
+  expect(ui.trigger.textContent).toBe("No computer")
+  expect(ui.trigger.getAttribute("data-computer-selected")).toBe("")
+  await ui.open()
+  expect(ui.option("No computer").getAttribute("aria-checked")).toBe("true")
+  expect(ui.option("Cloud sandbox").getAttribute("aria-checked")).toBe("false")
+  await ui.click(ui.option("Cloud sandbox"))
+  expect(ui.attempts.at(-1)).toEqual({ computerId: "managed", revision: "revision-1" })
+  expect(ui.trigger.textContent).toBe("Cloud sandbox")
+  await ui.open()
+  await ui.click(ui.option("Laptop"))
+  expect(ui.trigger.textContent).toBe("Laptop")
+  expect(ui.attempts.at(-1)).toEqual({ computerId: "laptop", revision: "revision-2" })
+})
+
+test("the member's Daytona workspace is available but never selected implicitly", async () => {
+  await using ui = await mount({ daytona: true })
+  expect(ui.trigger.textContent).toBe("No computer")
+  await ui.open()
+  await ui.click(ui.option("Cloud (Daytona)"))
+  expect(ui.attempts).toEqual([{ computerId: personal.id, revision: null }])
+  expect(ui.trigger.textContent).toBe(personal.label)
 })
 
 test("lists known devices without treating inventory as permission to run", async () => {

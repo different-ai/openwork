@@ -115,7 +115,7 @@ test("Den Cloud chat preserves private run history and immutable Computer select
   }
   const binding = async () => requireStatus(await second("GET", bindingPath), 200, "get binding")
   const select = async (computerId, revision) => {
-    const selected = requireStatus(await first("PUT", bindingPath, { computerId, revision }), 200, `select ${computerId}`)
+    const selected = requireStatus(await first("PUT", bindingPath, { computerId, revision, approval: "ask" }), 200, `select ${computerId}`)
     assert.equal(selected.computerId, computerId)
     assert.ok(typeof selected.revision === "string" && selected.revision !== revision, "Selection must mint a new revision")
     return selected
@@ -190,7 +190,7 @@ test("Den Cloud chat preserves private run history and immutable Computer select
   const empty = await status()
   assert.equal(empty.title, chat.title)
   assert.equal(empty.state, "idle", "A new empty Cloud chat must allow sending the first prompt")
-  assert.deepEqual(await binding(), { computerId: null, revision: null, label: null, folder: null })
+  assert.deepEqual(await binding(), { computerId: null, revision: null, label: null, folder: null, approval: "auto" })
   const { computers } = requireStatus(await second("GET", `${chats}/computers`), 200, "list computers")
   assert.deepEqual(computers.map(({ id, label, online }) => ({ id, label, online })).sort((a, b) => a.id.localeCompare(b.id)), [
     { id: "laptop", label: "Laptop", online: true }, { id: "studio", label: "Studio", online: true },
@@ -266,6 +266,31 @@ test("Den Cloud chat preserves private run history and immutable Computer select
   assert.deepEqual(await binding(), studio)
   t.diagnostic("Rejecting the one-time sandbox read disclosed neither note and left Studio selected.")
 
+  const auto = requireStatus(await first("PUT", bindingPath, { computerId: "studio", revision: studio.revision, approval: "auto" }), 200, "switch to Auto")
+  assert.deepEqual(auto, { ...studio, approval: "auto" }, "Changing the approval mode must keep the Computer selection and its revision")
+  const autoTurn = newId("msg")
+  await send(first, autoTurn, false, studio.revision)
+  assertRun(await waitForCompletedRun(autoTurn), conversation, autoTurn, studio, "completed")
+  const autoRead = await load()
+  assert.ok(!(autoRead.pendingItems ?? []).length && !autoRead.pending, "Auto must not leave an approval pending for a read in the shared folder")
+  assertRead(autoRead, autoTurn, deniedMarker, laptopMarker)
+  requireStatus(await first("PUT", bindingPath, { computerId: "studio", revision: studio.revision, approval: "wide-open" }), 400, "refuse an unknown approval mode")
+  assert.deepEqual(requireStatus(await first("PUT", bindingPath, { computerId: "studio", revision: studio.revision, approval: "ask" }), 200, "switch back to Ask"), studio)
+  t.diagnostic("In Auto, Studio read the shared note with no approval and the same selection revision; Ask before actions restored per-call approval.")
+
+  const filePath = `${bindingPath}/file`
+  assert.deepEqual(requireStatus(await first("POST", filePath, { path: "notes.txt", revision: studio.revision }), 200, "open a shared file by name"),
+    { path: notePath, content: (await second("POST", filePath, { path: notePath, revision: studio.revision })).body.content })
+  assert.ok(requireStatus(await first("POST", filePath, { path: notePath, revision: studio.revision }), 200, "open a shared file").content.includes(deniedMarker),
+    "The member must see the selected Computer's current file")
+  requireStatus(await first("POST", filePath, { path: "/etc/passwd", revision: studio.revision }), 403, "refuse a file outside the shared folder")
+  requireStatus(await first("POST", filePath, { path: "../notes.txt", revision: studio.revision }), 403, "refuse a path that leaves the shared folder")
+  requireStatus(await first("POST", filePath, { path: notePath, revision: laptop.revision }), 409, "refuse a stale selection")
+  requireStatus(await first("POST", filePath, { path: "missing.txt", revision: studio.revision }), 409, "report a missing file")
+  assert.deepEqual(await binding(), studio, "Opening files must not change the selection")
+  assert.ok(!((await load()).pendingItems ?? []).length, "Opening a file as the member must not create an approval")
+  t.diagnostic("The member opened the shared note from Studio; outside paths, a stale selection and a missing file were refused.")
+
   const revokedTurn = newId("msg")
   const revoked = await completeRead(revokedTurn, studio, "once", () => {
     assert.equal(bridge.setAllowed("studio", false), true)
@@ -281,7 +306,7 @@ test("Den Cloud chat preserves private run history and immutable Computer select
   t.diagnostic("Revoking the Studio grant while the read was pending overrode approval without falling back to Laptop.")
 
   const unbound = await select(null, studio.revision)
-  assert.deepEqual(unbound, { computerId: null, revision: unbound.revision, label: null, folder: null })
+  assert.deepEqual(unbound, { computerId: null, revision: unbound.revision, label: null, folder: null, approval: "ask" })
   const unboundTurn = newId("msg")
   const echoMarker = `unbound-${randomUUID()}`
   await send(first, unboundTurn, false, unbound.revision, `Echo exactly this marker: ${echoMarker}`)
@@ -291,7 +316,7 @@ test("Den Cloud chat preserves private run history and immutable Computer select
   assert.deepEqual(readParts(unboundMessages), [])
   const finalHistory = await history()
   assert.deepEqual(finalHistory.conversation, conversation)
-  assert.deepEqual(finalHistory.runs.map(run => run.messageId), [unboundTurn, revokedTurn, deniedTurn, studioTurn, laptopTurn])
+  assert.deepEqual(finalHistory.runs.map(run => run.messageId), [unboundTurn, revokedTurn, autoTurn, deniedTurn, studioTurn, laptopTurn])
   assert.deepEqual(finalHistory.runs[0], unboundRun)
   assert.deepEqual(finalHistory.runs.slice(-2), finished.runs)
 

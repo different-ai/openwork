@@ -21,7 +21,7 @@ const windows = process.platform === "win32"
 const pwshArgs = ["-NoProfile", "-NonInteractive", ...(windows ? ["-ExecutionPolicy", "Bypass"] : [])]
 const probe = spawnSync("pwsh", ["-NoProfile", "-Version"], { timeout })
 const pwshOptions = { skip: probe.error && "code" in probe.error && probe.error.code === "ENOENT" ? "pwsh is not on PATH" : false }
-const zipName = "node-v24.22.1-win-x64.zip"
+const zipName = "node-v24.24.0-win-x64.zip"
 const cliRequest = "/openwork-cli.tar.gz"
 const manifestRequest = "/dist/SHASUMS256.txt"
 const zipRequest = `/dist/${zipName}`
@@ -46,7 +46,7 @@ function writeShim(dir: string, name: string, unix: string, cmd: string) {
   writeFileSync(join(dir, name + (windows ? ".cmd" : "")), windows ? `@echo off\r\n${cmd}\r\n` : `#!/bin/sh\n${unix}\n`, { mode: 0o755 })
 }
 
-function fixture(t: TestContext, version = "24.22.1", layout: "siblings" | "split" = "siblings") {
+function fixture(t: TestContext, version = "24.24.0", layout: "siblings" | "split" = "siblings") {
   const dir = mkdtempSync(join(tmpdir(), "openwork installer's test-"))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const shims = join(dir, "shims")
@@ -114,7 +114,7 @@ test("Windows installer route serves the static PowerShell script", async () => 
 test("Windows installer declares its downloads and wrappers without invoking a bare openwork", () => {
   for (const expected of [
     "https://openworklabs.com/openwork-cli.tar.gz",
-    "https://nodejs.org/dist/v24.22.1",
+    "https://nodejs.org/dist/v24.24.0",
     "OPENWORK_BIN_DIR",
     "OPENWORK_INSTALL_DIR",
     "OPENWORK_CLI_TARBALL_URL",
@@ -192,7 +192,7 @@ test("Windows installer under Restricted removes the stale PowerShell wrapper an
 })
 
 test("Windows CMD wrapper keeps quoted absolute paths when bin and install have different parents", pwshOptions, async t => {
-  const files = fixture(t, "24.22.1", "split")
+  const files = fixture(t, "24.24.0", "split")
   const http = await serveFixtures(t)
   const result = await runPwsh(["-File", files.installer], { ...files.env, ...http.env })
   assert.equal(result.status, 0, result.stderr)
@@ -233,7 +233,7 @@ test("Windows CMD wrapper also makes the private Node path relative and escapes 
   const installDir = join(files.installDir, "..", "cli%test")
   const nodeDir = join(installDir, "node")
   mkdirSync(nodeDir, { recursive: true })
-  writeShim(nodeDir, "node.exe", "echo v24.22.1", "")
+  writeShim(nodeDir, "node.exe", "echo v24.24.0", "")
   const http = await serveFixtures(t)
   const result = await runPwsh(["-File", files.installer], { ...files.env, ...http.env, OPENWORK_INSTALL_DIR: installDir })
   assert.equal(result.status, 0, result.stderr)
@@ -290,7 +290,7 @@ test("Windows installer rejects a Node ZIP with the wrong checksum before downlo
 })
 
 test("Windows installer rejects prerelease Node and requires a checksum for the exact ZIP name", pwshOptions, async t => {
-  const files = fixture(t, "24.22.1-rc.1")
+  const files = fixture(t, "24.24.0-rc.1")
   const http = await serveFixtures(t, `${zipName}.other`)
   const result = await runPwsh(["-File", files.installer], { ...files.env, ...http.env })
   assert.notEqual(result.status, 0)

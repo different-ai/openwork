@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process"
-import { lstat, mkdir } from "node:fs/promises"
+import { copyFile, lstat, mkdir } from "node:fs/promises"
 import { join, resolve } from "node:path"
 import { createInterface } from "node:readline"
 import { setTimeout as delay } from "node:timers/promises"
@@ -18,6 +18,8 @@ const envNames = [
   "OPENWORK_CHAT_MODEL_URL",
   "OPENWORK_CHAT_MODEL_KEY",
   "OPENWORK_CHAT_MODEL_ID",
+  "OPENWORK_CHAT_DELEGATION_DEPTH",
+  "OPENWORK_CHAT_DELEGATION_CONCURRENCY",
 ]
 
 function localBindings(env) {
@@ -82,9 +84,11 @@ export async function startChatHost({ root, env = process.env, port = 0 }) {
   await privateDirectory(disk)
   await run(esbuild, [worker, "--bundle", "--conditions=workerd,browser", "--main-fields=module,main", "--platform=node",
     "--format=esm", "--external:cloudflare:*", `--outfile=${join(dir, "index.js")}`], { discard: true })
+  await copyFile(fileURLToPath(import.meta.resolve("quickjs-wasi/quickjs.wasm")), join(dir, "quickjs.wasm"))
   const config = join(dir, "chat.capnp")
   await writeConfig(config, renderConfig({ kind: "standalone", outbound: "127.0.0.1/32", bundle: {
     name: "openwork-local-chat", main: "index.js", compatibility_date: "2026-09-24", vars,
+    wasm_modules: { OPENWORK_CHAT_SCRIPT_VM: "quickjs.wasm" },
     durable_objects: { bindings: [{ name: "CHATS", class_name: "ChatCell" }] },
     migrations: [{ tag: "v1", new_sqlite_classes: ["ChatCell"] }],
   } }))

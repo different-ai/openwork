@@ -97,7 +97,9 @@ Results go to stdout; prompts, progress and errors go to stderr.
 
 ## Changes
 
-- `--dry-run` prints the request a command would send instead of sending it.
+- `--dry-run` normally prints the request a command would send instead of
+  sending it. `models default --dry-run` asks the server for a preview without
+  saving anything.
 - Removing a member and cancelling an invitation ask first. `--force` skips the
   question. With no one at the terminal they stop unless you pass `--force`.
 - Changing roles, removing members and managing invitations need a recent
@@ -260,6 +262,121 @@ stops, so a change never reaches more people than you asked for.
   These need shared computer grants turned on for the organization; creating,
   granting and revoking need the **Set up cloud computers** permission, and
   listing needs **View team computers**.
+
+## Workbot access and model defaults
+
+Set up your organization's Gateway providers and credentials in OpenWork first.
+These examples assume `Engineering` and `Support` already exist, `sam@example.com`
+is a member, and `primary-model` and `fallback-model` are catalog IDs. Substitute
+IDs from your own catalog.
+
+```bash
+openwork models allow primary-model --teams Engineering
+openwork models allow fallback-model --everyone
+openwork limits set 50 --per month --everyone
+openwork limits set 200 --per month --teams Engineering
+
+openwork workbot list
+openwork workbot disable --everyone
+openwork workbot enable --teams Engineering,Support
+openwork connectors access Slack --teams Engineering,Support
+```
+
+`workbot enable` and `workbot disable` require either `--everyone` or `--teams`
+with comma-separated team IDs or names. Add `--dry-run` to see the change
+without applying it. `--everyone` sets the organization baseline and leaves
+team overrides in place. Members whose team overrides disagree follow that
+baseline. These commands use the existing Workbot settings, which also govern
+Your agent, not Slack, desktop or Automations.
+`connectors access` replaces the connector's audience. For Slack replies, an
+admin must also turn on **OpenWork in Slack** for the connector, and each member
+must link their own Slack account.
+
+### Preview, save and inspect defaults
+
+`models default`, `models explain` and `models validate` require the
+`experienceModelPreferences` feature, off by default on Cloud and self-hosted.
+Turn it on for a test organization before migrating. The commands require model
+administration access and permission to see the relevant member and spending
+details. Previewing and saving a default may require a recent sign-in. Defaults
+do not enable an experience or grant access to models, connectors or agents.
+
+```bash
+openwork models default primary-model fallback-model --for workbot --everyone --dry-run
+openwork models default primary-model fallback-model --for workbot --everyone
+openwork models default fallback-model --for desktop --everyone
+openwork models default fallback-model --for slack --everyone
+openwork models default fallback-model --for agent-chat --teams Engineering --strict
+openwork models default fallback-model --for routine --everyone
+openwork models explain sam@example.com --for workbot
+openwork models validate --json
+```
+
+- `models default` takes 1 to 10 unique model IDs in preference order, `--for`
+  one experience, and exactly one of `--everyone` or `--teams` with
+  comma-separated team IDs or names. Use an exact upstream catalog ID or
+  `provider-instance-id/model-id` if the ID is ambiguous. Do not use a member's
+  Gateway alias. A single model has no fallback; `--strict` requires exactly
+  one model.
+- `--dry-run` compares the current and proposed decisions for affected members
+  without saving. In JSON, `previous` is the current decision and `decisions`
+  contains the proposed result. Inherited settings may be unverified.
+  Saving checks the result again. If an eligible member would be blocked or the
+  result cannot be verified, fix the cause and preview again. `--allow-blocked`
+  acknowledges that result and permits saving, but does not let a run bypass
+  access or spending checks. The report distinguishes off and setup states
+  from model policy failures.
+- `models explain <email-or-id>` shows the policy source, selection, skipped
+  models and reasons for one member. `models validate` checks the whole
+  organization after changes to grants, teams, credentials or limits. Use
+  `--for` to check one experience, omit it to check all five, and use `--json`
+  for scripts.
+
+### Precedence, fallback and migration
+
+Existing access checks come first. An explicit chat selection or pinned run
+model wins. Otherwise a team list replaces the organization list for that
+experience. Conflicting team lists use the organization list. If teams conflict
+and there is no organization list, selection stops until an admin resolves the
+conflict. When no rule applies, the experience uses its existing settings. Desktop defaults
+only start new chats; users can still choose another model they can use.
+
+The runtime tries only the selected list, in order, using the actual member's
+model grants, supported capabilities and credentials. Slack uses the linked
+speaker, even for a shared agent mention. Routines keep their existing run-as
+member even if they deliver to Slack. The runtime can skip a confirmed mismatch
+but stops if it cannot verify access or runs out of listed models. It never
+appends another list or retries a partially executed turn on another provider.
+A hard spending limit on the chosen model stops dispatch, with no fallback to a
+cheaper model, another provider or another payer. Gateway allowances are per
+member: within the same scope and timeframe the largest allowance wins ($200,
+not $250, above). A provider-specific scope can replace the default scope.
+If the Gateway cannot confirm spending, including for externally managed
+budgets, the preference is unverified and cannot start a turn.
+Resumes keep the original member and model and must pass current checks.
+
+There is nothing to copy or clear in the legacy settings. Migrate one experience
+at a time by previewing, saving and validating its list. To remove a list, use
+`--inherit` instead of model IDs. Removing a team list restores normal
+organization or legacy selection for that team. Removing the organization list
+leaves team lists in place. Turning the feature off restores legacy defaults
+for new, unpinned selections without deleting saved lists.
+
+```bash
+openwork models default --inherit --for agent-chat --teams Engineering --dry-run
+openwork models default --inherit --for agent-chat --teams Engineering
+```
+
+Removing a default does not revoke access. To revoke one grant, use its grant
+ID, not its model ID. Other grants still apply. Check the effect afterward:
+
+```bash
+openwork models list
+printf 'Grant ID to revoke: '
+IFS= read -r grant_id
+openwork models revoke "$grant_id"
+openwork models validate --for workbot
+```
 
 ## Agents
 
@@ -459,6 +576,7 @@ openwork config push org-config.json          # upload it for review
 openwork config deploy org-config.json        # upload, confirm, apply and wait
 ```
 
+- `diff` and `deploy` print one JSON line on stdout. Exit 0 means unchanged, 2 means changes planned or applied, and 1 means blocked or failed.
 - **Nothing is written by an upload.** Every import is a change request with a
   plan: what would be created, updated, renamed or deleted. `config diff` shows
   the plan without storing anything.

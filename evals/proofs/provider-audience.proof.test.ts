@@ -2,7 +2,7 @@ import { spec } from "@openwork/testkit";
 import { expect } from "vitest";
 import { providerAudience } from "../worlds/provider-audience.ts";
 
-const test = spec.world(providerAudience, {
+const test = spec.world((seed) => providerAudience(seed), {
   timeout: 480_000,
   resources: { surfaces: ["appWeb"], services: ["den"] },
 });
@@ -46,6 +46,33 @@ test("an owner chooses who can use a provider and a member cannot add one for ev
     evidence.recordAssertionEvidence("Mistral is personal", `${shared} team rows after saving`, shared === 0);
     expect(shared).toBe(0);
     await user.screenshot();
+  });
+  await step("the personal key replacement names the key before committing", async () => {
+    await user.click({ role: "button", label: "Manage Mistral" });
+    await user.click({ text: "Replace key" });
+    await user.see({ text: /The previous key will be removed/ }, wait);
+    await user.screenshot();
+    await user.see({ role: "button", label: "Replace key" });
+    await user.click({ role: "button", label: "Close" });
+    await user.see({ testId: "local-provider-mistral" }, wait);
+    expect(await world.shared()).toBe(0);
+  });
+  await step("a second personal account keeps the first available", async () => {
+    const manage = { role: "button", label: "Manage Mistral" } as const;
+    await user.click(manage);
+    await user.click({ text: "Manage accounts" });
+    await user.see({ text: "Mistral accounts" }, wait);
+    await user.screenshot();
+    await user.click({ role: "button", label: "Add another account" });
+    await user.type({ label: "API key" }, `synthetic-${crypto.randomUUID()}`, { sensitive: true });
+    await user.click({ role: "button", label: "Save key" });
+    await user.see({ text: /2 accounts/ }, wait);
+    await user.click(manage);
+    await user.click({ text: "Manage accounts" });
+    await user.see({ text: "Use account" }, wait);
+    expect(await world.shared()).toBe(0);
+    await user.screenshot();
+    await user.click({ role: "button", label: "Close" });
   });
   await step("team setup asks for sign-in before accepting any provider key", async () => {
     await user.click(add);

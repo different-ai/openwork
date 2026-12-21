@@ -339,7 +339,7 @@ const cloudChatSwitch = source("Cloud chats");
 
 test("Cloud chats has its own opt-in and needs the Cloud chats flag", async () => {
   const initial = sharingState();
-  const settings = { enabled: true, folders: [{ path: "/drafts", access: "read" }], sources: [{ kind: "workbot" }, { kind: "computer", id: studio.id }] } satisfies ComputerSharingState["settings"];
+  const settings = { enabled: true, folders: [], sources: [{ kind: "workbot" }, { kind: "computer", id: studio.id }] } satisfies ComputerSharingState["settings"];
   const sharing: SharingFixture = { state: { ...initial, settings }, devices: [studio] };
   const requests = await renderDevices({ enabled: true, sharing });
   await until(() => document.querySelector(source("Workbot")) !== null);
@@ -358,9 +358,18 @@ test("Cloud chats has its own opt-in and needs the Cloud chats flag", async () =
   expect(control(source("Studio Mac")).getAttribute("aria-checked")).toBe("true");
   await toggleSharing(cloudChatSwitch);
   await until(() => settled() && control(cloudChatSwitch).getAttribute("aria-checked") === "true");
+  expect(container.textContent).toContain("Cloud chats · Sandbox only");
+  const path = "/fixture/project";
+  sharing.folder = path;
+  await act(async () => buttonWithText("Share a folder").click());
+  await until(() => settled() && document.querySelector(`[title="${path}"]`) !== null);
+  await toggleSharing('button[aria-label="Stop sharing project"]');
+  await until(() => settled() && document.querySelector(`[title="${path}"]`) === null);
   await toggleSharing(cloudChatSwitch);
   await until(() => settled() && control(cloudChatSwitch).getAttribute("aria-checked") === "false");
   expect(sharingWrites(requests)).toEqual([
+    { ...settings, cloudChatScope, sources: [...settings.sources, { kind: "computer", id: CLOUD_CHAT_SOURCE_ID }] },
+    { ...settings, cloudChatScope, folders: [{ path, access: "read" }], sources: [...settings.sources, { kind: "computer", id: CLOUD_CHAT_SOURCE_ID }] },
     { ...settings, cloudChatScope, sources: [...settings.sources, { kind: "computer", id: CLOUD_CHAT_SOURCE_ID }] },
     { ...settings, cloudChatScope },
   ]);

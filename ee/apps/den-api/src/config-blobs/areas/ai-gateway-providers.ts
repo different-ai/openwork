@@ -1,11 +1,14 @@
+import { createHash, timingSafeEqual } from "node:crypto"
 import { isDeepStrictEqual } from "node:util"
 import { and, eq, inArray, isNull } from "@openwork-ee/den-db/drizzle"
 import { lockUsageOrganization } from "@openwork-ee/den-db/gateway-usage-limits"
 import { AuthUserTable, GatewayCredentialSetTable, GatewayModelGroupModelTable, GatewayModelGroupTable, GatewayProviderAccessTable, GatewayProviderCredentialTable, GatewayProviderModelTable, GatewayProviderOauthStateTable, GatewayProviderTable, MemberTable, TeamTable } from "@openwork-ee/den-db/schema"
-import { gatewayAudienceKey, isLiteLlmProviderId, isTrueFoundryProviderId } from "@openwork-ee/gateway-catalog"
+import { LITELLM_PROVIDER_ID, gatewayAudienceKey, isLiteLlmProviderId, isTrueFoundryProviderId } from "@openwork-ee/gateway-catalog"
+import { oidcUrlAllowed } from "@openwork-ee/gateway-upstreams"
 import { createDenTypeId, denTypeIdPrefixes, normalizeDenTypeId, type DenTypeId, type DenTypeIdName } from "@openwork-ee/utils/typeid"
 import { configRefSchema, configSecretSchema, type ConfigApplyStep, type ConfigFieldChange, type ConfigSpec } from "@openwork/types/den/config-blobs"
 import { GATEWAY_PROVIDER_CREDENTIAL_KINDS, GATEWAY_PROVIDER_CREDENTIAL_MODES, GATEWAY_PROVIDER_STATUSES, gatewayAwsSsoSettingsSchema, type GatewayAccessGrantWrite, type GatewayCredentialSetPatch, type GatewayModelGroupPatch } from "@openwork/types/den/gateway"
+import { microsoftApiScopeError, microsoftTenantIdSchema, oidcApiScopeError, oidcIssuerSchema } from "@openwork/types/den/inference"
 import { GATEWAY_CUSTOM_PROVIDER_ID, gatewayCustomModelSchema, gatewayCustomDiscoverySourceSchema, isGatewayCustomProviderId, type GatewayCustomProviderSettings } from "@openwork/types/den/gateway-custom-providers"
 import { z } from "zod"
 import { recheckAuditEntitlement } from "../../audit/capture.js"
@@ -16,9 +19,13 @@ import { customCatalogUrl } from "../../llm/custom-provider-discovery.js"
 import { checkCustomBaseUrl, customCatalogProvider, customProviderConfig, readCustomProviderSettings, sameCustomOrigin } from "../../llm/gateway-custom-provider.js"
 import { GatewayWriteError, gatewayCatalog, modelIdKey, resolveGatewayCatalog, trustedProviderCatalog, validateGatewaySettings, writeGatewayGrant, writeGatewayGroup, writeGatewayModels, writeGatewaySet, type GatewayProvider, type GatewayTx } from "../../llm/gateway-matrix.js"
 import { gatewayProviderSettingsSchema, patchGatewayProvider, removeGatewayAccessGrant, removeGatewayCredentialSet, removeGatewayModelGroup, removeGatewayProvider } from "../../llm/gateway-provider-writes.js"
-import { gatewayModelConfigurationError, publicProviderSettings } from "../../llm/inference-provider-config.js"
+import { buildProviderConfigSnapshot, gatewayModelConfigurationError, publicProviderSettings } from "../../llm/inference-provider-config.js"
+import { oidcIssuerSetupError } from "../../llm/inference-provider-oidc-oauth.js"
 import { revokeUpstreamCredentials } from "../../llm/inference-provider-lifecycle.js"
-import { readLiteLlmSettings } from "../../llm/litellm-settings.js"
+import { liteLlmStaticModels } from "../../llm/litellm.js"
+import { liteLlmCatalogProvider, readLiteLlmSettings } from "../../llm/litellm-settings.js"
+import { LITELLM_ENTRA_SET_NAME, createLiteLlmEntraProvider, emptyEntraSettings, updateLiteLlmEntraProvider, LITELLM_OIDC_SET_NAME, createLiteLlmOidcProvider, emptyOidcSettings, updateLiteLlmOidcProvider } from "../../llm/litellm-sync.js"
+import { getModelsDevCatalogProviders } from "../../llm/models-dev.js"
 import type { ModelsDevProvider } from "../../llm/models-dev.js"
 import { resolvePermissionsForMember } from "../../permissions/resolve.js"
 import { defineConfigArea, type ConfigApplyOp, type ConfigApplyResult, type ConfigAreaContext, type ConfigItem, type ResolvedConfigItem } from "../area.js"
@@ -50,7 +57,7 @@ function providerSpecSchema<Ref extends z.ZodType, Secret extends z.ZodType>(ref
     status: statusSchema,
     settings: gatewayProviderSettingsSchema,
     custom: z.object({ models: z.array(gatewayCustomModelSchema).min(1).max(500), discoverySource: gatewayCustomDiscoverySourceSchema.nullish() }).strict().optional(),
-    litellm: z.object({ mode: z.enum(["org", "member"]), keySource: z.enum(["personal", "issued", "entra", "oidc"]).nullable(), issueStrategy: z.enum(["per_team", "mirror"]).nullable(), mirrorFallback: z.enum(["per_team", "error"]).nullable() }).strict().optional(),
+    litellm: z.object({ mode: z.enum(["org", "member"]), keySource: z.enum(["personal", "issued", "entra", "oidc"]).nullable(), issueStrategy: z.enum(["per_team", "mirror"]).nullable(), mirrorFallback: z.enum(["per_team", "error"]).nullable(), entraScope: z.string().min(1).max(512).optional(), oidcIssuer: z.string().min(1).max(2048).optional(), oidcScope: z.string().min(1).max(1024).optional() }).strict().optional(),
     modelIds: z.array(modelIdSchema).max(500),
     pinnedModelIds: z.array(modelIdSchema).max(500),
     models: z.array(z.object({ id: idSchema, modelId: modelIdSchema, name: z.string().max(255) }).strict()).max(5000),
@@ -127,7 +134,7 @@ async function readProviders(ctx: ConfigAreaContext, ids: readonly string[] | nu
       status: provider.status,
       settings: exportSettings(provider.settings),
       ...(custom ? { custom: { models: custom.catalog, ...(custom.discoverySource ? { discoverySource: custom.discoverySource } : {}) } } : {}),
-      ...(litellm ? { litellm: { mode: litellm.mode, keySource: litellm.mode === "member" ? litellm.keySource : null, issueStrategy: litellm.mode === "member" && litellm.keySource === "issued" ? litellm.issueStrategy : null, mirrorFallback: litellm.mode === "member" && litellm.keySource === "issued" ? litellm.mirrorFallback : null } } : {}),
+      ...(litellm ? { litellm: { mode: litellm.mode, keySource: litellm.mode === "member" ? litellm.keySource : null, issueStrategy: litellm.mode === "member" && litellm.keySource === "issued" ? litellm.issueStrategy : null, mirrorFallback: litellm.mode === "member" && litellm.keySource === "issued" ? litellm.mirrorFallback : null, ...(litellm.mode === "member" && litellm.keySource === "entra" ? { entraScope: litellm.entraScope } : {}), ...(litellm.mode === "member" && litellm.keySource === "oidc" && litellm.oidcIssuer && litellm.oidcScope ? { oidcIssuer: litellm.oidcIssuer, oidcScope: litellm.oidcScope } : {}) } } : {}),
       modelIds: [...provider.model_ids],
       pinnedModelIds: [...(provider.pinned_model_ids ?? [])],
       models: ownModels.map((model) => ({ id: model.id, modelId: model.model_id, name: model.name })),
@@ -492,7 +499,7 @@ function parseResolved(item: ResolvedConfigItem): ResolvedSpec {
 
 function assertApplicable(spec: ResolvedSpec, name: string) {
   if (isTrueFoundryProviderId(spec.providerId)) throw failure(`"${name}" is a TrueFoundry provider. Its models and people's keys come from your TrueFoundry tenant, so it can't be created or changed from a config blob: add or edit it in AI Gateway, then sync.`)
-  if (isLiteLlmProviderId(spec.providerId)) throw failure(`"${name}" is a LiteLLM provider. Its models, groups and keys come from your LiteLLM proxy, so it can't be created or changed from a config blob: add or edit it in AI Gateway, then sync.`)
+  if (isLiteLlmProviderId(spec.providerId) && spec.litellm?.keySource !== "oidc" && spec.litellm?.keySource !== "entra") throw failure(`"${name}" is a LiteLLM provider that uses LiteLLM keys. Its models, groups and keys come from your LiteLLM proxy, so it can't be created or changed from a config blob: add or edit it in AI Gateway, then sync. A LiteLLM provider people sign in to with company SSO (litellm.keySource "oidc" or "entra") can be.`)
   if (isGatewayCustomProviderId(spec.providerId)) {
     if (!spec.custom) throw failure(`"${name}" is a custom provider without its model list (custom.models).`)
     if (!spec.settings.upstreamBaseUrl) throw failure(`"${name}" is a custom provider without its API address (settings.upstreamBaseUrl).`)
@@ -512,7 +519,138 @@ function customSettings(baseUrl: string, spec: ResolvedSpec, discovery: GatewayC
   return { upstreamBaseUrl: baseUrl, custom }
 }
 
+type CompanySignIn = { scope: string; set: ResolvedSet } & (
+  | { mode: "entra"; tenantId: string }
+  | { mode: "oidc"; issuer: string }
+)
+
+function requireCompanySignIn(ctx: ConfigAreaContext, spec: ResolvedSpec, name: string): CompanySignIn {
+  const { litellm, credentialSets: [set, ...others] } = spec
+  if (litellm?.mode !== "member" || !set || others.length || set.credentialMode !== "member" || !set.oauthClientId?.trim()) {
+    throw failure(`"${name}" needs one member credential set with a client ID.`, "credentialSets")
+  }
+  if (litellm.keySource === "entra") {
+    const tenant = microsoftTenantIdSchema.safeParse(set.oauthTenantId)
+    if (!tenant.success) throw failure(`"${name}" needs a Microsoft tenant ID (GUID).`, "credentialSets")
+    const scope = litellm.entraScope?.trim() ?? ""
+    const problem = microsoftApiScopeError(scope)
+    if (problem) throw failure(problem, "litellm.entraScope")
+    if (litellm.oidcIssuer || litellm.oidcScope) throw failure("Microsoft sign-in only uses entraScope.", "litellm")
+    return { mode: "entra", tenantId: tenant.data.toLowerCase(), scope, set }
+  }
+  if (!litellm.oidcIssuer || !litellm.oidcScope || litellm.entraScope || set.oauthTenantId) throw failure(`"${name}" needs an OIDC issuer and scope without a Microsoft tenant.`, "litellm")
+  const signIn: CompanySignIn = { mode: "oidc", issuer: litellm.oidcIssuer, scope: litellm.oidcScope.trim().split(/\s+/).join(" "), set }
+  if (!ctx.features.ssoModelSignIn) throw failure(`"${name}" signs people in with company SSO, which isn't turned on for this organization (Model sign-in with company SSO).`, "litellm")
+  if (!oidcIssuerSchema.safeParse(signIn.issuer).success && !(oidcUrlAllowed(signIn.issuer) && !new URL(signIn.issuer).search)) throw failure(`"${name}": enter the issuer URL of your identity provider, for example https://example.okta.com/oauth2/default.`, "litellm.oidcIssuer")
+  const scopeError = oidcApiScopeError(signIn.scope)
+  if (scopeError) throw failure(`"${name}": ${scopeError}`, "litellm.oidcScope")
+  return signIn
+}
+
+async function companySignInModels(spec: ResolvedSpec, name: string) {
+  const models = liteLlmStaticModels(spec.models.map((model) => model.modelId), await getModelsDevCatalogProviders().catch(() => []))
+  if (!models.length) throw failure(`"${name}" needs at least one LiteLLM model name. Wildcards such as openai/* are not model names.`, "models")
+  return models
+}
+
+function companySignInAudiences(spec: ResolvedSpec): GatewayAccessGrantWrite["audience"][] {
+  return spec.access.map((grant) => {
+    if (grant.audience === "team") return { type: "team", teamId: grant.team.id }
+    if (grant.audience === "member") return { type: "member", memberId: grant.member.id }
+    return { type: "organization" }
+  })
+}
+
+async function createCompanySignInProvider(ctx: ConfigAreaContext, log: ConfigStepLog, item: ResolvedConfigItem, spec: ResolvedSpec, preferredId: string | undefined): Promise<Omit<ConfigApplyResult, "steps">> {
+  const actor = actorOf(ctx)
+  const signIn = requireCompanySignIn(ctx, spec, item.name)
+  const [group, ...extra] = spec.modelGroups
+  if (!group || extra.length || group.status !== "active" || signIn.set.status !== "active" ||
+    !isDeepStrictEqual(new Set(group.models), new Set(spec.models.map(model => model.modelId))) ||
+    spec.access.some(grant => grant.modelGroup !== group.id || grant.credentialSet !== signIn.set.id)) {
+    throw failure("LiteLLM sign-in requires one active group covering all models and one active sign-in set.", "modelGroups")
+  }
+  const id = typedId("inferenceProvider", preferredId) ?? createDenTypeId("inferenceProvider")
+  const warnings: string[] = []
+  const baseUrl = spec.settings.upstreamBaseUrl
+  if (!baseUrl) throw failure(`"${item.name}" is a LiteLLM provider without its address (settings.upstreamBaseUrl).`, "settings.upstreamBaseUrl")
+  const secret = signIn.set.oauthClientSecret
+  if (secret.decision !== "value" || !signIn.set.oauthClientId) throw failure(`"${item.name}" needs the client ID and client secret of the app people sign in through.`, "credentialSets")
+  const setName = signIn.mode === "entra" ? LITELLM_ENTRA_SET_NAME : LITELLM_OIDC_SET_NAME
+  if (signIn.set.name !== setName) warnings.push(`The credential set is named "${setName}" here, not "${signIn.set.name}".`)
+  if (signIn.mode === "oidc") {
+    const issuerError = await oidcIssuerSetupError(signIn.issuer)
+    if (issuerError) throw failure(`"${item.name}": ${issuerError.message}`, "litellm.oidcIssuer")
+  }
+  const models = await companySignInModels(spec, item.name)
+  const now = new Date()
+  const provider: GatewayProvider = {
+    id, organization_id: actor.organizationId, created_by_org_membership_id: actor.memberId, provider_id: LITELLM_PROVIDER_ID, name: item.name,
+    model_ids: [], pinned_model_ids: [], provider_config: buildProviderConfigSnapshot(liteLlmCatalogProvider({ settings: {} })),
+    settings: { upstreamBaseUrl: baseUrl, litellm: signIn.mode === "entra" ? emptyEntraSettings(signIn.scope) : emptyOidcSettings(signIn.issuer, signIn.scope) },
+    credential_mode: "member", oauth_client_id: null, oauth_client_secret: null, status: spec.status, created_at: now, updated_at: now,
+  }
+  validateGatewaySettings(provider.provider_config, { upstreamBaseUrl: baseUrl })
+  await runProviderWrite(ctx, log, id, "create", async (tx, steps) => {
+    const common = { models, audiences: companySignInAudiences(spec), creatorId: actor.memberId }
+    const credentials = { clientId: signIn.set.oauthClientId ?? "", clientSecret: secret.value }
+    await txStep(steps, { action: "create", target: "provider", detail: `${item.name}: ${signIn.mode}, ${models.length} model(s)` }, () =>
+      signIn.mode === "entra"
+        ? createLiteLlmEntraProvider(tx, provider, { ...common, signIn: { ...credentials, tenantId: signIn.tenantId } })
+        : createLiteLlmOidcProvider(tx, provider, { ...common, signIn: credentials }))
+    return []
+  })
+  return { localId: id, warnings }
+}
+
+const COMPANY_SIGN_IN_FILE_FIELDS = ["name", "status", "litellm", "models", "credentialSets"]
+
+async function updateCompanySignInProvider(ctx: ConfigAreaContext, log: ConfigStepLog, op: Extract<ConfigApplyOp, { kind: "update" }>, spec: ResolvedSpec): Promise<Omit<ConfigApplyResult, "steps">> {
+  const actor = actorOf(ctx)
+  const item = op.item
+  const id = normalizeDenTypeId("inferenceProvider", op.targetId)
+  const signIn = requireCompanySignIn(ctx, spec, item.name)
+  if (!isPlainRecord(op.previous.spec.litellm) || op.previous.spec.litellm.keySource !== signIn.mode) {
+    throw failure("Create a separate provider instead of changing the LiteLLM sign-in method.", "litellm.keySource")
+  }
+  const touched = opTouched(op)
+  const elsewhere = touched.filter((change) => !COMPANY_SIGN_IN_FILE_FIELDS.some((field) => change.path === field || change.path.startsWith(`${field}.`) || change.path.startsWith(`${field}[`)))
+  if (elsewhere.length) throw failure(`"${item.name}": ${[...new Set(elsewhere.map((change) => change.path.split(/[.[]/)[0]))].join(", ")} of a LiteLLM provider can't be changed from a config file yet: change it in AI Gateway.`)
+  const issuerChanged = touches(touched, "litellm.oidcIssuer")
+  if (issuerChanged && signIn.mode === "oidc") {
+    const issuerError = await oidcIssuerSetupError(signIn.issuer)
+    if (issuerError) throw failure(`"${item.name}": ${issuerError.message}`, "litellm.oidcIssuer")
+  }
+  const models = touches(touched, "models") ? await companySignInModels(spec, item.name) : undefined
+  const secret = signIn.set.oauthClientSecret
+  const clientIdChanged = touched.some((change) => change.path.startsWith("credentialSets") && change.path.endsWith(".oauthClientId"))
+  await runProviderWrite(ctx, log, id, "update", async (tx, steps) => {
+    const provider = await lockProvider(tx, actor, id)
+    if (touches(touched, "name") || touches(touched, "status")) {
+      await txStep(steps, { action: "update", target: "provider", detail: changedFieldList(touched, ["name", "status"]) }, async () => {
+        if (spec.status === "disabled" && provider.status === "active") await tx.delete(GatewayProviderOauthStateTable).where(eq(GatewayProviderOauthStateTable.gateway_provider_id, provider.id))
+        await tx.update(GatewayProviderTable).set({ name: item.name, status: spec.status, updated_at: new Date() }).where(eq(GatewayProviderTable.id, provider.id))
+        provider.name = item.name
+        provider.status = spec.status
+      })
+    }
+    const change = {
+      ...(issuerChanged && signIn.mode === "oidc" ? { issuer: signIn.issuer } : {}),
+      ...(signIn.mode === "entra" && touched.some(({ path }) => path.endsWith(".oauthTenantId")) ? { tenantId: signIn.tenantId } : {}),
+      ...(touches(touched, signIn.mode === "entra" ? "litellm.entraScope" : "litellm.oidcScope") ? { scope: signIn.scope } : {}),
+      ...(clientIdChanged && signIn.set.oauthClientId ? { clientId: signIn.set.oauthClientId } : {}),
+      ...(secret.decision === "value" ? { clientSecret: secret.value } : {}),
+      ...(models ? { models } : {}),
+    }
+    if (Object.keys(change).length === 0) return []
+    const fields = Object.keys(change).map((key) => (key === "clientSecret" ? "client secret" : key === "clientId" ? "client ID" : key))
+    return txStep(steps, { action: "update", target: "sign-in", detail: fields.join(", ") }, async () => (await (signIn.mode === "entra" ? updateLiteLlmEntraProvider : updateLiteLlmOidcProvider)(tx, provider, change)).revoked)
+  })
+  return { localId: id, warnings: [] }
+}
+
 async function createProvider(ctx: ConfigAreaContext, log: ConfigStepLog, item: ResolvedConfigItem, spec: ResolvedSpec, preferredId: string | undefined): Promise<Omit<ConfigApplyResult, "steps">> {
+  if (isLiteLlmProviderId(spec.providerId)) return createCompanySignInProvider(ctx, log, item, spec, preferredId)
   const actor = actorOf(ctx)
   const id = typedId("inferenceProvider", preferredId) ?? createDenTypeId("inferenceProvider")
   const warnings: string[] = []
@@ -553,6 +691,7 @@ async function createProvider(ctx: ConfigAreaContext, log: ConfigStepLog, item: 
 }
 
 async function updateProvider(ctx: ConfigAreaContext, log: ConfigStepLog, op: Extract<ConfigApplyOp, { kind: "update" }>, spec: ResolvedSpec): Promise<Omit<ConfigApplyResult, "steps">> {
+  if (isLiteLlmProviderId(spec.providerId)) return updateCompanySignInProvider(ctx, log, op, spec)
   const actor = actorOf(ctx)
   const item = op.item
   const id = normalizeDenTypeId("inferenceProvider", op.targetId)
@@ -785,6 +924,20 @@ export const aiGatewayProvidersArea = defineConfigArea({
   },
   exportItems,
   readItems: readProviders,
+  async secretInPlace(ctx, target, field, value) {
+    const match = /^credentialSets\[(?:id=)?(.+)\]\.oauthClientSecret$/.exec(field)
+    const providerId = typedId("inferenceProvider", target.id)
+    if (!match || !providerId) return false
+    const labels = childLabels(target.spec.credentialSets)
+    const setIds = [...labels].filter(([id, label]) => label === match[1] || id === match[1]).map(([id]) => id)
+    const setId = setIds.length === 1 ? typedId("gatewayCredentialSet", setIds[0]) : null
+    if (!setId) return false
+    const [set] = await ctx.db.select({ secret: GatewayCredentialSetTable.oauth_client_secret }).from(GatewayCredentialSetTable)
+      .where(and(eq(GatewayCredentialSetTable.id, setId), eq(GatewayCredentialSetTable.gateway_provider_id, providerId)))
+    if (!set?.secret) return false
+    const digest = (text: string) => new Uint8Array(createHash("sha256").update(text, "utf8").digest())
+    return timingSafeEqual(digest(set.secret), digest(value))
+  },
   async apply(ctx, op) {
     return applyWithSteps(async (log) => {
       const unavailable = gatewayManagementUnavailable()

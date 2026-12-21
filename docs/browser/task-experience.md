@@ -90,16 +90,13 @@ task loads; only explicit address-bar, Back, Forward or Reload actions enable
 manual navigation. Webpage mouse and keyboard input do not enable navigation.
 Browser access is not task authorization for unrelated or consequential work,
 and nothing expands the organization's managed policy.
-The existing async `checkPolicy`
-boundary checks task access, DOM actions, site-tool discovery and invocation.
-There is no renderer-managed website grant or parallel policy cache. `execution.browserOrigins` matches exact scheme, host and port
-and intersects across policies; it does not union host patterns or wildcards.
+The browser checks task access against Agent website rules verified by the
+local server. The renderer cannot grant website access.
 
 The browser session's request-policy hook in `browser-panel.mjs` remains the
 only `onBeforeRequest` listener. It checks all network requests, including redirects,
-frames, subresources, scripted requests and uploads. `blockBrowserUploads`
-remains authoritative, and a denied request
-never falls back to an external browser.
+frames, subresources, scripted requests and uploads. A denied request never
+falls back to an external browser. File uploads have a separate consent check.
 
 The same request listener holds task-controlled main-frame requests, including
 cross-origin redirects, until managed policy permits dispatch. It checks

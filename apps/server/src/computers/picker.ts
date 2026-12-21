@@ -144,7 +144,7 @@ export function defaultComputerPicker(config: ServerConfig) {
     if (!config.workspaces.some(workspace => resolve(workspace.path) === resolve(directory))) return false;
     try {
       if (!(await policy.localSandboxAccess()).enabled) return false;
-      await checkSandboxPlatform();
+      await checkSandboxPlatform("local");
       return true;
     } catch { return false; }
   }

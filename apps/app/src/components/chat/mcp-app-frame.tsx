@@ -197,11 +197,19 @@ export function hasPreservedMcpAppResult(part: DynamicToolUIPart): boolean {
 
 export function inlineMcpAppLaunch(part: DynamicToolUIPart) {
   const result = preservedResult(part)
-  return result?.isError ? null : gatewayMcpAppLaunch(result?._meta)
+  return part.state !== "output-available" || result?.isError ? null : gatewayMcpAppLaunch(result?._meta)
+}
+
+export function cloudArtifactReference(part: DynamicToolUIPart) {
+  if (preservedResult(part)?._meta?.["openwork/cloudArtifact"] !== true) return null
+  const launch = inlineMcpAppLaunch(part)
+  if (!launch || launch.toolName !== "open_app" || !isRecord(launch.arguments.input)) return null
+  const app = parseMcpAppResourceUri(launch.resourceUri)
+  return app && launch.connectionId === app.appId ? app : null
 }
 
 export function builtMcpAppId(part: DynamicToolUIPart): string | null {
-  const launch = gatewayMcpAppLaunch(preservedResult(part)?._meta)
+  const launch = inlineMcpAppLaunch(part)
   const app = launch ? parseMcpAppResourceUri(launch.resourceUri) : null
   return app && launch?.connectionId === app.appId && launch.toolName === "open_app" ? app.appId : null
 }
@@ -962,6 +970,8 @@ export function isNativeConnectionAppLaunch(part: DynamicToolUIPart): boolean {
 
 export function McpAppFrame({ part, origin, onReady }: { part: DynamicToolUIPart; origin?: McpAppOrigin; onReady?: () => void }) {
   const result = preservedResult(part)
+  const launch = gatewayMcpAppLaunch(result?._meta)
+  if (launch && parseMcpAppResourceUri(launch.resourceUri) && (result?.isError || part.state !== "output-available")) return null
   if (isRetiredFirstPartyConfirmation(part.toolName, result)) return null
   if (isNativeConnectionAppLaunch(part)) return null
   return <EmbeddedMcpAppFrame part={part} origin={origin} onReady={onReady} />
@@ -1100,7 +1110,7 @@ function EmbeddedMcpAppFrame({ part, origin: surfaceOrigin, onReady }: { part: D
             if (sameMcpAppDocument(cached, target.app)) return target
             return new Promise<never>(() => undefined)
           })
-        }, credentialRevision)
+        }, credentialRevision, origin.sessionId === null ? Promise.resolve(null) : undefined)
     return () => {
       cancelled = true
       cancelDiscovery()

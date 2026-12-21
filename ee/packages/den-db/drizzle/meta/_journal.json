@@ -1800,6 +1800,20 @@
       "when": 1797289224818,
       "tag": "0257_connector_access_requests",
       "breakpoints": true
+    },
+    {
+      "idx": 258,
+      "version": "5",
+      "when": 1797380659231,
+      "tag": "0258_cloud_connector_write_receipt",
+      "breakpoints": true
+    },
+    {
+      "idx": 259,
+      "version": "5",
+      "when": 1797887021028,
+      "tag": "0259_automation_owner_calendar",
+      "breakpoints": true
     }
   ]
 }

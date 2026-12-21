@@ -1,4 +1,5 @@
 import { computerSandboxScopeSchema } from "@openwork/types/den/computers";
+import { LOCAL_SANDBOX_ID } from "@openwork/types/computer-picker";
 import { z } from "zod";
 import { computersSandboxConflict, localComputerTools, routedComputerTool } from "../computers/tool-names.js";
 import { computerApprovalUnavailable } from "../computers/messages.js";
@@ -79,7 +80,8 @@ export function computerRouting(context: SandboxPluginContext, dependencies: Com
       const binding = await dependencies.binding(await root(sessionID));
       if (binding?.shares) {
         const folders = binding.shares.folders.map(path => `${path} (${binding.shares?.writableFolders?.includes(path) ? "can edit" : "read-only"})`).join(", ");
-        return `This chat runs on ${binding.label}, inside its sandbox. Your file and shell tools work there in ${folders}. Other folders on that computer are not reachable, and the sandbox has no internet access. Use absolute paths on that computer.`;
+        const network = binding.id === LOCAL_SANDBOX_ID ? "The guest has outbound internet access." : "The sandbox has no internet access.";
+        return `This chat runs on ${binding.label}, inside its sandbox. Your file and shell tools work there in ${folders}. Other folders on that computer are not reachable. ${network} Use absolute paths on that computer.`;
       }
       return binding ? `This chat runs on ${binding.label}. Your file and shell tools work there, in ${binding.folder}. Use absolute paths on that computer; this machine's files are not there.` : null;
     },

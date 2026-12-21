@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
 import { startComputerBridge } from './bridge.mjs'
 
@@ -16,6 +17,62 @@ test('rejects an overridden runtime database before opening a listener', async (
   } finally {
     if (previous === undefined) delete process.env.OPENWORK_RUNTIME_DB
     else process.env.OPENWORK_RUNTIME_DB = previous
+  }
+})
+
+test('local bridge returns shell status and replays new and legacy receipts without rerunning', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'openwork-bridge-receipts-'))
+  let runs = 0
+  const open = () => startComputerBridge({ root, owner, token }, {
+    verifyImage: async () => {},
+    createSandbox: () => ({
+      async run(call) {
+        runs++
+        const failed = call.tool === 'shell' && call.input.command === 'exit 7'
+        return {
+          content: [{ type: 'text', text: failed ? 'partial output' : 'ok' }],
+          metadata: { sandbox: true, truncated: failed, ...(call.tool === 'shell' ? { exitCode: failed ? 7 : 0 } : {}) },
+        }
+      },
+      async close() {},
+    }),
+  })
+  let bridge
+  const request = async (callId, call) => {
+    const response = await fetch(`${bridge.url}/execute`, {
+      method: 'POST', signal: AbortSignal.timeout(5_000),
+      headers: { authorization: `Bearer ${token}`, 'x-openwork-chat-owner': owner, 'content-type': 'application/json' },
+      body: JSON.stringify({ sessionId: 'ses_test', callId, computerId: 'laptop', revision: 'rev_laptop', call }),
+    })
+    const body = await response.json()
+    assert.equal(response.status, 200, JSON.stringify(body))
+    return body
+  }
+  const shell = command => ({ tool: 'shell', input: { cwd: '/shared', command } })
+  const zero = { output: 'ok', truncated: false, exitCode: 0 }
+  const nonzero = { output: 'Exited with code 7.\npartial output', truncated: true, exitCode: 7 }
+  const textOnly = { output: 'ok', truncated: false }
+  try {
+    bridge = await open()
+    assert.deepEqual(await request('zero', shell('true')), zero)
+    assert.deepEqual(await request('nonzero', shell('exit 7')), nonzero)
+    assert.deepEqual(await request('read', { tool: 'read', input: { path: '/shared/notes.txt' } }), textOnly)
+    await bridge.close()
+
+    // Older bridge releases stored successful shell replies without exitCode.
+    const db = new DatabaseSync(join(root, 'computer-bridge-state', 'receipts.sqlite'))
+    try {
+      assert.equal(db.prepare("UPDATE calls SET receipt = json_remove(receipt, '$.body.exitCode') WHERE json_extract(receipt, '$.body.exitCode') = 0").run().changes, 1)
+    } finally {
+      db.close()
+    }
+    bridge = await open()
+    assert.deepEqual(await request('zero', shell('true')), textOnly)
+    assert.deepEqual(await request('nonzero', shell('exit 7')), nonzero)
+    assert.equal(runs, 3)
+  } finally {
+    await bridge?.close()
+    await rm(root, { recursive: true, force: true })
   }
 })
 

@@ -199,7 +199,14 @@ test("private-value commands are allowed or blocked by command, and a blocked co
 
 const terminalBlock = { action: "private_value_terminal", resource: "*", effect: "deny", source: AGENT_PERMISSION_EVERYONE } as const
 
-test("private-value programs stay out of the agent's own terminal until an administrator lets them in", () => {
+test("input-only clients get no inferred terminal rule and retain explicit team and action restrictions", () => {
+  const current = { ...everything, privateValues: true, privateInputOnly: true }
+  const rules = rulesFor({ commands: { block: ["deploy *"] }, privateValuePaste: { decision: "deny" } })
+  assert.deepEqual(agentPermissionRulesForClient(rules, current), rules)
+  assert.deepEqual(agentPermissionRulesForClient([...rules, terminalBlock], current), [...rules, terminalBlock])
+})
+
+test("older clients retain their default unless an administrator changes it", () => {
   const terminal = agentPermissionDefinition("privateValueTerminal")
   assert.equal(terminal.control, "toggle")
   assert.equal(agentPermissionDefaultDecision("privateValueTerminal"), "deny")

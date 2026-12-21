@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, mock, test } from "bun:test";
+import { afterAll, beforeAll, expect, jest, mock, test } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { act, useState } from "react";
 
@@ -93,7 +93,7 @@ test.each(["list", "feed"])("%s shows a failed chat until the next run", async (
   }
 });
 
-test.each(layouts)("$layout ($os) keeps disclosure trailing and independent from opening the row", async ({ layout, os, width }) => {
+test.each(layouts)("$layout ($os) keeps the side-chat count accessible and expansion independent of navigation", async ({ layout, os, width }) => {
   const { createRoot } = await import("react-dom/client");
   const { SessionMenuItem } = await import("../src/react-app/domains/session/sidebar/app-sidebar");
   const { SidebarContext } = await import("../src/react-app/domains/session/sidebar/app-sidebar-provider");
@@ -131,22 +131,9 @@ test.each(layouts)("$layout ($os) keeps disclosure trailing and independent from
     expect(button.parentElement).toBe(row.parentElement);
     expect(button.parentElement?.classList.contains("relative")).toBe(true);
     expect(button.parentElement?.style.getPropertyValue("--session-metadata-width")).toBe(width);
-    expect(button.classList.contains("absolute")).toBe(true);
-    expect(button.classList.contains(layout === "list"
-      ? "end-[calc(var(--session-metadata-width)+0.625rem+0.5rem)]" : "end-3")).toBe(true);
-    expect(button.className.split(" ")).toEqual(expect.arrayContaining(layout === "list"
-      ? ["top-1/2", "h-5", "-translate-y-1/2", "-translate-x-px", "rtl:translate-x-px"]
-      : ["top-1.5", "h-[18px]"]));
-    expect(button.className.split(" ")).toEqual(expect.arrayContaining([
-      "transition-colors", "duration-150", "ease-out", "motion-reduce:transition-none",
-    ]));
-    const spacer = row.querySelector('span.w-9.shrink-0[aria-hidden="true"]');
-    expect(spacer).not.toBeNull();
-    if (layout === "feed") {
-      expect(spacer?.parentElement?.classList.contains("gap-2")).toBe(true);
-      expect(spacer?.parentElement?.nextElementSibling?.hasAttribute("data-session-feed-subtitle")).toBe(true);
-    }
-    expect(button.firstElementChild?.textContent).toBe("2");
+    expect(button.textContent).toBe("");
+    expect(row.querySelector("[data-session-title-slot]")?.textContent).toBe(session.title);
+    expect(Boolean(row.querySelector("[data-session-feed-subtitle]"))).toBe(layout === "feed");
     expect(button.lastElementChild?.matches("svg.lucide-chevron-right[aria-hidden=true]")).toBe(true);
     expect(button.lastElementChild?.classList.contains("rtl:rotate-180")).toBe(true);
     expect(button.getAttribute("aria-expanded")).toBe("false");
@@ -215,6 +202,47 @@ test.each(layouts)("$layout ($os) preserves the baseline row with parentSideChat
       expect(titleLine?.className).toBe("flex h-[18px] min-w-0 items-center leading-[18px]");
       expect(slot?.parentElement?.hasAttribute("data-session-feed-subtitle")).toBe(true);
     }
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
+test.each(["macos", "windows"] as const)("Recent chats (%s) keeps activity and disclosure while shortcuts cover the actions", async os => {
+  const { createRoot } = await import("react-dom/client");
+  const { SessionMenuItem } = await import("../src/react-app/domains/session/sidebar/app-sidebar");
+  const { SidebarContext } = await import("../src/react-app/domains/session/sidebar/app-sidebar-provider");
+  const { createDefaultPlatform, PlatformProvider } = await import("../src/react-app/kernel/platform");
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const platform = createDefaultPlatform();
+  const render = (held: boolean) => act(async () => root.render(
+    <PlatformProvider value={platform}>
+      <SidebarContext.Provider value={{
+        ...createSidebarContext(os), projects: true, parentSideChats: true, showSessionActions: true,
+        onArchiveSession: noop, sessionStatusById: { [session.id]: "thinking" },
+        sessionNumberShortcutByTarget: held ? new Map([[sessionNumberShortcutTargetKey(workspaceId, session.id), 2]]) : new Map(),
+        sideChatDisclosure: { childrenOf: () => children, isExpanded: () => false, toggle: noop, openPanes: new Map(), onOpen: noop, onOpenAsMain: noop },
+      }}>
+        <ul><SessionMenuItem session={session} workspaceId={workspaceId} workspaceName="Fixture" feedRow={{ subtitle: "" }} /></ul>
+      </SidebarContext.Provider>
+    </PlatformProvider>,
+  ));
+  try {
+    await render(false);
+    const controls = () => ["session-loading-indicator", "parent-side-chats-toggle", "session-row-archive", "session-row-menu"]
+      .map(name => container.querySelector(`[data-${name}]`));
+    const original = controls();
+    expect(original.every(Boolean)).toBe(true);
+    await render(true);
+    const badge = container.querySelector("[data-session-shortcut-badge]");
+    expect(badge?.textContent).toBe(os === "macos" ? "⌘2" : "Ctrl+2");
+    expect(badge?.closest("[data-session-tab-id]")).toBeNull();
+    expect(controls().every((el, i) => el === original[i])).toBe(true);
+    await render(false);
+    expect(container.querySelector("[data-session-shortcut-badge]")).toBeNull();
+    expect(controls().every((el, i) => el === original[i])).toBe(true);
   } finally {
     await act(async () => root.unmount());
     container.remove();
@@ -290,7 +318,8 @@ test.each([
     expect(row.firstElementChild).toBe(busySlot);
     expect(busySlot.className.split(" ")).toEqual(expect.arrayContaining(["size-4", "shrink-0"]));
     expect(badge.textContent).toBe(shortcut);
-    expect(button.firstElementChild?.textContent).toBe("1");
+    expect(button.textContent).toBe("");
+    expect(button.getAttribute("aria-label")).toBe("Show 1 side chat");
     expect(button.parentElement).toBe(row.parentElement);
     expect(button.getAttribute("aria-expanded")).toBe("false");
     expect(leafItem.outerHTML).toBe(leafBaseline);
@@ -310,6 +339,116 @@ test.each([
     expect(parentItem.nextElementSibling).toBe(leafItem);
   } finally {
     await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
+test("sidebar intent waits for dwell, skips scrolling and selection, and hands a single pressed read to the click", async () => {
+  const { createRoot } = await import("react-dom/client");
+  const { SessionMenuItem } = await import("../src/react-app/domains/session/sidebar/app-sidebar");
+  const { SidebarContext } = await import("../src/react-app/domains/session/sidebar/app-sidebar-provider");
+  const { createSessionPrefetchIntent } = await import("../src/react-app/domains/session/surface/session-history");
+  const { createDefaultPlatform, PlatformProvider } = await import("../src/react-app/kernel/platform");
+  const cancel = mock(noop);
+  const request = mock(() => cancel);
+  const open = mock(noop);
+  const scope = createSessionPrefetchIntent();
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const context = { ...createSidebarContext("macos", open), prefetchIntent: scope, onPrefetchSession: request };
+  jest.useFakeTimers();
+  try {
+    await act(async () => root.render(
+      <PlatformProvider value={createDefaultPlatform()}>
+        <SidebarContext.Provider value={context}>
+          <ul onScrollCapture={scope.scroll}>
+            <SessionMenuItem session={session} workspaceId={workspaceId} workspaceName="Fixture" />
+          </ul>
+        </SidebarContext.Provider>
+      </PlatformProvider>
+    ));
+    const row = container.querySelector<HTMLButtonElement>("button[data-session-tab-id]");
+    if (!row) throw new Error("Missing sidebar row");
+    const fire = (type: string, init: PointerEventInit = {}) => {
+      row.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerType: "mouse", isPrimary: true, button: 0, ...init }));
+    };
+    const pointer = (type: string, init?: PointerEventInit) => act(async () => { fire(type, init); });
+    const advance = (ms: number) => act(async () => { jest.advanceTimersByTime(ms); });
+    await pointer("pointerover");
+    await advance(64);
+    expect(request).not.toHaveBeenCalled();
+    await advance(1);
+    expect(request).toHaveBeenCalledTimes(1);
+    await pointer("pointerdown");
+    expect(request).toHaveBeenCalledTimes(1);
+    await pointer("pointercancel");
+    expect(cancel).toHaveBeenCalledTimes(1);
+    await pointer("pointerout");
+    for (const init of [{ shiftKey: true }, { metaKey: true }, { ctrlKey: true }, { altKey: true }, { button: 2 }, { isPrimary: false }, { pointerType: "touch" }]) {
+      await pointer("pointerdown", init);
+    }
+    await pointer("pointerover", { buttons: 1 });
+    await advance(100);
+    await pointer("pointerout");
+    expect(request).toHaveBeenCalledTimes(1);
+
+    const scroll = () => act(async () => { container.querySelector("ul")?.dispatchEvent(new Event("scroll")); });
+    for (let i = 0; i < 4; i++) {
+      await pointer("pointerover");
+      await scroll();
+      await advance(50);
+      await pointer("pointerout");
+    }
+    await advance(200);
+    expect(request).toHaveBeenCalledTimes(1);
+
+    await scroll();
+    await act(async () => { fire("pointerover"); fire("pointerdown"); });
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(cancel).toHaveBeenCalledTimes(1);
+    await act(async () => row.click());
+    await pointer("pointerout");
+    await advance(250);
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(open).toHaveBeenCalledWith(workspaceId, session.id);
+    expect(cancel).toHaveBeenCalledTimes(1);
+
+    const matches = row.matches.bind(row);
+    row.matches = (selector) => selector === ":focus-visible" || matches(selector);
+    await act(async () => row.focus());
+    await advance(64);
+    expect(request).toHaveBeenCalledTimes(2);
+    await advance(1);
+    expect(request).toHaveBeenCalledTimes(3);
+    await act(async () => row.blur());
+    expect(cancel).toHaveBeenCalledTimes(2);
+
+    await scroll();
+    await pointer("pointerover");
+    for (let i = 0; i < 4; i++) {
+      await advance(80);
+      await scroll();
+    }
+    await advance(99);
+    expect(request).toHaveBeenCalledTimes(3);
+    await advance(1);
+    expect(request).toHaveBeenCalledTimes(4);
+    await scroll();
+    expect(cancel).toHaveBeenCalledTimes(3);
+    await advance(450);
+    expect(request).toHaveBeenCalledTimes(4);
+    await pointer("pointerout");
+
+    await scroll();
+    await act(async () => row.focus());
+    await advance(100);
+    expect(request).toHaveBeenCalledTimes(5);
+    await act(async () => row.blur());
+    expect(cancel).toHaveBeenCalledTimes(4);
+  } finally {
+    await act(async () => root.unmount());
+    jest.useRealTimers();
     container.remove();
   }
 });

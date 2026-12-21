@@ -25,6 +25,7 @@ import { getInitialActiveOrganizationIdForUser } from "./active-organization.js"
 import { db } from "./db.js";
 import { resolveOrganizationMemberAuthority } from "./organization-team-roles.js";
 import { env } from "./env.js";
+import { configRegistrationActor, isDeploymentPrincipalEmail } from "./deployment-principal.js";
 import { isPersonalAgentClient, personalAgentSignInScopes } from "./poppy/sign-in-policy.js";
 import { appLogger } from "./observability/logger.js";
 import {
@@ -124,13 +125,14 @@ import {
   findNonSsoSignInBlock,
   carrySessionSsoProofs,
   findSsoAccessBlock,
+  providerOrganization,
   recordDeviceSessionSsoAuthentication,
   recordSessionSsoAuthentication,
   SSO_REQUIRED_MESSAGE,
 } from "./organization-sso-access.js";
 import { normalizeLoginEmail } from "./auth-login-options.js";
-import { getAuthBodyEmail, getSingleOrgEmailSignupPolicyViolation } from "./single-org-signup-policy.js";
-import { authorizeInitialAdminBootstrapSignup, readInitialAdminBootstrapGrantFromBody } from "./initial-admin-bootstrap.js";
+import { getAuthBodyEmail, getSingleOrgEmailSignupPolicyViolation, resolveUserCreationSignupPolicyViolation } from "./single-org-signup-policy.js";
+import { authorizeInitialAdminBootstrapSignup, isFirstOwnerWithoutSetupCode, readInitialAdminBootstrapGrantFromBody } from "./initial-admin-bootstrap.js";
 import { createDenTypeId, normalizeDenTypeId } from "@openwork-ee/utils/typeid";
 import * as schema from "@openwork-ee/den-db/schema";
 import { apiKey } from "@better-auth/api-key";
@@ -138,7 +140,7 @@ import { extendOAuthProvider, oauthProvider } from "@better-auth/oauth-provider"
 import { scim } from "@better-auth/scim";
 import { sso } from "@better-auth/sso";
 import { betterAuth } from "better-auth";
-import { APIError, createAuthMiddleware, getOAuthState } from "better-auth/api";
+import { APIError, createAuthMiddleware, getOAuthState, getSessionFromCtx } from "better-auth/api";
 import { correlateSocialCallbackAttempt, setAuthAttemptReason } from "./routes/auth/attempt-outcome.js";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { deleteSessionCookie } from "better-auth/cookies";
@@ -528,8 +530,8 @@ function readRequestQueryParam(request: Request | undefined, propertyName: strin
   return value || null;
 }
 
-async function hasPendingInvitationForEmail(input: { invitationIdOrToken: string | null; email: string | null }) {
-  if (!input.invitationIdOrToken || !input.email) {
+async function hasPendingInvitationForEmail(input: { inviteToken: string | null; email: string | null }) {
+  if (!input.inviteToken || !input.email) {
     return false;
   }
 
@@ -537,10 +539,24 @@ async function hasPendingInvitationForEmail(input: { invitationIdOrToken: string
     .select({ inviteToken: schema.InvitationTable.inviteToken })
     .from(schema.InvitationTable)
     .where(and(
-      sql`(${schema.InvitationTable.id} = ${input.invitationIdOrToken} or ${schema.InvitationTable.inviteToken} = ${input.invitationIdOrToken})`,
+      eq(schema.InvitationTable.inviteToken, input.inviteToken),
       eq(schema.InvitationTable.status, "pending"),
       gt(schema.InvitationTable.expiresAt, new Date()),
       sql`lower(${schema.InvitationTable.email}) = ${input.email.trim().toLowerCase()}`,
+    ))
+    .limit(1);
+
+  return Boolean(invitation);
+}
+
+async function hasAnyPendingInvitationForEmail(email: string) {
+  const [invitation] = await db.$primary
+    .select({ id: schema.InvitationTable.id })
+    .from(schema.InvitationTable)
+    .where(and(
+      eq(schema.InvitationTable.status, "pending"),
+      gt(schema.InvitationTable.expiresAt, new Date()),
+      sql`lower(${schema.InvitationTable.email}) = ${email}`,
     ))
     .limit(1);
 
@@ -675,6 +691,17 @@ async function resolveBetterAuthActor(input: { organizationId: string; userId: s
 
 async function resolveBetterAuthActorPermissions(input: { organizationId: string; userId: string }) {
   return (await resolveBetterAuthActor(input))?.permissions ?? null;
+}
+
+const RAW_INVITATION_READ_PATHS = new Set(["/organization/list-invitations", "/organization/get-full-organization"]);
+
+async function withoutInvitationsForNonManagers(returned: unknown, userId: string | undefined) {
+  const invitations = isRecord(returned) ? returned.invitations : returned;
+  const organizationId = Array.isArray(invitations) ? readStringProperty(invitations[0], "organizationId") : null;
+  if (!organizationId) return null;
+  const permissions = userId ? await resolveBetterAuthActorPermissions({ organizationId, userId }) : null;
+  if (permissions?.has("invitations.manage")) return null;
+  return isRecord(returned) ? { ...returned, invitations: [] } : [];
 }
 
 async function assertBetterAuthActorMayInvite(input: {
@@ -897,6 +924,7 @@ export const auth = betterAuth({
       create: {
         before: async (user, context) => {
           const email = normalizeLoginEmail(user.email);
+          if (isDeploymentPrincipalEmail(email)) throw new APIError("FORBIDDEN");
           const ssoProviderId = readStringProperty(context?.params, "providerId");
           if (ssoProviderId && await isScimDeprovisionedEmailForSsoProvider({ ssoProviderId, email })) {
             throw new APIError("FORBIDDEN", { message: SCIM_DEPROVISIONED_SIGN_IN_MESSAGE });
@@ -904,6 +932,19 @@ export const auth = betterAuth({
           const passwordSignup = context?.path === "/sign-up/email";
           const verifiedByBootstrap = passwordSignup
             && Boolean(await authorizeInitialAdminBootstrapSignup({ body: context.body, email }));
+          const emailVerified = !passwordSignup && user.emailVerified === true;
+          const violation = await resolveUserCreationSignupPolicyViolation({
+            path: context?.path,
+            email,
+            hasBootstrapGrant: verifiedByBootstrap,
+            hasInvitation: async () => (emailVerified && await hasAnyPendingInvitationForEmail(email))
+              || await hasPendingInvitationForEmail({ inviteToken: readSignUpInvite(context), email }),
+            isFirstOwner: async () => emailVerified && await isFirstOwnerWithoutSetupCode(email),
+          });
+          if (violation) {
+            setAuthAttemptReason(violation.error);
+            throw new APIError("FORBIDDEN", { code: violation.error, message: violation.message });
+          }
           return {
             data: {
               ...user,
@@ -915,6 +956,7 @@ export const auth = betterAuth({
       },
       update: {
         before: async (user, context) => {
+          if (isDeploymentPrincipalEmail(user.email)) throw new APIError("FORBIDDEN");
           if (typeof user.email === "string" && context?.path === "/scim/v2/Users/:userId") {
             const userId = readStringProperty(context.params, "userId");
             const allowed = userId !== null && await scimEmailChangeAllowed({
@@ -1030,17 +1072,27 @@ export const auth = betterAuth({
       create: {
         before: async (session, context) => {
           const userId = normalizeDenTypeId("user", session.userId);
+          if (env.orgMode === "single_org" && configRegistrationActor.getStore() !== userId) {
+            const [identity] = await db.$primary.select({ email: schema.AuthUserTable.email })
+              .from(schema.AuthUserTable).where(eq(schema.AuthUserTable.id, userId)).limit(1);
+            if (isDeploymentPrincipalEmail(identity?.email)) throw new APIError("FORBIDDEN");
+          }
           const deviceCode = context?.path === "/device/token" ? readStringProperty(context.body, "device_code") : null;
           const desktopDevice = context?.path === "/device/token" && readStringProperty(context.body, "client_id") === DEN_DESKTOP_DEVICE_CLIENT_ID;
           const deviceApproval = desktopDevice
             ? requireDesktopDeviceClaim(userId)
             : deviceCode ? await takeDeviceSessionOrganization({ deviceCode, userId }) : null;
-          const activeOrganizationId = deviceApproval?.organizationId ?? await getInitialActiveOrganizationIdForUser(userId);
+          const ssoProviderId = context && SSO_SESSION_PATHS.has(context.path) ? readStringProperty(context.params, "providerId") : null;
+          const invitationProof = {
+            inviteToken: readSignUpInvite(context),
+            ssoOrganizationId: ssoProviderId ? (await providerOrganization(ssoProviderId))?.organizationId ?? null : null,
+          };
+          const activeOrganizationId = deviceApproval?.organizationId ?? await getInitialActiveOrganizationIdForUser(userId, invitationProof);
           if (deviceApproval && !desktopDevice && typeof session.token === "string") {
             deviceApprovedSessionOrganizations.set(session.token, deviceApproval);
           }
           try {
-            await reconcilePendingInvitationsForUser(userId);
+            await reconcilePendingInvitationsForUser(userId, invitationProof);
           } catch (error) {
             logger.error("invitation reconcile failed", { user_id: userId, error });
           }
@@ -1339,7 +1391,7 @@ export const auth = betterAuth({
       const email = getAuthBodyEmail(ctx.body);
       if (ctx.path === "/sign-up/email") {
         const invitationAllowsSignup = await hasPendingInvitationForEmail({
-          invitationIdOrToken: readSignUpInvite(ctx),
+          inviteToken: readSignUpInvite(ctx),
           email,
         });
         const bootstrapGrant = readInitialAdminBootstrapGrantFromBody(ctx.body);
@@ -1379,6 +1431,11 @@ export const auth = betterAuth({
         } catch (error) {
           auditHookLogger.warn("better-auth audit attribution after the endpoint failed", { auth_path: ctx.path, error_name: error instanceof Error ? error.name : typeof error });
         }
+      }
+
+      if (RAW_INVITATION_READ_PATHS.has(ctx.path)) {
+        const filtered = await withoutInvitationsForNonManagers(ctx.context.returned, (await getSessionFromCtx(ctx))?.user.id);
+        return filtered ? ctx.json(filtered) : undefined;
       }
 
       if (env.auditCaptureEnabled && ctx.request && BETTER_AUTH_SESSION_AFTER_PATHS.has(ctx.path)) {

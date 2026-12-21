@@ -65,7 +65,7 @@ export function toTranscriptMessage(message: HeadlessThreadMessage): HeadlessTra
     toolCalls: toToolCalls(message),
     parts: toParts(message),
     ...(message.role === "user" && message.files?.length
-      ? { files: message.files.map(({ name, mime }) => ({ name, mime })) }
+      ? { files: message.files.map(({ name, mime, path }) => path === undefined ? { name, mime } : { name, mime, path }) }
       : {}),
   };
 }

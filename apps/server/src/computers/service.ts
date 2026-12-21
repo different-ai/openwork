@@ -8,6 +8,7 @@ import { bindingApprovalId, computerBindings, type ComputerBinding } from "./bin
 import { computersConnecting, computersUnavailable, type createComputersDen } from "./den.js";
 import { computerExecutor } from "./executors/index.js";
 import { translateComputerInput } from "./input.js";
+import { sandboxWorkspace } from "../sandbox-paths.js";
 import { COMPUTER_INTERACTION_THROTTLE_MS } from "./interactions.js";
 import { computerBindingChanged, computerCannotTakeWork, computerUnreachable } from "./messages.js";
 import { computerPermissionRequests } from "./permissions.js";
@@ -28,9 +29,9 @@ type LocalComputerOptions = {
 type ListedSelection = { binding: ComputerBinding; message: string; code: null } | { binding: null; message: string; code: PickerUnavailableCode };
 type SelectionResult = { selected: boolean; message: string };
 
-function prepare(tool: SandboxToolName, input: unknown, folder: string) {
+function prepare(tool: SandboxToolName, input: unknown, folder: string, phase: "approve" | "execute") {
   try {
-    const translated = translateComputerInput(tool, input, folder);
+    const translated = translateComputerInput(tool, input, folder, phase);
     return computerToolCallSchema.parse({ tool, input: translated });
   } catch (error) {
     if (error instanceof ZodError) throw new Error("That request can't run on the other computer. Check the command, path, or search pattern. Nothing ran.");
@@ -128,9 +129,10 @@ export function createComputerService(config: ServerConfig, den: ComputerDen, ex
       }
       if (computerId === LOCAL_SANDBOX_ID) {
         if (!local?.sandbox) return { selected: false, message: localSandboxUnavailable };
-        const shares = computerSandboxScopeSchema.safeParse({ surface: "sandbox", folders: [directory], writableFolders: config.readOnly ? [] : [directory] });
+        const folder = sandboxWorkspace(directory);
+        const shares = computerSandboxScopeSchema.safeParse({ surface: "sandbox", folders: [folder], writableFolders: config.readOnly ? [] : [folder] });
         if (!shares.success) return { selected: false, message: "The local sandbox can't open this project folder." };
-        return bind(directory, rootId, { id: LOCAL_SANDBOX_ID, label: localSandboxLabel, folder: directory, provider: LOCAL_SANDBOX_PROVIDER, shares: shares.data }, `This chat now runs on ${localSandboxLabel}.`);
+        return bind(directory, rootId, { id: LOCAL_SANDBOX_ID, label: localSandboxLabel, folder, provider: LOCAL_SANDBOX_PROVIDER, shares: shares.data }, `This chat now runs on ${localSandboxLabel}.`);
       }
       const computer = computers.find(computer => computer.id === computerId);
       return computer ? bindListed(directory, rootId, computer) : { selected: false, message: "That computer is no longer available to you." };
@@ -138,7 +140,7 @@ export function createComputerService(config: ServerConfig, den: ComputerDen, ex
     permissions(binding: ComputerBinding, name: string, input: unknown) {
       const tool = routedComputerTool(name);
       if (!tool) throw new Error(`This chat runs on ${binding.label}. That tool only works on this computer.`);
-      const call = prepare(tool, input, binding.folder);
+      const call = prepare(tool, input, binding.folder, "approve");
       const requests = computerPermissionRequests(tool, call.input);
       return { bindingId: bindingApprovalId(binding), label: binding.label, requests };
     },
@@ -151,7 +153,7 @@ export function createComputerService(config: ServerConfig, den: ComputerDen, ex
       const binding = await getApprovedBinding();
       const tool = routedComputerTool(name);
       if (!tool) throw new Error(`This chat runs on ${binding.label}. That tool only works on this computer.`);
-      const call = prepare(tool, input, binding.folder);
+      const call = prepare(tool, input, binding.folder, "execute");
       let result: SandboxToolResult;
       if (binding.provider === LOCAL_SANDBOX_PROVIDER) {
         if (!local?.sandbox) throw new Error(localSandboxUnavailable);

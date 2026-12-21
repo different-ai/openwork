@@ -12,7 +12,7 @@ describe("isFilesRailActive", () => {
 
   test("is off for the chooser and for tabs that are not files", () => {
     expect(isFilesRailActive(open)).toBe(false);
-    for (const activeTabType of ["browser", "app", "mcp-app", "remote-thread", "side-chat"] as const) {
+    for (const activeTabType of ["browser", "app", "mcp-app", "remote-thread"] as const) {
       expect(isFilesRailActive({ ...open, activeTabType, emptyView: "files" })).toBe(false);
     }
   });
@@ -24,7 +24,7 @@ describe("isFilesRailActive", () => {
 
 describe("openFileTabId", () => {
   const tabs = [
-    { id: "chat", type: "side-chat" as const },
+    { id: "chat", type: "remote-thread" as const },
     { id: "a.md", type: "artifact" as const },
     { id: "b.md", type: "artifact" as const },
   ];
@@ -33,7 +33,7 @@ describe("openFileTabId", () => {
     expect(openFileTabId(tabs, "b.md")).toBe("b.md");
   });
 
-  test("picks a file tab, never a side chat or an app", () => {
+  test("picks a file tab, never a remote thread", () => {
     expect(openFileTabId(tabs, "chat")).toBe("a.md");
     expect(openFileTabId([tabs[0]], "chat")).toBeNull();
   });

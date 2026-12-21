@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowRight,
   ArrowUpRight,
+  Building2,
   BookOpen,
   ChevronDown,
   ChevronUp,
@@ -16,6 +17,7 @@ import {
   Stethoscope,
   UserRound,
 } from "lucide-react";
+import { useOrganizationNavigation } from "@/react-app/infra/organization-navigation";
 import { useNavigate } from "react-router";
 import { COMPACT_MENU_CONTENT_CLASS } from "./compact-menu-style";
 
@@ -204,6 +206,7 @@ export type AccountStatusMenuProps = {
 };
 
 export function AccountStatusMenu(props: AccountStatusMenuProps) {
+  const organization = useOrganizationNavigation();
   const denAuth = useDenAuth();
   const display = useControlPlaneDisplay({ brandAppName: useOrgRestrictions().brandAppName });
   const platform = usePlatform();
@@ -497,6 +500,12 @@ export function AccountStatusMenu(props: AccountStatusMenuProps) {
           <DropdownMenuItem onClick={openSettings}>
             <Settings className="size-3.5" />
             {controlSettingsBlocked ? t("settings.tab_cloud_account") : t("status.settings")}
+          </DropdownMenuItem>
+        ) : null}
+        {organization && !controlSettingsBlocked ? (
+          <DropdownMenuItem onClick={() => organization.open()} onPointerEnter={organization.warm} onPointerLeave={organization.cancel} onFocus={organization.warm} onBlur={organization.cancel}>
+            <Building2 className="size-3.5" />
+            {t("status.organization_setting")}
           </DropdownMenuItem>
         ) : null}
         {shellConfig.docsButton ? (

@@ -526,6 +526,14 @@
       "development": "./src/den/default-model.ts",
       "default": "./src/den/default-model.ts"
     },
+    "./den/model-preferences": {
+      "types": {
+        "openwork-build": "./dist/types/src/den/model-preferences.d.ts",
+        "default": "./src/den/model-preferences.ts"
+      },
+      "development": "./src/den/model-preferences.ts",
+      "default": "./src/den/model-preferences.ts"
+    },
     "./den/sandbox-link": {
       "types": {
         "openwork-build": "./dist/types/src/den/sandbox-link.d.ts",

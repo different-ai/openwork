@@ -1,6 +1,6 @@
 "use client";
 
-import { queryOptions, useInfiniteQuery, useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { infiniteQueryOptions, queryOptions, useInfiniteQuery, useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { mcpAppProjectionSchema } from "@openwork/types/mcp-app";
 import { parseSkillMarkdown } from "@openwork-ee/utils";
 import { getErrorMessage, getRequestError, requestJson } from "../../_lib/den-flow";
@@ -869,13 +869,17 @@ function parseDirectoryCounts(value: unknown): Record<string, number> | undefine
 export function usePluginDirectory(filters: { q: string; teamId: string | null; memberId: string | null; ownerId?: string | null }) {
   const client = useQueryClient();
   const { orgId, orgContext } = useOrgDashboard();
-  return useInfiniteQuery({
-    queryKey: pluginDirectoryQueryKey(orgId, orgContext?.currentMember.id ?? null, filters),
-    enabled: Boolean(orgId && orgContext?.organization.id === orgId),
+  return useInfiniteQuery(pluginDirectoryOptions(client, orgId, orgContext?.currentMember.id ?? null, filters));
+}
+
+export function pluginDirectoryOptions(client: QueryClient, orgId: string | null, viewerId: string | null, filters: Parameters<typeof pluginDirectoryQueryKey>[2]) {
+  return infiniteQueryOptions({
+    queryKey: pluginDirectoryQueryKey(orgId, viewerId, filters),
+    enabled: Boolean(orgId && viewerId),
     initialPageParam: "",
-    queryFn: async ({ pageParam }) => {
+    queryFn: async ({ pageParam, signal }) => {
       const params = pluginDirectoryParams(filters, pageParam);
-      const { response, payload } = await requestJson(`/v1/plugins?${params}`, { method: "GET" }, 20000);
+      const { response, payload } = await requestJson(`/v1/plugins?${params}`, { method: "GET", signal }, 20000);
       if (!response.ok) throw new Error(getErrorMessage(payload, `Failed to load plugins (${response.status}).`));
       const items = listItems(payload).flatMap((item) => {
         const summary = parsePluginSummary(item);

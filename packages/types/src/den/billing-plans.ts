@@ -205,6 +205,7 @@ export const planEndDateSchema = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])-(0[1-9
 export const organizationPlanStateSchema = z.object({
   tier: z.enum(BILLING_PLAN_TIERS),
   source: z.enum(BILLING_PLAN_SOURCES),
+  contracted: z.boolean().optional(),
   paidBy: z.enum(PLAN_PAID_BY),
   users: z.number().int().nonnegative(),
   userLimit: z.number().int().positive().nullable(),
@@ -217,6 +218,7 @@ export type OrganizationPlanState = z.infer<typeof organizationPlanStateSchema>;
 export const billingPlanSummarySchema = z.object({
   tier: z.enum(BILLING_PLAN_TIERS),
   source: z.enum(BILLING_PLAN_SOURCES),
+  contracted: z.boolean().optional(),
   people: z.number().int(),
   joined: z.number().int(),
   invited: z.number().int(),

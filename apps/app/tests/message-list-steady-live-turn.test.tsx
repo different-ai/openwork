@@ -71,7 +71,7 @@ function AgentControls({ messages, status, runningJobs, trackLocalAgents = false
   )
 }
 
-function liveTurnView(status: "streaming" | "ready", content: UIMessage[] = messages, controls?: AgentControlsProps, activityReceipts?: ComponentProps<typeof MessageList>["activityReceipts"], activityStatus: ComponentProps<typeof MessageList>["activityStatus"] = status === "streaming" ? "responding" : "idle") {
+function liveTurnView(status: "streaming" | "ready", content: UIMessage[] = messages, controls?: AgentControlsProps, compact = false, activityStatus: ComponentProps<typeof MessageList>["activityStatus"] = status === "streaming" ? "responding" : "idle") {
   return createElement(QueryClientProvider, { client: queryClient,
     children: createElement(DenAuthProvider, { children: createElement(PlatformProvider, {
       value: createDefaultPlatform(),
@@ -84,8 +84,8 @@ function liveTurnView(status: "streaming" | "ready", content: UIMessage[] = mess
         onMcpReopenAuthorization: async () => {},
         onStopSubagentSession: controls?.onStopSubagentSession,
         children: controls ? createElement(AgentControls, { messages: content, status, ...controls })
-          : createElement(ActivityLayoutContext.Provider, { value: activityReceipts ? compactActivityLayout : null },
-            createElement(MessageList, { activityReceipts, messages: content, status, activityStatus })),
+          : createElement(ActivityLayoutContext.Provider, { value: compact ? compactActivityLayout : null },
+            createElement(MessageList, { messages: content, status, activityStatus })),
       }))),
     }) }) })
 }
@@ -135,7 +135,7 @@ test("turning compact chat off restores the original live and completed activity
     { type: "text", text: answer },
   ] }]
   for (const status of ["streaming", "ready"] as const) {
-    await act(async () => mounted?.root.render(liveTurnView(status, content, undefined, [])))
+    await act(async () => mounted?.root.render(liveTurnView(status, content, undefined, true)))
     expect(container.querySelector("[data-activity-label]")?.textContent).toBe("Ran project checks, reviewed navigation")
     await act(async () => mounted?.root.render(liveTurnView(status, content)))
     expect(container.querySelector("[data-activity-label]")).toBeNull()
@@ -161,7 +161,7 @@ test("a streaming desktop command follows finished steps in a single live disclo
     expect(container.querySelector("[data-working-fallback]")?.textContent).toBe("Working 1m 12s")
     expect(container.querySelector('[data-compact-live], [data-activity-label], [role="timer"], .ow-dot-matrix-dot, [aria-label*="in progress"], [role="status"].sr-only')).toBeNull()
 
-    await act(async () => mounted?.root.render(liveTurnView("streaming", content, undefined, [])))
+    await act(async () => mounted?.root.render(liveTurnView("streaming", content, undefined, true)))
     const rail = container.querySelector<HTMLButtonElement>("[data-compact-live]")
     expect(rail?.textContent).toBe("Running project checks1m 12s")
     expect(rail?.getAttribute("aria-label")).toBe("Running project checks, in progress. Show steps")
@@ -186,7 +186,7 @@ async function renderCompact(parts: UIMessage["parts"], options: {
 } = {}) {
   const container = mounted?.container ?? await renderLiveTurn()
   const content = [messages[0]!, { ...messages[1]!, parts }, ...options.extra ?? []]
-  await act(async () => mounted?.root.render(liveTurnView(options.status ?? "streaming", content, undefined, [], options.activityStatus)))
+  await act(async () => mounted?.root.render(liveTurnView(options.status ?? "streaming", content, undefined, true, options.activityStatus)))
   const rail = container.querySelector<HTMLButtonElement>("[data-activity-label]")?.closest("button")
   return { container, rail, label: rail?.querySelector("[data-activity-label]")?.textContent }
 }
@@ -275,15 +275,41 @@ test("a standalone running agent owns the working indicator alongside a quiet re
   expect(container.querySelector("[data-working-fallback]")?.parentElement?.className).toContain("[&:has([data-compact-task]_[data-subagent-activity=shimmer])>[data-working-fallback]]:hidden")
 })
 
-test("only a running artifact suppresses compact progress, keeping legacy panel behavior intact", async () => {
+test("a running artifact keeps live working indicators on both the artifact row and compact activity without duplicating fallback Working", async () => {
   const build = { type: "dynamic-tool", toolName: "create_app", toolCallId: "create", input: { title: "Schedule" } } as const
-  const { container } = await renderCompact([{ ...build, state: "input-available" }, runningTests])
+  const guide = { type: "dynamic-tool", toolName: "get_skill", toolCallId: "guide", state: "output-available", input: { name: "build-an-app" }, output: "ok" } as const
+  // Exact regression: artifact started early in the turn, followed by other completed steps while the model is still working between calls.
+  const betweenCalls = await renderCompact([guide, listedFiles])
+  const builder = betweenCalls.container.querySelector("[data-app-builder-step][data-active-work]")
+  expect(builder).not.toBeNull()
+  expect(builder?.querySelector(".ow-dot-matrix-dot")).not.toBeNull()
+  expect(builder?.querySelector("[data-app-builder-activity]")?.className).toContain("ow-text-shimmer")
+  expect(betweenCalls.rail?.hasAttribute("data-compact-live")).toBe(true)
+  expect(betweenCalls.rail?.querySelector(".ow-dot-matrix-dot")).not.toBeNull()
+  expect(betweenCalls.rail?.querySelector("[data-activity-label]")?.className).toContain("ow-text-shimmer")
+  expect(betweenCalls.rail?.querySelector('[role="timer"]')).not.toBeNull()
+  expect(betweenCalls.container.querySelector("[data-working-fallback]")).toBeNull()
+
+  // Running artifact with no other folded steps still shows its own live loader, shimmer, and timer.
+  const solo = await renderCompact([{ ...build, state: "input-available" }])
+  const soloBuilder = solo.container.querySelector("[data-app-builder-step][data-active-work]")
+  expect(soloBuilder?.querySelector(".ow-dot-matrix-dot")).not.toBeNull()
+  expect(soloBuilder?.querySelector("[data-app-builder-activity]")?.className).toContain("ow-text-shimmer")
+  expect(soloBuilder?.querySelector('[data-app-builder-live-timer][role="timer"]')).not.toBeNull()
+  expect(solo.container.querySelector("[data-working-fallback]")).toBeNull()
+
+  // Running artifact alongside another running step keeps live progress on the bottom row too.
+  const { container, rail } = await renderCompact([{ ...build, state: "input-available" }, runningTests])
   expect(container.querySelector("[data-app-builder-step][data-active-work]")).not.toBeNull()
-  expect(container.querySelector('[role="timer"], [data-working-fallback]')).toBeNull()
+  expect(rail?.hasAttribute("data-compact-live")).toBe(true)
+  expect(rail?.querySelector('[role="timer"]')).not.toBeNull()
+  expect(container.querySelector("[data-working-fallback]")).toBeNull()
+
   const failed: UIMessage["parts"] = [{ ...build, state: "output-error", errorText: "Failed" }, runningTests]
   const next = await renderCompact(failed)
   expect(next.label).toBe("Running tests")
   expect(next.rail?.querySelector('[role="timer"]')).not.toBeNull()
+  expect(container.querySelector("[data-app-builder-step] .ow-dot-matrix-dot")).toBeNull()
   expect(container.querySelector("[data-app-builder-step]")?.textContent).toContain("Failed")
   await act(async () => mounted?.root.render(liveTurnView("streaming", [messages[0]!, { ...messages[1]!, parts: failed }])))
   expect(container.querySelector('[role="timer"], [data-working-fallback], [data-activity-label]')).toBeNull()
@@ -296,15 +322,15 @@ test("a partial first command starts at zero and pauses without a second working
     const content: UIMessage[] = [messages[0]!, { ...messages[1]!, parts: [
       { type: "dynamic-tool", toolName: "bash", toolCallId: "first", state: "input-streaming", input: {} },
     ] }]
-    await act(async () => mounted?.root.render(liveTurnView("streaming", content, undefined, [])))
+    await act(async () => mounted?.root.render(liveTurnView("streaming", content, undefined, true)))
     const rail = container.querySelector('[data-testid="live-work-rail"]')
     expect(rail?.querySelector('[role="timer"]')?.textContent).toBe("0s")
     expect(rail?.querySelector("[data-activity-label]")?.textContent).toBe("Running a command")
-    await act(async () => mounted?.root.render(liveTurnView("streaming", content, undefined, [], "compacting")))
+    await act(async () => mounted?.root.render(liveTurnView("streaming", content, undefined, true, "compacting")))
     expect(rail?.textContent).toBe("Running a command")
     expect(rail?.parentElement?.querySelector('[role="status"].sr-only')?.textContent).toBe("")
     expect(container.querySelector('[role="timer"], .ow-dot-matrix-dot, [data-working-fallback]')).toBeNull()
-    await act(async () => mounted?.root.render(liveTurnView("streaming", messages, undefined, [], "waiting")))
+    await act(async () => mounted?.root.render(liveTurnView("streaming", messages, undefined, true, "waiting")))
     expect(rail?.textContent).toBe("Listed files")
     expect(container.querySelector('[role="timer"], .ow-dot-matrix-dot, [data-working-fallback]')).toBeNull()
   } finally { now.mockRestore() }
@@ -329,14 +355,14 @@ const editedMenu = { type: "dynamic-tool", toolName: "edit", toolCallId: "edit-m
 
 test("background updates inside a turn fold into its one activity row instead of splitting it", async () => {
   const container = await renderLiveTurn()
-  const turn = (status: "streaming" | "ready", receipts?: []) => act(async () => mounted?.root.render(liveTurnView(status, [
+  const turn = (status: "streaming" | "ready", compact = false) => act(async () => mounted?.root.render(liveTurnView(status, [
     messages[0]!,
     { ...messages[1]!, id: "first", parts: [listedFiles] }, taskEnded, agentBack,
     { ...messages[1]!, id: "second", parts: [editedMenu] }, checksEnded,
     { ...messages[1]!, id: "third", parts: [{ type: "text", text: "The menu is updated." }] },
-  ], undefined, receipts)))
+  ], undefined, compact)))
   for (const status of ["streaming", "ready"] as const) {
-    await turn(status, [])
+    await turn(status, true)
     const rows = container.querySelectorAll("[data-activity-label]")
     expect(rows).toHaveLength(1)
     expect(rows[0]?.textContent).toBe("Edited menu.ts, listed files")
@@ -363,7 +389,7 @@ test("a turn that reports between phases shows each phase's row where the work h
     { ...messages[1]!, id: "verify", parts: [{ type: "text", text: "Updated. Checking it still works." }, ranTests] },
   ]
   const outline = () => [...container.querySelectorAll("[data-activity-label], .markdown-content")].map(node => node.textContent)
-  await act(async () => mounted?.root.render(liveTurnView("streaming", phases, undefined, [])))
+  await act(async () => mounted?.root.render(liveTurnView("streaming", phases, undefined, true)))
   expect(outline()).toEqual(["Listed files", "The menu is defined in one file; updating it now.", "Edited menu.ts", "Updated. Checking it still works.", "Ran tests"])
   expect(container.querySelectorAll("[data-compact-live]")).toHaveLength(1)
   expect(container.querySelector("[data-compact-live] [data-activity-label]")?.textContent).toBe("Ran tests")
@@ -371,7 +397,7 @@ test("a turn that reports between phases shows each phase's row where the work h
   await act(async () => rows()[1]?.click())
   expect(container.querySelector('[data-background-task-notice="finished"]')?.textContent).toBe("Background task finished")
   const done = [...phases, { ...messages[1]!, id: "reply", parts: [{ type: "text" as const, text: "The menu is updated and the tests pass." }] }]
-  await act(async () => mounted?.root.render(liveTurnView("ready", done, undefined, [])))
+  await act(async () => mounted?.root.render(liveTurnView("ready", done, undefined, true)))
   expect(outline()).toEqual(["Listed files", "The menu is defined in one file; updating it now.", "Edited menu.ts", "Updated. Checking it still works.", "Ran tests", "The menu is updated and the tests pass."])
   expect(rows()[1]?.getAttribute("aria-expanded")).toBe("true")
   expect(container.querySelector("[data-compact-live]")).toBeNull()
@@ -392,9 +418,9 @@ test("connected-service steps read as plain sentences in the row", async () => {
 test("a stopped turn says so under the work it got through", async () => {
   const container = await renderLiveTurn()
   const stopped = [messages[0]!, { ...messages[1]!, parts: [listedFiles], metadata: { opencode: { created: 2, completed: 3, stopped: true } } }]
-  await act(async () => mounted?.root.render(liveTurnView("streaming", stopped, undefined, [])))
+  await act(async () => mounted?.root.render(liveTurnView("streaming", stopped, undefined, true)))
   expect(container.querySelector("[data-turn-stopped]")).toBeNull()
-  await act(async () => mounted?.root.render(liveTurnView("ready", stopped, undefined, [])))
+  await act(async () => mounted?.root.render(liveTurnView("ready", stopped, undefined, true)))
   expect(container.querySelector("[data-activity-label]")?.textContent).toBe("Listed files")
   expect(container.querySelector("[data-turn-stopped]")?.textContent).toBe("Stopped before it finished")
   await act(async () => mounted?.root.render(liveTurnView("ready", stopped)))
@@ -403,7 +429,7 @@ test("a stopped turn says so under the work it got through", async () => {
 
 test("an update after the last reply joins the turn only while it is still running", async () => {
   const container = await renderLiveTurn()
-  const render = (status: "streaming" | "ready") => act(async () => mounted?.root.render(liveTurnView(status, [messages[0]!, { ...messages[1]!, parts: [listedFiles] }, taskEnded], undefined, [])))
+  const render = (status: "streaming" | "ready") => act(async () => mounted?.root.render(liveTurnView(status, [messages[0]!, { ...messages[1]!, parts: [listedFiles] }, taskEnded], undefined, true)))
   await render("streaming")
   expect(container.querySelectorAll("[data-background-task-notice]")).toHaveLength(0)
   expect(container.querySelector("[data-compact-live]")).not.toBeNull()
@@ -434,7 +460,7 @@ test("the fold keeps its heartbeat between calls and becomes a quiet recap on co
       parts.push(phase === "check" ? { ...check, state: "input-available" } : { ...check, state: "output-available", output: "ok" })
     }
     parts.push({ type: "text", text: "Review the changes." })
-    await act(async () => mounted?.root.render(liveTurnView(phase === "done" ? "ready" : "streaming", [messages[0]!, { ...messages[1]!, parts }], undefined, [])))
+    await act(async () => mounted?.root.render(liveTurnView(phase === "done" ? "ready" : "streaming", [messages[0]!, { ...messages[1]!, parts }], undefined, true)))
   }
   await render("inspect")
   const summary = container.querySelector("[data-activity-label]")
@@ -464,23 +490,34 @@ test("the fold keeps its heartbeat between calls and becomes a quiet recap on co
   expect(container.textContent).toContain("Review the changes.")
 })
 
-test("compact activity folds routine work and receipts together without hiding prose or failures", async () => {
+for (const compact of [true, false]) test(`private input is absent from the transcript and expanded steps (compact: ${compact})`, async () => {
   const container = await renderLiveTurn()
-  const receipt = { id: "use", sessionId: "session_fixture", at: 5, action: "run", secrets: ["EXAMPLE_KEY"], place: "node", state: "used", failed: true, by: { layer: "member", name: "You" }, decided: "You allowed once", automatic: false, offer: null, done: null } as const
-  const render = (content: UIMessage[]) => act(async () => mounted?.root.render(liveTurnView("streaming", content, undefined, [{ ...receipt, secrets: [...receipt.secrets] }])))
+  const content: UIMessage[] = [messages[0]!, { ...messages[1]!, parts: [listedFiles,
+    { type: "dynamic-tool", toolName: "use_private_values", toolCallId: "input", state: "output-available", input: {}, output: "You said no" },
+    { type: "text", text: "Work continued." },
+  ] }]
+  await act(async () => mounted?.root.render(liveTurnView("ready", content, undefined, compact)))
+  await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="completed-work-rail"]')?.click())
+  expect(container.textContent).toContain("Work continued.")
+  expect(container.textContent).not.toMatch(/You said no|private values|use_private_values/i)
+})
+
+test("compact activity excludes private input without hiding prose or failures", async () => {
+  const container = await renderLiveTurn()
+  const render = (content: UIMessage[]) => act(async () => mounted?.root.render(liveTurnView("streaming", content, undefined, true)))
   await render(messages)
   const rail = container.querySelector<HTMLButtonElement>('[data-testid="live-work-rail"]')
   expect(rail?.querySelector("[data-activity-label]")?.textContent).toBe("Reading files")
   expect(rail?.textContent).not.toContain("steps")
   expect(rail?.textContent).not.toContain("Private values used")
-  expect(rail?.getAttribute("aria-label")).toBe("Reading files, in progress, 1 unfinished. Show steps")
+  expect(rail?.getAttribute("aria-label")).toBe("Reading files, in progress. Show steps")
   expect(container.querySelector("[data-activity-stats]")).toBeNull()
-  expect(rail?.textContent).toContain("1 unfinished")
+  expect(rail?.textContent).not.toContain("unfinished")
   expect(rail?.getAttribute("aria-expanded")).toBe("false")
   expect(container.textContent).toContain(answer)
   expect(container.textContent).not.toContain("EXAMPLE_KEY")
   await act(async () => rail?.click())
-  expect(container.textContent).toContain("EXAMPLE_KEY")
+  expect(container.textContent).not.toContain("EXAMPLE_KEY")
   const turn = messages[1]!
   await render([messages[0]!, { ...turn, parts: [...turn.parts, { type: "dynamic-tool", toolName: "skill", toolCallId: "skill", state: "output-available", input: { id: "review" }, output: "ok" }] }])
   expect(container.querySelector("[data-activity-stats]")?.textContent).toContain("3 steps")
@@ -501,8 +538,8 @@ test("compact activity folds routine work and receipts together without hiding p
     { type: "dynamic-tool", toolName: "bash", toolCallId: "failed", state: "output-error", input: { command: "ls" }, errorText: "Command failed" },
   ] }])
   expect(container.textContent).not.toContain("Used private values")
-  expect(container.querySelectorAll('[data-testid="session-private-value-receipt"]')).toHaveLength(1)
-  expect(container.querySelector("[data-activity-stats]")?.textContent).toContain("3 steps")
+  expect(container.querySelectorAll('[data-testid="session-private-value-receipt"]')).toHaveLength(0)
+  expect(container.querySelector("[data-activity-stats]")?.textContent).toContain("2 steps")
   await act(async () => rail?.click())
   expect(container.textContent).toContain(answer)
   expect(container.querySelector("[data-live-steps]")?.textContent ?? container.textContent).toMatch(/fail|couldn.t/i)
@@ -513,7 +550,7 @@ test("computer use without routine steps keeps the working fallback", async () =
   const turn: UIMessage = { ...messages[1]!, parts: [
     { type: "dynamic-tool", toolName: "computer_observe", toolCallId: "capture", state: "input-streaming", input: {} },
   ] }
-  await act(async () => mounted?.root.render(liveTurnView("streaming", [messages[0]!, turn], undefined, [])))
+  await act(async () => mounted?.root.render(liveTurnView("streaming", [messages[0]!, turn], undefined, true)))
   expect(container.querySelector("[data-computer-session-history][data-active-work]")).not.toBeNull()
   expect(container.querySelector("[data-compact-live]")).toBeNull()
   const fallback = container.querySelector("[data-working-fallback]")
@@ -531,7 +568,7 @@ test("computer replay stays separate while browser activity and agents fold, inc
     { type: "text", text: answer },
   ] }
   for (const status of ["streaming", "ready"] as const) {
-    await act(async () => mounted?.root.render(liveTurnView(status, [messages[0]!, turn], undefined, [])))
+    await act(async () => mounted?.root.render(liveTurnView(status, [messages[0]!, turn], undefined, true)))
     const trigger = container.querySelector<HTMLButtonElement>('[data-testid="live-work-rail"], [data-testid="completed-work-rail"]')
     expect(container.querySelectorAll("[data-computer-session-history]")).toHaveLength(1)
     expect(container.textContent).toContain(answer)
@@ -564,7 +601,7 @@ for (const compact of [true, false]) test(`inline app stays connected and above 
     const render = async (status: "streaming" | "ready", count: number) => {
       const tools = Array.from({ length: count }, (_, i) => ({ type: "dynamic-tool" as const, toolName: "bash", toolCallId: `job${i}`, state: "output-available" as const, input: {}, output: "done" }))
       const turn: UIMessage = { ...messages[1]!, parts: [...tools.slice(0, 2), app, ...tools.slice(2), { type: "text", text: answer }] }
-      await act(async () => mounted?.root.render(liveTurnView(status, [messages[0]!, turn], undefined, compact ? [] : undefined)))
+      await act(async () => mounted?.root.render(liveTurnView(status, [messages[0]!, turn], undefined, compact)))
     }
     await render("streaming", 3)
     const frame = container.querySelector('iframe[title="shortlist"]')
@@ -603,7 +640,7 @@ for (const compact of [true, false]) test(`a second inline app follows its own i
       { type: "text", text: "Choose a team." }, app("teams"),
       { type: "text", text: "Now choose a date." }, ...(second ? [app("dates")] : []),
     ] }
-    return act(async () => mounted?.root.render(liveTurnView(ready ? "ready" : "streaming", [messages[0]!, turn], undefined, compact ? [] : undefined)))
+    return act(async () => mounted?.root.render(liveTurnView(ready ? "ready" : "streaming", [messages[0]!, turn], undefined, compact)))
   }
   try {
     await render(false, false)

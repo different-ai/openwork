@@ -37,6 +37,7 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/comp
 import { ArtifactIcon } from "../artifacts/artifact-icon";
 import { AppArtifact } from "../../apps/app-artifact";
 import { ArtifactPanel } from "../artifacts/artifact-panel";
+import type { ArtifactFileService } from "../artifacts/artifact-file-service";
 import { RemoteThreadPanel } from "../remote-threads/remote-thread-panel";
 import {
   type BrowserPanelTab,
@@ -75,6 +76,8 @@ type SidePanelProps = OpenTargetFileActions & {
   workspaceRoot: string;
   onOpenTarget?: (target: OpenTarget, options?: OpenTargetOptions) => void;
   isLocalWorkspace?: boolean;
+  runPages?: boolean;
+  fileService?: ArtifactFileService | null;
   onClose: () => void;
   onOpenExtensions?: () => void;
   emptyView: EmptyPanelView;
@@ -87,7 +90,6 @@ type SidePanelProps = OpenTargetFileActions & {
   onOpenBrowser?: () => void;
   browserPresentation?: BrowserPresentationControls;
   browserShownElsewhere?: boolean;
-  sideChat?: { content: React.ReactNode; onOpen: () => void };
   onOpenRemoteTask?: (threadKey: string) => void;
 };
 
@@ -216,7 +218,7 @@ function SidePanelTab({ tab, active, onSelect, onClose }: SidePanelTabProps) {
           title={tab.label}
           aria-label={`Select tab: ${tab.label}`}
         >
-          {tab.type === "browser" ? <BrowserTabIcon tab={tab} /> : (tab.type === "app" || tab.type === "mcp-app") ? <Blocks /> : (tab.type === "remote-thread" || tab.type === "side-chat") ? <MessagesSquare /> : (
+          {tab.type === "browser" ? <BrowserTabIcon tab={tab} /> : (tab.type === "app" || tab.type === "mcp-app") ? <Blocks /> : tab.type === "remote-thread" ? <MessagesSquare /> : (
             <ArtifactIcon type={tab.preview} />
           )}
           <span className="min-w-0 flex-1 truncate text-left">{tab.label}</span>
@@ -592,6 +594,8 @@ export function SidePanel({
   workspaceRoot,
   onOpenTarget,
   isLocalWorkspace,
+  runPages,
+  fileService,
   unifiedFileActionsEnabled,
   fileActionController,
   onClose,
@@ -601,7 +605,6 @@ export function SidePanel({
   onOpenFiles,
   browserPresentation,
   browserShownElsewhere = false,
-  sideChat,
   onOpenRemoteTask,
   compactChrome = false,
   titlebar = false,
@@ -877,7 +880,6 @@ export function SidePanel({
             ) : undefined}
             onOpenBrowser={isBrowserAvailable ? onOpenBrowser ?? createTab : undefined}
             onOpenExtensions={onOpenExtensions}
-            onOpenSideChat={sideChat?.onOpen}
           />
         ) : null}
         {activeTab?.type === "browser" ? (
@@ -891,8 +893,6 @@ export function SidePanel({
           )
         ) : activeTab?.type === "mcp-app" ? (
           <BuiltMcpAppPanel key={activeTab.id} tab={activeTab} onClose={onClose} />
-        ) : activeTab?.type === "side-chat" ? (
-          <div className="min-h-0 flex-1 overflow-hidden">{sideChat?.content}</div>
         ) : activeTab?.type === "remote-thread" ? (
           <div className="min-h-0 flex-1 overflow-hidden">
             <RemoteThreadPanel
@@ -912,11 +912,14 @@ export function SidePanel({
             <ArtifactPanel
               sessionId={sessionId}
               tab={activeTab}
-              client={client}
+              client={fileService ?? client}
+              readOnly={Boolean(fileService)}
               workspaceId={workspaceId}
               workspaceRoot={workspaceRoot}
               onOpenTarget={onOpenTarget}
               isLocalWorkspace={isLocalWorkspace}
+              runPages={runPages}
+              tabNamesFile={Boolean(titlebar && fileService)}
               unifiedFileActionsEnabled={unifiedFileActionsEnabled}
               fileActionController={fileActionController}
               onClose={onClose}

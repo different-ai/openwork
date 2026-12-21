@@ -60,29 +60,19 @@ describe("several side chats open next to a chat", () => {
 });
 
 
-describe("single side pane", () => {
-  test.each([
-    { singleSlot: false, additionalPane: false, expected: ["a", "b"] },
-    { singleSlot: true, additionalPane: false, expected: ["b"] },
-    { singleSlot: true, additionalPane: true, expected: ["a", "b"] },
-  ])("opening with single slot=$singleSlot and Option/Alt=$additionalPane", ({ expected, ...options }) => {
-    const state = openWorkbenchSideChatForOwner(open("a"), main, tab("b"), options);
-    expect(ids(state)).toEqual(expected);
-    expect(state.secondary?.sessionId).toBe("b");
-    expect(state.tabs).toContainEqual(tab("a"));
-  });
-
-  test("reuses the focused position without adding or duplicating a column", () => {
+describe("opening saved side chats", () => {
+  test("appends beside the focused pane and refocuses without duplicating or reordering", () => {
     const before = focusWorkbenchSideChat(open("a", "b"), tab("a"));
-    const replaced = openWorkbenchSideChatForOwner(before, main, tab("c"), { singleSlot: true });
-    expect(ids(replaced)).toEqual(["c", "b"]);
-    const refocused = openWorkbenchSideChatForOwner(replaced, main, tab("b"), { singleSlot: true, additionalPane: true });
-    expect(ids(refocused)).toEqual(["c", "b"]);
+    const appended = openWorkbenchSideChatForOwner(before, main, tab("c"));
+    expect(ids(appended)).toEqual(["a", "b", "c"]);
+    expect(appended.secondary?.sessionId).toBe("c");
+    const refocused = openWorkbenchSideChatForOwner(appended, main, tab("b"));
+    expect(ids(refocused)).toEqual(["a", "b", "c"]);
     expect(refocused.secondary?.sessionId).toBe("b");
   });
 
   test("opening for a different parent does not hijack the current route", () => {
-    const state = openWorkbenchSideChatForOwner(open("a"), tab("child"), tab("b"), { singleSlot: true });
+    const state = openWorkbenchSideChatForOwner(open("a"), tab("child"), tab("b"));
     expect(state.primary).toEqual(main);
     expect(state.secondary).toEqual(tab("a"));
     expect(workbenchSideChatsOf(state, tab("child"))).toEqual([tab("b")]);

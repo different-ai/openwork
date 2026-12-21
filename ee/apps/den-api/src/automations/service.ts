@@ -42,6 +42,7 @@ import { validateWorkflowAutomationAction } from "../workflows.js"
 import type { CloudAgentExecution, CloudAgentExecutorInput } from "./cloud-agent-executor.js"
 import { cloudAutomationRuntime, HEADLESS_AGENT_ENGINE_KIND, type CloudAutomationRuntime } from "./headless-runtime.js"
 import { automationTargetAllowed } from "./organization-availability.js"
+import { savedCalendarStore } from "./calendar-store.js"
 import { CalendarTriggerSource, type CalendarTriggerSourceDeps } from "./calendar-trigger-source.js"
 import { PERSONAL_AGENT_ROUTINE_INSTRUCTIONS_MAX_LENGTH } from "@openwork/types/den/personal-agents"
 import { isDenTypeId, normalizeDenTypeId } from "@openwork-ee/utils/typeid"
@@ -202,6 +203,8 @@ export class AutomationService {
     this.calendarTriggers = new CalendarTriggerSource({
       list: (limit) => automationRepository.listActiveCalendarTriggers({ limit }),
       read: options.readCalendar ?? readOwnerCalendar,
+      smartChecks: (organizationId) => organizationFeatureEnabled(organizationId, "calendarTriggerSmartChecks"),
+      saved: savedCalendarStore,
       claim: (item, occurrence) => this.claimAndDispatch(item, occurrence, Date.now()),
       needsConnection: async (item, message) => {
         const now = Date.now()

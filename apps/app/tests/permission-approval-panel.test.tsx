@@ -107,4 +107,80 @@ describe("one approval card for every file sent to a connected account", () => {
     expect(visible).toContain("Allow once");
     for (const label of ["Allow for this chat", "Always allow", "Allow for session"]) expect(visible).not.toContain(label);
   });
+
+  test("a Cloud Computer pause says why it stopped, shows the whole command and never offers a lasting approval", () => {
+    const call = { tool: "shell", input: { cwd: "/shared", command: "rm -rf dist" } };
+    const request = (caution?: string): PendingPermission => ({ id: "per_cloud", sessionID: "ses_cloud", permission: "shell", patterns: [call.input.command], always: [],
+      metadata: { openworkChatComputer: true, computerId: "cmp_studio", computer: "Studio", path: "/shared", command: call.input.command,
+        description: `Computer action: ${JSON.stringify({ computer: "Studio", call })}`, ...(caution ? { caution } : {}) }, receivedAt: 1, protocol: "v2" });
+    const paused = renderToStaticMarkup(<PermissionApprovalPanel permission={request("delete files in bulk")} permissionScope="once" respondPermission={() => {}} />);
+    expect(paused).toContain("Run a shell command in shared on Studio?");
+    expect(paused).toContain("OpenWork paused because this can delete files in bulk. Your answer applies only to this request.");
+    expect(paused).toContain("rm -rf dist");
+    expect(paused).toContain("Allow once");
+    for (const label of ["Allow for this chat", "Always allow", "Allow for session"]) expect(paused).not.toContain(label);
+    const asked = renderToStaticMarkup(<PermissionApprovalPanel permission={request()} permissionScope="once" respondPermission={() => {}} />);
+    expect(asked).toContain("Cloud approvals apply only to this request.");
+    expect(asked).not.toContain("OpenWork paused");
+  });
+});
+
+const connectorName = "mcp:emc_fixture:create_issue";
+const writePrefix = "Run a connector action that may change your connected account";
+const connectorRequest = (description: string, patterns = [connectorName]) => ({
+  ...permission(["*"], "openwork.cloud.connector"), patterns, metadata: { description },
+});
+const connectorCard = (request: PendingPermission) => renderToStaticMarkup(
+  <PermissionApprovalPanel permission={request} permissionScope="once" respondPermission={() => {}} />,
+);
+
+test.each([
+  ["create_app", "Create an artifact"],
+  ["update_app", "Update an artifact"],
+])("%s uses the engine description and only the one-time decisions", (name, title) => {
+  const request = { ...permission(["*"], "openwork.cloud.agent_tool"), patterns: [name],
+    metadata: { description: `${title}: "Team tracker"` } };
+  const html = connectorCard(request);
+  expect(html).toContain(`${title}?`);
+  expect(html).toContain(`${title}: &quot;Team tracker&quot;`);
+  expect(html).toContain("Allow once");
+  expect(html).toContain("Deny");
+  expect(html).not.toMatch(/create_app|update_app|openwork\.cloud\.agent_tool|Allow for session|Always allow/);
+  const incomplete = connectorCard({ ...request, metadata: {} });
+  expect(incomplete).not.toContain("Allow once");
+  expect(incomplete).toContain("Deny");
+});
+
+test("native Cloud connector cards distinguish writes from reads and search, without lasting approval", () => {
+  const args = String.raw`{"title":"First\u202eSecond"}`;
+  const write = connectorCard(connectorRequest(`${writePrefix}: ${connectorName}\nArguments: ${args}`));
+  const readName = "mcp:emc_fixture:read_issue";
+  const read = connectorCard(connectorRequest(`Read from a connected account: ${readName}\nArguments: {"id":1}`, [readName]));
+  const search = connectorCard(connectorRequest('Search connected accounts: "open issues"', ["open issues"]));
+  expect(write).toContain("Run “create issue” in a connected account?");
+  expect(write).toContain("It may change data and can’t be undone here.");
+  expect(write).toContain("lucide-shield-alert");
+  expect(read).toContain("The agent receives the result.");
+  expect(read).toContain("lucide-shield-check");
+  expect(search).toContain("Search available connector actions for “open issues”?");
+  for (const html of [write, read, search]) {
+    expect(html).toContain("Allow once");
+    expect(html).toContain("Request details");
+    for (const label of ["Allow for session", "Allow for this chat", "Always allow"]) expect(html).not.toContain(label);
+  }
+});
+
+test("native Cloud connector cards refuse an incomplete or mismatched action", () => {
+  const requests = [
+    connectorRequest(`${writePrefix}: ${connectorName}\nArguments: {"title"`),
+    connectorRequest(`${writePrefix}: ${connectorName}\nArguments: {"title":"${"x".repeat(2_000)}"}`),
+    connectorRequest(`${writePrefix}: ${connectorName}\nArguments: {}`, ["mcp:emc_other:create_issue"]),
+    connectorRequest('Search connected accounts: "open issues"', ["closed issues"]),
+  ];
+  for (const request of requests) {
+    const html = connectorCard(request);
+    expect(html).toContain("The full action isn’t available.");
+    expect(html).toContain("Deny");
+    expect(html).not.toContain("Allow once");
+  }
 });

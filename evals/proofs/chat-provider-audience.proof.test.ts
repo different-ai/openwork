@@ -2,7 +2,7 @@ import { spec } from "@openwork/testkit";
 import { expect } from "vitest";
 import { providerAudience } from "../worlds/provider-audience.ts";
 
-const test = spec.world(providerAudience, {
+const test = spec.world((seed) => providerAudience(seed), {
   timeout: 480_000,
   resources: { surfaces: ["appWeb"], services: ["den"] },
 });

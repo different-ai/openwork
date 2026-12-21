@@ -711,6 +711,7 @@ export const env = {
     teamSlug: parsed.VERCEL_TEAM_SLUG,
     dnsDomain: parsed.VERCEL_DNS_DOMAIN,
   },
+  ...(parsed.CLOUD_CHAT_FREESTYLE_API_KEY?.trim() ? { cloudChatFreestyleApiKey: parsed.CLOUD_CHAT_FREESTYLE_API_KEY.trim() } : {}),
   daytona: {
     envPath: optionalString(parsed.OPENWORK_DAYTONA_ENV_PATH),
     apiUrl: optionalString(parsed.DAYTONA_API_URL) ?? "https://app.daytona.io/api",
@@ -718,7 +719,7 @@ export const env = {
     target: optionalString(parsed.DAYTONA_TARGET),
     snapshot: optionalString(parsed.DAYTONA_SNAPSHOT),
     sandboxClass: parsed.DAYTONA_SANDBOX_CLASS,
-    image: optionalString(parsed.DAYTONA_SANDBOX_IMAGE) ?? "node:24.22.1-bookworm",
+    image: optionalString(parsed.DAYTONA_SANDBOX_IMAGE) ?? "node:24.24.0-bookworm",
     resources: {
       cpu: Number(parsed.DAYTONA_SANDBOX_CPU ?? "2"),
       memory: Number(parsed.DAYTONA_SANDBOX_MEMORY ?? "4"),

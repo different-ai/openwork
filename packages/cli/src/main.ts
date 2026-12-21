@@ -16,22 +16,25 @@ import * as connectors from "./commands/connectors.ts"
 import * as invitations from "./commands/invitations.ts"
 import * as limits from "./commands/limits.ts"
 import * as members from "./commands/members.ts"
+import * as modelPreferences from "./commands/model-preferences.ts"
 import * as models from "./commands/models.ts"
 import * as org from "./commands/org.ts"
 import * as permission from "./commands/permission.ts"
 import * as sandboxLink from "./commands/sandbox-link.ts"
 import * as teams from "./commands/teams.ts"
+import * as workbot from "./commands/workbot.ts"
 import type { Context, Flags } from "./context.ts"
 import { AUDIENCE_USAGE } from "./directory.ts"
 import { CliError, processIo, type Io } from "./io.ts"
 
 export const VERSION = "0.1.0"
 
-type CommandFlags = Flags & sandboxLink.SandboxLinkFlags
+type CommandFlags = Flags & sandboxLink.SandboxLinkFlags & { strict: boolean; inherit: boolean; allowBlocked: boolean }
 type Command = { usage: string; summary: string; run(context: Context & { flags: CommandFlags }): Promise<void | number> }
 
 const NOTIFY_OPTIONS = "[--title <text>] [--link <https-url>] [--urgent] [--via auto|desktop,slack,email] [--key <name>]"
 const SANDBOX_LINK_OPTIONS = "[--port-mode native|gateway] [--server-version <40-hex-characters>] [--prompt-key | --file <path>]"
+const TEAM_AUDIENCE = "(--everyone | --teams <ids-or-names>)"
 
 const COMMANDS: Record<string, Record<string, Command>> = {
   auth: {
@@ -78,6 +81,14 @@ const COMMANDS: Record<string, Record<string, Command>> = {
     list: { usage: "models list", summary: "List who is allowed which models", run: models.list },
     allow: { usage: `models allow <model> [--provider <id-or-name>] [--credential-set <id-or-name>] ${AUDIENCE_USAGE}`, summary: "Allow a model for everyone, teams or people", run: models.allow },
     revoke: { usage: "models revoke <grant-id> [--force]", summary: "Take back one grant from `models list`", run: models.revoke },
+    default: { usage: `models default [<models...>] --for <experience> ${TEAM_AUDIENCE} [--inherit] [--dry-run] [--strict] [--allow-blocked]`, summary: "Preview or set an ordered model list for workbot, slack, desktop, agent-chat or routine; use --inherit instead of models to reset it", run: modelPreferences.setDefault },
+    explain: { usage: "models explain <email-or-id> [--for <experience>]", summary: "Show which models a member gets and why", run: modelPreferences.explain },
+    validate: { usage: "models validate [--for <experience>]", summary: "Check the organization's model defaults for blocked or unverified members", run: modelPreferences.validate },
+  },
+  workbot: {
+    list: { usage: "workbot list", summary: "Show the Workbot switch, which also governs Your agent, and its team overrides", run: workbot.list },
+    enable: { usage: `workbot enable ${TEAM_AUDIENCE} [--dry-run]`, summary: "Turn Workbot on by default or for named teams", run: workbot.enable },
+    disable: { usage: `workbot disable ${TEAM_AUDIENCE} [--dry-run]`, summary: "Turn Workbot off by default or for named teams", run: workbot.disable },
   },
   limits: {
     list: { usage: "limits list", summary: "List spending limits and who they apply to", run: limits.list },
@@ -236,7 +247,7 @@ const ENVIRONMENT = [
 ]
 
 function withoutOptions(usage: string): string {
-  return usage.split(/ \[?--/)[0] ?? usage
+  return usage.split(/ (?:\[|\()?--/)[0] ?? usage
 }
 
 function commandLines(resources: string[], complete: boolean): string[] {
@@ -290,6 +301,9 @@ function parse(argv: string[]) {
       help: { type: "boolean", short: "h" },
       version: { type: "boolean", short: "v" },
       everyone: { type: "boolean" },
+      strict: { type: "boolean" },
+      inherit: { type: "boolean" },
+      "allow-blocked": { type: "boolean" },
       all: { type: "boolean" },
       reset: { type: "boolean" },
       lock: { type: "boolean" },
@@ -383,6 +397,9 @@ export async function main(argv: string[], io: Io = processIo()): Promise<number
       cursor: textOption(values, "cursor"),
       format: textOption(values, "format"),
       everyone: values.everyone === true,
+      strict: values.strict === true,
+      inherit: values.inherit === true,
+      allowBlocked: values["allow-blocked"] === true,
       all: values.all === true,
       teams: textOption(values, "teams"),
       file: textOption(values, "file"),
@@ -453,7 +470,12 @@ export async function main(argv: string[], io: Io = processIo()): Promise<number
       serverVersion: textOption(values, "server-version"),
       promptKey: values["prompt-key"] === true,
     }
-    const exitCode = await command.run({ io, flags, json, args })
+    const exitCode = await command.run({ io, flags, json, args }).catch((error: unknown) => {
+      if (command.run === config.diff || command.run === config.deploy) {
+        io.out(JSON.stringify({ status: "failed", summary: null, skipped: [], blocked: [], errors: [error instanceof Error ? error.message : "Configuration failed."], warnings: [], changeRequestId: null }))
+      }
+      throw error
+    })
     return typeof exitCode === "number" ? exitCode : 0
   } catch (error) {
     report(io, json, error)

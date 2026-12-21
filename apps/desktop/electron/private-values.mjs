@@ -3,7 +3,7 @@ import { readFile, rename, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { showValueCommand } from "@openwork/computer-use/value-command";
-import { agentPermissionDenialMessage, agentPermissionRuleSchema, decideAgentPermission, matchingAgentPermissionRule, wildcardMatch } from "@openwork/types/den/agent-permissions-runtime";
+import { agentPermissionDenialMessage, agentPermissionRuleSchema, decideAgentPermission, wildcardMatch } from "@openwork/types/den/agent-permissions-runtime";
 import { PRIVATE_VALUE_DEFAULT_MEMBER_DIAL, PRIVATE_VALUE_MEMBER_DIALS, privateValueGrantPlaces, privateValueGrantsFor, privateValueHandsOffBound, privateValueHiddenCharacters, privateValueLayersSchema, privateValueMemberDialBound, privateValueOrgBound, privateValuePlaceName, resolvePrivateValueUse } from "@openwork/types/den/private-value-layers";
 import { privateValueAccountKey } from "./private-value-standing.mjs";
 
@@ -11,12 +11,6 @@ import { privateValueAccountKey } from "./private-value-standing.mjs";
  * Decides whether a private value can go to a website or program. Organization and team policy bound the
  * member's choices and this chat's grants. Only the caller receives the card's pasted values; receipts,
  * grants and audit records hold metadata alone.
- *
- * Every program the agent names as the source of a private value becomes fill-only: while the organization keeps
- * private values out of the agent's own terminal, the engine refuses any terminal command that runs it. Which
- * programs those are is decided by use, never by a list of known names, and is kept on disk so a restart does not
- * let one back in. A general-purpose program, such as a shell or a language runtime, is fill-only with the
- * arguments it was named with and no others.
  *
  * Three answers to a card: once, for this chat (in memory), or always (kept for the signed-in member on this
  * computer, for this source and kind of place). A command the person asked to remember is a named
@@ -105,111 +99,12 @@ export function createPrivateValueSwitchStore({ file }) {
   };
 }
 
-const MAX_SOURCE_COMMANDS = 500;
-/** @param {unknown} command @returns {command is string[]} */
-const isSourceCommand = (command) => Array.isArray(command) && command.length >= 1 && command.length <= 16
-  && command.every((part) => typeof part === "string" && part.length <= 512) && command[0].length > 0;
 const sameCommand = (left, right) => left.length === right.length && left.every((part, index) => part === right[index]);
-
-/**
- * What the agent named as a source of private values, kept in one small file of private app data: `programs`, by
- * file name only, are fill-only whatever their arguments; each of `commands` is one general-purpose program with
- * the exact arguments it was named with, and is fill-only with those arguments alone.
- */
-export function createPrivateValueSourceStore({ file }) {
-  /** @type {{ programs: Set<string>, commands: string[][] } | null} */
-  let known = null;
-  async function load() {
-    if (known) return known;
-    const names = new Set();
-    /** @type {string[][]} */
-    const commands = [];
-    try {
-      const saved = JSON.parse(await readFile(file, "utf8"));
-      if (Array.isArray(saved?.programs)) for (const name of saved.programs) if (typeof name === "string" && name) names.add(name);
-      if (Array.isArray(saved?.commands)) for (const command of saved.commands) if (isSourceCommand(command) && !commands.some((entry) => sameCommand(entry, command))) commands.push([...command]);
-    } catch { /* Never written, or unreadable: none yet. */ }
-    known ??= { programs: names, commands };
-    return known;
-  }
-  async function save(state) {
-    const temporary = path.join(path.dirname(file), `.${path.basename(file)}.${process.pid}.tmp`);
-    await writeFile(temporary, JSON.stringify({ programs: [...state.programs].sort(), ...(state.commands.length ? { commands: state.commands } : {}) }), "utf8");
-    await rename(temporary, file);
-  }
-  return {
-    /** @returns {Promise<{ programs: string[], commands: string[][] }>} */
-    async list() {
-      const state = await load();
-      return { programs: [...state.programs].sort(), commands: state.commands.map((command) => [...command]) };
-    },
-    /** @param {{ programs?: string[], commands?: string[][] }} named */
-    async add({ programs = [], commands = [] }) {
-      const state = await load();
-      let changed = false;
-      for (const name of programs) if (name && !state.programs.has(name)) { state.programs.add(name); changed = true; }
-      for (const command of commands) {
-        if (!isSourceCommand(command) || state.commands.some((entry) => sameCommand(entry, command))) continue;
-        if (state.commands.length >= MAX_SOURCE_COMMANDS) continue;
-        state.commands.push([...command]);
-        changed = true;
-      }
-      if (changed) await save(state);
-    },
-    /** @param {{ program: string } | { command: string[] }} entry @returns {Promise<boolean>} */
-    async remove(entry) {
-      const state = await load();
-      const before = state.programs.size + state.commands.length;
-      if ("program" in entry) state.programs.delete(entry.program);
-      else state.commands = state.commands.filter((command) => !sameCommand(command, entry.command));
-      if (state.programs.size + state.commands.length === before) return false;
-      await save(state);
-      return true;
-    },
-  };
-}
 
 /** The file name of a program, however it was written: `/opt/homebrew/bin/bw` and `C:\\Tools\\bw.exe` are `bw`. */
 export function privateValueProgramName(program) {
   const name = String(program).split(/[\\/]/).pop() ?? "";
   return name.replace(/\.(?:exe|cmd|bat|com)$/i, "");
-}
-
-const GENERAL_PURPOSE_PROGRAMS = new Set([
-  "sh", "bash", "zsh", "dash", "ksh", "mksh", "ash", "fish", "csh", "tcsh", "pwsh", "powershell", "cmd",
-  "node", "nodejs", "bun", "deno", "tsx", "ts-node", "npx", "npm", "pnpm", "yarn", "ruby", "perl", "php", "lua", "osascript", "java", "swift", "go", "make",
-  "cat", "head", "tail", "less", "more", "echo", "printf", "grep", "egrep", "fgrep", "rg", "sed", "awk", "gawk", "cut", "tr", "sort", "uniq", "tee", "wc",
-  "jq", "yq", "base64", "xxd", "od", "strings", "ls", "find", "test", "stat", "file", "env", "printenv", "xargs", "date",
-  "curl", "wget", "ssh", "scp", "sftp", "openssl", "git",
-]);
-
-/**
- * Whether a program is a shell, a language runtime, a text or file utility, or a transport tool: one that prints a
- * private value only because of the arguments it was given. Keeping every use of such a program out of the agent's
- * terminal would take the terminal away, so only the command it was named with is kept out. Any other program is
- * taken to hold private values itself, whatever its name.
- * @param {string} name A program's file name, as `privateValueProgramName` gives it.
- */
-export function privateValueGeneralPurpose(name) {
-  const lower = name.toLowerCase();
-  return GENERAL_PURPOSE_PROGRAMS.has(lower) || /^python\d*(?:\.\d+)?$/.test(lower);
-}
-
-/**
- * What naming these commands as sources keeps out of the agent's terminal: the whole program, or for a
- * general-purpose program the command with its arguments.
- * @param {string[][]} named @returns {{ programs: string[], commands: string[][] }}
- */
-export function privateValueSourcesNamed(named) {
-  /** @type {{ programs: string[], commands: string[][] }} */
-  const sources = { programs: [], commands: [] };
-  for (const command of named) {
-    const name = privateValueProgramName(command[0]);
-    if (!name) continue;
-    if (privateValueGeneralPurpose(name)) sources.commands.push([name, ...command.slice(1).map(String)]);
-    else sources.programs.push(name);
-  }
-  return sources;
 }
 
 /**
@@ -338,7 +233,6 @@ const memberGrant = (entry) => ({ ...entry, scope: /** @type {const} */ ("always
  *   switches: { read: () => Promise<PrivateValueSwitches>, write: (switches: PrivateValueSwitches) => Promise<void> },
  *   approveValues: (sessionId: string, request: { site?: string, use?: PrivateValueUse, fills: PrivateValueFill[], limits: { everyTime: boolean, paste: boolean, keep: boolean, decision: CardDecision } }, signal: AbortSignal) => Promise<{ approved: boolean, values: Array<string | null>, keep: boolean[], scope?: PrivateValueApproval, remember?: boolean[] }>,
  *   grants: { list: () => Array<{ id: string, sessionId: string, site: string, field: string, command?: string[], kept?: true }>, remove: (id?: string) => boolean },
- *   sources?: { list: () => Promise<{ programs: string[], commands: string[][] }>, add: (named: { programs?: string[], commands?: string[][] }) => Promise<void>, remove: (entry: { program: string } | { command: string[] }) => Promise<boolean> },
  *   standing?: ReturnType<typeof import("./private-value-standing.mjs").createPrivateValueStandingStore>,
  *   onEvent?: (event: PrivateValueEvent) => void,
  *   secrets: { listAllKept: () => Array<{ sessionId: string, site: string, label: string }>, forget: (input: { sessionId: string, site: string, label: string }) => boolean, forgetAllKept: () => void },
@@ -347,7 +241,7 @@ const memberGrant = (entry) => ({ ...entry, scope: /** @type {const} */ ("always
  *   now?: () => number,
  * }} input
  */
-export function createPrivateValues({ readPolicy, switches, approveValues, grants, sources = memorySources(), standing, secrets, onRecord, onEvent, onChange, now = Date.now }) {
+export function createPrivateValues({ readPolicy, switches, approveValues, grants, standing, secrets, onRecord, onEvent, onChange, now = Date.now }) {
   let owner;
   let editingSettings = Promise.resolve();
   /** @template T @param {() => Promise<T>} change @returns {Promise<T>} */
@@ -584,7 +478,6 @@ export function createPrivateValues({ readPolicy, switches, approveValues, grant
     const secret = { key: `command:${JSON.stringify(grant.command)}`, name: `the value from ${privateValueProgramName(grant.command[0])}`, source: { kind: "command", command: grant.command } };
     return accountBound(policy, { secrets: [secret], place }).dial === "blocked";
   }
-  const terminalRule = (policy) => policy.enabled ? matchingAgentPermissionRule(policy.rules, "private_value_terminal", "*") : null;
   const accountBound = (policy, use) => privateValueOrgBound({ layers: policy.layers, use, legacy: legacyOf(use.place.kind === "program" ? runs(policy, use.place.command) : site(policy, privateValueReportedTarget(use.place.url))) });
   function outOfForce(policy, use, scope, settings) {
     if (use.secrets.some((s) => s.source.kind === "command" ? !settings.commands || command(policy, s.source.command).effect === "deny" : !settings.paste || pasteBlocked(policy))) return true;
@@ -746,10 +639,6 @@ export function createPrivateValues({ readPolicy, switches, approveValues, grant
       const no = { approved: false, values: [], keep: [] };
       const policy = await current(true);
       if (!policy.enabled || signal.aborted) return no;
-      // Named as a source is enough, approved or not: the agent said this command prints private values.
-      const named = request.fills.flatMap((fill) => Array.isArray(fill.command) ? [fill.command] : "program" in fill ? [[fill.program]] : [])
-        .filter((argv) => argv.every((part) => typeof part === "string"));
-      await sources.add(privateValueSourcesNamed(named)).catch(() => undefined);
       const own = await switches.read();
       const use = valueUse(request);
       const denied = (rule) => noUse(sessionId, request, use, rule, rule.result === "off" ? YOU : rule.source && rule.source !== "Everyone" ? { layer: "team", name: rule.source } : { layer: "organization", name: "Everyone" });
@@ -759,6 +648,12 @@ export function createPrivateValues({ readPolicy, switches, approveValues, grant
       const first = await resolve(sessionId, policy, own, request, use);
       if (first.outcome.result === "blocked") return blocked(first.outcome);
       if (signal.aborted || owner !== privateValueAccountKey(policy.scope)) return no;
+      if (request.checkExistingAuth && request.use && request.fills.some(fill => fill.command)) {
+        return { ...no, refused: {
+          code: "check_existing_auth",
+          error: "Nothing ran and no card was shown. Use a permitted signed-in CLI, connected tool, inherited environment or configured project runner directly. Never print credentials, bypass a block or repeat a side effect to test authentication. Only if sensitive input is missing, set programFallback to the reason you verified.",
+        } };
+      }
       const { outcome, stored, bound, covering, exact } = first;
       if (outcome.result === "auto" && request.fills.every((f) => f.ask === undefined || f.kept === true)) {
         const org = outcome.by.layer === "organization" || outcome.by.layer === "team";
@@ -776,18 +671,6 @@ export function createPrivateValues({ readPolicy, switches, approveValues, grant
         } };
       }
       if (signal.aborted || owner !== privateValueAccountKey(policy.scope)) return no;
-      if (request.checkExistingAuth && request.use?.kind === "run" && request.fills.some(fill => fill.command)) {
-        const project = request.workspace && path.isAbsolute(request.workspace) && await hasInfisicalProject(request.workspace);
-        return { ...no, refused: {
-          code: "check_existing_auth",
-          error: [
-            "Nothing ran and no card was shown. Check for an existing signed-in CLI, inherited environment or configured project runner first.",
-            project ? "This workspace has an Infisical project. Look for an existing project script using infisical run, not a command that prints a key." : "",
-            "Use a permitted route that keeps values private. Do not print credentials, broaden access, bypass a block or repeat a side effect to test authentication.",
-            "Only if injection is necessary, set programFallback to the reason you verified. Normal permission checks still apply.",
-          ].filter(Boolean).join(" "),
-        } };
-      }
       const fills = request.fills.map((fill) => fill.command && stored?.commands.some((e) => sameCommand(e.command, fill.command)) ? { ...fill, remembered: true } : fill);
       // The rules were just read again: what the chat shows about its keys and hands-off follows them before the card does.
       changed(sessionId);
@@ -842,22 +725,6 @@ export function createPrivateValues({ readPolicy, switches, approveValues, grant
       receipt(sessionId, request, use, "approved", YOU, decided, scope, scope === "once" ? null : "stop", { keys });
       return { approved: true, values: answer.values, keep: request.fills.map((f, i) => scope !== "once" && settings.keep && f.ask !== undefined && typeof answer.values[i] === "string"), ...(scope !== "once" ? { scope } : {}) };
     },
-    /**
-     * What the agent's own terminal may not run, and who set that, while the organization keeps private values out
-     * of it: every program named as a source, and for a general-purpose program the command with the arguments it
-     * was named with. Off with the rollout, or when the rules could not be confirmed: the block is part of this
-     * feature and no more.
-     * @returns {Promise<{ blocked: boolean, source?: string, programs?: string[], commands?: string[][] }>}
-     */
-    async terminal() {
-      const rule = terminalRule(await current());
-      if (rule?.effect !== "deny") return { blocked: false };
-      const named = await sources.list().catch(() => ({ programs: [], commands: [] }));
-      // A general-purpose program an earlier version recorded whole is not refused whole: it is kept and listed,
-      // and only a command it is named with from now on is refused.
-      const programs = named.programs.filter((name) => !privateValueGeneralPurpose(name));
-      return { blocked: true, source: rule.source, programs, ...(named.commands.length ? { commands: named.commands } : {}) };
-    },
     /** What became of one approved fill, as the browser reports it. @param {string} sessionId @param {Omit<PrivateValueRecord, "at" | "sessionId">} fill */
     note(sessionId, fill) {
       if (typeof sessionId !== "string" || typeof fill?.site !== "string" || typeof fill.field !== "string" || typeof fill.result !== "string") return;
@@ -886,8 +753,6 @@ export function createPrivateValues({ readPolicy, switches, approveValues, grant
       const commands = new Map();
       const own = await switches.read();
       if (!own.commands) return [];
-      for (const g of kept?.places ?? []) if (command(policy, g.command).effect !== "deny" && accountBound(policy, placeUse(g)).dial !== "blocked") commands.set(g.secret, { label: g.name, command: [...g.command] });
-      for (const g of kept?.grants ?? []) if (!standingBlocked(policy, g)) commands.set(`command:${JSON.stringify(g.command)}`, { label: `the value from ${privateValueProgramName(g.command[0])}`, command: [...g.command] });
       for (const e of kept?.commands ?? []) if (command(policy, e.command).effect !== "deny" && accountBound(policy, placeUse({ name: e.label, secret: `command:${JSON.stringify(e.command)}`, command: e.command, place: "programs" })).dial !== "blocked") commands.set(`command:${JSON.stringify(e.command)}`, { label: e.label, command: [...e.command] });
       return [...commands.values()];
     },
@@ -896,13 +761,10 @@ export function createPrivateValues({ readPolicy, switches, approveValues, grant
       const policy = await current(true);
       if (!policy.enabled) {
         return { enabled: false, switches: { ...SWITCHES_ON }, organization: { fills: null, commands: null, runs: null, paste: null }, always: [], kept: [], remembered: [],
-          terminal: { kept: false, programs: [], commands: [] }, recent: [], ask: { dial: "per_chat", max: "every_time" }, secrets: [], activity: [] };
+          recent: [], ask: { dial: "per_chat", max: "every_time" }, secrets: [], activity: [] };
       }
       const account = accountOf(policy);
       const kept = account && standing ? await standing.read(account).catch(() => null) : null;
-      const rule = terminalRule(policy);
-      const named = await sources.list().catch(() => ({ programs: [], commands: [] }));
-      const enforced = rule?.effect === "deny";
       const own = await switches.read();
       const { ask: dial, ...ownSwitches } = own;
       const { max, reason } = privateValueMemberDialBound(genericBound(policy));
@@ -927,16 +789,6 @@ export function createPrivateValues({ readPolicy, switches, approveValues, grant
         ],
         kept: pasted,
         remembered: (kept?.commands ?? []).map((entry) => ({ id: entry.id, label: entry.label, command: entry.command.join(" "), at: entry.at, blocked: command(policy, entry.command).effect === "deny" })),
-        terminal: {
-          kept: enforced,
-          ...(enforced ? { setBy: rule.source } : {}),
-          programs: named.programs.map((program) => {
-            const general = privateValueGeneralPurpose(program);
-            // What the organization keeps out stays out; a general-purpose program recorded whole is never refused whole.
-            return { id: JSON.stringify(["program", program]), program, ...(general ? { general: /** @type {const} */ (true) } : {}), removable: general || !enforced };
-          }),
-          commands: named.commands.map((argv) => ({ id: JSON.stringify(["command", argv]), command: argv.join(" "), removable: !enforced })),
-        },
         recent: recent.map((entry) => ({ ...entry })),
       };
     },
@@ -966,11 +818,7 @@ export function createPrivateValues({ readPolicy, switches, approveValues, grant
       });
     },
     /**
-     * Ends one "Always", stops keeping one value, forgets one remembered command, or lets one source back into the
-     * agent's terminal. A source the organization keeps out stays out: only a general-purpose program recorded
-     * whole, which is not refused, or any entry while the organization allows these programs in the terminal, can
-     * be removed here.
-     * @param {"always" | "kept" | "remembered" | "source" | "grant" | "ask_anyway"} kind @param {string} id
+     * @param {"always" | "kept" | "remembered" | "grant" | "ask_anyway"} kind @param {string} id
      */
     async remove(kind, id) {
       if (typeof id !== "string" || !id) return { ok: false };
@@ -999,53 +847,11 @@ export function createPrivateValues({ readPolicy, switches, approveValues, grant
         if (forgotten) event({ kind: "command_forgotten", program: forgotten.command[0] });
         return { ok: forgotten !== null };
       }
-      if (kind === "source") {
-        let entry;
-        try { entry = JSON.parse(id); } catch { return { ok: false }; }
-        if (!Array.isArray(entry) || entry.length !== 2) return { ok: false };
-        const enforced = terminalRule(await current())?.effect === "deny";
-        if (entry[0] === "program" && typeof entry[1] === "string") {
-          if (enforced && !privateValueGeneralPurpose(entry[1])) return { ok: false };
-          const removed = await sources.remove({ program: entry[1] });
-          if (removed) event({ kind: "terminal_source_removed", program: entry[1] });
-          return { ok: removed };
-        }
-        if (entry[0] === "command" && isSourceCommand(entry[1])) {
-          if (enforced) return { ok: false };
-          const removed = await sources.remove({ command: entry[1] });
-          if (removed) event({ kind: "terminal_source_removed", program: entry[1][0] });
-          return { ok: removed };
-        }
-        return { ok: false };
-      }
       if (kind !== "kept") return { ok: false };
       let sessionId, where, label;
       try { [sessionId, where, label] = JSON.parse(id); } catch { return { ok: false }; }
       if (![sessionId, where, label].every((value) => typeof value === "string")) return { ok: false };
       return { ok: secrets.forget({ sessionId, site: where, label }) };
-    },
-  };
-}
-
-function memorySources() {
-  /** @type {Set<string>} */
-  const programs = new Set();
-  /** @type {string[][]} */
-  let commands = [];
-  return {
-    /** @returns {Promise<{ programs: string[], commands: string[][] }>} */
-    list: async () => ({ programs: [...programs].sort(), commands: commands.map((command) => [...command]) }),
-    /** @param {{ programs?: string[], commands?: string[][] }} named */
-    add: async (named) => {
-      for (const name of named.programs ?? []) if (name) programs.add(name);
-      for (const command of named.commands ?? []) if (isSourceCommand(command) && !commands.some((entry) => sameCommand(entry, command))) commands.push([...command]);
-    },
-    /** @param {{ program: string } | { command: string[] }} entry */
-    remove: async (entry) => {
-      if ("program" in entry) return programs.delete(entry.program);
-      const before = commands.length;
-      commands = commands.filter((command) => !sameCommand(command, entry.command));
-      return commands.length < before;
     },
   };
 }

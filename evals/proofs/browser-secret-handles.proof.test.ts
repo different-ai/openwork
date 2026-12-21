@@ -2,7 +2,7 @@ import { expect } from "vitest";
 import { spec } from "@openwork/testkit";
 import { browserSecretHandlesWorld } from "../worlds/browser-secret-handles.ts";
 
-const test = spec.world(browserSecretHandlesWorld, {
+const test = spec.world((seed) => browserSecretHandlesWorld(seed), {
   timeout: 600_000,
   resources: {
     surfaces: ["desktop"],

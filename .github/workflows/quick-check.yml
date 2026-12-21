@@ -90,7 +90,7 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v6
         with:
-          node-version: 24.22.1
+          node-version: 24.24.0
       - name: Test CI selection, fork policy, CodeQL scope and timing
         run: >-
           node --test
@@ -123,7 +123,7 @@ jobs:
           .github/scripts/managed-stable-release.test.mjs
           .github/scripts/managed-stable-release-smoke.test.mjs
           .github/scripts/render-build-filters.test.mjs
-          .github/scripts/celld-fleet-health.test.mjs
+          .github/scripts/workerd-fleet-health.test.mjs
           .github/scripts/runtime-scope.test.mjs
           .github/scripts/build-boundaries-native.test.mjs
           .github/scripts/build-boundaries-codeql.test.mjs
@@ -333,6 +333,8 @@ jobs:
         run: pnpm --filter @openwork-ee/den-api test:shutdown
       - name: Test Den remote session report classification
         run: pnpm --filter @openwork-ee/den-api test:remote-session-report
+      - name: Test Cloud agent tool parity and provider-safe tool definitions
+        run: pnpm --filter @openwork-ee/den-api test:cloud-agent-rules
       - name: Wait for MySQL
         run: docker compose -p openwork-den-local -f packaging/docker/docker-compose.web-local.yml -f packaging/docker/docker-compose.ci-mysql.yml up -d --wait mysql
       - name: Test the packaged Den API and legacy repair with restricted MySQL grants
@@ -431,6 +433,8 @@ jobs:
         run: pnpm --dir apps/app exec bun test --isolate tests/message-merge.test.ts
       - name: Test shared file actions and browser-panel menu occlusion
         run: pnpm --dir apps/app exec bun test --isolate tests/file-action-parity.test.ts tests/file-action-surfaces.test.tsx tests/chat-file-context.test.tsx tests/chat-file-native-resolution.test.ts tests/browser-bounds-sync.test.ts
+      - name: Test the agent rules shared by Desktop and Cloud
+        run: pnpm --dir packages/agent-rules test
       - name: Test computer picker logic, renderer and contract
         run: |
           pnpm --dir packages/computers test
@@ -468,7 +472,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v6
         with:
-          node-version: 24.22.1
+          node-version: 24.24.0
       - name: Check the real 64-bit reg.exe query contract
         shell: cmd
         run: node --test apps/desktop/electron/managed-updates.test.mjs

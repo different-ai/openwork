@@ -15,6 +15,16 @@ export class Ledger extends DurableObject {
   async fetch(request) {
     const url = new URL(request.url)
     switch (url.pathname) {
+      case "/spill": {
+        this.ctx.storage.transactionSync(() => {
+          this.sql.exec("CREATE TABLE IF NOT EXISTS chunks(id INTEGER PRIMARY KEY, data BLOB)")
+          for (let i = 0; i < 1024; i++) this.sql.exec("INSERT INTO chunks(data) VALUES (zeroblob(8192))")
+          this.sql.exec("UPDATE chunks SET data = X'CAFE' WHERE id = 1")
+        })
+        return new Response("committed")
+      }
+      case "/spill-summary":
+        return Response.json(this.sql.exec("SELECT count(*) AS chunks, sum(length(data)) AS bytes, hex((SELECT data FROM chunks WHERE id = 1)) AS first FROM chunks").one())
       case "/write": return Response.json(this.write(url.searchParams.get("value")))
       case "/rows": return Response.json(this.sql.exec("SELECT seq,value FROM entries ORDER BY seq").toArray())
       case "/alarm":

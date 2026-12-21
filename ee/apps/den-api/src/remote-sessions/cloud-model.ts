@@ -1,9 +1,10 @@
 import { parseGatewayModelAlias } from "@openwork-ee/gateway-catalog"
+import { appLogger } from "../observability/logger.js"
 import { cloudChatGatewayAccess, type CloudChatGatewayProtocol } from "../workbot/gateway-model.js"
 import type { CloudActor } from "./cloud-actor.js"
 
-function modelError(status: number, code: string, message: string) {
-  return Response.json({ error: { code, message } }, { status, headers: { "Cache-Control": "no-store" } })
+function modelError(status: number, code: string, message: string, source?: "openwork_gateway") {
+  return Response.json({ error: { code, message, source } }, { status, headers: { "Cache-Control": "no-store" } })
 }
 
 function gatewayFailure(status = 502) {
@@ -25,6 +26,98 @@ const googleFields = new Set([
 
 function isJsonObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
+}
+
+const providerErrorByteLimit = 8 * 1024
+const providerErrorReadTimeoutMs = 1000
+const openAiErrorTypes = [
+  "invalid_request_error", "invalid_api_key", "authentication_error", "permission_denied",
+  "rate_limit_error", "rate_limit_exceeded", "insufficient_quota", "model_not_found", "server_error", "api_error",
+]
+const providerErrorTypes: Record<CloudChatGatewayProtocol, readonly string[]> = {
+  anthropic: [
+    "invalid_request_error", "authentication_error", "permission_error", "not_found_error",
+    "request_too_large", "rate_limit_error", "api_error", "overloaded_error",
+  ],
+  openai: openAiErrorTypes,
+  "openai-responses": openAiErrorTypes,
+  google: [
+    "INVALID_ARGUMENT", "FAILED_PRECONDITION", "UNAUTHENTICATED", "PERMISSION_DENIED", "NOT_FOUND",
+    "RESOURCE_EXHAUSTED", "INTERNAL", "UNAVAILABLE",
+  ],
+}
+const providerErrorReasons = [
+  ["tool_use_without_result", /tool_use.{0,120}(?:without|followed by|must have|no matching).{0,120}tool_result|tool_result.{0,80}(?:missing|not found).{0,80}tool_use/iu],
+  ["tool_result_without_use", /tool_result.{0,120}(?:without|corresponding|matching).{0,120}tool_use|unexpected.{0,24}tool_use_id.{0,120}tool_result/iu],
+  ["thinking_block", /\b(?:redacted_thinking|thinking[ _-]+blocks?)\b/iu],
+  ["empty_content_block", /empty content blocks?|content blocks? (?:must not|cannot) be empty|text content blocks? must be non-empty/iu],
+  ["cache_control_limit", /cache[ _-]+control.{0,120}(?:limit|maximum|at most|too many)|(?:maximum|at most|too many).{0,120}cache[ _-]+control/iu],
+  ["context_length", /context[_ -]length|context window|too many input tokens/iu],
+  ["max_tokens", /\bmax_(?:output_|completion_)?tokens\b/iu],
+  ["tool_schema", /tool[ _-]+schema|(?:input|json)[ _-]+schema|invalid schema for (?:tool|function)/iu],
+  ["tool_name", /(?:tool|function)[ _-]+name|(?:tools|functions)\.\d+\.name/iu],
+  ["unsupported_parameter", /unsupported[ _-]+parameter|unknown[ _-]+parameter|unrecognized[ _-]+request[ _-]+argument/iu],
+  ["image_or_document", /\b(?:image|document) (?:content|block|format|size|source|is|must)|unsupported (?:image|document)\b/iu],
+  ["model_not_found", /\bmodel_not_found\b|\bmodel\b.{0,120}(?:not found|does not exist)|(?:not found|does not exist).{0,80}\bmodel\b/iu],
+] as const
+const diagnosticFields = new Set([
+  "messages", "input", "contents", "content", "parts", "role", "type", "text", "thinking", "redacted_thinking",
+  "signature", "tools", "tool_calls", "tool_use_id", "tool_choice", "function", "name", "input_schema", "parameters",
+  "cache_control", "max_tokens", "max_output_tokens", "max_completion_tokens", "model", "image", "document", "source",
+  "adaptive", "enabled", "block_binding", "budget_tokens", "display", "output_config", "effort",
+])
+
+async function readProviderError(response: Response): Promise<Record<string, unknown> | undefined> {
+  if (!response.body || Number(response.headers.get("content-length")) > providerErrorByteLimit) return
+  const reader = response.body.getReader()
+  const buffer = new Uint8Array(providerErrorByteLimit)
+  let used = 0
+  let timedOut = false
+  const timer = setTimeout(() => {
+    timedOut = true
+    void reader.cancel().catch(() => {})
+  }, providerErrorReadTimeoutMs)
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (timedOut) return
+      if (done) break
+      if (value.byteLength > buffer.length - used) return
+      buffer.set(value, used)
+      used += value.byteLength
+    }
+    const parsed: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(buffer.subarray(0, used)))
+    return isJsonObject(parsed) ? parsed : undefined
+  } catch {
+    return undefined
+  } finally {
+    clearTimeout(timer)
+    reader.releaseLock()
+  }
+}
+
+function diagnosticFieldPath(message: string) {
+  const path = /^[a-z_][a-z_0-9.]*(?=[:\s]|$)/u.exec(message)?.[0]
+  if (!path || path.length > 80 || !/^[a-z_]+(?:\.(?:\d{1,6}|[a-z_]+)){0,8}$/u.test(path)) return
+  return path.split(".").every(field => /^\d/u.test(field) || diagnosticFields.has(field)) ? path : undefined
+}
+
+async function warnProviderRejection(response: Response, protocol: CloudChatGatewayProtocol, organizationId: string, stream: boolean) {
+  const payload = await readProviderError(response)
+  const error = isJsonObject(payload?.error) ? payload.error : undefined
+  const type = error?.type ?? (protocol === "google" ? error?.status : undefined) ?? error?.code ?? payload?.type
+  const message = typeof error?.message === "string" ? error.message : ""
+  const reason = providerErrorReasons.find(([, pattern]) => pattern.test(message))?.[0] ?? "other"
+  const path = diagnosticFieldPath(message)
+  appLogger.warn("cloud_model_provider_rejected", {
+    protocol,
+    upstream_status: response.status,
+    provider_error_type: providerErrorTypes[protocol].find(known => known === type) ?? "other",
+    reason,
+    ...(path ? { field_path: path } : {}),
+    organization_id: organizationId,
+    stream,
+  })
 }
 
 function googlePayload(envelope: Record<string, unknown>) {
@@ -85,11 +178,13 @@ export function createCloudChatModelProxy({ modelId, access, fetchGateway }: {
       ? { "x-api-key": granted.apiKey, "anthropic-version": "2023-06-01" }
       : google ? { "x-goog-api-key": granted.apiKey }
       : { authorization: `Bearer ${granted.apiKey}` }
+    const anthropicBeta = route.protocol === "anthropic" ? request.headers.get("anthropic-beta") : null
     try {
       const response = await fetchGateway(endpoint, {
         method: "POST",
         headers: {
           ...credentialHeaders,
+          ...(anthropicBeta !== null ? { "anthropic-beta": anthropicBeta } : {}),
           "content-type": "application/json",
           accept: "text/event-stream, application/json",
         },
@@ -99,7 +194,23 @@ export function createCloudChatModelProxy({ modelId, access, fetchGateway }: {
       })
       const contentType = response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase()
       if (!response.ok || !response.body || (contentType !== "application/json" && contentType !== "text/event-stream")) {
-        await response.body?.cancel()
+        if (response.status >= 400 && response.status < 500 && ![401, 403, 429].includes(response.status)) {
+          await warnProviderRejection(response, route.protocol, actor.organizationId, (google?.stream ?? body.stream) === true).catch(() => {})
+        }
+        await response.body?.cancel().catch(() => {})
+        if (response.status === 401) {
+          return modelError(401, "provider_authentication_failed",
+            "Choose another model or ask your admin to check the model connection.", "openwork_gateway")
+        }
+        if (response.status === 403) {
+          return modelError(403, "provider_permission_denied",
+            "Choose another model or ask your admin to check access to this model.", "openwork_gateway")
+        }
+        if (response.status === 400 || response.status === 413 || response.status === 422) {
+          return modelError(response.status, "cloud_model_request_rejected", response.status === 413
+            ? "The request is too large for this model. Try a shorter message or fewer attachments."
+            : "The model rejected this request. Try a new chat or choose a different model.")
+        }
         return gatewayFailure(response.status === 429 ? 429 : 502)
       }
       return new Response(response.body, { headers: { "Content-Type": contentType, "Cache-Control": "no-store" } })

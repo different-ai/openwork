@@ -129,7 +129,7 @@ async function main([command, ...args]) {
   switch (command) {
     case "version": {
       const bin = await binary()
-      if (!(await run(bin, ["serve", "--help"])).includes("--cluster-addr")) throw new Error("workerd lacks cluster mode; set WORKERD_BIN to workerd 1.20261202.1")
+      if (!(await run(bin, ["serve", "--help"])).includes("--cluster-addr")) throw new Error("workerd lacks cluster mode; set WORKERD_BIN to workerd 1.20261205.1")
       return console.log(await run(bin, ["--version"]))
     }
     case "config": {

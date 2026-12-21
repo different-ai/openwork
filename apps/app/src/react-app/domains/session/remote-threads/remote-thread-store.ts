@@ -18,6 +18,7 @@ import {
   mergeRemoteThreadStart,
   parseRemoteRead,
   remoteFollowUpMatches,
+  remoteThreadKey,
   type RemoteThreadFollowUp,
   type RemoteThreadStart,
   type RemoteTranscriptPage,
@@ -25,7 +26,7 @@ import {
 import type { RemoteAnswerFailure } from "@/lib/remote-session-answers"
 import { remoteThreadFollowUpsInPart } from "@/lib/remote-thread-starts"
 import { clearCloudChats } from "./cloud-chat-snapshots"
-import { clearRemoteHelperOrigins } from "./remote-helper-navigation"
+import { clearRemoteHelperOrigins, rememberRemoteHelperOrigin, remoteHelperOrigin } from "./remote-helper-navigation"
 import { clearRemoteDraftMessageIds } from "./remote-draft-message-id"
 
 const WAIT_MS = REMOTE_SESSION_STATUS_WAIT_MAX_MS
@@ -88,6 +89,7 @@ export type RemoteThreadEntry = {
   lastViewedAt: number
   streamCovered?: boolean
   tailUpdatedAt?: number | null
+  cloudTitle?: string
 }
 
 type RemoteThreadState = {
@@ -379,10 +381,11 @@ export const useRemoteThreadStore = create<RemoteThreadState>()((set, get) => ({
           sessionId: thread.sessionId ?? current.start.sessionId,
           workspaceId: thread.workspaceId ?? current.start.workspaceId,
           computerId: thread.computerId ?? current.start.computerId,
-          title: thread.title && thread.title !== "Remote session" ? thread.title : current.start.title,
+          title: current.cloudTitle ?? (thread.title && thread.title !== "Remote session" ? thread.title : current.start.title),
         }
         threads[key] = {
-          ...current, start: enrichedStart, version: thread.version, status: thread, stale: false, checkedAt, followedUpAt,
+          ...current, start: enrichedStart, version: thread.version,
+          status: current.cloudTitle ? { ...thread, title: current.cloudTitle } : thread, stale: false, checkedAt, followedUpAt,
           answerAttempt: retainedAnswer(thread, current.answerAttempt),
         }
       }
@@ -800,6 +803,26 @@ export function useRemoteThread(key: string | null): RemoteThreadEntry | null {
     if (organizationId) return entry.organizationId === organizationId ? entry : null
     return readDenSettings().authToken?.trim() ? null : entry
   })
+}
+
+export function updateCloudThreadTitle(scope: string, organizationId: string, sessionId: string, title: string) {
+  const key = remoteThreadKey({ sessionId })
+  const store = useRemoteThreadStore.getState()
+  const entry = store.threads[key]
+  const current = entry?.organizationId === organizationId && entry.start.cloudChat ? entry : null
+  const saved = remoteHelperOrigin(key, scope)
+  const start = current?.start ?? saved?.start
+  if (start?.cloudChat && saved?.start.title !== title) {
+    rememberRemoteHelperOrigin({
+      start: { ...start, title }, owner: saved?.owner ?? { workspaceId: "", sessionId: "" }, parentTitle: saved?.parentTitle ?? null,
+    }, scope)
+  }
+  if (current && current.cloudTitle !== title) {
+    useRemoteThreadStore.setState({ threads: { ...store.threads, [key]: {
+      ...current, cloudTitle: title, start: { ...current.start, title },
+      status: current.status ? { ...current.status, title } : null,
+    } } })
+  }
 }
 
 export function useRemoteThreadTail(key: string | null): RemoteTranscriptPage | null {

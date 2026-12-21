@@ -1,8 +1,12 @@
 import { GATEWAY_QUOTA_ADAPTER, inferenceErrorTransportMetadata, PROVIDER_BUDGET_ERROR_CODE } from "@openwork/types/den/inference";
+import { CLOUD_CHAT_MAX_FILES, CLOUD_CHAT_MAX_PATH_LENGTH, cloudChatSessionIdSchema, cloudChatStoredFileInfoSchema, cloudChatStoredFileName, cloudRunSchema } from "@openwork/types/den/remote-sessions";
+import { z } from "zod";
 import { readGatewayUsageScope } from "./gateway-usage-scope";
-import { resolveDenBaseUrls } from "./den";
+import { DenApiError, resolveDenBaseUrls } from "./den";
+import { createOpencodeClient } from "@opencode-ai/sdk/v2/client";
 import { PLUGIN_AGENT_PREFIX, PLUGIN_AGENT_RPC } from "@openwork/types/plugin-agents";
 import { readAgentForm, type AgentForm } from "@openwork/types/agent-form";
+import { MCP_APP_LAUNCH_TOOL_NAME, parseMcpAppResourceUri } from "@openwork/types/mcp-app";
 import type {
   Agent,
   ApiError,
@@ -23,7 +27,7 @@ import type {
   UnknownError,
 } from "@opencode-ai/sdk/v2/client";
 
-import { createClient, createDesktopFetch, type FieldsResult } from "./opencode";
+import { createClient, createDesktopFetch, isPromptAdmissionUnknown, PromptAdmissionUnknownError, type FieldsResult } from "./opencode";
 import { featureAnalytics } from "./analytics";
 import { nativeSkillAnalyticsIdentity } from "@openwork/product-analytics";
 import { AUTO_ROUTER_SESSION_ROUTES_KEY, autoRouterReplyRoutes } from "@openwork/types/den/auto-router";
@@ -93,6 +97,9 @@ type PromptPart = {
   filename?: unknown;
   name?: unknown;
   source?: unknown;
+  url?: unknown;
+  mime?: unknown;
+  path?: unknown;
 };
 
 function selectedSkill(part: PromptPart): Record<string, unknown> | null {
@@ -139,7 +146,7 @@ function promptMention(part: PromptPart): { text: string; instruction: string } 
   return { text: mentionText(path), instruction: fileMentionInstruction(path) };
 }
 
-export function v2PromptText(parts: readonly PromptPart[]): string {
+function v2PromptSections(parts: readonly PromptPart[]): { words: string; context: string[] } {
   const attached = new Set(parts.flatMap((part) => {
     const text = partText(part);
     return text !== null && part.synthetic === true ? attachmentNoteFilenames(text) : [];
@@ -158,7 +165,24 @@ export function v2PromptText(parts: readonly PromptPart[]): string {
     const text = partText(part);
     return text !== null && part.synthetic === true && !selectedSkill(part) ? [text] : [];
   });
+  return { words, context };
+}
+
+export function v2PromptText(parts: readonly PromptPart[]): string {
+  const { words, context } = v2PromptSections(parts);
   return composeV2Prompt(words, context);
+}
+
+function externalPromptFiles(parts: readonly PromptPart[]): V2ExternalPromptFile[] {
+  return parts.flatMap((part) => {
+    if (part.type !== "file" || promptMention(part)) return [];
+    return [{
+      filename: typeof part.filename === "string" ? part.filename : "",
+      mime: typeof part.mime === "string" ? part.mime : "",
+      url: typeof part.url === "string" ? part.url : "",
+      ...(typeof part.path === "string" ? { path: part.path } : {}),
+    }];
+  });
 }
 
 function attachmentNames(metadata: unknown): string[] {
@@ -195,6 +219,8 @@ type PromptParameters = SessionParameters & {
   system?: string;
   variant?: string;
   reasoning_effort?: string;
+  expectedBindingRevision?: string | null;
+  delivery?: PromptDelivery;
 };
 
 type SessionCreateParameters = DirectoryParameters & {
@@ -363,6 +389,7 @@ export type V2EventTranslationState = {
   terminalBySession: Map<string, V2EventPosition>;
   unknownTypes: Set<string>;
   taskSessions: TaskSessionAssociations;
+  cloudChat: boolean;
 };
 
 type TaskSessionAssociations = {
@@ -601,7 +628,7 @@ export function engineCanArchive(version: string | undefined): boolean {
 
 type OpenworkSessionTime = Session["time"] & { busy?: number; idle?: number };
 
-function mapV2Session(value: unknown, directory: string | undefined, eventCreated?: number, showArchived = false): Session | null {
+function mapV2Session(value: unknown, directory: string | undefined, eventCreated?: number, showArchived = false, cloudWorkspace = false): Session | null {
   const data = responseData(value);
   if (!isRecord(data)) return null;
   const source = readRecord(data, "info") ?? data;
@@ -632,7 +659,7 @@ function mapV2Session(value: unknown, directory: string | undefined, eventCreate
     id,
     slug: readString(source, "slug") ?? id,
     projectID: readString(source, "projectID") ?? "v2",
-    directory: readString(source, "openworkHomeDirectory") ?? readString(source, "directory") ?? readString(location, "directory") ?? directory ?? "",
+    directory: cloudWorkspace ? directory ?? "" : readString(source, "openworkHomeDirectory") ?? readString(source, "directory") ?? readString(location, "directory") ?? directory ?? "",
     title: readString(source, "title") || `New session - ${new Date(created).toISOString()}`,
     version: readString(source, "version") ?? "v2",
     time: mappedTime,
@@ -832,12 +859,48 @@ export function codeModeConnectionParts(part: ToolPart): ToolPart[] {
   });
 }
 
+function cloudArtifactLaunch(metadata: Record<string, unknown>) {
+  const launch = readRecord(metadata, "openwork/mcpApp");
+  const resourceUri = readString(launch, "resourceUri");
+  const artifact = resourceUri && parseMcpAppResourceUri(resourceUri);
+  const input = readRecord(readRecord(launch, "arguments"), "input");
+  if (!launch || !artifact || !resourceUri || launch.connectionId !== artifact.appId || launch.toolName !== MCP_APP_LAUNCH_TOOL_NAME || !input) return null;
+  return { connectionId: artifact.appId, resourceUri, toolName: MCP_APP_LAUNCH_TOOL_NAME, arguments: { input } };
+}
+
+function completedV2ToolState(
+  tool: string,
+  state: Record<string, unknown>,
+  fields: { input: Record<string, unknown>; title: string; metadata: Record<string, unknown>; time: { start: number; end: number } },
+  cloudChat: boolean,
+): Extract<ToolPart["state"], { status: "completed" | "error" }> {
+  const output = toolOutput(state.content, state.result);
+  const { metadata, input, time } = fields;
+  if (cloudChat && /^(?:create_app|update_app|execute_capability)$/.test(tool)) {
+    const result = readRecord(state, "result");
+    if (state.isError === true || metadata.isError === true || result?.isError === true) {
+      const message = toolOutput(state.content ?? result?.content, state.error ?? result?.error) || output;
+      return { status: "error", input, metadata, time, error: message || "The OpenWork tool reported an error." };
+    }
+    const launch = cloudArtifactLaunch(metadata);
+    if (launch) return {
+      ...fields, status: "completed", output,
+      metadata: { ...metadata, openworkMcpResult: {
+        content: [{ type: "text", text: output }],
+        _meta: { "openwork/mcpApp": launch, "openwork/cloudArtifact": true },
+      } },
+    };
+  }
+  return { ...fields, status: "completed", output };
+}
+
 function mapV2ToolPart(
   value: Record<string, unknown>,
   messageID: string,
   sessionID: string,
   messageCreated: number,
   taskSessions: TaskSessionAssociations,
+  cloudChat: boolean,
 ): ToolPart | null {
   const callID = readString(value, "callID") ?? readString(value, "id");
   const sourceTool = readString(value, "tool") ?? readString(value, "name");
@@ -881,18 +944,10 @@ function mapV2ToolPart(
     return { ...base, state: { status, input, title, metadata, time: { start } } };
   }
   if (status === "completed") {
-    return {
-      ...base,
-      state: {
-        status,
-        input,
-        output: toolOutput(state.content, state.result),
-        ...toolAttachments(state.content, callID, messageID, sessionID),
-        title,
-        metadata,
-        time: { start, end },
-      },
-    };
+    const completed = completedV2ToolState(sourceTool, state, { input, title, metadata, time: { start, end } }, cloudChat);
+    return { ...base, state: completed.status === "completed"
+      ? { ...completed, ...toolAttachments(state.content, callID, messageID, sessionID) }
+      : completed };
   }
   if (status === "error") {
     return {
@@ -915,6 +970,7 @@ function mapV2MessageParts(
   sessionID: string,
   messageCreated: number,
   taskSessions: TaskSessionAssociations,
+  cloudChat: boolean,
 ): Part[] {
   if (Array.isArray(value.content)) {
     const ordinals = { text: 0, reasoning: 0 };
@@ -941,7 +997,7 @@ function mapV2MessageParts(
         }];
       }
       if (readString(entry, "type") === "tool") {
-        const part = mapV2ToolPart(entry, messageID, sessionID, messageCreated, taskSessions);
+        const part = mapV2ToolPart(entry, messageID, sessionID, messageCreated, taskSessions, cloudChat);
         return part ? [part, ...codeModeConnectionParts(part)] : [];
       }
       return [];
@@ -1022,6 +1078,39 @@ export function mapV2UserPart(part: Part): Part[] {
   }];
 }
 
+const v2FileInfoSchema = z.object({
+  name: z.string().min(1).max(CLOUD_CHAT_MAX_PATH_LENGTH).refine((name) => name.split("/").every((segment) => (
+    segment.trim() !== "" && segment !== "." && segment !== ".." &&
+    !/[\\<>:"|?*\p{Cc}\p{Cs}\p{Zl}\p{Zp}\p{Bidi_Control}]/u.test(segment)
+  ))),
+  mime: z.string().max(255)
+    .regex(/^[a-z0-9][a-z0-9!#$&^_.+-]{0,126}\/[a-z0-9][a-z0-9!#$&^_.+-]{0,126}$/i)
+    .toLowerCase(),
+});
+const v2CloudFilesSchema = z.array(v2FileInfoSchema).max(CLOUD_CHAT_MAX_FILES);
+const v2StoredCloudFilesSchema = z.array(v2FileInfoSchema.nullable()).max(CLOUD_CHAT_MAX_FILES);
+
+function mapV2CloudUserFiles(value: Record<string, unknown>, messageID: string, sessionID: string): FilePart[] {
+  if (!cloudChatSessionIdSchema.safeParse(sessionID).success || !cloudRunSchema.shape.messageId.safeParse(messageID).success) return [];
+  const files = v2CloudFilesSchema.safeParse(value.files).data;
+  if (!files?.length) return [];
+  const originals = v2StoredCloudFilesSchema.safeParse(readRecord(value, "metadata")?.openworkStoredFiles).data;
+  return files.flatMap((file, index): FilePart[] => {
+    const original = originals?.[index];
+    const info = cloudChatStoredFileInfoSchema.safeParse(original?.name === file.name ? original : file);
+    if (!info.success) return [];
+    return [{
+      type: "file",
+      id: `${messageID}:file:${String(index).padStart(2, "0")}`,
+      messageID,
+      sessionID,
+      filename: cloudChatStoredFileName(info.data),
+      mime: info.data.mime,
+      url: `openwork-cloud-file:${sessionID}/${messageID}/${index}`,
+    }];
+  });
+}
+
 function backgroundShellNoticeMessage(id: string, sessionID: string, created: number, notice: BackgroundShellNotice): V2MappedMessage {
   return noticeMessage(id, sessionID, created, backgroundShellNoticeLabel(notice), { [BACKGROUND_SHELL_NOTICE_KEY]: notice });
 }
@@ -1076,6 +1165,7 @@ function mapV2Message(
   value: unknown,
   sessionID: string,
   taskSessions: TaskSessionAssociations = taskSessionAssociations(null),
+  cloudChat = false,
 ): V2MappedMessage | null {
   if (!isRecord(value)) return null;
   if (messageRole(value) === "system") {
@@ -1093,8 +1183,10 @@ function mapV2Message(
   const shell = mapV2ShellMessage(value, id, resolvedSessionID, created, completed);
   if (shell) return shell;
   const role = messageRole(value);
-  const nativeParts = mapV2MessageParts(value, id, resolvedSessionID, created, taskSessions);
+  const nativeParts = mapV2MessageParts(value, id, resolvedSessionID, created, taskSessions, cloudChat);
+  const userFiles = role === "user" && cloudChat ? mapV2CloudUserFiles(value, id, resolvedSessionID) : [];
   const parts = role === "user" ? nativeParts.flatMap(mapV2UserPart) : nativeParts;
+  const blank = userFiles.length > 0 && nativeParts.every((part) => part.type === "text" && !part.text.trim());
   const rawError = readRecord(value, "error");
   const error = readString(rawError, "type") === "aborted" ? undefined : rawError;
   return {
@@ -1113,7 +1205,7 @@ function mapV2Message(
         : {}),
       ...(role === "assistant" && rawError && !error ? { stopped: true as const } : {}),
     },
-    parts,
+    parts: userFiles.length > 0 ? [...(blank ? [] : parts), ...userFiles] : parts,
   };
 }
 
@@ -1525,24 +1617,25 @@ function completedToolPart(
   properties: Record<string, unknown>,
   end: number,
   taskSessions: TaskSessionAssociations,
+  cloudChat: boolean,
 ): ToolPart {
+  const tool = compatibleToolName(stream.tool);
+  const completed = completedV2ToolState(stream.tool, properties, {
+    input: stream.input, title: tool,
+    metadata: toolMetadata(stream.tool, stream.metadata, stream.sessionID, stream.messageID, stream.callID, taskSessions),
+    time: { start: stream.start ?? end, end },
+  }, cloudChat);
   return {
     id: stream.partID,
     messageID: stream.messageID,
     sessionID: stream.sessionID,
     type: "tool",
     callID: stream.callID,
-    tool: compatibleToolName(stream.tool),
+    tool,
     ...toolPartMetadata(stream.tool),
-    state: {
-      status: "completed",
-      input: stream.input,
-      output: toolOutput(properties.content, properties.result),
-      ...toolAttachments(properties.content, stream.callID, stream.messageID, stream.sessionID),
-      title: compatibleToolName(stream.tool),
-      metadata: toolMetadata(stream.tool, stream.metadata, stream.sessionID, stream.messageID, stream.callID, taskSessions),
-      time: { start: stream.start ?? end, end },
-    },
+    state: completed.status === "completed"
+      ? { ...completed, ...toolAttachments(properties.content, stream.callID, stream.messageID, stream.sessionID) }
+      : completed,
   };
 }
 
@@ -1617,8 +1710,9 @@ function clearV2SessionTranslation(state: V2EventTranslationState, sessionID: st
   state.executionBySession.delete(sessionID);
 }
 
-export function createV2EventTranslationState(): V2EventTranslationState {
+export function createV2EventTranslationState(cloudChat = false): V2EventTranslationState {
   return {
+    cloudChat,
     streams: new Map(),
     tools: new Map(),
     latestStreamKeyBySession: new Map(),
@@ -1656,6 +1750,7 @@ function updateToolStreamMetadata(stream: ToolStream, properties: Record<string,
 export function translateV2Event(
   value: unknown,
   state: V2EventTranslationState,
+  durableInbox = false,
 ): OpencodeEvent[] | null {
   if (!isRecord(value)) return null;
   const type = readString(value, "type");
@@ -1697,6 +1792,15 @@ export function translateV2Event(
       id,
       ...(type === SHELL_EXITED_EVENT ? { status: readString(properties, "status"), exit: readNumber(properties, "exit") ?? null } : {}),
     } }];
+  }
+
+  if (durableInbox && sessionID && type.startsWith("session.inbox.")) {
+    const messageID = readString(properties, "inboxID");
+    const itemType = readString(readRecord(properties, "item"), "type");
+    if (itemType !== "synthetic") return [
+      { type: "openwork.inbox.changed", properties: { sessionID, messageID, cancelled: type === "session.inbox.cancelled" } },
+      ...(type === "session.inbox.delivered" ? [{ type: "openwork.message.refresh", properties: { sessionID, messageID } }] : []),
+    ];
   }
 
   if (type === "session.inbox.enqueued") {
@@ -2033,7 +2137,7 @@ export function translateV2Event(
     }
     updateToolStreamMetadata(stream, properties);
     if (stream.tool === "execute") writeLiveSteps(state.taskSessions.scope, stream, null);
-    const part = completedToolPart(stream, properties, toolEventTimestamp(value, properties), state.taskSessions);
+    const part = completedToolPart(stream, properties, toolEventTimestamp(value, properties), state.taskSessions, state.cloudChat);
     state.tools.set(toolStreamKey(stream.sessionID, stream.callID), null);
     clearV2SessionTranslation(state, stream.sessionID);
     return [
@@ -2164,10 +2268,12 @@ function translateV2Events(
   directory?: string,
   onCatalogChanged?: (directory: string | undefined, reason?: "native") => void,
   verifyBudgetReceipt?: (sessionID: string, error: unknown, signal?: AbortSignal) => Promise<void>,
+  durableInbox = false,
+  cloudChat = false,
 ): AsyncGenerator<OpencodeEvent> {
   const reader = response.body?.getReader();
   const decoder = new TextDecoder();
-  const state = { ...createV2EventTranslationState(), taskSessions };
+  const state = { ...createV2EventTranslationState(cloudChat), taskSessions };
   const discoveredForks = new Set<string>();
   const lookups = new Map<string, AbortController>();
   const discoveries: Session[] = [];
@@ -2181,7 +2287,7 @@ function translateV2Events(
     if (stopped) return;
     stopped = true;
     signal?.removeEventListener("abort", stop);
-    const { taskSessions: _taskSessions, ...transient } = state;
+    const { taskSessions: _taskSessions, cloudChat: _cloudChat, ...transient } = state;
     for (const collection of Object.values(transient)) collection.clear();
     discoveredForks.clear();
     for (const lookup of lookups.values()) lookup.abort();
@@ -2264,7 +2370,8 @@ function translateV2Events(
             onCatalogChanged?.(eventDirectory ?? directory, "native");
             continue;
           }
-          if (directory && (!eventDirectory || normalizeDirectoryPath(directory) !== normalizeDirectoryPath(eventDirectory))) continue;
+          if (directory && (!eventDirectory || normalizeDirectoryPath(directory) !== normalizeDirectoryPath(eventDirectory))
+            && !(durableInbox && isRecord(event) && typeof event.type === "string" && event.type.startsWith("session.inbox."))) continue;
           if (isRecord(event) && event.type === "catalog.updated") {
             onCatalogChanged?.(eventDirectory);
             continue;
@@ -2275,7 +2382,7 @@ function translateV2Events(
             void discover(sessionID, eventDirectory);
             continue;
           }
-          const translated = translateV2Event(event, state);
+          const translated = translateV2Event(event, state, durableInbox);
           if (!translated) continue;
           for (const item of translated) {
             if (item.type === "session.execution.failed" && isRecord(item.properties)) {
@@ -2320,7 +2427,64 @@ function createWebFetch(auth: { token?: string }): typeof globalThis.fetch {
   };
 }
 
-function createV2Fetch(auth: { token?: string }): typeof globalThis.fetch {
+export type V2ExternalSession = {
+  id: string;
+  title: string;
+  time: { created: number; updated: number };
+};
+
+export type V2ExternalCreateInput = {
+  title?: string;
+  model?: { providerID: string; modelID: string };
+  signal?: AbortSignal;
+};
+
+export type V2ExternalPromptFile = { filename: string; mime: string; url: string; path?: string };
+
+export type PromptDelivery = "queue" | "steer";
+
+export type V2ExternalPromptInput = {
+  sessionID: string;
+  messageID?: string;
+  text: string;
+  context?: string;
+  files: V2ExternalPromptFile[];
+  agent?: string;
+  model?: { providerID: string; modelID: string };
+  variant?: string;
+  expectedBindingRevision?: string | null;
+  delivery?: PromptDelivery;
+  signal?: AbortSignal;
+};
+
+export type V2ExternalEngineOperations = {
+  durableInbox?: boolean;
+  archivedSessions?: "separate";
+  create?: (input: V2ExternalCreateInput) => Promise<V2ExternalSession>;
+  prompt?: (input: V2ExternalPromptInput) => Promise<void | { status: 202 }>;
+  remove?: (sessionID: string, signal?: AbortSignal) => Promise<void>;
+};
+
+export type V2ExternalEngine = {
+  matches: (baseUrl: string) => boolean;
+  fetchFor: (baseUrl: string) => typeof globalThis.fetch | null;
+  operationsFor?: (baseUrl: string) => V2ExternalEngineOperations | null;
+};
+
+let externalEngine: V2ExternalEngine | null = null;
+
+export function setV2ExternalEngine(engine: V2ExternalEngine | null) {
+  externalEngine = engine;
+}
+
+export function isCloudEngineBaseUrl(baseUrl: string): boolean {
+  return externalEngine?.matches(baseUrl) ?? false;
+}
+
+function createV2Fetch(auth: { token?: string }, baseUrl: string): typeof globalThis.fetch {
+  const cloudFetch = externalEngine?.fetchFor(baseUrl) ?? null;
+  if (cloudFetch) return cloudFetch;
+  if (isCloudEngineBaseUrl(baseUrl)) return async () => { throw new TypeError("Cloud engine is not registered."); };
   return isDesktopRuntime()
     ? createDesktopFetch({ mode: "openwork", token: auth.token })
     : createWebFetch(auth);
@@ -2404,11 +2568,11 @@ export function mergeV2CommandCatalog(commands: readonly unknown[], skills: read
   return items;
 }
 
-function localResult<T>(baseUrl: string, path: string, data: T): FieldsResult<T> {
+function localResult<T>(baseUrl: string, path: string, data: T, status = 200): FieldsResult<T> {
   return {
     data,
     request: new Request(`${baseUrl}${path}`),
-    response: new Response(null, { status: 200 }),
+    response: new Response(null, { status }),
   };
 }
 
@@ -2417,6 +2581,16 @@ function unsupportedResult<T>(baseUrl: string, operation: string, message?: stri
     error: { name: "UnsupportedInV2Preview", operation, ...(message ? { message } : {}) },
     request: new Request(`${baseUrl}/unsupported/${encodeURIComponent(operation)}`),
     response: new Response(null, { status: 501, statusText: "Unsupported in OpenCode v2 preview" }),
+  };
+}
+
+function externalFailure<T>(baseUrl: string, path: string, error: unknown): FieldsResult<T> {
+  if (isPromptAdmissionUnknown(error)) throw error;
+  const status = readNumber(error, "status");
+  return {
+    error: error ?? { name: "ExternalEngineRequestFailed" },
+    request: new Request(`${baseUrl}${path}`),
+    response: new Response(null, { status: status !== undefined && status >= 400 && status <= 599 ? status : 500 }),
   };
 }
 
@@ -2468,12 +2642,17 @@ export function createClientV2(
   auth: { token?: string },
 ) {
   const baseUrl = opencode2BaseUrl.replace(/\/+$/, "");
-  const fetchImpl = createV2Fetch(auth);
-  const compatibilityClient = createClient(baseUrl, directory, { mode: "openwork", token: auth.token });
-  const taskSessions = taskSessionAssociations(baseUrl);
+  const cloudEngine = isCloudEngineBaseUrl(baseUrl);
+  const fetchImpl = createV2Fetch(auth, baseUrl);
+  const externalOperations = externalEngine?.operationsFor?.(baseUrl) ?? null;
+  const durableInbox = externalOperations?.durableInbox === true;
+  const compatibilityClient = cloudEngine
+    ? createOpencodeClient({ baseUrl, directory, fetch: fetchImpl })
+    : createClient(baseUrl, directory, { mode: "openwork", token: auth.token });
+  const taskSessions = taskSessionAssociations(cloudEngine ? null : baseUrl);
   const permissionSessionByRequestID = new Map<string, string>();
   const questionFormsByID = new Map<string, NonNullable<ReturnType<typeof mapV2Question>>>();
-  const workspaceMount = /\/workspace\/[^/]+\/opencode2$/.test(baseUrl) ? parseOpenworkWorkspaceIdFromUrl(baseUrl) : null;
+  const workspaceMount = !cloudEngine && /\/workspace\/[^/]+\/opencode2$/.test(baseUrl) ? parseOpenworkWorkspaceIdFromUrl(baseUrl) : null;
 
   const verifyBudgetReceipt = async (sessionId: string, error: unknown, signal?: AbortSignal) => {
     if (!workspaceMount || !auth.token || !error || typeof error !== "object") return;
@@ -2515,9 +2694,10 @@ export function createClientV2(
     path: string,
     body?: Record<string, unknown>,
     signal?: AbortSignal,
+    handledStatuses: readonly number[] = [],
   ): Promise<TransportResult> => {
     const headers = new Headers();
-    if (auth.token) headers.set("Authorization", `Bearer ${auth.token}`);
+    if (!cloudEngine && auth.token) headers.set("Authorization", `Bearer ${auth.token}`);
     if (body) headers.set("Content-Type", "application/json");
     const transportRequest = new Request(`${baseUrl}${path}`, {
       method,
@@ -2525,8 +2705,16 @@ export function createClientV2(
       ...(body ? { body: JSON.stringify(body) } : {}),
       ...(signal ? { signal } : {}),
     });
-    const response = await fetchImpl(transportRequest);
-    return { payload: await readPayload(response), request: transportRequest, response };
+    try {
+      const response = await fetchImpl(transportRequest);
+      return { payload: await readPayload(response), request: transportRequest, response };
+    } catch (error) {
+      if (cloudEngine && error instanceof DenApiError && handledStatuses.includes(error.status)
+        && error.code !== "no_models_available" && "response" in error && error.response instanceof Response) {
+        return { payload: error, request: transportRequest, response: error.response };
+      }
+      throw error;
+    }
   };
 
   let agentCatalog: Agent[] = [];
@@ -2598,6 +2786,7 @@ export function createClientV2(
       `/api/session/${encodeURIComponent(parameters.sessionID)}/permission`,
       undefined,
       options?.signal,
+      [404],
     );
     if (!result.response.ok) return failedResult(result);
     const data = responseItems(result.payload).flatMap((item) => {
@@ -2744,6 +2933,7 @@ export function createClientV2(
   };
 
   const archiveSupported = (): Promise<boolean> => {
+    if (externalOperations?.archivedSessions === "separate") return Promise.resolve(true);
     const known = engineArchiveSupport.get(baseUrl);
     if (known) return known;
     const forget = () => { engineArchiveSupport.delete(baseUrl); return false; };
@@ -2764,7 +2954,7 @@ export function createClientV2(
       archiveSupported(),
     ]);
     if (!result.response.ok) return failedResult(result);
-    const session = mapV2Session(result.payload, directory, undefined, showArchived);
+    const session = mapV2Session(result.payload, directory, undefined, showArchived, cloudEngine);
     if (session) return successfulResult(result, session);
     return failedResult({ ...result, payload: { name: "InvalidV2SessionResponse" } });
   };
@@ -2803,6 +2993,22 @@ export function createClientV2(
     options?: RequestOptions,
   ): Promise<FieldsResult<Session>> => {
     const modelID = parameters.model?.id ?? parameters.model?.modelID;
+    if (externalOperations) {
+      if (!externalOperations.create) return unsupportedResult(baseUrl, "session.create");
+      if (parameters.link) return unsupportedResult(baseUrl, "session.create.link", "Linked chats aren’t available here. Start a new chat instead.");
+      try {
+        const created = mapV2Session(await externalOperations.create({
+          ...(parameters.title === undefined ? {} : { title: parameters.title }),
+          ...(parameters.model && modelID ? { model: { providerID: parameters.model.providerID, modelID } } : {}),
+          ...(options?.signal ? { signal: options.signal } : {}),
+        }), directory);
+        return created
+          ? localResult(baseUrl, "/api/session", created)
+          : externalFailure(baseUrl, "/api/session", { name: "InvalidV2SessionResponse" });
+      } catch (error) {
+        return externalFailure(baseUrl, "/api/session", error);
+      }
+    }
     const model = parameters.model && modelID
       ? { providerID: parameters.model.providerID, id: modelID }
       : undefined;
@@ -2814,7 +3020,7 @@ export function createClientV2(
       ...(parameters.link ? { metadata: sessionLinkMetadata(parameters.link) } : {}),
     }, options?.signal);
     if (!result.response.ok) return failedResult(result);
-    const session = mapV2Session(result.payload, directory);
+    const session = mapV2Session(result.payload, directory, undefined, false, cloudEngine);
     if (session) return successfulResult(result, session);
     return failedResult({ ...result, payload: { name: "InvalidV2SessionResponse" } });
   };
@@ -2856,19 +3062,39 @@ export function createClientV2(
       description: parameters.description,
       metadata: parameters.metadata,
       ...(parameters.resume ? {} : { resume: false }),
-    }, options?.signal);
+    }, options?.signal, [409]);
     if (result.response.status === 409) return successfulResult(result, false);
     return result.response.ok ? successfulResult(result, true) : failedResult(result);
   };
 
+  const interruptRequest = (sessionID: string, body: { withdrawInboxIds?: string[] }, options?: RequestOptions) =>
+    request("POST", `/api/session/${encodeURIComponent(sessionID)}/interrupt`, body, options?.signal, body.withdrawInboxIds ? [400] : []);
+
+  const interruptWithInbox = async (sessionID: string, ids: string[], options?: RequestOptions): Promise<FieldsResult<{ withdrawnInboxIds?: string[] }>> => {
+    if (!durableInbox) return unsupportedResult(baseUrl, "session.interrupt.inbox");
+    const result = await interruptRequest(sessionID, { withdrawInboxIds: ids }, options);
+    if (!result.response.ok) return failedResult(result);
+    const data = responseData(result.payload);
+    const invalid = () => failedResult<{ withdrawnInboxIds?: string[] }>({ ...result, payload: { name: "InvalidV2InterruptResponse" } });
+    if (!isRecord(data) || typeof data.interrupted !== "boolean") return invalid();
+    const withdrawn = data.withdrawnInboxIds;
+    if (withdrawn === undefined) return successfulResult(result, {});
+    if (!Array.isArray(withdrawn) || new Set(withdrawn).size !== withdrawn.length) return invalid();
+    const matched = ids.filter(id => withdrawn.includes(id));
+    return matched.length === withdrawn.length ? successfulResult(result, { withdrawnInboxIds: matched }) : invalid();
+  };
+
   const session = {
     list: async (
-      parameters: DirectoryParameters & { limit?: number; cursor?: string } = {},
+      parameters: DirectoryParameters & { limit?: number; cursor?: string; archived?: boolean } = {},
       options?: RequestOptions,
     ): Promise<FieldsResult<Session[]> & { nextCursor?: string | null }> => {
       const query = new URLSearchParams();
       if (parameters.limit !== undefined) query.set("limit", String(parameters.limit));
       if (parameters.cursor !== undefined) query.set("cursor", parameters.cursor);
+      if (externalOperations?.archivedSessions === "separate" && parameters.archived !== undefined && !parameters.cursor) {
+        query.set("archived", String(parameters.archived));
+      }
       const suffix = query.size ? `?${query.toString()}` : "";
       const [result, showArchived] = await Promise.all([
         request("GET", `/api/session${suffix}`, undefined, options?.signal),
@@ -2880,7 +3106,7 @@ export function createClientV2(
         return failedResult({ ...result, payload: { name: "InvalidV2SessionListResponse" } });
       }
       const data = responseItems(result.payload).flatMap((item) => {
-        const mapped = mapV2Session(item, directory, undefined, showArchived);
+        const mapped = mapV2Session(item, directory, undefined, showArchived, cloudEngine);
         return mapped ? [mapped] : [];
       });
       return { ...successfulResult(result, data), nextCursor: next ?? null };
@@ -2896,9 +3122,10 @@ export function createClientV2(
         `/api/session/${encodeURIComponent(parameters.sessionID)}/message/${encodeURIComponent(parameters.messageID)}`,
         undefined,
         options?.signal,
+        [404],
       );
       if (!result.response.ok) return failedResult(result);
-      const mapped = mapV2Message(responseData(result.payload), parameters.sessionID, taskSessions);
+      const mapped = mapV2Message(responseData(result.payload), parameters.sessionID, taskSessions, cloudEngine);
       if (mapped) {
         await verifyMessageBudgetReceipt(mapped, options?.signal);
         return successfulResult(result, mapped);
@@ -2946,7 +3173,7 @@ export function createClientV2(
           return failedResult({ ...result, payload: { name: "InvalidV2MessagePageResponse", message: "Session history pagination cursor did not advance." } });
         }
         const page = items.flatMap((item) => {
-          const mapped = mapV2Message(item, parameters.sessionID, taskSessions);
+          const mapped = mapV2Message(item, parameters.sessionID, taskSessions, cloudEngine);
           return mapped ? [mapped] : [];
         });
         await Promise.all(page.map(message => verifyMessageBudgetReceipt(message, options?.signal)));
@@ -2999,6 +3226,34 @@ export function createClientV2(
       parameters: PromptParameters,
       options?: RequestOptions,
     ): Promise<FieldsResult<Record<string, never>>> => {
+      if (externalOperations) {
+        const path = `/api/session/${encodeURIComponent(parameters.sessionID)}/prompt`;
+        const parts = parameters.parts ?? [];
+        if (!externalOperations.prompt) return unsupportedResult(baseUrl, "session.prompt");
+        if (parts.some((part) => selectedSkill(part))) {
+          return unsupportedResult(baseUrl, "skill.attachment", "Selected skills can’t be sent to this chat. Remove them and send again. Nothing was sent.");
+        }
+        const { words, context } = v2PromptSections(parts);
+        const blocks = context.filter((block) => block.trim());
+        try {
+          const admission = await externalOperations.prompt({
+            sessionID: parameters.sessionID,
+            ...(parameters.messageID ? { messageID: parameters.messageID } : {}),
+            text: words,
+            ...(blocks.length ? { context: blocks.join("\n\n") } : {}),
+            files: externalPromptFiles(parts),
+            ...(parameters.agent ? { agent: parameters.agent } : {}),
+            ...(parameters.model ? { model: parameters.model } : {}),
+            ...(parameters.variant === undefined ? {} : { variant: parameters.variant }),
+            ...(parameters.expectedBindingRevision === undefined ? {} : { expectedBindingRevision: parameters.expectedBindingRevision }),
+            ...(parameters.delivery ? { delivery: parameters.delivery } : {}),
+            ...(options?.signal ? { signal: options.signal } : {}),
+          });
+          return localResult(baseUrl, path, {}, admission?.status);
+        } catch (error) {
+          return externalFailure(baseUrl, path, error);
+        }
+      }
       if (!parameters.model) {
         return {
           error: { name: "ModelRequiredInV2Preview" },
@@ -3083,7 +3338,15 @@ export function createClientV2(
           metadata: { openwork: { showReasoning: readShowThinkingPreference(), ...(readActivitySummaryPreference() ? { activitySummary: true } : {}) } },
         },
         options?.signal,
-      );
+      ).catch((cause: unknown) => {
+        throw new PromptAdmissionUnknownError({ cause, messageID: parameters.messageID });
+      });
+      const status = promptResult.response.status;
+      if (status === 408 || status >= 500) {
+        throw new PromptAdmissionUnknownError({
+          cause: promptResult.payload, messageID: parameters.messageID, timedOut: status === 408 || status === 504,
+        });
+      }
       if (promptResult.response.ok) {
         for (const skill of skills) featureAnalytics.skillInvoked(nativeSkillAnalyticsIdentity(skill.id));
       }
@@ -3093,12 +3356,7 @@ export function createClientV2(
       parameters: SessionParameters,
       options?: RequestOptions,
     ): Promise<FieldsResult<boolean>> => {
-      const result = await request(
-        "POST",
-        `/api/session/${encodeURIComponent(parameters.sessionID)}/interrupt`,
-        {},
-        options?.signal,
-      );
+      const result = await interruptRequest(parameters.sessionID, {}, options);
       if (!result.response.ok) return failedResult(result);
       const data = responseData(result.payload);
       if (!isRecord(data) || typeof data.interrupted !== "boolean") {
@@ -3122,7 +3380,7 @@ export function createClientV2(
         options?.signal,
       );
       if (!result.response.ok) return failedResult(result);
-      const mapped = mapV2Session(result.payload, directory, undefined, await archiveSupported());
+      const mapped = mapV2Session(result.payload, directory, undefined, await archiveSupported(), cloudEngine);
       const updated = mapped ? successfulResult(result, mapped) : await getSession(parameters, options);
       if (archived !== undefined && updated.data && ((updated.data.time.archived ?? 0) > 0) !== (archived > 0)) {
         if (options?.throwOnError) throw new Error(V2_SESSION_ARCHIVE_UNAVAILABLE);
@@ -3147,7 +3405,7 @@ export function createClientV2(
           return failedResult({ ...result, payload: { name: "InvalidV2SessionListResponse" } });
         }
         children.push(...responseItems(result.payload).flatMap((item) => {
-          const session = mapV2Session(item, directory);
+          const session = mapV2Session(item, directory, undefined, false, cloudEngine);
           return session?.parentID === parameters.sessionID ? [session] : [];
         }));
         if (typeof next !== "string" || !next || children.length > 256) return successfulResult(result, children);
@@ -3160,6 +3418,17 @@ export function createClientV2(
       parameters: SessionParameters,
       options?: RequestOptions,
     ): Promise<FieldsResult<boolean>> => {
+      if (externalOperations) {
+        const path = `/api/session/${encodeURIComponent(parameters.sessionID)}`;
+        if (!externalOperations.remove) return unsupportedResult(baseUrl, "session.delete", "Deleting isn’t available for this chat.");
+        try {
+          await externalOperations.remove(parameters.sessionID, options?.signal);
+        } catch (error) {
+          if (error instanceof DenApiError) throw error;
+          return externalFailure(baseUrl, path, error);
+        }
+        return localResult(baseUrl, path, true);
+      }
       const result = await request(
         "DELETE",
         `/api/session/${encodeURIComponent(parameters.sessionID)}`,
@@ -3179,7 +3448,7 @@ export function createClientV2(
         options?.signal,
       );
       if (!result.response.ok) return failedResult(result);
-      const mapped = mapV2Session(result.payload, directory);
+      const mapped = mapV2Session(result.payload, directory, undefined, false, cloudEngine);
       return mapped ? successfulResult(result, mapped) : failedResult({ ...result, payload: { name: "InvalidV2SessionResponse" } });
     },
     revert: async (
@@ -3266,9 +3535,13 @@ export function createClientV2(
   ): Promise<FieldsResult<ProviderListResponse>> => {
     const modelsResult = await request("GET", "/api/model", undefined, options?.signal);
     if (!modelsResult.response.ok) return failedResult(modelsResult);
+    const catalog = responseData(modelsResult.payload);
+    if (cloudEngine && Array.isArray(catalog) && catalog.length === 0) {
+      return successfulResult(modelsResult, { all: [], connected: [], default: {} });
+    }
     const [defaultsResult, providersResult] = await Promise.all([
-      request("GET", "/api/model/default", undefined, options?.signal),
-      request("GET", "/api/provider", undefined, options?.signal),
+      request("GET", "/api/model/default", undefined, options?.signal, [404]),
+      request("GET", "/api/provider", undefined, options?.signal, [404]),
     ]);
     const providerNames = new Map<string, string>();
     if (providersResult.response.ok) {
@@ -3415,7 +3688,7 @@ export function createClientV2(
         options?: RequestOptions,
       ): Promise<{ stream: AsyncGenerator<OpencodeEvent> }> => {
         const headers = new Headers({ Accept: "text/event-stream" });
-        if (auth.token) headers.set("Authorization", `Bearer ${auth.token}`);
+        if (!cloudEngine && auth.token) headers.set("Authorization", `Bearer ${auth.token}`);
         const eventRequest = new Request(`${baseUrl}/api/event`, {
           headers,
           ...(options?.signal ? { signal: options.signal } : {}),
@@ -3431,7 +3704,7 @@ export function createClientV2(
           stream: translateV2Events(response, options?.signal, async (sessionID, signal) => {
             const result = await request("GET", `/api/session/${encodeURIComponent(sessionID)}`, undefined, signal);
             return result.response.ok ? mapV2Session(result.payload, undefined) : null;
-          }, taskSessions, directory, (eventDirectory, reason) => dispatchProviderCatalogChanged({ baseUrl, directory: eventDirectory ?? directory, ...(reason ? { reason } : {}) }), verifyBudgetReceipt),
+          }, taskSessions, directory, (eventDirectory, reason) => dispatchProviderCatalogChanged({ baseUrl, directory: eventDirectory ?? directory, ...(reason ? { reason } : {}) }), verifyBudgetReceipt, durableInbox, cloudEngine),
         };
       },
     },
@@ -3453,7 +3726,7 @@ export function createClientV2(
   const fetchRunningJobs = async (sessionId?: string, options?: RequestOptions): Promise<FieldsResult<WorkspaceRunningJob[]>> => {
     const query = new URLSearchParams({ status: "running" });
     if (sessionId !== undefined) query.set("sessionID", sessionId);
-    if (directory) query.set("location[directory]", directory);
+    if (directory && !cloudEngine) query.set("location[directory]", directory);
     const result = await request("GET", `/api/experimental/job?${query}`, undefined, options?.signal);
     if (!result.response.ok) return failedResult(result);
     if (!Array.isArray(responseData(result.payload))) return failedResult({ ...result, payload: { name: "InvalidV2JobListResponse" } });
@@ -3472,24 +3745,44 @@ export function createClientV2(
   const cancelRunningJob = async (sessionId: string, jobId: string): Promise<FieldsResult<void>> => {
     const current = await listRunningJobs(sessionId);
     if (current.data === undefined) return current;
-    if (!current.data.some(job => job.id === jobId)) throw new Error("This job is no longer running in this conversation.");
+    const job = current.data.find(job => job.id === jobId);
+    if (!job) throw new Error("This job is no longer running in this conversation.");
+    if (cloudEngine) {
+      if (job.kind !== "subagent") return unsupportedResult(baseUrl, "job.cancel");
+      const children = await session.children({ sessionID: sessionId });
+      if (children.data === undefined) return children;
+      if (!children.data.some(child => child.id === job.childSessionId && child.id !== sessionId)) {
+        throw new Error("This task is no longer part of this conversation.");
+      }
+      const result = await session.abort({ sessionID: job.childSessionId });
+      if (result.data === undefined) return result;
+      return { ...result, data: undefined };
+    }
     return mutation(request("POST", `/api/experimental/job/${encodeURIComponent(jobId)}/cancel${locationQuery}`));
   };
 
   const listUndeliveredInput = async (sessionID: string, options?: RequestOptions): Promise<FieldsResult<UndeliveredInput[]>> => {
-    const result = await request("GET", `/api/session/${encodeURIComponent(sessionID)}/inbox`, undefined, options?.signal);
+    const result = await request("GET", `/api/session/${encodeURIComponent(sessionID)}/inbox`, undefined, options?.signal, [404]);
     if (!result.response.ok) return failedResult(result);
     if (!Array.isArray(responseData(result.payload))) return failedResult({ ...result, payload: { name: "InvalidV2InboxResponse" } });
     return successfulResult(result, responseItems(result.payload).flatMap((item) => {
       const id = readString(item, "id");
-      const text = readString(readRecord(item, "payload"), "text");
+      const payload = readRecord(item, "payload");
+      const text = readString(payload, "text");
       if (!id || readString(item, "type") !== "user" || text === undefined) return [];
-      return [{ id, text: splitV2Prompt(text).segments.map((segment) => segment.kind === "attachment" ? "" : segment.text).join("").trim() }];
+      if (!durableInbox) return [{ id, text: splitV2Prompt(text).segments.map((segment) => segment.kind === "attachment" ? "" : segment.text).join("").trim() }];
+      const files = payload?.files;
+      const attachmentNames = Array.isArray(files) ? files.flatMap((file: unknown) => {
+        const name = readString(file, "path") ?? readString(file, "name");
+        return name ? [name] : [];
+      }) : [];
+      const reason = readString(item, "status") === "held" ? readString(item, "reason") : undefined;
+      return [{ id, text, attachmentNames, ...(reason ? { reason } : {}) }];
     }));
   };
 
   const cancelUndeliveredInput = (sessionID: string, inboxID: string, options?: RequestOptions): Promise<FieldsResult<void>> =>
-    mutation(request("DELETE", `/api/session/${encodeURIComponent(sessionID)}/inbox/${encodeURIComponent(inboxID)}`, undefined, options?.signal));
+    mutation(request("DELETE", `/api/session/${encodeURIComponent(sessionID)}/inbox/${encodeURIComponent(inboxID)}`, undefined, options?.signal, [404, 409]));
 
   const listRunningShells = async (options?: RequestOptions): Promise<FieldsResult<EngineShell[]>> => {
     const query = directory ? `?${new URLSearchParams({ "location[directory]": directory }).toString()}` : "";
@@ -3520,9 +3813,11 @@ export function createClientV2(
   };
 
   type IntegrationRef = { integrationID: string };
+  type AccountRef = IntegrationRef & { credentialID: string };
   type IntegrationAttempt = IntegrationRef & { attemptID: string };
   type FormInput = { answer?: Record<string, unknown> };
   const integrationPath = ({ integrationID }: IntegrationRef) => "/api/integration/" + encodeURIComponent(integrationID);
+  const accountPath = (ref: AccountRef) => integrationPath(ref) + "/connections/" + encodeURIComponent(ref.credentialID);
   const attemptPath = (ref: IntegrationAttempt) => integrationPath(ref) + "/connect/oauth/" + encodeURIComponent(ref.attemptID);
   const locationQuery = directory ? "?" + new URLSearchParams({ "location[directory]": directory }) : "";
   const integrationRequest = (method: string, path: string, body?: Record<string, unknown>, options?: RequestOptions) =>
@@ -3574,13 +3869,37 @@ export function createClientV2(
       mutation(integrationRequest("POST", attemptPath(ref) + "/complete", { code }, options)),
     cancelOAuth: (ref: IntegrationAttempt, options?: RequestOptions) =>
       mutation(integrationRequest("DELETE", attemptPath(ref), undefined, options)),
+    replaceKey: ({ key, answer, ...ref }: AccountRef & FormInput & { key: string }, options?: RequestOptions) =>
+      mutation(integrationRequest("POST", accountPath(ref) + "/replace", { key, answer }, options)),
+    activateAccount: (ref: AccountRef, options?: RequestOptions) =>
+      mutation(integrationRequest("POST", accountPath(ref) + "/activate", undefined, options)),
+    renameAccount: ({ label, ...ref }: AccountRef & { label: string }, options?: RequestOptions) =>
+      mutation(integrationRequest("PATCH", accountPath(ref), { label }, options)),
+    removeAccount: (ref: AccountRef, options?: RequestOptions) =>
+      mutation(integrationRequest("DELETE", accountPath(ref), undefined, options)),
     disconnect: (ref: IntegrationRef, options?: RequestOptions) =>
-      mutation(integrationRequest("DELETE", integrationPath(ref) + "/connections", undefined, options)),
+      mutation(request("DELETE", integrationPath(ref) + "/connections" + (locationQuery ? locationQuery + "&" : "?") + "single=true", undefined, options?.signal)),
+  };
+
+  const mcpOAuthMethod = async (name: string, signal?: AbortSignal) => {
+    const catalog = await integrationRequest("GET", "/api/mcp", undefined, { signal });
+    const server = responseItems(catalog.payload).find(item => readString(item, "name") === name);
+    const integrationID = readString(server, "integrationID");
+    if (!catalog.response.ok || !integrationID) throw new Error("MCP server not found: " + name);
+    const detail = await integrationRequest("GET", integrationPath({ integrationID }), undefined, { signal });
+    const item = responseData(detail.payload);
+    const methods = isRecord(item) && Array.isArray(item.methods) ? item.methods : [];
+    const methodID = readString(methods.find(method => readString(method, "type") === "oauth"), "id");
+    if (!detail.response.ok || readString(item, "id") !== integrationID ||
+        readString(readRecord(item, "metadata"), "source") !== "mcp" || !methodID) {
+      throw new Error("This MCP server does not support OAuth.");
+    }
+    return { integrationID, methodID };
   };
 
   const providerTarget = { client: compatibilityClient, baseUrl, integration };
   const forProviderWorkspace = (workspaceID: string | null): typeof providerTarget | null => {
-    if (!isOpencodeV2BaseUrl(baseUrl)) return providerTarget;
+    if (cloudEngine || !isOpencodeV2BaseUrl(baseUrl)) return providerTarget;
     const mountedWorkspace = parseOpenworkWorkspaceIdFromUrl(baseUrl);
     if (mountedWorkspace) return !workspaceID || workspaceID === mountedWorkspace ? providerTarget : null;
     if (!workspaceID) return null;
@@ -3592,7 +3911,7 @@ export function createClientV2(
   const client = Object.assign(compatibilityClient, {
     discoverPluginAgents,
     refreshPluginAgents,
-    integration, forProviderWorkspace,
+    integration, forProviderWorkspace, mcpOAuthMethod,
     listRunningJobs,
     listRunningWorkspaceJobs,
     cancelRunningJob,
@@ -3600,6 +3919,9 @@ export function createClientV2(
     removeBackgroundShell,
     listUndeliveredInput,
     cancelUndeliveredInput,
+    interruptWithInbox,
+    durableInbox,
+    archivedSessions: externalOperations?.archivedSessions,
     generateWithSmallModel,
     generateFromSession,
     sessionRunEnd,
@@ -3615,10 +3937,10 @@ export function createClientV2(
       settleQuestion(parameters, options),
   });
   return client as typeof client & {
-    session: typeof client.session & Pick<typeof adapter.session, "setModel">;
+    session: typeof client.session & Pick<typeof adapter.session, "setModel" | "promptAsync">;
   };
 }
 
 export type OpencodeV2Client = ReturnType<typeof createClientV2>;
 
-export type UndeliveredInput = { id: string; text: string };
+export type UndeliveredInput = { id: string; text: string; reason?: string; attachmentNames?: string[] };

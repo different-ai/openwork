@@ -8,6 +8,8 @@ import type { ComposerMentionKind } from "./composer/mention-encoding";
 export type QueuedComposerItem = {
   id: string;
   draft: ComposerDraft;
+  attachmentNames?: string[];
+  held?: "binding_changed" | "not_sent";
   steer?: { owner: string; generation: number; agent: string | null; order?: number };
 };
 

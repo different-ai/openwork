@@ -32,10 +32,11 @@ const desktopBootInputs = [
   /^apps\/app\/(index\.html|src\/index\.react\.tsx|src\/react-app\/(shell\/(app-root|[^/]*(boot|startup)[^/]*)\.tsx?|domains\/cloud\/activation\/.*))$/,
   /^ee\/apps\/den-web\/app\/api\/runtime-config\//,
   /^apps\/desktop\/electron\/(main|preload|desktop-bootstrap-ipc|desktop-distribution|workspace-store|enterprise-activation[^/]*|connect-link[^/]*)\.mjs$/,
-  /^apps\/desktop\/(electron-builder[^/]*\.yml|scripts\/packaged-smoke[^/]*\.mjs)$/,
+  /^apps\/desktop\/(electron-builder[^/]*\.yml|scripts\/(packaged-smoke[^/]*|packaged-runtime-dependencies)\.mjs)$/,
   /^apps\/app\/src\/app\/lib\/(den|den-handoff|den-device-login|enterprise-activation)\.ts$/,
   /^apps\/app\/src\/react-app\/domains\/cloud\/(enterprise-activation|forced-signin)[^/]*\.tsx?$/,
   /^packages\/types\/src\/desktop-ipc\.ts$/,
+  /^packages\/agent-rules\//,
   /^evals\/(core|worlds)\/(enterprise-first-launch-activation|packaged-first-launch|app-smoke)(\.e2e\.test)?\.ts$/,
   /^\.github\/(workflows\/(packaged-smoke|quick-check)\.yml|scripts\/classify-ci-changes\.mjs)$/,
 ];

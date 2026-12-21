@@ -2,7 +2,7 @@ import { spec } from "@openwork/testkit";
 import { expect } from "vitest";
 import { gatewayCursorSetupWorld, gatewayOpenCodeSetupWorld } from "../worlds/gateway-cursor-setup.ts";
 
-const off = spec.world(gatewayCursorSetupWorld, { timeout: 600_000, resources: { surfaces: ["web"], services: ["den", "mock"] } });
+const off = spec.world((seed) => gatewayCursorSetupWorld(seed), { timeout: 600_000, resources: { surfaces: ["web"], services: ["den", "mock"] } });
 const on = spec.world(gatewayOpenCodeSetupWorld, { timeout: 600_000, resources: { surfaces: ["web"], services: ["den", "mock"] } });
 const setup = { testId: "gateway-tool-setup-opencode" };
 
@@ -27,14 +27,14 @@ on("a member can set up the OpenCode plugin without creating an API key", async 
 
   await step("when the member opens OpenCode setup, they can copy the plugin install command", async () => {
     await user.click(setup);
-    await user.see({ role: "button", name: "Copy install command" });
+    await user.see({ role: "button", label: "Copy install command" });
     const command = (await probe.dom('[data-testid="gateway-tool-opencode-install"]')).elements[0]?.text;
     evidence.recordAssertionEvidence("The dialog shows the published plugin install command", command ?? "Install command missing", command === "opencode plugin add opencode-openwork");
     expect(command).toBe("opencode plugin add opencode-openwork");
   });
 
   await step("then the member sees browser sign-in without a create-key step", async () => {
-    await user.see({ role: "button", name: "Copy sign-in command" });
+    await user.see({ role: "button", label: "Copy sign-in command" });
     const command = (await probe.dom('[data-testid="gateway-tool-opencode-sign-in"]')).elements[0]?.text;
     const keyButtons = (await probe.dom('[data-testid="gateway-tool-setup-create-key"]')).elements.length;
     const expected = "opencode auth login openwork --method browser --standalone";

@@ -1,15 +1,17 @@
 /** @jsxImportSource react */
+import { useId } from "react";
+import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { TextInput } from "../../../design-system/text-input";
 import type { ProviderAnswers, ProviderField } from "./provider-methods";
-
-const selectClass = "block w-full rounded-lg border border-dls-border bg-dls-surface px-3 py-2 text-sm";
 
 export function ProviderMethodFields(props: {
   fields: ProviderField[];
   answer: ProviderAnswers;
   onChange: (key: string, value: ProviderAnswers[string]) => void;
 }) {
-  return props.fields.map(field => {
+  const formId = useId();
+  return props.fields.map((field, index) => {
     const label = field.title || field.key;
     const value = props.answer[field.key];
     const change = (value: ProviderAnswers[string]) => props.onChange(field.key, value);
@@ -19,21 +21,25 @@ export function ProviderMethodFields(props: {
     }
     if (field.type === "boolean" || (field.options && !field.custom)) {
       const multiple = field.type === "multiselect";
-      const options = field.type === "boolean" ? [{ value: "true", label: "Yes" }, { value: "false", label: "No" }] : field.options;
-      return <label key={field.key} className="block space-y-1 text-xs font-medium">
-        <span>{label}</span>
-        <select className={selectClass} multiple={multiple} required={field.required}
+      const id = `${formId}-${index}`;
+      const options = field.type === "boolean" ? [{ value: "true", label: "Yes" }, { value: "false", label: "No" }] : field.options ?? [];
+      const items = multiple ? options : [{ value: "", label: "Select an option" }, ...options];
+      return <div key={field.key} className="space-y-1 text-xs font-medium">
+        <Label htmlFor={id} className="text-xs">{label}</Label>
+        <Select<string, boolean> items={items} multiple={multiple} required={field.required}
           value={multiple ? Array.isArray(value) ? value : [] : String(value ?? "")}
-          onChange={event => {
-            const input = event.currentTarget;
-            if (multiple) change(Array.from(input.selectedOptions, option => option.value));
-            else change(field.type === "boolean" && input.value !== "" ? input.value === "true" : input.value);
+          onValueChange={next => {
+            if (Array.isArray(next)) change(options.filter(option => next.includes(option.value)).map(option => option.value));
+            else change(field.type === "boolean" && next ? next === "true" : next ?? "");
           }}>
-          {!multiple && <option value="">Select an option</option>}
-          {options?.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
-        </select>
-        {field.description && <span className="text-muted-foreground">{field.description}</span>}
-      </label>;
+          <SelectTrigger id={id} aria-required={field.required} aria-describedby={field.description ? `${id}-hint` : undefined}
+            className="w-full rounded-lg border-dls-border bg-dls-surface">
+            <SelectValue placeholder="Select an option" />
+          </SelectTrigger>
+          <SelectContent>{items.map(option => <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>)}</SelectContent>
+        </Select>
+        {field.description && <span id={`${id}-hint`} className="text-muted-foreground">{field.description}</span>}
+      </div>;
     }
     if (field.type === "multiselect") {
       return <TextInput key={field.key} label={label} hint={field.description || "Separate choices with commas."}

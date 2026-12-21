@@ -43,6 +43,11 @@ function ModelLoadingRows({ rows = 3, label = "Loading models", still = false }:
   </div>;
 }
 
+export type ModelPickerListCatalogState = ModelPickerCatalogState & {
+  emptyMessage?: string;
+  errorMessage?: string;
+};
+
 export type ModelPickerListProps = {
   options: readonly ModelOption[];
   current: ModelRef;
@@ -54,7 +59,7 @@ export type ModelPickerListProps = {
   leading?: ReactNode;
   searchInputRef?: Ref<HTMLInputElement>;
   autoFocusSearch?: boolean;
-  catalogState?: ModelPickerCatalogState;
+  catalogState?: ModelPickerListCatalogState;
   retainedSelection?: RetainedModelSelection;
   onConnectProvider?: () => void;
   onOpenProviderSettings?: () => void;
@@ -158,7 +163,8 @@ function ModelPickerRows({ options, current, query, onQueryChange, onSelect, foc
   const hasOptions = options.some((option) => !option.disabled);
   const loading = catalogState?.state === "loading";
   const failed = catalogState?.state === "error" || retryFailed;
-  const empty = !loading && !hasOptions && !query.trim() && !failed;
+  const emptyMessage = !loading && !hasOptions && !failed ? catalogState?.emptyMessage : undefined;
+  const empty = !loading && !hasOptions && !query.trim() && !failed && !emptyMessage;
   const retained = retainedSelection && modelRefKey(retainedSelection.model) === modelRefKey(current)
     && !options.some((option) => modelRefKey(option) === modelRefKey(current) && !option.disabled) ? retainedSelection : undefined;
   const retainedCopy = retained ? retainedModelCopy(retained.reason) : null;
@@ -210,7 +216,7 @@ function ModelPickerRows({ options, current, query, onQueryChange, onSelect, foc
           {[providerMiss ? (search.modelWords.length ? `No “${search.modelWords.join(" ")}” on ${providerMiss.label}. Showing other providers.` : `${providerMiss.label} has no models here.`) : null,
             searchIntentSummary(search.intent)].filter(Boolean).join(" ")}
         </p> : null}
-        {!loading && groups.length === 0 && query.trim() ? <div role="status" className="flex flex-col items-center gap-1 px-4 py-7 text-center text-sm">
+        {!loading && !emptyMessage && !(failed && catalogState?.errorMessage) && groups.length === 0 && query.trim() ? <div role="status" className="flex flex-col items-center gap-1 px-4 py-7 text-center text-sm">
           <p>No models match “{query.trim()}”</p><p className="text-muted-foreground">Try another model name or provider.</p>
           <Button size="sm" variant="outline" className="mt-2" onClick={providerRecovery ? () => onQueryChange(providerRecovery.query) : clearSearch}>{providerRecovery ? `Show all ${providerRecovery.label} models` : "Clear search"}</Button>
         </div> : null}
@@ -280,7 +286,10 @@ function ModelPickerRows({ options, current, query, onQueryChange, onSelect, foc
         {failed && !verified && hasOptions && !query.trim() ? <ModelLoadingRows rows={2} label="Other models not loaded" still /> : null}
       </CommandPanel>
       {failed ? <PickerNotice tone={verified ? "neutral" : "error"} role="alert" testId="model-catalog-error" action={<Button size="sm" variant="outline" disabled={!catalogState?.onRetry || retryBusy || catalogState.refreshing} onClick={() => void retry()}>Retry</Button>}>
-        {verified ? <>Showing models from <time dateTime={verified.toISOString()}>{verified.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}</time>. Couldn’t refresh just now.</> : hasOptions ? "Couldn’t load the rest of your models. Pinned models still work." : "Couldn’t load your models. Try again."}
+        {catalogState?.errorMessage ?? (verified ? <>Showing models from <time dateTime={verified.toISOString()}>{verified.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}</time>. Couldn’t refresh just now.</> : hasOptions ? "Couldn’t load the rest of your models. Pinned models still work." : "Couldn’t load your models. Try again.")}
+      </PickerNotice> : null}
+      {emptyMessage ? <PickerNotice testId="model-catalog-empty" action={catalogState?.onRetry ? <Button size="sm" variant="outline" disabled={retryBusy || catalogState.refreshing} onClick={() => void retry()}>Check again</Button> : null}>
+        {emptyMessage}
       </PickerNotice> : null}
       {retainedCopy && !query.trim() ? <PickerNotice action={<>
         {retained?.reason === "unavailable" && catalogState?.onRetry ? <Button size="sm" variant="outline" disabled={retryBusy || catalogState.refreshing} onClick={() => void retry()}>Refresh</Button> : null}

@@ -1,7 +1,8 @@
 /** @jsxImportSource react */
 import { useCallback, useState } from "react";
-import { Copy } from "lucide-react";
+import { Check, Copy } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { MessageAction } from "@/components/ui/message";
 import type { MenuAction } from "@/components/ui/action-menu-model";
 import type { PortableReplyCopyAdapter } from "@/components/chat/message-list-provider";
 import { copyAssistantProseSelection } from "./assistant-prose-clipboard";
@@ -35,9 +36,11 @@ export function MessageCopyButton({ request, onPortableCopy }: { request: Messag
   }, [request, onPortableCopy]);
   if (!request.markdown) return null;
   return (
-    <Button variant="ghost" size="xs" className="px-2 font-normal" aria-label="Copy message" onClick={() => void onCopy()}>
-      {copied ? "Copied" : "Copy"}
-    </Button>
+    <MessageAction tooltip={copied ? "Copied!" : "Copy"}>
+      <Button variant="ghost" size="icon" aria-label="Copy message" onClick={() => void onCopy()}>
+        {copied ? <Check /> : <Copy />}
+      </Button>
+    </MessageAction>
   );
 }
 

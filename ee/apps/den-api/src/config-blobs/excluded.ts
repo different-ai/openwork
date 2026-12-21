@@ -93,6 +93,7 @@ export const CONFIG_BLOB_EXCLUDED_TABLES: Record<string, ConfigExclusion> = {
   personal_agent: { reason: "personal", note: "a member's own agents" },
   automation_runner: { reason: "runtime" },
   automation_runner_notification: { reason: "runtime" },
+  automation_owner_calendar: { reason: "personal", note: "a member's upcoming meetings, read again on the destination" },
   artifact_view: { reason: "personal", note: "Apps; a later personal blob" },
   artifact_view_revision: { reason: "personal" },
   dashboard_app: { reason: "personal" },

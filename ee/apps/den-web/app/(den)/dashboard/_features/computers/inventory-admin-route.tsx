@@ -1,5 +1,6 @@
 "use client";
 
+import { dashboardLocation } from "../../../_lib/dashboard-host";
 import { DenSkeleton } from "../../../_components/ui/skeleton";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
@@ -14,7 +15,7 @@ import { ComputersScreen } from "./computers-screen";
 import { OrganizationInventoryScreen } from "./inventory-admin-screen";
 
 function scrollToSandboxes(node: HTMLDivElement | null) {
-  if (node && window.location.hash === "#sandboxes") node.scrollIntoView({ block: "start" });
+  if (node && dashboardLocation().hash === "#sandboxes") node.scrollIntoView({ block: "start" });
 }
 
 export function ComputersInventoryRoute() {

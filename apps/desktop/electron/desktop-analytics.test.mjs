@@ -196,3 +196,40 @@ test("PostHog batch confirmation does not confuse transport success with an unex
   assert.equal(await check(Response.json({ unexpected: true })), false);
   assert.equal(await check(Response.json({ status: "Ok" }, { status: 503 })), false);
 });
+
+test("queues one allowlisted phase summary even when startup settles before rollout configuration", (t) => {
+  const f = fixture(t);
+  const analytics = f.launch({ summarizeStartup: () => ({
+    stalled: true, failed_phase: "engine.v2.serve",
+    "phase_ms.runtime.start": 31, "phase_ms.engine.v2.serve": 20,
+    "phase_open_ms.window.show": 5, "phase_ms.app.ready": -1,
+    "phase_ms./private/home": 17, argument: "private",
+  }) });
+  analytics.enqueue("startup_failed", {});
+  assert.equal(existsSync(f.file), false);
+  f.start(analytics);
+  analytics.enqueue("startup_ready", {});
+  analytics.enqueue("startup_phase_summary", { arbitrary: "private" });
+  assert.deepEqual(f.state().events.filter(({ event }) => event === "startup_phase_summary").map(({ properties }) => properties), [{
+    launch_id: analytics.launchId, app_version: "1.0.0", outcome: "failed", stalled: true,
+    failed_phase: "engine.v2.serve", "phase_ms.runtime.start": 31, "phase_ms.engine.v2.serve": 20,
+    "phase_open_ms.window.show": 5,
+  }]);
+});
+
+test("keeps a previously consented early failure offline until consent is confirmed again", async (t) => {
+  const f = fixture(t);
+  const first = f.launch();
+  f.start(first);
+  first.close();
+  const next = f.launch({ summarizeStartup: () => ({ stalled: false }) });
+  next.startupFailed();
+  await next.flush();
+  assert.ok(f.state().events.some(({ event }) => event === "startup_phase_summary"));
+  next.configure(null, "");
+  next.startupFailed();
+  assert.equal(existsSync(f.file), false);
+  const enterprise = f.launch({ allowed: false, summarizeStartup: () => assert.fail("excluded builds must not summarize") });
+  enterprise.startupFailed();
+  assert.equal(existsSync(f.file), false);
+});

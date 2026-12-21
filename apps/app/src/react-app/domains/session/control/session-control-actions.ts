@@ -52,7 +52,6 @@ type UseSessionControlActionsInput = {
   refreshRouteState: () => Promise<unknown> | unknown;
   reloadWorkspaceSessions: (workspaceId: string) => Promise<void>;
   archiveSession: (sessionId: string, archived: boolean, options?: ArchiveSessionOptions) => Promise<ArchiveSessionOutcome>;
-  sessionTreeEnabled?: boolean;
   onPinSession?: (workspaceId: string, sessionId: string) => void;
 };
 
@@ -101,7 +100,6 @@ export function useSessionControlActions(input: UseSessionControlActionsInput) {
     sessionsByWorkspaceId,
     workspaces,
     archiveSession,
-    sessionTreeEnabled,
     onPinSession,
   } = input;
   const pinnedIds = useSessionManagementStore((s) => s.pinnedIds);
@@ -155,7 +153,7 @@ export function useSessionControlActions(input: UseSessionControlActionsInput) {
     },
   }), [checkDesktopRestriction, isSignedIn, workspaceModels, workspaces]));
 
-  useControlAction(useMemo<OpenworkControlAction | null>(() => !sessionTreeEnabled ? null : ({
+  useControlAction(useMemo<OpenworkControlAction>(() => ({
     id: SESSION_TREE_QUERY_ID,
     label: "List the sessions started from a session",
     description: "Return the sessions started from a session (side chats the person opened, and sessions its agent started with session.create), each with `kind` (side or sub), `depth` and `status`, plus the `parent` it was started from, if any. `canStartLinked` is whether a session started from it now is listed under it; one its agent starts also reports back when it finishes a turn.",
@@ -185,7 +183,7 @@ export function useSessionControlActions(input: UseSessionControlActionsInput) {
         statusFor: (id) => activity.getStatus(endpoint?.workspaceId ?? workspace.id, id),
       });
     },
-  }), [endpointForWorkspace, sessionTreeEnabled, sessionsByWorkspaceId, workspaces]));
+  }), [endpointForWorkspace, sessionsByWorkspaceId, workspaces]));
 
   const listSessionsControlAction = useMemo<OpenworkControlAction>(() => ({
     id: "session.list_sessions",

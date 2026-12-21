@@ -54,7 +54,7 @@ jobs:
       - name: Set up Node
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version: 24.22.1
+          node-version: 24.24.0
 
       # Built-in Node tests, no dependency install, services, Docker, or deployment prerequisites.
       - name: Test filter reconciliation offline

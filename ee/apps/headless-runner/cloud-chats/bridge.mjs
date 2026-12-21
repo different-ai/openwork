@@ -70,7 +70,10 @@ async function verifyPinnedImage() {
   if (image.manifestDigest !== pin.manifestDigest) throw new Error('Wrong sandbox guest image')
 }
 
-export async function startComputerBridge({ root, owner, token, port = 0, authorize = async () => true }) {
+export async function startComputerBridge(
+  { root, owner, token, port = 0, authorize = async () => true },
+  { createSandbox = createIncomingSandbox, verifyImage = verifyPinnedImage } = {},
+) {
   if (typeof owner !== 'string' || !/^[^:\s]+:[^:\s]+$/.test(owner) || !metadata.test(owner)
     || typeof token !== 'string' || !metadata.test(token) || !isAbsolute(root) || root === '/') {
     throw new Error('A local owner, bearer token, and absolute disposable root are required.')
@@ -92,7 +95,7 @@ export async function startComputerBridge({ root, owner, token, port = 0, author
     const scope = { surface: 'sandbox', folders: [folder], writableFolders: [folder] }
     const machine = { device, folder, scope, allowed: true, admission: new AbortController() }
     if (process.env.OPENWORK_RUNTIME_DB?.trim()) throw new Error('Unset OPENWORK_RUNTIME_DB to isolate the local Computer sandboxes.')
-    machine.guest = createIncomingSandbox({ configPath: join(runtime, 'server.json') }, {
+    machine.guest = createSandbox({ configPath: join(runtime, 'server.json') }, {
       async admit() {
         return !stopping.signal.aborted && !process.env.OPENWORK_RUNTIME_DB?.trim()
           && machine.allowed && device.availability === 'online' && await authorize()
@@ -124,7 +127,7 @@ export async function startComputerBridge({ root, owner, token, port = 0, author
 
   async function run(machine, assignment, signal) {
     try {
-      await verifyPinnedImage()
+      await verifyImage()
     } catch {
       return { state: 'failed', error: { code: 'sandbox_unavailable', message: 'The pinned local sandbox image is unavailable. Nothing ran.' } }
     }
@@ -137,7 +140,7 @@ export async function startComputerBridge({ root, owner, token, port = 0, author
       sources: [sourceRef], folders: [{ path: folder, access: 'edit' }],
     }, guest, signal)
     switch (receipt.status) {
-      case 'done': return { state: 'done', output: receipt.output, truncated: receipt.truncated }
+      case 'done': return { state: 'done', output: receipt.output, truncated: receipt.truncated, exitCode: receipt.exitCode }
       case 'failed': return { state: 'failed', error: receipt.error }
       case 'refused': return { state: 'refused', ...refusal(receipt.code, machine.device) }
     }
@@ -168,7 +171,12 @@ export async function startComputerBridge({ root, owner, token, port = 0, author
         switch (result.state) {
           case 'done': {
             const output = ['shell', 'glob', 'grep'].includes(call.tool) ? result.output.replaceAll(machine.folder, shared) : result.output
-            reply = success({ output, truncated: result.truncated })
+            const exitCode = call.tool === 'shell' ? result.exitCode : undefined
+            reply = success({
+              output: exitCode === undefined || exitCode === 0 ? output : `Exited with code ${exitCode}.\n${output}`,
+              truncated: result.truncated,
+              ...(exitCode === undefined ? {} : { exitCode }),
+            })
             break
           }
           case 'failed': reply = failure(result.error.code === 'sandbox_unavailable' ? 503 : 409, result.error.code, result.error.message); break

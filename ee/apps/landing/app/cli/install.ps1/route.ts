@@ -13,7 +13,7 @@ const installScript = `& {
             $version = & $nodePath --version 2>$null
             return ($LASTEXITCODE -eq 0 -and $version -is [string] -and
                 $version -cmatch '^v?24\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$' -and
-                ([int]$Matches[1] -gt 22 -or ([int]$Matches[1] -eq 22 -and [int]$Matches[2] -ge 1)))
+                [int]$Matches[1] -ge 24)
         } catch {
             return $false
         }
@@ -63,7 +63,7 @@ const installScript = `& {
     $binDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($binDir)
     $installDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($installDir)
     $cliUrl = if ($env:OPENWORK_CLI_TARBALL_URL) { $env:OPENWORK_CLI_TARBALL_URL } else { 'https://openworklabs.com/openwork-cli.tar.gz' }
-    $nodeDist = if ($env:OPENWORK_NODE_DIST_URL) { $env:OPENWORK_NODE_DIST_URL.TrimEnd('/') } else { 'https://nodejs.org/dist/v24.22.1' }
+    $nodeDist = if ($env:OPENWORK_NODE_DIST_URL) { $env:OPENWORK_NODE_DIST_URL.TrimEnd('/') } else { 'https://nodejs.org/dist/v24.24.0' }
 
     $tar = Get-OpenWorkTar
     $tarArgs = $tar.Args
@@ -97,13 +97,13 @@ const installScript = `& {
             $arch = switch -Regex ($processor) {
                 '^(AMD64|x64|x86_64)$' { 'x64' }
                 '^(ARM64|aarch64)$' { 'arm64' }
-                default { throw "No private Node.js build is available for $processor. Install Node.js 24.x (24.22.1 or newer) and run the installer again." }
+                default { throw "No private Node.js build is available for $processor. Install Node.js 24.x (24.24.0 or newer) and run the installer again." }
             }
-            $build = "node-v24.22.1-win-$arch"
+            $build = "node-v24.24.0-win-$arch"
             $zipName = "$build.zip"
             $sums = Join-Path $workDir 'SHASUMS256.txt'
             $zip = Join-Path $workDir $zipName
-            Write-Host 'Downloading a private copy of Node.js 24.22.1.'
+            Write-Host 'Downloading a private copy of Node.js 24.24.0.'
             Invoke-WebRequest -UseBasicParsing -Uri "$nodeDist/SHASUMS256.txt" -OutFile $sums
             $expected = $null
             $checksumPattern = '^([0-9A-Fa-f]{64})\\s+\\*?' + [regex]::Escape($zipName) + '$'
@@ -123,7 +123,7 @@ const installScript = `& {
             Expand-Archive -LiteralPath $zip -DestinationPath $workDir
             $extractedNodeDir = Join-Path $workDir $build
             if (-not (Test-OpenWorkNode (Join-Path $extractedNodeDir 'node.exe'))) {
-                throw 'Downloaded runtime is not a supported Node.js 24.x release (24.22.1 or newer); aborting.'
+                throw 'Downloaded runtime is not a supported Node.js 24.x release (24.24.0 or newer); aborting.'
             }
             if (Test-Path -LiteralPath $privateNodeDir) {
                 Remove-Item -LiteralPath $privateNodeDir -Recurse -Force

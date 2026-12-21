@@ -1,5 +1,4 @@
 import { OUTGOING, STORED, createPrivateValueScrubber, plainCopy, redactThrough, scrubPrivateValues } from "./private-values-filter.js";
-import { refuseFillOnlyPrograms, terminalBlockReply, type TerminalBlockRequest } from "./private-values-terminal.js";
 import { USE_PRIVATE_VALUES, describeUsePrivateValues, privateValueToolState, usePrivateValues, usePrivateValuesArgs, type PrivateValuesAsk } from "./private-values-tool.js";
 import { addProviderSafeTool } from "./provider-safe-tool-schema.js";
 import { approvalLoopbackFetch } from "./approval-loopback-fetch.js";
@@ -8,7 +7,6 @@ import { z } from "zod";
 type Registration = { dispose(): Promise<void> };
 type ModelRequest = { system: unknown; messages: unknown };
 type ToolFinished = { readonly status: "completed"; result: unknown } | { readonly status: "error" };
-type ToolStarting = { readonly tool: string; readonly input: unknown };
 type ToolCall = { signal: AbortSignal; sessionID: string };
 type Tool = {
   name: string;
@@ -23,22 +21,19 @@ export type PrivateValuesContext = {
   readonly session: { hook(name: "context" | "compaction" | "generate" | "title", callback: (event: ModelRequest) => Promise<void>): Promise<Registration> };
   readonly tool: {
     hook(name: "execute.after", callback: (event: ToolFinished) => Promise<void>): Promise<Registration>;
-    hook(name: "execute.before", callback: (event: ToolStarting) => Promise<void>): Promise<Registration>;
     transform?(callback: (editor: { add(tool: Tool): void }) => void): Promise<Registration>;
   };
 };
 
-export async function registerPrivateValues(context: PrivateValuesContext, scrub = scrubPrivateValues, terminal?: TerminalBlockRequest, ask?: PrivateValuesAsk) {
+export async function registerPrivateValues(context: PrivateValuesContext, scrub = scrubPrivateValues, ask?: PrivateValuesAsk) {
   const outgoing = async (event: ModelRequest) => {
     await scrub([event.system, event.messages], OUTGOING);
   };
-  let privateValuesRegistered = false;
   const registrations = [
     await context.session.hook("context", outgoing),
     await context.session.hook("compaction", outgoing),
     await context.session.hook("generate", outgoing),
     await context.session.hook("title", outgoing),
-    await context.tool.hook("execute.before", (event) => refuseFillOnlyPrograms(event.tool, event.input, terminal ?? (async () => null), privateValuesRegistered)),
     await context.tool.hook("execute.after", async (event) => {
       if (event.status !== "completed") return;
       const copy = plainCopy(event.result);
@@ -48,7 +43,7 @@ export async function registerPrivateValues(context: PrivateValuesContext, scrub
   if (ask && context.tool.transform) {
     const { sources } = await privateValueToolState(ask);
     registrations.push(await context.tool.transform(editor => {
-      privateValuesRegistered = addProviderSafeTool<Tool>(editor, {
+      addProviderSafeTool<Tool>(editor, {
         name: USE_PRIVATE_VALUES, description: describeUsePrivateValues(sources),
         input: z.toJSONSchema(z.object(usePrivateValuesArgs)),
         options: { codemode: false },
@@ -61,17 +56,6 @@ export async function registerPrivateValues(context: PrivateValuesContext, scrub
   }
   return async () => {
     for (const registration of registrations) await registration.dispose();
-  };
-}
-
-function terminalThrough({ url, token }: { url: string; token: string }): TerminalBlockRequest {
-  const terminalUrl = new URL("terminal", url).href;
-  return async () => {
-    const response = await fetch(terminalUrl, {
-      method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ check: true }), signal: AbortSignal.timeout(10_000),
-    });
-    return response.ok ? terminalBlockReply(await response.json()) : null;
   };
 }
 
@@ -91,7 +75,7 @@ export default {
   setup: (context: PrivateValuesContext) => {
     const { url, token } = context.options ?? {};
     return typeof url === "string" && typeof token === "string"
-      ? registerPrivateValues(context, createPrivateValueScrubber(redactThrough({ url, token })), terminalThrough({ url, token }), askThrough({ url, token }))
+      ? registerPrivateValues(context, createPrivateValueScrubber(redactThrough({ url, token })), askThrough({ url, token }))
       : registerPrivateValues(context);
   },
 };

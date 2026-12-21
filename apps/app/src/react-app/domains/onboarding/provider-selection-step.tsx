@@ -2,7 +2,6 @@
 import type { Ref } from "react";
 import {
   Page,
-  PageBackground,
   PageDescription,
   PageHeader,
   PageTitle,
@@ -28,7 +27,6 @@ export function ProviderSelectionStep({
 }: ProviderSelectionStepProps) {
   return (
     <div ref={ref} className="fixed inset-0 z-50 flex items-center justify-center bg-background">
-      <PageBackground />
       <PageTitlebarRegion />
 
       <div className="relative z-10 mx-6 w-full max-w-md rounded-3xl border border-border bg-background px-8 py-10">

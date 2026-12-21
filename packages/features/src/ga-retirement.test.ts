@@ -53,6 +53,7 @@ const graduated = [
   "automationAtomicCancellation", "mcpDiscoveryCancelStream",
   "providerOauthPollSingleFlight", "workspaceSyncRetiredErrorFence",
   "artifactStorage", "landingAdConsent", "landingDownloadLinkEmail", "mcpLibrary",
+  "desktopEarlyComposer", "resumeDesktopSession", "smartRouterModelOrder",
   "onboardingEmails", "poppyDiscovery", "toolPermissions", "usageAlertEmails",
 ]
 
@@ -88,7 +89,7 @@ test("old operator locks cannot turn graduated features off or enter the active 
 
 const removed = [
   "connectEngineTools", "connectStandardTools", "connectionMcpServers",
-  "sandboxGateway", "workbotDocumentEditing",
+  "sandboxGateway", "workbotDocumentEditing", "administratorRecovery",
 ]
 
 test("removed experiments cannot be enabled with old operator locks", () => {

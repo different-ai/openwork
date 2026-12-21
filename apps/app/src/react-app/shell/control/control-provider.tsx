@@ -1,4 +1,5 @@
 /** @jsxImportSource react */
+import { organizationPath, organizationRoot } from "@/react-app/infra/organization-navigation";
 import {
   createContext,
   useCallback,
@@ -263,7 +264,7 @@ export function OpenworkControlProvider({ children }: { children: ReactNode }) {
   const spotlightRunRef = useRef(0);
   const apiRef = useRef<OpenworkControlAPI | null>(null);
 
-  const route = `${location.pathname}${location.search}${location.hash}`;
+  const route = organizationPath(location.pathname) ? organizationRoot : `${location.pathname}${location.search}${location.hash}`;
   const enabled = enabledState;
   const status: OpenworkControlSnapshot["status"] = !enabled ? "off" : busyActionId ? "acting" : "ready";
 

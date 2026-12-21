@@ -128,7 +128,7 @@ export function PluginImportScreen() {
       setError(draftError instanceof Error ? draftError.message : "This plugin import cannot be saved safely.");
       return;
     }
-    router.push(getNewPluginRoute(orgSlug));
+    router.push(getNewPluginRoute(orgSlug) + "?import=1");
   }
 
   const selectedMcpCount = selectedServerKeys.length;

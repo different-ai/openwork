@@ -61,7 +61,11 @@ export async function uxDenProxy(apiUrl: string) {
         outgoing.writeHead(response.statusCode ?? 502, response.headers);
         response.pipe(outgoing);
       });
-      forwarded.on("error", error => { entry.upstreamError = error.code ?? "OTHER"; if (!outgoing.headersSent) outgoing.writeHead(502); outgoing.end(); });
+      forwarded.on("error", error => {
+        entry.upstreamError = "code" in error && typeof error.code === "string" ? error.code : "OTHER";
+        if (!outgoing.headersSent) outgoing.writeHead(502);
+        outgoing.end();
+      });
       outgoing.on("close", () => forwarded.destroy());
       incoming.pipe(forwarded);
     });

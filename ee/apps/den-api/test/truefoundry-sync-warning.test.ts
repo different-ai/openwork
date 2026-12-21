@@ -66,10 +66,26 @@ test("a cold-start discovery 403 prices an exact first-party model and persists 
   const status = await trueFoundryStatus({ ...provider, settings: persisted }, false, { hasAdminKey: true, userRows: [], activeOpenWorkLimits: { provider: false, organization: false } })
   assert.ok(status?.lastSyncedAt)
   assert.equal(status.lastSyncError, null)
-  assert.equal(status.discoveryWarning, "TrueFoundry model integration discovery unavailable (HTTP 403). 1 model has no verified upfront price.")
+  assert.equal(status.discoveryWarning, "TrueFoundry denied model integration reads (403). Ask your tenant admin to restore read access for this virtual account, then click Sync.")
   assert.deepEqual(status.availableModels.map(({ id }) => id), [directId, unverifiedId])
   assert.deepEqual(plan.catalog[0]?.config.cost, cost)
   assert.equal(plan.catalog[0]?.config.pricingProvenance, "first_party")
   assert.equal(plan.catalog[1]?.config.cost, undefined)
   assert.equal(modelWrites.length, 2)
+})
+
+test("discovery 503 offers retry guidance without exposing the upstream response", async () => {
+  const client = createTrueFoundryClient({ controlPlaneUrl: "https://control.example.test", gatewayBaseUrl: "https://gateway.example.test/v1" }, async (input) => {
+    const path = new URL(String(input)).pathname
+    if (path === "/api/svc/v1/users") return Response.json({ data: [{ id: "fixture-user", email: "member@example.test" }] })
+    if (path === "/api/svc/v1/personal-access-tokens/for-user") return Response.json({ data: [], pagination: { total: 0 } })
+    if (path.endsWith("/models")) return Response.json({ data: [{ id: "virtual/unpriced" }] })
+    assert.equal(path, "/api/svc/v1/provider-integrations")
+    return Response.json({ message: "private upstream details" }, { status: 503 })
+  })
+  const { discoveryWarning } = await planTrueFoundryCatalog(client, "fixture-admin-key", async () => [{
+    id: "openai", name: "OpenAI", npm: null, env: [], api: null, doc: null, config: {},
+    models: [{ id: "gpt-4o", name: "GPT-4o", config: { cost: { input: 1, output: 2 } } }],
+  }])
+  assert.equal(discoveryWarning, "TrueFoundry model integration discovery unavailable (HTTP 503). Try Sync again.")
 })

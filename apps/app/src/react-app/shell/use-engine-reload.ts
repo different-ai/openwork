@@ -5,7 +5,7 @@ import { isOpencodeV2BaseUrl } from "@/app/lib/opencode-v2-adapter";
 import type { EngineInfo } from "@/app/lib/desktop-types";
 import { isDesktopRuntime } from "@/app/lib/runtime-env";
 import type { OpenworkServerClient } from "@/app/lib/openwork-server";
-import type { ResolvedWorkspaceEndpoint } from "@/app/lib/workspace-endpoint";
+import type { ServerWorkspaceEndpoint } from "@/app/lib/workspace-endpoint";
 import { t } from "@/i18n";
 import { reloadEngineWithDesktopFallback } from "./engine-reload-escalation";
 import { useReloadCoordinator } from "./reload-coordinator";
@@ -29,7 +29,7 @@ export type UseEngineReloadInput = {
   workspace: RouteWorkspace | null | undefined;
   endpointForWorkspace: (
     workspace: RouteWorkspace | null | undefined,
-  ) => ResolvedWorkspaceEndpoint | null;
+  ) => ServerWorkspaceEndpoint | null;
   activeReloadBlockingSessions: { id: string; title: string }[];
   onError: (message: string) => void;
   refreshRouteState: () => Promise<void>;

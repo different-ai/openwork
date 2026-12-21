@@ -3,6 +3,7 @@
 import { Upload } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useRef, useState } from "react";
+import { isAppDashboard } from "../../_lib/dashboard-host";
 import { getRequestError, requestJson, requestResponse } from "../../_lib/den-flow";
 import { getPluginRoute } from "../../_lib/den-org";
 import { useOrgDashboard } from "../_providers/org-dashboard-provider";
@@ -18,12 +19,13 @@ export function skillZipTicketFrom(payload: unknown, urlField: "uploadUrl" | "do
   return { ticket, url };
 }
 
-async function sendSkillZip(form: FormData) {
+export async function sendSkillZip(form: FormData) {
+  const viaSession = () => requestJson("/v1/plugins/skill-zip", { method: "POST", body: form }, SKILL_ZIP_TIMEOUT_MS);
+  if (isAppDashboard()) return viaSession();
   const issued = await requestJson("/v1/plugins/skill-zip/upload-ticket", { method: "POST" });
   if (!issued.response.ok && issued.response.status !== 404) return issued;
   const direct = issued.response.ok ? skillZipTicketFrom(issued.payload, "uploadUrl") : null;
-  const viaWebApp = () => requestJson("/v1/plugins/skill-zip", { method: "POST", body: form }, SKILL_ZIP_TIMEOUT_MS);
-  if (!direct) return viaWebApp();
+  if (!direct) return viaSession();
   try {
     return await requestJson(direct.url, {
       method: "POST",
@@ -32,7 +34,7 @@ async function sendSkillZip(form: FormData) {
       headers: { Authorization: `Bearer ${direct.ticket}` },
     }, SKILL_ZIP_TIMEOUT_MS);
   } catch (error) {
-    if (error instanceof TypeError) return viaWebApp();
+    if (error instanceof TypeError) return viaSession();
     throw error;
   }
 }
@@ -95,20 +97,21 @@ export function SkillZipUploadButton() {
   );
 }
 
-async function fetchSkillZip(configObjectId: string): Promise<Response> {
+export async function fetchSkillZip(configObjectId: string): Promise<Response> {
   const path = `/v1/config-objects/${encodeURIComponent(configObjectId)}/skill-zip`;
+  const viaSession = () => requestResponse(path, { headers: { Accept: "application/zip" } }, SKILL_ZIP_TIMEOUT_MS);
+  if (isAppDashboard()) return viaSession();
   const issued = await requestJson(`${path}/download-ticket`, { method: "POST" });
   if (!issued.response.ok && issued.response.status !== 404) return issued.response;
   const direct = issued.response.ok ? skillZipTicketFrom(issued.payload, "downloadUrl") : null;
-  const viaWebApp = () => requestResponse(path, { headers: { Accept: "application/zip" } }, SKILL_ZIP_TIMEOUT_MS);
-  if (!direct) return viaWebApp();
+  if (!direct) return viaSession();
   try {
     return await requestResponse(direct.url, {
       credentials: "omit",
       headers: { Accept: "application/zip", Authorization: `Bearer ${direct.ticket}` },
     }, SKILL_ZIP_TIMEOUT_MS);
   } catch (error) {
-    if (error instanceof TypeError) return viaWebApp();
+    if (error instanceof TypeError) return viaSession();
     throw error;
   }
 }

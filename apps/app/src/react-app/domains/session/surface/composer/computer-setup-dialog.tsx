@@ -18,6 +18,7 @@ type ComputerSetupDialogProps = {
   onOpenChange: (open: boolean) => void;
   target: Pick<SessionComputerTarget, "refresh" | "computers" | "selectedId" | "lockedReason" | "lockedCode" | "sandboxMode">;
   setupInstructions?: string;
+  onRegisterSandbox?: () => void;
   onAllowAccess?: (computerId: string, folder: string) => Promise<void>;
   onTurnOffSandbox?: () => Promise<"off" | "pending" | "required" | "busy">;
   onOpenSandboxSettings: () => void;
@@ -35,7 +36,7 @@ export function ComputerSetupDialog(props: ComputerSetupDialogProps): ReactNode 
   return props.open ? <OpenComputerSetupDialog {...props} /> : null;
 }
 
-function OpenComputerSetupDialog({ target, setupInstructions, onOpenChange, onAllowAccess, onTurnOffSandbox, onOpenSandboxSettings, onOpenDevicesSettings, now = Date.now() }: ComputerSetupDialogProps) {
+function OpenComputerSetupDialog({ target, setupInstructions, onRegisterSandbox, onOpenChange, onAllowAccess, onTurnOffSandbox, onOpenSandboxSettings, onOpenDevicesSettings, now = Date.now() }: ComputerSetupDialogProps) {
   const [step, setStep] = useState<AccessStep | null>(null);
   const [copied, setCopied] = useState<{ id: string; name: string } | null>(null);
   const [copyFailedId, setCopyFailedId] = useState<string | null>(null);
@@ -246,6 +247,7 @@ function OpenComputerSetupDialog({ target, setupInstructions, onOpenChange, onAl
                   <p className="text-sm text-muted-foreground">{setupInstructions ?? t("composer.computer_setup_add_body")}</p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
+                  {onRegisterSandbox ? <Button type="button" variant="outline" size="sm" disabled={busy !== null} onClick={onRegisterSandbox}>Register sandbox</Button> : null}
                   {onOpenDevicesSettings ? <Button type="button" variant="outline" size="sm" aria-disabled={busy !== null || undefined} onClick={() => { if (!running.current) onOpenDevicesSettings(); }}>{t("composer.computer_setup_open_devices")}</Button> : null}
                   <Button type="button" variant="ghost" size="sm" aria-disabled={busy !== null || undefined} onClick={() => { if (!running.current) refresh(); }}>{checkAgain}</Button>
                 </div>

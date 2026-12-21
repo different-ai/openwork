@@ -20,6 +20,7 @@ export function setDenApiOriginOverride(input: string | null | undefined) {
 }
 
 function configuredDenApiOrigin(): string | null {
+  if (typeof process === "undefined") return null;
   for (const value of [process.env.DEN_API_PUBLIC_URL, process.env.DEN_API_BASE]) {
     const configuredOrigin = value?.trim();
     if (!configuredOrigin) continue;

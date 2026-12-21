@@ -6,6 +6,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
 import { setTimeout as delay } from "node:timers/promises"
+import { questionDescription } from "@openwork/agent-rules/instructions/agent-questions"
 import { startChatHost } from "./host.mjs"
 import { isNativeQuestionTool } from "./questions.mjs"
 
@@ -37,10 +38,15 @@ test("the real worker waits for its session's native form across client reconnec
     const last = messages.at(-1)
     const names = tools?.map(tool => tool.function.name) ?? []
     if (last.role === "user") offered.push(names)
+    const nativeQuestion = tools?.find(tool => tool.function.name === "question")
+    if (nativeQuestion) assert.equal(nativeQuestion.function.description, questionDescription)
     const content = typeof last.content === "string" ? last.content : JSON.stringify(last.content)
     const probe = last.role === "user" && content.includes("Probe unavailable tool.")
+    const delegates = last.role === "user" && content.includes("Delegate a fixture task.")
     const asks = last.role === "user" && names.includes("question")
-    const call = probe ? { id: "call_probe_execute", name: "execute", input: {
+    const call = delegates ? { id: "call_delegate_fixture", name: "subagent", input: {
+      agent: "general", description: "Fixture task", prompt: "Summarize the fixture.",
+    } } : probe ? { id: "call_probe_execute", name: "execute", input: {
       code: `return '${unavailableCodeMarker.slice(0, 10)}' + '${unavailableCodeMarker.slice(10)}'`,
     } }
       : asks ? { id: "call_choose_format", name: "question", input: { questions: [question] } } : null
@@ -101,8 +107,9 @@ test("the real worker waits for its session's native form across client reconnec
   assert.ok(prompt.status < 300)
   await until(() => offered.length > 0, "Model did not receive the turn")
   assert.ok(offered[0].includes("question"), "Native question tool must be advertised")
-  assert.deepEqual(offered[0].filter(name => !["question", "shell", "read", "write", "edit", "glob", "grep"].includes(name)), [],
-    "Native tools other than question must not be exposed")
+  assert.ok(offered[0].includes("subagent"), "Native delegation must be advertised")
+  assert.deepEqual(offered[0].filter(name => !["question", "subagent", "run_script", "shell", "read", "write", "edit", "glob", "grep"].includes(name)), [],
+    "Other native tools must not be exposed")
 
   const form = await until(async () => (await reopened(`${first}/form`)).body?.data?.[0], "No pending native form")
   assert.equal(form.sessionID, "ses_questiontest")
@@ -127,4 +134,19 @@ test("the real worker waits for its session's native form across client reconnec
   assert.match(JSON.stringify(messages), /No tool named [^\w]*execute|not available for this request/)
   assert.ok(!messages.some(message => message.type === "assistant" && JSON.stringify(message).includes(unavailableCodeMarker)),
     "A forged Code Mode call must not execute JavaScript")
+
+  const selection = await author("/binding/ses_otherquestiontest", "PUT", { computerId: null, revision: null, approval: "ask" })
+  assert.equal(selection.status, 200)
+  const delegate = await author(`${second}/prompt`, "POST", { id: "msg_delegate", text: "Delegate a fixture task." })
+  assert.ok(delegate.status < 300)
+  const approval = await until(async () => (await reopened(`${second}/permission`)).body?.data?.[0], "Ask mode did not pause delegation")
+  assert.equal(approval.action, "subagent")
+  assert.equal((await reopened(`${second}/permission/${approval.id}/reply`, "POST", { decision: "reject" })).status, 204)
+  await until(async () => {
+    const run = (await reopened("/runs/ses_otherquestiontest")).body?.runs?.find(run => run.messageId === "msg_delegate")
+    return ["completed", "failed"].includes(run?.status)
+  }, "Declined delegation did not finish")
+  const childSessions = await reopened(`/api/session?parentID=ses_otherquestiontest`)
+  assert.equal(childSessions.status, 200)
+  assert.deepEqual(childSessions.body?.data, [])
 })

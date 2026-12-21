@@ -62,6 +62,16 @@ Use Apple Silicon macOS or Linux KVM and a short `MSB_HOME` on macOS. Test organ
 disposable organization. Missing runtime/image/hypervisor support is
 an error. Native release signing/packaging still needs validation before broad enablement.
 
+## Update guest images
+
+Run `pnpm sandbox:image` from the repository root to see the image pins and build commands.
+
+- **Desktop and local Cloud:** `pnpm sandbox:image local 2.56.1` selects a released `alpine/git` version. It downloads and verifies the Linux arm64 and amd64 archives before replacing `apps/server/src/packaged-sandbox-image.json`. Review the digest changes and ship the lock with Desktop. The packaged guest includes Git and HTTPS certificates even when it starts offline. To roll back, revert the lock and rebuild Desktop.
+- **Member Cloud workspace:** edit `ee/apps/den-worker-runtime/Dockerfile.daytona-snapshot`, which already installs and checks Git. `pnpm sandbox:image cloud` builds `openwork-daytona-snapshot:preview` with Docker Buildx without contacting Daytona. On merge the [Web Runtime workflow](../../../.github/workflows/dev-daytona-snapshot.yml) builds affected revisions. Promotion uses the existing scheduled or manual release process.
+- **Headless Computers:** edit `ee/packages/headless-computer/src/image.ts`. `pnpm sandbox:image headless daytona`, `headless freestyle` or `headless freestyle-desktop` invokes the corresponding provider builder with configured credentials. These commands can create billable resources. The desktop builder also marks older snapshots for expiry after 14 unused days. Use the existing runner deployment to select the new snapshot.
+
+Registered third-party VMs use their owner's images. Updating a pin does not install packages into a running guest.
+
 ## Turning it off and watching it
 
 With both settings off and no organization requirement, normal tools work as before. If a required sandbox

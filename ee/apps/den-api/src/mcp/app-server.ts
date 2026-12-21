@@ -329,7 +329,7 @@ async function resolveMcpAppServer(input: {
   return { ok: true, server, definition }
 }
 
-async function withInProcessAppClient<T>(
+export async function withInProcessAppClient<T>(
   input: {
     app: InternalApp
     env: unknown

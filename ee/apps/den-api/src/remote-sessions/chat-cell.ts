@@ -1,7 +1,9 @@
 import { createHeadlessThreadClient } from "@openwork/headless-threads"
 import { cloudDocumentText } from "./cloud-document-text.js"
+import { cloudImagePreviews } from "./cloud-image-previews.js"
 import { CLOUD_CHAT_MAX_FILES, cloudChatLiveCursorSchema, cloudChatSessionIdSchema } from "@openwork/types/den/remote-sessions"
 import type { RemoteSessionExecuteDeps, RemoteSessionRuntime, RemoteSessionThreadClient } from "../mcp/remote-session-capabilities.js"
+import { appLogger } from "../observability/logger.js"
 
 type Scope = { organizationId: string; userId: string }
 type CellConfig = { origin: string; token: string; modelId: string }
@@ -9,9 +11,26 @@ type CellConfig = { origin: string; token: string; modelId: string }
 const WORKSPACE_ID = "cloud-chats"
 const ENGINE_PREFIX = `/workspace/${WORKSPACE_ID}/opencode2`
 const REQUEST_TIMEOUT_MS = 10_000
+const TRANSFER_TIMEOUT_MS = 90_000
+const EVENT_STREAM_LIFETIME_MS = 300_000
+const CELL_ERROR_BODY_LIMIT = 64 * 1024
+const ENGINE_BODY_LIMIT = 512 * 1024
+const ENGINE_PROMPT_BODY_LIMIT = 30 * 1024 * 1024
+const ENGINE_METHODS = ["GET", "POST", "PATCH", "DELETE"]
+const EVENT_STREAM_TYPE = "text/event-stream"
 const UNAVAILABLE = {
   error: "cloud_runtime_unreachable",
   message: "Couldn’t reach Cloud chats on this deployment. Try again.",
+  retryable: true,
+}
+const RUNTIME_FAILED = {
+  error: "cloud_runtime_failed",
+  message: "The Cloud chat service couldn’t complete the request. Try again.",
+  retryable: true,
+}
+const CATALOG_UNAVAILABLE = {
+  error: "cloud_catalog_unavailable",
+  message: "Couldn’t load the Cloud chat models. Try again.",
   retryable: true,
 }
 const MODEL_NOT_AVAILABLE = {
@@ -40,29 +59,70 @@ function ownerKey({ organizationId, userId }: Scope): string | null {
   return id.test(organizationId) && id.test(userId) ? `${organizationId}:${userId}` : null
 }
 
-async function requestCell(config: CellConfig, owner: string, path: string, init?: RequestInit, accept = "application/json"): Promise<Response> {
-  const transfer = path.endsWith("/prompt") || path.startsWith("/files/")
-  const timeout = AbortSignal.timeout(transfer ? 90_000 : REQUEST_TIMEOUT_MS)
+function cellPathKind(path: string): string {
+  if (["/computers", "/api/event", "/api/model", "/api/session", "/api/session/active"].includes(path)) return path
+  if (/^\/files\/[^/]+\/[^/]+\/\d+$/.test(path)) return "/files/:id/:messageId/:index"
+  if (/^\/live\/[^/]+$/.test(path)) return "/live/:id"
+  const binding = /^\/binding\/[^/]+(\/file(?:\/target)?)?$/.exec(path)
+  if (binding) return `/binding/:id${binding[1] ?? ""}`
+  if (/^\/runs\/[^/]+$/.test(path)) return "/runs/:id"
+  const session = /^\/api\/session\/[^/]+(\/(?:prompt|message|model|interrupt|inbox))?$/.exec(path)
+  if (session) return `/api/session/:id${session[1] ?? ""}`
+  if (/^\/api\/session\/[^/]+\/permission\/[^/]+\/reply$/.test(path)) return "/api/session/:id/permission/:requestId/reply"
+  if (path.startsWith("/api/session/")) return "/api/session/:id/:route"
+  return "/api/:route"
+}
+
+async function requestCell(
+  config: CellConfig, owner: string, path: string, init?: RequestInit,
+  { accept = "application/json", contentType = "application/json", lifetimeMs, member = false }: { accept?: string; contentType?: string; lifetimeMs?: number; member?: boolean } = {},
+): Promise<Response> {
+  const queryStart = path.indexOf("?")
+  const pathname = queryStart === -1 ? path : path.slice(0, queryStart)
+  const transfer = pathname.endsWith("/prompt") || pathname.startsWith("/files/")
+  const timeout = AbortSignal.timeout(lifetimeMs ?? (transfer ? TRANSFER_TIMEOUT_MS : REQUEST_TIMEOUT_MS))
   const signal = init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout
+  const method = init?.method ?? "GET"
+  const logFailure = (kind: "unreachable" | "timeout" | "cell_status", status: number | null) => {
+    appLogger.warn("cloud_chat_cell_request_failed", {
+      kind, cell_status: status, method, path_kind: cellPathKind(pathname), organization_id: owner.split(":", 1)[0],
+    })
+  }
+  let response: Response
   try {
-    const response = await fetch(`${config.origin}${path}`, {
-      method: init?.method ?? "GET",
+    response = await fetch(`${config.origin}${path}`, {
+      method,
       headers: {
         Accept: accept,
         Authorization: `Bearer ${config.token}`,
         "X-OpenWork-Chat-Owner": owner,
-        ...(init?.body == null ? {} : { "Content-Type": "application/json" }),
+        ...(member ? { "X-OpenWork-Chat-Surface": "member" } : {}),
+        ...(init?.body == null ? {} : { "Content-Type": contentType }),
       },
       body: init?.body,
       signal,
       redirect: "error",
     })
-    if (response.status !== 401 && response.status < 500) return response
-    await response.body?.cancel()
   } catch {
     init?.signal?.throwIfAborted()
+    logFailure(timeout.aborted ? "timeout" : "unreachable", null)
+    return Response.json(UNAVAILABLE, { status: 503 })
   }
-  return Response.json(UNAVAILABLE, { status: 503 })
+  if (response.status !== 401 && response.status < 500) return response
+  if (response.status === 503 && response.body) {
+    try {
+      const bytes = await readBoundedBody(response.body, CELL_ERROR_BODY_LIMIT, signal)
+      const body: unknown = bytes ? JSON.parse(new TextDecoder().decode(bytes)) : null
+      if (body && typeof body === "object" && "error" in body && body.error === CATALOG_UNAVAILABLE.error) {
+        return Response.json(CATALOG_UNAVAILABLE, { status: 503 })
+      }
+    } catch {
+      init?.signal?.throwIfAborted()
+    }
+  }
+  await response.body?.cancel().catch(() => { init?.signal?.throwIfAborted() })
+  logFailure("cell_status", response.status)
+  return Response.json(RUNTIME_FAILED, { status: 503 })
 }
 
 export async function chatCellRequest(scope: Scope, path: string, init?: RequestInit): Promise<Response> {
@@ -75,13 +135,100 @@ export async function chatCellRequest(scope: Scope, path: string, init?: Request
   const download = method === "GET" && downloadPath?.[0] === path && Number(downloadPath[1]) < CLOUD_CHAT_MAX_FILES
   const bind = method === "PUT" && sessionPath?.[1] === "binding"
   const prompt = method === "POST" && /^\/api\/session\/ses_[a-zA-Z0-9]{1,236}\/prompt$/.test(path)
-  if (!read && !download && !bind && !prompt) {
+  const sharedFile = method === "POST" && /^\/binding\/ses_[a-zA-Z0-9]{1,236}\/file(?:\/target)?$/.test(path)
+  if (!read && !download && !bind && !prompt && !sharedFile) {
     return Response.json({ error: "invalid_cloud_chat_request" }, { status: 400 })
   }
   const config = cellConfig()
   const owner = ownerKey(scope)
   if (!config || !owner) return Response.json(NOT_CONFIGURED, { status: 503 })
-  return requestCell(config, owner, path, init, download ? "*/*" : undefined)
+  return requestCell(config, owner, path, init, download ? { accept: "*/*" } : undefined)
+}
+
+type EngineRequest = {
+  method: string
+  path: string
+  search?: string
+  body?: ReadableStream<Uint8Array> | null
+  contentType?: string
+  signal?: AbortSignal
+}
+
+function validEnginePath(path: string): boolean {
+  if (!path.startsWith("/api/") || /\/\/|%2f|%5c|[\\?#\s]/i.test(path)) return false
+  const dots = path.replace(/%2e/gi, ".")
+  return !dots.includes("..") && !/\/\.(?:\/|$)/.test(dots)
+}
+
+async function readBoundedBody(body: ReadableStream<Uint8Array>, limit: number, signal?: AbortSignal) {
+  signal?.throwIfAborted()
+  const reader = body.getReader()
+  const cancel = () => { void reader.cancel().catch(() => {}) }
+  signal?.addEventListener("abort", cancel, { once: true })
+  try {
+    let size = 0
+    let bytes = new Uint8Array(0)
+    for (;;) {
+      const { value, done } = await reader.read()
+      signal?.throwIfAborted()
+      if (done) break
+      const nextSize = size + value.byteLength
+      if (nextSize > limit) {
+        cancel()
+        return null
+      }
+      if (nextSize > bytes.byteLength) {
+        const grown = new Uint8Array(Math.min(limit, Math.max(nextSize, bytes.byteLength * 2)))
+        grown.set(bytes)
+        bytes = grown
+      }
+      bytes.set(value, size)
+      size = nextSize
+    }
+    return size ? bytes.subarray(0, size) : undefined
+  } finally {
+    signal?.removeEventListener("abort", cancel)
+    reader.releaseLock()
+  }
+}
+
+export async function chatCellEngineRequest(scope: Scope, { method, path, search = "", body, contentType, signal }: EngineRequest): Promise<Response> {
+  if (!validEnginePath(path) || (search && (!search.startsWith("?") || search.includes("#")))) {
+    return Response.json({ error: "invalid_cloud_chat_request" }, { status: 400 })
+  }
+  if (!ENGINE_METHODS.includes(method)) {
+    return Response.json({ error: "method_not_allowed" }, { status: 405, headers: { Allow: ENGINE_METHODS.join(", ") } })
+  }
+  const config = cellConfig()
+  const owner = ownerKey(scope)
+  if (!config || !owner) return Response.json(NOT_CONFIGURED, { status: 503 })
+  signal?.throwIfAborted()
+
+  let bytes: Awaited<ReturnType<typeof readBoundedBody>>
+  if (body) {
+    if (method === "GET") return Response.json({ error: "invalid_cloud_chat_request" }, { status: 400 })
+    try {
+      bytes = await readBoundedBody(body, path.endsWith("/prompt") ? ENGINE_PROMPT_BODY_LIMIT : ENGINE_BODY_LIMIT, signal)
+    } catch {
+      signal?.throwIfAborted()
+      return Response.json({ error: "invalid_cloud_chat_request" }, { status: 400 })
+    }
+    if (bytes === null) return Response.json({ error: "payload_too_large" }, { status: 413 })
+  }
+
+  const eventStream = method === "GET" && path === "/api/event"
+  const response = await requestCell(config, owner, `${path}${search}`, { method, body: bytes, signal }, {
+    contentType, member: true, ...(eventStream ? { accept: EVENT_STREAM_TYPE, lifetimeMs: EVENT_STREAM_LIFETIME_MS } : {}),
+  })
+  const headers = new Headers({ "Cache-Control": "no-store" })
+  const responseType = response.headers.get("Content-Type")
+  if (eventStream && response.ok && response.body) {
+    headers.set("Content-Type", EVENT_STREAM_TYPE)
+    headers.set("X-Accel-Buffering", "no")
+  } else if (responseType) {
+    headers.set("Content-Type", responseType)
+  }
+  return new Response(response.body, { status: response.status, headers })
 }
 
 type LoadCatalog = typeof import("./cloud-catalog.js").cloudChatCatalog
@@ -124,7 +271,7 @@ export function chatCellDeps(
   return {
     ...deps,
     cloudAvailable: () => cellConfig() !== null,
-    async sendCloudChatTurn(scope, { sessionId, messageId, prompt, expectedBindingRevision, model, files, agent, promptContext }) {
+    async sendCloudChatTurn(scope, { sessionId, messageId, prompt, expectedBindingRevision, model, files, agent, promptContext, delivery }) {
       let modelId: string | undefined
       if (model) {
         const config = cellConfig()
@@ -141,18 +288,39 @@ export function chatCellDeps(
               return Response.json(MODEL_NOT_AVAILABLE, { status: 409 })
             }
             modelId = model.modelId
-          } catch {
+          } catch (error) {
             scope.signal?.throwIfAborted()
-            return Response.json(UNAVAILABLE, { status: 503 })
+            const code = error instanceof Error && "code" in error ? error.code : undefined
+            if (code === "no_models_available") {
+              return Response.json({
+                error: code,
+                message: "No models are available to you for Cloud chats. Ask an admin for model access.",
+              }, { status: 409 })
+            }
+            if (code === "cloud_model_not_configured") {
+              return Response.json({
+                error: code,
+                message: "Cloud chats don’t have a model configured. Contact an admin.",
+                retryable: false,
+              }, { status: 503 })
+            }
+            return Response.json(CATALOG_UNAVAILABLE, { status: 503 })
           }
         } else if (model.modelId !== config?.modelId) {
           return Response.json(MODEL_NOT_AVAILABLE, { status: 409 })
         }
       }
       const documentText = files?.length ? await cloudDocumentText(files, scope.signal) : undefined
+      let imagePreviews
+      try {
+        imagePreviews = files?.length ? await cloudImagePreviews(files, scope.signal) : undefined
+      } catch {
+        scope.signal?.throwIfAborted()
+        return Response.json({ error: "image_preview_failed", message: "Couldn’t prepare this image for the model. Try a smaller PNG or JPEG." }, { status: 400 })
+      }
       return chatCellRequest(scope, `/api/session/${sessionId}/prompt`, {
         method: "POST",
-        body: JSON.stringify({ id: messageId, text: prompt, expectedBindingRevision, files, agent, documentText, promptContext, modelId }),
+        body: JSON.stringify({ id: messageId, text: prompt, expectedBindingRevision, files, imagePreviews, agent, documentText, promptContext, modelId, delivery }),
         signal: scope.signal,
       })
     },

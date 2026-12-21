@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { changePlan, previewPlanChange, requestedPlanFromSearch, upgradeHref, type BillingPlans, type BillingPlanSummary } from "../../_lib/billing-checkout";
+import { BillingInvoiceRow } from "./billing-invoice-row";
 import { BillingPlanCard } from "./billing-plan-card";
 import { planSwitchDueLabel } from "./billing-plan-switch-dialog";
 import { enterpriseUpgradeLabel } from "./enterprise-plan-notice";
@@ -62,6 +63,12 @@ test("Enterprise paid by card is billed at $25 and can switch back to Team", () 
   assert.match(html, /data-testid="billing-plan-switch-team"/);
 });
 
+test("an adopted Enterprise agreement shows no self-serve price or switch", () => {
+  const html = card(summary({ tier: "enterprise", source: "stripe", contracted: true }), bothSold, 4);
+  assert.match(html, /Billed under your contract/);
+  assert.doesNotMatch(html, /\$100|\$25|Switch to Team/);
+});
+
 test("a zero-seat subscription never offers a $0 switch", () => {
   const html = card(summary({ tier: "team", source: "stripe" }), bothSold, 0);
   assert.doesNotMatch(html, /billing-plan-switch/);
@@ -102,4 +109,19 @@ test("plan switch calls preview with GET and switch with POST", async () => {
     { path: "/v1/billing/plan/change?plan=enterprise", method: "GET", body: undefined },
     { path: "/v1/billing/plan/change", method: "POST", body: JSON.stringify({ plan: "enterprise", prorationDate: 1800000000, people: 2, amountDueNow: 1500, creditAmount: 0 }) },
   ]);
+});
+
+test("offers display the current server price for the selected number of people", () => {
+  const html = card(summary(), { team: offer(1200), enterprise: offer(3000) });
+  assert.match(html, /4 people × \$12\.00 = \$48\.00 per month/);
+  assert.match(html, /4 people × \$30\.00 = \$120\.00 per month/);
+});
+
+test("an invoice can provide independent hosted and PDF actions", () => {
+  const row = { date: "6 Nov", number: "Test", amount: "$60", status: "paid" } as const;
+  const links = { href: "https://invoice.stripe.com/view", pdfHref: "https://invoice.stripe.com/pdf" };
+  const html = renderToStaticMarkup(<BillingInvoiceRow {...row} {...links} />);
+  assert.match(html, /href="https:\/\/invoice\.stripe\.com\/view"/);
+  assert.match(html, /href="https:\/\/invoice\.stripe\.com\/pdf"/);
+  assert.doesNotMatch(renderToStaticMarkup(<BillingInvoiceRow {...row} />), /href=/);
 });
