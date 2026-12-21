@@ -1709,7 +1709,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
         : await submitNormally();
       if (result.outcome === "sent" || result.outcome === "accepted") replacement?.confirm();
       if (result.outcome === "cancelled") turn?.cancel();
-      if (result.outcome === "blocked") turn?.reject(result.issue, undefined, undefined, "preparation");
+      if (result.outcome === "blocked") turn?.reject(result.issue);
       if (options.consumeQueuedItem && (result.outcome === "sent" || result.outcome === "accepted")) {
         removeQueuedDraftFromStore(props.sessionId, itemId);
       }

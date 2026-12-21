@@ -1,7 +1,7 @@
 import { captureAnalyticsEvent, captureOnboardingEvent, isAnalyticsEnabled, taskRunQuality } from "@/app/lib/analytics";
 import { createPromptMessageID, isPromptAdmissionUnknown } from "@/app/lib/opencode";
 import type { ComposerDraft, ModelRef } from "@/app/types";
-import { createTaskTurnTracker, toolCallOutcomes, type TaskSendFailureStage, type TaskTurnOrigin } from "@openwork/product-analytics";
+import { createTaskTurnTracker, toolCallOutcomes, type TaskTurnOrigin } from "@openwork/product-analytics";
 import type { OpenworkSessionHistory } from "@/app/lib/openwork-server";
 import { presentOpencodeSessionError, taskRunErrorAnalytics, type OpencodeSessionErrorKind } from "./session-error";
 
@@ -96,7 +96,7 @@ export function trackTaskTurn(input: {
       }
       return result;
     },
-    reject(error: unknown, kind?: OpencodeSessionErrorKind, selected?: ModelRef, stage?: TaskSendFailureStage) {
+    reject(error: unknown, kind?: OpencodeSessionErrorKind, selected?: ModelRef) {
       if (isPromptAdmissionUnknown(error)) {
         taskTurns.admissionUnknown(turnId, error.timedOut);
         return;
@@ -114,7 +114,7 @@ export function trackTaskTurn(input: {
       const classifiedStage = details.reason === "provider_timeout" || (error instanceof Error && error.name === "TimeoutError") ? "timeout"
         : requested && details.http_status !== null && (details.http_status < 500 || details.http_status === 501)
           ? "explicit_rejection" : requested ? "unknown" : "preparation";
-      taskTurns.reject(turnId, stage ?? classifiedStage, details);
+      taskTurns.reject(turnId, classifiedStage, details);
     },
     cancel() { taskTurns.cancelPending(turnId); },
   };
