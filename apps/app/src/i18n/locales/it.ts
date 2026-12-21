@@ -2579,7 +2579,7 @@ export default {
   "chat_groups.create": "Crea gruppo",
   "chat_groups.edit": "Modifica gruppo",
   "chat_groups.add_chats": "Aggiungi chat",
-  "chat_groups.find": "Cerca chat tra progetti e cartelle",
+  "chat_groups.find": "Cerca chat",
   "chat_groups.move_project": "Sposta nel progetto",
   "chat_groups.move_folder": "Sposta in un gruppo della cartella",
   "chat_groups.new_folder": "Nuovo gruppo della cartella",

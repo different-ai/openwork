@@ -14,9 +14,14 @@ Existing folder groups appear with their folder name. Their original assignments
 
 [Groups in the sidebar](groups.png) · [Choose chats across projects and folders](group-editor.png)
 
-Open the filter beside **Recent chats** to create a **New group** or sort by **Name**, **Date created** or **Last activity**. **Scheduled** controls where identified automation runs appear: **Shown** mixes them into Recent chats, **Grouped** puts them in a collapsible section below the list, and **Hidden** keeps them out of Recent chats. These choices are saved on this device for the current profile and organization. Hiding runs keeps explicit group links and pins available and does not pause any automation.
+The filter beside **Recent chats** opens one menu. **New group** comes first. Checkmarks show the current sort order and scheduled chat visibility.
 
-[Scheduled options](scheduled.png) · [Grouped runs](scheduled-group.png) · [Sort by](sort.png)
+- **Sort by** last activity, date created or name.
+- **Scheduled** runs can appear alongside other chats, in a collapsible section, or stay hidden from Recent chats. The separate section shows just the run names. Hiding runs keeps group links and pins available and does not pause any automation.
+
+Both choices are saved on this device for the current profile and organization.
+
+[Recent chat options](scheduled.png) · [Grouped runs](scheduled-group.png) · [Current selections](sort.png)
 
 **Add folder** in the composer reviews files before attaching copies to the message. It does not connect a live folder or change permissions. Copies use the existing attachment storage in the destination workspace. Project membership is not a filesystem boundary.
 

@@ -91,15 +91,17 @@ export function ChatGroupsSection({ controls, inventory, states, sideChats, edit
     });
   };
   return <div data-chat-groups className="mt-3">
-    <div className="flex h-6 items-center pe-2 ps-3">
+    {groups.length ? <div className="flex h-6 items-center pe-2 ps-3">
       <button type="button" className={cn(SIDEBAR_SECTION_LABEL, "flex items-center gap-1 hover:text-foreground")}
-        aria-expanded={!collapsed && groups.length > 0} onClick={() => groups.length ? setCollapsed(!collapsed) : create()}>
+        aria-expanded={!collapsed} onClick={() => setCollapsed(!collapsed)}>
         {t("chat_groups.title")}
-        {groups.length > 0 && <ChevronRight className={cn("size-3.5", !collapsed && "rotate-90")} />}
+        <ChevronRight className={cn("size-3.5", !collapsed && "rotate-90")} />
       </button>
       <button type="button" className={cn("ms-auto", SIDEBAR_HEADER_ICON_BUTTON)} onClick={create}
         aria-label={t("chat_groups.new")} title={t("chat_groups.new")}><Plus className="size-3.5" /></button>
-    </div>
+    </div> : <SidebarMenuButton onClick={create} className="ps-3 text-sm text-muted-foreground">
+      <Plus />{t("chat_groups.new")}
+    </SidebarMenuButton>}
     {!saved && <p role="alert" className="px-3 text-xs text-destructive">{t("chat_groups.storage_error")}</p>}
     {!collapsed && groups.length > 0 && <SidebarMenu>
       {groups.map(group => {
@@ -109,10 +111,9 @@ export function ChatGroupsSection({ controls, inventory, states, sideChats, edit
           <Collapsible open={open} onOpenChange={next => setExpanded(ids => next ? [...ids, group.id] : ids.filter(id => id !== group.id))}>
             <div className="group/collection flex items-center rounded-md pe-2 hover:bg-sidebar-accent focus-within:bg-sidebar-accent">
               <CollapsibleTrigger render={<SidebarMenuButton className="min-w-0 flex-1 bg-transparent! ps-3 text-[13px]" />}>
-                <Tag className="size-4 text-muted-foreground" />
+                <ChevronRight className={cn("size-4 text-muted-foreground", open && "rotate-90")} />
                 <span className="min-w-0 flex-1 truncate" title={group.label}>{group.label}</span>
                 {group.folder && <span className="max-w-16 truncate text-xs text-muted-foreground">{group.folder}</span>}
-                <ChevronRight className={cn("size-3.5! text-muted-foreground", open && "rotate-90")} />
               </CollapsibleTrigger>
               <button type="button" className={cn(SIDEBAR_HEADER_ICON_BUTTON, "relative shrink-0")} onClick={() => setEditor(group)}
                 aria-label={`${t("chat_groups.edit")}: ${group.label}`} title={t("chat_groups.edit")}>
@@ -189,10 +190,9 @@ function GroupEditor({ group, existing, chats, close, save, remove }: {
         if (label.trim()) save({ id: group.id, label, links: [...links] });
       }}>
         {group.folder ? <p className="text-sm">{t("chat_groups.linked", { name: group.label, folder: group.folder })}</p>
-          : <label className="grid gap-2 text-sm font-medium">{t("session_management.group_name")}
-            <Input autoFocus required maxLength={120} value={label} onChange={event => setLabel(event.target.value)} />
-          </label>}
-        <div className="grid min-w-0 gap-2">
+          : <Input autoFocus required maxLength={120} value={label} onChange={event => setLabel(event.target.value)}
+            placeholder={t("session_management.group_name")} aria-label={t("session_management.group_name")} />}
+        {chats.size > 0 && <div className="grid min-w-0 gap-2">
           <Input type="search" placeholder={t("chat_groups.find")} aria-label={t("chat_groups.find")}
             value={query} onChange={event => { setQuery(event.target.value); setLimit(100); }} />
           <div className="max-h-[38vh] overflow-y-auto">
@@ -211,7 +211,7 @@ function GroupEditor({ group, existing, chats, close, save, remove }: {
             {matches.length > limit && <Button type="button" variant="ghost" onClick={() => setLimit(limit + 100)}>{t("text_activity.show_more")}</Button>}
             {!matches.length && <p className="p-2 text-sm text-muted-foreground">{t("session.palette_no_matches")}</p>}
           </div>
-        </div>
+        </div>}
         <DialogFooter>
           {existing && !group.folder && <Button type="button" variant="ghost" className="me-auto text-destructive" onClick={remove}>
             <Trash2 />{t("session_management.remove_group")}

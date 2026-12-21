@@ -81,7 +81,9 @@ import { sessionSelectionKey, useSessionSelectionStore, visibleSessionRowOrder, 
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuGroup,
   DropdownMenuItem,
+  DropdownMenuLabel,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
   DropdownMenuSeparator,
@@ -1070,21 +1072,22 @@ function ProjectsList({ groups, projects, sideChats, create, connect }: {
           </SidebarMenu>
         </CollapsibleContent>
       </Collapsible>}
-      <div className="flex h-6 items-center pe-2 ps-3">
+      {(!home || chatGroups.length > 0) && <div className="flex h-6 items-center pe-2 ps-3">
         <button className={cn(SIDEBAR_SECTION_LABEL, "hover:text-foreground")} aria-expanded={search}
           onClick={() => { setSearch(!search); setQuery(""); }}>{t("projects.title")}</button>
         <button type="button" className={cn("ms-auto", SIDEBAR_HEADER_ICON_BUTTON)} onClick={create}
           disabled={!home} aria-label={t("projects.new_project")} title={t("projects.new_project")}><Plus className="size-3.5" /></button>
-      </div>
-      {search && <Input autoFocus className="my-1 h-8" value={query} onChange={event => setQuery(event.target.value)}
+      </div>}
+      {search && chatGroups.length > 0 && <Input autoFocus className="my-1 h-8" value={query} onChange={event => setQuery(event.target.value)}
         onKeyDown={event => { if (event.key === "Escape") setSearch(false); }}
         placeholder={t("projects.find")} aria-label={t("projects.find")} />}
       <SidebarMenu>
         {items}
-        {!items.length && home && !query && <SidebarMenuItem>
-          <SidebarMenuButton onClick={create} className="ps-3 text-muted-foreground"><Plus />{t("projects.new_project")}</SidebarMenuButton>
+        {!chatGroups.length && home && <SidebarMenuItem>
+          <SidebarMenuButton onClick={create} className="ps-3 text-sm text-muted-foreground"><Plus />{t("projects.new_project")}</SidebarMenuButton>
         </SidebarMenuItem>}
       </SidebarMenu>
+      {search && chatGroups.length > 0 && !items.length && <p role="status" className="px-3 py-1 text-xs text-muted-foreground">{t("session.palette_no_matches")}</p>}
       {!home && <p role="status" className="px-3 py-1 text-xs text-muted-foreground">{t("projects.missing_home")}</p>}
       {projects.chatGroups && <ChatGroupsSection controls={projects.chatGroups} inventory={groups} states={states} sideChats={sideChats}
         editor={editor} setEditor={setEditor} />}
@@ -1208,35 +1211,35 @@ const FEED_SORT_BY_LABEL: Record<FeedSortBy, () => string> = {
 };
 
 function RecentChatMenu({ options, create }: { options: NonNullable<ChatProjects["recent"]>; create: () => void }) {
+  const trigger = React.useRef<HTMLButtonElement>(null);
   const choice = <T extends string,>(label: string, value: T, labels: Record<T, string>, change: (next: T) => void) => (
-    <DropdownMenuSub>
-      <DropdownMenuSubTrigger>
-        <span className="flex-1">{label}</span>
-        <span className="text-muted-foreground">{labels[value]}</span>
-      </DropdownMenuSubTrigger>
-      <DropdownMenuSubContent className={cn(COMPACT_MENU_CONTENT_CLASS, "min-w-36")}>
-        <DropdownMenuRadioGroup value={value} onValueChange={change} aria-label={label}>
-          {Object.entries<string>(labels).map(([key, text]) => (
-            <DropdownMenuRadioItem key={key} value={key} closeOnClick className="rounded-lg py-1.5 text-[13px] font-normal">
-              {text}
-            </DropdownMenuRadioItem>
-          ))}
-        </DropdownMenuRadioGroup>
-      </DropdownMenuSubContent>
-    </DropdownMenuSub>
+    <DropdownMenuGroup>
+      <DropdownMenuLabel className="px-2 py-1 font-medium">{label}</DropdownMenuLabel>
+      <DropdownMenuRadioGroup value={value} onValueChange={change} aria-label={label}>
+        {Object.entries<string>(labels).map(([key, text]) => (
+          <DropdownMenuRadioItem key={key} value={key} closeOnClick className="min-h-8 rounded-lg py-1 ps-2 text-sm font-normal">
+            {text}
+          </DropdownMenuRadioItem>
+        ))}
+      </DropdownMenuRadioGroup>
+    </DropdownMenuGroup>
   );
-  return <DropdownMenu>
-    <DropdownMenuTrigger render={<button type="button" className={SIDEBAR_HEADER_ICON_BUTTON} data-recent-chat-options
+  return <DropdownMenu modal={false} onOpenChange={(open, details) => {
+    if (!open && details.reason === "escape-key") trigger.current?.focus({ preventScroll: true });
+  }}>
+    <DropdownMenuTrigger ref={trigger} render={<button type="button" className={SIDEBAR_HEADER_ICON_BUTTON} data-recent-chat-options
       aria-label={t("recent.options")} title={t("recent.options")}><ListFilter className="size-3.5" /></button>} />
-    <DropdownMenuContent align="start" sideOffset={4} className={cn(COMPACT_MENU_CONTENT_CLASS, "min-w-52 w-max")}>
+    <DropdownMenuContent side="inline-end" align="start" sideOffset={24}
+      className={cn(COMPACT_MENU_CONTENT_CLASS, "w-max max-w-(--available-width)")}>
+      <DropdownMenuItem className="text-foreground!" onClick={create}><Plus />{t("chat_groups.new")}</DropdownMenuItem>
+      <DropdownMenuSeparator />
+      {choice(t("workspace_list.feed_sort_by"), options.sortBy, {
+        activity: t("recent.activity"), created: t("recent.created"), name: t("recent.name"),
+      }, sortBy => options.update({ sortBy }))}
+      <DropdownMenuSeparator />
       {choice(t("recent.scheduled"), options.scheduled, {
         shown: t("recent.shown"), grouped: t("recent.grouped"), hidden: t("recent.hidden"),
       }, scheduled => options.update({ scheduled }))}
-      {choice(t("workspace_list.feed_sort_by"), options.sortBy, {
-        name: t("recent.name"), created: t("recent.created"), activity: t("recent.activity"),
-      }, sortBy => options.update({ sortBy }))}
-      <DropdownMenuSeparator />
-      <DropdownMenuItem onClick={create}>{t("chat_groups.new")}</DropdownMenuItem>
     </DropdownMenuContent>
   </DropdownMenu>;
 }
@@ -1380,7 +1383,7 @@ function FeedSessionRow({ entry, subtitleFor, draggable = false, virtualized = f
       session={entry.session}
       workspaceId={entry.group.workspace.id}
       workspaceName={workspaceLabel(entry.group.workspace)}
-      feedRow={{ subtitle: subtitleFor(entry), virtualized }}
+      feedRow={{ title: entry.rowTitle, subtitle: subtitleFor(entry), virtualized }}
       draggable={draggable}
     />
   );
@@ -2471,7 +2474,7 @@ type SessionMenuItemProps = {
   isPinned?: boolean;
   draggable?: boolean;
   workspaceName?: string;
-  feedRow?: { subtitle: string; virtualized?: boolean };
+  feedRow?: { title?: string; subtitle: string; virtualized?: boolean };
 };
 
 const SIDE_CHAT_DISCLOSURE_WIDTH = "w-9";
@@ -2865,7 +2868,7 @@ export function SessionMenuItem({
                 <span className="flex h-[18px] w-4 shrink-0 items-center justify-center">{leading}</span>
                 <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                   <span className={cn("flex h-[18px] min-w-0 items-center leading-[18px]", hasSideChats && "gap-2", compact && projectActionSpace)}>
-                    <SessionTitle intent={titleIntent} title={displayTitle} tooltip={itemTitle} />
+                    <SessionTitle intent={titleIntent} title={feedRow.title ?? displayTitle} tooltip={itemTitle} />
                     {!coverDisclosure && disclosureSpace}
                   </span>
                   {!compact && <span className={cn("flex h-4 min-w-0 items-center gap-2 text-[11px] leading-4 text-muted-foreground", projectActionSpace)} data-session-feed-subtitle>

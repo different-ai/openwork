@@ -1912,7 +1912,7 @@ export default {
   "chat_groups.create": "Create group",
   "chat_groups.edit": "Edit group",
   "chat_groups.add_chats": "Add chats",
-  "chat_groups.find": "Find chats across projects and folders",
+  "chat_groups.find": "Find chats",
   "chat_groups.move_project": "Move to project",
   "chat_groups.move_folder": "Move to folder group",
   "chat_groups.new_folder": "New folder group",

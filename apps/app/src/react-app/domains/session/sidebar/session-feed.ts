@@ -16,6 +16,7 @@ import {
 export type FeedEntry = {
   group: WorkspaceSessionGroup;
   session: SessionListItem;
+  rowTitle?: string;
 };
 export type VisibleFeedRow =
   | { key: string; kind: "session"; entry: FeedEntry }
@@ -106,6 +107,7 @@ export function buildSessionFeed(groups: readonly WorkspaceSessionGroup[], conte
   };
   for (const group of groups) {
     const hidden = context.hiddenRuns?.get(group.workspace.id);
+    const scheduled = context.groupedRuns?.get(group.workspace.id);
     const roots = getRootSessions(partitionArchivedSessions(group.sessions).active)
       .filter((session) => !hidden?.has(session.id) && !context.pinnedIds.has(session.id) && !(context.parentSideChatKeys
         ? hideParentSideChat(context.parentSideChatKeys, group.workspace.id, session.id)
@@ -116,7 +118,9 @@ export function buildSessionFeed(groups: readonly WorkspaceSessionGroup[], conte
         )));
     for (const session of roots) {
       const folder = folderFor(group.workspace.id, session.id);
-      (folder ? folder.entries : listed).push({ group, session });
+      const rowTitle = scheduled?.has(session.id) && session.title?.startsWith("Automation: ")
+        ? session.title.slice("Automation: ".length).trim() || undefined : undefined;
+      (folder ? folder.entries : listed).push({ group, session, rowTitle });
     }
   }
   const reorderable = context.sortBy === "activity";
@@ -134,7 +138,8 @@ export function buildSessionFeed(groups: readonly WorkspaceSessionGroup[], conte
   const newestFirst = (a: FeedEntry, b: FeedEntry) => timeOf(b.session) - timeOf(a.session);
   if (context.sortBy === "name") {
     const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
-    listed.sort((a, b) => collator.compare(getDisplaySessionTitle(a.session.title), getDisplaySessionTitle(b.session.title)) || newestFirst(a, b));
+    const title = (entry: FeedEntry) => entry.rowTitle ?? getDisplaySessionTitle(entry.session.title);
+    listed.sort((a, b) => collator.compare(title(a), title(b)) || newestFirst(a, b));
   } else listed.sort(newestFirst);
   for (const folder of folders) {
     folder.entries.sort(newestFirst);

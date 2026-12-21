@@ -82,12 +82,15 @@ describe("sidebar Feed", () => {
   test("grouping uses run identity, not titles, and keeps scheduled chats sorted without duplicating pinned or archived runs", () => {
     const groupedRuns = new Map([["ws", new Set(["one", "two", "pinned", "archived"])], ["other", new Set(["manual"])]]);
     const sessions = [
-      { id: "one", title: "Weekly report" }, { id: "two", title: "Daily check" },
+      { id: "one", title: "Automation: Weekly report" }, { id: "two", title: "Daily check" },
       { id: "manual", title: "Automation: Planning ideas" }, { id: "archived", title: "Past", time: { archived: 5 } },
       { id: "pinned", title: "Pinned" },
     ];
-    expect(sections(feed(sessions, { groupBy: "none", sortBy: "name", groupedRuns, pinnedIds: new Set(["pinned"]) })))
-      .toEqual([["all", ["manual"]], ["scheduled", ["two", "one"]]]);
+    const grouped = feed(sessions, { groupBy: "none", sortBy: "name", groupedRuns, pinnedIds: new Set(["pinned"]) });
+    expect(sections(grouped)).toEqual([["all", ["manual"]], ["scheduled", ["two", "one"]]]);
+    expect(grouped.sections[1]?.entries[1]?.rowTitle).toBe("Weekly report");
+    expect(grouped.sections[1]?.entries[1]?.session.title).toBe("Automation: Weekly report");
+    expect(grouped.sections[0]?.entries[0]?.rowTitle).toBeUndefined();
     expect(sections(feed(sessions, { groupBy: "none", hiddenRuns: groupedRuns }))).toEqual([["all", ["manual"]]]);
   });
 
