@@ -3,7 +3,8 @@ import { Archive, ArchiveRestore, Columns2, CornerLeftUp, FolderPlus, Maximize2,
 import type { MenuAction } from "@/components/ui/action-menu-model";
 import { getDisplaySessionTitle } from "@/app/lib/session-title";
 import { t } from "@/i18n";
-import { isMacPlatform } from "@/app/utils";
+import type { ChatGroupControls } from "./chat-groups";
+import type { SessionSelectionRef } from "./session-selection-store";
 
 export type SessionActionTarget = { workspaceId: string; sessionId: string; title: string };
 
@@ -16,7 +17,30 @@ export function captureSessionActionTarget(
   return session ? { sessionId, workspaceId, title: getDisplaySessionTitle(session.title) } : null;
 }
 
+export type AssignmentKind = "project" | "folder";
+
+export function assignmentLabel(kind?: AssignmentKind) {
+  return kind === "project" ? t("chat_groups.move_project") : kind === "folder" ? t("chat_groups.move_folder") : t("session_management.move_to_group");
+}
+
+export function newAssignmentLabel(kind?: AssignmentKind) {
+  if (kind === "project") return t("projects.new_project");
+  if (kind === "folder") return t("chat_groups.new_folder");
+  return t("session_management.new_group");
+}
+
+export function chatGroupMenu(controls: ChatGroupControls | undefined, targets: readonly SessionSelectionRef[]) {
+  if (!controls) return {};
+  const assignmentKind: AssignmentKind = targets[0]?.workspaceId === controls.homeId ? "project" : "folder";
+  return { assignmentKind, onAddToGroup: () => controls.select(targets) };
+}
+
+function addToGroup(onSelect: () => void): MenuAction {
+  return { type: "item", id: "add-to-group", label: t("chat_groups.add"), icon: <Tag className="size-4" />, onSelect };
+}
+
 type GroupActionsOptions = {
+  assignmentKind?: AssignmentKind;
   groups: readonly { id: string; label: string }[];
   assignedGroupId: string | null;
   onAssignGroup: (groupId: string | null) => void;
@@ -25,14 +49,14 @@ type GroupActionsOptions = {
 
 export function buildSessionGroupActions(options: GroupActionsOptions): MenuAction[] {
   return [
-    { type: "item", id: "ungroup", label: t("session_management.no_group"), disabled: !options.assignedGroupId,
+    { type: "item", id: "ungroup", label: options.assignmentKind === "project" ? t("projects.none") : t("session_management.no_group"), disabled: !options.assignedGroupId,
       onSelect: () => options.onAssignGroup(null) },
     ...options.groups.map((group): MenuAction => ({
       type: "item", id: `group:${group.id}`, label: group.label, disabled: options.assignedGroupId === group.id,
       onSelect: () => options.onAssignGroup(group.id),
     })),
     ...(options.onCreateGroup ? [{ type: "separator" }, {
-      type: "item", id: "new-group", label: t("session_management.new_group"), icon: <FolderPlus className="size-4" />,
+      type: "item", id: "new-group", label: newAssignmentLabel(options.assignmentKind), icon: <FolderPlus className="size-4" />,
       onSelect: options.onCreateGroup,
     }] satisfies MenuAction[] : []),
   ];
@@ -42,21 +66,14 @@ export function buildMoveToSidebarAction(onSelect: () => void): MenuAction {
   return { type: "item", id: "move-to-sidebar", label: t("session_management.move_to_sidebar"), icon: <PanelLeft className="size-4" />, onSelect };
 }
 
-export function buildOpenAdditionalPaneAction(onSelect: () => void): MenuAction {
-  return {
-    type: "item", id: "open-additional-pane", label: t("session_management.open_in_additional_pane"),
-    icon: <Columns2 className="size-4" />, shortcutHint: isMacPlatform() ? "⌥" : "Alt", onSelect,
-  };
-}
-
 export function buildSessionMenuActions(options: (GroupActionsOptions | { groups: null }) & {
   isPinned: boolean;
   isArchived: boolean;
   onTogglePin: () => void;
+  onAddToGroup?: () => void;
   onStartSideChat?: () => void;
   startSideChatDisabledReason?: string;
   onOpenSplit?: () => void;
-  onOpenAdditionalPane?: () => void;
   onCloseSplit?: () => void;
   onMoveToSidebar?: () => void;
   onReturnToParent?: () => void;
@@ -81,7 +98,6 @@ export function buildSessionMenuActions(options: (GroupActionsOptions | { groups
     type: "item", id: "open-split", label: t("session_management.open_in_split_view"), icon: <Columns2 className="size-4" />,
     dataAttributes: { "data-session-menu-open-split": true }, onSelect: options.onOpenSplit,
   });
-  if (options.onOpenAdditionalPane) actions.push(buildOpenAdditionalPaneAction(options.onOpenAdditionalPane));
   if (options.onCloseSplit) actions.push({
     type: "item", id: "close-split", label: t("session_management.close_split_view"), icon: <Columns2 className="size-4" />,
     dataAttributes: { "data-session-menu-close-split": true }, onSelect: options.onCloseSplit,
@@ -89,8 +105,10 @@ export function buildSessionMenuActions(options: (GroupActionsOptions | { groups
   if (options.onRename) actions.push({
     type: "item", id: "rename", label: t("workspace_list.rename_session"), icon: <Pencil className="size-4" />, onSelect: options.onRename,
   });
+  if (options.onAddToGroup && !options.isArchived) actions.push(addToGroup(options.onAddToGroup));
   if (options.groups !== null) actions.push({
-    type: "item", id: "move-to-group", label: t("session_management.move_to_group"), icon: <Tag className="size-4" />,
+    type: "item", id: "move-to-group", label: assignmentLabel(options.assignmentKind),
+    icon: options.assignmentKind ? <FolderPlus className="size-4" /> : <Tag className="size-4" />,
     submenu: buildSessionGroupActions(options), submenuClassName: { dropdown: "w-52" },
   });
   if (options.onMoveToSidebar) actions.push(buildMoveToSidebarAction(options.onMoveToSidebar));
@@ -115,7 +133,7 @@ export function buildSessionMenuActions(options: (GroupActionsOptions | { groups
 }
 
 export function buildOwnedSideChatMenuActions(options: {
-  onOpenAdditionalPane?: () => void;
+  onAddToGroup?: () => void;
   onCloseSidePane?: () => void;
   onOpenAsMain: () => void;
   onMoveToSidebar?: () => void;
@@ -124,7 +142,6 @@ export function buildOwnedSideChatMenuActions(options: {
   onDelete?: () => void;
 }): MenuAction[] {
   const actions: MenuAction[] = [];
-  if (options.onOpenAdditionalPane) actions.push(buildOpenAdditionalPaneAction(options.onOpenAdditionalPane));
   if (options.onCloseSidePane) actions.push({
     type: "item", id: "close-split", label: t("session_management.close_owned_side_pane"),
     icon: <X className="size-4" />, onSelect: options.onCloseSidePane,
@@ -133,6 +150,7 @@ export function buildOwnedSideChatMenuActions(options: {
     type: "item", id: "open-as-main", label: t("session_management.open_side_chat_full_screen"),
     icon: <Maximize2 className="size-4" />, onSelect: options.onOpenAsMain,
   });
+  if (options.onAddToGroup) actions.push(addToGroup(options.onAddToGroup));
   if (options.onMoveToSidebar) actions.push(buildMoveToSidebarAction(options.onMoveToSidebar));
   if (options.onRename || options.onArchive) actions.push({ type: "separator" });
   if (options.onRename) actions.push({
@@ -151,6 +169,8 @@ export function buildOwnedSideChatMenuActions(options: {
 }
 
 export function buildSelectedSessionsMenuActions(options: {
+  onAddToGroup?: () => void;
+  assignmentKind?: AssignmentKind;
   count: number;
   archivedCount: number;
   pinnedCount: number;
@@ -168,9 +188,10 @@ export function buildSelectedSessionsMenuActions(options: {
     icon: allPinned ? <PinOff className="size-4" /> : <Pin className="size-4" />,
     onSelect: () => options.onPin(!allPinned),
   }];
+  if (options.onAddToGroup && !options.archivedCount) actions.push(addToGroup(options.onAddToGroup));
   if (options.group) actions.push({
-    type: "item", id: "selection-move-to-group", label: t("session_management.move_to_group"), icon: <Tag className="size-4" />,
-    submenu: buildSessionGroupActions({ ...options.group, assignedGroupId: null }), submenuClassName: { dropdown: "w-52" },
+    type: "item", id: "selection-move-to-group", label: assignmentLabel(options.assignmentKind), icon: <Tag className="size-4" />,
+    submenu: buildSessionGroupActions({ ...options.group, assignmentKind: options.assignmentKind, assignedGroupId: null }), submenuClassName: { dropdown: "w-52" },
   });
   const onArchive = options.onArchive;
   if (onArchive) actions.push({

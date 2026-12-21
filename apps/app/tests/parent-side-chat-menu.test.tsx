@@ -89,9 +89,8 @@ test("a draft has no archive or title menu and cannot be opened as main", async 
 
 test("owned sub-row menu exposes the useful pane actions without pinning or grouping", () => {
   const action = () => {};
-  const items = buildOwnedSideChatMenuActions({ onOpenAdditionalPane: action, onCloseSidePane: action, onOpenAsMain: action,
+  const items = buildOwnedSideChatMenuActions({ onCloseSidePane: action, onOpenAsMain: action,
     onMoveToSidebar: action, onRename: action, onArchive: action, onDelete: action }).filter(item => item.type === "item");
-  expect(items.map(item => item.id)).toEqual(["open-additional-pane", "close-split", "open-as-main", "move-to-sidebar", "rename", "archive", "delete"]);
+  expect(items.map(item => item.id)).toEqual(["close-split", "open-as-main", "move-to-sidebar", "rename", "archive", "delete"]);
   expect(items.find(item => item.id === "open-as-main")?.label).toBe("Open full screen");
-  expect(items[0]?.shortcutHint).toMatch(/^(⌥|Alt)$/);
 });

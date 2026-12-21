@@ -4,7 +4,7 @@ import { composerSessionHasContent, useComposerStateStore } from "../surface/com
 import { usePendingComputerStore } from "../surface/composer/pending-computer-store";
 import { newSessionDraftOwnerKey } from "./new-session-destination";
 import { discardPendingSideChat, usePendingConversationStore } from "./pending-conversation-store";
-import { useWorkbenchStore, type OpenSideChatOptions, type WorkbenchSessionTab } from "./workbench-store";
+import { useWorkbenchStore, type WorkbenchSessionTab } from "./workbench-store";
 
 export function canCloseSideChatPane(pane: WorkbenchSessionTab, draftLifecycle: boolean) {
   if (!draftLifecycle || !pane.pendingConversationId) return true;
@@ -21,21 +21,14 @@ export function hasSideChatDraftContent(pane: WorkbenchSessionTab, scope?: strin
     || getSessionDraft(scope, pane.workspaceId, pane.sessionId)?.text.trim());
 }
 
-export function sidePaneOpenOptions(singleSlot: boolean, scope?: string | null, additionalPane = false): OpenSideChatOptions {
-  if (singleSlot) markFeatureUsed("singleSlotSidePane");
-  return { singleSlot, additionalPane, preservePane: pane => hasSideChatDraftContent(pane, scope) };
-}
-
 export function closeSideChatPane(pane: WorkbenchSessionTab, options: {
   parentSideChats: boolean;
-  sideChatActions?: boolean;
   owned?: boolean;
   draftScope?: string | null;
 }) {
-  const draftLifecycle = options.parentSideChats || options.sideChatActions;
-  if (!canCloseSideChatPane(pane, Boolean(draftLifecycle))) return false;
+  if (!canCloseSideChatPane(pane, options.parentSideChats)) return false;
   const workbench = useWorkbenchStore.getState();
-  if (draftLifecycle && pane.draftDestination) {
+  if (options.parentSideChats && pane.draftDestination) {
     if (pane.pendingConversationId) discardPendingSideChat(pane.pendingConversationId);
     const key = newSessionDraftOwnerKey(options.draftScope, pane.draftDestination);
     if (key) {
@@ -49,7 +42,6 @@ export function closeSideChatPane(pane: WorkbenchSessionTab, options: {
   } else {
     workbench.removeSideChat(pane);
   }
-  if (options.sideChatActions && pane.draftDestination) markFeatureUsed("sideChatActions");
   if (options.parentSideChats && (options.owned || pane.draftDestination)) markFeatureUsed("parentSideChats");
   return true;
 }

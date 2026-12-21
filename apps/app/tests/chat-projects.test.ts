@@ -1,11 +1,18 @@
 import { expect, test } from "bun:test";
-import { newChatWorkspace, projectGroup, projectHistory, projectLabel, projectLayout } from "../src/react-app/domains/session/sidebar/chat-projects";
+import { newChatWorkspace, projectGroup, projectHistory, projectLabel, projectLayout, recentChatOptions } from "../src/react-app/domains/session/sidebar/chat-projects";
 import { mergeRouteWorkspaces } from "../src/react-app/shell/route-workspaces";
 import { draftWorkspaceChangeBlocked, newSessionDraftOwnerKey } from "../src/react-app/domains/session/chat/new-session-destination";
 
 const folder = { id: "folder", name: "OpenWork Chat", path: "/projects/OpenWork Chat", workspaceType: "local" as const, preset: "starter" };
 const home = { ...folder, id: "home", path: "/storage/chat", chatHome: true };
 const fresh = { ...home, firstLaunchChatHome: true };
+
+test("Recent chats preserves the previous scheduled visibility until the person picks a preference", () => {
+  expect(recentChatOptions(null, false)).toEqual({ scheduled: "shown", sortBy: "activity" });
+  expect(recentChatOptions("{", true)).toEqual({ scheduled: "hidden", sortBy: "activity" });
+  expect(recentChatOptions('{"scheduled":"shown","sortBy":"name"}', true)).toEqual({ scheduled: "shown", sortBy: "name" });
+  expect(recentChatOptions('{"scheduled":"grouped","sortBy":"bad"}', false)).toEqual({ scheduled: "grouped", sortBy: "activity" });
+});
 
 test("desktop provenance follows the same path across registry IDs, never a replaced or disconnected location", () => {
   const desktop = { ...fresh, displayNameResolved: fresh.name };

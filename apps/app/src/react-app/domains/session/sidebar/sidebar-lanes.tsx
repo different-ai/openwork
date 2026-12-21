@@ -20,6 +20,8 @@ export const SIDEBAR_SECTION_LANE = "mx-2 ps-2.5 pe-2";
 export const SIDEBAR_SECTION_LABEL =
   "text-[11px] font-light text-muted-foreground";
 
+export const SIDEBAR_HEADER_ICON_BUTTON = "flex size-5 items-center justify-center rounded text-muted-foreground/60 transition-colors hover:bg-sidebar-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-50 data-popup-open:bg-sidebar-accent data-popup-open:text-foreground";
+
 const GLYPH_SLOT = "flex size-4 shrink-0 items-center justify-center";
 
 export function SidebarGlyphSlot({ children, className }: {
