@@ -167,7 +167,10 @@ export function createTaskTurnTracker(input: {
     accept(turnId: string) { const turn = turns.get(turnId); if (turn) accept(turn); },
     reject(turnId: string, details: TaskTurnProperties) {
       const turn = turns.get(turnId);
-      if (turn && !turn.accepted) finish(turn, "send_failed", details);
+      if (!turn || turn.accepted) return;
+      const early = turn.earlyFailure;
+      finish(turn, "send_failed", details.reason === "unknown" && early?.reason && early.reason !== "unknown"
+        ? early : { ...details, failure_stage: "submission" });
     },
     cancelPending(turnId: string) {
       const turn = turns.get(turnId);
@@ -184,9 +187,10 @@ export function createTaskTurnTracker(input: {
     notAdmitted(scope: string, messageId: string) {
       const turn = signal(scope, messageId);
       if (!turn || turn.accepted) return;
-      finish(turn, "send_failed", turn.earlyFailure ?? {
-        error_kind: "generic", reason: "unknown", reason_source: "none", responsible: "unknown", http_status: null, error_code: null,
+      finish(turn, "send_failed", turn.earlyFailure?.reason && turn.earlyFailure.reason !== "unknown" ? turn.earlyFailure : {
+        error_kind: "generic", responsible: "unknown", http_status: null, error_code: null,
         provider_error_type: null, gateway_request_id: null,
+        ...turn.earlyFailure, reason: "not_admitted", reason_source: "admission",
       });
     },
     running(scope: string, model?: TaskTurnModel, messageId?: string) {

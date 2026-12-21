@@ -38,7 +38,8 @@ export function createFeatureAnalytics(capture: Capture) {
     automationProposed: () => capture("automation_proposed", {}),
     automationCreated: (placement: "desktop" | "cloud") => capture("automation_created", { placement }),
     automationRunStarted: (placement: "desktop" | "cloud") => capture("automation_run_started", { placement }),
-    automationRunFinished: (placement: "desktop" | "cloud", outcome: "succeeded" | "failed" | "cancelled") => capture("automation_run_finished", { placement, outcome }),
+    automationRunFinished: (placement: "desktop" | "cloud", outcome: "succeeded" | "failed" | "cancelled", delivered?: boolean) =>
+      capture("automation_run_finished", { placement, outcome, ...(delivered === undefined ? {} : { completion_acknowledged: delivered }) }),
     artifactCreated: () => capture("artifact_created", {}),
     artifactOpened: () => capture("artifact_opened", {}),
     browserOpened: () => capture("browser_opened", {}),
@@ -66,6 +67,6 @@ export function recordDesktopAutomationLifecycle(analytics: FeatureAnalytics, ev
   if (event.phase === "started") analytics.automationRunStarted("desktop");
   if (event.phase !== "finished" || !("outcome" in event)) return;
   if (event.outcome === "succeeded" || event.outcome === "failed" || event.outcome === "cancelled") {
-    analytics.automationRunFinished("desktop", event.outcome);
+    analytics.automationRunFinished("desktop", event.outcome, "delivered" in event && typeof event.delivered === "boolean" ? event.delivered : undefined);
   }
 }

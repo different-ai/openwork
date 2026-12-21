@@ -56,6 +56,7 @@ import { encodeConnectorToken } from "./connector-token";
 import { ComposerPlusMenu, type ComposerPlusMenuPick } from "./composer-plus-menu";
 import { ComposerSuggestionMenu, composerSuggestionRowClass } from "./composer-suggestion-menu";
 import type { PlusMenuAgent, PlusMenuConnector, PlusMenuSection } from "./composer-plus-menu-model";
+import { captureOnboardingEvent } from "@/app/lib/analytics";
 import { connectionDiagnosticHistory, type ConnectionDiagnosticSource, type SendDiagnosticReason } from "@/app/lib/connection-diagnostic-history";
 import { composerDiagnosticBlockers } from "./composer-diagnostics";
 import { resolveComposerSubmit } from "./composer-submit";
@@ -440,6 +441,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
     if (dictation.holdActive) return;
     const current = await prepareVoiceSubmission();
     if (!current) return;
+    if (current.draft.trim() || current.attachments.length) captureOnboardingEvent("onboarding_send_attempted");
     const action = resolveComposerSubmit({
       hasContent: current.draft.trim().length > 0 || current.attachments.length > 0,
       disabled: current.disabled,
@@ -452,6 +454,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
       answeringQuestion: current.answeringQuestion,
     });
     if (catalogUnavailable && !current.answeringQuestion && (action === "send" || action === "queue" || action === "steer")) {
+      captureOnboardingEvent("onboarding_send_blocked", { reason: "catalog_unavailable" });
       toast.error(catalog.cloudCatalogMessage || "Couldn’t load models. Try again.");
       return;
     }
@@ -956,6 +959,8 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
   const canSubmitVoice = dictation.localRecording && dictation.state !== "starting";
   const sendPreparing = Boolean(props.submissionPreparing) || dictationSubmitting;
   const sendUnavailable = (!canSend && !canSubmitVoice) || sendPreparing || (dictation.localRecording && dictation.state === "starting");
+  const draftStarted = useRef(false);
+  const seenBlockers = useRef(new Set<SendDiagnosticReason>());
   const diagnosticsRef = useRef<ConnectionDiagnosticSource | null>(null);
   useEffect(() => {
     const diagnostics = connectionDiagnosticHistory.createSource();
@@ -966,7 +971,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
     };
   }, [props.sessionId, props.draftScopeKey]);
   useEffect(() => {
-    diagnosticsRef.current?.blockers(composerDiagnosticBlockers({
+    const blockers = composerDiagnosticBlockers({
       disabled: props.disabled,
       disabledReasons: props.disabledReasons,
       busy: props.busy,
@@ -974,7 +979,18 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
       canSend,
       submissionPreparing: props.submissionPreparing,
       preparingReasons: props.preparingReasons,
-    }));
+    });
+    diagnosticsRef.current?.blockers(blockers);
+    if (!canSend) return;
+    if (!draftStarted.current) {
+      draftStarted.current = true;
+      captureOnboardingEvent("onboarding_draft_started");
+    }
+    for (const reason of blockers) {
+      if (seenBlockers.current.has(reason) || reason === "send_busy_stop_control") continue;
+      seenBlockers.current.add(reason);
+      captureOnboardingEvent("onboarding_send_blocked", { reason });
+    }
   });
 
   useEffect(() => {

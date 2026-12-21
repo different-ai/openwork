@@ -86,6 +86,17 @@ test("a bare failure racing admission is emitted only if the request was accepte
   ]);
 });
 
+test("admission is explicit and generic rejection preserves an early reason", () => {
+  const { tracker, events } = fixture();
+  tracker.start("session", "first", "composer", model, {});
+  tracker.notAdmitted("session", "first");
+  assert.equal(events[1]?.properties.reason, "not_admitted");
+  const id = tracker.start("session", "second", "composer", model, {});
+  tracker.fail("session", () => ({ reason: "rate_limited" }), { aborted: false });
+  tracker.reject(id, { reason: "unknown" });
+  assert.equal(events[3]?.properties.reason, "rate_limited");
+});
+
 test("a confirmed admission rejection and a late stream event cannot emit two terminals", () => {
   const { tracker, events } = fixture();
   const turn = tracker.start("session", "unknown-admission", "queue", model, {});

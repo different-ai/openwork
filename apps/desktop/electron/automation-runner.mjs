@@ -1922,7 +1922,6 @@ export function createDesktopAutomationRunner(options) {
       heartbeatStopped = true
       clearTimeout(heartbeatTimer)
     }
-    reportLifecycle({ phase: "finished", outcome: result.status })
     // Terminal delivery must terminate: reconcile (and with it the whole
     // runner) waits on this step, so a hung or transiently failing request
     // here would otherwise wedge the desktop until the app restarts. Each
@@ -1932,11 +1931,11 @@ export function createDesktopAutomationRunner(options) {
       for (let attempt = 1; attempt <= 2; attempt += 1) {
         try {
           await send()
-          return
+          return true
         } catch (error) {
           const retry = attempt === 1 && isCurrent(state)
           options.log?.(`runner ${label} delivery failed${retry ? ", retrying" : ""}: ${serializedError(error)}`)
-          if (!retry) return
+          if (!retry) return false
         }
       }
     }
@@ -1946,11 +1945,12 @@ export function createDesktopAutomationRunner(options) {
         executionTarget: "desktop",
         sessionId: result.sessionId,
       }))
-      await deliver("completion", () => runnerRequest(state, `/v1/automation-runs/${encodeURIComponent(assignment.runId)}/complete`, {
+      const delivered = await deliver("completion", () => runnerRequest(state, `/v1/automation-runs/${encodeURIComponent(assignment.runId)}/complete`, {
         method: "POST",
         body: { ...result, attempt: assignment.attempt },
         signal: AbortSignal.timeout(lifecycleRequestTimeoutMs),
       }))
+      reportLifecycle({ phase: "finished", outcome: result.status, delivered: delivered === true })
     } finally {
       if (state.active === active) state.active = null
       if (isCurrent(state) && pendingConfiguration) {

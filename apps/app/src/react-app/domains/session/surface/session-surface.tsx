@@ -1691,7 +1691,9 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
         dispatchQueuedDrain(props.sessionId, { type: "send_result", itemId, outcome: freeBlock.outcome, at: Date.now() });
         return freeBlock;
       }
-      const sendMessages = await openingHistory.readSendHistory({ revealLatest: true });
+      const sendMessages = await openingHistory.readSendHistory({
+        revealLatest: true, revealOnly: Boolean(delivery || snapshot?.session.parentID),
+      });
       if (getQueuedSendGeneration(props.sessionId) !== generation) throw new Error("Send cancelled by Stop.");
       const submit = async () => {
         if (getQueuedSendGeneration(props.sessionId) !== generation) return { outcome: "cancelled" as const, reason: "context_changed" as const };

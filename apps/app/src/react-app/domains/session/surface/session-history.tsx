@@ -646,11 +646,12 @@ export function useOpeningSessionHistory(input: OpeningHistoryInput & {
       return client.fetchQuery(options);
     }
   }, [client, entry, input.ignoreCached, input.snapshotQueryKey, fullReader]);
-  const readSendHistory = useCallback(async (options: { revealLatest?: boolean } = {}): Promise<OpenworkSessionHistory["messages"]> => {
+  const readSendHistory = useCallback(async (options: { revealLatest?: boolean; revealOnly?: boolean } = {}): Promise<OpenworkSessionHistory["messages"]> => {
     if (activeOwner.current !== entry) throw new CancelledError();
     const cached = client.getQueryData<OpenworkSessionHistory>(input.snapshotQueryKey);
     if (!input.ignoreCached && cached?.session.id === input.sessionId) return cached.messages;
     if (options.revealLatest && pages.hasNewer) return pages.readLatestForSend({ desktopTransport: "main" });
+    if (options.revealOnly) return [];
     const readLatest = input.readLatest;
     if (!readLatest) return (await ensureFullSnapshot()).messages;
     const read = async (canRetry: boolean): Promise<OpenworkSessionHistory["messages"]> => {

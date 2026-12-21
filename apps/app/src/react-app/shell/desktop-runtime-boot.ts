@@ -105,7 +105,7 @@ export function useDesktopRuntimeBoot() {
           const running = await openworkServerInfo().catch(() => null);
           if (isOpenworkServerInfoLike(running) && isOpenworkServerReady(running)) {
             publishOpenworkServerInfo(running);
-            await window.__OPENWORK_ELECTRON__?.recovery?.recordHealthy?.().catch(() => undefined);
+            void window.__OPENWORK_ELECTRON__?.recovery?.recordHealthy?.().catch(() => undefined);
             markReady();
             return;
           }
@@ -119,7 +119,7 @@ export function useDesktopRuntimeBoot() {
             return;
           }
           publishOpenworkServerInfo(serverInfo);
-          await window.__OPENWORK_ELECTRON__?.recovery?.recordHealthy?.().catch(() => undefined);
+          void window.__OPENWORK_ELECTRON__?.recovery?.recordHealthy?.().catch(() => undefined);
           markReady();
         };
 
@@ -181,7 +181,7 @@ export function useDesktopRuntimeBoot() {
             setActive(boot.engine.baseUrl);
           }
           publishOpenworkServerInfo(boot.openworkServer);
-          await window.__OPENWORK_ELECTRON__?.recovery?.recordHealthy?.().catch(() => undefined);
+          void window.__OPENWORK_ELECTRON__?.recovery?.recordHealthy?.().catch(() => undefined);
           markReady();
           return;
         }
