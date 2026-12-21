@@ -1,5 +1,5 @@
 import { useMemo, useState, useSyncExternalStore } from "react";
-import { ChevronRight, CornerDownRight, Pencil, Plus, Tag, Trash2 } from "lucide-react";
+import { CornerDownRight, MoreHorizontal, Plus, Tag, Trash2 } from "lucide-react";
 import { markFeatureUsed } from "@/app/lib/den";
 import type { WorkspaceSessionGroup } from "@/app/types";
 import { Button } from "@/components/ui/button";
@@ -19,7 +19,7 @@ import {
 import { useSessionManagementStore, type WorkspaceGroupState } from "./session-management-store";
 import type { ParentSideChatIndex } from "./parent-side-chats";
 import { sessionSelectionKey, useSessionSelectionStore } from "./session-selection-store";
-import { SIDEBAR_HEADER_ICON_BUTTON, SIDEBAR_SECTION_LABEL } from "./sidebar-lanes";
+import { SIDEBAR_HEADER_ICON_BUTTON, SIDEBAR_SECTION_LABEL, SidebarDisclosureChevron } from "./sidebar-lanes";
 
 const changed = "openwork:chat-groups";
 function subscribe(listener: () => void) {
@@ -95,7 +95,7 @@ export function ChatGroupsSection({ controls, inventory, states, sideChats, edit
       <button type="button" className={cn(SIDEBAR_SECTION_LABEL, "flex items-center gap-1 hover:text-foreground")}
         aria-expanded={!collapsed} onClick={() => setCollapsed(!collapsed)}>
         {t("chat_groups.title")}
-        <ChevronRight className={cn("size-3.5", !collapsed && "rotate-90")} />
+        <SidebarDisclosureChevron expanded={!collapsed} />
       </button>
       <button type="button" className={cn("ms-auto", SIDEBAR_HEADER_ICON_BUTTON)} onClick={create}
         aria-label={t("chat_groups.new")} title={t("chat_groups.new")}><Plus className="size-3.5" /></button>
@@ -109,20 +109,18 @@ export function ChatGroupsSection({ controls, inventory, states, sideChats, edit
         const open = expanded.includes(group.id);
         return <SidebarMenuItem key={group.id}>
           <Collapsible open={open} onOpenChange={next => setExpanded(ids => next ? [...ids, group.id] : ids.filter(id => id !== group.id))}>
-            <div className="group/collection flex items-center rounded-md pe-2 hover:bg-sidebar-accent focus-within:bg-sidebar-accent">
-              <CollapsibleTrigger render={<SidebarMenuButton className="min-w-0 flex-1 bg-transparent! ps-3 text-[13px]" />}>
-                <ChevronRight className={cn("size-4 text-muted-foreground", open && "rotate-90")} />
-                <span className="min-w-0 flex-1 truncate" title={group.label}>{group.label}</span>
-                {group.folder && <span className="max-w-16 truncate text-xs text-muted-foreground">{group.folder}</span>}
+            <div className="group/collection flex items-center rounded-md pe-3 hover:bg-sidebar-accent focus-within:bg-sidebar-accent">
+              <CollapsibleTrigger render={<SidebarMenuButton className="min-w-0 flex-1 gap-1.5 bg-transparent! ps-3 text-[13px]" />}>
+                <span className="min-w-0 truncate" title={[group.label, group.folder].filter(Boolean).join(" · ")}>{group.label}</span>
+                <SidebarDisclosureChevron expanded={open} />
               </CollapsibleTrigger>
-              <button type="button" className={cn(SIDEBAR_HEADER_ICON_BUTTON, "relative shrink-0")} onClick={() => setEditor(group)}
+              <button type="button" className={cn(SIDEBAR_HEADER_ICON_BUTTON, "shrink-0 text-muted-foreground opacity-0 group-hover/collection:opacity-100 group-focus-within/collection:opacity-100 pointer-coarse:opacity-100")} onClick={() => setEditor(group)}
                 aria-label={`${t("chat_groups.edit")}: ${group.label}`} title={t("chat_groups.edit")}>
-                <span className="text-[11px] tabular-nums group-hover/collection:invisible group-focus-within/collection:invisible pointer-coarse:invisible">{members.length}</span>
-                <Pencil className="invisible absolute size-3.5 group-hover/collection:visible group-focus-within/collection:visible pointer-coarse:visible" />
+                <MoreHorizontal className="size-3.5" />
               </button>
             </div>
-            <CollapsibleContent className="ms-5 border-s border-sidebar-border/70 ps-1.5">
-              {members.map(chat => <SidebarMenuButton key={chat.key} className="h-7 text-[13px]" title={[chat.title, chat.location].filter(Boolean).join(" · ")}
+            <CollapsibleContent>
+              {members.map(chat => <SidebarMenuButton key={chat.key} className="ps-3 text-[13px]" title={[chat.title, chat.location].filter(Boolean).join(" · ")}
                 isActive={ctx.selectedWorkspaceId === chat.workspaceId && ctx.selectedSessionId === chat.sessionId}
                 onClick={() => {
                   useSessionSelectionStore.getState().clear();
@@ -131,8 +129,7 @@ export function ChatGroupsSection({ controls, inventory, states, sideChats, edit
                     ctx.sideChatDisclosure.onOpen(chat.workspaceId, chat.parentId, { id: chat.sessionId, title: chat.title });
                   } else ctx.onOpenSession(chat.workspaceId, chat.sessionId);
                 }}>
-                {chat.parentId && <CornerDownRight className="size-3.5! text-muted-foreground" />}
-                <span className="truncate">{chat.title}</span>
+                <span className={cn("truncate", chat.parentId && "ps-5")}>{chat.title}</span>
               </SidebarMenuButton>)}
               {!members.length && <SidebarMenuButton className="h-7 text-xs text-muted-foreground" onClick={() => setEditor(group)}>
                 <Plus />{t("chat_groups.add_chats")}

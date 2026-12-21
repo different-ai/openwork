@@ -167,6 +167,7 @@ import {
   SIDEBAR_HEADER_ICON_BUTTON,
   SIDEBAR_SECTION_LABEL,
   SIDEBAR_SECTION_LANE,
+  SidebarDisclosureChevron,
   SidebarGlyphSlot,
   sidebarRowPaddingInlineStart,
 } from "./sidebar-lanes";
@@ -1417,7 +1418,7 @@ function SessionFeedList({ feed }: { feed: SessionFeed }) {
           <FeedSessionRow entry={row.entry} subtitleFor={subtitleFor} draggable={!projects && feed.reorderable} virtualized />
         ) : (
           <SideChatSubRow session={row.session} workspaceId={row.parent.group.workspace.id} parentId={row.parent.session.id}
-            workspaceName={workspaceLabel(row.parent.group.workspace)} connectToNext={row.connectToNext} />
+            workspaceName={workspaceLabel(row.parent.group.workspace)} />
         )}
       </VirtualFeedRows>
     );
@@ -2477,36 +2478,28 @@ type SessionMenuItemProps = {
   feedRow?: { title?: string; subtitle: string; virtualized?: boolean };
 };
 
-const SIDE_CHAT_DISCLOSURE_WIDTH = "w-9";
 const PROJECT_CHAT_LANE = "ps-1.5 gap-1.5";
 const PROJECT_ACTION_SPACE = "group-hover/menu-sub-item:pe-12 group-focus-within/menu-sub-item:pe-12 group-has-data-popup-open/menu-sub-item:pe-12 pointer-coarse:pe-12";
 
-function SideChatDisclosureButton({ sessionId, count, expanded, feed, compact, covered, onToggle }: {
+function SideChatDisclosureButton({ sessionId, count, expanded, feed, compact, onToggle }: {
   sessionId: string;
   count: number;
   expanded: boolean;
   feed: boolean;
   compact?: boolean;
-  covered?: boolean;
   onToggle: () => void;
 }) {
-  const { projects } = useSidebarContext();
   const chats = count === 1 ? t("session_management.one_side_chat") : t("session_management.side_chat_count", { count });
   const label = t(expanded ? "session_management.hide_sidebar_side_chats" : "session_management.show_sidebar_side_chats", { chats });
-  const feedTitleLinePlacement = "end-3 top-1.5 h-[18px]";
-  const workspacesPlacementBeforeMetadata = "end-[calc(var(--session-metadata-width)+0.625rem+0.5rem)] top-1/2 h-5 -translate-y-1/2 -translate-x-px rtl:translate-x-px";
   return (
     <Button
       type="button"
       variant="ghost"
-      size="sm"
+      size="icon"
       className={cn(
-        "absolute z-10 gap-0.5 rounded-full border-0 px-0 text-muted-foreground transition-colors duration-150 ease-out hover:bg-sidebar-accent hover:text-sidebar-foreground motion-reduce:transition-none",
-        SIDE_CHAT_DISCLOSURE_WIDTH,
-        compact ? "end-3 top-1/2 h-5 -translate-y-1/2" : feed ? feedTitleLinePlacement : workspacesPlacementBeforeMetadata,
-        projects && feed && "end-1 h-6 w-9",
-        projects && feed && !compact && "top-1",
-        covered && "invisible focus-visible:visible",
+        "absolute z-10 size-6 rounded hover:bg-sidebar-accent [position-anchor:--side-chat] supports-[anchor-scope:--side-chat]:end-[anchor(end)]",
+        feed && !compact ? "top-1" : "top-1/2 -translate-y-1/2",
+        compact ? "end-[60px]" : feed ? "end-3" : "end-[calc(var(--session-metadata-width)+1.125rem)]",
       )}
       aria-expanded={expanded}
       aria-label={label}
@@ -2517,20 +2510,16 @@ function SideChatDisclosureButton({ sessionId, count, expanded, feed, compact, c
         onToggle();
       }}
     >
-      <span className="tabular-nums text-[11px] font-medium">{count}</span>
-      <ChevronRight aria-hidden="true" className={cn("size-3 transition-transform duration-150 ease-out motion-reduce:transition-none", expanded ? "rotate-90" : "rtl:rotate-180")} />
+      <SidebarDisclosureChevron expanded={expanded} />
     </Button>
   );
 }
 
-const SIDE_CHAT_RAIL_CLASS = "ms-5 min-w-0 border-l border-sidebar-border/70 ps-1.5 rtl:border-l-0 rtl:border-r";
-
-function SideChatSubRow({ session, workspaceId, parentId, workspaceName, connectToNext = false }: {
+function SideChatSubRow({ session, workspaceId, parentId, workspaceName }: {
   session: SessionListItem;
   workspaceId: string;
   parentId: string;
   workspaceName?: string;
-  connectToNext?: boolean;
 }) {
   const ctx = useSidebarContext();
   const disclosure = ctx.sideChatDisclosure;
@@ -2566,11 +2555,7 @@ function SideChatSubRow({ session, workspaceId, parentId, workspaceName, connect
       data-sidebar-side-chat-id={session.id}
       data-sidebar-side-chat-parent={parentId}
       data-open-in-split={pane ? "true" : undefined}
-      className={cn(
-        SIDE_CHAT_RAIL_CLASS,
-        ctx.projects && "ms-3 ps-2",
-        connectToNext && "after:pointer-events-none after:absolute after:-start-px after:-bottom-0.5 after:h-0.5 after:border-s after:border-sidebar-border/70",
-      )}
+      className="ms-5 min-w-0"
     >
       <ActionContextMenu actions={actions} contentClassName={cn("w-56", COMPACT_MENU_CONTENT_CLASS)} render={<div className="relative min-w-0" />}>
         <SidebarMenuSubButton
@@ -2764,7 +2749,6 @@ export function SessionMenuItem({
   const disclosureStyle: (React.CSSProperties & { "--session-metadata-width": string }) | undefined = hasSideChats ? {
     "--session-metadata-width": ctx.sessionNumberShortcutOs === "macos" ? "2rem" : "2.75rem",
   } : undefined;
-  const disclosureSpace = hasSideChats ? <span aria-hidden="true" className={cn(SIDE_CHAT_DISCLOSURE_WIDTH, "shrink-0")} /> : null;
   const waitingKind = isNeedsAttentionSessionStatus(sessionActivityStatus) ? ctx.sessionAttentionKindById?.[session.id] : undefined;
   const decisionLabel = !feedRow || !isNeedsAttentionSessionStatus(sessionActivityStatus) ? null
     : waitingKind === "permission" ? t("common.permission")
@@ -2772,9 +2756,15 @@ export function SessionMenuItem({
     : null;
   const compact = Boolean(ctx.projects && feedRow && !feedRow.subtitle && !decisionLabel);
   const shortcutOverlay = Boolean(ctx.projects && feedRow && shortcutDigit !== undefined);
-  const coverDisclosure = shortcutOverlay && compact && hasSideChats;
   const projectActionSpace = ctx.projects && (shortcutOverlay ? "pe-14" : PROJECT_ACTION_SPACE);
-  const feedActionPosition = cn("absolute end-3", compact ? "bottom-1.5" : "bottom-1", compact && hasSideChats && "end-11");
+  const feedActionPosition = cn("absolute end-3", compact ? "bottom-1.5" : "bottom-1");
+  const title = <SessionTitle intent={titleIntent} title={feedRow?.title ?? displayTitle} tooltip={itemTitle} />;
+  const titleLine = hasSideChats ? (
+    <span className="flex min-w-0 flex-1 items-center supports-[anchor-scope:--side-chat]:[&>[data-session-title-slot]]:flex-initial">
+      {title}
+      <span aria-hidden="true" className="w-6 shrink-0 [anchor-name:--side-chat]" />
+    </span>
+  ) : title;
 
   const leading = (
     <SessionStatusIndicator
@@ -2823,7 +2813,7 @@ export function SessionMenuItem({
         isPinned={isPinned}
         isArchived={isArchived}
       >
-        <div className="relative min-w-0 flex-1" style={hasSideChats ? disclosureStyle : undefined}>
+        <div className="relative min-w-0 flex-1 [anchor-scope:--side-chat]" style={disclosureStyle}>
           <SidebarMenuSubButton
             render={<button type="button" />}
             isActive={isSelected}
@@ -2858,7 +2848,6 @@ export function SessionMenuItem({
               isMultiSelected && "bg-sidebar-accent text-sidebar-accent-foreground hover:bg-sidebar-accent",
               feedRow && "h-12 translate-x-0 items-start gap-2 rounded-md px-3 pe-3 py-1.5 rtl:translate-x-0",
               ctx.projects && PROJECT_CHAT_LANE,
-              feedRow && ctx.projects && hasSideChats && "pe-1",
               compact && "h-8 items-center py-0",
             )}
             style={feedRow || ctx.projects ? undefined : rowButtonStyle}
@@ -2867,9 +2856,8 @@ export function SessionMenuItem({
               <>
                 <span className="flex h-[18px] w-4 shrink-0 items-center justify-center">{leading}</span>
                 <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                  <span className={cn("flex h-[18px] min-w-0 items-center leading-[18px]", hasSideChats && "gap-2", compact && projectActionSpace)}>
-                    <SessionTitle intent={titleIntent} title={feedRow.title ?? displayTitle} tooltip={itemTitle} />
-                    {!coverDisclosure && disclosureSpace}
+                  <span className={cn("flex h-[18px] min-w-0 items-center leading-[18px]", compact && (hasSideChats ? "pe-12" : projectActionSpace))}>
+                    {titleLine}
                   </span>
                   {!compact && <span className={cn("flex h-4 min-w-0 items-center gap-2 text-[11px] leading-4 text-muted-foreground", projectActionSpace)} data-session-feed-subtitle>
                     {decisionLabel ? (
@@ -2885,8 +2873,7 @@ export function SessionMenuItem({
             ) : (
               <>
                 {leading}
-                <SessionTitle intent={titleIntent} title={displayTitle} tooltip={itemTitle} />
-                {disclosureSpace}
+                {titleLine}
                 <SessionNumberShortcutSlot digit={shortcutDigit} sharedWithMenu>
                   {relativeTime ? (
                     <span className={cn(SESSION_ROW_METADATA_CLASS, "col-start-1 row-start-1 transition-opacity duration-75 group-hover/menu-sub-item:opacity-0 group-focus-within/menu-sub-item:opacity-0 group-has-data-popup-open/menu-sub-item:opacity-0 pointer-coarse:opacity-0")}>
@@ -2899,14 +2886,14 @@ export function SessionMenuItem({
           </SidebarMenuSubButton>
           {hasSideChats && disclosure ? (
             <SideChatDisclosureButton sessionId={session.id} count={children.length} expanded={sideChatsExpanded}
-              feed={Boolean(feedRow)} compact={compact} covered={coverDisclosure} onToggle={() => disclosure.toggle(workspaceId, session.id)} />
+              feed={Boolean(feedRow)} compact={compact} onToggle={() => disclosure.toggle(workspaceId, session.id)} />
           ) : null}
           {feedRow ? <FeedArchiveButton sessionId={session.id} workspaceId={workspaceId} isArchived={isArchived} hidden={shortcutDigit !== undefined}
-            className={cn(compact && "bottom-1.5", compact && hasSideChats && "end-[66px]")} /> : null}
+            className={compact ? "bottom-1.5" : undefined} /> : null}
           {menu}
           {shortcutOverlay && (
             <SessionNumberShortcutSlot digit={shortcutDigit} sharedWithMenu
-              className={cn("pointer-events-none absolute end-3 z-20 h-5 w-[42px] justify-items-center group-has-[[data-parent-side-chats-toggle]:focus-visible]/menu-sub-item:invisible",
+              className={cn("pointer-events-none absolute end-3 z-20 h-5 w-[42px] justify-items-center",
                 compact ? "bottom-1.5" : "bottom-1")} />
           )}
         </div>
@@ -2920,9 +2907,9 @@ export function SessionMenuItem({
   return (
     <>
       {item}
-      {renderSideChats ? children.map((child, index) => (
+      {renderSideChats ? children.map(child => (
         <SideChatSubRow key={child.id} session={child} workspaceId={workspaceId} parentId={session.id}
-          workspaceName={workspaceName} connectToNext={index < children.length - 1} />
+          workspaceName={workspaceName} />
       )) : null}
       {!feedRow && !workspaceName ? (
         <RemoteTaskSidebarRows sessionId={session.id} sessionTitle={displayTitle} onOpen={(routeId) => ctx.onOpenSession(workspaceId, routeId)} />
