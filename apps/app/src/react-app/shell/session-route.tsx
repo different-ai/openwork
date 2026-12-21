@@ -34,7 +34,6 @@ import { toast } from "@/components/ui/sonner";
 import type { ProviderListResponse } from "@opencode-ai/sdk/v2/client";
 
 import { captureAnalyticsEvent, featureAnalytics, captureOnboardingEvent } from "@/app/lib/analytics";
-import { useOnboardingStep } from "./use-onboarding-step";
 import { trackSessionActive, trackTaskStarted } from "@/app/lib/den-telemetry";
 import { noteActivationConnectionStatuses, noteActivationRunStarted } from "../domains/cloud/activation/use-activation";
 import { buildDiagnosticsBundleJson } from "@/app/lib/diagnostics-bundle";
@@ -4402,7 +4401,6 @@ export function SessionRoute() {
     selectedWorkspace?.workspaceType === "local" &&
     (denAuth.isSignedIn || (denAuth.status === "signed_out" && !readDenBootstrapConfig().requireSignin)),
   );
-  const composerImpressionRef = useOnboardingStep("composer", !effectiveLoading && !selectedSessionId && !activityRouteActive && !workspaceTakeover);
 
   return (
     <WorkspaceProvider
@@ -4448,7 +4446,6 @@ export function SessionRoute() {
     <CloudEngineCatalogContext.Provider value={engineCatalog}>
     <SessionPage
       sandboxTrialNotice={<SandboxTrialNotice />}
-      ref={composerImpressionRef}
       startupComposerRef={startupComposerRef}
       currentSessionArchive={currentSessionArchive}
       currentSessionMenuActions={currentSessionMenuActions}

@@ -94,6 +94,8 @@ type EditorProps = {
   pastedText?: PastedTextToken[];
   attachments?: ComposerAttachmentToken[];
   submitDisabled: boolean;
+  onDisabledSubmit?: () => void;
+  onTextPaste?: () => void;
   readOnly?: boolean;
   ariaLabel?: string;
   placeholder: string;
@@ -1334,7 +1336,7 @@ function SyncPlugin(props: {
   return null;
 }
 
-function SubmitPlugin(props: { onSubmit: (options: { queue: boolean }) => void | Promise<void>; disabled: boolean; readOnly?: boolean }) {
+function SubmitPlugin(props: { onSubmit: (options: { queue: boolean }) => void | Promise<void>; onDisabledSubmit?: () => void; disabled: boolean; readOnly?: boolean }) {
   const [editor] = useLexicalComposerContext();
   const onSubmitRef = useRef(props.onSubmit);
 
@@ -1347,18 +1349,22 @@ function SubmitPlugin(props: { onSubmit: (options: { queue: boolean }) => void |
     return editor.registerCommand(
       KEY_ENTER_COMMAND,
       (event: KeyboardEvent | null) => {
-        if (props.disabled || props.readOnly) return false;
+        if (props.readOnly) return false;
         if (event?.isComposing === true || event?.keyCode === 229) return false;
         if (event?.shiftKey) return false;
         const selection = $getSelection();
         if (!$isRangeSelection(selection)) return false;
+        if (props.disabled) {
+          props.onDisabledSubmit?.();
+          return false;
+        }
         event?.preventDefault();
         void onSubmitRef.current({ queue: event?.metaKey === true || event?.ctrlKey === true });
         return true;
       },
       COMMAND_PRIORITY_HIGH,
     );
-  }, [editor, props.disabled, props.readOnly]);
+  }, [editor, props.disabled, props.onDisabledSubmit, props.readOnly]);
 
   return null;
 }
@@ -1415,7 +1421,7 @@ type RestoredPaste = {
   folded: boolean;
 };
 
-function PasteChipPlugin(props: Pick<EditorProps, "onPasteText" | "pasteLinks"> & { history: HistoryState }) {
+function PasteChipPlugin(props: Pick<EditorProps, "onPasteText" | "onTextPaste" | "pasteLinks"> & { history: HistoryState }) {
   const [editor] = useLexicalComposerContext();
   const propsRef = useRef(props);
   propsRef.current = props;
@@ -1508,6 +1514,7 @@ function PasteChipPlugin(props: Pick<EditorProps, "onPasteText" | "pasteLinks"> 
         if (clipboard?.getData("text/uri-list").trim() && !officeText && !(enabled && isHtmlTextPaste(clipboard))) return false;
         const plainText = clipboard?.getData("text/plain") ?? "";
         if (!plainText.trim()) return false;
+        propsRef.current.onTextPaste?.();
         const offset = $draftOffsetAtSelection();
         const selection = $getSelection();
         const beforeSelection = $isRangeSelection(selection) ? selection.clone() : null;
@@ -2082,8 +2089,8 @@ export const LexicalPromptEditor = forwardRef<LexicalPromptEditorHandle, EditorP
           pastedText={props.pastedText}
           attachments={props.attachments}
         />
-        <SubmitPlugin onSubmit={props.onSubmit} disabled={props.submitDisabled} readOnly={props.readOnly} />
-        <PasteChipPlugin onPasteText={props.onPasteText} pasteLinks={props.pasteLinks} history={history} />
+        <SubmitPlugin onSubmit={props.onSubmit} onDisabledSubmit={props.onDisabledSubmit} disabled={props.submitDisabled} readOnly={props.readOnly} />
+        <PasteChipPlugin onPasteText={props.onPasteText} onTextPaste={props.onTextPaste} pasteLinks={props.pasteLinks} history={history} />
         <PastedTextExpandPlugin pastedText={props.pastedText} onExpandPastedText={props.onExpandPastedText} />
         <AttachmentChipPlugin onRemoveAttachment={props.onRemoveAttachment} onExpandAttachment={props.onExpandAttachment} />
         <SessionReferenceChipPlugin onOpenSessionReference={props.onOpenSessionReference} />

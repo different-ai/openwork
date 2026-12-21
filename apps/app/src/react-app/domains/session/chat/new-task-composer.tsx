@@ -17,6 +17,8 @@ import { presentOpencodeSessionError, type OpencodeSessionErrorPresentation } fr
 import type { ComposerSettingsSection } from "@/react-app/domains/settings/library";
 import { THIS_COMPUTER_ID } from "@openwork/types/computer-picker";
 import { ReactSessionComposer } from "@/react-app/domains/session/surface/composer/composer";
+import { blockFirstSubmit, type StarterVariant } from "@/app/lib/analytics";
+import { firstSubmitErrorReason } from "../sync/first-submit-error";
 import { SessionHeaderComputerContent, SessionHeaderComputerPicker } from "@/react-app/domains/session/surface/composer/session-computer-header";
 import { usePendingComputerStore } from "@/react-app/domains/session/surface/composer/pending-computer-store";
 import { useSessionComputer } from "@/react-app/domains/session/surface/composer/use-session-computer";
@@ -96,6 +98,7 @@ export type NewTaskComposerContext = {
 };
 
 export type NewTaskComposerProps = {
+  firstTaskStarter?: StarterVariant;
   flush?: boolean;
   initialComposer?: ComposerSessionState;
   draft: string;
@@ -516,17 +519,22 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
     const resolved = resolvePastedTextPlaceholders(originalDraft, submitted.pasteParts);
     const paths = inCloud ? workspaceMentions(submitted, cloudThread?.recentFiles ?? []) : [];
     if (registeredSession && (paths.length || submitted.attachments.length || Object.keys(submitted.mentions).some(name => resolved.includes(name)))) {
+      blockFirstSubmit("attachment");
       setDestinationError("Remote sessions accept text only. Remove attachments and mentions or choose a Cloud chat.");
       return;
     }
     const reviewKey = JSON.stringify([draftOwnerKey, remoteHelperScope, workspaceFiles?.workspaceId, paths, revision]);
     if (confirmedKey && (!inCloud || confirmedKey !== reviewKey)) {
+      blockFirstSubmit("attachment");
       setDestinationError("The draft or workspace changed. Review your files before sending.");
       return;
     }
     if (paths.length && !confirmedKey) {
       if (workspaceFiles?.client && workspaceFiles.workspaceId) setFileReview({ paths, key: reviewKey });
-      else setDestinationError("Attach these files from your device before sending to Cloud.");
+      else {
+        blockFirstSubmit("attachment");
+        setDestinationError("Attach these files from your device before sending to Cloud.");
+      }
       return;
     }
     setSubmissionError(null);
@@ -566,6 +574,7 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
           consume(submissionHolder.frozen);
         }
       } catch (error) {
+        blockFirstSubmit(firstSubmitErrorReason(error, sending ? "runtime" : "attachment"));
         if (continuationHolderRef.current === submissionHolder && !submissionHolder.frozen) {
           const presentation = presentOpencodeSessionError(error, "Couldn’t send your message");
           if (sending) setSubmissionError(presentation);
@@ -606,6 +615,7 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
       if (context?.draftOwnerKey) useComposerStateStore.getState().clearSession(context.draftOwnerKey);
     } catch (error) {
       if (submissionHolder.consumed) return;
+      blockFirstSubmit(firstSubmitErrorReason(error));
       if (continuationHolderRef.current !== submissionHolder || submissionHolder.frozen) {
         const existing = useComposerStateStore.getState().sessions[submissionHolder.ownerKey];
         if (context?.draftOwnerKey && !existing?.draft && !existing?.attachments.length) {
@@ -776,6 +786,7 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
       </>}
       sandboxModeControl={inCloud ? null : props.sandboxModeControl ?? <WorkspaceSandboxModePill client={workspaceClient} workspaceId={workspaceId} onOpenPermissions={() => context?.onOpenSettingsSection?.("permissions")} />}
       draft={props.draft}
+      firstTaskStarter={props.firstTaskStarter}
       mentions={mentions}
       onDraftChange={handleDraftChange}
       onSend={handleRunTask}

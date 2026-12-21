@@ -24,7 +24,8 @@ test("a new person's first conversation records coarse launch and run quality wi
     expect(opened.$session_id).toEqual(expect.any(String));
     expect(opened.os).toEqual(expect.any(String));
     expect(opened.arch).toEqual(expect.any(String));
-    expect(events.some(event => event.name === "analytics.onboarding_composer_shown")).toBe(true);
+    expect(properties(events.find(event => event.name === "analytics.onboarding_composer_shown")?.data))
+      .toMatchObject({ editable: true, model_state: expect.stringMatching(/^(ready|pending|unavailable)$/), starter_variant: expect.any(String) });
     evidence.recordAssertionEvidence("Launch context reaches the local inspector", "Unofficial build; signed out; install age 0; launch counter, OS, architecture and session identifier present", opened.official_build === false && opened.signed_in === false && typeof opened.$session_id === "string");
     await user.screenshot();
   });
@@ -64,6 +65,53 @@ test("a new person's first conversation records coarse launch and run quality wi
     expect(completed.time_to_first_output_ms).toBeGreaterThanOrEqual(0);
     expect(JSON.stringify(events)).not.toContain("Say hello");
     evidence.recordAssertionEvidence("First-run quality is recorded without private content", `1 submitted, 1 accepted and 1 completed event with the same turn ID; duration ${completed.duration_ms} ms; first output ${completed.time_to_first_output_ms} ms; tools 0; prompts 0; first run true; message content absent`, completed.is_first_run_on_install === true && !JSON.stringify(events).includes("Say hello"));
+    await user.screenshot();
+  });
+});
+
+test("a new person’s blocked first send stays correlated through Settings and retry", async ({ world, user, probe, step, evidence }) => {
+  await step("before: drafting does not count as an attempt to send", async () => {
+    await user.see("composer", { editable: true });
+    await user.type("composer", "Say hello");
+    const events = await world.events();
+    const starts = events.filter(({ name }) => name === "analytics.first_task_started");
+    expect(starts).toHaveLength(1);
+    expect(properties(starts[0]?.data)).toMatchObject({ attempt_id: expect.any(String), source: "typed", restored_draft: false });
+    expect(events.some(({ name }) => name === "analytics.first_submit_attempted")).toBe(false);
+    evidence.recordAssertionEvidence("Drafting is distinguishable from submitting", "One typed draft; zero attempts", starts.length === 1);
+  });
+
+  await step("when the first send is blocked, the draft stays available", async () => {
+    await world.failNextConversation();
+    await user.click("Run task");
+    await user.see({ role: "button", label: "Retry sending" });
+    await user.see({ text: /^Say hello$/ });
+    const events = (await world.events()).filter(({ name }) => /^analytics\.first_submit_(attempted|blocked)$/.test(name));
+    expect(events.map(({ name }) => name)).toEqual(["analytics.first_submit_attempted", "analytics.first_submit_blocked"]);
+    expect(properties(events[1]?.data)).toMatchObject({ reason: "runtime" });
+    evidence.recordAssertionEvidence("The attempt precedes the blocker", "One attempted send, followed by one runtime blocker; draft still visible", events.length === 2);
+    await user.screenshot();
+  });
+
+  await step("after: Settings and retry keep the accepted send on the same attempt", async () => {
+    await user.click({ testId: "account-status-menu" });
+    await user.click({ role: "menuitem", label: "Settings" });
+    await user.click({ role: "button", label: "Back to app" });
+    await user.click({ role: "button", label: "Say hello, Not sent" });
+    await user.click({ role: "button", label: "Retry sending" });
+    const events = await probe.eventually(world.events, {
+      within: 120_000, label: "the retried first message is accepted",
+      until: events => events.some(({ name }) => name === "analytics.first_submit_recovery"),
+    });
+    const funnel = events.filter(({ name }) => /^analytics\.(first_task_started|first_submit_(attempted|blocked|recovery)|task_message_sent)$/.test(name));
+    expect(funnel.map(({ name }) => name)).toEqual([
+      "analytics.first_task_started", "analytics.first_submit_attempted", "analytics.first_submit_blocked",
+      "analytics.first_submit_attempted", "analytics.task_message_sent", "analytics.first_submit_recovery",
+    ]);
+    const ids = new Set(funnel.map(({ data }) => properties(data).attempt_id));
+    expect([...ids]).toEqual([expect.any(String)]);
+    expect(JSON.stringify(events)).not.toMatch(/Say hello|private synthetic refusal/);
+    evidence.recordAssertionEvidence("One anonymous attempt follows the draft into the accepted send", "One draft, two attempts, one block, one send, one accepted recovery; no prompt or raw refusal", ids.size === 1);
     await user.screenshot();
   });
 });

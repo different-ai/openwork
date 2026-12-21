@@ -78,6 +78,7 @@ export function syncAnalyticsPreference(enabled = isAnalyticsEnabled()) {
   if (!send) {
     consentEpoch += 1;
     legacyQueue.length = 0;
+    if (!enabled || !telemetryAllowedForInstall()) clearFirstTaskFunnel();
   }
   try {
     window.__OPENWORK_ELECTRON__?.analytics?.configure(send ? {
@@ -231,4 +232,115 @@ export const updateAnalytics = createUpdateAnalytics(
 
 export function captureOnboardingEvent(event: `onboarding_${string}`, properties: AnalyticsProperties = {}) {
   if (taskRunQuality.isFirstRun()) captureAnalyticsEvent(event, properties);
+}
+
+export type FirstTaskSource = "typed" | "paste" | "attachment" | "starter" | "sample";
+export type FirstSubmitBlock = "model" | "auth" | "policy" | "runtime" | "attachment" | "network";
+export type StarterVariant = "default" | "organization" | "library" | "none";
+
+let firstComposer: "hidden" | "readonly" | "editable" = "hidden";
+let firstAttempt: { id: string; submitted: boolean; blocked: boolean; disabled: FirstSubmitBlock | null; turns: Set<string> } | undefined;
+let firstTaskAccepted = false;
+const FIRST_TASK_STORAGE_KEY = "openwork.analytics.firstTask";
+let firstTaskLaunch: boolean | undefined;
+
+function clearFirstTaskFunnel() {
+  firstAttempt = undefined;
+  firstComposer = "hidden";
+  try { window.sessionStorage.removeItem(FIRST_TASK_STORAGE_KEY); } catch { }
+}
+
+function firstTaskLaunchId() {
+  return window.__OPENWORK_ELECTRON__?.analytics?.launchId;
+}
+
+function saveFirstTaskFunnel() {
+  const launchId = firstTaskLaunchId();
+  if (!launchId) return;
+  const attempt = firstAttempt && { id: firstAttempt.id, submitted: firstAttempt.submitted, blocked: firstAttempt.blocked };
+  try {
+    window.sessionStorage.setItem(FIRST_TASK_STORAGE_KEY, JSON.stringify({ launchId, attempt, composer: firstComposer, accepted: firstTaskAccepted }));
+  } catch { }
+}
+
+function firstTaskEligible() {
+  if (!isAnalyticsEnabled()) return false;
+  initAnalytics();
+  if (firstTaskLaunch === undefined) {
+    firstTaskLaunch = launch?.runNumber === 1;
+    try {
+      const launchId = firstTaskLaunchId();
+      const stored = JSON.parse(window.sessionStorage.getItem(FIRST_TASK_STORAGE_KEY) ?? "null");
+      if (launchId && stored?.launchId === launchId) {
+        firstTaskLaunch = true;
+        firstTaskAccepted = stored.accepted === true;
+        if (stored.composer === "readonly" || stored.composer === "editable") firstComposer = stored.composer;
+        const attempt = stored.attempt;
+        if (typeof attempt?.id === "string" && /^[0-9a-f-]{36}$/i.test(attempt.id)) {
+          firstAttempt = { id: attempt.id, submitted: attempt.submitted === true, blocked: attempt.blocked === true, disabled: null, turns: new Set() };
+        }
+      }
+    } catch { }
+  }
+  return firstTaskLaunch && !firstTaskAccepted && taskRunQuality.isFirstRun();
+}
+
+export function observeFirstComposer(editable: boolean, modelState: "ready" | "pending" | "unavailable", starterVariant: StarterVariant) {
+  if (!firstTaskEligible() || firstComposer === "editable" || (firstComposer === "readonly" && !editable)) return;
+  firstComposer = editable ? "editable" : "readonly";
+  saveFirstTaskFunnel();
+  captureOnboardingEvent("onboarding_composer_shown", { editable, model_state: modelState, starter_variant: starterVariant });
+}
+
+export function startFirstTask(source: FirstTaskSource, restoredDraft = false) {
+  if (!firstTaskEligible() || firstAttempt) return;
+  const id = globalThis.crypto?.randomUUID?.();
+  if (!id) return;
+  firstAttempt = { id, submitted: false, blocked: false, disabled: null, turns: new Set() };
+  saveFirstTaskFunnel();
+  captureAnalyticsEvent("first_task_started", { attempt_id: id, source, restored_draft: restoredDraft });
+}
+
+export function attemptFirstSubmit() {
+  if (!firstTaskEligible() || !firstAttempt) return;
+  firstAttempt.submitted = true;
+  saveFirstTaskFunnel();
+  captureAnalyticsEvent("first_submit_attempted", { attempt_id: firstAttempt.id });
+}
+
+export function blockFirstSubmit(reason: FirstSubmitBlock) {
+  if (!firstTaskEligible() || !firstAttempt?.submitted) return;
+  firstAttempt.blocked = true;
+  saveFirstTaskFunnel();
+  captureAnalyticsEvent("first_submit_blocked", { attempt_id: firstAttempt.id, reason });
+}
+
+export function observeFirstSubmitDisabled(reason: FirstSubmitBlock | null) {
+  if (!firstTaskEligible() || !firstAttempt || firstAttempt.disabled === reason) return;
+  firstAttempt.disabled = reason;
+  if (reason) captureAnalyticsEvent("first_submit_disabled", { attempt_id: firstAttempt.id, reason });
+}
+
+export function captureTaskTurnEvent(event: string, properties: AnalyticsProperties) {
+  const attempt = firstAttempt;
+  const turn = properties.turn_id;
+  const eligible = attempt && typeof turn === "string" && isAnalyticsEnabled();
+  if (eligible && event === "task_message_sent" && attempt.submitted && !firstTaskAccepted && properties.origin === "composer") {
+    attempt.turns.add(turn);
+  }
+  const correlated = eligible && attempt.turns.has(turn);
+  captureAnalyticsEvent(event, correlated ? { ...properties, attempt_id: attempt.id } : properties);
+  if (!correlated) {
+    if (event === "task_message_accepted" && firstTaskEligible()) {
+      firstTaskAccepted = true;
+      saveFirstTaskFunnel();
+    }
+    return;
+  }
+  if (event === "task_message_accepted" && !firstTaskAccepted) {
+    firstTaskAccepted = true;
+    saveFirstTaskFunnel();
+    if (attempt.blocked) captureAnalyticsEvent("first_submit_recovery", { attempt_id: attempt.id, outcome: "accepted" });
+  }
+  if (event === "task_send_failed" || event.startsWith("task_run_")) attempt.turns.delete(turn);
 }
