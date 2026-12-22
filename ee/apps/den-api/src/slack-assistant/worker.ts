@@ -111,9 +111,15 @@ function agentChannelSessionSettings(agentChannel: NonNullable<Checkpoint["agent
   }
 }
 
-function slackSessionSettings(workbot: boolean, driveFiles: boolean, answerReply: boolean, rich: boolean, computer: boolean): SlackSessionSettings {
+function slackSessionSettings(workbot: boolean, driveFiles: boolean, answerReply: boolean, rich: boolean, computer: boolean, files: boolean): SlackSessionSettings {
   return workbot
-    ? { instructions: slackWorkbotInstructions({ driveFiles, answerReply, rich }), reactions: true, tasks: true, computer }
+    ? {
+      instructions: [
+        slackWorkbotInstructions({ driveFiles, answerReply, rich }),
+        ...(files ? ["When asked to attach a generated file here, reuse its id from list_saved_files. For new files use save_file for text or the computer output directory for binary files. Search for slack_upload_files, then execute it with fileId only. Follow the confirmation instructions and reuse the same fileId after approval. Do not substitute a link, change sender or destination, or claim delivery without a Slack file receipt. Explain missing access, and label any download link as a fallback."] : []),
+      ].join("\n"),
+      reactions: true, tasks: true, computer, files,
+    }
     : { instructions: "", reactions: false, tasks: false, computer }
 }
 
@@ -494,7 +500,8 @@ export async function processSlackEvent(event: EventRow, suppliedDeps: WorkerDep
       : `${event.channelId} · ${(payload.text ?? "Task").slice(0, 85)}`,
     settings: cp.agentChannel
       ? agentChannelSessionSettings(cp.agentChannel, actor)
-      : slackSessionSettings(cp.workbot, cp.driveFiles, cp.answerReply, cp.rich, computer),
+      : slackSessionSettings(cp.workbot, cp.driveFiles, cp.answerReply, cp.rich, computer,
+        await organizationFeatureEnabled(actor.organizationId, "slackFileUploads", { userId: actor.userId })),
     ...(cp.workbot ? { live: deps.live } : {}),
     ...(cp.rich && cp.phase === "finish" && (await richNow(actor)) ? { richOptions: slackComposeDefaults() } : {}),
     renew: () => renewSlackLease(event),
