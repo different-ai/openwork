@@ -31,6 +31,7 @@ export const domainChangeEmitters: Readonly<Record<string, string>> = {
   "sso_connection.registered": "audit/domain/sso.ts", "sso_connection.enabled": "audit/domain/sso.ts", "sso_connection.disabled": "audit/domain/sso.ts", "sso_connection.deleted": "audit/domain/sso.ts",
   "sso_connection.renamed": "audit/domain/sso.ts",
   "organization.complimentary_access.granted": "audit/domain/organization-settings.ts", "organization.complimentary_access.revoked": "audit/domain/organization-settings.ts",
+  "organization.hipaa_mode.updated": "audit/domain/organization-settings.ts",
   "organization.dpa_signed.updated": "audit/domain/organization-settings.ts",
   "web_origin.approved": "audit/domain/web-origins.ts", "web_origin.removed": "audit/domain/web-origins.ts",
   "private_value.filled": "audit/domain/private-values.ts", "private_value.fill_declined": "audit/domain/private-values.ts",

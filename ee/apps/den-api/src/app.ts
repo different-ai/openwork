@@ -211,6 +211,13 @@ if (!env.corsHandledByEdge) {
   )
 }
 
+if (process.env.OPENWORK_RESTRICTED_ORGANIZATION_ID) {
+  app.use("*", async (c, next) => {
+    const { permitsRestrictedApiPath } = await import("@openwork/types/den/managed-models-policy")
+    if (!permitsRestrictedApiPath(c.req.path, c.req.method)) return c.json({ error: "restricted_processing" }, 403)
+    await next()
+  })
+}
 app.use("*", sessionMiddleware)
 app.use("*", auditRequestMiddleware)
 app.use("*", confineConfigTokens)

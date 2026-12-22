@@ -1722,6 +1722,9 @@ export const auth = betterAuth({
           } catch {
             throw new APIError("BAD_REQUEST", { message: "Organization metadata must be a JSON object." });
           }
+          if ("hipaaMode" in metadata) {
+            throw new APIError("FORBIDDEN", { message: "hipaaMode is reserved for internal platform administration." });
+          }
           if ("dpaSigned" in metadata) {
             throw new APIError("FORBIDDEN", { message: "dpaSigned is reserved for internal platform administration." });
           }

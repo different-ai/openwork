@@ -43,7 +43,7 @@ import { describeRoute } from "hono-openapi"
 import { z } from "zod"
 import { cache } from "../../cache.js"
 import { db } from "../../db.js"
-import { parseOrganizationPlan } from "../../entitlements.js"
+import { isSandboxGrantedEnterprisePlan, parseOrganizationPlan } from "../../entitlements.js"
 import { adoptionInput } from "../../enterprise-contract.js"
 import { contractInput } from "../../contract-checkout.js"
 import { adoptEnterpriseContract, createEnterpriseContract } from "../../stripe-billing.js"
@@ -107,7 +107,8 @@ import { ORGANIZATION_AUDIT_ACTIONS } from "../../audit-events.js"
 import { appendDomainChangesAfterCommit, finishLegacyAuditAction, logLegacyOrChanges, writeLegacyOrChangesInTx } from "../../audit/domain/legacy.js"
 import { memberRemovedEvent, type MemberAuditRow } from "../../audit/domain/members.js"
 import { sessionRevokedEvent, type DirectlyDeletedSession } from "../../audit/domain/sessions.js"
-import { complimentaryAccessEvent, dpaSignedUpdatedEvent } from "../../audit/domain/organization-settings.js"
+import { readHipaaMode } from "@openwork/types/den/managed-models-policy"
+import { complimentaryAccessEvent, dpaSignedUpdatedEvent, hipaaModeUpdatedEvent } from "../../audit/domain/organization-settings.js"
 import { auditChangeCapture, logAuditOutcomeLost } from "../../audit/request-capture.js"
 import { platformAdminChangeCapture } from "../../audit/service-capture.js"
 import { hasOpenWorkWebComplimentaryAccess, setOpenWorkWebComplimentaryAccess } from "../../openwork-web-access.js"
@@ -464,6 +465,17 @@ async function recordAdminSessionsRevoked(member: { id: string; organizationId: 
   }
   const requestId = capture?.context.requestId ?? null
   await appendDomainChangesAfterCommit(capture, "session.revoked", async () => live.map((session) => sessionRevokedEvent({ organizationId: member.organizationId, memberId: member.id, session, reasonCode: "admin_user_deleted", requestId })))
+}
+
+function hipaaEligible(metadata: Parameters<typeof parseOrganizationPlan>[0]) {
+  return parseOrganizationPlan(metadata).tier === "enterprise" && !isSandboxGrantedEnterprisePlan(metadata)
+}
+
+function restrictedDeploymentFor(organizationId: string) {
+  const origin = process.env.OPENWORK_RESTRICTED_GATEWAY_ORIGIN
+  if (!origin || !env.gatewayEnabled || process.env.OPENWORK_RESTRICTED_ORGANIZATION_ID !== organizationId) return false
+  if (origin !== env.gatewayPublicBaseUrl || !origin.startsWith("https://")) return false
+  return !["https://inference.openworklabs.com", "https://api.app.openworklabs.com", "https://api.openworklabs.com"].includes(origin)
 }
 
 function isOrganizationId(value: string): value is OrganizationId {
@@ -1993,6 +2005,56 @@ export function registerAdminRoutes<T extends { Variables: AuthContextVariables 
   )
 
   app.patch(
+    "/v1/admin/organizations/:organizationId/hipaa",
+    describeRoute({
+      "x-mcp": false,
+      tags: ["Admin"],
+      summary: "Change restricted processing for one organization",
+      responses: {
+        200: jsonResponse("Policy saved.", z.object({ hipaaMode: z.boolean() })),
+        400: jsonResponse("Invalid decision.", invalidRequestSchema),
+        401: jsonResponse("Sign in required.", unauthorizedSchema),
+        403: jsonResponse("Admin required.", forbiddenSchema),
+        404: jsonResponse("Not found.", z.object({ error: z.string() })),
+        409: jsonResponse("Policy conflict.", z.object({ error: z.string(), message: z.string() })),
+      },
+    }),
+    adminRoute(),
+    jsonValidator(z.object({ hipaaMode: z.boolean(), expected: z.boolean() }).strict()),
+    async (c) => {
+      const organizationId = c.req.param("organizationId")
+      if (!isOrganizationId(organizationId)) return c.json({ error: "not_found" }, 404)
+      const actorUserId = c.get("user")?.id
+      if (!actorUserId) return c.json({ error: "unauthorized" }, 401)
+      const { hipaaMode, expected } = c.req.valid("json")
+      if (!restrictedDeploymentFor(organizationId)) {
+        return c.json({ error: "restricted_deployment_required", message: "Use the dedicated deployment for this organization." }, 409)
+      }
+      const capture = auditChangeCapture(c)
+      const result = await db.transaction(async (tx) => {
+        const [org] = await tx.select({ metadata: OrganizationTable.metadata }).from(OrganizationTable)
+          .where(eq(OrganizationTable.id, organizationId)).limit(1).for("update")
+        if (!org) return "missing"
+        const metadata = readOrganizationMetadata(org.metadata)
+        if (!hipaaEligible(metadata)) return "ineligible"
+        const previous = readHipaaMode(metadata)
+        if (previous !== expected || previous === hipaaMode) return "conflict"
+        await tx.update(OrganizationTable).set({ metadata: { ...metadata, hipaaMode } }).where(eq(OrganizationTable.id, organizationId))
+        const audit = await writeLegacyOrChangesInTx(tx, capture, {
+          organizationId, actorUserId, action: ORGANIZATION_AUDIT_ACTIONS.hipaaModeUpdated,
+          payload: { previousHipaaMode: previous, hipaaMode },
+        }, [hipaaModeUpdatedEvent(organizationId, previous, hipaaMode)])
+        return { audit }
+      })
+      if (result === "missing") return c.json({ error: "not_found" }, 404)
+      if (result === "ineligible") return c.json({ error: "forbidden", reason: "enterprise_plan_required", message: "HIPAA mode requires an Enterprise plan." }, 403)
+      if (result === "conflict") return c.json({ error: "policy_changed", message: "Refresh the organization to see the current policy." }, 409)
+      logLegacyOrChanges(capture, result.audit)
+      return c.json({ hipaaMode })
+    },
+  )
+
+  app.patch(
     "/v1/admin/organizations/:organizationId/dpa",
     describeRoute({
       "x-mcp": false,
@@ -2187,7 +2249,7 @@ export function registerAdminRoutes<T extends { Variables: AuthContextVariables 
       summary: "Get an organization's capability overrides",
       description: "Returns the effective value of every registry feature (capabilities) and, per feature, its source and whether /admin can change it (featureStates). The deprecated gatewayDashboard compatibility field is always true, not a mutable organization flag; deployment configuration and authorization still apply.",
       responses: {
-        200: jsonResponse("Capability overrides returned.", z.object({ capabilities: adminOrganizationCapabilitiesSchema, featureStates: adminFeatureStatesSchema })),
+        200: jsonResponse("Capability overrides returned.", z.object({ hipaaEligible: z.boolean(), hipaaMode: z.boolean(), restrictedDeployment: z.boolean(), capabilities: adminOrganizationCapabilitiesSchema, featureStates: adminFeatureStatesSchema })),
         400: jsonResponse("The organization id was invalid.", adminRequestErrorSchema),
         ...adminRouteErrors,
         404: jsonResponse("The organization does not exist.", notFoundSchema),
@@ -2200,7 +2262,7 @@ export function registerAdminRoutes<T extends { Variables: AuthContextVariables 
         return c.json({ error: "invalid_request", message: "Invalid organization id." }, 400)
       }
 
-      const rows = await db
+      const rows = await db.$primary
         .select({ id: OrganizationTable.id, metadata: OrganizationTable.metadata })
         .from(OrganizationTable)
         .where(eq(OrganizationTable.id, organizationId))
@@ -2217,7 +2279,12 @@ export function registerAdminRoutes<T extends { Variables: AuthContextVariables 
         readLatestFeatureChanges(db, { organizationId: organization.id }),
       ])
       const described = describeOrganization(rollouts, overrides)
-      return c.json({ capabilities: readAdminVisibleOrganizationCapabilities(described), featureStates: readAdminFeatureStates(described, changes) })
+      return c.json({
+        hipaaEligible: hipaaEligible(organization.metadata),
+        hipaaMode: readHipaaMode(organization.metadata),
+        restrictedDeployment: restrictedDeploymentFor(organizationId),
+        capabilities: readAdminVisibleOrganizationCapabilities(described), featureStates: readAdminFeatureStates(described, changes),
+      })
     },
   )
 

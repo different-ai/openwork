@@ -133,6 +133,14 @@ export const resolveOrganizationContextMiddleware: MiddlewareHandler<{
     }, 403) as never
   }
 
+  const { permitsRestrictedApiPath } = await import("@openwork/types/den/managed-models-policy")
+  const { standardProcessingAllowed } = await import("../restricted-processing.js")
+  const pin = process.env.OPENWORK_RESTRICTED_ORGANIZATION_ID
+  const allowed = pin
+    ? pin === normalizedOrganizationId && permitsRestrictedApiPath(c.req.path, c.req.method)
+    : await standardProcessingAllowed(normalizedOrganizationId)
+  if (!allowed) return c.json({ error: "restricted_processing", message: "This operation is not available on this deployment." }, 403)
+
   c.set("organizationContext", context)
   c.set("activeOrganizationId", context.organization.id)
   c.set("activeOrganizationSlug", context.organization.slug)

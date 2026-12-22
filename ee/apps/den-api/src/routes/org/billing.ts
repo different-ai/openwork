@@ -76,7 +76,7 @@ const stripeCheckoutSyncRequestSchema = z.object({ sessionId: z.string().trim().
 const stripeCheckoutSyncResponseSchema = z.object({ synced: z.boolean() }).meta({ ref: "OrgStripeCheckoutSyncResponse" })
 const stripePortalResponseSchema = z.object({ url: z.string() }).meta({ ref: "OrgStripePortalResponse" })
 const managedModelsPolicyErrorSchema = z.object({
-  error: z.enum(["managed_models_disabled_for_dpa", "managed_models_policy_unavailable"]),
+  error: z.enum(["managed_models_disabled_for_dpa", "managed_models_disabled_for_hipaa", "managed_models_policy_unavailable"]),
   message: z.string(),
 })
 const openWorkWebUnavailableSchema = z.object({

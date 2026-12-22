@@ -6,7 +6,7 @@ import { createSentryDelivery, observeSentryRequest, sentryTransportProtocol } f
 import { init, makeNodeTransport } from "@sentry/hono/node"
 import { flush, httpIntegration } from "@sentry/node"
 
-const dsn = process.env.SENTRY_DSN?.trim()
+const dsn = process.env.OPENWORK_RESTRICTED_ORGANIZATION_ID ? undefined : process.env.SENTRY_DSN?.trim()
 const defaultTracesSampleRate = 0.01
 
 type SentryStructuredLogLevel = "debug" | "info" | "warn" | "error"

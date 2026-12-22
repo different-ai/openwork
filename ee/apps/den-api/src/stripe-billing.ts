@@ -1839,7 +1839,7 @@ async function activatePurchasedInference(organizationId: OrgId) {
   try {
     await setInferenceEnabled({ organizationId, enabled: true })
   } catch (error) {
-    if (error instanceof ManagedModelsPolicyError && error.code === "managed_models_disabled_for_dpa") return
+    if (error instanceof ManagedModelsPolicyError && error.status === 403) return
     throw error
   }
 }
