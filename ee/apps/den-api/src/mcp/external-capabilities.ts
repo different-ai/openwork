@@ -1,3 +1,4 @@
+import { claimThreadDm, memberDmTarget } from "../slack-assistant/thread-draft.js"
 import { personalAgentConnectorAccess } from "../personal-agents/connector-access.js"
 import type { CapabilityUsageSource } from "@openwork-ee/den-db/schema"
 import { observeConnectorCall } from "../capability-usage.js"
@@ -1452,6 +1453,7 @@ export async function unavailableExternalCapabilityStatus(input: {
 }
 
 export async function executeExternalCapability(input: {
+  threadRun?: { runTokenId: string; userId: string; organizationId: DenTypeId<"organization"> }
   organizationId: string
   member: McpMemberIdentity | null
   scopes: ReadonlySet<string>
@@ -1590,7 +1592,8 @@ async function executeExternalConnector(input: Parameters<typeof executeExternal
     const forwardedArguments = isRecord(input.args) ? input.args : {}
     let checked: CheckedTool
     let providerCall: ReturnType<typeof callExternalMcpTool>
-    if (cloudWrite || (input.requireReadOnly && personalAgentExecution(input.scopes) === undefined)) {
+    const dm = input.threadRun && input.toolName === "slack_send_message" ? memberDmTarget(input.args) : null
+    if (dm || cloudWrite || (input.requireReadOnly && personalAgentExecution(input.scopes) === undefined)) {
       let refusal: ExternalCapabilityFailure | undefined
       let passed!: (value: CheckedTool) => void
       let failed!: (cause: unknown) => void
@@ -1602,7 +1605,7 @@ async function executeExternalConnector(input: Parameters<typeof executeExternal
         args: forwardedArguments,
         member,
         lifecycleDeadline: deadline,
-        singleDispatch: Boolean(cloudWrite),
+        singleDispatch: Boolean(cloudWrite || dm),
         beforeCall: async (tools) => {
           if (cloudWrite) {
             const current = await withRequestReads(async () => {
@@ -1623,6 +1626,19 @@ async function executeExternalConnector(input: Parameters<typeof executeExternal
           if (blocked) {
             refusal = blocked
             throw new Error("OpenWork refused the call before it reached the provider.")
+          }
+          if (dm && input.threadRun && member) {
+            const { slackRunOrigin } = await import("../slack-assistant/desktop-handoff.js")
+            const origin = await slackRunOrigin(input.threadRun)
+            if (origin) {
+              const { checkFixedWindowRateLimit } = await import("../utils/rate-limit.js")
+              const message = await claimThreadDm(origin.event, connection.id, dm, async (key) =>
+                await checkFixedWindowRateLimit(key, 1, 86_400_000, Date.now()) === null)
+              if (message) {
+                refusal = { ok: false, error: "policy_blocked", message, sameArgumentsRetryable: false }
+                throw new Error("Slack DM withheld before dispatch.")
+              }
+            }
           }
           if (cloudWrite) {
             deadline.signal.throwIfAborted()

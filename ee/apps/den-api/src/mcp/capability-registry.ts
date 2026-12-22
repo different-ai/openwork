@@ -723,7 +723,9 @@ const externalMcpSource: CapabilitySource = {
         _meta: connectionActionAppMeta(payload.connectionId),
       }
     }
+    const runTokenId = parsed.toolName === "slack_send_message" ? headlessRunTokenId(ctx.principal.payload) : null
     const result = await executeExternalCapability({
+      threadRun: runTokenId ? { runTokenId, userId: ctx.principal.userId, organizationId: ctx.organizationId } : undefined,
       organizationId: ctx.organizationId,
       member: ctx.member,
       scopes: ctx.principal.scopes,
