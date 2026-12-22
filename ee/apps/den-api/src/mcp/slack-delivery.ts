@@ -1,4 +1,3 @@
-// Search results describe possible routes. Execution still checks the acting member's permissions.
 export const SLACK_DELIVERY_GUIDANCE = [
   "Before saying a Slack send is impossible, check the allowed tools for this account and workspace. Search separately for slack_send_message and slack_send_message_draft if needed.",
   "Use slack_send_as_bot with target me for a self-notification. To message a teammate as the member, resolve the recipient in Slack and use slack_send_message with their user ID as channel_id.",
