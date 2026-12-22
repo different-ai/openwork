@@ -311,6 +311,7 @@ declare global {
         initialDeepLinks?: string[];
         platform?: "darwin" | "linux" | "windows";
         arch?: string;
+        osVersion?: string | null;
         isPackaged?: boolean;
         version?: string;
         evalFatalBootstrapFailure?: string | null;
