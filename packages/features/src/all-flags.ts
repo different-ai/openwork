@@ -17,6 +17,7 @@ export { default as clientAccessControls } from "@openwork/features/flags/client
 export { default as cloudChats } from "@openwork/features/flags/cloud-chats"
 export { default as cloudCoding } from "@openwork/features/flags/cloud-coding"
 export { default as compactChatActivity } from "@openwork/features/flags/compact-chat-activity"
+export { default as composerContextIndicators } from "@openwork/features/flags/composer-context-indicators"
 export { default as composerPasteLinks } from "@openwork/features/flags/composer-paste-links"
 export { default as computerGrants } from "@openwork/features/flags/computer-grants"
 export { default as computers } from "@openwork/features/flags/computers"
