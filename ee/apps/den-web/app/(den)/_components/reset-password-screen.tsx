@@ -2,7 +2,7 @@
 
 import { ArrowRight, CheckCircle2 } from "lucide-react";
 import { useSearchParams } from "next/navigation";
-import { useState, type FormEvent } from "react";
+import { useState, useSyncExternalStore, type FormEvent } from "react";
 import { getErrorMessage, requestJson } from "../_lib/den-flow";
 
 function getResetLinkError(error: string | null) {
@@ -17,16 +17,24 @@ function getResetLinkError(error: string | null) {
   return "We could not verify this reset link. Request a new link from the sign-in page.";
 }
 
+function subscribeToResetLink(onChange: () => void) {
+  window.addEventListener("hashchange", onChange);
+  return () => window.removeEventListener("hashchange", onChange);
+}
+
 export function ResetPasswordScreen() {
   const searchParams = useSearchParams();
-  const token = searchParams.get("token")?.trim() ?? "";
+  const fragment = useSyncExternalStore(subscribeToResetLink, () => window.location.hash, () => null);
+  const manualToken = new URLSearchParams(fragment?.slice(1)).get("reset");
+  const token = manualToken || searchParams.get("token")?.trim() || "";
   const callbackError = searchParams.get("error")?.trim() ?? null;
-  const linkError = token ? null : getResetLinkError(callbackError);
+  const linkError = token || fragment === null ? null : getResetLinkError(callbackError);
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [success, setSuccess] = useState(false);
-  const [error, setError] = useState<string | null>(linkError);
+  const [submitError, setError] = useState<string | null>(null);
+  const error = submitError ?? linkError;
 
   async function submitReset(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -76,7 +84,7 @@ export function ResetPasswordScreen() {
           <p className="den-eyebrow">Account</p>
           <div className="grid gap-2">
             <h1 className="den-title-lg">Choose a new password.</h1>
-            <p className="den-copy">Use the reset link from your email to secure your OpenWork account.</p>
+            <p className="den-copy">This replaces the current password for your OpenWork account.</p>
           </div>
         </div>
 
