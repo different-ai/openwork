@@ -8,7 +8,7 @@ const code = randomUUID()
 const den = await bootDen({ env: {
   DEN_DEPLOYMENT: "self_hosted", DEN_ORG_MODE: "single_org", DEN_SINGLE_ORG_ALLOW_PUBLIC_SIGNUP: "false",
   DEN_SINGLE_ORG_OWNER_EMAILS: email, DEN_BOOTSTRAP_ADMIN_EMAILS: email, DEN_INITIAL_ADMIN_BOOTSTRAP_CODE: code,
-  DEN_FEATURE_MEMBER_PASSWORD_RECOVERY: "true", OPENWORK_DEV_MODE: "0", SMTP_HOST: "", EMAIL_URL: "",
+  OPENWORK_DEV_MODE: "0", SMTP_HOST: "", EMAIL_URL: "",
 } })
 after(() => den.close())
 const grant = await den.request(null, "POST", "/v1/auth/bootstrap/verify", { body: { email, code } })

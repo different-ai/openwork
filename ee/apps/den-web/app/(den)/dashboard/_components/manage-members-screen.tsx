@@ -21,7 +21,6 @@ import {
   assignableOrgRole,
   getOrgAccessFlags,
   getBillingRoute,
-  orgFeatureEnabled,
   getMembersRolesRoute,
   getMembersRoute,
   getMembersTeamsRoute,
@@ -792,8 +791,7 @@ export function ManageMembersScreen({ section }: { section: MembersSection }) {
               const canResendInvitation = isInvited && canManageMemberGrants && canRefreshInvitationRole(member.role, access);
               const canTransferOwnershipToMember = access.canTransferOwnership && !isInvited && memberAccess.isAdmin;
               const canViewPermissions = !isInvited && canViewMemberPermissions(orgContext, member.id);
-              const canResetPassword = orgFeatureEnabled(orgContext, "memberPasswordRecovery")
-                && orgContext.canManageDeploymentServices && access.isAdmin && emailDelivery === "not_set_up"
+              const canResetPassword = orgContext.canManageDeploymentServices && access.isAdmin && emailDelivery === "not_set_up"
                 && !orgContext.authMethods.sso && !isInvited && !member.isOwner && member.id !== orgContext.currentMember.id;
               const canOpenActions = member.isOwner
                 ? false

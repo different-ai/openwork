@@ -255,7 +255,6 @@ export function registerOrgMemberRoutes<T extends { Variables: OrgRouteVariables
       },
     }),
     orgRoleRoute(["owner", "admin"]),
-    requireFeature("memberPasswordRecovery"),
     paramValidator(orgMemberParamsSchema),
     async (c) => {
       c.header("Cache-Control", "private, no-store")
