@@ -1078,6 +1078,12 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
       startRecorder({ protocol: resolved.protocol, url: resolved.url, requestedModel: prepared.requestedModel, stream: prepared.stream })
       return reject(prepared.error, prepared.errorCode, "Unsupported or invalid gateway request")
     }
+    if (process.env.OPENWORK_RESTRICTED_ORGANIZATION_ID) {
+      const { permitsRestrictedUpstream } = await import("@openwork/types/den/managed-models-policy")
+      if (!permitsRestrictedUpstream(prepared.url, process.env.OPENWORK_RESTRICTED_PROVIDER_ORIGIN)) {
+        return gatewayError(403, "restricted_upstream", "This provider is not approved for restricted processing.")
+      }
+    }
     const selected = selectGatewayGrant(accessRows, prepared.requestedModel, c.req.header(GATEWAY_GRANT_HEADER) ?? null)
     if (selected.kind !== "selected") {
       startRecorder({ protocol: resolved.protocol, url: resolved.url, requestedModel: prepared.requestedModel, stream: prepared.stream })

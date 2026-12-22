@@ -2,7 +2,7 @@ import { timingSafeEqual } from "node:crypto"
 import { and, eq, gt, inArray, isNull, or } from "@openwork-ee/den-db/drizzle"
 import { AuthUserTable, GatewayApiKeyTable, GatewayKeyTable, InferenceKeyTable, InferenceOrgUpstreamProviderKeyTable, MemberTable, OrganizationTable } from "@openwork-ee/den-db"
 import { readOrganizationAiGatewaySettings } from "@openwork/types/den/gateway-api-keys"
-import { assertManagedModelsAllowed, ManagedModelsPolicyError } from "@openwork/types/den/managed-models-policy"
+import { assertManagedModelsAllowed, ManagedModelsPolicyError, permitsGatewayRoute, permitsStandardProcessing } from "@openwork/types/den/managed-models-policy"
 import { gatewayBearerKeyLookupDigest, type GatewayBearerKey } from "@openwork-ee/utils/gateway-bearer-key"
 import {
   inferenceBearerKeyLookupDigests,
@@ -25,7 +25,7 @@ async function firstOrPrimary<T>(lookup: (database: SelectDb) => PromiseLike<T[]
 }
 
 export async function findActiveInferenceKey(key: InferenceBearerKey) {
-  if (key.value.startsWith("ow_gw_")) return null
+  if (process.env.OPENWORK_RESTRICTED_ORGANIZATION_ID || key.value.startsWith("ow_gw_")) return null
   const keyHashes = await inferenceBearerKeyLookupDigests(key)
   const lookup = (database: SelectDb) => database
     .select({ inferenceKey: InferenceKeyTable })
@@ -47,7 +47,7 @@ export async function findActiveInferenceKey(key: InferenceBearerKey) {
 
 export async function assertOrganizationManagedModelsAllowed(organizationId: string): Promise<void> {
   try {
-    const [organization] = await db.select({ metadata: OrganizationTable.metadata })
+    const [organization] = await db.$primary.select({ metadata: OrganizationTable.metadata })
       .from(OrganizationTable)
       .where(eq(OrganizationTable.id, normalizeDenTypeId("organization", organizationId)))
       .limit(1)
@@ -122,7 +122,11 @@ function touchApiKey(key: Extract<ActiveGatewayKey, { source: "api_key" }>) {
 export async function findActiveGatewayKey(key: GatewayBearerKey): Promise<ActiveGatewayKey | null> {
   const digest = await gatewayBearerKeyLookupDigest(key)
   const found = await lookupGatewayKey(db, digest) ?? await lookupGatewayKey(db.$primary, digest)
-  if (found?.source !== "api_key") return found
+  if (!found) return null
+  const [org] = await db.$primary.select({ metadata: OrganizationTable.metadata }).from(OrganizationTable)
+    .where(eq(OrganizationTable.id, found.organization_id)).limit(1)
+  if (!permitsGatewayRoute(org?.metadata, found.organization_id, process.env.OPENWORK_RESTRICTED_ORGANIZATION_ID)) return null
+  if (found.source !== "api_key") return found
   if (!await memberApiKeysAllowed(found.organization_id)) return null
   touchApiKey(found)
   return found
@@ -150,6 +154,10 @@ async function lookupMemberGatewayKey(database: SelectDb, organizationId: string
 }
 
 export async function findActiveMemberGatewayKey(input: { organizationId: string; memberId: string }): Promise<Extract<ActiveGatewayKey, { source: "member" }> | null> {
+  if (process.env.OPENWORK_RESTRICTED_ORGANIZATION_ID) return null
+  const [org] = await db.$primary.select({ metadata: OrganizationTable.metadata }).from(OrganizationTable)
+    .where(eq(OrganizationTable.id, normalizeDenTypeId("organization", input.organizationId))).limit(1)
+  if (!permitsStandardProcessing(org?.metadata)) return null
   return await lookupMemberGatewayKey(db, input.organizationId, input.memberId)
     ?? await lookupMemberGatewayKey(db.$primary, input.organizationId, input.memberId)
 }

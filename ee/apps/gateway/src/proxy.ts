@@ -910,6 +910,9 @@ export function registerProxyRoutes(app: Hono, dependencies: ProxyDependencies =
     ? authenticateGateway(c, next) : authenticateModels(c, next)))
   api.use("/api/v1/*", createMiddleware<InferenceAuthEnv>(async (c, next) => {
     const identity = c.get("inference")
+    if (process.env.OPENWORK_RESTRICTED_ORGANIZATION_ID && (identity.kind !== "gateway" || c.req.path === gatewayProviderTestPath)) {
+      return c.json({ error: "restricted_processing" }, 403)
+    }
     const route = identity.kind === "models" ? { kind: "managed" as const }
       : c.req.path === gatewayProviderTestPath ? { kind: "sandbox" as const } : null
     if (route && c.req.method !== "GET") {

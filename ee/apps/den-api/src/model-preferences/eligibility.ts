@@ -40,6 +40,8 @@ async function workbotEligibility(member: PreferenceMember): Promise<Ineligible 
       .from(WorkbotTeamSettingTable).where(and(eq(WorkbotTeamSettingTable.organizationId, organizationId), inArray(WorkbotTeamSettingTable.teamId, teams.map(team => team.id)))) : [],
   ])
   const settingsByTeam = new Map(rows.map(row => [row.teamId, row.settings]))
+  const { permitsStandardProcessing } = await import("@openwork/types/den/managed-models-policy")
+  if (!permitsStandardProcessing(metadata)) return { status: "off", reason: "workbot_not_enabled" }
   const { enabled } = resolveWorkbotTeamSettings({
     organization: { enabled: readWorkbotEnabled(metadata), name: null, model: null },
     teams: teams.map(({ id, name }) => ({ name, settings: readWorkbotTeamSettings(settingsByTeam.get(id)) })),

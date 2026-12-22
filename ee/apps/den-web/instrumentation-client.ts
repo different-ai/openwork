@@ -17,7 +17,8 @@ if (typeof window !== "undefined") {
   captureWebAcquisition();
 }
 
-const posthogToken = process.env.NEXT_PUBLIC_POSTHOG_KEY;
+const restrictedBuild = Boolean(process.env.NEXT_PUBLIC_OPENWORK_RESTRICTED_BUILD);
+const posthogToken = restrictedBuild ? undefined : process.env.NEXT_PUBLIC_POSTHOG_KEY;
 if (process.env.NODE_ENV === "production" && posthogToken && typeof window !== "undefined"
   && window.location.origin === "https://app.openworklabs.com" && !window.posthog) {
   try {
@@ -50,7 +51,7 @@ const config = parseBrowserObservabilityEnv({
   sentryTracesSampleRate: process.env.NEXT_PUBLIC_SENTRY_TRACES_SAMPLE_RATE,
 });
 
-if (config.backend === "sentry") {
+if (!restrictedBuild && config.backend === "sentry") {
   Sentry.init({
     dsn: config.dsn,
     tracesSampleRate: config.tracesSampleRate,

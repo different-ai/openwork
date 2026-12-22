@@ -135,6 +135,8 @@ const databaseDeps: CloudAgentGatewayDeps = {
     ])
     if (!env.gatewayEnabled) throw new CloudAgentGatewayAccessError("gateway_not_configured")
     const organizationId = normalizeDenTypeId("organization", actor.organizationId)
+    const { standardProcessingAllowed } = await import("../restricted-processing.js")
+    if (!await standardProcessingAllowed(organizationId)) throw new CloudAgentGatewayAccessError("gateway_not_configured")
     const userId = normalizeDenTypeId("user", actor.userId)
     const [member] = await db.select({ id: MemberTable.id }).from(MemberTable)
       .innerJoin(OrganizationTable, eq(OrganizationTable.id, MemberTable.organizationId))

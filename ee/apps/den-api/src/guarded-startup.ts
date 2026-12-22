@@ -40,6 +40,13 @@ export const fetch = trackEventStreams(app.fetch)
 const stopLoops: Array<() => unknown> = []
 
 export function startBackgroundWork() {
+  if (process.env.OPENWORK_RESTRICTED_ORGANIZATION_ID) {
+    for (const start of [startScimMaintenanceLoop, startBillingInvitationExpiryLoop, startRemoteSessionTailSweepLoop]) {
+      const stop = start()
+      if (typeof stop === "function") stopLoops.push(stop)
+    }
+    return
+  }
   appLogger.info("external mcp implementation selected", { component: "server", runtime: externalMcpClientRuntimeName })
   const redisCacheConfig = describeRedisCacheConfig(env.databaseRedisUrl)
   appLogger.info("redis cache configured", {

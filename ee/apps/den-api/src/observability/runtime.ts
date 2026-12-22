@@ -734,6 +734,7 @@ export async function initializeObservability() {
   }
 
   state.initialized = true
+  if (process.env.OPENWORK_RESTRICTED_ORGANIZATION_ID) return state
   try {
     switch (observabilityConfig.backend) {
       case "none":
