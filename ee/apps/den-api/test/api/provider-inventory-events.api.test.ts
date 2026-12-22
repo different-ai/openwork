@@ -55,7 +55,7 @@ test("disconnect during the initial revision read releases exactly one stream sl
   reader.releaseLock()
   assert.match(new TextDecoder().decode(first.value), /^event: inventory\.changed\ndata: \{"revision":"[a-f0-9]{64}"\}\n\n$/)
   const limited = await open()
-  streams.push(limited)
+  if (limited.ok) streams.push(limited)
   assert.equal(limited.status, 429)
   assert.deepEqual(await limited.json(), { error: "inventory_stream_limit" })
 })
