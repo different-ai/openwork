@@ -989,6 +989,13 @@ const slackSendAsBotSource: CapabilitySource = {
   },
 }
 
+function slackUploadRun(ctx: CapabilityRegistryContext) {
+  const runTokenId = headlessRunTokenId(ctx.principal.payload)
+  if (!runTokenId || !ctx.member || !ctx.slackFileUploadsEnabled || ctx.agentExecution || ctx.limitedAgentRun
+    || !ctx.principal.scopes.has(DEN_MCP_WRITE_SCOPE)) return null
+  return { runTokenId, organizationId: ctx.organizationId, userId: ctx.principal.userId, orgMembershipId: ctx.member.orgMembershipId }
+}
+
 const slackUploadFilesSource: CapabilitySource = {
   kind: "slackUploadFiles",
   parseName: (name) => isSlackUploadFilesCapabilityName(name) ? { kind: "slackUploadFiles", name } : null,
@@ -996,11 +1003,26 @@ const slackUploadFilesSource: CapabilitySource = {
     if (!(ctx.sourceFilter.api || ctx.sourceFilter.mcp) || ctx.limitedAgentRun || ctx.agentExecution
       || !ctx.member || !ctx.principal.scopes.has(DEN_MCP_WRITE_SCOPE)) return []
     const matches = searchSlackUploadFilesCapability(query, { enabled: ctx.slackFileUploadsEnabled === true })
+    const run = slackUploadRun(ctx)
+    if (matches.length && run && await (await import("../slack-uploads/thread-run.js")).slackFileThread(run)) {
+      return matches.map((match) => ({
+        ...match,
+        summary: "Attach a generated file from this Slack conversation to the same thread as the requesting member.",
+        argumentsSchema: { type: "object", properties: { fileId: { type: "string", minLength: 1, maxLength: 200 } }, required: ["fileId"], additionalProperties: false },
+        hint: "Execute with fileId from list_saved_files. Ask for the exact confirmation before delivery. Only a confirmed Slack file receipt means it was attached.",
+      }))
+    }
     return matches.length > 0 && await ctx.hasSlackUploadConnection() ? matches : []
   },
   enumerate: () => Promise.resolve([]),
-  execute: async (_ctx, parsed, input) => {
+  execute: async (ctx, parsed, input) => {
     if (!parsedForKind(parsed, "slackUploadFiles")) return unknownCapabilityResult(input.name)
+    const run = slackUploadRun(ctx)
+    if (run && !input.requireReadOnly && normalizeToolRecord(input.body)?.fileId !== undefined) {
+      const { uploadThreadFile } = await import("../slack-uploads/thread-run.js")
+      const result = await uploadThreadFile(run, normalizeToolBody(input.body))
+      return { content: textContent(JSON.stringify(result)), structuredContent: result, isError: !result.uploaded }
+    }
     return { content: textContent(JSON.stringify(slackUploadFilesPreflight)), structuredContent: slackUploadFilesPreflight }
   },
 }
