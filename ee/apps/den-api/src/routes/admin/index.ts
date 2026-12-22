@@ -2010,6 +2010,7 @@ export function registerAdminRoutes<T extends { Variables: AuthContextVariables 
       "x-mcp": false,
       tags: ["Admin"],
       summary: "Change restricted processing for one organization",
+      description: "Platform administrators can change HIPAA mode for an eligible Enterprise organization on its dedicated deployment. The expected value must match the current policy. Changes are audited and do not establish HIPAA compliance.",
       responses: {
         200: jsonResponse("Policy saved.", z.object({ hipaaMode: z.boolean() })),
         400: jsonResponse("Invalid decision.", invalidRequestSchema),
