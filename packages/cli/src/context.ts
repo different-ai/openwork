@@ -54,6 +54,7 @@ export type Flags = {
   eventOnly?: boolean
   timezone?: string
   provider?: string
+  modelProfile?: string
   credentialSet?: string
   credentials?: string
   url?: string

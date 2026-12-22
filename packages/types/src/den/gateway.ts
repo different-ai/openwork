@@ -67,7 +67,74 @@ export type GatewayAudience =
   | { type: "team"; teamId: string }
   | { type: "member"; memberId: string };
 
+export const OPENAI_CYBER_PROGRAM = {
+  id: "daybreak_blue",
+  model: "gpt-6.3-astra",
+  country: "US",
+} as const;
+
+const openAiProfileOptions = z.object({
+  service_tier: z.enum(["default", "priority", "flex"]).optional(),
+  reasoning: z.object({ effort: z.enum(["minimal", "low", "medium", "high", "xhigh", "max"]) }).strict().optional(),
+  max_output_tokens: z.number().int().min(16).max(1_000_000).optional(),
+  access_programs: z.object({ cyber: z.literal(OPENAI_CYBER_PROGRAM.id) }).strict().optional(),
+}).strict().refine((options) => Object.values(options).some((value) => value !== undefined), "A profile requires at least one option.");
+
+export const gatewayModelProfileSchema = z.object({
+  model: z.string().trim().min(1).max(255),
+  options: openAiProfileOptions,
+}).strict();
+
+export type GatewayModelProfile = z.infer<typeof gatewayModelProfileSchema>;
+
+export function gatewayModelProfileError(providerId: string, profile: GatewayModelProfile, config?: Record<string, unknown>): string | null {
+  if (providerId !== "openai" || !/^gpt-(?:[5-9]|\d{2,})(?:[.-]|$)/.test(profile.model)) return "Choose a supported OpenAI Responses text model.";
+  const { access_programs, reasoning, max_output_tokens } = profile.options;
+  if (access_programs && profile.model !== OPENAI_CYBER_PROGRAM.model) return "This access program is not supported for that model.";
+  if (!config) return null;
+  if (config.status === "deprecated") return "A deprecated model cannot be used for a profile.";
+  if (config.type && config.type !== "chat") return "Choose a chat model for the Responses API.";
+  const modalities = z.object({ output: z.array(z.string()) }).safeParse(config.modalities);
+  if (modalities.success && !modalities.data.output.includes("text")) return "Choose a text output model.";
+  if (reasoning) {
+    const effort = z.object({ type: z.literal("effort"), values: z.array(z.string()) });
+    const levels = Array.isArray(config.reasoning_options) ? config.reasoning_options.flatMap((entry) => effort.safeParse(entry).data?.values ?? []) : [];
+    if (config.reasoning === false || (levels.length ? !levels.includes(reasoning.effort) : reasoning.effort === "max")) return "Unsupported reasoning effort for this model.";
+  }
+  const limit = z.object({ output: z.number().positive() }).safeParse(config.limit);
+  if (max_output_tokens && limit.success && max_output_tokens > limit.data.output) return "The output cap exceeds this model's limit.";
+  return null;
+}
+
+export function gatewayModelProfileConfig(config: Record<string, unknown>, profile?: GatewayModelProfile | null): Record<string, unknown> {
+  if (!profile) return config;
+  const projected = { ...config };
+  const { reasoning, service_tier, max_output_tokens } = profile.options;
+  if (reasoning) {
+    delete projected.reasoning_options;
+    delete projected.variants;
+  }
+  const experimental = z.looseObject({ modes: z.looseObject({ fast: z.unknown().optional() }) }).safeParse(config.experimental);
+  if (service_tier && experimental.success) {
+    delete experimental.data.modes.fast;
+    projected.experimental = experimental.data;
+  }
+  if (max_output_tokens) {
+    const limit = z.looseObject({}).safeParse(config.limit);
+    projected.limit = { ...limit.data, output: max_output_tokens };
+  }
+  return projected;
+}
+
 export type GatewayModelGroupWrite =
+  | {
+      name: string;
+      description?: string | null;
+      profile: GatewayModelProfile;
+      modelIds?: never;
+      allModels?: never;
+      status?: GatewayResourceStatus;
+    }
   | {
       name: string;
       description?: string | null;
@@ -85,6 +152,7 @@ export type GatewayModelGroupWrite =
 
 export interface GatewayModelGroup {
   id: string;
+  profile?: GatewayModelProfile;
   name: string;
   description: string | null;
   status: GatewayResourceStatus;
@@ -119,6 +187,7 @@ export interface GatewayCredentialSet {
 }
 
 export interface GatewayAccessGrantWrite {
+  profile?: true;
   modelGroupId: string;
   credentialSetId: string;
   audience: GatewayAudience;
@@ -129,6 +198,7 @@ export interface GatewayAccessGrant extends GatewayAccessGrantWrite {
 }
 
 export type GatewayModelGroupPatch = {
+  profile?: GatewayModelProfile;
   name?: string;
   description?: string | null;
   modelIds?: string[];
@@ -169,6 +239,7 @@ export interface GatewaySelectionConflict {
 
 export interface GatewayUsableModel {
   id: string;
+  modelProfile?: true;
   name: string;
   config: Record<string, unknown> & { id: string };
   upstreamModelId: string;

@@ -214,11 +214,19 @@ stops, so a change never reaches more people than you asked for.
   read-only, and `connectors read-write` allows them all again. When the server
   marks nothing, the command changes nothing. A tool the service adds later is
   allowed until you run it again.
+- **`models check [model]`** reads your own gateway inventory in one request.
+  Filter by name, upstream ID or gateway alias, for example
+  `openwork models check sonnet --provider Anthropic`. It reports deprecated
+  models hidden by the desktop, pending sign-ins and incomplete inventories.
+  A listed model is not proof that an upstream request will succeed. This
+  command does not call the inference service.
 - **`models allow`** takes a model's id or enough of its name to be the only
   match. It adds access and never takes any away; `models list` shows each grant
   and `models revoke` takes one back. The provider and its key are set up in
   OpenWork first. If no model matches, the error shows available model IDs by
-  provider and puts the full list in `details.available` in JSON.
+  provider and puts the full list in `details.available` in JSON. Deprecated
+  models produce a warning (`warnings` in JSON), including on `--dry-run`.
+  Pass `--strict` to reject them before creating any groups or grants.
 - **`limits set`** caps what each person may spend on models in a day, week or
   month. It is each person's own allowance, not a shared pot. `limits usage`
   shows what you, or a member you name, have spent. Limits need the
@@ -565,6 +573,45 @@ Notifications must be on for the organization. See the [CLI notifications guide]
 - **`notify everyone`** includes every current member of the organization, including you. It asks before sending; with no one at the terminal it stops unless you pass `--force`. One send reaches at most 500 people. Use `--dry-run` to preview a send without sending it.
 - Sending to members or everyone requires **Notify members**. Owners and super admins have it by default, and it can be given to a role in permission settings. Other people see a `From <sender name>` line.
 - You can send to members or everyone 5 times a minute and 50 times a day. Each recipient's own limits and once-a-day duplicate check still apply. The command reports how many received it and how many were skipped.
+
+## Named model profiles
+
+With Gateway model profiles enabled, save this as `profile.json`. Replace
+`OpenAI` with the name of your configured provider.
+
+```json
+{
+  "name": "Astra Fast",
+  "provider": "OpenAI",
+  "model": "gpt-6.3-astra",
+  "options": { "service_tier": "priority", "reasoning": { "effort": "high" } }
+}
+```
+
+```bash
+openwork models profiles create --file profile.json --dry-run
+openwork models profiles create --file profile.json
+openwork models profiles list --provider "OpenAI"
+openwork models allow --model-profile "Astra Fast" --members member@example.com
+```
+
+Creation grants nobody access. After the grant, the member can run
+`openwork models check "Astra Fast"` to see their alias. Choose
+`--credential-set` if several are active.
+`--model-profile` takes an exact name or ID; `--profile` still selects your CLI sign-in.
+`models allow <model>` only grants the ordinary model. Use the assigned alias
+from the picker or `models check --json` to select a profile.
+
+`models profiles update --file profile.json` replaces the options for this
+provider and name. Repeating an identical write is a no-op. Use a new name for
+a different base model or access program. To remove a profile, revoke its grants
+with `models revoke <grant-id>` and run `models profiles delete <id-or-name>`.
+
+`config pull --areas ai-gateway.providers --out gateway.json` exports
+`modelProfiles` and separate `access[].modelProfile` references. Review changes
+with `config diff gateway.json`. To keep an existing destination key on an
+update, set `keep: true` on its credential placeholder. A new destination
+needs its own credential. See the [profile guide](../../docs/features/gateway-model-profiles/README.md).
 
 ## Configuration as a file
 

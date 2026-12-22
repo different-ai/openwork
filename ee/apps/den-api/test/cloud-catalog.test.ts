@@ -60,6 +60,18 @@ const unknownMetadata = {
   variants: [],
 }
 
+test("profile aliases are selectable but never substitute for an unavailable cloud default", async () => {
+  const missing = fixtureModel("Missing")
+  const profile = { ...fixtureModel("A profile", createDenTypeId("gatewayModelGroup")), modelProfile: true as const }
+  const ordinary = fixtureModel("Base", createDenTypeId("gatewayModelGroup"))
+  const both = provider("openai", "@ai-sdk/openai", [profile, ordinary])
+  const fallback = await fixture(missing.id, [both]).catalog(actor)
+  assert.equal(fallback.modelId, ordinary.id)
+  assert.equal(fallback.models.length, 2)
+  assert.equal((await fixture(profile.id, [both]).catalog(actor)).modelId, profile.id)
+  await assert.rejects(fixture(missing.id, [{ ...both, models: [profile] }]).catalog(actor), /no_models_available/)
+})
+
 test("local model fixtures mark model facts unknown without reading gateway state", async () => {
   const { reads, configReads, catalog } = fixture(" local-test ", [])
   assert.deepEqual(await catalog(actor), {

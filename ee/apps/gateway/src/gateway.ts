@@ -12,10 +12,11 @@ import { validateInferenceUrl, createGcpServiceAccountTokenMinter, createAwsSsoR
 import { BEDROCK_MANTLE_DEFAULT_API_PATH, classifyLiteLlmAuthError, parseGatewayModelAlias, isLiteLlmProviderId, liteLlmEntraScope, liteLlmKeySource, liteLlmOidcSettings, liteLlmSpendTrackingEnabled, isTrueFoundryProviderId, trueFoundryTracksUsageCosts, trueFoundryBudgetAuthority, type LiteLlmAuthErrorReason, type LiteLlmKeySource } from "@openwork-ee/gateway-catalog"
 import { isGatewayCustomProviderId } from "@openwork/types/den/gateway-custom-providers"
 import { fixedModelPricing, readModelPrice, trueFoundryRequestPricing, type PricingCatalog } from "./pricing.js"
-import { GATEWAY_REQUEST_MODEL_HEADER, GATEWAY_GRANT_HEADER, type GatewayRequestOutcome, type GatewayRequestProtocol } from "@openwork/types/den/gateway"
+import { GATEWAY_REQUEST_MODEL_HEADER, GATEWAY_GRANT_HEADER, gatewayModelProfileError, gatewayModelProfileSchema, type GatewayRequestOutcome, type GatewayRequestProtocol } from "@openwork/types/den/gateway"
 import { HEADLESS_SESSION_HEADER, parseHeadlessSessionHeader } from "@openwork/types/den/workbot-usage"
 import type { Context, Hono } from "hono"
 import { sanitizeIncomingHeaders } from "./inference-reporting.js"
+import { authorizeModelProgram, MODEL_PROGRAM_PROOF } from "./model-program.js"
 import type { InferenceReporter } from "./inference-reporting.js"
 import type { GatewayContext } from "./middleware/gateway-auth.js"
 import type { InferenceAuthVariables } from "./middleware/inference-auth.js"
@@ -78,6 +79,8 @@ const loadTrueFoundryEnforcementFromPrimary: LoadTrueFoundryEnforcement = async 
 export type ContentEncodingConsistentFetch = typeof fetch
 
 export type GatewayDependencies = {
+  modelProgramGrants: ReadonlySet<string>
+  modelProgramPublicKey?: string
   bedrockGuardrailsEnabled: (organizationId: string) => Promise<boolean>
   vertexAiScopeEnabled: (organizationId: string) => Promise<boolean>
   checkUsage: CheckGatewayUsage
@@ -446,6 +449,9 @@ async function prepareRequest(request: Request, upstream: ResolvedUpstream, prov
     return invalid(415, "unsupported_media_type", "Model invocation bodies must be JSON objects; multipart and file uploads are not supported.")
   }
   if (hasClientBedrockGuardrail(request.headers, json)) return invalid(400, "unsupported_gateway_resource", "Your organization's guardrail is managed by your administrator. Remove guardrail settings from the client request.")
+  if (upstream.family === "openai" && (Object.hasOwn(json, "access_programs") || url.searchParams.has("access_programs"))) {
+    return invalid(403, "managed_access_program", "Select an authorized model profile to use a provider access program.")
+  }
   if (typeof json.model === "string" && json.model.length > 0 && json.model.length <= 255) requestedModel = json.model
   stream = json.stream === true || stream
   const unsupported = unsupportedGatewayPayload(json, upstream.family, providerId)
@@ -502,7 +508,8 @@ function rewriteSelectedModel(prepared: PreparedRequest, upstream: ResolvedUpstr
 function buildUpstreamHeaders(request: Request, family: ProtocolFamily, providerHeaders: readonly string[], openworkRequestId: string) {
   const headers = new Headers()
   request.headers.forEach((value, name) => {
-    if (name.toLowerCase() !== GATEWAY_GRANT_HEADER && name.toLowerCase() !== GATEWAY_REQUEST_MODEL_HEADER && isAllowedRequestHeader(family, name, providerHeaders)) headers.set(name, value)
+    if (name === MODEL_PROGRAM_PROOF || name === GATEWAY_GRANT_HEADER || name === GATEWAY_REQUEST_MODEL_HEADER) return
+    if (isAllowedRequestHeader(family, name, providerHeaders)) headers.set(name, value)
   })
   headers.set("x-openwork-request-id", openworkRequestId)
   return headers
@@ -880,6 +887,8 @@ function restOfPath(pathname: string, inferenceProviderId: string) {
 export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRouteDependencies) {
   const learnedOutputLimits = createLearnedOutputLimits()
   const dependencies: GatewayDependencies = {
+    modelProgramGrants: input.modelProgramGrants ?? env.modelProgramGrants,
+    modelProgramPublicKey: input.modelProgramPublicKey ?? env.modelProgramPublicKey,
     bedrockGuardrailsEnabled: input.bedrockGuardrailsEnabled ?? bedrockGuardrailsEnabled,
     vertexAiScopeEnabled: input.vertexAiScopeEnabled ?? vertexAiScopeEnabled,
     checkUsage: input.checkUsage ?? checkGatewayUsage,
@@ -1092,6 +1101,32 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
         requestPricing = fixedModelPricing(provider.provider_id, selection.upstreamModel, readModelPrice(selection.row.model?.model_config))
       }
     }
+    const profile = selection.row.group.profile
+    if (profile != null) {
+      const denyProfile = (code: string, message: string) => {
+        startRecorder({ protocol: resolved.protocol, url: resolved.url, requestedModel: prepared.requestedModel, stream: prepared.stream })
+        return reject(gatewayError(403, code, message), code, message)
+      }
+      const parsed = gatewayModelProfileSchema.safeParse(profile)
+      if (!parsed.success || !prepared.json || resolved.family !== "openai" || resolved.protocol !== "openai_responses"
+        || parsed.data.model !== selection.upstreamModel || gatewayModelProfileError(provider.provider_id, parsed.data, selection.row.model?.model_config)) {
+        return denyProfile("unsupported_model_profile", "This model profile requires a supported OpenAI Responses request.")
+      }
+      const options = parsed.data.options
+      const program = options.access_programs?.cyber
+      if (program && !authorizeModelProgram({
+        program, organizationId: identity.organizationId, orgMembershipId: identity.orgMembershipId, selection,
+        url: prepared.url, body: prepared.body, proof: request.headers.get(MODEL_PROGRAM_PROOF),
+        publicKey: dependencies.modelProgramPublicKey, grants: dependencies.modelProgramGrants, now: dependencies.now().getTime(),
+      })) {
+        return denyProfile("model_program_not_authorized", "This access program requires an authorized project, member and verified workspace scope.")
+      }
+      const body = prepared.json
+      const reasoning = isJsonObject(body.reasoning) ? body.reasoning : {}
+      Object.assign(body, options)
+      if (options.reasoning) body.reasoning = { ...reasoning, ...options.reasoning }
+      prepared.body = JSON.stringify(body)
+    }
     rewriteSelectedModel(prepared, resolved, selection.upstreamModel)
     const outputLimitKey = selection.row.model ? `${selection.row.model.id}\u001f${selection.upstreamModel ?? ""}` : null
     const outputLimit = knownOutputLimit(modelOutputLimit(selection.row.model?.model_config), outputLimitKey ? learnedOutputLimits.get(outputLimitKey, dependencies.now().getTime()) : null)
@@ -1281,7 +1316,7 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
         return reject(gatewayError(503, "provider_configuration_changed", "The inference provider changed before dispatch. Retry the same selection."), "credential_changed", "Gateway provider changed")
       }
     }
-    const currentSelection = selectGatewayGrant(await dependencies.loadGatewayAccess(scope, consistency), prepared.requestedModel, selection.row.grant.id)
+    const currentSelection = selectGatewayGrant(await dependencies.loadGatewayAccess(scope, profile ? "primary" : consistency), prepared.requestedModel, selection.row.grant.id)
     if (currentSelection.kind !== "selected" || !sameGatewaySelection(selection, currentSelection.selection)) {
       return reject(gatewayError(403, "gateway_selection_revoked", "The selected Gateway access is no longer available."), "gateway_selection_revoked", "Gateway selection revoked")
     }

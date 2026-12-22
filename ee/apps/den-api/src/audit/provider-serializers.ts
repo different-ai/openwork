@@ -121,7 +121,7 @@ export function serializeProviderModel(row: typeof GatewayProviderModelTable.$in
   return snapshot({ id: row.id, upstreamModelId: text(row.model_id), name: text(row.name, 1020), config })
 }
 export function serializeProviderGroup(row: typeof GatewayModelGroupTable.$inferSelect, modelRowIds: string[]) {
-  return snapshot({ id: row.id, name: text(row.name, 1020), description: row.description === null ? null : multilineText(row.description, 40_000), status: row.status, providerModelIds: strings(modelRowIds) })
+  return snapshot({ id: row.id, name: text(row.name, 1020), description: row.description === null ? null : multilineText(row.description, 40_000), status: row.status, providerModelIds: strings(modelRowIds), ...(row.profile ? { profile: row.profile } : {}) })
 }
 export function serializeProviderSet(row: typeof GatewayCredentialSetTable.$inferSelect) {
   return snapshot({ id: row.id, name: text(row.name, 1020), credentialMode: row.credential_mode, status: row.status, createdByMemberId: row.created_by_org_membership_id, oauthClientId: row.oauth_client_id === null ? null : text(row.oauth_client_id, 1020), oauthClientConfigured: Boolean(row.oauth_client_id && row.oauth_client_secret),

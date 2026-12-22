@@ -59,7 +59,7 @@ export async function preferenceCandidates(
     if (!gatewayPreferenceSupports(provider.summary.providerConfig, experience === "desktop")) {
       return { ...model, alias: null, reason: "gateway_protocol_unsupported" }
     }
-    const ready = provider.summary.models.find((entry) => entry.upstreamModelId === model.modelId && parseGatewayModelAlias(entry.id))
+    const ready = provider.summary.models.find((entry) => !entry.modelProfile && entry.upstreamModelId === model.modelId && parseGatewayModelAlias(entry.id))
     return ready
       ? { ...model, alias: ready.id }
       : { ...model, alias: null, reason: reason ?? "gateway_model_unavailable" }

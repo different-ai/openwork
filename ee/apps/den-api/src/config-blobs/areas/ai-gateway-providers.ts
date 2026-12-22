@@ -7,13 +7,14 @@ import { LITELLM_PROVIDER_ID, gatewayAudienceKey, isLiteLlmProviderId, isTrueFou
 import { oidcUrlAllowed } from "@openwork-ee/gateway-upstreams"
 import { createDenTypeId, denTypeIdPrefixes, normalizeDenTypeId, type DenTypeId, type DenTypeIdName } from "@openwork-ee/utils/typeid"
 import { configRefSchema, configSecretSchema, type ConfigApplyStep, type ConfigFieldChange, type ConfigSpec } from "@openwork/types/den/config-blobs"
-import { GATEWAY_PROVIDER_CREDENTIAL_KINDS, GATEWAY_PROVIDER_CREDENTIAL_MODES, GATEWAY_PROVIDER_STATUSES, gatewayAwsSsoSettingsSchema, type GatewayAccessGrantWrite, type GatewayCredentialSetPatch, type GatewayModelGroupPatch } from "@openwork/types/den/gateway"
+import { GATEWAY_PROVIDER_CREDENTIAL_KINDS, GATEWAY_PROVIDER_CREDENTIAL_MODES, GATEWAY_PROVIDER_STATUSES, gatewayAwsSsoSettingsSchema, gatewayModelProfileError, gatewayModelProfileSchema, type GatewayAccessGrantWrite, type GatewayCredentialSetPatch, type GatewayModelGroupPatch } from "@openwork/types/den/gateway"
 import { microsoftApiScopeError, microsoftTenantIdSchema, oidcApiScopeError, oidcIssuerSchema } from "@openwork/types/den/inference"
 import { GATEWAY_CUSTOM_PROVIDER_ID, gatewayCustomModelSchema, gatewayCustomDiscoverySourceSchema, isGatewayCustomProviderId, type GatewayCustomProviderSettings } from "@openwork/types/den/gateway-custom-providers"
 import { z } from "zod"
 import { recheckAuditEntitlement } from "../../audit/capture.js"
 import { loadProviderAudit, providerAuditMutation, providerRequestAuditContext, recordProviderAttempt } from "../../audit/provider.js"
 import { env } from "../../env.js"
+import { organizationFeatureEnabled } from "../../features.js"
 import { gatewayManagementUnavailable } from "../../gateway-deployment.js"
 import { customCatalogUrl } from "../../llm/custom-provider-discovery.js"
 import { checkCustomBaseUrl, customCatalogProvider, customProviderConfig, readCustomProviderSettings, sameCustomOrigin } from "../../llm/gateway-custom-provider.js"
@@ -47,10 +48,11 @@ const resolvedSecretSchema = z.discriminatedUnion("decision", [
 ])
 
 function providerSpecSchema<Ref extends z.ZodType, Secret extends z.ZodType>(ref: Ref, secret: Secret) {
+  const target = { id: idSchema, credentialSet: idSchema, modelGroup: idSchema.optional(), modelProfile: idSchema.optional() }
   const access = z.discriminatedUnion("audience", [
-    z.object({ id: idSchema, modelGroup: idSchema, credentialSet: idSchema, audience: z.literal("organization") }).strict(),
-    z.object({ id: idSchema, modelGroup: idSchema, credentialSet: idSchema, audience: z.literal("team"), team: ref }).strict(),
-    z.object({ id: idSchema, modelGroup: idSchema, credentialSet: idSchema, audience: z.literal("member"), member: ref }).strict(),
+    z.object({ ...target, audience: z.literal("organization") }).strict(),
+    z.object({ ...target, audience: z.literal("team"), team: ref }).strict(),
+    z.object({ ...target, audience: z.literal("member"), member: ref }).strict(),
   ])
   return z.object({
     providerId: nameSchema,
@@ -62,6 +64,7 @@ function providerSpecSchema<Ref extends z.ZodType, Secret extends z.ZodType>(ref
     pinnedModelIds: z.array(modelIdSchema).max(500),
     models: z.array(z.object({ id: idSchema, modelId: modelIdSchema, name: z.string().max(255) }).strict()).max(5000),
     modelGroups: z.array(z.object({ id: idSchema, name: nameSchema, description: z.string().max(10000).nullable(), status: statusSchema, models: z.array(modelIdSchema).max(500) }).strict()).max(500),
+    modelProfiles: z.array(gatewayModelProfileSchema.extend({ id: idSchema, name: nameSchema, status: statusSchema, description: z.string().max(10000).nullable().optional() })).max(500).optional(),
     credentialSets: z.array(z.object({
       id: idSchema,
       name: nameSchema,
@@ -75,7 +78,31 @@ function providerSpecSchema<Ref extends z.ZodType, Secret extends z.ZodType>(ref
       awsSso: gatewayAwsSsoSettingsSchema.nullable(),
     }).strict()).max(500),
     access: z.array(access).max(5000),
-  }).strict()
+  }).strict().superRefine((spec, ctx) => {
+    const profiles = spec.modelProfiles ?? []
+    const profilesById = new Map(profiles.map((profile) => [profile.id, profile]))
+    const setsById = new Map(spec.credentialSets.map((set) => [set.id, set]))
+    const ids = new Set(spec.modelGroups.map((group) => group.id))
+    const names = new Set(spec.modelGroups.map((group) => group.name.toLowerCase()))
+    for (const [index, profile] of profiles.entries()) {
+      const error = gatewayModelProfileError(spec.providerId, profile)
+      if (error || ids.has(profile.id) || names.has(profile.name.toLowerCase()) || (spec.modelIds.length && !spec.modelIds.includes(profile.model))) {
+        ctx.addIssue({ code: "custom", path: ["modelProfiles", index], message: error ?? "Choose a unique profile id and name and a configured base model." })
+      }
+      ids.add(profile.id)
+      names.add(profile.name.toLowerCase())
+    }
+    for (const [index, grant] of spec.access.entries()) {
+      const profile = grant.modelProfile && profilesById.get(grant.modelProfile)
+      const set = setsById.get(grant.credentialSet)
+      const validTarget = grant.modelProfile
+        ? profile && set && !grant.modelGroup && (!profile.options.access_programs || (grant.audience === "member" && set.credentialMode === "org"))
+        : grant.modelGroup && ids.has(grant.modelGroup) && !profilesById.has(grant.modelGroup)
+      if (!validTarget) {
+        ctx.addIssue({ code: "custom", path: ["access", index], message: "Reference a credential set and exactly one model group or profile. Restricted profiles require a member grant and an organization credential set." })
+      }
+    }
+  })
 }
 
 const exportSpecSchema = providerSpecSchema(configRefSchema, configSecretSchema)
@@ -125,6 +152,11 @@ async function readProviders(ctx: ConfigAreaContext, ids: readonly string[] | nu
   const modelById = new Map(models.map((model) => [model.id, model]))
 
   return providers.map((provider): ConfigItem => {
+    const ownGroups = groups.filter((group) => group.gateway_provider_id === provider.id)
+    const modelProfiles = ownGroups.flatMap((group) => group.profile ? [{
+      id: group.id, name: group.name, status: group.status, ...group.profile, ...(group.description !== null ? { description: group.description } : {}),
+    }] : [])
+    const profileIds = new Set(modelProfiles.map((profile) => profile.id))
     const ownModels = models.filter((model) => model.gateway_provider_id === provider.id)
     const ownSets = sets.filter((set) => set.gateway_provider_id === provider.id)
     const custom = isGatewayCustomProviderId(provider.provider_id) ? readCustomProviderSettings(provider.settings) : null
@@ -138,7 +170,8 @@ async function readProviders(ctx: ConfigAreaContext, ids: readonly string[] | nu
       modelIds: [...provider.model_ids],
       pinnedModelIds: [...(provider.pinned_model_ids ?? [])],
       models: ownModels.map((model) => ({ id: model.id, modelId: model.model_id, name: model.name })),
-      modelGroups: groups.filter((group) => group.gateway_provider_id === provider.id).map((group) => ({
+      ...(modelProfiles.length ? { modelProfiles } : {}),
+      modelGroups: ownGroups.filter((group) => !group.profile).map((group) => ({
         id: group.id, name: group.name, description: group.description, status: group.status,
         models: links.filter((link) => link.model_group_id === group.id).flatMap((link) => modelById.get(link.gateway_provider_model_id)?.model_id ?? []),
       })),
@@ -155,7 +188,8 @@ async function readProviders(ctx: ConfigAreaContext, ids: readonly string[] | nu
         }
       }),
       access: grants.filter((grant) => grant.gateway_provider_id === provider.id).flatMap((grant): ExportSpec["access"] => {
-        const base = { id: grant.id, modelGroup: grant.model_group_id, credentialSet: grant.credential_set_id }
+        const target = profileIds.has(grant.model_group_id) ? { modelProfile: grant.model_group_id } : { modelGroup: grant.model_group_id }
+        const base = { id: grant.id, ...target, credentialSet: grant.credential_set_id }
         if (grant.org_membership_id) {
           const email = emails.get(grant.org_membership_id)
           const name = people.find((entry) => entry.id === grant.org_membership_id)?.name
@@ -342,9 +376,18 @@ function elementTouched(scope: MatrixScope, array: string, label: string): boole
   return scope.touched === null || touches(scope.touched, `${array}[id=${label}]`)
 }
 
-async function applyMatrix(tx: GatewayTx, provider: GatewayProvider, spec: ResolvedSpec, trusted: ModelsDevProvider | null, actor: Actor, warnings: string[], scope: MatrixScope, steps: TxSteps) {
+async function applyMatrix(tx: GatewayTx, provider: GatewayProvider, source: ResolvedSpec, trusted: ModelsDevProvider | null, actor: Actor, warnings: string[], scope: MatrixScope, steps: TxSteps) {
   const revoked: Awaited<ReturnType<typeof removeGatewayCredentialSet>> = []
   if (!scope.groups && !scope.sets && !scope.access) return revoked
+  const spec = {
+    ...source,
+    modelGroups: [
+      ...source.modelGroups.map((group) => ({ ...group, profile: undefined })),
+      ...(source.modelProfiles ?? []).map(({ model, options, ...entry }) => ({
+        ...entry, description: entry.description ?? null, models: [model], profile: { model, options },
+      })),
+    ],
+  }
   const existingGroups = await tx.select().from(GatewayModelGroupTable).where(eq(GatewayModelGroupTable.gateway_provider_id, provider.id))
   const existingSets = await tx.select().from(GatewayCredentialSetTable).where(eq(GatewayCredentialSetTable.gateway_provider_id, provider.id))
   const existingGrants = await tx.select().from(GatewayProviderAccessTable).where(eq(GatewayProviderAccessTable.gateway_provider_id, provider.id))
@@ -359,6 +402,7 @@ async function applyMatrix(tx: GatewayTx, provider: GatewayProvider, spec: Resol
     const byId = existingGroups.find((row) => row.id === group.id && !claimedGroups.has(row.id))
     const match = byId
       ?? existingGroups.find((row) => row.name === group.name && !claimedGroups.has(row.id) && !spec.modelGroups.some((other) => other.id === row.id))
+    if (match && Boolean(match.profile) !== Boolean(group.profile)) throw failure(`"${group.name}" cannot switch between a model group and a profile. Choose a new name and id.`, "modelGroups")
     if (match) claimedGroups.add(match.id)
     const reusable = typedId("gatewayModelGroup", group.id)
     groupIds.set(group.id, match ? { id: match.id, existing: true, byId: Boolean(byId) } : { id: reusable && free.groups.has(reusable) ? reusable : createDenTypeId("gatewayModelGroup"), existing: false, byId: false })
@@ -379,14 +423,16 @@ async function applyMatrix(tx: GatewayTx, provider: GatewayProvider, spec: Resol
   const grantDetail = (groupId: string, setId: string, audience: string) => `${groupName(groupId)} / ${setName(setId)} / ${audience}`
 
   const desiredGrants = scope.access ? spec.access.map((grant) => {
-    const group = groupIds.get(grant.modelGroup)
+    const group = groupIds.get(grant.modelProfile ?? grant.modelGroup ?? "")
     const set = setIds.get(grant.credentialSet)
     if (!group || !set) throw failure(`an access grant of "${provider.name}" names a model group or credential set that is not in the provider.`, "access")
     const audience: GatewayAccessGrantWrite["audience"] = grant.audience === "team" ? { type: "team", teamId: normalizeDenTypeId("team", grant.team.id) }
       : grant.audience === "member" ? { type: "member", memberId: normalizeDenTypeId("member", grant.member.id) }
       : { type: "organization" }
     const label = grant.audience === "team" ? `team ${grant.team.name ?? grant.team.id}` : grant.audience === "member" ? grant.member.$ref.replace(/^people\//, "") : "everyone"
-    return { sourceId: grant.id, write: { modelGroupId: group.id, credentialSetId: set.id, audience }, key: `${group.id}|${set.id}|${gatewayAudienceKey(audience)}`, label }
+    const write: GatewayAccessGrantWrite = { modelGroupId: group.id, credentialSetId: set.id, audience }
+    if (grant.modelProfile) write.profile = true
+    return { sourceId: grant.id, write, key: `${group.id}|${set.id}|${gatewayAudienceKey(audience)}`, label }
   }) : []
   const keptGrants = new Set<string>()
   if (scope.access) {
@@ -403,16 +449,19 @@ async function applyMatrix(tx: GatewayTx, provider: GatewayProvider, spec: Resol
     for (const group of spec.modelGroups) {
       const target = groupIds.get(group.id)
       if (!target) continue
-      if (target.byId && !elementTouched(scope, "modelGroups", groupLabels.get(group.id) ?? group.id)) continue
+      const collection = group.profile ? "modelProfiles" : "modelGroups"
+      if (target.byId && !elementTouched(scope, collection, groupLabels.get(group.id) ?? group.id)) continue
       const modelIds = [...new Set(group.models)].filter((id) => configured.some((model) => model.model_id === id))
+      if (group.profile && modelIds.length !== 1) throw failure(`Profile "${group.name}" requires a base model that is unavailable on this server.`, "modelProfiles")
       if (modelIds.length !== new Set(group.models).size) warnings.push(`Model group "${group.name}": ${new Set(group.models).size - modelIds.length} model(s) are not configured on this server and were left out.`)
       if (!target.existing) {
-        await txStep(steps, { action: "create", target: `modelGroups[${group.name}]` }, () => writeGatewayGroup(tx, provider, { name: group.name, description: group.description, status: group.status, modelIds }, undefined, { createId: target.id }))
+        await txStep(steps, { action: "create", target: `${collection}[${group.name}]` }, () => writeGatewayGroup(tx, provider, { name: group.name, description: group.description, status: group.status, modelIds, profile: group.profile }, undefined, { createId: target.id }))
         continue
       }
       const row = existingGroups.find((entry) => entry.id === target.id)
       const linked = new Set(links.filter((link) => link.model_group_id === target.id).flatMap((link) => configured.find((model) => model.id === link.gateway_provider_model_id)?.model_id ?? []))
       const input: GatewayModelGroupPatch = {
+        ...(group.profile && !isDeepStrictEqual(group.profile, row?.profile) ? { profile: group.profile } : {}),
         ...(row?.name !== group.name ? { name: group.name } : {}),
         ...(row?.description !== group.description ? { description: group.description } : {}),
         ...(row?.status !== group.status ? { status: group.status } : {}),
@@ -420,10 +469,11 @@ async function applyMatrix(tx: GatewayTx, provider: GatewayProvider, spec: Resol
       }
       const fields = Object.keys(input)
       if (fields.length === 0) continue
-      await txStep(steps, { action: "update", target: `modelGroups[${group.name}]`, detail: fields.join(", ") }, () => writeGatewayGroup(tx, provider, input, target.id))
+      await txStep(steps, { action: "update", target: `${collection}[${group.name}]`, detail: fields.join(", ") }, () => writeGatewayGroup(tx, provider, input, target.id))
     }
     for (const row of existingGroups) {
-      if (!claimedGroups.has(row.id)) await txStep(steps, { action: "delete", target: `modelGroups[${row.name}]` }, () => removeGatewayModelGroup(tx, provider, row.id))
+      const collection = row.profile ? "modelProfiles" : "modelGroups"
+      if (!claimedGroups.has(row.id) && (!scope.touched || touches(scope.touched, collection))) await txStep(steps, { action: "delete", target: `${collection}[${row.name}]` }, () => removeGatewayModelGroup(tx, provider, row.id))
     }
   }
 
@@ -702,7 +752,7 @@ async function updateProvider(ctx: ConfigAreaContext, log: ConfigStepLog, op: Ex
   const settingsChanged = touches(touched, "settings")
   const modelsChanged = touches(touched, "modelIds", "models", "custom")
   const providerFieldsChanged = nameChanged || statusChanged || settingsChanged || modelsChanged
-  const scope: MatrixScope = { groups: touches(touched, "modelGroups"), sets: touches(touched, "credentialSets"), access: touches(touched, "access"), touched }
+  const scope: MatrixScope = { groups: touches(touched, "modelGroups", "modelProfiles"), sets: touches(touched, "credentialSets"), access: touches(touched, "access"), touched }
   const [before] = await ctx.db.select().from(GatewayProviderTable).where(and(eq(GatewayProviderTable.id, id), eq(GatewayProviderTable.organization_id, actor.organizationId)))
   if (!before) throw new GatewayWriteError(404, "inference_provider_not_found")
   if (before.provider_id !== spec.providerId) throw failure(`"${item.name}" can't change from provider "${before.provider_id}" to "${spec.providerId}". Create a separate provider instead.`, "providerId")
@@ -831,6 +881,7 @@ export function childLabels(rows: unknown): Map<string, string> {
 
 function comparableSpec(spec: Record<string, unknown>): Record<string, unknown> {
   const groups = childLabels(spec.modelGroups)
+  const profiles = childLabels(spec.modelProfiles)
   const sets = childLabels(spec.credentialSets)
   const relabel = (rows: unknown, labels: Map<string, string>) => Array.isArray(rows)
     ? rows.map((row) => (isPlainRecord(row) && typeof row.id === "string" ? { ...row, id: labels.get(row.id) ?? row.id } : row))
@@ -838,6 +889,8 @@ function comparableSpec(spec: Record<string, unknown>): Record<string, unknown> 
   const out: Record<string, unknown> = { ...spec }
   if (Array.isArray(spec.models)) out.models = spec.models.map((model) => (isPlainRecord(model) ? Object.fromEntries(Object.entries(model).filter(([key]) => key !== "id")) : model))
   if (spec.modelGroups !== undefined) out.modelGroups = relabel(spec.modelGroups, groups)
+  if (Array.isArray(spec.modelProfiles) && spec.modelProfiles.length) out.modelProfiles = relabel(spec.modelProfiles, profiles)
+  else delete out.modelProfiles
   if (spec.credentialSets !== undefined) out.credentialSets = relabel(spec.credentialSets, sets)
   if (Array.isArray(spec.access)) {
     out.access = spec.access.map((grant) => {
@@ -846,6 +899,7 @@ function comparableSpec(spec: Record<string, unknown>): Record<string, unknown> 
       return {
         ...rest,
         ...(typeof grant.modelGroup === "string" ? { modelGroup: groups.get(grant.modelGroup) ?? grant.modelGroup } : {}),
+        ...(typeof grant.modelProfile === "string" ? { modelProfile: profiles.get(grant.modelProfile) ?? grant.modelProfile } : {}),
         ...(typeof grant.credentialSet === "string" ? { credentialSet: sets.get(grant.credentialSet) ?? grant.credentialSet } : {}),
       }
     })
@@ -913,7 +967,13 @@ export const aiGatewayProvidersArea = defineConfigArea({
   transactional: false,
   externalEffects: true,
   irreversible,
-  async preflight(_ctx, op, info) {
+  async preflight(ctx, op, info) {
+    if (op.kind === "update" && op.item.spec.modelProfiles === undefined && Array.isArray(op.previous.spec.modelProfiles) && op.previous.spec.modelProfiles.length) {
+      return { block: "This provider has model profiles. Include them and their grants, or explicitly set modelProfiles to [] to remove them." }
+    }
+    if (op.kind !== "delete" && Array.isArray(op.item.spec.modelProfiles) && op.item.spec.modelProfiles.length) {
+      if (!await organizationFeatureEnabled(ctx.organizationId, "gatewayModelProfiles")) return { block: "Enable model profiles on the destination before importing them." }
+    }
     if (op.kind !== "update" || typeof op.item.spec.providerId !== "string" || !isGatewayCustomProviderId(op.item.spec.providerId)) return null
     const before = upstreamBaseUrlOf(op.previous.spec)
     const after = upstreamBaseUrlOf(op.item.spec)

@@ -141,16 +141,15 @@ export function createCloudChatCatalog({ configuredModelId, gatewayModels, gatew
       if (!rows.length) throw new CloudChatCatalogError("no_models_available")
       const configs = await gatewayModelConfigs(scope, [...new Set(rows.map(({ alias }) => alias.gatewayProviderModelId))])
       const available = rows.flatMap(({ model, alias }) => {
-        const projected = projectCatalogModel(model, configs.get(alias.gatewayProviderModelId))
-        return projected ? [{ model: projected, alias }] : []
+        const projected = projectCatalogModel(model, model.profileConfig ?? configs.get(alias.gatewayProviderModelId))
+        return projected ? [{ model: projected, alias, profile: model.modelProfile }] : []
       })
-      const [first] = available
-      if (!first) throw new CloudChatCatalogError("no_models_available")
-
       const exact = available.find(({ model }) => model.id === configured)
-      const sameGroup = available.filter(({ alias }) => alias.modelGroupId === target.modelGroupId)
+      const ordinary = available.filter(({ profile }) => !profile)
+      const sameGroup = ordinary.filter(({ alias }) => alias.modelGroupId === target.modelGroupId)
       const matches = sameGroup.filter(({ alias }) => alias.gatewayProviderModelId === target.gatewayProviderModelId)
-      const selected = exact ?? (matches.length === 1 ? matches[0] : undefined) ?? sameGroup[0] ?? first
+      const selected = exact ?? (matches.length === 1 ? matches[0] : undefined) ?? sameGroup[0] ?? ordinary[0]
+      if (!selected) throw new CloudChatCatalogError("no_models_available")
       return { modelId: selected.model.id, models: available.map(({ model }) => model) }
     } catch (cause) {
       if (cause instanceof CloudChatCatalogError) throw cause

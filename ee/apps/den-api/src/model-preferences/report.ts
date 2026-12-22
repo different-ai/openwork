@@ -74,7 +74,7 @@ async function legacyChoice(member: PreferenceMember, experience: Experience): P
   if (experience !== "agent-chat" && experience !== "routine") return null
   const { cloudAgentGatewayCatalogModels } = await import("../workbot/gateway-model.js")
   const catalog = await cloudAgentGatewayCatalogModels(member)
-  const defaults = catalog.filter(entry => entry.protocol !== "google" && entry.upstreamModelId === "gpt-6-luna")
+  const defaults = catalog.filter(entry => !entry.modelProfile && entry.protocol !== "google" && entry.upstreamModelId === "gpt-6-luna")
   const choice = defaults.length === 1 ? defaults[0] : undefined
   return choice ? { providerId: choice.gatewayProviderId, modelId: choice.upstreamModelId } : null
 }

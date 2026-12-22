@@ -1,3 +1,4 @@
+import { CliError } from "./io.ts"
 import { count, field, isRecord, items, optionalText, requiredText, strings, text } from "./json.ts"
 
 export type User = { id: string; email: string; name: string | null }
@@ -269,15 +270,27 @@ export function parseSpendStatus(body: unknown): SpendStatus {
   }
 }
 
-export type ModelGroup = { id: string; name: string; modelIds: string[]; status: string }
-export type CredentialSet = { id: string; name: string; status: string; configured: boolean }
+export type ModelProfile = { model: string; options: Record<string, unknown> }
+export type ModelGroup = { id: string; name: string; modelIds: string[]; status: string; profile?: ModelProfile }
+export type CredentialSet = { id: string; name: string; status: string; configured: boolean; credentialMode: string }
 export type ModelAudience = { type: string; teamId: string | null; memberId: string | null }
 export type ModelGrant = { id: string; modelGroupId: string; credentialSetId: string; audience: ModelAudience }
-export type ModelProvider = { id: string; providerId: string; name: string; status: string; groups: ModelGroup[]; credentialSets: CredentialSet[]; grants: ModelGrant[] }
-export type CatalogModel = { id: string; name: string }
+export type ModelProvider = { id: string; providerId: string; name: string; status: string; modelIds: string[]; groups: ModelGroup[]; credentialSets: CredentialSet[]; grants: ModelGrant[] }
+export type CatalogModel = { id: string; name: string; deprecated: boolean }
+
+function deprecatedModel(model: unknown): boolean {
+  return field(field(model, "config"), "status") === "deprecated"
+}
 
 function parseModelGroup(group: unknown): ModelGroup {
-  return { id: requiredText(group, "id"), name: text(group, "name"), modelIds: strings(group, "modelIds"), status: text(group, "status") }
+  const profile = field(group, "profile")
+  const result: ModelGroup = { id: requiredText(group, "id"), name: text(group, "name"), modelIds: strings(group, "modelIds"), status: text(group, "status") }
+  if (profile != null) {
+    const options = field(profile, "options")
+    if (!isRecord(options)) throw new CliError("unexpected_response", "Invalid profile options in the provider inventory.")
+    result.profile = { model: requiredText(profile, "model"), options }
+  }
+  return result
 }
 
 function parseModelGrant(grant: unknown): ModelGrant {
@@ -296,14 +309,44 @@ export function parseModelProviders(body: unknown): ModelProvider[] {
     providerId: text(provider, "providerId"),
     name: text(provider, "name"),
     status: text(provider, "status"),
+    modelIds: strings(provider, "modelIds"),
     groups: items(provider, "modelGroups").map(parseModelGroup),
-    credentialSets: items(provider, "credentialSets").map((set) => ({ id: requiredText(set, "id"), name: text(set, "name"), status: text(set, "status"), configured: field(set, "configured") === true })),
+    credentialSets: items(provider, "credentialSets").map((set) => ({ id: requiredText(set, "id"), name: text(set, "name"), credentialMode: text(set, "credentialMode"), status: text(set, "status"), configured: field(set, "configured") === true })),
     grants: items(provider, "accessGrants").map(parseModelGrant),
   }))
 }
 
 export function parseCatalogModels(body: unknown): CatalogModel[] {
-  return items(body, "models").map((model) => ({ id: requiredText(model, "id"), name: text(model, "name") }))
+  return items(body, "models").map((model) => ({ id: requiredText(model, "id"), name: text(model, "name"), deprecated: deprecatedModel(model) }))
+}
+
+export function parseModelInventory(body: unknown) {
+  const invalid = (): never => { throw new CliError("unexpected_response", "The gateway returned an invalid model inventory.") }
+  if (!Array.isArray(field(body, "inferenceProviders"))) invalid()
+  return items(body, "inferenceProviders").map((provider) => {
+    if (!Array.isArray(field(provider, "models"))) invalid()
+    const modelRow = (model: unknown, signInRequired: boolean) => ({
+      id: optionalText(model, "upstreamModelId") ?? invalid(),
+      alias: optionalText(model, "id") ?? invalid(),
+      name: text(model, "name"),
+      group: text(model, "modelGroupName"),
+      ...(field(model, "modelProfile") === true ? { modelProfile: text(model, "name") } : {}),
+      credentialSet: text(model, "credentialSetName"),
+      deprecated: deprecatedModel(model),
+      signInRequired,
+    })
+    return {
+      id: optionalText(provider, "id") ?? invalid(),
+      providerId: text(provider, "providerId"),
+      name: text(provider, "name"),
+      complete: field(provider, "modelAssignmentsComplete") === true,
+      credentialStatus: text(provider, "credentialStatus"),
+      models: [
+        ...items(provider, "models").map((model) => modelRow(model, false)),
+        ...items(provider, "authorizationRequests").flatMap((request) => items(request, "models").map((model) => modelRow(model, true))),
+      ],
+    }
+  })
 }
 
 export function parseCreatedModelGroup(body: unknown): ModelGroup {

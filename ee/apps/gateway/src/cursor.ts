@@ -41,7 +41,7 @@ export type CursorModel = {
 export function cursorModels(rows: GatewayMemberAccessRow[], catalog: ProviderCatalog): CursorModel[] {
   const best = new Map<string, GatewayMemberAccessRow>()
   for (const row of rows) {
-    if (!row.model || row.model.gateway_provider_id !== row.provider.id) continue
+    if (row.group.profile != null || !row.model || row.model.gateway_provider_id !== row.provider.id) continue
     const current = best.get(row.model.id)
     if (!current || accessPriority(row) > accessPriority(current)
       || (accessPriority(row) === accessPriority(current) && row.grant.id.localeCompare(current.grant.id) < 0)) best.set(row.model.id, row)
