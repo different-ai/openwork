@@ -17,6 +17,7 @@ The composer, picker and worker use `@openwork/types/den/media-capabilities`. Th
 - Gemini on Vertex uses `generateContent`. Den exposes Vertex's gateway transport as `@ai-sdk/google`. Up to 23 MiB goes inline unchanged. Above that, the worker converts the entire recording into at most eight sequential excerpts: WAV up to seven minutes each or MP4 up to two minutes each. This requires the model to accept the converted format. Source limits: 512 MiB / 56 minutes for large audio and 1 GiB / 16 minutes for large video. Longer files can be queried by approved excerpt. Provider limits and the overall 180-second timeout still apply. Supported inputs depend on the catalog: WAV, MP3, FLAC, OGG, M4A, MP4, MOV and WebM.
 - OpenAI Responses audio uses MP3 or WAV. Audio up to 23 MiB and 20 minutes goes inline. Larger recordings (up to 512 MiB and 56 minutes) are converted into at most eight mono WAV excerpts with timestamp offsets.
 - GPT-6.3 Astra uses client-side `video_read` for MP4, MOV and WebM. The worker decodes requested frames and audio from a local source up to 1 GiB. It does not upload the original movie. Reads are bounded by time, frame count and a 32 MiB request budget including stateless replay.
+- GPT-Live video is a camera or screen stream inside a Live API voice session over WebRTC, not a recording. Those models get no route. The catalog check lists each one that was reviewed, so a new model that adds video still stops the check.
 
 ## Delegated reads
 
