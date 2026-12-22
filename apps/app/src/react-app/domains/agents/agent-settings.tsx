@@ -18,6 +18,7 @@ import { cn } from "@/lib/utils";
 import { searchAgentCatalog } from "./agent-catalog-search";
 import type { AgentSettingsScope } from "./agent-chat-store";
 import { AgentConnectionLogo } from "./agent-connection-logo";
+import { AgentSlackPosting } from "./agent-slack-posting";
 import { agentOwnerFirstName, agentSpendLine, formatAgentMoney, parseBudgetDollars, toolAccessSummary, toolControlState } from "./agent-permission-words";
 import { firstName } from "./agent-words";
 import type { AgentsRuntime } from "./agents-runtime";
@@ -69,7 +70,8 @@ function ToolRow({ tool, lockReason, sentMessage, onChange }: ToolRowProps) {
   );
 }
 
-function ConnectionRow({ connection, matchedTools, autoExpand, searchKey, collaboratorReason, sentTool, sentConnection, saving, memberId, onShare, onConnectionChange, onChange }: {
+function ConnectionRow({ posting, connection, matchedTools, autoExpand, searchKey, collaboratorReason, sentTool, sentConnection, saving, memberId, onShare, onConnectionChange, onChange }: {
+  posting?: React.ReactNode;
   connection: PersonalAgentConnectionTools;
   matchedTools: PersonalAgentTool[] | null;
   autoExpand: boolean;
@@ -175,6 +177,7 @@ function ConnectionRow({ connection, matchedTools, autoExpand, searchKey, collab
               </div>
             );
           })}
+          {visibleTools.some((tool) => tool.name === "slack_send_as_bot" && tool.access !== "block") && posting}
           {hiddenToolCount > 0 && (
             <Button
               type="button"
@@ -567,6 +570,16 @@ export function AgentSettings({ runtime, agent, scope: initialScope = "all", onB
             <div className="divide-y divide-border/50">
               {visibleConnections.map(({ connection, matchedTools, autoExpand }) => (
                 <ConnectionRow
+                  posting={agent.role === "owner" && connection.connectionId === "openwork" && (
+                    <AgentSlackPosting
+                      key={agent.agent.id}
+                      runtime={runtime}
+                      agentId={agent.agent.id}
+                      tools={connection.tools}
+                      saving={save.isPending}
+                      onChange={(toolName, access) => save.mutate({ tool: { connectionId: connection.connectionId, toolName, access, connectionOff: connection.blocked } })}
+                    />
+                  )}
                   key={connection.connectionId}
                   connection={connection}
                   matchedTools={matchedTools}
