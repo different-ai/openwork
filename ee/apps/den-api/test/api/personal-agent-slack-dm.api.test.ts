@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { after, test } from "node:test"
-import { automationRunReceiptSchema } from "@openwork/types/automations"
+import { automationDetailSchema, automationRunReceiptSchema } from "@openwork/types/automations"
 import { personalAgentDetailSchema, personalAgentRequestListSchema, personalAgentRunResponseSchema, personalAgentToolCatalogSchema } from "@openwork/types/den/personal-agents"
 import { bootDen, field, list, startFakeHttpServer, summary, text } from "./harness.js"
 import { gatewayFixtureEnv, grantGatewayModels, stubPublicModelCatalog } from "./gateway-fixture.js"
@@ -40,12 +40,29 @@ assert.equal(routine.status, 201, summary(routine))
 const OPENWORK = "openwork"
 const SLACK_TOOL = "slack_send_as_bot"
 
-async function runToken() {
-  const before = turns.length
-  holdRun = true
+async function startScheduledRun() {
+  const { automationService } = await import("../../src/automations/service.js")
+  const { db } = await import("../../src/db.js")
+  const { AutomationTable } = await import("@openwork-ee/den-db/schema")
+  const { eq } = await import("@openwork-ee/den-db/drizzle")
+  const { normalizeDenTypeId } = await import("@openwork-ee/utils/typeid")
+  const id = normalizeDenTypeId("automation", automationDetailSchema.parse(routine.body).automation.id)
+  await db.update(AutomationTable).set({ next_due_at: new Date(Date.now() - 1_000) }).where(eq(AutomationTable.id, id))
+  const [runId] = await automationService.tick({ batchSize: 1 })
+  assert.ok(runId)
+  return runId
+}
+
+async function startManualRun() {
   const started = await asDana("POST", `${path}/run`, {})
   assert.equal(started.status, 202, summary(started))
-  const receiptPath = `${path}/runs/${personalAgentRunResponseSchema.parse(started.body).run.id}`
+  return personalAgentRunResponseSchema.parse(started.body).run.id
+}
+
+async function runToken(start = startManualRun) {
+  const before = turns.length
+  holdRun = true
+  const receiptPath = `${path}/runs/${await start()}`
   for (let attempt = 0; attempt < 100; attempt += 1) {
     const read = await asDana("GET", receiptPath)
     const receipt = automationRunReceiptSchema.parse(read.body)
@@ -153,6 +170,7 @@ test("checking a workspace reads only and testing rechecks the owner's channel g
   const channelId = "C0FIXTURE1"
   const connectionId = createDenTypeId("externalMcpConnection")
   const sent: unknown[] = []
+  const lines: string[] = []
   t.mock.method(links, "installations", async () => [{ teamId, connectionId }])
   t.mock.method(links, "linkedSlackUser", async () => "U0FIXTURE1")
   t.mock.method(delivery, "botToken", async () => "fixture")
@@ -161,6 +179,7 @@ test("checking a workspace reads only and testing rechecks the owner's channel g
     if (method === "conversations.info") return { channel: { id: channelId, name: "updates", is_member: true } }
     if (method === "chat.postMessage") {
       sent.push(body.channel)
+      lines.push(String(body.text).split("\n")[0])
       return { channel: channelId, ts: "123.0001" }
     }
     return {}
@@ -184,4 +203,22 @@ test("checking a workspace reads only and testing rechecks the owner's channel g
   await rule("block")
   assert.equal((await post()).status, 403)
   assert.deepEqual(sent, [channelId])
+  assert.deepEqual(lines, ["Release watcher · Manual test · Requested by <@U0FIXTURE1>"])
+
+  await rule("allow")
+  for (const [start, label] of [
+    [startManualRun, "Manual · Requested by"],
+    [startScheduledRun, "Scheduled · On behalf of"],
+  ] as const) {
+    const { token, finish } = await runToken(start)
+    try {
+      const response = await send(token, { target: "channel", channelId, text: `Update ${lines.length}` })
+      assert.equal(field(response.body, "sent"), true, response.raw)
+      assert.equal(lines.at(-1), `Release watcher · ${label} <@U0FIXTURE1>`)
+    } finally {
+      await finish()
+    }
+  }
+  assert.deepEqual(sent, [channelId, channelId, channelId])
+  await rule("block")
 })

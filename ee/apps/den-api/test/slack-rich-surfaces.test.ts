@@ -297,12 +297,12 @@ test("a channel post keeps the attribution line first and a DM posts the questio
   })()) ?? []
   const slack = fakeSlack()
   const deps = { botToken: async () => "xoxb-test", slack: () => slack.slack, memberCanReadChannel: async () => true }
-  const posted = await postWorkbotChannelMessage(member, { channelId: "C0123ABCD", text: "Handoff for this week.", rich }, deps)
+  const posted = await postWorkbotChannelMessage(member, { channelId: "C0123ABCD", text: "Handoff for this week.", rich, attribution: { agentName: "Sales Coach", trigger: "scheduled" } }, deps)
   assert.equal(posted.ok, true)
   const [content, choice] = posts(slack)
   assert.deepEqual(typesOf(content), ["section", "section", "section"])
-  assert.equal(blocksOf(content)[0]?.text?.text, "<@U0MEMBER>'s agent")
-  assert.match(String(content?.text), /^<@U0MEMBER>'s agent\nHandoff for this week\./)
+  assert.equal(blocksOf(content)[0]?.text?.text, "Sales Coach · Scheduled · On behalf of <@U0MEMBER>")
+  assert.match(String(content?.text), /^Sales Coach · Scheduled · On behalf of <@U0MEMBER>\nHandoff for this week\./)
   assert.deepEqual(typesOf(choice), ["actions"])
   assert.equal(blocksOf(content).length <= 50, true)
 
@@ -605,4 +605,33 @@ test("failed text continuation retains the lead receipt and does not resend it",
   })
   assert.partialDeepStrictEqual(response, { ok: true, messageTs: "2.1", partial: true })
   assert.equal(posts, 2)
+})
+
+test("plain channel posts name the linked requester and trusted trigger without introducing mentions", async () => {
+  for (const [trigger, label] of [
+    ["manual", "Manual · Requested by"],
+    ["scheduled", "Scheduled · On behalf of"],
+    ["event", "Event-triggered · On behalf of"],
+    ["recovery", "Recovery · On behalf of"],
+    ["test", "Manual test · Requested by"],
+  ] as const) {
+    const slack = fakeSlack()
+    const deps = { botToken: async () => "fixture", slack: () => slack.slack, memberCanReadChannel: async () => true }
+    await postWorkbotChannelMessage(member, {
+      channelId: "C0123ABCD", text: "Weekly report", attribution: { agentName: "Sales\nCoach <@UOTHER> <!channel>", trigger },
+    }, deps)
+    assert.equal(posts(slack)[0].text, `Sales Coach &lt;@UOTHER&gt; &lt;!channel&gt; · ${label} <@U0MEMBER>\nWeekly report`)
+  }
+})
+
+test("direct Workbot requests use the Slack member and reject attribution supplied in tool arguments", async () => {
+  const slack = fakeSlack()
+  const deps = { botToken: async () => "fixture", slack: () => slack.slack, memberCanReadChannel: async () => true }
+  const body = { target: "channel", channelId: "C0123ABCD", text: "Hello" }
+  const sender = sendDeps({ postChannel: (actor, message) => postWorkbotChannelMessage(actor, message, deps) })
+  const forged = await call({ ...body, attribution: { agentName: "Other", trigger: "scheduled" } }, false, sender.deps)
+  assert.equal(forged.isError, true)
+  assert.equal(posts(slack).length, 0)
+  await call(body, false, sender.deps)
+  assert.equal(posts(slack)[0].text, "Workbot · Manual · Requested by <@U0MEMBER>\nHello")
 })
