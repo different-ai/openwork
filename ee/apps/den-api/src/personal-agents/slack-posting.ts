@@ -1,7 +1,5 @@
 type Rules = Readonly<Record<string, "allow" | "ask" | "block">>
 
-// Include the agent ID so that copying a tool policy cannot copy posting authority.
-// G IDs can denote group DMs. Limit grants to unambiguous channel IDs.
 export function agentSlackPostingTools(agentId: string, rules: Rules) {
   return Object.keys(rules).flatMap((name) => {
     const match = /^slack_post:([^:]+):(T[A-Z0-9]{8,}):(C[A-Z0-9]{8,})$/.exec(name)

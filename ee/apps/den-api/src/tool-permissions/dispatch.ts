@@ -100,7 +100,6 @@ async function agentToolPermissionRefusal(input: ToolPermissionDispatchInput, ex
   const wildcard = rules.find(({ kind, toolName }) => kind === "agent" && toolName === "*")?.rule
   const state = personalAgentConnectorState(context, { connections: wildcard ? { [connection.id]: wildcard } : {} }, connection.id)
   const explicitRules = rules.filter(({ kind, toolName }) => kind !== "agent" || toolName !== "*").map(({ rule }) => rule)
-  // Ask once for the specific destination, including restrictions on the underlying tool.
   if (input.parentToolName) {
     if (!rules.some((row) => row.kind === "agent" && row.toolName === tool.name && row.rule !== "block")) {
       return personalAgentPolicyRefusal("The agent no longer has permission to post to this channel.")
