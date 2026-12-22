@@ -282,11 +282,10 @@ search:read.public search:read.private search:read.mpim search:read.im search:re
 Add write scopes only if you want the AI to take action in Slack:
 
 ```text
-chat:write reactions:write channels:write groups:write im:write mpim:write canvases:read canvases:write
+chat:write files:write reactions:write channels:write groups:write im:write mpim:write canvases:read canvases:write
 ```
 
-With the **Add Slack** checklist, **Read and act** asks for every user scope Slack's MCP
-server offers:
+With the **Add Slack** checklist, **Read and act** requests the following scopes, including uploads. See [Slack’s MCP permission reference](https://docs.slack.dev/ai/slack-mcp-server/) for the current list.
 
 ```text
 canvases:read canvases:write channels:history channels:read channels:write chat:write emoji:read files:read files:write groups:history groups:read groups:write im:history im:read im:write lists:read lists:write mpim:history mpim:read mpim:write reactions:read reactions:write search:read.files search:read.im search:read.mpim search:read.private search:read.public search:read.users users:read users:read.email
@@ -301,6 +300,7 @@ asks for.
 | Search public and private messages/channels | `search:read.public`, `search:read.private`, `search:read.mpim`, `search:read.im` |
 | Search files | `search:read.files` |
 | Read files | `files:read` |
+| Upload files | `files:write` |
 | Search emoji | `emoji:read` |
 | Search users | `search:read.users` |
 | Send messages | `chat:write` |
@@ -310,6 +310,17 @@ asks for.
 | Read and write canvases | `canvases:read`, `canvases:write` |
 | Read user profiles and email | `users:read`, `users:read.email` |
 | List channel members | `channels:read`, `groups:read`, `mpim:read` |
+
+#### Upgrade Slack file uploads
+
+If Slack can send text but a local attachment fails with `files:write`, ask your OpenWork administrator to check the existing connection before you sign in again. File search and read access alone cannot upload a file.
+
+1. **Slack app administrator** — In the same app used for individual sign-in, open **OAuth & Permissions** and check **User Token Scopes** for `files:write`. Add it if your organization allows uploads. If a provider manages the app, ask the provider to check this permission.
+2. **OpenWork administrator** — Open the Slack connection’s settings. In **Requested OAuth scopes**, keep the existing permissions and include `files:write`. If the field is empty, review the permissions your team already uses before entering an explicit list. **Request only these scopes** excludes additional scopes requested at sign-in. Use it only with the complete approved list. Entering just `files:write` in that mode would drop other permissions on the next sign-in. Keep the workspace and sharing settings unchanged.
+3. **Member** — Once both checks are complete, open **Your Connections** and select Slack. Choose **Reconnect** if prompted. If the account still shows as connected and has no reconnect action, disconnect your own account and connect it again when you can pause work that uses it. Review the permissions and authorize the same Slack workspace and account.
+4. **Verify** — From OpenWork Desktop, ask to attach one harmless file to a private test conversation. Check the destination before approving, then open Slack and confirm the file arrived once. If delivery is uncertain, look for the attachment before retrying.
+
+If Slack still reports a missing scope, give your administrator the workspace, connection name and error. Ask them to compare the app’s allowed user scopes and the connection’s requested scopes with the permissions actually granted at sign-in. Never share access tokens. Repeating sign-in cannot add a permission the app never requests.
 
 ### Troubleshooting Slack
 
