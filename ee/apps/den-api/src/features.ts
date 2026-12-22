@@ -156,7 +156,6 @@ export async function updateMemberFeatureOverrides(input: Parameters<typeof setM
   }
 }
 
-/** Preserve the published 404 response on installations without these Cloud services. */
 export function requireCloudDeployment(feature: "adminComputerSetup" | "computerGrants" | "toolActivityHistory", message?: string): MiddlewareHandler<{ Variables: Partial<OrganizationContextVariables> }> {
   return async (c, next) => {
     if (!c.get("organizationContext")) return c.json({ error: "organization_not_found" }, 404)
