@@ -520,8 +520,8 @@ function Toggle({
       disabled={busy}
       onClick={() => onChange(!checked)}
       className={`relative inline-flex h-6 w-[42px] shrink-0 items-center rounded-full transition-colors ${
-        checked ? "bg-[#0f172a]" : "bg-gray-200"
-      } ${busy ? "opacity-60" : ""} focus:outline-hidden focus:ring-2 focus:ring-[#0f172a]/20 focus:ring-offset-2`}
+        checked ? "bg-[var(--den-ink)]" : "bg-gray-200"
+      } ${busy ? "opacity-60" : ""} focus:outline-hidden focus:ring-2 focus:ring-[var(--den-ink)]/20 focus:ring-offset-2`}
     >
       <span
         className={`inline-block h-5 w-5 transform rounded-full bg-white shadow-[0_2px_6px_-1px_rgba(15,23,42,0.3)] transition-transform ${
@@ -929,7 +929,7 @@ function RepositoryCard({
             aria-checked={selected}
             className={`flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full border transition ${
               selected
-                ? "border-[#0f172a] bg-[#0f172a] text-white"
+                ? "border-[var(--den-ink)] bg-[var(--den-ink)] text-white"
                 : "border-gray-300 bg-white text-transparent group-hover:border-gray-500"
             }`}
           >
@@ -1200,7 +1200,7 @@ function DiscoveredPluginCard({
                   !plugin.supported
                     ? "border-gray-200 bg-gray-50 text-transparent"
                     : selected
-                      ? "border-[#0f172a] bg-[#0f172a] text-white"
+                      ? "border-[var(--den-ink)] bg-[var(--den-ink)] text-white"
                       : "border-gray-300 bg-white text-transparent group-hover:border-gray-500"
                 }`}
               >

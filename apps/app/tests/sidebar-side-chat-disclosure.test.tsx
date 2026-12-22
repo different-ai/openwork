@@ -163,6 +163,45 @@ test.each(layouts)("$layout ($os) keeps the side-chat count accessible and expan
   }
 });
 
+test.each(["list", "feed"])("%s highlights only the selected chat or side chat", async layout => {
+  const { createRoot } = await import("react-dom/client");
+  const { SessionMenuItem } = await import("../src/react-app/domains/session/sidebar/app-sidebar");
+  const { SidebarContext } = await import("../src/react-app/domains/session/sidebar/app-sidebar-provider");
+  const { workbenchSessionKey } = await import("../src/react-app/domains/session/chat/workbench-store");
+  const { createDefaultPlatform, PlatformProvider } = await import("../src/react-app/kernel/platform");
+  const pane = { workspaceId, sessionId: children[0].id };
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const platform = createDefaultPlatform();
+  const highlighted = async (selectedSessionId: string, focused: boolean, expanded = true) => {
+    await act(async () => root.render(<PlatformProvider value={platform}>
+      <SidebarContext.Provider value={{ ...createSidebarContext("macos"), selectedSessionId, sideChatDisclosure: {
+        childrenOf: () => children, isExpanded: () => expanded, toggle: noop,
+        openPanes: new Map([[workbenchSessionKey(pane), pane]]), focusedPane: focused ? pane : undefined,
+        onOpen: noop, onOpenAsMain: noop,
+      } }}>
+        <ul><SessionMenuItem session={session} workspaceId={workspaceId} workspaceName="Fixture"
+          feedRow={layout === "feed" ? { subtitle: "Latest activity" } : undefined} /></ul>
+      </SidebarContext.Provider>
+    </PlatformProvider>));
+    return [
+      ...(container.querySelector("[data-session-row-layout]")?.hasAttribute("data-active") ? [session.id] : []),
+      ...Array.from(container.querySelectorAll('[data-sidebar-side-chat-id]:has([aria-current="true"])'), row => row.getAttribute("data-sidebar-side-chat-id")),
+    ];
+  };
+  try {
+    expect(await highlighted(session.id, true)).toEqual([children[0].id]);
+    expect(await highlighted(session.id, false)).toEqual([session.id]);
+    expect(await highlighted(session.id, true, false)).toEqual([session.id]);
+    expect(await highlighted(children[1].id, false)).toEqual([children[1].id]);
+    expect(await highlighted("another-chat", false)).toEqual([]);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
 test.each(layouts)("$layout ($os) preserves the baseline row with parentSideChats off", async ({ layout, os, shortcutWidth }) => {
   const { createRoot } = await import("react-dom/client");
   const { SessionMenuItem } = await import("../src/react-app/domains/session/sidebar/app-sidebar");

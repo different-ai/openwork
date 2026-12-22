@@ -11,6 +11,7 @@ import { SidebarMenu, SidebarMenuButton, SidebarMenuItem } from "@/components/ui
 import { toast } from "@/components/ui/sonner";
 import { t } from "@/i18n";
 import { cn } from "@/lib/utils";
+import { isSameWorkbenchSession } from "../chat/workbench-store";
 import { useSidebarContext } from "./app-sidebar-provider";
 import {
   chatGroupIndex, groupMembers, readChatGroups, saveGroup,
@@ -107,6 +108,7 @@ export function ChatGroupsSection({ controls, inventory, states, sideChats, edit
       {groups.map(group => {
         const members = groupMembers(group, chats);
         const open = expanded.includes(group.id);
+        const focused = members.find(chat => isSameWorkbenchSession(ctx.sideChatDisclosure?.focusedPane, chat));
         return <SidebarMenuItem key={group.id}>
           <Collapsible open={open} onOpenChange={next => setExpanded(ids => next ? [...ids, group.id] : ids.filter(id => id !== group.id))}>
             <div className="group/collection flex items-center rounded-md pe-3 hover:bg-sidebar-accent focus-within:bg-sidebar-accent">
@@ -121,7 +123,7 @@ export function ChatGroupsSection({ controls, inventory, states, sideChats, edit
             </div>
             <CollapsibleContent>
               {members.map(chat => <SidebarMenuButton key={chat.key} className="ps-3 text-[13px]" title={[chat.title, chat.location].filter(Boolean).join(" · ")}
-                isActive={ctx.selectedWorkspaceId === chat.workspaceId && ctx.selectedSessionId === chat.sessionId}
+                isActive={focused ? chat === focused : ctx.selectedWorkspaceId === chat.workspaceId && ctx.selectedSessionId === chat.sessionId}
                 onClick={() => {
                   useSessionSelectionStore.getState().clear();
                   useSessionManagementStore.getState().clearUnread(chat.sessionId);

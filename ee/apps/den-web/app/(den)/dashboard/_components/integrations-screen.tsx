@@ -273,7 +273,7 @@ function Avatar({ url, fallback }: { url: string | null; fallback: string }) {
 
   if (!url || errored) {
     return (
-      <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[#0f172a] text-[14px] font-semibold text-white">
+      <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[var(--den-ink)] text-[14px] font-semibold text-white">
         {fallback}
       </div>
     );

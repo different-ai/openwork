@@ -16,6 +16,7 @@ export type SidebarContextValue = {
     isExpanded: (workspaceId: string, parentId: string) => boolean;
     toggle: (workspaceId: string, parentId: string) => void;
     openPanes: ReadonlyMap<string, WorkbenchSessionTab>;
+    focusedPane?: WorkbenchSessionTab;
     onOpen: (workspaceId: string, parentId: string, sideChat: SidebarSessionItem) => void;
     onOpenAsMain: (pane: WorkbenchSessionTab) => void;
   };
