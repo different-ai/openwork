@@ -191,7 +191,7 @@ jobs:
         id: publish_chart
         if: ${{ steps.inputs.outputs.affected == 'true' && needs.artifact-version.outputs.publish == 'true' && needs.artifact-version.outputs.chart_version != '' }}
         run: |
-          helm push "dist/charts/openwork-ee-${{ needs.artifact-version.outputs.chart_version }}.tgz" "oci://${{ env.REGISTRY }}/${{ github.repository_owner }}/charts"
+          bash .github/scripts/publish-helm-chart.sh "dist/charts/openwork-ee-${{ needs.artifact-version.outputs.chart_version }}.tgz" "oci://${{ env.REGISTRY }}/${{ github.repository_owner }}/charts"
           echo "pushed=true" >> "$GITHUB_OUTPUT"
 
       - name: Keep the pushed chart for the update feed
