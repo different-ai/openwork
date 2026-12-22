@@ -63,6 +63,12 @@ test("Enterprise paid by card is billed at $25 and can switch back to Team", () 
   assert.match(html, /data-testid="billing-plan-switch-team"/);
 });
 
+test("a paused agreement directs the member to billing instead of selling another subscription", () => {
+  const html = card(summary({ tier: "free", source: "stripe", contracted: true }));
+  assert.match(html, /Enterprise access paused/);
+  assert.doesNotMatch(html, /billing-plan-offers|Switch to Team/);
+});
+
 test("an adopted Enterprise agreement shows no self-serve price or switch", () => {
   const html = card(summary({ tier: "enterprise", source: "stripe", contracted: true }), bothSold, 4);
   assert.match(html, /Billed under your contract/);

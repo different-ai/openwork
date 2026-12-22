@@ -148,7 +148,7 @@ export function AdminOrganizationBilling({ organization, onSaved, onAccessFailur
 
       {plan.tier === "enterprise" && plan.source === "manual" && !paidInStripe ? <EnterpriseAdoption key={organization.id} path={organizationPath(organization.id)} onSaved={onSaved} /> : null}
       {plan.tier === "enterprise" && plan.source === "manual" && !paidInStripe ? <EnterpriseCheckout key={organization.id} path={organizationPath(organization.id)} /> : null}
-      {plan.contracted ? <p className="mt-3 text-[13px]">Enterprise agreement linked to Stripe.</p> : <form className="mt-4 grid max-w-xl gap-3" onSubmit={savePlan} data-testid="admin-billing-plan-form">
+      {plan.contracted && plan.tier !== "free" ? <p className="mt-3 text-[13px]">Enterprise agreement linked to Stripe.</p> : <form className="mt-4 grid max-w-xl gap-3" onSubmit={savePlan} data-testid="admin-billing-plan-form">
         <div className="grid gap-3 sm:grid-cols-3">
           <label className="grid min-w-0 gap-1.5 text-xs font-medium text-[color:var(--dls-text-secondary)]">
             Plan
