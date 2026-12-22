@@ -20,7 +20,7 @@ const token = "test-token-0123456789-0123456789-0123456789"
 const usage = { inputTokens: 1, cachedInputTokens: 0, outputTokens: 1 }
 const limits = { maxConcurrentTurns: 2, maxSteps: 10, turnTimeoutMs: Number.POSITIVE_INFINITY, credentialRefreshMs: Number.POSITIVE_INFINITY, contextCharBudget: 100_000 }
 const settings: StorageSettings = { segments: true, hotLimitBytes: 1 << 25, segmentTargetBytes: 1 << 23, largeBodyBytes: 4_096, contextCharBudget: 100_000 }
-const BIG = Array.from({ length: 800 }, (_, index) => `line ${index}: the quarterly figures, region by region ✓`).join("\n")
+const BIG = Array.from({ length: 800 }, (_, index) => `line ${index}: quarterly figures by region — €100 ✓`).join("\n")
 const MARKER = "Full output kept separately"
 
 const resultsOf = (request: ModelRequest) => {
