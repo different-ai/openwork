@@ -2,9 +2,9 @@ import type { Hono, MiddlewareHandler } from "hono"
 import { describeRoute, type DescribeRouteOptions } from "hono-openapi"
 import { z } from "zod"
 import { addAuditRequestResource } from "../../audit/request-capture.js"
-import { jsonValidator, orgMemberRoute, paramValidator, requireOrgPermission, type OrganizationContextVariables } from "../../middleware/index.js"
+import { jsonValidator, orgMemberRoute, paramValidator, queryValidator, requireOrgPermission, type OrganizationContextVariables } from "../../middleware/index.js"
 import { forbiddenSchema, invalidRequestSchema, jsonResponse, notFoundSchema } from "../../openapi.js"
-import { canManagePersonalAgent, personalAgentAccess } from "../../personal-agents/access.js"
+import { canManagePersonalAgent, personalAgentAccess, personalAgentOwnerScope } from "../../personal-agents/access.js"
 import {
   addPersonalAgentSlackChannel,
   listPersonalAgentSlackChannels,
@@ -15,12 +15,18 @@ import {
   slackChannelRefSchema,
   slackDisplayNameSchema,
 } from "../../personal-agents/slack-channels.js"
+import { DEFAULT_SLACK_SEND_AS_BOT_DEPS, executeSlackSendAsBot } from "../../mcp/slack-send-as-bot.js"
+import { OPENWORK_CONNECTION_ID } from "../../personal-agents/connector-access.js"
+import { personalAgentToolCatalog } from "../../personal-agents/permissions-catalog.js"
+import { personalAgentRepository } from "../../personal-agents/repository.js"
+import { canTestSlackPost, checkSlackPostingTarget, postingTarget } from "../../personal-agents/slack-posting-target.js"
+import { defaultWorkbotDirectMessageDeps } from "../../slack-assistant/direct-message.js"
 import { ensureFreshPrivilegedSession } from "../../privileged-session.js"
 import type { AuthContextVariables } from "../../session.js"
 import { orgAccessFailureStatus } from "../org/shared.js"
 import { personalAgentCaller, personalAgentForbidden } from "./sharing.js"
 
-type RouteVariables = Partial<OrganizationContextVariables> & Partial<Pick<AuthContextVariables, "session">>
+type RouteVariables = Partial<OrganizationContextVariables> & Partial<Pick<AuthContextVariables, "session" | "signInSessionId">>
 const agentParams = z.object({ id: z.string().min(1).max(160) })
 const channelParams = agentParams.extend({ channelId: slackChannelRefSchema })
 const addBody = z.object({
@@ -57,6 +63,59 @@ export function registerPersonalAgentSlackChannelRoutes<T extends { Variables: R
   }
 
   const describe = (options: DescribeRouteOptions) => describeRoute({ "x-mcp": false, tags: ["Agents"], ...options })
+
+  const ownerOnly = personalAgentForbidden("Only the agent owner can check Slack destinations and send a test.")
+  const linked = async ({ organization, currentMember }: OrganizationContextVariables["organizationContext"]) => {
+    const deps = defaultWorkbotDirectMessageDeps
+    const installations = await deps.installations(organization.id)
+    const members = await Promise.all(installations.map(async (installation) => {
+      const slackUserId = await deps.linkedSlackUser({ organizationId: organization.id, userId: currentMember.userId, installation })
+      return slackUserId ? { ok: true as const, ...installation, slackUserId } : null
+    }))
+    return members.filter((member) => member !== null)
+  }
+  const checkResult = z.object({ workspaces: z.array(z.string()), channel: z.string().nullable() })
+  app.get("/v1/personal-agents/:id/slack-posting",
+    describe({ operationId: "checkPersonalAgentSlackPosting", summary: "Check a Slack posting destination", description: "Returns the owner's linked workspaces. Supply a workspace and channel to check member access and bot membership without posting.",
+      responses: { ...responses, 200: jsonResponse("Linked workspaces and the verified channel name, if available.", checkResult), 400: jsonResponse("Invalid destination.", invalidRequestSchema) } }),
+    orgMemberRoute(), gate, paramValidator(agentParams), queryValidator(postingTarget.partial()), async (c) => {
+      const found = await managed(personalAgentCaller(c), c.req.valid("param").id, (id) => addAuditRequestResource(c, { type: "personal_agent", id }))
+      if (found.status !== 200) return c.json(found.body, found.status)
+      if (!c.get("signInSessionId") || found.access.role !== "owner") return c.json(ownerOnly, 403)
+      const members = await linked(c.get("organizationContext"))
+      const { teamId, channelId } = c.req.valid("query")
+      const member = members.find((item) => item.teamId === teamId)
+      const channel = member && teamId && channelId ? await checkSlackPostingTarget(member, { teamId, channelId }) : null
+      return c.json({ workspaces: members.map((item) => item.teamId), channel })
+    })
+
+  app.post("/v1/personal-agents/:id/slack-posting/test",
+    describe({ operationId: "testPersonalAgentSlackPosting", summary: "Send a Slack test message", description: "Sends one fixed test from OpenWork to a channel the owner has allowed. Checks the current policy, workspace and channel again before sending.",
+      responses: { ...responses, 200: jsonResponse("Slack confirmed the post.", z.object({ messageTs: z.string() })), 400: jsonResponse("Invalid destination.", invalidRequestSchema), 409: jsonResponse("The post could not be confirmed.", invalidRequestSchema) } }),
+    orgMemberRoute(), gate, paramValidator(agentParams), jsonValidator(postingTarget), recentSignIn, async (c) => {
+      const found = await managed(personalAgentCaller(c), c.req.valid("param").id, (id) => addAuditRequestResource(c, { type: "personal_agent", id }))
+      if (found.status !== 200) return c.json(found.body, found.status)
+      const { access, caller } = found
+      if (!c.get("signInSessionId") || access.role !== "owner") return c.json(ownerOnly, 403)
+      if (access.pausedAt !== null) return c.json(personalAgentForbidden("Resume the agent before sending a test."), 403)
+      const target = c.req.valid("json")
+      const context = c.get("organizationContext")
+      const member = (await linked(context)).find((item) => item.teamId === target.teamId)
+      if (!member || !await checkSlackPostingTarget(member, target)) return c.json(personalAgentForbidden("Check your Slack connection and invite OpenWork to the channel."), 403)
+      const current = await personalAgentRepository.get({ ...personalAgentOwnerScope(access), agentId: access.agentId })
+      if (!current) return c.json(notFound, 404)
+      const catalog = await personalAgentToolCatalog(caller, current.revision.toolPolicy, access)
+      const tools = catalog.connections.find((connection) => connection.connectionId === OPENWORK_CONNECTION_ID)?.tools ?? []
+      if (!canTestSlackPost(access.agentId, target, tools)) return c.json(personalAgentForbidden("Allow this channel before sending a test."), 403)
+      const result = await executeSlackSendAsBot({
+        organizationId: context.organization.id, userId: context.currentMember.userId, memberId: context.currentMember.id,
+        hasWriteScope: true, approvedChannel: target,
+        body: { target: "channel", channelId: target.channelId, text: "Test message from OpenWork. Channel posting is connected." },
+      }, { ...DEFAULT_SLACK_SEND_AS_BOT_DEPS, resolveMember: async () => member })
+      const ts = result.structuredContent.messageTs
+      if (result.isError || typeof ts !== "string") return c.json({ error: "slack_test_unconfirmed", message: "Check Slack before trying again." }, 409)
+      return c.json({ messageTs: ts })
+    })
 
   app.get("/v1/personal-agents/:id/slack-channels",
     describe({ operationId: "listPersonalAgentSlackChannels", summary: "See an agent's Slack channels", description: "Returns the Slack channels where a mention of OpenWork goes to this agent, oldest first. Only the owner or a manager of the agent can read it.",

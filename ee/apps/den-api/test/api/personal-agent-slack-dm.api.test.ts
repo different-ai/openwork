@@ -144,3 +144,44 @@ test("blocked, the tool is hidden from the run and refused", async () => {
   assert.equal(field(refused.body, "error"), "policy_blocked", refused.raw)
   await finish()
 })
+
+test("checking a workspace reads only and testing rechecks the owner's channel grant", async (t) => {
+  const { defaultWorkbotDirectMessageDeps: links } = await import("../../src/slack-assistant/direct-message.js")
+  const { defaultWorkbotChannelPostDeps: delivery } = await import("../../src/slack-assistant/bot-post.js")
+  const { createDenTypeId } = await import("@openwork-ee/utils/typeid")
+  const teamId = "T0FIXTURE1"
+  const channelId = "C0FIXTURE1"
+  const connectionId = createDenTypeId("externalMcpConnection")
+  const sent: unknown[] = []
+  t.mock.method(links, "installations", async () => [{ teamId, connectionId }])
+  t.mock.method(links, "linkedSlackUser", async () => "U0FIXTURE1")
+  t.mock.method(delivery, "botToken", async () => "fixture")
+  t.mock.method(delivery, "memberCanReadChannel", async () => true)
+  t.mock.method(delivery, "slack", () => async (method: string, body: Record<string, unknown>) => {
+    if (method === "conversations.info") return { channel: { id: channelId, name: "updates", is_member: true } }
+    if (method === "chat.postMessage") {
+      sent.push(body.channel)
+      return { channel: channelId, ts: "123.0001" }
+    }
+    return {}
+  })
+  const grant = `slack_post:${personalAgentDetailSchema.parse(created.body).agent.id}:${teamId}:${channelId}`
+  const rule = async (access: "allow" | "block") => {
+    const changed = await asDana("PATCH", path, { toolPolicy: { connections: { openwork: "allow" }, tools: { openwork: { [SLACK_TOOL]: "allow", [grant]: access } } } })
+    assert.equal(changed.status, 200, summary(changed))
+  }
+  const check = `${path}/slack-posting`
+  const post = () => asDana("POST", `${check}/test`, { teamId, channelId })
+  assert.deepEqual((await asDana("GET", `${check}?teamId=${teamId}&channelId=${channelId}`)).body, { workspaces: [teamId], channel: "updates" })
+  assert.equal((await asDana("POST", `${check}/test`, { teamId, channelId, text: "Custom text" })).status, 400)
+  await rule("block")
+  assert.equal((await post()).status, 403)
+  assert.deepEqual(sent, [])
+  await rule("allow")
+  const result = await post()
+  assert.equal(result.status, 200, summary(result))
+  assert.deepEqual(result.body, { messageTs: "123.0001" })
+  await rule("block")
+  assert.equal((await post()).status, 403)
+  assert.deepEqual(sent, [channelId])
+})

@@ -80,13 +80,15 @@ export async function postWorkbotChannelMessage(
     const place = { channel: message.channelId, ...(message.threadTs ? { thread_ts: message.threadTs } : {}) }
     const onRejected = (code: string) => logSlackBlocksRejected("channel_post", code)
     const [lead, ...rest] = message.rich ?? []
+    let incomplete = false
+    const onPartial = () => { incomplete = true }
     const posted = z.object({ channel: z.string().optional(), ts: z.string() }).safeParse(
       lead
-        ? await postSlackMessage(slack, place, lead, { before: [{ type: "section", text: { type: "mrkdwn", text: attribution } }], textPrefix: `${attribution}\n`, onRejected })
+        ? await postSlackMessage(slack, place, lead, { onPartial, before: [{ type: "section", text: { type: "mrkdwn", text: attribution } }], textPrefix: `${attribution}\n`, onRejected })
         : await slack("chat.postMessage", { ...place, text: `${attribution}\n${withoutSlackBroadcasts(message.text)}`, unfurl_links: false, unfurl_media: false }),
     )
     if (!posted.success) return { ok: false, reason: "slack_error", code: "post_unconfirmed" }
-    const complete = await postSlackFollowUps(slack, place, rest, onRejected)
+    const complete = !incomplete && await postSlackFollowUps(slack, place, rest, onRejected)
     const channelId = posted.data.channel ?? message.channelId
     const permalink = await messagePermalink(slack, channelId, posted.data.ts)
     return { ok: true, channelId, messageTs: posted.data.ts, ...(permalink ? { permalink } : {}), ...(complete ? {} : { partial: true }) }

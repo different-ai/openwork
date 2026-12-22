@@ -4262,6 +4262,15 @@ export function createDenClient(options: {
       );
     },
 
+    async checkAgentSlackPosting(orgId: string, agentId: string, target?: { teamId: string; channelId: string }) {
+      const query = target ? "?" + new URLSearchParams(target).toString() : "";
+      return requestJson<{ workspaces: string[]; channel: string | null }>(baseUrls, `/v1/personal-agents/${encodeURIComponent(agentId)}/slack-posting${query}`, { method: "GET", token, organizationId: orgId });
+    },
+
+    async testAgentSlackPosting(orgId: string, agentId: string, target: { teamId: string; channelId: string }) {
+      return requestJson<{ messageTs: string }>(baseUrls, `/v1/personal-agents/${encodeURIComponent(agentId)}/slack-posting/test`, { method: "POST", token, organizationId: orgId, body: target });
+    },
+
     async getPersonalAgentTools(orgId: string, agentId: string): Promise<PersonalAgentToolCatalog> {
       return requestJson<PersonalAgentToolCatalog>(baseUrls, `/v1/personal-agents/${encodeURIComponent(agentId)}/tools`, { method: "GET", token, organizationId: orgId });
     },

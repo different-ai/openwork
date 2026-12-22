@@ -186,6 +186,7 @@ function sendDeps(overrides: Partial<SlackSendAsBotDeps> = {}) {
     composeOptions: () => options,
     markRichUsed: (input) => used.push(input.memberId),
     limits: {
+      release: async (key) => { windows.delete(key) },
       peek: async (key, max) => ((windows.get(key) ?? 0) >= max ? 60 : null),
       take: async (key, max) => {
         if ((windows.get(key) ?? 0) >= max) return 60
@@ -556,4 +557,52 @@ test("agents are told when a chart beats a table, only with the feature on", asy
   assert.equal(slackWorkbotInstructions({ driveFiles: true, answerReply: true }).includes("chart"), false)
   const { SLACK_SEND_AS_BOT_RICH_INSTRUCTIONS } = await import("../src/mcp/agent-server.js")
   for (const phrase of ["chart", "trend over time", "share of a whole", "exact figures to copy", "more than about 20 points", "single number"]) assert.ok(SLACK_SEND_AS_BOT_RICH_INSTRUCTIONS.includes(phrase), phrase)
+})
+
+test("overlapping Slack sends claim the destination before contacting the provider", async () => {
+  for (const body of [{ target: "me", text: "Hello" }, { target: "channel", channelId: "C12345678", text: "Hello" }]) {
+    const fixture = sendDeps()
+    const results = await Promise.all([call(body, true, fixture.deps), call(body, true, fixture.deps)])
+    assert.equal(fixture.direct.length + fixture.channel.length, 1)
+    assert.equal(results.filter((entry) => entry.structuredContent.sent === true).length, 1)
+    assert.equal(results.filter((entry) => entry.structuredContent.error === "delivery_pending").length, 1)
+  }
+})
+
+test("an unconfirmed Slack post keeps the reservation, while a definite rejection permits correction", async () => {
+  const body = { target: "me", text: "Hello" }
+  for (const code of ["request_failed", "post_unconfirmed", "invalid_auth"]) {
+    let attempts = 0
+    const fixture = sendDeps({ sendDirect: async () => {
+      if (++attempts === 1) return { ok: false, reason: "slack_error", code }
+      return { ok: true, channelId: "D1", messageTs: "1.1" }
+    } })
+    const first = await call(body, true, fixture.deps)
+    const second = await call(body, true, fixture.deps)
+    if (code === "invalid_auth") assert.equal(second.structuredContent.sent, true)
+    else {
+      assert.equal(first.structuredContent.outcome, "unknown")
+      assert.equal(second.structuredContent.error, "delivery_pending")
+      assert.equal(attempts, 1)
+    }
+  }
+})
+
+test("failed text continuation retains the lead receipt and does not resend it", async () => {
+  const rich: SlackOutgoingMessage[] = [{
+    text: "Summary", choice: false, blocks: [{ type: "divider" }],
+    plain: { text: "Summary", blocks: [], body: "Data ".repeat(8100) },
+  }]
+  let posts = 0
+  const response = await postWorkbotChannelMessage(member, { channelId: "C12345678", text: "Summary", rich }, {
+    botToken: async () => "test", memberCanReadChannel: async () => true,
+    slack: () => async (method, body) => {
+      if (method === "chat.getPermalink") return {}
+      if (body.blocks) throw new SlackApiError("invalid_blocks")
+      if (++posts > 1) throw new SlackApiError("ratelimited")
+      return { ts: "2.1", channel: "C12345678" }
+    },
+  })
+  assert.partialDeepStrictEqual(response, { ok: true, messageTs: "2.1", partial: true })
+  assert.equal(posts, 2)
 })

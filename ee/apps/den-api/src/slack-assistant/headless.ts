@@ -73,6 +73,7 @@ export type SlackRunStep = { id: string; label: string; status: "running" | "com
 export type SlackBackgroundTurn = { id: string; title: string; status: string }
 
 export type SlackSessionSettings = {
+  files?: boolean
   instructions: string
   reactions: boolean
   tasks: boolean
