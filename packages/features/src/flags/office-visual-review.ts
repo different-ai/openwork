@@ -9,5 +9,6 @@ export default defineFeature({
   author: "benjaminshafii",
   docs: "docs/features/office-visual-review/README.md",
   deployments: ["cloud", "self_hosted"],
+  graduatedOn: ["cloud"],
   default: false,
 })

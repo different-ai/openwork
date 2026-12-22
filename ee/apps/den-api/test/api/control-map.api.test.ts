@@ -41,7 +41,7 @@ test("Control map only discloses scoped setup facts to authorized admins during 
   assert.equal(await read(owner.token), undefined)
   await enable(true)
   assert.deepEqual(await read(owner.token), {
-    canCheckServices: false, automationRuntime: true, desktopEnabled: false, runnerConfigured: false, policy: { desktop: true, cloud: true },
+    canCheckServices: false, computerSizesConfigured: false, automationRuntime: true, desktopEnabled: false, runnerConfigured: false, policy: { desktop: true, cloud: true },
   })
   assert.equal((await den.request(owner.token, "POST", "/v1/admin/services/check", { orgId })).status, 403)
   const rollout = await den.request(admin.token, "PUT", `/v1/admin/organizations/${platform.orgId}/capabilities`, { body: { capabilities: { deploymentCapabilitiesView: true } } })

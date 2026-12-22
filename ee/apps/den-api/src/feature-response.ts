@@ -140,12 +140,19 @@ const retiredCloudOnly = z.boolean().meta({
   description: "Fixed compatibility value for published clients: true on Cloud, false on self-hosted. Not configurable.",
 })
 const retiredCloudClientFeaturesSchema = z.object({
+  adminComputerSetup: retiredCloudOnly,
+  agentSlackDm: retiredCloudOnly,
   artifactStorage: retiredCloudOnly,
+  browserToolApprovals: retiredCloudOnly,
+  clientAccessControls: retiredCloudOnly,
+  computerGrants: retiredCloudOnly,
+  durableDesktopAnalytics: retiredCloudOnly,
   landingAdConsent: retiredCloudOnly,
   landingDownloadLinkEmail: retiredCloudOnly,
   mcpLibrary: retiredCloudOnly,
   onboardingEmails: retiredCloudOnly,
   poppyDiscovery: retiredCloudOnly,
+  toolActivityHistory: retiredCloudOnly,
   toolPermissions: retiredCloudOnly,
   usageAlertEmails: retiredCloudOnly,
 })

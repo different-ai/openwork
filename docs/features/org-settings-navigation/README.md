@@ -1,7 +1,7 @@
 # Organization settings navigation
 
 - **Feature key:** `orgSettingsNavigation`
-- **Deployments:** cloud and self-hosted, off by default
+- **Deployments:** Included on Cloud, opt-in on self-hosted deployments
 - **Author:** `benjaminshafii`
 
 ## What changes
@@ -24,6 +24,6 @@ Diagnostics goes directly from Desktop app to Connectors. Provider checks remain
 
 ## Verify the rollout
 
-Enable `orgSettingsNavigation` for a test organization in platform admin. Open **Settings › General**, follow a section link, and confirm the browser scrolls to the matching heading and updates the URL fragment. Check that a member with more limited access sees no links to hidden sections and that the reordered sidebar still leads to the same settings pages.
+On self-hosted deployments, enable `orgSettingsNavigation` for a test organization in platform admin. Open **Settings › General**, follow a section link, and confirm the browser scrolls to the matching heading and updates the URL fragment. Check that a member with more limited access sees no links to hidden sections and that the reordered sidebar still leads to the same settings pages.
 
 Turning the flag off restores the previous sidebar order and removes the jump links. There is no settings data or policy change to undo.

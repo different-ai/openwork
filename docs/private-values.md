@@ -30,7 +30,7 @@ Anything else is refused: a value cannot be written into a command's
 arguments, a URL, a file that stays, or another tool's input.
 
 - Feature key: `privateValues`
-- Deployments: cloud and self-hosted, off by default
+- Deployments: included on Cloud, opt-in on self-hosted deployments
 - Author: `benjaminshafii`
 - Surface: OpenWork desktop chats. The values are fetched, used and replaced
   in the desktop app, so a task with no desktop app (cloud, an Automation run
@@ -619,7 +619,7 @@ not only the name of the value, before pasting.
 Use a test organization, a test credential and local scripts you trust. Start
 with "Member decides", no saved approvals and hands-off mode turned off.
 
-1. Turn on `privateValues` in `/admin` › organization › Features. Start a new
+1. On self-hosted deployments, turn on `privateValues` in `/admin` › organization › Features. Start a new
    desktop chat so the engine has `use_private_values`.
 2. Open a test sign-in page in the built-in browser. Ask the agent to fill the
    password from `op read op://Private/Example/password`. Check the site and

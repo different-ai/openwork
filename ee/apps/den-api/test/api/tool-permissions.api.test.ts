@@ -231,18 +231,8 @@ test("third-party gateway, proxy and interactive Code Mode share a review link w
   const codeMode = (token: string) => den.callMcpTool(token, "execute_capability_script", { code: `return await ${scriptPath}({})` })
   await setRule("ask")
   try {
-    const before = await execute(externalToken, "needs_approval")
-    assert.equal(field(before.body, "approvalUrl"), undefined)
-    assert.equal(field(before.structured, "approvalUrl"), undefined)
-    assert.match(before.text, /OpenWork Desktop.*will not resume automatically/)
-    const approval = await onePending()
-    assert.equal(field((await proxy(externalToken)).body, "approvalUrl"), undefined)
-    const scriptOff = await codeMode(externalToken)
-    assert.match(scriptOff.raw, /needs_approval/)
-    assert.doesNotMatch(scriptOff.raw, /\/tool-approvals\?org=/)
-
-    await status(den.setFeature(orgId, "browserToolApprovals", true), 200)
     const external = await execute(externalToken, "needs_approval")
+    const approval = await onePending()
     const approvalUrl = text(field(external.body, "approvalUrl"), "browser review URL")
     assert.equal(field(external.structured, "approvalUrl"), approvalUrl)
     assert.equal(field(external.body, "retryable"), false)
@@ -258,10 +248,8 @@ test("third-party gateway, proxy and interactive Code Mode share a review link w
     const scriptOn = await codeMode(externalToken)
     assert.match(scriptOn.raw, /needs_approval/)
     assert.ok(scriptOn.raw.includes(approvalUrl), scriptOn.raw)
-    await status(den.setFeature(orgId, "browserToolApprovals", false), 200)
-    assert.equal(field((await execute(externalToken, "needs_approval")).structured, "approvalUrl"), undefined)
+    assert.equal(field((await execute(externalToken, "needs_approval")).structured, "approvalUrl"), approvalUrl)
     assert.equal((await onePending()).id, approval.id)
-    await status(den.setFeature(orgId, "browserToolApprovals", true), 200)
 
     const desktop = await execute(samToken, "needs_approval")
     assert.match(desktop.text, /OpenWork continues automatically/)
@@ -297,7 +285,6 @@ test("third-party gateway, proxy and interactive Code Mode share a review link w
     await execute(externalToken, "needs_approval")
     await decide((await onePending()).id, "deny")
   } finally {
-    await status(den.setFeature(orgId, "browserToolApprovals", false), 200)
     await setRule(null)
   }
 })
@@ -352,16 +339,11 @@ test("a run approval covers one Automation run and written rules precede its tas
   await execute(first.token)
   assert.deepEqual(await pending(), [])
   await setRule("ask")
-  await status(den.setFeature(orgId, "browserToolApprovals", true), 200)
-  try {
-    const refusal = await execute(first.token, "needs_approval")
-    assert.equal(field(refusal.structured, "approvalUrl"), undefined)
-    assert.equal(field(refusal.body, "retryable"), false)
-    assert.match(refusal.text, /Do not try it again in this run/)
-    approvalOutputs.set(first.sessionId, refusal.text)
-  } finally {
-    await status(den.setFeature(orgId, "browserToolApprovals", false), 200)
-  }
+  const refusal = await execute(first.token, "needs_approval")
+  assert.equal(field(refusal.structured, "approvalUrl"), undefined)
+  assert.equal(field(refusal.body, "retryable"), false)
+  assert.match(refusal.text, /Do not try it again in this run/)
+  approvalOutputs.set(first.sessionId, refusal.text)
   const approval = await onePending()
   assert.deepEqual(approval.context, { kind: "automation", id: definition.automation.id, label: automationName })
   assert.equal(approval.runId, first.id)

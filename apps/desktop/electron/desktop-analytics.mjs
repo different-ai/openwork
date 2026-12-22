@@ -61,13 +61,12 @@ export function createDesktopAnalytics({
   let inFlight = null;
   /** @type {ReturnType<typeof setTimeout> | undefined} */
   let timer;
-  let rolloutEnabled = false;
   let dirty = false;
   let startupSummary = null;
   let startupSummaryQueued = false;
 
   function queueStartupSummary() {
-    if (!rolloutEnabled || !store.anonymousId || !startupSummary || startupSummaryQueued || closed) return;
+    if (!store.anonymousId || !startupSummary || startupSummaryQueued || closed) return;
     startupSummaryQueued = true;
     append(entry("startup_phase_summary", startupSummary.properties, store.anonymousId,
       undefined, startupSummary.timestamp));
@@ -147,8 +146,7 @@ export function createDesktopAnalytics({
     commit({ ...store, events: bound(events), marker: { id: launchId, version, checkpoint } });
   }
 
-  // A stored state only exists after a positive deployment flag AND a renderer
-  // consent check. Carry that state across offline restarts, but don't deliver
+  // A stored state only exists after a renderer consent check. Carry that state across offline restarts, but don't deliver
   // anything until this renderer confirms consent and the destination again.
   if (allowed) {
     try {
@@ -161,7 +159,6 @@ export function createDesktopAnalytics({
           events: bound(loaded.events.filter((event) => validEntry(event) && !seen.has(event.uuid) && seen.add(event.uuid))),
           marker: validMarker(loaded.marker) ? loaded.marker : null,
         };
-        rolloutEnabled = true;
         beginLaunch();
       }
     } catch { }
@@ -220,13 +217,6 @@ export function createDesktopAnalytics({
 
   return {
     launchId,
-    setRollout(enabled) {
-      rolloutEnabled = allowed && enabled === true;
-      if (!rolloutEnabled) {
-        startupSummary = null;
-        clear();
-      }
-    },
     configure(/** @type {Destination | null} */ config, /** @type {string} */ destinationFingerprint) {
       if (!allowed || !config || !uuidPattern.test(config.distinctId)) {
         startupSummary = null;
@@ -234,7 +224,7 @@ export function createDesktopAnalytics({
         clear();
         return false;
       }
-      if (!rolloutEnabled || closed) return false;
+      if (closed) return false;
       if (store.destination && (store.destination !== destinationFingerprint || store.anonymousId !== config.distinctId)) clear();
       destination = config;
       store = { ...store, anonymousId: config.distinctId, destination: destinationFingerprint };

@@ -1,8 +1,8 @@
 # Office previews and slide review
 
-`officeVisualReview` · cloud and self-hosted · default off · owner: benjaminshafii
+`officeVisualReview` · included on Cloud · opt-in on self-hosted · owner: benjaminshafii
 
-Enable only for a test member first. Open a PPTX, POTX, DOCX or XLSX in desktop chat or Workbot. The shared viewer reads file bytes in the browser. Check the picture, thumbnails, next slide, keyboard navigation, zoom and fullscreen. Switch to the alternate preview or spreadsheet editor. The viewer is read-only: it does not convert the original or replace the download. Font substitution, advanced effects and chart layout can differ from Office.
+On self-hosted deployments, enable only for a test member first. Open a PPTX, POTX, DOCX or XLSX in desktop chat or Workbot. The shared viewer reads file bytes in the browser. Check the picture, thumbnails, next slide, keyboard navigation, zoom and fullscreen. Switch to the alternate preview or spreadsheet editor. The viewer is read-only: it does not convert the original or replace the download. Font substitution, advanced effects and chart layout can differ from Office.
 
 ## Document delivery
 

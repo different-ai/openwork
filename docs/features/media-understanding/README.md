@@ -1,6 +1,6 @@
 # Recording analysis
 
-`mediaUnderstanding` · cloud and self-hosted · owner: benjaminshafii · default off
+`mediaUnderstanding` · included on Cloud · opt-in on self-hosted · owner: benjaminshafii
 
 ## What changes
 
@@ -31,4 +31,4 @@ The worker needs FFmpeg and FFprobe with seekable `fd:` support for local decodi
 
 Run `OPENWORK_TEST_LARGE_MEDIA=1 node --conditions=development --import tsx --test --test-force-exit test/media-http.test.ts` in `apps/server` with FFmpeg, FFprobe and at least 2 GiB free. It generates recordings locally, uploads through the worker and uses a simulated provider. The 317,520,078-byte WAV yielded five 360-second requests per adapter. The 131,109,466-byte MP4 yielded two approximately 65-second Vertex clips; Astra's simulated read retrieved frames at 127 and 128 seconds and two seconds of audio. The largest serialized request was 23,040,581 bytes, below 32 MiB. This checks transport and decoding, not model accuracy.
 
-Trial in an isolated organization with the flag on for one member. Check selected Astra and Vertex Neon using a recording with a nonverbal sound and a shape visible only at that sound. Verify timing and shape; repeat without the attachment. Select a text-only model, request an excerpt, decline once, then approve a fresh call. Confirm provider usage only for the approved request. Check a disabled member sees no icons or tools, and open an older chat to verify attachment links. Disable the flag to stop new analyses; existing records and chats are preserved.
+Test in an isolated organization. On self-hosted deployments, enable the feature for a test member. Check selected Astra and Vertex Neon using a recording with a nonverbal sound and a shape visible only at that sound. Verify timing and shape; repeat without the attachment. Select a text-only model, request an excerpt, decline once, then approve a fresh call. Confirm provider usage only for the approved request. Check a disabled member sees no icons or tools, and open an older chat to verify attachment links. Disable the flag to stop new analyses; existing records and chats are preserved.

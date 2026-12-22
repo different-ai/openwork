@@ -101,7 +101,7 @@ const sam = await den.newMember(dana, orgId, "Sam Okafor")
 await grantGatewayModels(den, dana, orgId, [dana, sam])
 const asDana = den.as(dana, orgId)
 const asSam = den.as(sam, orgId)
-for (const feature of ["eventListeners", "personalAgents"]) assert.equal((await den.setFeature(orgId, feature, true)).status, 200)
+assert.equal((await den.setFeature(orgId, "personalAgents", true)).status, 200)
 const connected = await asDana("POST", "/v1/mcp-connections", { name: "Tracker", url: `${provider.url}/mcp`, authType: "none", credentialMode: "shared", access: { orgWide: false, memberIds: [dana.memberId], teamIds: [] } })
 assert.equal(connected.status, 200, summary(connected))
 const connectionId = text(field(connected.body, "id"), "connection id")
@@ -323,14 +323,7 @@ test("one listener stores at most 120 events a minute, and the rest are kept by 
   await drain()
 })
 
-test("turning listeners off stops checking and receiving; turning them on starts from then", async () => {
-  assert.equal((await den.setFeature(orgId, "eventListeners", false)).status, 200)
-  assert.equal((await callback(build("off"))).status, 410)
-  const before = polls.length
-  await checkNow(polledId)
-  assert.equal(polls.length, before)
-  feed.push({ eventId: "while-off", data: { title: "While off", priority: "high" } })
-  assert.equal((await den.setFeature(orgId, "eventListeners", true)).status, 200)
+test("Cloud polling only delivers new events without a rollout override", async () => {
   const kept = (await deliveries(polledId)).length
   await checkNow(polledId)
   assert.equal((await deliveries(polledId)).length, kept)

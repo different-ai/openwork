@@ -1,6 +1,6 @@
 # Onboarding improvement
 
-`onboardingImprovement` is off by default on cloud and self_hosted. Owner: benjaminshafii. This one switch enables the full experience, including the existing personal and organization picker. Turning it off preserves any separate rollout of that picker. Permissions, plan limits and connector grants still apply.
+`onboardingImprovement` is included on Cloud and opt-in on self-hosted deployments. Owner: benjaminshafii. This one switch enables the full experience, including the existing personal and organization picker. Turning it off preserves any separate rollout of that picker. Permissions, plan limits and connector grants still apply.
 
 In a signed-in workspace, New session opens the connector catalog and skill editor directly from the default suggestions. Organization prompts take precedence. In Automations, desktop tasks stay in a collapsed group. Search and Archived show results directly. Only a matching local workspace and thread ID from a run receipt can remove an automated session from the sidebar. The task and run history stay available in Automations.
 
@@ -46,4 +46,4 @@ In chat, start a draft and open the model picker. Saving a provider for yourself
 
 ![Team audience before saving in local Den](manage-access.png)
 
-Turn the feature off to restore the original flat list, starter suggestions and provider settings. Rollback does not require dropping the request table.
+On self-hosted installations, turn the feature off to restore the original flat list, starter suggestions and provider settings. Rollback does not require dropping the request table.

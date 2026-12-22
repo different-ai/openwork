@@ -72,14 +72,11 @@ async function grants(client: PersonalAgent) {
   return list(field(listed.body, "items")).filter((item) => item.clientId === client.clientId && item.organizationId === workspace)
 }
 
-test("permission choices are offered only to a signed-in member of a workspace that has the feature on", async () => {
-  assert.deepEqual(await profile(chooser, app.clientId, workspace), { partialScopes: false })
-  const turnedOn = await den.setFeature(workspace, "clientAccessControls", true)
-  assert.equal(turnedOn.status, 200, turnedOn.text)
-
+test("Cloud offers permission choices only to a signed-in workspace member", async () => {
+  assert.deepEqual(await profile(outsider, app.clientId, otherWorkspace), { partialScopes: true, accessControls: true })
   assert.deepEqual(await profile(chooser, app.clientId, workspace), { partialScopes: true, accessControls: true })
   for (const [person, organizationId] of [
-    [null, workspace], [chooser, undefined], [outsider, workspace], [chooser, otherWorkspace], [outsider, otherWorkspace], [chooser, "not-a-workspace"],
+    [null, workspace], [chooser, undefined], [outsider, workspace], [chooser, otherWorkspace], [chooser, "not-a-workspace"],
   ] as const) {
     assert.deepEqual(await profile(person, app.clientId, organizationId), { partialScopes: false }, `${person?.name ?? "signed out"} in ${organizationId ?? "no workspace"}`)
   }

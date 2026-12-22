@@ -1,7 +1,6 @@
 "use client";
 
 import { useId, useState, type ReactNode } from "react";
-import { orgFeatureEnabled } from "../../../_lib/den-org";
 import { ToolActivityHistory } from "./tool-activity-history";
 import { ChevronRight, Clock } from "lucide-react";
 import {
@@ -45,7 +44,7 @@ const COSTS_DOCS = "https://openworklabs.com/docs/ai-gateway/token-costs";
 export function MyUsageScreen() {
   const { orgId, orgContext } = useOrgDashboard();
   if (!orgId || !orgContext) return <div className={`${DASHBOARD_PAGE_CLASS} grid gap-4`} role="status" aria-label="Loading your usage"><DenSkeleton className="h-6 w-32" /><DenSkeleton className="h-24 w-full" /></div>;
-  const memberId = orgContext.organization.id === orgId && orgFeatureEnabled(orgContext, "toolActivityHistory")
+  const memberId = orgContext.organization.id === orgId && orgContext.deploymentCapabilities.deployment === "cloud"
     ? orgContext.currentMember.id : null;
   return <MyUsage key={orgId} orgId={orgId} toolActivityMemberId={memberId} />;
 }

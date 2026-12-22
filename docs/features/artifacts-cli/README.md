@@ -1,6 +1,6 @@
 # Artifacts from the command line
 
-`artifactsCli` is off by default and exists on cloud and self-hosted deployments. Owner: `benjaminshafii`.
+`artifactsCli` is included on Cloud and opt-in on self-hosted deployments. Owner: `benjaminshafii`.
 
 With it, a member publishes an artifact from a React source file in the terminal, or replaces the source of an artifact they can edit. It adds two API routes. They call the same functions, with the same permission checks, as the `create_app` and `update_app` tools an agent uses in chat.
 
@@ -68,7 +68,7 @@ An artifact is a view and has nothing to call. `call` runs a Workflow from the s
 
 ## Turn it on
 
-Turn on `artifactsCli` for the organization in the feature settings.
+On self-hosted deployments, turn on `artifactsCli` for the organization in the feature settings.
 
 While the feature is off, the two routes answer 404 `feature_disabled`, nothing is stored, and every other route behaves as before.
 

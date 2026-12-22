@@ -116,6 +116,8 @@ export const RETIRED_FEATURE_KEYS = [
   "artifactStorage", "landingAdConsent", "landingDownloadLinkEmail", "mcpLibrary",
   "desktopEarlyComposer", "resumeDesktopSession", "smartRouterModelOrder",
   "onboardingEmails", "poppyDiscovery", "toolPermissions", "usageAlertEmails",
+  "adminComputerSetup", "agentSlackDm", "browserToolApprovals", "clientAccessControls",
+  "computerGrants", "durableDesktopAnalytics", "toolActivityHistory",
   "administratorRecovery",
 ] as const
 

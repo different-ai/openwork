@@ -7,7 +7,7 @@ import { workflowRunPreviews } from "../../workflows.js"
 import { listTeamsForMember } from "../../orgs.js"
 import { checkEntitlement } from "../../entitlements.js"
 import { db } from "../../db.js"
-import { requireFeature } from "../../features.js"
+import { requireCloudDeployment } from "../../features.js"
 import { keysetCursorQuerySchema, nextCursorSchema } from "../../list-pagination.js"
 import { listMemberToolActivity } from "../../tool-activity-history.js"
 import { orgMemberRoute, queryValidator } from "../../middleware/index.js"
@@ -120,7 +120,7 @@ export function registerOrgWorkflowRunRoutes<T extends { Variables: OrgRouteVari
         }).meta({ ref: "MemberToolActivityResponse" })),
         400: jsonResponse("Invalid tool activity search.", invalidRequestSchema),
         401: jsonResponse("Sign in to see your tool activity.", unauthorizedSchema),
-        404: jsonResponse("The organization was not found, or tool activity is off.", z.object({
+        404: jsonResponse("The organization was not found, or tool activity is unavailable on this deployment.", z.object({
           error: z.enum(["organization_not_found", "feature_disabled"]),
           feature: z.literal("toolActivityHistory").optional(),
         })),
@@ -131,7 +131,7 @@ export function registerOrgWorkflowRunRoutes<T extends { Variables: OrgRouteVari
       await next()
     },
     orgMemberRoute(),
-    requireFeature("toolActivityHistory"),
+    requireCloudDeployment("toolActivityHistory"),
     queryValidator(listWorkflowRunsQuerySchema.extend({ q: z.string().trim().max(120).optional() })),
     async (c) => {
       const context = c.get("organizationContext")

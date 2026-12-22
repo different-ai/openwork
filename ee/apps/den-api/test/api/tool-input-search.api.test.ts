@@ -3,7 +3,7 @@ import { after, test } from "node:test"
 import { z } from "zod"
 import { bootDen, field, startFakeHttpServer, summary, text, type Json } from "./harness.js"
 
-const den = await bootDen({ env: { DEN_DEPLOYMENT: "cloud" } })
+const den = await bootDen({ env: { DEN_DEPLOYMENT: "self_hosted" } })
 after(() => den.close())
 const { clearExternalToolsSearchCache } = await import("../../src/mcp/external-tools-search-cache.js")
 const { orgId, owner } = await den.createOrg(await den.signUp("Search Tester", "search@example.test"), "Tool search fixture")

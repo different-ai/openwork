@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { requestJson } from "../(den)/_lib/den-flow";
 import { FIRST_PARTY_APP_CLIENT_IDS } from "./client-trust-constants";
-import { endWiderGrant, reportAccessControlsUsed } from "./consent-grant";
+import { endWiderGrant } from "./consent-grant";
 import { consentSelection } from "./consent-scope-choices";
 
 export type ConsentProfile = { partialScopes: boolean; accessControls: boolean };
@@ -81,7 +81,6 @@ export function useConsentScopeSelection(oauthQuery: string | null, organization
 
   async function applyNarrowedApproval(scope: string) {
     if (!consent.accessControls || !consent.narrowed || !targetClientId || !targetOrganizationId) return true;
-    reportAccessControlsUsed(targetOrganizationId);
     return endWiderGrant({ clientId: targetClientId, organizationId: targetOrganizationId, approved: scope });
   }
 

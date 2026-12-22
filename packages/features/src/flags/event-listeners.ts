@@ -9,5 +9,6 @@ export default defineFeature({
   author: "benjaminshafii",
   docs: "docs/features/event-listeners/README.md",
   deployments: everywhere,
+  graduatedOn: ["cloud"],
   default: false,
 })

@@ -55,6 +55,8 @@ const graduated = [
   "artifactStorage", "landingAdConsent", "landingDownloadLinkEmail", "mcpLibrary",
   "desktopEarlyComposer", "resumeDesktopSession", "smartRouterModelOrder",
   "onboardingEmails", "poppyDiscovery", "toolPermissions", "usageAlertEmails",
+  "adminComputerSetup", "agentSlackDm", "browserToolApprovals", "clientAccessControls",
+  "computerGrants", "durableDesktopAnalytics", "toolActivityHistory",
 ]
 
 test("completed rollouts are retired rather than permanently enabled flags", () => {

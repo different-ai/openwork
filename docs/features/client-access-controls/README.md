@@ -1,7 +1,6 @@
-# Client access controls (`clientAccessControls`)
+# Client access controls
 
-- **Feature key:** `clientAccessControls`
-- **Deployments:** cloud only, off by default
+- **Deployments:** OpenWork Cloud
 - **Author:** @benjaminshafii
 
 ## What people get
@@ -9,7 +8,7 @@
 When an app asks to connect to a workspace, the member chooses which of the
 requested permissions it gets, instead of approving all of them or none.
 
-![Consent screen with the feature on: tools and staying connected turned off](consent-choices.png)
+![Consent screen with tools and staying connected turned off](consent-choices.png)
 
 - **Choose what the app can do.** One checkbox for each permission the app
   asked for. Everything starts checked, so approving without touching anything
@@ -29,15 +28,9 @@ requested permissions it gets, instead of approving all of them or none.
   Its old access and refresh tokens stop working at once. If that fails, the
   page says so and authorizes nothing.
 
-With the feature off the screen lists the requested permissions with nothing
-to choose, as it always has:
-
-![Consent screen with the feature off](consent-off.png)
-
 ## Who it applies to
 
-A signed-in member, for the workspace they are connecting the app to, when the
-feature is on for them there (organization or member override in `/admin`).
+A signed-in member of the Cloud workspace they are connecting the app to can choose permissions.
 It applies to any app that registers with OpenWork or uses a client metadata
 URL. It does not apply to:
 
@@ -54,7 +47,7 @@ No new permission system. The choices are the OAuth scopes OpenWork already
 enforces (`mcp:read`, `mcp:write`, `offline_access`, identity).
 
 - `GET /v1/oauth/consent-profile` takes an optional `organization_id`. For a
-  signed-in member of that organization with the feature on it answers
+  signed-in member of that organization on Cloud receives
   `{ partialScopes: true, accessControls: true }`. Every other caller gets the
   answer they got before, byte for byte
   (`ee/apps/den-api/src/routes/auth/consent-profile.ts`).
@@ -62,26 +55,15 @@ enforces (`mcp:read`, `mcp:write`, `offline_access`, identity).
   the existing consent endpoint, which already refuses anything the app did
   not ask for. The approved scopes become the stored grant, the token's
   `scope`, and the ceiling for every refresh.
-- A member who narrows a choice is counted as using the feature
-  (`POST /v1/org/feature-usage`), so `/admin` › organization › Features shows
-  who uses it.
 
 ## Try it
 
-1. Run Den as cloud (`DEN_DEPLOYMENT=cloud`) and turn **Client access
-   controls** on for your organization in `/admin`.
+1. Run Den with `DEN_DEPLOYMENT=cloud`.
 2. Connect any MCP client to the workspace, or open an authorization URL for a
    registered client with `prompt=consent`.
 3. Turn off "Use your connected tools" and authorize. The app can search and
    read; a tool call answers `insufficient_mcp_scope`. **Connected apps** in
    the dashboard shows the narrower grant.
-
-## Turning it off
-
-Safe at any moment. The next consent screen lists permissions without
-choices. Nothing is widened: grants and tokens approved with fewer permissions
-keep exactly those permissions, and an app that later asks for more is sent
-back to the consent screen.
 
 ## Proof
 

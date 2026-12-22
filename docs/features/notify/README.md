@@ -1,6 +1,6 @@
 # Notifications (`notify`)
 
-`notify` is off by default and exists on cloud and self-hosted deployments. Owner: `benjaminshafii`.
+`notify` is included on Cloud and opt-in on self-hosted deployments. Owner: `benjaminshafii`.
 
 A chat, an Automation, an agent or the `openwork` command can send the person it runs for a short message. With permission, a sender can also notify other members or everyone in the organization. Den keeps the message in each recipient's OpenWork notification list and can also deliver it as a desktop banner, a Slack DM from the OpenWork app, or an email.
 
@@ -60,7 +60,7 @@ notifyMembers / openwork notify member or everyone                   │
 
 ## How to try it
 
-1. Turn on `notify` for the organization in `/admin` › Features.
+1. On self-hosted deployments, turn on `notify` for the organization in `/admin` › Features.
 2. From a terminal: `openwork notify me "Nightly export finished" --urgent`. With the desktop app open in the background, a banner appears.
 3. `openwork notify me "Deploy finished" --via slack,email`, then `openwork notify list` to see where it went.
 4. In a chat: "notify me on Slack when you're done". The model calls `notifyMe` with `via: ["slack"]`.

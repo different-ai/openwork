@@ -1,7 +1,7 @@
 # Artifact windows on Mac
 
 - Feature key: `artifactWindows`
-- Deployments: Cloud and self-hosted, off by default
+- Deployments: Included on Cloud, opt-in on self-hosted deployments
 - Owner: [benjaminshafii](https://github.com/benjaminshafii)
 
 Signed-in members using the Mac desktop app can choose **Open in new window** in the Artifacts library, a built artifact's side panel, or the saved artifact view. The artifact moves to a resizable floating window while its place stays marked in OpenWork. Choose **Focus window** to bring it forward or **Return to OpenWork** to dock it. Closing the Mac window also returns the preview to OpenWork. Browser, Windows and Linux behavior is unchanged.
@@ -12,7 +12,7 @@ Captured from the OpenWork saved artifact view on macOS with Electron 45.5.0, us
 
 ## Try it
 
-1. Enable `artifactWindows` for a test member or organization from the deployment's admin Features page. On a Mac, sign in as that member and select a workspace.
+1. On self-hosted deployments, enable `artifactWindows` for a test member or organization from the deployment's admin Features page. On a Mac, sign in as that member and select a workspace.
 2. Open a test artifact with a safe interactive control. Choose **Open in new window** and check that the control still works, including a refresh or read action. Resize the window, return to OpenWork, and try the native close button after popping it out again.
 3. While the window is open, turn the feature off for the member. On the next feature refresh the window closes and the existing preview returns to OpenWork. Check the disabled control for the explanation. Verify the same artifact still opens normally in the browser.
 
@@ -22,4 +22,4 @@ Opening a window does not grant artifact access, change its sharing, or bypass t
 
 The window belongs to the open artifact preview. Changing organization, workspace, or preview (including navigating away) closes it. The last artifact window size and position are reused within the current renderer lifetime; OpenWork does not reopen these windows after reload or restart. Moving between attached and floating views reloads the sandbox, so unsaved state inside the artifact (such as an unsubmitted form) is not carried over. Saved artifact data is unaffected.
 
-The kill switch returns members to the attached view on feature refresh without changing saved artifact data or permissions. Watch `artifactWindows` usage and existing MCP App diagnostics, especially sandbox proxy and app initialization errors.
+The self-hosted kill switch returns members to the attached view on feature refresh without changing saved artifact data or permissions. Watch `artifactWindows` usage and existing MCP App diagnostics, especially sandbox proxy and app initialization errors.
