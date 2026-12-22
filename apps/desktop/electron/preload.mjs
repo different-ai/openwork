@@ -159,9 +159,6 @@ try {
 }
 
 let durableAnalyticsEnabled = false;
-ipcRenderer.on("openwork:analytics:mode", (_event, enabled) => {
-  durableAnalyticsEnabled = enabled === true;
-});
 
 function openDesktopFetchStream(url, init, notify) {
   const { port1, port2 } = new MessageChannel();
@@ -204,9 +201,7 @@ contextBridge.exposeInMainWorld("__OPENWORK_ELECTRON__", {
       durableAnalyticsEnabled = ipcRenderer.sendSync("openwork:analytics:configure", config) === true;
     },
     enqueue(event, properties) {
-      // The renderer's consented boot outcome may arrive before rollout. Let
-      // main freeze the phase snapshot while the renderer retains its fallback.
-      return durableAnalyticsEnabled || event === "startup_ready" || event === "startup_failed"
+      return durableAnalyticsEnabled
         ? ipcRenderer.invoke("openwork:analytics:enqueue", event, properties) : false;
     },
     flush() { if (durableAnalyticsEnabled) ipcRenderer.send("openwork:analytics:flush"); },

@@ -3,7 +3,7 @@ import { after, before, test } from "node:test"
 import { notificationListSchema, notifyMembersResponseSchema, type NotifyMembersInput } from "@openwork/types/den/notifications"
 import { bootDen, field, summary } from "./harness.js"
 
-const den = await bootDen({ env: { DEN_DEPLOYMENT: "cloud" } })
+const den = await bootDen({ env: { DEN_DEPLOYMENT: "self_hosted" } })
 after(() => den.close())
 
 const { orgId, owner: dana } = await den.createOrg(await den.signUp("Dana Reyes", "dana@acme.test"), "Acme workspace")

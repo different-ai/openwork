@@ -1,6 +1,6 @@
 # Agents message their owner in Slack
 
-`agentSlackDm` is off by default and exists on cloud deployments only. Owner: `benjaminshafii`. It needs `personalAgents`, and the person the agent runs for needs their Slack account linked to OpenWork in Slack.
+Available on OpenWork Cloud. Owner: `benjaminshafii`. It needs `personalAgents`, and the person the agent runs for needs their Slack account linked to OpenWork in Slack.
 
 Without it, an agent cannot send any Slack message. `slack_send_as_bot` is refused on every personal-agent turn (`policy_blocked`, "This tool cannot ask first yet…"), so a routine that finishes its work, or stages something that waits for a person, has no way to tell anyone. The result sits in the run receipt until someone looks.
 
@@ -15,18 +15,14 @@ With it, **Send you a Slack message** (`slack_send_as_bot`) appears on the agent
 - **Only the person it runs for.** An agent may only use `target: "me"`. That is the owner on a routine run, or the person chatting with it. Posting in a channel is refused with "an agent can only send a Slack DM to the person it runs for". Agents can't DM anyone else.
 - **Same limits as members.** The usual send rules still apply: rate limits, the duplicate check, and validation for Slack components.
 - **Ask, Allow or Block.** On **Ask**, the send creates a pending request card for the owner and nothing is sent. On **Allow**, it sends. On **Block**, the tool is hidden from the run. Organization agent rules can still block it.
-- **Routine runs and standing chats.** Both `/mcp/agent` and `/mcp/agent-chat` offer it when the flag is on.
+- **Routine runs and standing chats.** Both `/mcp/agent` and `/mcp/agent-chat` offer it when personal agents are enabled.
 
 ## How to try it
 
-1. Turn on `personalAgents` and `agentSlackDm` for the organization in `/admin` › Features.
+1. Turn on `personalAgents` for the organization in `/admin` › Features.
 2. Link your Slack account to OpenWork in Slack.
 3. On an agent, turn on the **OpenWork** connector and set **Send you a Slack message** to **Allow**.
 4. Give a routine an instruction such as "DM me the result", then run it. The DM arrives from the OpenWork app.
-
-## Turning it off
-
-Turning `agentSlackDm` off, or using the kill switch, removes the tool from agent tool catalogs and from agent discovery right away. Agent sends return `policy_blocked` again. Members' own Slack messages are unaffected, and stored tool rules are kept for when it is turned back on.
 
 ## What to watch
 

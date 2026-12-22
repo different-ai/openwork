@@ -59,21 +59,14 @@ async function ordinaryToolPermissionRefusal(input: ToolPermissionDispatchInput)
   if (approval.status === "member_missing") return { error: "forbidden", message: "This tool needs an active organization member to approve it." }
   if (context.kind === "chat" && input.browserApprovalUserId) {
     const next = "This tool did not run and will not resume automatically. Do not retry unless the person approves and explicitly asks you to try again."
-    if (await organizationFeatureEnabled(organizationId, "browserToolApprovals", { userId: input.browserApprovalUserId })) {
-      const url = new URL("/tool-approvals", env.webUrl)
-      url.searchParams.set("org", organizationId)
-      url.searchParams.set("id", approval.id)
-      const approvalUrl = url.href
-      return {
-        error: "needs_approval",
-        message: `${title} needs your yes first. Review the request in OpenWork:\n${approvalUrl}\nShare the review link and wait. ${next}`,
-        approvalUrl, retryable: false, sameArgumentsRetryable: false,
-      }
-    }
+    const url = new URL("/tool-approvals", env.webUrl)
+    url.searchParams.set("org", organizationId)
+    url.searchParams.set("id", approval.id)
+    const approvalUrl = url.href
     return {
       error: "needs_approval",
-      message: `${title} needs your yes first. Review the request in OpenWork Desktop. ${next}`,
-      retryable: false, sameArgumentsRetryable: false,
+      message: `${title} needs your yes first. Review the request in OpenWork:\n${approvalUrl}\nShare the review link and wait. ${next}`,
+      approvalUrl, retryable: false, sameArgumentsRetryable: false,
     }
   }
   return {

@@ -54,11 +54,7 @@ export const SLACK_DM_AGENT_TOOLS = [
 export async function personalAgentSlackDmOffered(organizationId: string, userId?: string): Promise<boolean> {
   const orgId = normalizeDenTypeId("organization", organizationId)
   const options = userId ? { userId } : undefined
-  const [slackDm, personalAgents] = await Promise.all([
-    organizationFeatureEnabled(orgId, "agentSlackDm", options),
-    organizationFeatureEnabled(orgId, "personalAgents", options),
-  ])
-  return slackDm && personalAgents
+  return organizationFeatureEnabled(orgId, "personalAgents", options)
 }
 
 export async function personalAgentCloudCodingOffered(organizationId: string, userId?: string): Promise<boolean> {

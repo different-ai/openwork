@@ -41,11 +41,23 @@ test("without stored state, every feature follows its deployment availability an
 
 test("Cloud graduation ignores stale controls while self-hosted keeps its rollout", () => {
   const graduated = [
-    "automationHourRuntime", "automationSimpleReview", "bedrockGuardrails", "computers", "endedSandboxNotice",
-    "gmailThreadRead", "remoteDesktopDeviceLogin", "remoteSessionLiveSync", "runnerDurableEngine", "slackFileUploads",
-    "slackRichMessages", "ssoModelSignIn", "workbotLitellmMemberModel", "workbotSettingsPage",
+    "artifactWindows", "artifactsCli", "automationHourRuntime", "automationSimpleReview",
+    "bedrockGuardrails", "computers", "conversationMentions", "dictationPushToTalk",
+    "endedSandboxNotice", "eventListeners", "gmailThreadRead", "mediaUnderstanding",
+    "notify", "officeVisualReview", "onboardingImprovement", "orgSettingsNavigation",
+    "pluginAgents", "privateValues", "providerAudience", "remoteDesktopDeviceLogin",
+    "remoteSessionLiveSync", "runnerDurableEngine", "slackFileUploads", "slackRichMessages",
+    "ssoModelSignIn", "toolInputSearch", "workbotAdminPane", "workbotLitellmMemberModel",
+    "workbotSettingsPage",
   ] as const
   assert.deepEqual(FEATURE_KEYS.filter((key) => featureGraduatedOn(key, "cloud")), graduated)
+  const optIn = new Set<string>([
+    "artifactWindows", "artifactsCli", "automationSimpleReview", "conversationMentions",
+    "dictationPushToTalk", "eventListeners", "mediaUnderstanding", "notify",
+    "officeVisualReview", "onboardingImprovement", "orgSettingsNavigation", "pluginAgents",
+    "privateValues", "providerAudience", "runnerDurableEngine", "toolInputSearch",
+    "workbotAdminPane", "workbotSettingsPage",
+  ])
   for (const key of graduated) {
     const lock = { [featureLockEnvName(key)]: "false" }
     assert.equal(parseFeatureEnvironment({ ...lock, DEN_DEPLOYMENT: "cloud" }).locks[key], undefined)
@@ -58,8 +70,7 @@ test("Cloud graduation ignores stale controls while self-hosted keeps its rollou
     })
     const local = { ...base, deployment: "self_hosted" } as const
     assert.ok(rolloutCatalogKeys(local.deployment).includes(key))
-    const optIn = key === "runnerDurableEngine" || key === "automationSimpleReview" || key === "workbotSettingsPage"
-    assert.equal(resolveFeature(key, local).enabled, !optIn, key)
+    assert.equal(resolveFeature(key, local).enabled, !optIn.has(key), key)
     assert.equal(resolveFeature(key, { ...local, rollouts: { [key]: { enabled: false, killed: false } } }).enabled, false, key)
     assert.equal(resolveFeature(key, { ...local, overrides: { [key]: false } }).enabled, false, key)
     assert.equal(resolveFeature(key, { ...local, memberOverrides: { [key]: false } }).enabled, false, key)

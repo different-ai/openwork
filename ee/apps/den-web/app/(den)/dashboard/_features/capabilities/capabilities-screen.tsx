@@ -96,7 +96,7 @@ function WorkspaceMap({ context, id }: { context: DenOrgContext; id: string }) {
     workbotPolicy: !view ? undefined : view.teams.some(team => !team.enabled.inherit && team.enabled.value !== view.organization.enabled)
       ? "Team exceptions" : view.organization.enabled ? "Everyone" : "Off",
     needsProvider: needs?.organizationGatewayRequired === undefined ? undefined : needs.organizationGatewayRequired && !needs.hasGatewayProvider,
-    computerSetup: orgFeatureEnabled(context, "adminComputerSetup") || orgFeatureEnabled(context, "computerGrants"),
+    computerSetup: context.deploymentCapabilities.deployment === "cloud",
   });
   const actions: Partial<Record<Capability, Action>> = {};
   if (facts.desktopEnabled) actions.desktopAutomations = { label: "Manage policy", panel: <OrgAutomationSettingsSection placement="desktop" canManage={access.canManageSettings} onSaved={setSavedPolicy} /> };

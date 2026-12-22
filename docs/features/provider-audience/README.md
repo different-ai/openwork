@@ -1,12 +1,12 @@
 # Choose who can use an AI provider
 
-`providerAudience` · cloud and self-hosted · @benjaminshafii · off by default
+`providerAudience` · included on Cloud · opt-in on self-hosted · @benjaminshafii
 
-With the flag off, the picker adds connections only on this device.
+On self-hosted deployments with the flag off, the picker adds connections only on this device.
 
 ![Original device-only picker](before.png)
 
-With the flag on, open Settings → AI Providers or choose Connect more providers from chat. Both start on Just for me. Personal connections do not require an OpenWork account. Organization overrides apply only after sign-in; the deployment rollout controls the signed-out flow.
+On Cloud or after enabling the feature on a self-hosted installation, open Settings → AI Providers or choose Connect more providers from chat. Both start on Just for me. Personal connections do not require an OpenWork account. Organization overrides apply only after sign-in; the deployment rollout controls the signed-out flow.
 
 [Open the Settings picker](personal.png)
 

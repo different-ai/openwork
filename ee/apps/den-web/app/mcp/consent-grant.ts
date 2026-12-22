@@ -1,5 +1,3 @@
-import { requestJson } from "../(den)/_lib/den-flow";
-import { ORG_SCOPE_HEADER } from "../(den)/_lib/org-scope";
 import { disconnectApp, loadConnectedApps } from "../(den)/dashboard/_features/connected-apps/connected-apps-data";
 import { grantExceedsApproval } from "./consent-scope-choices";
 
@@ -14,13 +12,4 @@ export async function endWiderGrant(input: { clientId: string; organizationId: s
   } catch {
     return false;
   }
-}
-
-export function reportAccessControlsUsed(organizationId: string) {
-  void requestJson("/v1/org/feature-usage", {
-    method: "POST",
-    headers: { [ORG_SCOPE_HEADER]: organizationId },
-    body: JSON.stringify({ features: ["clientAccessControls"] }),
-    keepalive: true,
-  }, 10_000).catch(() => undefined);
 }

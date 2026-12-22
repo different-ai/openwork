@@ -24,8 +24,6 @@ const asSam = den.as(sam, orgId)
 const northstar = await den.createOrg(await den.signUp("Noor Haddad", "noor-sizes@northstar.test"), "Northstar sizes fixture")
 const asNoor = den.as(northstar.owner, northstar.orgId)
 
-const feature = "adminComputerSetup"
-const off = "Cloud computer setup is not turned on for this organization."
 
 // What this deployment has set up: small by cpu, memory and disk, large by a prepared image, and no medium.
 const machines = {
@@ -74,21 +72,9 @@ setCloudComputerProvisionerForTest(async (input) => {
 for (const organizationId of [orgId, northstar.orgId]) {
   await complimentaryWeb(organizationId)
 }
-assert.equal((await den.setFeature(northstar.orgId, "adminComputerSetup", true)).status, 200)
 
-test("with adminComputerSetup off, sizes do not exist and setting up a computer is refused", async () => {
+test("Cloud setup uses the deployment default without a size", async () => {
   setCloudComputerSizeMachinesForTest(machines)
-
-  const list = await asLee("GET", "/v1/org/computers/sizes")
-  assert.deepEqual([list.status, field(list.body, "error"), field(list.body, "feature"), field(list.body, "message")], [404, "feature_disabled", feature, off], summary(list))
-
-  const sized = await asLee("POST", "/v1/org/computers", { memberIds: [priya.memberId], size: "large" })
-  assert.equal(sized.status, 404, summary(sized))
-  assert.equal(field(sized.body, "error"), "feature_disabled")
-  assert.equal(await cloudComputerOf(orgId, priya.userId), null, "a refused request creates nothing")
-  assert.deepEqual(provisioned, [])
-
-  assert.equal((await den.setFeature(orgId, feature, true)).status, 200)
 
   const plain = await asLee("POST", "/v1/org/computers", { memberIds: [sam.memberId] })
   assert.equal(plain.status, 200, summary(plain))
@@ -182,10 +168,7 @@ test("another organization's member is not found, and that organization is untou
   assert.equal(await cloudComputerOf(orgId, northstar.owner.userId), null)
 
   const theirs = await asNoor("GET", "/v1/org/computers/sizes")
-  assert.deepEqual([theirs.status, field(theirs.body, "error")], [404, "feature_disabled"], summary(theirs))
-  const sized = await asNoor("POST", "/v1/org/computers", { memberIds: [northstar.owner.memberId], size: "large" })
-  assert.deepEqual([sized.status, field(sized.body, "error")], [404, "feature_disabled"], summary(sized))
-  assert.equal(await cloudComputerOf(northstar.orgId, northstar.owner.userId), null)
+  assert.equal(theirs.status, 200, summary(theirs))
 })
 
 test("the computer list and a computer's detail show its size", async () => {

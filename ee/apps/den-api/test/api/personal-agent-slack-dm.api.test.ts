@@ -1,6 +1,6 @@
 /**
- * agentSlackDm: an agent run may DM the person it runs for through slack_send_as_bot, under the agent's
- * own tool permissions. Channel posts stay refused. With the flag off, the tool is neither listed nor usable.
+ * A Cloud agent run may DM the person it runs for through slack_send_as_bot, under the agent's
+ * own tool permissions. Channel posts stay refused.
  */
 import assert from "node:assert/strict"
 import { after, test } from "node:test"
@@ -86,18 +86,8 @@ async function setPolicy(access: "allow" | "ask" | "block") {
   assert.equal(changed.status, 200, summary(changed))
 }
 
-test("with agentSlackDm off, an agent can't find or use the Slack DM tool", async () => {
+test("the Cloud Slack DM tool is listed under OpenWork and asks first by default", async () => {
   assert.equal((await asDana("PATCH", path, { toolPolicy: { connections: { [OPENWORK]: "allow" } } })).status, 200)
-  assert.equal(await slackTool(), undefined)
-  const { token, finish } = await runToken()
-  assert.equal(await discovered(token), false)
-  const refused = await send(token, { target: "me", text: "Release notes are ready." })
-  assert.equal(field(refused.body, "error"), "policy_blocked", refused.raw)
-  await finish()
-})
-
-test("with agentSlackDm on, the tool is listed under OpenWork and asks first by default", async () => {
-  assert.equal((await den.setFeature(orgId, "agentSlackDm", true)).status, 200)
   assert.deepEqual(await slackTool(), { name: SLACK_TOOL, title: "Send you a Slack message", write: true, access: "ask", chosen: null, lockedByOrganization: false, organizationRule: null })
   const { token, finish } = await runToken()
   assert.equal(await discovered(token), true)

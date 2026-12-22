@@ -1,6 +1,6 @@
 # Shared plugin agents
 
-`pluginAgents` · cloud and self-hosted · owner: benjaminshafii · off by default
+`pluginAgents` · included on Cloud · opt-in on self-hosted · owner: benjaminshafii
 
 This controls registration of shared Markdown agents in the managed v2 engine. It does not install files, create personal agents, or change plugin grants. The plugin page and title fixes are independent.
 

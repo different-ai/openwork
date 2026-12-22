@@ -2,6 +2,7 @@ import { normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import type { Hono, MiddlewareHandler } from "hono"
 import { describeRoute } from "hono-openapi"
 import { z } from "zod"
+import { env } from "../../env.js"
 import { DEN_MCP_FIRST_PARTY_CLIENT_ID } from "../../auth.js"
 import { DEN_MCP_HEADLESS_RUN_CLIENT_ID } from "../../mcp/headless-run-token.js"
 import { publicRoute, queryValidator } from "../../middleware/index.js"
@@ -17,11 +18,11 @@ const organizationIdSchema = denTypeIdSchema("organization")
 const publicWithSession: MiddlewareHandler<{ Variables: AuthContextVariables }> = publicRoute
 
 async function memberChoosesAppPermissions(input: { userId: string | undefined; clientId: string | undefined; organizationId: string | undefined }) {
-  if (!input.clientId || OPENWORK_CLIENT_IDS.has(input.clientId) || isPoppyClientId(input.clientId)) return false
+  if (env.features.deployment !== "cloud" || !input.clientId || OPENWORK_CLIENT_IDS.has(input.clientId) || isPoppyClientId(input.clientId)) return false
   const organizationId = organizationIdSchema.safeParse(input.organizationId)
   if (!input.userId || !organizationId.success) return false
   const context = await getOrganizationContextForUser({ userId: normalizeDenTypeId("user", input.userId), organizationId: organizationId.data })
-  return context?.features.clientAccessControls === true
+  return Boolean(context)
 }
 
 export function registerConsentProfileRoute<T extends { Variables: AuthContextVariables }>(app: Hono<T>) {

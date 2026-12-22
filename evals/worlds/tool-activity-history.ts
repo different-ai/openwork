@@ -1,5 +1,5 @@
 import { queryDenDatabase, type Seed } from "@openwork/env";
-import { enableOrganizationCapabilities } from "./organization-capabilities.ts";
+import { seededOrganizationId } from "./organization-capabilities.ts";
 import { isRecord } from "./library.ts";
 
 export const FAILED_TOOL = "Search messages (Gmail)";
@@ -16,7 +16,7 @@ export async function toolActivityHistoryWorld(seed: Seed) {
     },
     org: { name: "Tool activity workspace", members: { member: { name: "Activity Member" }, peer: { name: "Activity Peer" } } },
   });
-  const organizationId = await enableOrganizationCapabilities(seed, den.admin, { toolActivityHistory: true });
+  const organizationId = await seededOrganizationId(seed, den.admin);
   const database = den.database?.url;
   if (!database || !new URL(database).pathname.startsWith("/openwork_eval_")) throw new Error("Tool activity fixtures require an isolated testkit database.");
 

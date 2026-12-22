@@ -190,7 +190,7 @@ export type CapabilityRegistryContextInput = {
   cloudCodingCaller?: CloudCodingTaskOrigin | null
   redirectUriBase: string
   generatedArtifactViewsEnabled: boolean
-  organizationFeatures: Partial<Pick<FeatureMap, "managedDeployments" | "gmailThreadRead" | "teamsMessaging" | "personalAgents" | "slackRichMessages" | "slackFileUploads" | "conversationMentions" | "cloudCoding" | "agentSlackDm" | "orgSecrets">>
+  organizationFeatures: Partial<Pick<FeatureMap, "managedDeployments" | "gmailThreadRead" | "teamsMessaging" | "personalAgents" | "slackRichMessages" | "slackFileUploads" | "conversationMentions" | "cloudCoding" | "orgSecrets">>
   audit?: McpAuditPrincipal | null
   browserApprovalUserId?: string
   usageSource: CapabilityUsageSource
@@ -257,7 +257,7 @@ export function createCapabilityRegistryContext(input: CapabilityRegistryContext
     },
     conversationMentionsEnabled: input.organizationFeatures.conversationMentions === true,
     agentCloudCodingEnabled: Boolean(input.organizationFeatures.personalAgents && input.organizationFeatures.cloudCoding),
-    agentSlackDmEnabled: Boolean(input.organizationFeatures.personalAgents && input.organizationFeatures.agentSlackDm),
+    agentSlackDmEnabled: input.organizationFeatures.personalAgents === true,
     limitedAgentRun: isLimitedAgentRun(input.principal.scopes),
     agentExecution,
     agentToolFilter,

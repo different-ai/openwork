@@ -6,6 +6,11 @@ A [second pass retires 18 additional globally enabled rollouts](../globally-enab
 
 ## Retired switches
 
+Cloud now includes 22 more features. Existing permissions, approvals, account requirements, and operator configuration for the underlying services still apply.
+
+- The seven Cloud-only switches were removed from the registry. Older clients receive fixed availability values for `adminComputerSetup`, `agentSlackDm`, `browserToolApprovals`, `clientAccessControls`, `computerGrants`, `durableDesktopAnalytics`, `toolActivityHistory`.
+- These 15 features remain opt-in on self-hosted deployments with their existing controls. Cloud ignores stored rollout settings for `artifactsCli`, `artifactWindows`, `conversationMentions`, `dictationPushToTalk`, `eventListeners`, `mediaUnderstanding`, `notify`, `officeVisualReview`, `onboardingImprovement`, `orgSettingsNavigation`, `pluginAgents`, `privateValues`, `providerAudience`, `toolInputSearch`, `workbotAdminPane`.
+
 The December pass folds 11 nested child flags under their parent flags and graduates 15 additional rollouts to GA:
 
 - Nested under parent flags: `agentChatArtifacts`, `agentChatDesktop`, `agentConnectorChanges`, `agentSlackChannels` (under `personalAgents`), `agentCloudCoding` (under `personalAgents` + `cloudCoding`), `eventOnlyAgentRoutines` (under `personalAgents` + `eventListeners`), `cloudCodingSyncApprove` (under `cloudCoding`), `managedOpencodeConfigLock` (under `managedOpencodeConfig`), `managedGoogleCloudDeployments` (under `managedDeployments`), `computerSizes` (under `computerGrants` / `adminComputerSetup`), and `portableWorkbotWorkspaces` (under `workbotDifferently`).

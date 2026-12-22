@@ -1,6 +1,6 @@
 # Listeners
 
-`eventListeners` is off by default and exists on cloud and self-hosted deployments. Owner: `benjaminshafii`.
+`eventListeners` is included on Cloud and opt-in on self-hosted deployments. Owner: `benjaminshafii`.
 
 With it, a member creates a named listener from the terminal. A listener gives one of the member's own Cloud Automations, or the routine of one of their agents, a signed web address. Each time Stripe, GitHub or another service posts a correctly signed event there, the Automation runs once for that event, as the member who owns it, with the event attached as data. A listener can also wait for an event from one of the member's connected apps, when that app's MCP server offers events; then there is no address or secret to set up.
 
@@ -90,7 +90,7 @@ Creating, removing and re-keying a listener are written to the audit log.
 
 ## Turn it on
 
-Turn on `eventListeners` for the organization in the feature settings. Cloud Automations must be available to the member, since those are what a listener runs.
+On self-hosted deployments, turn on `eventListeners` for the organization in the feature settings. Cloud Automations must be available to the member, since those are what a listener runs.
 
 While the feature is off, the eight signed-in routes answer 404 `feature_disabled`, the address answers 404, and events that were already stored are marked `skipped` instead of starting a run. Connected apps are not read, and events from that time do not start runs when the feature is turned on again.
 

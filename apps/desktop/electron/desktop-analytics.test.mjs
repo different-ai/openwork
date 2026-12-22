@@ -23,7 +23,6 @@ function fixture(t) {
       return analytics;
     },
     start(analytics) {
-      analytics.setRollout(true);
       return analytics.configure(config, "project");
     },
   };
@@ -72,7 +71,7 @@ test("backoff prevents immediate retry and preserves dedupe identity across fail
   const next = f.launch({ now: () => now, fetchBatch: async (_config, batch) => { attempts.push(batch); return true; } });
   await next.flush();
   assert.equal(attempts.length, 2, "no delivery before the renderer confirms consent");
-  assert.equal(next.configure(f.config, "project"), true, "the last rollout survives an offline restart");
+  assert.equal(next.configure(f.config, "project"), true, "a consented queue survives an offline restart");
   await next.flush();
   assert.deepEqual(attempts[2].slice(0, 2), attempts[0]);
   assert.equal(attempts[2][1].properties.launch_id, first.launchId);
@@ -114,19 +113,17 @@ test("opt-out clears both the launch marker and the queue, aborts delivery, and 
   resolve(true);
   await sending;
   assert.equal(existsSync(f.file), false);
-  assert.equal(f.launch().configure(f.config, "project"), false);
+  assert.equal(f.launch().configure(null, ""), false);
   assert.equal(existsSync(f.file), false);
 });
 
-test("the rollout kill switch and excluded distribution purge storage", (t) => {
+test("eligible builds need consent but no rollout lookup, and excluded builds purge storage", (t) => {
   const f = fixture(t);
   const analytics = f.launch();
-  analytics.configure(f.config, "project");
-  assert.equal(existsSync(f.file), false, "default off");
-  f.start(analytics);
-  analytics.setRollout(false);
+  assert.equal(analytics.enqueue("before_consent", {}), false);
   assert.equal(existsSync(f.file), false);
-  f.start(analytics);
+  assert.equal(analytics.configure(f.config, "project"), true);
+  assert.equal(existsSync(f.file), true);
   analytics.close({ clean: false });
   const enterprise = f.launch({ allowed: false });
   assert.equal(f.start(enterprise), false);
@@ -138,7 +135,6 @@ test("reports an early hard exit once, without reusing the recovery launch ID or
   const child = spawn(process.execPath, ["--input-type=module", "-e", `
     import { createDesktopAnalytics } from ${JSON.stringify(new URL("./desktop-analytics.mjs", import.meta.url).href)};
     const analytics = createDesktopAnalytics({ directory: process.argv[1], version: "1.0.0", allowed: true });
-    analytics.setRollout(true);
     analytics.configure(JSON.parse(process.argv[2]), "project");
     analytics.enqueue("before_kill", {});
     process.stdout.write("checkpoint persisted\\n");
@@ -197,7 +193,7 @@ test("PostHog batch confirmation does not confuse transport success with an unex
   assert.equal(await check(Response.json({ status: "Ok" }, { status: 503 })), false);
 });
 
-test("queues one allowlisted phase summary even when startup settles before rollout configuration", (t) => {
+test("queues one allowlisted phase summary even when startup settles before consent confirmation", (t) => {
   const f = fixture(t);
   const analytics = f.launch({ summarizeStartup: () => ({
     stalled: true, failed_phase: "engine.v2.serve",

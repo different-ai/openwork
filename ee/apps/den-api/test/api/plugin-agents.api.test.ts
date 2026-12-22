@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { after, test } from "node:test"
 import { bootDen, field, list, summary, text } from "./harness.js"
 
-const den = await bootDen({ env: { DEN_DEPLOYMENT: "cloud" } })
+const den = await bootDen({ env: { DEN_DEPLOYMENT: "self_hosted" } })
 after(() => den.close())
 
 test("plugin and individual Markdown uploads project frontmatter, not YAML or separators", async () => {

@@ -9,7 +9,7 @@ import { SetupFrame } from "../_components/setup-frame";
 import { SetupErrorLine, SetupFacts, SetupLine, SetupPanelBody, SetupSkeletonRows, SetupStatus } from "../_components/setup-frame-parts";
 import { DenButton } from "../_components/ui/button";
 import { requestJson } from "../_lib/den-flow";
-import { orgFeatureEnabled, parseOrgContextPayload } from "../_lib/den-org";
+import { parseOrgContextPayload } from "../_lib/den-org";
 import { ORG_SCOPE_HEADER } from "../_lib/org-scope";
 import { useDenFlow } from "../_providers/den-flow-provider";
 
@@ -31,7 +31,7 @@ async function checkWorkspace(orgId: string, userId: string, signal?: AbortSigna
   if (!workspace || workspace.organization.id !== orgId || workspace.currentMember.userId !== userId) {
     return { kind: "unavailable" } as const;
   }
-  if (!orgFeatureEnabled(workspace, "browserToolApprovals")) return { kind: "locked" } as const;
+  if (workspace.deploymentCapabilities.deployment !== "cloud") return { kind: "locked" } as const;
   return { kind: "enabled", name: workspace.organization.name } as const;
 }
 
@@ -105,9 +105,6 @@ function ToolApprovalReview({ orgId, approvalId, userId }: Target & { userId: st
       }
       if (!response.ok) throw new Error("Could not save decision");
       setState({ kind: "saved", decision });
-      void requestJson("/v1/org/feature-usage", {
-        ...scopedRequest(orgId), method: "POST", body: JSON.stringify({ features: ["browserToolApprovals"] }), keepalive: true,
-      }, 10_000).catch(() => {});
     } catch {
       if (!controller.signal.aborted) setSaveError(true);
     } finally {

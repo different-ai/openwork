@@ -803,7 +803,7 @@ export function registerOrgCoreRoutes<T extends { Variables: OrgRouteVariables }
       const session = c.get("session")
       const canCheckServices = mapEnabled && session && !session.organizationScopeId && !c.get("apiKey")
         ? await isAdminRouteUserId(payload.currentMember.userId).catch(() => false) : false
-      const showSizes = mapEnabled && memberPermissions.keys.has("computers.view") && (features.adminComputerSetup || features.computerGrants)
+      const showSizes = mapEnabled && memberPermissions.keys.has("computers.view") && env.features.deployment === "cloud"
 
       const context = {
         ...payload,

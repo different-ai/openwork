@@ -492,7 +492,7 @@ const userDataPath = BLANK_SLATE_LAUNCH.userDataPath ?? resolveUserDataPath({
 });
 app.setPath("userData", userDataPath);
 const ownsProfile = app.requestSingleInstanceLock();
-const analyticsAllowed = DESKTOP_DISTRIBUTION.flavor !== "enterprise";
+const analyticsAllowed = app.isPackaged && DESKTOP_DISTRIBUTION.flavor !== "enterprise";
 const desktopStartupLog = createStartupLog({ directory: path.join(userDataPath, "logs") });
 const desktopAnalytics = ownsProfile ? createDesktopAnalytics({
   directory: userDataPath,
@@ -2662,7 +2662,6 @@ const desktopCommandHandlers = {
   },
   "nukeOpenworkAndOpencodeConfigAndExit": async (event, ...args) => {
       setDesktopBootstrapFromIpc.clearPreApprovals();
-      analyticsDestination = null;
       desktopAnalytics?.configure(null, "");
       return executeNukeFreshStart({
         app,
@@ -3377,20 +3376,18 @@ ipcMain.on("openwork:window-in-view-sync", (event) => {
   event.returnValue = event.sender === mainWindow?.webContents ? mainWindowInView?.inView() ?? true : true;
 });
 const fromAnalyticsFrame = (event) => Boolean(mainWindow && event.sender === mainWindow.webContents && event.senderFrame === event.sender.mainFrame);
-/** @type {{ host: string, key: string, distinctId: string } | null | undefined} */
-let analyticsDestination;
-const applyAnalyticsDestination = () => analyticsDestination !== undefined && desktopAnalytics?.configure(analyticsDestination,
-  analyticsDestination ? createHash("sha256").update(`${analyticsDestination.host}\n${analyticsDestination.key}`).digest("hex") : "");
 ipcMain.on("openwork:analytics:launch-id", (event) => {
   event.returnValue = fromAnalyticsFrame(event) ? desktopAnalytics?.launchId ?? null : null;
 });
 ipcMain.on("openwork:analytics:configure", (event, config) => {
   event.returnValue = false;
   if (!fromAnalyticsFrame(event)) return;
-  analyticsDestination = analyticsAllowed && config?.host === "https://us.i.posthog.com"
+  const analyticsDestination = analyticsAllowed && config?.host === "https://us.i.posthog.com"
     && typeof config.key === "string" && /^phc_[A-Za-z0-9]{1,124}$/.test(config.key) && typeof config.distinctId === "string"
     ? { host: config.host, key: config.key, distinctId: config.distinctId } : null;
-  event.returnValue = applyAnalyticsDestination() === true;
+  const fingerprint = analyticsDestination
+    ? createHash("sha256").update(`${analyticsDestination.host}\n${analyticsDestination.key}`).digest("hex") : "";
+  event.returnValue = desktopAnalytics?.configure(analyticsDestination, fingerprint) === true;
 });
 ipcMain.handle("openwork:analytics:enqueue", (event, name, properties) => fromAnalyticsFrame(event)
   && desktopAnalytics?.enqueue(name, properties) === true);
@@ -3643,29 +3640,6 @@ or use: pnpm dev:worktree`);
 
   app.whenReady().then(() => withStartupPhase("bootstrap.apply", async () => {
     endAppReady();
-    if (analyticsAllowed && app.isPackaged) {
-      const refreshAnalyticsRollout = async () => {
-        try {
-          const response = await electronNet.fetch("https://api.app.openworklabs.com/v1/features", {
-            credentials: "omit", redirect: "error", cache: "no-store", signal: AbortSignal.timeout(5_000),
-          });
-          if (!response.ok) return;
-          const rollout = await response.json();
-          if (rollout?.version !== 1 || !rollout.features) return;
-          desktopAnalytics?.setRollout(rollout.features.durableDesktopAnalytics === true);
-          const enabled = applyAnalyticsDestination() === true;
-          if (mainWindow && !mainWindow.isDestroyed()) {
-            mainWindow.webContents.send("openwork:analytics:mode", enabled);
-          }
-        } catch {
-          // A network error isn't a rollout change. Keep recording offline.
-        }
-      };
-      void refreshAnalyticsRollout();
-      const rolloutTimer = setInterval(refreshAnalyticsRollout, 5 * 60_000);
-      rolloutTimer.unref();
-      app.once("quit", () => clearInterval(rolloutTimer));
-    }
     holdSpellcheckerUntilActivation(workspaceStore.readDesktopBootstrapConfigSync());
     const systemCaCertificates = await runtimeManager.systemCaCertificates();
     session.defaultSession.setCertificateVerifyProc(createSystemCaCertificateVerifyProc(systemCaCertificates));

@@ -7,6 +7,8 @@ import { createDenTypeId, normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import { bootDen, field, summary, text } from "./harness.js"
 
 const retiredCloudFeatures = [
+  "adminComputerSetup", "agentSlackDm", "browserToolApprovals", "clientAccessControls",
+  "computerGrants", "durableDesktopAnalytics", "toolActivityHistory",
   "artifactStorage", "landingAdConsent", "landingDownloadLinkEmail", "mcpLibrary",
   "onboardingEmails", "poppyDiscovery", "toolPermissions", "usageAlertEmails",
 ]

@@ -25,8 +25,6 @@ const asPriya = den.as(priya, orgId)
 const northstar = await den.createOrg(await den.signUp("Noor Haddad", "noor-grants@northstar.test"), "Northstar grants fixture")
 const asNoor = den.as(northstar.owner, northstar.orgId)
 
-const feature = "computerGrants"
-const off = "Shared computer grants are not turned on for this organization."
 const shared = "/v1/org/computers/shared"
 const organizationId = normalizeDenTypeId("organization", orgId)
 
@@ -40,10 +38,6 @@ const woken: string[] = []
 
 function refusal(call: Call) {
   return [call.status, field(call.body, "error")]
-}
-
-function disabled(call: Call) {
-  return [call.status, field(call.body, "error"), field(call.body, "feature"), field(call.body, "message")]
 }
 
 function computer(call: Call) {
@@ -119,7 +113,6 @@ for (const organization of [orgId, northstar.orgId]) {
   assert.equal((await den.setFeature(organization, "personalAgents", true)).status, 200)
 }
 await complimentaryWeb(orgId)
-assert.equal((await den.setFeature(orgId, "adminComputerSetup", true)).status, 200)
 
 const helper = await createAgent(asSam, "Build helper")
 const northstarAgent = await createAgent(asNoor, "Northstar helper")
@@ -132,25 +125,13 @@ const samsComputer = String((field(setUp.body, "results") as Array<{ computerId:
 let buildBox = ""
 let northstarBox = ""
 
-test("with the feature off, shared computers and grants do not exist and nothing is stored", async () => {
-  const someComputer = samsComputer
-  const calls = [
-    await asLee("POST", shared, { name: "build-box" }),
-    await asLee("GET", shared),
-    await asLee("GET", `${shared}/granted`),
-    await asLee("GET", `${shared}/${someComputer}/grants`),
-    await asLee("POST", `${shared}/${someComputer}/grants`, { memberId: priya.memberId }),
-    await asLee("DELETE", `${shared}/${someComputer}/grants/${priya.memberId}`),
-  ]
-  for (const call of calls) assert.deepEqual(disabled(call), [404, "feature_disabled", feature, off], summary(call))
+test("Cloud starts with no shared computers or grants", async () => {
   assert.deepEqual(await sharedRows(orgId), [])
   assert.deepEqual(await grantRows(orgId), [])
 
   const listed = await asLee("GET", "/v1/org/computers?instanceDestination=cloud")
   assert.equal(listed.status, 200, summary(listed))
   assert.deepEqual((field(listed.body, "instances") as Array<{ id: string }>).map((instance) => instance.id), [samsComputer])
-
-  for (const organization of [orgId, northstar.orgId]) assert.equal((await den.setFeature(organization, feature, true)).status, 200)
 })
 
 test("an admin creates a named shared computer that belongs to the organization, and no machine is started", async () => {
@@ -369,15 +350,6 @@ test("a revoke takes effect on the next check", async () => {
   const again = await asLee("DELETE", `${shared}/${buildBox}/grants/${priya.memberId}`)
   assert.deepEqual([again.status, field(again.body, "result")], [200, "not_granted"], summary(again))
   assert.deepEqual((await grantsOf(buildBox)).map((entry) => entry.name), ["Build helper"])
-})
-
-test("turning the feature off ends access at once", async () => {
-  assert.equal((await access(orgId, buildBox, helper.memberId)).status, "waking")
-  assert.equal((await den.setFeature(orgId, feature, false)).status, 200)
-  assert.deepEqual(await access(orgId, buildBox, helper.memberId), { status: "missing" })
-  assert.deepEqual(disabled(await asLee("GET", `${shared}/granted`)), [404, "feature_disabled", feature, off])
-  assert.equal((await den.setFeature(orgId, feature, true)).status, 200)
-  assert.equal((await access(orgId, buildBox, helper.memberId)).status, "waking")
 })
 
 test("someone removed from the organization, and an archived agent, lose access and their grants", async () => {

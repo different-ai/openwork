@@ -52,13 +52,8 @@ function runs(result: Awaited<ReturnType<typeof list>>) {
   return field(result.body, "runs") as { id: string }[]
 }
 
-test("tool activity is private, signed-in and gated independently of Workflow analytics", async () => {
+test("tool activity is private, signed-in and independent of Workflow analytics", async () => {
   assert.equal((await list("", null)).status, 401)
-  const off = await list()
-  assert.equal(off.status, 404, summary(off))
-  assert.equal(field(off.body, "error"), "feature_disabled")
-  const enabled = await den.setFeature(org.orgId, "toolActivityHistory", true)
-  assert.equal(enabled.status, 200, summary(enabled))
   const result = await list()
   assert.equal(result.headers.get("cache-control"), "private, no-store")
   assert.deepEqual(runs(result).map(({ id }) => id), [recent, failed, older])
@@ -69,8 +64,6 @@ test("tool activity is private, signed-in and gated independently of Workflow an
 })
 
 test("search uses receipt metadata only, with literal wildcards and stable pagination", async () => {
-  const enabled = await den.setFeature(org.orgId, "toolActivityHistory", true)
-  assert.equal(enabled.status, 200, summary(enabled))
   for (const [q, expected] of [
     ["SLACK channels", [recent, older]], ["search messages FAILED", [failed]], ["Completed", [recent, older]],
     [failed, [failed]], ["list_channels", [recent]], ["%", []], ["hidden", []], ["peer.only", []],
