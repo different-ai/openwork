@@ -10,7 +10,7 @@ import {
 import { isSandboxSlackToken, SlackApiError, slackClient, type SlackCall } from "./protocol.js"
 import { logSlackBlocksRejected } from "./rich-delivery.js"
 import { postSlackFollowUps, postSlackMessage, type SlackOutgoingMessage } from "./rich-message.js"
-import { withoutSlackBroadcasts } from "./slack-text.js"
+import { slackSafeText, withoutSlackBroadcasts } from "./slack-text.js"
 
 export type WorkbotChannelPostFailure = WorkbotDirectMessageFailure | "bot_not_in_channel" | "channel_access_denied"
 
@@ -55,8 +55,20 @@ async function memberCanReadChannel(
 
 export const defaultWorkbotChannelPostDeps: WorkbotChannelPostDeps = { ...defaultWorkbotDirectMessageDeps, memberCanReadChannel }
 
-export function workbotAttributionLine(slackUserId: string) {
-  return `<@${slackUserId}>'s agent`
+const channelPostLabels = {
+  manual: "Manual · Requested by",
+  scheduled: "Scheduled · On behalf of",
+  event: "Event-triggered · On behalf of",
+  recovery: "Recovery · On behalf of",
+  test: "Manual test · Requested by",
+  unknown: "Automation · On behalf of",
+}
+
+export type SlackPostAttribution = { agentName?: string; trigger: keyof typeof channelPostLabels }
+
+export function workbotAttributionLine(slackUserId: string, attribution?: SlackPostAttribution) {
+  const name = attribution?.agentName?.replace(/\s+/g, " ").trim() || "Workbot"
+  return `${slackSafeText(name)} · ${channelPostLabels[attribution?.trigger ?? "manual"]} <@${slackUserId}>`
 }
 
 export { withoutSlackBroadcasts }
@@ -65,7 +77,7 @@ export const WORKBOT_ATTRIBUTION_BLOCKS = 1
 
 export async function postWorkbotChannelMessage(
   member: WorkbotSlackMember,
-  message: { channelId: string; text: string; threadTs?: string; rich?: readonly SlackOutgoingMessage[] },
+  message: { channelId: string; attribution?: SlackPostAttribution; text: string; threadTs?: string; rich?: readonly SlackOutgoingMessage[] },
   deps: Pick<WorkbotChannelPostDeps, "botToken" | "slack" | "sandboxApiBase" | "memberCanReadChannel"> = defaultWorkbotChannelPostDeps,
 ): Promise<WorkbotChannelPostResult> {
   const token = await deps.botToken(member.connectionId, member.teamId)
@@ -76,7 +88,7 @@ export async function postWorkbotChannelMessage(
   const slack = await workbotSlackCall(member.connectionId, token, deps)
   if (!slack) return { ok: false, reason: "slack_error", code: "sandbox_slack_unavailable" }
   try {
-    const attribution = workbotAttributionLine(member.slackUserId)
+    const attribution = workbotAttributionLine(member.slackUserId, message.attribution)
     const place = { channel: message.channelId, ...(message.threadTs ? { thread_ts: message.threadTs } : {}) }
     const onRejected = (code: string) => logSlackBlocksRejected("channel_post", code)
     const [lead, ...rest] = message.rich ?? []

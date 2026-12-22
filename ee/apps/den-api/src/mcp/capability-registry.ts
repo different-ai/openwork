@@ -90,6 +90,7 @@ import {
 } from "./remote-session-capabilities.js"
 import { followRemoteSession } from "./remote-session-events.js"
 import { eventThreadForPrincipal } from "../mcp-events/context.js"
+import { slackPostAttribution } from "./slack-post-attribution.js"
 import { DEN_MCP_WRITE_SCOPE } from "./scopes.js"
 import {
   AGENT_SLACK_DM_ONLY_MESSAGE,
@@ -939,6 +940,7 @@ const slackSendAsBotSource: CapabilitySource = {
   enumerate: () => Promise.resolve([]),
   execute: async (ctx, parsed, input) => {
     if (!parsedForKind(parsed, "slackSendAsBot")) return unknownCapabilityResult(input.name)
+    let agentName: string | undefined
     let approvedChannel: { teamId: string; channelId: string } | undefined
     if (ctx.agentExecution) {
       if (!slackSendAsBotAvailable(ctx) || !ctx.member) return unknownCapabilityResult(input.name)
@@ -961,6 +963,7 @@ const slackSendAsBotSource: CapabilitySource = {
         const teamId = approvals.length === 1 ? approvals[0].name.split(":")[2] : ""
         channelTool = approvedSlackChannel(actor.agentId, teamId, channelId, rules)
         if (!channelTool) return capabilityErrorResult({ error: "policy_blocked", message: AGENT_SLACK_DM_ONLY_MESSAGE })
+        agentName = actor.agentName
         approvedChannel = { teamId, channelId }
       }
       const refusal = await toolPermissionRefusal({
@@ -970,8 +973,11 @@ const slackSendAsBotSource: CapabilitySource = {
       })
       if (refusal) return capabilityErrorResult(refusal)
     }
-    const run = () => executeSlackSendAsBot({
+    const run = async () => executeSlackSendAsBot({
       approvedChannel,
+      attribution: ctx.member && slackSendAsBotTarget(input.body) === "channel"
+        ? await slackPostAttribution({ organizationId: ctx.organizationId, memberId: ctx.member.orgMembershipId, scopes: ctx.principal.scopes, agentName })
+        : undefined,
       organizationId: ctx.organizationId,
       userId: ctx.principal.userId,
       memberId: ctx.member?.orgMembershipId ?? null,

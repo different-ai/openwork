@@ -8,6 +8,7 @@ import { markFeaturesUsed } from "../feature-usage.js"
 import {
   defaultWorkbotChannelPostDeps,
   postWorkbotChannelMessage,
+  type SlackPostAttribution,
   type WorkbotChannelPostFailure,
   type WorkbotChannelPostResult,
 } from "../slack-assistant/bot-post.js"
@@ -35,7 +36,7 @@ const BASE_PROPERTIES = {
   target: {
     type: "string",
     enum: ["me", "channel"],
-    description: "me: a DM to you from the OpenWork app, which notifies you. channel: a post in channelId that starts with a line naming your agent.",
+    description: "me: a DM to you from the OpenWork app, which notifies you. channel: a post in channelId. OpenWork adds the agent, trigger and linked Slack member automatically.",
   },
   channelId: { type: "string", description: "For target channel: the Slack channel ID, such as C0123ABCD (not its #name). The OpenWork app must be in that channel." },
   threadTs: { type: "string", description: "Optional: reply in this thread (the parent message's ts)." },
@@ -136,7 +137,7 @@ export type SlackSendAsBotLimitStore = {
 export type SlackSendAsBotDeps = {
   resolveMember: (input: { organizationId: string; userId: string }) => Promise<WorkbotDirectMessageTarget>
   sendDirect: (member: WorkbotSlackMember, message: { text: string; threadTs?: string; rich?: readonly SlackOutgoingMessage[] }) => Promise<WorkbotDirectMessageResult>
-  postChannel: (member: WorkbotSlackMember, message: { channelId: string; text: string; threadTs?: string; rich?: readonly SlackOutgoingMessage[] }) => Promise<WorkbotChannelPostResult>
+  postChannel: (member: WorkbotSlackMember, message: Parameters<typeof postWorkbotChannelMessage>[1]) => Promise<WorkbotChannelPostResult>
   choicesAnswered: (member: WorkbotSlackMember) => Promise<boolean>
   composeOptions: () => Pick<SlackComposeOptions, "places" | "imageUrl">
   markRichUsed: (input: { organizationId: DenTypeId<"organization">; memberId: DenTypeId<"member"> }) => void
@@ -292,6 +293,7 @@ export type SlackSendAsBotInput = {
   memberId: DenTypeId<"member"> | null
   hasWriteScope: boolean
   richEnabled?: boolean
+  attribution?: SlackPostAttribution
   approvedChannel?: { teamId: string; channelId: string }
   body: unknown
 }
@@ -377,7 +379,7 @@ export async function executeSlackSendAsBot(
   const message = { text: parsed.data.text, ...(destination.threadTs ? { threadTs: destination.threadTs } : {}), ...(rich ? { rich } : {}) }
   const sent = destination.target === "me"
     ? await deps.sendDirect(member, message)
-    : await deps.postChannel(member, { channelId: destination.channelId, ...message })
+    : await deps.postChannel(member, { channelId: destination.channelId, attribution: input.attribution, ...message })
   if (!sent.ok) {
     if (sent.reason === "slack_error" && !DEFINITE_FAILURES.has(sent.code ?? "")) {
       return refusal("slack_error", "Slack did not confirm this message. It may have arrived. Check the conversation before trying again.",
@@ -399,7 +401,7 @@ export async function executeSlackSendAsBot(
     ...(sent.partial ? { partial: true, outcome: "partial", retryable: false } : {}),
     message: `${destination.target === "me"
       ? "Sent to you as a DM from the OpenWork app."
-      : "Posted in the channel from the OpenWork app, credited to your agent."}${sent.partial ? " Part of the message could not be confirmed. Check the original post for missing content or buttons. Don't send it again." : ""}`,
+      : "Posted in the channel from the OpenWork app, with the agent and linked Slack member identified."}${sent.partial ? " Part of the message could not be confirmed. Check the original post for missing content or buttons. Don't send it again." : ""}`,
   }, false)
 }
 

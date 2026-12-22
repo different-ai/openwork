@@ -110,6 +110,7 @@ export function registerPersonalAgentSlackChannelRoutes<T extends { Variables: R
       const result = await executeSlackSendAsBot({
         organizationId: context.organization.id, userId: context.currentMember.userId, memberId: context.currentMember.id,
         hasWriteScope: true, approvedChannel: target,
+        attribution: { agentName: current.agent.name, trigger: "test" },
         body: { target: "channel", channelId: target.channelId, text: "Test message from OpenWork. Channel posting is connected." },
       }, { ...DEFAULT_SLACK_SEND_AS_BOT_DEPS, resolveMember: async () => member })
       const ts = result.structuredContent.messageTs
