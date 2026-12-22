@@ -262,3 +262,53 @@ test("a bot's blocks are checked against Slack's limits and drawn on the person'
   assert.equal((await f.slack(app, app.bot_token, "chat.update", { channel, ts: sent.ts, text: "Plain again" })).ok, true);
   assert.equal((await f.slack(app, app.bot_token, "conversations.history", { channel, oldest: "0" })).messages[0].blocks, undefined);
 });
+
+test("a bot's charts are held to Slack's limits and drawn with their numbers", { timeout: 60_000 }, async (t) => {
+  const f = await fixture(t);
+  const app = (await f.register()).body;
+  const browser = await f.enter();
+  const person = await f.slack(app, await f.connect(browser), "auth.test");
+  const channel = (await f.slack(app, app.bot_token, "conversations.open", { users: person.user_id })).channel.id;
+  const post = (blocks) => f.slack(app, app.bot_token, "chat.postMessage", { channel, text: "Charts", blocks });
+  const points = (labels, values) => labels.map((label, index) => ({ label, value: values[index] }));
+  const weeks = ["Nov 2", "Nov 9", "Nov 16"];
+  const line = { type: "data_visualization", title: "Weekly <users>", chart: { type: "line", series: [{ name: "Users", data: points(weeks, [1180, 1240, 1315]) }], axis_config: { categories: weeks, x_label: "Week of", y_label: "Active users" } } };
+  const bar = { type: "data_visualization", title: "Pipeline by stage", chart: { type: "bar", series: [{ name: "Deals", data: points(["Qualified", "Proposal"], [7, 4]) }, { name: "Change", data: points(["Qualified", "Proposal"], [2, -1]) }], axis_config: { categories: ["Qualified", "Proposal"] } } };
+  const pie = { type: "data_visualization", title: "Spend by model", chart: { type: "pie", segments: [{ label: "Large", value: 62 }, { label: "Fast", value: 38 }] } };
+  const area = { ...line, title: "Area", chart: { ...line.chart, type: "area" } };
+
+  assert.equal((await post([line, bar])).ok, true);
+  assert.equal((await post([pie, area])).ok, true);
+  const { html } = await f.page(browser);
+  assert.match(html, /<figure class="bk-chart" data-chart="line"><figcaption>Weekly &lt;users&gt;<\/figcaption><svg /);
+  assert.equal((html.match(/<polyline /g) || []).length, 2, "one line for the line chart and one for the area chart");
+  assert.equal((html.match(/<circle cx=/g) || []).length, 6, "a dot for every point");
+  assert.equal((html.match(/<rect /g) || []).length, 4, "two series of two bars");
+  assert.equal((html.match(/<path d="M100 100 /g) || []).length, 2, "two slices");
+  assert.match(html, /<div class="bk-axis">Active users by Week of<\/div>/);
+  assert.match(html, /Large 62\.0%<\/span>/);
+  assert.match(html, /<polygon /);
+  assert.ok(!html.includes("<users>"), "chart text never becomes markup");
+
+  const error = async (block) => (await post([block])).error;
+  const withChart = (chart) => ({ type: "data_visualization", title: "T", chart });
+  const series = (count, labels = weeks) => Array.from({ length: count }, (_, index) => ({ name: `S${index}`, data: points(labels, labels.map(() => index)) }));
+  const days = Array.from({ length: 21 }, (_, index) => `D${index}`);
+  assert.equal((await post([line, bar, pie])).error, "invalid_blocks", "at most two charts a message");
+  assert.equal(await error({ ...line, title: "x".repeat(51) }), "invalid_blocks");
+  assert.equal(await error({ ...line, title: "" }), "invalid_blocks");
+  assert.equal(await error(withChart({ type: "radar", segments: [] })), "invalid_blocks");
+  assert.equal(await error(withChart({ type: "pie", segments: [] })), "invalid_blocks");
+  assert.equal(await error(withChart({ type: "pie", segments: Array.from({ length: 13 }, (_, index) => ({ label: `S${index}`, value: 1 })) })), "invalid_blocks");
+  assert.equal(await error(withChart({ type: "pie", segments: [{ label: "Zero", value: 0 }] })), "invalid_blocks");
+  assert.equal(await error(withChart({ type: "pie", segments: [{ label: "x".repeat(21), value: 1 }] })), "invalid_blocks");
+  assert.equal(await error(withChart({ type: "line", series: series(13), axis_config: { categories: weeks } })), "invalid_blocks");
+  assert.equal(await error(withChart({ type: "line", series: series(1, days), axis_config: { categories: days } })), "invalid_blocks");
+  assert.equal(await error(withChart({ type: "line", series: [{ name: "A", data: points(weeks.slice(0, 2), [1, 2]) }], axis_config: { categories: weeks } })), "invalid_blocks", "a series may not omit a point");
+  assert.equal(await error(withChart({ type: "line", series: [{ name: "A", data: points(["Nov 2", "Nov 9", "Dec 1"], [1, 2, 3]) }], axis_config: { categories: weeks } })), "invalid_blocks", "a point must name a category");
+  assert.equal(await error(withChart({ type: "line", series: [{ name: "A", data: points(weeks, [1, 2, 3]) }, { name: "A", data: points(weeks, [1, 2, 3]) }], axis_config: { categories: weeks } })), "invalid_blocks", "series names are unique");
+  assert.equal(await error(withChart({ type: "line", series: [{ name: "x".repeat(21), data: points(weeks, [1, 2, 3]) }], axis_config: { categories: weeks } })), "invalid_blocks");
+  assert.equal(await error(withChart({ type: "line", series: series(1), axis_config: { categories: weeks, y_label: "y".repeat(51) } })), "invalid_blocks");
+  assert.equal(await error(withChart({ type: "line", series: [{ name: "A", data: points(weeks, [1, "2", 3]) }], axis_config: { categories: weeks } })), "invalid_blocks");
+  assert.equal((await post([withChart({ type: "bar", series: series(12), axis_config: { categories: weeks } })])).ok, true, "twelve series are allowed");
+});

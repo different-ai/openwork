@@ -51,7 +51,7 @@ export const SLACK_SEND_AS_BOT_ARGUMENTS_SCHEMA = {
 const { $schema: _draft, ...COMPONENTS_JSON_SCHEMA } = z.toJSONSchema(slackComponentsSchema, { io: "input" })
 
 export const SLACK_SEND_AS_BOT_COMPONENTS_DESCRIPTION =
-  "Optional parts shown under the text, in order. Add them only when they make the message faster to read: a table for three or more items with the same facts, fields for a few facts about one thing, a context line for the source and time, a link button for the one place to go next, choices when their answer should start work in Slack. A short note, one fact or a reminder needs only text. Never put raw Block Kit here."
+  "Optional parts shown under the text, in order. Add them only when they make the message faster to read: a table for three or more items with the same facts, a chart for a trend over time, a share of a whole or a comparison of a few categories, fields for a few facts about one thing, a context line for the source and time, a link button for the one place to go next, choices when their answer should start work in Slack. A short note, one fact or a reminder needs only text. Never put raw Block Kit here."
 
 export const SLACK_SEND_AS_BOT_RICH_ARGUMENTS_SCHEMA = {
   type: "object",
