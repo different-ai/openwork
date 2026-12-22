@@ -66,7 +66,7 @@ async function sendAsBot(place: Place, body: Record<string, unknown>, richEnable
       choicesAnswered: async () => true,
       composeOptions: slackComposeDefaults,
       markRichUsed: () => {},
-      limits: { peek: async () => null, take: async () => null, prune: async () => {} },
+      limits: { release: async () => {}, peek: async () => null, take: async () => null, prune: async () => {} },
       now: Date.now,
     },
   )

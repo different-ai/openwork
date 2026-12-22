@@ -822,7 +822,8 @@ export async function postSlackFollowUps(
 ): Promise<boolean> {
   for (const message of messages) {
     try {
-      await postSlackMessage(slack, target, message, { onRejected })
+      const response = await postSlackMessage(slack, target, message, { onRejected })
+      if (typeof response.ts !== "string" || !response.ts) return false
     } catch (error) {
       onRejected(error instanceof SlackApiError ? error.code : "request_failed")
       return false
@@ -835,7 +836,7 @@ export async function postSlackMessage(
   slack: SlackCall,
   target: Record<string, unknown>,
   message: SlackOutgoingMessage,
-  options: { before?: readonly Record<string, unknown>[]; after?: readonly Record<string, unknown>[]; textPrefix?: string; onRejected?: (code: string) => void } = {},
+  options: { before?: readonly Record<string, unknown>[]; after?: readonly Record<string, unknown>[]; textPrefix?: string; onPartial?: () => void; onRejected?: (code: string) => void } = {},
 ) {
   const before = options.before ?? []
   const after = options.after ?? []
@@ -860,6 +861,15 @@ export async function postSlackMessage(
   }
   const [first, ...rest] = splitSlackText(`${prefix}${message.plain.body}`, TEXT_ONLY_BUDGET)
   const posted = await slack("chat.postMessage", { ...base, text: first ?? `${prefix}${message.plain.text}` })
-  for (const text of rest) await slack("chat.postMessage", { ...base, text })
+  for (const text of rest) {
+    try {
+      const next = await slack("chat.postMessage", { ...base, text })
+      if (typeof next.ts !== "string" || !next.ts) throw new SlackApiError("post_unconfirmed")
+    } catch (error) {
+      if (!options.onPartial) throw error
+      options.onPartial()
+      break
+    }
+  }
   return posted
 }

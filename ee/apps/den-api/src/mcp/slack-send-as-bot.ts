@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto"
-import { and, gte, lte, sql } from "@openwork-ee/den-db/drizzle"
+import { and, eq, gte, lte, sql } from "@openwork-ee/den-db/drizzle"
 import { RateLimitTable } from "@openwork-ee/den-db/schema"
 import type { DenTypeId } from "@openwork-ee/utils/typeid"
 import { z } from "zod"
@@ -129,6 +129,7 @@ const CHANNEL_ID = /^[CG][A-Z0-9]{8,}$/
 export type SlackSendAsBotLimitStore = {
   peek: (key: string, max: number, windowMs: number, now: number) => Promise<number | null>
   take: (key: string, max: number, windowMs: number, now: number) => Promise<number | null>
+  release: (key: string, claimedAt: number) => Promise<void>
   prune: (prefix: string, windowMs: number, now: number) => Promise<void>
 }
 
@@ -150,6 +151,9 @@ function escapeLike(value: string) {
 const rateLimitStore: SlackSendAsBotLimitStore = {
   peek: (key, max, windowMs, now) => checkFixedWindowRateLimit(key, max, windowMs, now, false),
   take: (key, max, windowMs, now) => checkFixedWindowRateLimit(key, max, windowMs, now),
+  release: async (key, claimedAt) => {
+    await db.delete(RateLimitTable).where(and(eq(RateLimitTable.key, key), eq(RateLimitTable.lastRequest, claimedAt)))
+  },
   prune: async (prefix, windowMs, now) => {
     await db.delete(RateLimitTable).where(and(sql`${RateLimitTable.key} LIKE ${`${escapeLike(prefix)}%`}`, lte(RateLimitTable.lastRequest, now - windowMs)))
   },
@@ -301,6 +305,12 @@ function normalizeToolBody(body: unknown): unknown {
   }
 }
 
+const DEFINITE_FAILURES = new Set([
+  "invalid_auth", "token_expired", "token_revoked", "not_authed", "account_inactive", "missing_scope", "channel_access_unverified",
+  "dm_unavailable", "sandbox_slack_unavailable", "ratelimited", "not_in_channel", "channel_not_found", "is_archived",
+  "invalid_arguments", "invalid_blocks", "invalid_blocks_format", "msg_too_long", "no_text", "restricted_action",
+])
+
 export async function executeSlackSendAsBot(
   input: SlackSendAsBotInput,
   deps: SlackSendAsBotDeps = DEFAULT_SLACK_SEND_AS_BOT_DEPS,
@@ -352,16 +362,30 @@ export async function executeSlackSendAsBot(
   }
   const burstWait = await deps.limits.peek(keys.minute, perMinute, MINUTE_MS, now)
   if (burstWait !== null) return burstRefusal(perMinute, burstWait)
+  const pending = keys.sameMessage + ":pending"
+  if (await deps.limits.take(pending, 1, DAY_MS, now) !== null) {
+    return refusal("delivery_pending", "This send is in progress or unconfirmed. Check Slack before reporting delivery. Do not send it again.", { outcome: "unknown", retryable: false })
+  }
+  const release = () => deps.limits.release(pending, now)
   const dayWait = await deps.limits.take(keys.day, perDay, DAY_MS, now)
+  if (dayWait !== null) await release()
   if (dayWait !== null) return refusal("daily_limit_reached", `Not sent: daily limit reached (${perDay}/${perDay}).`, { retryAfterSeconds: dayWait })
   const minuteWait = await deps.limits.take(keys.minute, perMinute, MINUTE_MS, now)
+  if (minuteWait !== null) await release()
   if (minuteWait !== null) return burstRefusal(perMinute, minuteWait)
 
   const message = { text: parsed.data.text, ...(destination.threadTs ? { threadTs: destination.threadTs } : {}), ...(rich ? { rich } : {}) }
   const sent = destination.target === "me"
     ? await deps.sendDirect(member, message)
     : await deps.postChannel(member, { channelId: destination.channelId, ...message })
-  if (!sent.ok) return sendFailure(sent)
+  if (!sent.ok) {
+    if (sent.reason === "slack_error" && !DEFINITE_FAILURES.has(sent.code ?? "")) {
+      return refusal("slack_error", "Slack did not confirm this message. It may have arrived. Check the conversation before trying again.",
+        { code: sent.code, outcome: "unknown", retryable: false })
+    }
+    await release()
+    return sendFailure(sent)
+  }
   if (rich) deps.markRichUsed({ organizationId: input.organizationId, memberId: input.memberId })
 
   await deps.limits.take(keys.sameMessage, 1, DAY_MS, now)
@@ -372,10 +396,10 @@ export async function executeSlackSendAsBot(
     channelId: sent.channelId,
     messageTs: sent.messageTs,
     ...("permalink" in sent && sent.permalink ? { permalink: sent.permalink } : {}),
-    ...(sent.partial ? { partial: true } : {}),
+    ...(sent.partial ? { partial: true, outcome: "partial", retryable: false } : {}),
     message: `${destination.target === "me"
       ? "Sent to you as a DM from the OpenWork app."
-      : "Posted in the channel from the OpenWork app, credited to your agent."}${sent.partial ? " The buttons could not be added, so ask them to reply instead. Don't send it again." : ""}`,
+      : "Posted in the channel from the OpenWork app, credited to your agent."}${sent.partial ? " Part of the message could not be confirmed. Check the original post for missing content or buttons. Don't send it again." : ""}`,
   }, false)
 }
 
