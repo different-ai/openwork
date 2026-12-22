@@ -1,35 +1,26 @@
 import type { ReactNode } from "react";
 
+import { workflowGuide } from "../lib/cowork-workflows";
+import { LpArrowLink } from "./lp-primitives";
 import { LP_PRODUCTS, type LpProductKey } from "./lp-products";
 import { SiteFooter } from "./site-footer";
 import { SiteNav, type ActivePage } from "./site-nav";
 
-/**
- * Building blocks shared by the product pages (/connect, /ai-gateway,
- * /desktop, /cloud) so the four read as one family: the same hero scale,
- * section headings, numbered steps, facts and plan rows.
- */
-
 export const CLOUD_SIGNUP_URL = "https://app.openworklabs.com";
 
-/** The sales call link, the same one the header uses. */
 export function salesCallHref() {
   return process.env.NEXT_PUBLIC_CAL_URL || "/enterprise#book";
 }
 
 type LpProductShellProps = {
-  /** GitHub star count for the header, from getGithubData(). */
   stars: string;
-  /** Where "Book a call" goes. */
   callHref: string;
   active: ActivePage;
   current: LpProductKey;
-  /** The main action in the phone menu. */
   mobilePrimary: { href: string; label: string };
   children: ReactNode;
 };
 
-/** Page frame for a product page: header, content column, the other products, footer. */
 export function LpProductShell({ stars, callHref, active, current, mobilePrimary, children }: LpProductShellProps) {
   return (
     <div className="relative min-h-screen overflow-x-hidden bg-[var(--lp-page)] text-[var(--lp-ink)]">
@@ -54,23 +45,18 @@ export function LpProductShell({ stars, callHref, active, current, mobilePrimary
 }
 
 type LpProductHeroProps = {
-  /** id of the h1, for aria-labelledby on the section. */
   id: string;
-  /** Product name shown above the headline. */
   label: string;
-  /** One short fact in a green pill, such as "Free for solo use". */
   badge?: string;
   lines: string[];
   sub: string;
-  /** Buttons and the note under them. */
   actions?: ReactNode;
-  /** The product preview under the copy. */
   children?: ReactNode;
 };
 
 export function LpProductHero({ id, label, badge, lines, sub, actions, children }: LpProductHeroProps) {
   return (
-    <section aria-labelledby={id} className="pt-12 md:pt-[72px]">
+    <section aria-labelledby={id} className="pt-8 md:pt-12">
       <div className="flex items-center gap-2.5">
         <span className="text-[13px] text-[var(--lp-muted)]">{label}</span>
         {badge ? (
@@ -81,7 +67,7 @@ export function LpProductHero({ id, label, badge, lines, sub, actions, children 
       </div>
       <h1
         id={id}
-        className="mt-5 max-w-[880px] text-[40px] font-medium leading-[44px] tracking-[-0.045em] md:text-[60px] md:leading-[64px]"
+        className="mt-4 max-w-[940px] text-[36px] font-medium leading-[1.06] tracking-[-0.045em] md:text-[56px]"
       >
         {lines.map((line) => (
           <span key={line} className="block">
@@ -89,9 +75,14 @@ export function LpProductHero({ id, label, badge, lines, sub, actions, children 
           </span>
         ))}
       </h1>
-      <p className="mt-5 max-w-[620px] text-[17px] leading-[27px] text-[var(--lp-body)] md:text-lg md:leading-7">{sub}</p>
-      {actions ? <div className="mt-8">{actions}</div> : null}
-      {children ? <div className="mt-10">{children}</div> : null}
+      <p className="mt-4 max-w-[680px] text-[17px] leading-[27px] text-[var(--lp-body)] md:text-lg md:leading-7">{sub}</p>
+      {actions ? <div className="mt-6">{actions}</div> : null}
+      {children}
+      <div className="mt-6 flex flex-wrap items-center gap-x-6 gap-y-3">
+        <LpArrowLink href={workflowGuide}>Coming from Claude? Find your workflow</LpArrowLink>
+        {id === "desktop-heading" && <LpArrowLink href="/docs/start-here/migrate-from-claude-cowork">Bring your Cowork plugins</LpArrowLink>}
+        {id === "cloud-heading" && <LpArrowLink href="/workbot">Explore Workbot</LpArrowLink>}
+      </div>
     </section>
   );
 }
@@ -100,7 +91,6 @@ type LpProductHeadingProps = {
   id: string;
   label: string;
   lines: string[];
-  /** Short paragraph on the right of the heading on wide screens. */
   aside?: ReactNode;
   size?: "major" | "small";
 };
@@ -146,7 +136,6 @@ export function LpStep({ number, title, children }: { number: string; title: str
   );
 }
 
-/** The white card under a step. `mono` sets terminal-style lines. */
 export function LpStepCard({ children, mono = false }: { children: ReactNode; mono?: boolean }) {
   return (
     <div
@@ -170,7 +159,6 @@ export function LpFact({ title, children }: { title: ReactNode; children: ReactN
 
 type LpTierProps = { name: string; price: string; note: string };
 
-/** Plans as one ruled row: name, price, one line. */
 export function LpTiers({ id, tiers, footnote }: { id: string; tiers: LpTierProps[]; footnote?: ReactNode }) {
   return (
     <section aria-labelledby={id} className="mt-24 md:mt-28">
@@ -196,7 +184,6 @@ export function LpTiers({ id, tiers, footnote }: { id: string; tiers: LpTierProp
   );
 }
 
-/** A ruled grid of named marks: providers, connections, platforms. */
 export function LpMarkGrid({ items, label }: { items: { name: string; mark: ReactNode }[]; label: string }) {
   return (
     <ul aria-label={label} className="mt-8 grid grid-cols-2 border-b border-[var(--lp-border)] md:grid-cols-4">
@@ -213,7 +200,6 @@ export function LpMarkGrid({ items, label }: { items: { name: string; mark: Reac
   );
 }
 
-/** Closing panel: one line and the page's main action. */
 export function LpProductCta({ heading, note, children }: { heading: string; note: string; children: ReactNode }) {
   return (
     <section className="mt-24 md:mt-28">
@@ -226,13 +212,12 @@ export function LpProductCta({ heading, note, children }: { heading: string; not
   );
 }
 
-/** The other three products, so every product page leads to the rest. */
 export function LpOtherProducts({ current }: { current: LpProductKey }) {
   const others = LP_PRODUCTS.filter((product) => product.key !== current);
   return (
     <nav aria-label="Other OpenWork products" className="mt-16">
       <div className="text-[13px] text-[var(--lp-muted)]">More from OpenWork</div>
-      <ul className="mt-4 grid border-y border-[var(--lp-border)] md:grid-cols-3">
+      <ul className="mt-4 grid border-y border-[var(--lp-border)] md:grid-cols-4">
         {others.map((product, index) => (
           <li key={product.key} className={index === 0 ? "" : "border-t border-[var(--lp-border)] md:border-l md:border-t-0"}>
             <a
@@ -257,7 +242,6 @@ export function LpOtherProducts({ current }: { current: LpProductKey }) {
   );
 }
 
-/** A small "Rolling out" style label next to a fact title. */
 export function LpStatusBadge({ children }: { children: ReactNode }) {
   return (
     <span className="ml-2 inline-flex h-5 items-center rounded-full bg-[var(--lp-tonal)] px-2 align-middle text-[11px] font-medium text-[var(--lp-body)]">
@@ -266,7 +250,6 @@ export function LpStatusBadge({ children }: { children: ReactNode }) {
   );
 }
 
-/** White preview window with the hairline and soft drop used by the homepage showcase. */
 export function LpPreviewFrame({ children, tall = false, label }: { children: ReactNode; tall?: boolean; label: string }) {
   return (
     <div

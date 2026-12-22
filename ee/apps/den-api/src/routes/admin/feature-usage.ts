@@ -2,7 +2,7 @@ import { and, eq, isNull, isNotNull } from "@openwork-ee/den-db/drizzle"
 import { AuthUserTable, MemberTable, OrganizationTable } from "@openwork-ee/den-db/schema"
 import { readFeatureRollouts, readLatestFeatureChanges, readOrganizationFeatureOverrides, readOrganizationFeatureUsage, readOrganizationMemberFeatureOverrides } from "@openwork-ee/den-db/organization-features"
 import { isDenTypeId, type DenTypeId } from "@openwork-ee/utils/typeid"
-import { availableFeatureKeys, featureAvailableOn, featureKeySchema, resolveFeature, type FeatureKey } from "@openwork/features"
+import { availableFeatureKeys, featureConfigurableOn, featureKeySchema, resolveFeature, type FeatureKey } from "@openwork/features"
 import type { Hono } from "hono"
 import { describeRoute } from "hono-openapi"
 import { z } from "zod"
@@ -23,7 +23,6 @@ const featureUsageMemberSchema = z.object({
   memberId: z.string(),
   name: z.string().nullable(),
   email: z.string().nullable(),
-  /** Whether the feature is on for this member now; a member can have used it before it was turned off. */
   enabled: z.boolean(),
   firstUsedAt: z.iso.datetime(),
   lastUsedAt: z.iso.datetime(),
@@ -32,14 +31,10 @@ const featureUsageMemberSchema = z.object({
 
 const featureUsageSchema = z.object({
   key: featureKeySchema,
-  /** Active members the feature is on for now. */
   enabledMembers: z.number().int(),
-  /** Members who used it in the last 7 and 30 days. */
   usedLast7Days: z.number().int(),
   usedLast30Days: z.number().int(),
-  /** Latest change that could affect this organization (its override or the deployment-wide state), or null when it was never changed in /admin. */
   lastChange: adminFeatureChangeSchema.nullable(),
-  /** Everyone who ever used it, most recent first. */
   members: z.array(featureUsageMemberSchema),
 })
 
@@ -55,7 +50,6 @@ const rangeQuerySchema = z.object({ range: rangeSchema.default("7d") })
 const outcomeUnitSchema = z.enum(["run", "meeting", "check", "message"])
 
 const featureHealthSchema = z.object({
-  /** not_used, in_use (no outcomes to judge), healthy, failing (count failed), limited (count members at a limit), mostly_skipped. */
   status: z.enum(["not_used", "in_use", "healthy", "failing", "limited", "mostly_skipped"]),
   count: z.number().int().nullable(),
 })
@@ -65,31 +59,23 @@ const outcomeTotalsSchema = z.object({
   succeeded: z.number().int(),
   failed: z.number().int(),
   skipped: z.number().int(),
-  /** Of the runs, messages that reached the member; null when the feature's store does not say. */
   delivered: z.number().int().nullable(),
-  /** Members held back by a limit; null when the feature has none. */
   limited: z.number().int().nullable(),
   lastRunAt: z.iso.datetime().nullable(),
 })
 
 const featureOutcomesSchema = outcomeTotalsSchema.extend({
-  /** What one run is: run, meeting (one per meeting), check or message. */
   unit: outcomeUnitSchema,
-  /** Every UTC day of the range, oldest first. */
   days: z.array(z.object({ day: z.string(), runs: z.number().int(), failed: z.number().int() })),
-  /** Set when the store keeps less than the range: from when, and whether that limits all counts or only failures. */
   coverage: z.object({ from: z.iso.datetime(), counts: z.enum(["all", "failed"]) }).nullable(),
 })
 
 const featureReportSchema = z.object({
   key: featureKeySchema,
-  /** Organizations the feature is on for now. */
   organizationsOn: z.number().int(),
-  /** Active members who used it in the range (feature_usage). */
   membersUsing: z.number().int(),
   lastUsedAt: z.iso.datetime().nullable(),
   health: featureHealthSchema,
-  /** Null when the feature has no outcome reader: adoption only. */
   outcomes: featureOutcomesSchema.nullable(),
 })
 
@@ -97,7 +83,6 @@ const rangeFields = {
   range: rangeSchema,
   from: z.iso.datetime(),
   to: z.iso.datetime(),
-  /** Every organization on the deployment. */
   organizations: z.number().int(),
 }
 
@@ -110,12 +95,10 @@ const featureOutcomesResponseSchema = z.object({
 const featureOutcomeDetailResponseSchema = z.object({
   ...rangeFields,
   feature: featureReportSchema.extend({
-    /** Failed and skipped runs by reason code, most first. */
     reasons: z.array(z.object({ reason: z.string(), outcome: z.enum(["failed", "skipped"]), count: z.number().int() })),
     byOrganization: z.array(z.object({
       organizationId: z.string(),
       name: z.string(),
-      /** Whether the feature is on for the organization now. */
       enabled: z.boolean(),
       membersUsing: z.number().int(),
       lastUsedAt: z.iso.datetime().nullable(),
@@ -165,11 +148,10 @@ function featureJson(feature: FeatureReport) {
 }
 
 export function registerAdminFeatureUsageRoutes<T extends { Variables: AuthContextVariables }>(app: Hono<T>) {
-  // Operational diagnostics outlive the rollout. Slack messages still record
-  // success, refusal reasons and rate limits in their existing store.
   app.get(
     "/v1/admin/slack-send-as-bot/outcomes",
     describeRoute({
+      "x-mcp": false,
       tags: ["Admin"],
       summary: "Slack bot message outcomes",
       description: "Slack bot message totals, failures by reason, limits, coverage and daily outcomes for the last 7 or 30 UTC days. Independent of feature rollouts. Counts only; never message text. Platform administrators only.",
@@ -209,6 +191,7 @@ export function registerAdminFeatureUsageRoutes<T extends { Variables: AuthConte
   app.get(
     "/v1/admin/feature-usage",
     describeRoute({
+      "x-mcp": false,
       tags: ["Admin"],
       summary: "Whether each feature is used and working, across organizations",
       description: "For every feature on this deployment and the last 7 or 30 UTC days (range, default 7d): how many organizations have it on, how many active members used it and when last, and, for features that work in the background (registry `outcomes: true`), what it did: runs, succeeded, failed, skipped, messages delivered, members held by a limit and a per-day series, read from the store that owns them (automation_run, Your agent's checks, slack_send_as_bot limits). Each feature has one health state. Counts only: no meeting titles, names or message text. Platform administrators only.",
@@ -238,6 +221,7 @@ export function registerAdminFeatureUsageRoutes<T extends { Variables: AuthConte
   app.get(
     "/v1/admin/feature-usage/:key",
     describeRoute({
+      "x-mcp": false,
       tags: ["Admin"],
       summary: "One feature's use and outcomes by organization",
       description: "The same counts as GET /v1/admin/feature-usage for one feature, plus failed and skipped runs by reason code and one row per organization that used it, has outcomes in the range or overrides it: its name, whether the feature is on for it now, members using it, last use and its outcome totals. At most 200 organizations, busiest first. Counts only. Platform administrators only.",
@@ -246,7 +230,7 @@ export function registerAdminFeatureUsageRoutes<T extends { Variables: AuthConte
         400: jsonResponse("Unknown feature or invalid range.", invalidRequestSchema),
         401: jsonResponse("Sign in required.", unauthorizedSchema),
         403: jsonResponse("Platform administrator required.", forbiddenSchema),
-        404: jsonResponse("The feature is not part of this deployment.", notFoundSchema),
+        404: jsonResponse("The feature rollout is not part of this deployment.", notFoundSchema),
       },
     }),
     adminRoute(),
@@ -254,7 +238,7 @@ export function registerAdminFeatureUsageRoutes<T extends { Variables: AuthConte
     async (c) => {
       const key = featureKeySchema.safeParse(c.req.param("key"))
       if (!key.success) return c.json({ error: "invalid_request", message: "Unknown feature." }, 400)
-      if (!featureAvailableOn(key.data, env.features.deployment)) return c.json({ error: "not_found", message: "The feature is not part of this deployment." }, 404)
+      if (!featureConfigurableOn(key.data, env.features.deployment)) return c.json({ error: "not_found", message: "The feature rollout is not part of this deployment." }, 404)
       const { range } = c.req.valid("query")
       const report = await readFeatureReport(key.data, range)
       const { feature } = report
@@ -283,6 +267,7 @@ export function registerAdminFeatureUsageRoutes<T extends { Variables: AuthConte
   app.get(
     "/v1/admin/organizations/:organizationId/feature-usage",
     describeRoute({
+      "x-mcp": false,
       tags: ["Admin"],
       summary: "Who has and uses each feature in an organization",
       description: "For every feature on this deployment: how many active members have it on now, how many used it in the last 7 and 30 days, the latest change that could affect the organization (who turned it on or off and when), and each member who used it with first and last use and days used. A use is a request through a feature-gated route, a client report (POST /v1/org/feature-usage), or background work done for the member (an interval or calendar Automation occurrence, a Your agent check, a slack_send_as_bot message). Platform administrators only.",

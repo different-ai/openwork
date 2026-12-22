@@ -1,10 +1,11 @@
 "use client";
 
+import { dashboardLocation } from "../../_lib/dashboard-host";
 import { useEffect, useState } from "react";
 import { SsoSessionRequiredError } from "../../_lib/den-flow";
+import { readOrganizationSsoPolicy } from "@openwork-ee/den-sso";
 import {
   getOrgAccessFlags,
-  getSsoSettingsFromMetadata,
   permissionLockReason,
 } from "../../_lib/den-org";
 import { ssoSettingsChanges, type SsoSettings } from "../../_lib/sso-settings";
@@ -15,7 +16,6 @@ import { useOrgDashboard } from "../_providers/org-dashboard-provider";
 import { EnterprisePlanNotice } from "./enterprise-plan-notice";
 import { SsoRequirementFields, ssoRequirementDescription } from "./sso-requirement-fields";
 
-/** SSO › Authentication: whether members must sign in with this organization's SSO. */
 export function SsoRequirementSection() {
   const { orgContext, mutationBusy, updateOrganizationSettings } = useOrgDashboard();
   const [draft, setDraft] = useState<SsoSettings>({ requireSso: false, restrictDomainToSso: false });
@@ -28,7 +28,7 @@ export function SsoRequirementSection() {
       return;
     }
 
-    setDraft(getSsoSettingsFromMetadata(orgContext.organization.metadata));
+    setDraft(readOrganizationSsoPolicy(orgContext.organization.metadata));
   }, [orgContext]);
 
   if (!orgContext) {
@@ -41,7 +41,7 @@ export function SsoRequirementSection() {
     orgContext.currentMember.permissions,
   ).canManageSettings;
   const changes = ssoSettingsChanges({
-    saved: getSsoSettingsFromMetadata(orgContext.organization.metadata),
+    saved: readOrganizationSsoPolicy(orgContext.organization.metadata),
     draft,
   });
   const dirty = Object.keys(changes).length > 0;
@@ -70,7 +70,7 @@ export function SsoRequirementSection() {
     } catch (nextError) {
       setError(nextError instanceof Error ? nextError.message : "Could not update SSO settings.");
       if (nextError instanceof SsoSessionRequiredError) {
-        setSsoRecoveryPath(`${nextError.signInPath}?callbackURL=${encodeURIComponent(window.location.href)}`);
+        setSsoRecoveryPath(`${nextError.signInPath}?callbackURL=${encodeURIComponent(dashboardLocation().href)}`);
       }
     }
   }
@@ -79,7 +79,7 @@ export function SsoRequirementSection() {
     <form className="mb-6" onSubmit={handleSave} data-testid="sso-requirement-section">
       <DenCard size="spacious" className="grid gap-6">
         <div className="grid gap-2">
-          <p className="text-[12px] font-semibold uppercase tracking-[0.16em] text-gray-400">
+          <p className="text-[12px] font-semibold uppercase tracking-[0.16em] text-[color:var(--dls-text-secondary)]">
             Authentication
           </p>
           <h2 className="text-[24px] font-semibold tracking-[-0.04em] text-gray-900">

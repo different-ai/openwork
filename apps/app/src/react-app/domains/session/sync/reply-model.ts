@@ -5,12 +5,17 @@ import {
   AUTO_ROUTER_THINKING_LEVELS,
   type AutoRouterReplyRoute,
 } from "@openwork/types/den/auto-router";
-import { AUTO_MODEL_ID, SMART_MODEL_FALLBACK_NAME } from "@/react-app/domains/models/model-catalog";
+import { isOpaqueProviderId } from "@openwork/ui/provider-icon";
+import { AUTO_MODEL_ID, modelMakerId, SMART_MODEL_FALLBACK_NAME } from "@/react-app/domains/models/model-catalog";
 
 function field(value: unknown, key: string): unknown {
   return value && typeof value === "object" ? Reflect.get(value, key) : undefined;
 }
 function text(value: unknown) { return typeof value === "string" && value.trim() ? value.trim() : undefined; }
+
+export function replyStoppedFromInfo(info: unknown) {
+  return field(info, "role") === "assistant" && field(info, "stopped") === true;
+}
 
 export function replyModelFromInfo(info: unknown) {
   if (field(info, "role") !== "assistant") return undefined;
@@ -42,36 +47,34 @@ export function mergeReplyMetadata(previous: unknown, next: unknown) {
   } };
 }
 
-/** The requested OpenWork Free model keeps OpenWork's mark even after routing upstream; Smart replies show the routed model's maker. */
-export function replyModelProvider(message: UIMessage, autoRoutes: readonly AutoRouterReplyRoute[] = []) {
+function replyProviderMark(providerID: string | undefined, modelID: string | undefined, title?: string) {
+  if (providerID === AUTO_ROUTER_PROVIDER_ID) return "openwork";
+  if (providerID && !isOpaqueProviderId(providerID) && !/^gwm_/i.test(providerID)) return providerID;
+  return modelMakerId({ providerID: providerID ?? "", modelID: modelID ?? "", title }) ?? undefined;
+}
+
+export function replyModelProvider(
+  message: UIMessage,
+  autoRoutes: readonly AutoRouterReplyRoute[] = [],
+  title?: string | null,
+  resolveAutoRouteName?: AutoRouteNameResolver,
+) {
   const route = autoRouteForReply(message, autoRoutes);
-  if (route) return route.provider && !/^(ipr|gwm)_/.test(route.provider) ? route.provider : undefined;
+  if (route) return replyProviderMark(route.provider, route.model, publicLabel(route.name) ?? publicLabel(resolveAutoRouteName?.(route.model)));
   const model = field(field(message.metadata, "opencode"), "replyModel");
   const requestedProviderID = text(field(model, "requestedProviderID"));
   const requestedModelID = text(field(model, "requestedModelID"));
   const providerID = text(field(model, "providerID"));
   if (requestedProviderID === "openwork" || providerID === "openwork"
-    || requestedModelID === AUTO_MODEL_ID) return "openwork";
-  // Opaque gateway ids must not become a monogram or a remote logo request.
-  return providerID?.startsWith("ipr_") ? undefined : providerID;
+    || requestedModelID === AUTO_MODEL_ID || requestedProviderID === AUTO_ROUTER_PROVIDER_ID) return "openwork";
+  return replyProviderMark(providerID, text(field(model, "modelID")), title ?? text(field(model, "name")));
 }
 
 export type ReplyModelTitleResolver = (model: { providerID: string; modelID: string }) => string | undefined;
-/** A catalog name for an upstream model id the gateway routed a Smart reply to. */
 export type AutoRouteNameResolver = (modelID: string) => string | undefined;
 
-/**
- * The engine may stamp a reply as created when the step began or when its
- * first output arrived, a moment after the gateway's response headers.
- */
 const AUTO_ROUTE_SLACK_MS = 2_000;
 
-/**
- * The gateway's routing decision for a Smart reply.
- * Each Smart step makes one request, so its decision arrives between the
- * reply's start and its completion; the latest one in that window wins, which
- * is the one that answered when a request was retried.
- */
 export function autoRouteForReply(message: UIMessage, routes: readonly AutoRouterReplyRoute[]) {
   if (message.role !== "assistant" || routes.length === 0) return undefined;
   const opencode = field(message.metadata, "opencode");
@@ -89,7 +92,6 @@ function isThinkingLevel(value: string): value is keyof typeof AUTO_ROUTER_THINK
   return AUTO_ROUTER_THINKING_LEVELS.some(level => level === value);
 }
 
-/** "Claude Haiku 5.5 · High": the routed model's name and, unless default, its thinking level. */
 export function autoRouteLabel(route: AutoRouterReplyRoute, resolveName?: AutoRouteNameResolver) {
   const bareID = route.model.split("/").at(-1) ?? route.model;
   const name = publicLabel(route.name) ?? publicLabel(resolveName?.(route.model)) ?? publicLabel(bareID);
@@ -103,7 +105,6 @@ function publicLabel(value: unknown) {
   return label && !/^(ipr|gwm)_/.test(label) ? label : undefined;
 }
 
-/** Prefer verified routing metadata; older engines only report the requested model. */
 export function replyModelLabel(
   message: UIMessage,
   resolveTitle?: ReplyModelTitleResolver,
@@ -118,9 +119,6 @@ export function replyModelLabel(
   if (!modelID) return null;
   const requestedModelID = text(field(model, "requestedModelID")) ?? modelID;
   const providerID = text(field(model, "requestedProviderID")) ?? text(field(model, "providerID"));
-  // A Smart Router's replies are named by `autoRoutes` above; without a
-  // recorded decision they keep the router's own name ("Smart: Engineering"),
-  // never its `openwork-smart-…` id.
   if (providerID === AUTO_ROUTER_PROVIDER_ID) {
     return publicLabel(resolveTitle?.({ providerID, modelID: requestedModelID })) ?? SMART_MODEL_FALLBACK_NAME;
   }
@@ -129,7 +127,6 @@ export function replyModelLabel(
     const resolvedLabel = publicLabel(field(model, "name")) ?? publicLabel(modelID);
     if (resolvedLabel) return resolvedLabel;
   }
-  // OpenWork Free routes upstream itself: its id is not the model that answered.
   if (!providerID || requestedModelID === AUTO_MODEL_ID) return null;
   return publicLabel(resolveTitle?.({ providerID, modelID: requestedModelID })) ?? null;
 }

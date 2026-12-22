@@ -1,13 +1,15 @@
 "use client";
 
 import { Dialog } from "@base-ui/react/dialog";
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { artifactTitle } from "./artifact";
-import { WorkbotComputer } from "./computer";
-import { useStopWorkbot, type WorkbotAttachment } from "./data";
-import { computerViews, useRetainedSurface, workbotHost } from "./host";
+import { ArtifactHostProvider, ArtifactView, artifactLink, artifactTitle, type ArtifactHostAdapter } from "@openwork/artifacts";
+import { RemoteDesktopHostProvider } from "@openwork/remote-desktop";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { z } from "zod";
+import { useWorkbotRemoteDesktopAdapter, WorkbotComputer } from "./computer";
+import { downloadWorkbotFile, inChat, useStopWorkbot, useWorkbotChat, type WorkbotAttachment } from "./data";
+import { computerViews, hostFetch, useRetainedSurface, workbotHost } from "./host";
+import { WorkbotMarkdown } from "./markdown";
 import { OpenFileContext, OpenFileIdContext } from "./open-file";
-import { ArtifactView } from "./preview";
 import { useWideScreen } from "./workspace";
 import type { WorkbotViewContext } from "@openwork/types/workbot-context";
 import { BrowserPreviewContext, type BrowserPreviewTask, type ScreenView } from "./browser-preview-context";
@@ -15,12 +17,86 @@ export { useBrowserPreview, type BrowserPreviewTask } from "./browser-preview-co
 
 type Opened = { kind: "browser"; view: ScreenView; task: BrowserPreviewTask } | { kind: "file"; file: WorkbotAttachment };
 
+const openedAppSchema = z.object({ html: z.string().min(1), result: z.unknown() });
+const calledAppSchema = z.object({ result: z.unknown() });
+const previewManifestSchema = z.object({ pages: z.number().int().min(1), width: z.number().int().min(1), height: z.number().int().min(1) });
+
+function useWorkbotArtifactAdapter(chat: string | null): ArtifactHostAdapter {
+  const host = workbotHost();
+  const orgId = host.identity?.organizationId ?? "";
+  const principalId = host.identity?.principalId ?? "";
+  const reported = useRef<string | null>(null);
+  return useMemo<ArtifactHostAdapter>(
+    () => ({
+      scopeKey: ["workbot", orgId, principalId, chat ?? "main"],
+      hostName: "Workbot",
+      theme: "light",
+      menuPopupClassName: "workbot",
+      workbotCompat: true,
+      officeVisualReview: host.officeVisualReview === true && Boolean(orgId && principalId),
+      onOfficeVisualReview: () => {
+        const scope = JSON.stringify([orgId, principalId, new Date().toISOString().slice(0, 10)]);
+        if (reported.current === scope) return;
+        reported.current = scope;
+        void hostFetch("/v1/workbot/office-visual-review/usage", { method: "POST" })
+          .then((response) => response.ok, () => false)
+          .then((ok) => { if (!ok && reported.current === scope) reported.current = null; });
+      },
+      copyLinkFor: (file) => artifactLink(file.id),
+      downloadFile: (file) => downloadWorkbotFile(file, chat),
+      renderMarkdown: (text) => <WorkbotMarkdown text={text} />,
+      fetchFileBytes: async (fileId) => {
+        const response = await hostFetch(inChat(`/v1/workbot/files/${fileId}`, chat));
+        if (!response.ok) throw new Error("This file is no longer available.");
+        return new Uint8Array(await response.arrayBuffer());
+      },
+      fetchFileBlob: async (fileId, options) => {
+        const response = await hostFetch(inChat(`/v1/workbot/files/${fileId}${options?.inline ? "?inline=1" : ""}`, chat));
+        if (!response.ok) throw new Error("This file is no longer available.");
+        return response.blob();
+      },
+      fetchPreviewManifest: async (fileId) => {
+        const response = await hostFetch(inChat(`/v1/workbot/files/${fileId}/preview`, chat));
+        if (response.status === 404) return null;
+        if (!response.ok) throw new Error("The preview couldn't load.");
+        const parsed = previewManifestSchema.safeParse(await response.json());
+        return parsed.success ? parsed.data : null;
+      },
+      fetchPreviewPage: async (fileId, page) => {
+        const response = await hostFetch(inChat(`/v1/workbot/files/${fileId}/preview/${page}`, chat));
+        if (!response.ok) throw new Error("This page couldn't load.");
+        return response.blob();
+      },
+      openApp: async (appId) => {
+        const { response, payload } = await workbotHost().requestJson(`/v1/workbot/apps/${encodeURIComponent(appId)}/open`, { method: "POST", body: "{}" }, 45_000);
+        const opened = openedAppSchema.safeParse(payload);
+        if (!response.ok || !opened.success) throw new Error("app_unavailable");
+        return opened.data;
+      },
+      callAppTool: async (appId, name, args) => {
+        const { response, payload } = await workbotHost().requestJson(
+          `/v1/workbot/apps/${encodeURIComponent(appId)}/call`,
+          { method: "POST", body: JSON.stringify({ name, arguments: args }) },
+          45_000,
+        );
+        const called = calledAppSchema.safeParse(payload);
+        if (!response.ok || !called.success) throw new Error("That didn't work. Try again.");
+        return called.data.result;
+      },
+    }),
+    [chat, orgId, principalId, host.officeVisualReview],
+  );
+}
+
 /**
  * One panel beside the chat on desktop, or a full-screen sheet on a phone, for whatever the person opened from the
  * conversation: a task's live view (Workbot's browser, or the rest of its computer), or a file Workbot made (an app, a
  * document, a spreadsheet). Opening one replaces the other. Only a tap opens it (S5).
  */
 export function BrowserExperience({ children }: { children: ReactNode }) {
+  const chat = useWorkbotChat();
+  const artifactAdapter = useWorkbotArtifactAdapter(chat);
+  const desktopAdapter = useWorkbotRemoteDesktopAdapter(chat);
   const [opened, setOpened] = useState<Opened | null>(null);
   const [expanded, setExpanded] = useState(false);
   const [context, setContext] = useState<WorkbotViewContext | null>(null);
@@ -31,10 +107,8 @@ export function BrowserExperience({ children }: { children: ReactNode }) {
   const task = opened?.kind === "browser" ? opened.task : null;
   const file = opened?.kind === "file" ? opened.file : null;
   const view = opened?.kind === "browser" ? opened.view : "browser";
-  // Each view is its own rollout: a screen opens only for a view this person has.
   const surface = useRetainedSurface(task !== null ? computerViews(workbotHost()).includes(view) : file !== null);
   const stop = useStopWorkbot();
-  // Focus goes back to what opened the panel (a card in the chat) when it closes.
   const opener = useRef<HTMLElement | null>(null);
   const remember = () => { if (document.activeElement instanceof HTMLElement && !opener.current) opener.current = document.activeElement; };
   const open = useCallback((next: BrowserPreviewTask, nextView: ScreenView = "browser") => { remember(); setOpened({ kind: "browser", view: nextView, task: next }); setExpanded(false); setIncludeContext(true); }, []);
@@ -52,7 +126,6 @@ export function BrowserExperience({ children }: { children: ReactNode }) {
     opener.current = null;
     if (back?.isConnected) requestAnimationFrame(() => back.focus({ preventScroll: true }));
   }, []);
-  // Esc closes the desktop panel; the phone sheet's dialog closes itself. An open menu or dialog takes Esc first.
   useEffect(() => {
     if (!wide || !file) return;
     const onKey = (event: KeyboardEvent) => {
@@ -68,12 +141,14 @@ export function BrowserExperience({ children }: { children: ReactNode }) {
     : file ? <ArtifactView key={file.id} file={file} onClose={close} {...(wide ? { expanded, onExpand: () => setExpanded(value => !value) } : {})} />
     : null;
   const panelOpen = surface.open && opened !== null;
+  const openFileId = surface.open ? file?.id ?? null : null;
   const label = task ? (view === "computer" ? "Computer preview" : "Browser preview") : file ? artifactTitle(file) : "Preview";
   return <BrowserPreviewContext.Provider value={{ open, update, visible: surface.open && task !== null, panelOpen, file, updateFile, context: surface.open && task && view === "browser" ? context : null, includeContext, setIncludeContext }}>
+    <RemoteDesktopHostProvider adapter={desktopAdapter}>
+    <ArtifactHostProvider adapter={artifactAdapter} openFile={openFile} openFileId={openFileId}>
     <OpenFileContext.Provider value={openFile}>
-    <OpenFileIdContext.Provider value={surface.open ? file?.id ?? null : null}>
+    <OpenFileIdContext.Provider value={openFileId}>
     <div className="flex h-full min-h-0 min-w-0 flex-1" data-workbot-browser-layout>
-      {/* Beside a panel the chat keeps a readable column (about 600px on a large screen); the panel takes the rest. */}
       <div className={`min-h-0 min-w-0 ${wide && panelOpen ? `${expanded ? "hidden" : ""} w-[clamp(400px,33vw,600px)] shrink-0` : "flex-1"}`}>{children}</div>
       {wide && panelOpen ? <aside
         className={`workbot ${file ? "workbot-panel-enter" : ""} flex min-h-0 min-w-0 flex-1 flex-col border-l border-[var(--wb-hairline)] bg-[var(--wb-bg)]`}
@@ -95,5 +170,7 @@ export function BrowserExperience({ children }: { children: ReactNode }) {
     </Dialog.Root> : null}
     </OpenFileIdContext.Provider>
     </OpenFileContext.Provider>
+    </ArtifactHostProvider>
+    </RemoteDesktopHostProvider>
   </BrowserPreviewContext.Provider>;
 }

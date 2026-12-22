@@ -58,6 +58,36 @@ one through the same handler, with the request read as Chat Completions and the
 answer written back in the tool's protocol (`src/smart-tools.ts`). Nothing is
 listed without a TypeSafe key or while the feature is off.
 
+## Bedrock guardrails
+
+Bedrock guardrails are standard on Cloud and on by default on self-hosted deployments.
+Self-hosted operators can explicitly opt out with `DEN_FEATURE_BEDROCK_GUARDRAILS=false`
+on Den API and Gateway. On upgrade, a saved guardrail previously skipped because the
+feature was implicitly off will start applying unless an explicit opt-out still applies.
+Review saved identifiers and versions before upgrading.
+Gateway attaches an administrator-selected `settings.guardrailIdentifier`
+and `settings.guardrailVersion` to Amazon Bedrock Runtime requests before authentication
+or SigV4 signing. It covers native Converse, ConverseStream, InvokeModel and
+InvokeModelWithResponseStream, translated Auto/Smart and Cursor/Claude Code/Codex
+Converse requests, and the separate provider-test Converse call. Mantle does not
+support this configuration: with the feature on, a configured guardrail must be
+refused, not silently ignored.
+
+The shared `applyBedrockGuardrail` helper lives in `@openwork-ee/gateway-upstreams`;
+Gateway resolves the organization's effective feature from the primary database when
+saved guardrail settings exist. Member overrides cannot disable organization policy. Preserve caller-resource
+rejection, and retain attachment when output-cap retries recreate headers and re-sign
+the request. Invoke operations are not classified as `bedrock_converse`, so Converse-only
+protocol checks are insufficient coverage.
+
+Without a configured guardrail, or when the self-hosted rollout is off, requests stay
+unchanged. Keep independent AWS IAM enforcement if omission must fail closed. AWS
+refusals must not trigger an unguarded fallback.
+
+See [`docs/features/bedrock-guardrails/README.md`](../../../docs/features/bedrock-guardrails/README.md)
+for the source audit, manual AWS validation runbook and evidence requirements.
+Mocked tests do not establish live AWS enforcement.
+
 ## Stable Contracts
 
 The service rename keeps deployment and Models contracts stable. The Gateway
@@ -175,7 +205,7 @@ before running the new runtime. Do not deploy it against the old table names.
   IDs also work; response model fields are not rewritten.
 - Aliases hide that a model is Claude, so clients send no prompt-cache
   breakpoints. When the resolved `model_id` names Claude and the request marks
-  none, the gateway adds them (`src/prompt-cache.ts`): `cache_control` on Chat
+  none, the gateway adds them (`ee/packages/gateway-protocols/src/prompt-cache.ts`): `cache_control` on Chat
   Completions (OpenRouter, LiteLLM, custom) and Anthropic Messages, `cachePoint`
   on Bedrock Converse for the Claude models Bedrock caches. At most four: the
   last tool (Messages and Converse), the system prompt and the last messages.

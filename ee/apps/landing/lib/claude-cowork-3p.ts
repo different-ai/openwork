@@ -1,13 +1,12 @@
 import type { CompareCard } from "./compare";
 import { capabilityMarkdown } from "./cowork-capabilities";
-import type { FaqEntry } from "./faq";
+import { faqMarkdown, type FaqEntry } from "./faq";
 
 export const CLAUDE_COWORK_3P_PATH = "/alternatives/claude-cowork-3p";
 export const CLAUDE_COWORK_3P_URL = `https://openworklabs.com${CLAUDE_COWORK_3P_PATH}`;
 
 export const claudeCowork3pHeading = "OpenWork vs Claude Cowork on 3P";
 
-/** Hero sub-line. Keep it under 20 words. */
 export const claudeCowork3pAnswer =
   "Keep Bedrock, Vertex, or Foundry. Add any model, and share skills and MCP servers with every teammate.";
 
@@ -54,7 +53,8 @@ export const claudeCowork3pFaq: FaqEntry[] = [
   },
   {
     question: "Does OpenWork have a mobile app?",
-    answer: "Not yet; it is on the public roadmap. OpenWork runs on macOS, Windows, Linux, and in the browser, and your team can start work from Slack today."
+    answer: "You can chat with Workbot in a phone browser today. The native iPhone app is in development, starting with sign-in and one Workbot conversation. Use the web for files and interactive artifacts.",
+    links: [{ label: "Follow iPhone progress", href: "/roadmap#across-apps" }]
   }
 ];
 
@@ -72,11 +72,11 @@ ${threePCards.map((card) => `- ${card.title}: [${card.link.label}](https://openw
 
 ## FAQ
 
-${claudeCowork3pFaq.map((entry) => `### ${entry.question}\n${entry.answer}`).join("\n\n")}
+${faqMarkdown(claudeCowork3pFaq)}
 
 ## Next steps
 
 - [Talk to us about Enterprise](https://openworklabs.com/enterprise#book)
 - [Download OpenWork](https://openworklabs.com/download)
-- [Claude Cowork alternative overview](https://openworklabs.com/alternatives/claude-cowork)
+- [Compare Claude Cowork alternatives](https://openworklabs.com/alternatives/claude-cowork)
 `;

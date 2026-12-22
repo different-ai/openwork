@@ -9,7 +9,7 @@ export async function workbotComputerWorld(seed: Seed) {
   try {
     const upstream = await startAcmeUpstream(stack);
     const gateway = await gatewayEnvironment(upstream.baseUrl);
-    const workbot = await bootWorkbot(stack, undefined, { live: false, features: { workbotDocuments: true },
+    const workbot = await bootWorkbot(stack, undefined, { live: false,
       upstream: { baseUrl: upstream.baseUrl, key: upstream.key, model: ACME_MODEL }, denEnv: gateway.env });
     if (!workbot.den.database) throw new Error("The Workbot fixture needs its disposable local database");
     await startAcmeGateway(stack, workbot.den.database.url, gateway);
@@ -30,7 +30,7 @@ export async function workbotComputerWorld(seed: Seed) {
     await web.client.send("Page.navigate", { url: `${workbot.workbotUrl}/computer` });
     return {
       web,
-      setEnabled: (value: boolean, workspaceAssistant = false) => enableWorkbot(workbot.den, { remoteComputers: value, workbotDocuments: true, workbotWorkspaceAssistant: workspaceAssistant }),
+      setEnabled: (_value: boolean, _workspaceAssistant = false) => enableWorkbot(workbot.den, {}),
       call: signed.call,
       async [Symbol.asyncDispose]() { await stack.disposeAsync(); },
     };

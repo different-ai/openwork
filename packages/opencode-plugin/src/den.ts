@@ -87,7 +87,6 @@ async function readJson(response: Response): Promise<unknown> {
 
 /** Unauthenticated JSON request (device authorization endpoints). */
 export async function postPublic(fetcher: Fetch, apiBaseUrl: string, path: string, body: unknown) {
-  // The device token arrives in this response, so the same transport rule applies.
   assertAllowedApiBaseUrl(apiBaseUrl)
   const response = await fetcher(`${normalizeBaseUrl(apiBaseUrl)}${path}`, {
     method: "POST",
@@ -106,7 +105,14 @@ export async function denRequest(
   path: string,
   init: { method?: "GET" | "POST" | "PUT"; body?: unknown; signal?: AbortSignal } = {},
 ): Promise<unknown> {
+  return (await denRequestWithHeaders(fetcher, session, path, init)).body
+}
+
+export async function denRequestWithHeaders(fetcher: Fetch, session: DenSession, path: string,
+  init: { method?: "GET" | "POST" | "PUT"; body?: unknown; signal?: AbortSignal; timeoutMs?: number } = {},
+): Promise<{ body: unknown; headers: Headers }> {
   assertAllowedApiBaseUrl(session.apiBaseUrl)
+  const timeout = AbortSignal.timeout(init.timeoutMs ?? REQUEST_TIMEOUT_MS)
   const headers: Record<string, string> = {
     accept: "application/json",
     authorization: `Bearer ${session.token}`,
@@ -121,12 +127,12 @@ export async function denRequest(
     headers,
     body: init.body === undefined ? undefined : JSON.stringify(init.body),
     redirect: "error",
-    signal: init.signal ? AbortSignal.any([init.signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]) : AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    signal: init.signal ? AbortSignal.any([init.signal, timeout]) : timeout,
   })
   const body = await readJson(response)
   if (response.status === 401) throw new DenAuthError(response.status, path)
   if (!response.ok) throw new DenRequestError(response.status, path, body)
-  return body
+  return { body, headers: response.headers }
 }
 
 export interface DenAccount {

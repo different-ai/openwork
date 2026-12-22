@@ -1,5 +1,3 @@
-// Pending interactions for a conversation and its descendants. Requests stay
-// owned by the session that asked; only their presentation bubbles to the parent.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { QueryObserver } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -11,6 +9,7 @@ import { t } from "@/i18n";
 import { useQueryCacheArrayState, useQueryCacheState } from "@/react-app/infra/query-cache-state";
 import { getReactQueryClient } from "@/react-app/infra/query-client";
 import { describeRouteError } from "@/react-app/shell/route-workspaces";
+import { dismissSessionQuestion, replyToSessionQuestion } from "./session-question-dismissal";
 import { createSessionChildIdsSelector, useSessionActivityStore } from "../status/session-activity-store";
 import {
   permissionKey,
@@ -19,7 +18,6 @@ import {
   seedQuestionState,
   seedSessionStatus,
   seedSessionTodos,
-  settleQuestionState,
   settlePermissionState,
   statusKey,
   todoKey,
@@ -255,14 +253,13 @@ function createInteractionHydration(client: Client, workspaceId: string, session
     drain();
   };
   const refresh = () => refreshIds(children.keys());
-  // A child may ask after the initial shared snapshot, while its live event
-  // is missed. Reconcile only active or blocked sessions, using the same
-  // bounded queue and snapshot fences as initial hydration and reconnect.
   const interval = window.setInterval(() => {
     const records = useSessionActivityStore.getState().recordsByWorkspaceId[workspaceId] ?? {};
+    const cache = getReactQueryClient();
     const ids = [...children.keys()].filter(id => {
       const record = records[id];
-      return record?.runActive || record?.waitingPermissionIds.length || record?.waitingQuestionIds.length;
+      return record?.runActive || record?.waitingPermissionIds.length || record?.waitingQuestionIds.length
+        || cache.getQueryData<PendingQuestion[]>(questionKey(workspaceId, id))?.length;
     });
     if (ids.length) refreshIds(ids);
   }, 5_000);
@@ -282,9 +279,6 @@ function createInteractionHydration(client: Client, workspaceId: string, session
         child.controller.abort();
         child.release?.();
       }
-      // A newly discovered child can already be waiting on a request whose
-      // event was missed. Recover failed shared reads, retaining successful
-      // snapshots and sharing any retry already in flight across additions.
       if (ids.some((id) => !children.has(id))) refreshShared(true);
       for (const id of ids) {
         if (children.has(id)) continue;
@@ -316,8 +310,8 @@ export type UseSessionInteractionsInput = {
   workspaceId: string;
   sessionId: string | null;
   interactionSessionIds?: string[];
+  rootScopedInteractions?: boolean;
   workspaceRoot: string;
-  /** Records "Always allow" on a file-send approval with the host. */
   rememberFileSend?: (requestID: string) => Promise<void>;
 };
 
@@ -334,6 +328,7 @@ export function useSessionInteractions(input: UseSessionInteractionsInput) {
   const childrenBySession = useSessionActivityStore(selectChildIds)[workspaceId ?? ""];
   const interactionSessionIds = useMemo(() => {
     if (!sessionId) return [];
+    if (input.rootScopedInteractions) return [sessionId];
     const requested = requestedSessionIdsKey ? requestedSessionIdsKey.split("\u0000") : [];
     const inventory = new Set<string>();
     const queue = [sessionId, ...requested];
@@ -344,7 +339,7 @@ export function useSessionInteractions(input: UseSessionInteractionsInput) {
       queue.push(...(childrenBySession?.[id] ?? []));
     }
     return [...inventory];
-  }, [childrenBySession, requestedSessionIdsKey, sessionId]);
+  }, [childrenBySession, input.rootScopedInteractions, requestedSessionIdsKey, sessionId]);
   const permissionQueryKeys = useMemo(
     () => workspaceId ? interactionSessionIds.map((id) => permissionKey(workspaceId, id)) : [],
     [interactionSessionIds, workspaceId],
@@ -420,14 +415,11 @@ export function useSessionInteractions(input: UseSessionInteractionsInput) {
       setPermissionReplyBusy(true);
       try {
         const pendingPermission = pendingPermissions.find((permission) => permission.id === requestID);
-        // "Always allow" on a file send: the host records the choice for this
-        // open question first, so a failure here answers nothing.
         if (remember === "always" && reply === "always" && !pendingPermission?.evaluation) {
           if (!rememberFileSend) throw new Error(t("session.file_send_remember_unavailable"));
           await rememberFileSend(requestID);
         }
         if (pendingPermission?.evaluation) {
-          // A development-only proof request has no engine-side request to answer.
         } else if (pendingPermission?.protocol === "v2") {
           const result = await client.v2.session.permission.reply({
             sessionID: pendingPermission.sessionID,
@@ -460,7 +452,6 @@ export function useSessionInteractions(input: UseSessionInteractionsInput) {
   );
 
   const activeQuestion = pendingQuestions[0] ?? null;
-  // `answers: null` dismisses the question without answering it.
   const respondQuestion = useCallback(
     async (requestID: string, answers: string[][] | null) => {
       if (!client || !workspaceId || !sessionId) throw new Error("The conversation is no longer available.");
@@ -470,21 +461,9 @@ export function useSessionInteractions(input: UseSessionInteractionsInput) {
       questionReplyBusyRef.current = true;
       setQuestionReplyBusy(true);
       try {
-        const directory = workspaceRoot || undefined;
-        if (answers === null) {
-          unwrap(
-            await (isOpencodeV2Client(client)
-              ? client.rejectSessionQuestion({ sessionID: pendingQuestion.sessionID, requestID })
-              : client.question.reject({ requestID, directory })),
-          );
-        } else {
-          unwrap(
-            await (isOpencodeV2Client(client)
-              ? client.replySessionQuestion({ sessionID: pendingQuestion.sessionID, requestID, answers })
-              : client.question.reply({ requestID, answers, directory })),
-          );
-        }
-        settleQuestionState(workspaceId, pendingQuestion.sessionID, requestID);
+        const context = { client, workspaceId, sessionId: pendingQuestion.sessionID, directory: workspaceRoot || undefined };
+        if (answers === null) await dismissSessionQuestion(context, requestID);
+        else await replyToSessionQuestion(context, requestID, answers);
       } catch (error) {
         toast.error(t("app.error_request_failed"), {
           description: describeRouteError(error),

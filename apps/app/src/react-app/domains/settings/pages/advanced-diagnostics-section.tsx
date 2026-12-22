@@ -3,6 +3,8 @@ import { useEffect, useRef, useState } from "react";
 import { ChevronRight, Copy } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import { t } from "@/i18n";
+import { formatControlPlaneHost } from "../cloud/control-plane-url";
 import type { OpenworkCloudMcpHealth } from "@/app/lib/openwork-server";
 import { sanitizeCloudMcpHealthDiagnostic } from "@/app/lib/diagnostic-sanitizer";
 import { RefreshButton, SettingsInset, SettingsNotice, SettingsStatusBadge } from "../settings-section";
@@ -58,7 +60,6 @@ function formatCheckedAt(checkedAt: string): string | null {
   return `checked ${date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`;
 }
 
-/** The exact runtime state, for the support engineer reading over someone's shoulder. Closed by default. */
 function TechnicalDetails(props: { health: OpenworkCloudMcpHealth }) {
   const health = props.health;
   const projection = health.tools.providerProjection;
@@ -124,14 +125,13 @@ function TechnicalDetails(props: { health: OpenworkCloudMcpHealth }) {
 }
 
 export interface AdvancedDiagnosticsSectionProps {
+  controlPlaneUrl?: string;
   appVersion: string | null;
   signedIn: boolean;
   orgSelected: boolean;
   cloudMcpHealth: OpenworkCloudMcpHealth | null;
-  /** False until the workspace has a server connection the check can ask. */
   canCheck: boolean;
   onRefresh: () => Promise<OpenworkCloudMcpHealth | null>;
-  /** Copies the full sanitized report and tells the person it worked. */
   onCopyReport: () => Promise<void>;
 }
 
@@ -162,8 +162,6 @@ export function AdvancedDiagnosticsSection(props: AdvancedDiagnosticsSectionProp
     }
   };
 
-  // "Run diagnostics" lands here: show a result instead of asking for another click.
-  // The page can open before the workspace connection exists, so wait for it.
   useEffect(() => {
     if (autoChecked.current || props.cloudMcpHealth || !props.canCheck || !props.signedIn || !props.orgSelected) return;
     autoChecked.current = true;
@@ -178,6 +176,7 @@ export function AdvancedDiagnosticsSection(props: AdvancedDiagnosticsSectionProp
     health: props.cloudMcpHealth,
   });
   const facts = [
+    props.controlPlaneUrl ? t("den.server_summary", { host: formatControlPlaneHost(props.controlPlaneUrl) }) : null,
     diagnosticsVersionLine({ appVersion: props.appVersion, health: props.cloudMcpHealth }),
     props.cloudMcpHealth ? formatCheckedAt(props.cloudMcpHealth.checkedAt) : null,
   ].filter((fact): fact is string => Boolean(fact));

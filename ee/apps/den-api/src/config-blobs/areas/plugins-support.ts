@@ -1,23 +1,3 @@
-/**
- * Shared by the `plugins.*` config-blob areas (plugins-skills.ts,
- * plugins-plugins.ts, plugins-sources.ts): the plugin-system actor, access
- * grants by role, and the "org-shared vs personal" rule.
- *
- * Org-shared vs personal (what the plugins areas export):
- * every plugin and config object is an org row with a creator; My Library is
- * just what is shared with a member. A row is **personal** while only its
- * creator can reach it (its only active grant is the creator's own person
- * grant, which the store adds on create). It is **org-shared** when:
- * - a plugin: it has any other active grant (a team, another person,
- *   everyone), is in a collection (`marketplace_plugin`), or a source maps
- *   into it (`connector_mapping.plugin_id`);
- * - a config object: it has any other active grant, or it is an active
- *   member of an org-shared plugin.
- * Personal rows are never exported and an import never touches them.
- * Workflows / scripts (Library › Workflows, their own versioned service) and
- * authored MCP Apps (compiled through create_app / update_app) are not part
- * of `plugins.skills` at all, nor are the personal "Workflows" plugins.
- */
 import { and, eq, inArray, isNotNull, isNull } from "@openwork-ee/den-db/drizzle"
 import {
   ConfigObjectAccessGrantTable,
@@ -26,6 +6,7 @@ import {
   ConnectorMappingTable,
   MarketplacePluginTable,
   MarketplaceTable,
+  MemberTable,
   PluginAccessGrantTable,
   PluginConfigObjectTable,
   PluginTable,
@@ -37,7 +18,7 @@ import { listTeamsForMember } from "../../member-teams.js"
 import type { PluginArchActorContext } from "../../routes/org/plugin-system/access.js"
 import { createResourceAccessGrant, deleteResourceAccessGrant } from "../../routes/org/plugin-system/store.js"
 import { assignDefaultExternalKey, setExternalKey, type KeyedItem, type KeyedKind } from "../../routes/org/plugin-system/external-keys.js"
-import type { ConfigApplyOp, ConfigAreaContext, ConfigDb, ConfigItem } from "../area.js"
+import type { ConfigApplyOp, ConfigAreaContext, ConfigDb, ConfigItem, ConfigPreflightInfo } from "../area.js"
 import {
   ConfigApplyError,
   configRouteContext,
@@ -54,10 +35,6 @@ import {
   type JsonObject,
 } from "./route-support.js"
 
-// ---------------------------------------------------------------------------
-// Actor
-
-/** The plugin-system actor for the applying member, as the plugin routes build it. */
 export async function pluginArchActor(ctx: ConfigAreaContext): Promise<PluginArchActorContext> {
   const { payload, c } = await configRouteContext(ctx)
   return {
@@ -66,9 +43,6 @@ export async function pluginArchActor(ctx: ConfigAreaContext): Promise<PluginArc
     session: c.get("session"),
   }
 }
-
-// ---------------------------------------------------------------------------
-// Access grants by role
 
 export const ACCESS_ROLES = ["viewer", "editor", "manager"] as const
 export type AccessRole = (typeof ACCESS_ROLES)[number]
@@ -79,7 +53,6 @@ const byRoleSchema = z.object({
   manager: z.array(specRefSchema).max(500).default([]),
 }).strict()
 
-/** `orgWide`: the role everyone in the organization has, or null. Teams and people by role. */
 export const accessByRoleSchema = z.object({
   orgWide: z.enum(ACCESS_ROLES).nullable().default(null),
   teams: byRoleSchema.default({ viewer: [], editor: [], manager: [] }),
@@ -99,7 +72,6 @@ export type GrantRow = {
 
 export type GrantKind = "config_object" | "plugin" | "connector_instance"
 
-/** Active grants of these resources. */
 export async function loadGrants(db: ConfigDb, kind: GrantKind, organizationId: string, resourceIds: readonly string[]): Promise<GrantRow[]> {
   const ids = [...new Set(resourceIds)]
   if (ids.length === 0) return []
@@ -138,7 +110,6 @@ export async function loadAudienceNames(db: ConfigDb, organizationId: string, gr
   return { teamNames, memberEmails }
 }
 
-/** Grants as refs by role, sorted (stable exports). People without an email are left out. */
 export function accessSpec(grants: readonly GrantRow[], names: AudienceNames): AccessByRole {
   let orgWide: AccessRole | null = null
   const teams: Record<AccessRole, Array<{ id: string; name: string | undefined }>> = { viewer: [], editor: [], manager: [] }
@@ -179,7 +150,6 @@ function refLabels(value: unknown): string[] {
   })
 }
 
-/** The grants the resolved spec asks for. Higher roles win when a team or person is listed twice. */
 function desiredGrants(access: unknown): DesiredGrant[] {
   const spec = isJsonObject(access) ? access : {}
   const teams = isJsonObject(spec.teams) ? spec.teams : {}
@@ -209,12 +179,6 @@ function grantTargetField(key: string): string {
   return key.startsWith("team:") ? "access.teams" : "access.members"
 }
 
-/**
- * Make the active grants of one resource exactly the spec's, through the same
- * store calls as the access routes (role checks, org-wide permission, plugin
- * MCP access re-sync). Only grants that differ are written. The applying
- * member's own manager grant is kept, as in the dashboard.
- */
 export async function applyAccess(input: {
   ctx: ConfigAreaContext
   actor: PluginArchActorContext
@@ -272,24 +236,63 @@ export async function applyAccess(input: {
   }
 }
 
-// ---------------------------------------------------------------------------
-// Org-shared vs personal
-
-/** Whether a grant is the creator's own person grant (the one the store adds on create). */
 function isCreatorGrant(grant: GrantRow, creatorId: string): boolean {
   return !grant.orgWide && !grant.teamId && grant.orgMembershipId === creatorId
 }
 
+const PRIVATE_OWNER_REQUIRED = "A creator-only item needs exactly one owner. Map the owner or skip this item."
+
+export async function exportablePrivateCreators(ctx: ConfigAreaContext, grants: readonly GrantRow[]) {
+  const memberIds = [...new Set(grants.flatMap((grant) => grant.orgMembershipId ? [normalizeDenTypeId("member", grant.orgMembershipId)] : []))]
+  if (memberIds.length === 0) return new Set<string>()
+  const rows = await ctx.db.select({ id: MemberTable.id }).from(MemberTable).where(and(
+    eq(MemberTable.organizationId, normalizeDenTypeId("organization", ctx.organizationId)),
+    inArray(MemberTable.id, memberIds), isNull(MemberTable.removedAt),
+  ))
+  return new Set<string>(rows.map((row) => row.id))
+}
+
+export function canExportCreatorOnly(grants: GrantRow[], creatorId: string, creators: Set<string>, names: AudienceNames) {
+  const [grant] = grants
+  return grants.length === 1 && grant?.role === "manager" && isCreatorGrant(grant, creatorId) && creators.has(creatorId) && names.memberEmails.has(creatorId)
+}
+
+function privateManagerRef(spec: Record<string, unknown>) {
+  const access = accessByRoleSchema.safeParse(spec.access)
+  if (!access.success) return false
+  const { orgWide, members, teams } = access.data
+  return orgWide === null && members.manager.length === 1 && members.viewer.length === 0 && members.editor.length === 0
+    && Object.values(teams).every((refs) => refs.length === 0)
+}
+
+export function privateImportPreflight(op: ConfigApplyOp, info: ConfigPreflightInfo) {
+  if (op.kind === "delete" || op.item.spec.creatorOnly !== true) return null
+  const owner = info.refs?.find((ref) => ref.path === "access.members.manager[0]")
+  if (!privateManagerRef(op.item.spec) || !owner || owner.resolution === "drop" || owner.resolution === "unresolved") return { block: PRIVATE_OWNER_REQUIRED }
+  return null
+}
+
+export async function privateImportOwner(ctx: ConfigAreaContext, spec: Record<string, unknown>) {
+  if (spec.creatorOnly !== true) return undefined
+  const grants = desiredGrants(spec.access)
+  const [grant] = grants
+  if (grants.length !== 1 || grant?.role !== "manager" || !grant.value.orgMembershipId) {
+    throw new ConfigApplyError("private_owner_required", PRIVATE_OWNER_REQUIRED, 409)
+  }
+  const id = normalizeDenTypeId("member", grant.value.orgMembershipId)
+  const [owner] = await ctx.db.select({ id: MemberTable.id }).from(MemberTable).where(and(
+    eq(MemberTable.organizationId, normalizeDenTypeId("organization", ctx.organizationId)), eq(MemberTable.id, id), isNull(MemberTable.removedAt),
+  )).limit(1)
+  if (!owner) throw new ConfigApplyError("private_owner_required", PRIVATE_OWNER_REQUIRED, 409)
+  return owner.id
+}
+
 export type SharedPlugins = {
-  /** Org-shared plugin ids. */
   ids: Set<string>
-  /** Plugins a source maps into (their contents come from that source). */
   sourceMapped: Set<string>
-  /** Plugins the OpenWork Marketplace seeds into every organization. */
   builtIn: Set<string>
 }
 
-/** Every live plugin of the organization, and which of them are org-shared. */
 export async function loadSharedPlugins(db: ConfigDb, organizationId: string): Promise<{ rows: Array<typeof PluginTable.$inferSelect>; shared: SharedPlugins }> {
   const orgId = normalizeDenTypeId("organization", organizationId)
   const rows = await db.select().from(PluginTable).where(and(eq(PluginTable.organizationId, orgId), isNull(PluginTable.deletedAt), inArray(PluginTable.status, ["active", "inactive", "archived"])))
@@ -322,10 +325,8 @@ export async function loadSharedPlugins(db: ConfigDb, organizationId: string): P
   return { rows, shared }
 }
 
-/** Object types `plugins.skills` carries. Workflows and scripts belong to Library › Workflows. */
 export const EXPORTED_OBJECT_TYPES = ["skill", "agent", "command", "tool", "mcp", "hook", "context", "custom", "app"] as const
 
-/** Org-shared config object ids among `objectIds` (creator ids alongside). */
 export async function sharedConfigObjectIds(input: {
   db: ConfigDb
   organizationId: string
@@ -352,7 +353,6 @@ export async function sharedConfigObjectIds(input: {
   return out
 }
 
-/** Live config objects (not deleted) of the exported types. */
 export async function loadConfigObjects(db: ConfigDb, organizationId: string, ids: readonly string[] | null) {
   const orgId = normalizeDenTypeId("organization", organizationId)
   if (ids && ids.length === 0) return []
@@ -365,17 +365,12 @@ export async function loadConfigObjects(db: ConfigDb, organizationId: string, id
   ))
 }
 
-// ---------------------------------------------------------------------------
-// Small helpers
-
-/** The local id of a resolved single ref, or null when the ref is null/absent. */
 export function resolvedRefId(value: unknown, label: string): string | null {
   if (value === null || value === undefined) return null
   const [id] = resolvedRefIds([value], label)
   return id ?? null
 }
 
-/** The target ids referenced by an exported (unresolved) ref list: "<area>/<id>" → id. */
 export function exportedRefIds(value: unknown): string[] {
   if (!Array.isArray(value)) return []
   return value.flatMap((entry) => isJsonObject(entry) && typeof entry.$ref === "string" ? [entry.$ref.slice(entry.$ref.indexOf("/") + 1)] : [])
@@ -402,9 +397,6 @@ function sortKeys(value: unknown): unknown {
   return out
 }
 
-// ---------------------------------------------------------------------------
-// Similarity (names are not unique in the plugins areas)
-
 export function normalizeText(value: string): string {
   return value.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim()
 }
@@ -420,19 +412,16 @@ export function jaccard(left: ReadonlySet<string>, right: ReadonlySet<string>): 
   return shared / (left.size + right.size - shared)
 }
 
-/** 1 for equal names (case, spaces, punctuation ignored), else token overlap. */
 export function nameSimilarity(left: string, right: string): number {
   if (normalizeText(left) === normalizeText(right)) return 1
   return jaccard(tokens(left), tokens(right))
 }
 
-/** The text without a leading `---` frontmatter block (SKILL.md, agents, commands): names and descriptions are compared apart. */
 function withoutFrontmatter(text: string): string {
   const match = /^\s*---\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/.exec(text)
   return match ? text.slice(match[0].length) : text
 }
 
-/** Share of equal non-empty lines between two texts (order ignored, frontmatter left out). */
 export function textOverlap(left: string | null, right: string | null): number {
   if (left === null || right === null) return 0
   if (left === right) return 1
@@ -440,7 +429,6 @@ export function textOverlap(left: string | null, right: string | null): number {
   return jaccard(lines(left), lines(right))
 }
 
-/** Leaf paths → JSON values of a plain object. */
 function leaves(value: unknown, prefix = "", out = new Map<string, string>()): Map<string, string> {
   if (isJsonObject(value)) {
     for (const [key, entry] of Object.entries(value)) leaves(entry, prefix ? `${prefix}.${key}` : key, out)
@@ -452,7 +440,6 @@ function leaves(value: unknown, prefix = "", out = new Map<string, string>()): M
   return out
 }
 
-/** Share of equal leaf fields between two JSON values. */
 export function jsonOverlap(left: unknown, right: unknown): number {
   if (left === null || left === undefined || right === null || right === undefined) return 0
   const a = leaves(left)
@@ -463,16 +450,11 @@ export function jsonOverlap(left: unknown, right: unknown): number {
   return equal / Math.max(a.size, b.size)
 }
 
-// ---------------------------------------------------------------------------
-// Stable keys
-
-/** An item's key when it is a valid one, else undefined (the server then gives a default). */
 export function itemKey(key: string | null | undefined): string | undefined {
   const parsed = key ? configItemKeySchema.safeParse(key) : null
   return parsed?.success ? parsed.data : undefined
 }
 
-/** Export: every item without a key gets its default, stored, so the file always carries one. */
 export async function ensureItemKeys(kind: KeyedKind, organizationId: string, items: ConfigItem[]): Promise<ConfigItem[]> {
   const out: ConfigItem[] = []
   for (const item of items) {
@@ -481,11 +463,6 @@ export async function ensureItemKeys(kind: KeyedKind, organizationId: string, it
   return out
 }
 
-/**
- * Update: a matched item that has no key yet takes the file's, so the next
- * import finds it by key whatever it is called by then. An item that has a
- * key keeps it (the plan sends no key change then).
- */
 export async function adoptItemKey(item: KeyedItem, op: Extract<ConfigApplyOp, { kind: "update" }>, log: ConfigStepLog, warnings: string[]): Promise<void> {
   if (op.previous.key || !touches(op.changes, "key")) return
   const key = itemKey(op.item.key)

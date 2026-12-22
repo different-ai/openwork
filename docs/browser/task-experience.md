@@ -19,9 +19,10 @@ agent permissions and takeover are the gates.
    supports a coordinate click without a useful DOM reference.
 3. WebMCP tools run and return their bounded result to the conversation. A
    site's read-only annotation is advisory and never makes a retry safe.
-4. Choose **Take over** to pause the conversation's browser operations. Sign in
-   directly in the page, then choose **Resume browser**; actions need a new
-   observation. Opening another tab cannot bypass takeover.
+4. When a page needs a sign-in or payment details, the session steps back
+   with `browser_handoff`. The person enters them directly in the page, and
+   their next message hands control back; actions need a new observation.
+   Opening another tab cannot bypass the handoff.
 5. Observe the requested result. An input event being dispatched and a site
    callback returning are separate from the user's desired outcome being met.
 
@@ -89,16 +90,13 @@ task loads; only explicit address-bar, Back, Forward or Reload actions enable
 manual navigation. Webpage mouse and keyboard input do not enable navigation.
 Browser access is not task authorization for unrelated or consequential work,
 and nothing expands the organization's managed policy.
-The existing async `checkPolicy`
-boundary checks task access, DOM actions, site-tool discovery and invocation.
-There is no renderer-managed website grant or parallel policy cache. `execution.browserOrigins` matches exact scheme, host and port
-and intersects across policies; it does not union host patterns or wildcards.
+The browser checks task access against Agent website rules verified by the
+local server. The renderer cannot grant website access.
 
 The browser session's request-policy hook in `browser-panel.mjs` remains the
 only `onBeforeRequest` listener. It checks all network requests, including redirects,
-frames, subresources, scripted requests and uploads. `blockBrowserUploads`
-remains authoritative, and a denied request
-never falls back to an external browser.
+frames, subresources, scripted requests and uploads. A denied request never
+falls back to an external browser. File uploads have a separate consent check.
 
 The same request listener holds task-controlled main-frame requests, including
 cross-origin redirects, until managed policy permits dispatch. It checks

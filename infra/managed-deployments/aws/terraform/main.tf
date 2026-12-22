@@ -166,9 +166,12 @@ module "platform" {
   route53_zone_id = var.route53_zone_id
 
   wait_for_steady_state = true
-  # The first administrator signs in with the one-time setup code; configure
-  # SMTP and SSO after setup.
+  # The first administrator signs in with the one-time setup code; SSO is
+  # configured after setup. Outbound email is optional and set by email.tf.
   require_email_verification = false
+  email_from                 = var.email.from
+  smtp                       = { host = var.email.smtp_host, port = var.email.smtp_port, secure = var.email.smtp_secure }
+  extra_secrets              = local.email_secrets
 
   den_api = local.profile.den_api
   den_web = local.profile.den_web

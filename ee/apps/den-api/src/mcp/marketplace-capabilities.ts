@@ -1,3 +1,4 @@
+import { parseMarkdownFrontmatter } from "@openwork-ee/utils"
 import { and, desc, eq, inArray, isNull, notExists } from "@openwork-ee/den-db/drizzle"
 import {
   ConfigObjectAccessGrantTable,
@@ -29,8 +30,11 @@ import {
 import { ALL_EXTERNAL_MCP_PRESETS } from "../capability-sources/external-mcp-presets.js"
 import { getConnectedAccount, getConnectedAccountsForListing, getOrgOAuthClient, getOrgOAuthClients } from "../capability-sources/oauth-credentials.js"
 import { db } from "../db.js"
+import { cache } from "../cache.js"
+import { createBoundedTtlCache } from "../feature-cache.js"
 import { latestConfigObjectVersions } from "../config-object-versions.js"
-import { requestRead } from "../request-reads.js"
+import { requestRead, requestReadMany } from "../request-reads.js"
+import { shouldReadFromPrimary } from "../read-routing.js"
 import { env } from "../env.js"
 import { recordSkillUse } from "../capability-usage.js"
 import { resolvePluginArchGrantRole } from "../routes/org/plugin-system/access.js"
@@ -45,6 +49,7 @@ import { scoreText, tokenize, workflowSearchBoost } from "./search.js"
 import { workflowRunNeedsLiveRuntime } from "./workflow-live-inference.js"
 import type { McpMemberIdentity } from "./external-capabilities.js"
 import type { CapabilityMatch } from "./search.js"
+import { skillFilesFromPayload, type SkillFileEntry } from "../skill-files.js"
 
 import { buildMarketplaceCapabilityName, MARKETPLACE_CAPABILITY_PREFIX } from "./marketplace-capability-name.js"
 
@@ -116,7 +121,7 @@ type GrantRow = {
   role: "viewer" | "editor" | "manager"
   teamId: DenTypeId<"team"> | null
 }
-type GrantWithResourceId = GrantRow & { resourceId: string }
+type GrantWithResourceId<TId extends string = string> = GrantRow & { resourceId: TId }
 
 export type MarketplaceCapabilityMatch = CapabilityMatch & {
   kind: ConfigObjectType
@@ -146,7 +151,6 @@ export type MarketplaceMcpRequirementStatus = {
   pluginName: string
   serverName: string
   name: string
-  /** Optional connections (Claude/Cowork plugin suggestions) never block the plugin's skills. */
   optional?: boolean
   state: MarketplaceMcpRequirementState
   action: MarketplaceMcpRequirementAction
@@ -215,7 +219,6 @@ export type MarketplaceCapabilityExecuteResult =
       receiptId?: string | null
     }
 
-/** Wraps one saved Workflow run in service-layer audit capture (MCP callers only; see src/audit/service-actions.ts). */
 export type MarketplaceWorkflowAudit = (configObjectId: string, run: () => Promise<WorkflowExecutionResult>) => Promise<WorkflowExecutionResult>
 
 export type MarketplaceConfigObjectExecutionMode = "codemode" | "desktop_only" | "instructional" | "mcp"
@@ -310,8 +313,8 @@ function unique<T>(values: T[]): T[] {
   return [...new Set(values)]
 }
 
-function groupGrants<TGrant extends GrantWithResourceId>(rows: TGrant[]): Map<string, TGrant[]> {
-  const grouped = new Map<string, TGrant[]>()
+function groupGrants<TId extends string, TGrant extends GrantWithResourceId<TId>>(rows: TGrant[]): Map<TId, TGrant[]> {
+  const grouped = new Map<TId, TGrant[]>()
   for (const row of rows) {
     const existing = grouped.get(row.resourceId) ?? []
     existing.push(row)
@@ -325,6 +328,7 @@ function grantRole(member: McpMemberIdentity, grants: GrantRow[]) {
     grants,
     memberId: member.orgMembershipId,
     teamIds: member.teamIds,
+    includeOrgWide: member.includeOrgWide,
   })
 }
 
@@ -402,21 +406,26 @@ function basePayload(row: MarketplaceCapabilityRow): MarketplaceCapabilityExecut
   }
 }
 
-async function getActiveMember(organizationId: OrganizationId, member: McpMemberIdentity | null): Promise<MemberRow | null> {
-  if (!member) return null
-  const rows = await db
-    .select({ id: MemberTable.id, role: MemberTable.role })
-    .from(MemberTable)
-    .where(and(
-      eq(MemberTable.id, member.orgMembershipId),
-      eq(MemberTable.organizationId, organizationId),
-      isNull(MemberTable.removedAt),
-    ))
-    .limit(1)
-  return rows[0] ?? null
+function marketplaceReadScope() {
+  return shouldReadFromPrimary() ? "primary" : "replica"
 }
 
-/** With configObjectId, the same rows for that one config object only. */
+async function getActiveMember(organizationId: OrganizationId, member: McpMemberIdentity | null): Promise<MemberRow | null> {
+  if (!member) return null
+  return requestRead(`active-member:${marketplaceReadScope()}:${organizationId}:${member.orgMembershipId}`, async () => {
+    const rows = await db
+      .select({ id: MemberTable.id, role: MemberTable.role })
+      .from(MemberTable)
+      .where(and(
+        eq(MemberTable.id, member.orgMembershipId),
+        eq(MemberTable.organizationId, organizationId),
+        isNull(MemberTable.removedAt),
+      ))
+      .limit(1)
+    return rows[0] ?? null
+  })
+}
+
 async function listActiveMarketplaceRows(organizationId: OrganizationId, configObjectId?: ConfigObjectId): Promise<MarketplaceCapabilityRow[]> {
   const rows = await db
     .select({
@@ -508,14 +517,35 @@ async function listGrantOnlyRows(organizationId: OrganizationId, configObjectId?
   return rows.map((row) => ({ ...row, marketplace: null }))
 }
 
-/** Read once per request (search, skills and Apps all list them); each caller gets its own array. */
+const ACTIVE_CAPABILITY_ROWS_CACHE_TTL_MS = 30_000
+const ACTIVE_CAPABILITY_ROWS_CACHE_MAX_ENTRIES = 256
+
+const activeCapabilityRowsCache = createBoundedTtlCache<string, MarketplaceCapabilityRow[]>({
+  maxEntries: ACTIVE_CAPABILITY_ROWS_CACHE_MAX_ENTRIES,
+  ttlMs: ACTIVE_CAPABILITY_ROWS_CACHE_TTL_MS,
+})
+
+async function loadActiveCapabilityRows(organizationId: OrganizationId): Promise<MarketplaceCapabilityRow[]> {
+  const [marketplaceRows, grantOnlyRows] = await Promise.all([
+    listActiveMarketplaceRows(organizationId),
+    listGrantOnlyRows(organizationId),
+  ])
+  return [...marketplaceRows, ...grantOnlyRows]
+}
+
 async function listActiveCapabilityRows(organizationId: OrganizationId): Promise<MarketplaceCapabilityRow[]> {
-  const rows = await requestRead(`active-capability-rows:${organizationId}`, async () => {
-    const [marketplaceRows, grantOnlyRows] = await Promise.all([
-      listActiveMarketplaceRows(organizationId),
-      listGrantOnlyRows(organizationId),
-    ])
-    return [...marketplaceRows, ...grantOnlyRows]
+  const primary = shouldReadFromPrimary()
+  const rows = await requestRead(`active-capability-rows:${primary ? "primary" : "cached"}:${organizationId}`, async () => {
+    if (!primary) {
+      const generation = await cache.inventory.generation(organizationId)
+      if (generation !== null) {
+        return activeCapabilityRowsCache.getOrLoad(
+          `${organizationId}:${generation}`,
+          () => loadActiveCapabilityRows(organizationId),
+        )
+      }
+    }
+    return loadActiveCapabilityRows(organizationId)
   })
   return [...rows]
 }
@@ -615,58 +645,85 @@ async function listActiveRowsForCapability(input: {
   return listGrantOnlyRowsForCapability(input)
 }
 
-async function listConfigObjectGrants(organizationId: OrganizationId, configObjectIds: ConfigObjectId[]) {
-  if (configObjectIds.length === 0) return []
-  return db
-    .select({
-      resourceId: ConfigObjectAccessGrantTable.configObjectId,
-      orgMembershipId: ConfigObjectAccessGrantTable.orgMembershipId,
-      orgWide: ConfigObjectAccessGrantTable.orgWide,
-      removedAt: ConfigObjectAccessGrantTable.removedAt,
-      role: ConfigObjectAccessGrantTable.role,
-      teamId: ConfigObjectAccessGrantTable.teamId,
-    })
-    .from(ConfigObjectAccessGrantTable)
-    .where(and(
-      eq(ConfigObjectAccessGrantTable.organizationId, organizationId),
-      inArray(ConfigObjectAccessGrantTable.configObjectId, configObjectIds),
-    ))
+async function listConfigObjectGrants(organizationId: OrganizationId, configObjectIds: ConfigObjectId[]): Promise<Map<ConfigObjectId, GrantRow[]>> {
+  if (configObjectIds.length === 0) return new Map()
+  const scope = marketplaceReadScope()
+  return requestReadMany(
+    configObjectIds,
+    (id) => `config-object-grants:${scope}:${organizationId}:${id}`,
+    async (missing) => {
+      const rows = await db
+        .select({
+          resourceId: ConfigObjectAccessGrantTable.configObjectId,
+          orgMembershipId: ConfigObjectAccessGrantTable.orgMembershipId,
+          orgWide: ConfigObjectAccessGrantTable.orgWide,
+          removedAt: ConfigObjectAccessGrantTable.removedAt,
+          role: ConfigObjectAccessGrantTable.role,
+          teamId: ConfigObjectAccessGrantTable.teamId,
+        })
+        .from(ConfigObjectAccessGrantTable)
+        .where(and(
+          eq(ConfigObjectAccessGrantTable.organizationId, organizationId),
+          inArray(ConfigObjectAccessGrantTable.configObjectId, missing),
+        ))
+      return groupGrants(rows)
+    },
+    [],
+  )
 }
 
-async function listPluginGrants(organizationId: OrganizationId, pluginIds: PluginId[]) {
-  if (pluginIds.length === 0) return []
-  return db
-    .select({
-      resourceId: PluginAccessGrantTable.pluginId,
-      orgMembershipId: PluginAccessGrantTable.orgMembershipId,
-      orgWide: PluginAccessGrantTable.orgWide,
-      removedAt: PluginAccessGrantTable.removedAt,
-      role: PluginAccessGrantTable.role,
-      teamId: PluginAccessGrantTable.teamId,
-    })
-    .from(PluginAccessGrantTable)
-    .where(and(
-      eq(PluginAccessGrantTable.organizationId, organizationId),
-      inArray(PluginAccessGrantTable.pluginId, pluginIds),
-    ))
+async function listPluginGrants(organizationId: OrganizationId, pluginIds: PluginId[]): Promise<Map<PluginId, GrantRow[]>> {
+  if (pluginIds.length === 0) return new Map()
+  const scope = marketplaceReadScope()
+  return requestReadMany(
+    pluginIds,
+    (id) => `plugin-grants:${scope}:${organizationId}:${id}`,
+    async (missing) => {
+      const rows = await db
+        .select({
+          resourceId: PluginAccessGrantTable.pluginId,
+          orgMembershipId: PluginAccessGrantTable.orgMembershipId,
+          orgWide: PluginAccessGrantTable.orgWide,
+          removedAt: PluginAccessGrantTable.removedAt,
+          role: PluginAccessGrantTable.role,
+          teamId: PluginAccessGrantTable.teamId,
+        })
+        .from(PluginAccessGrantTable)
+        .where(and(
+          eq(PluginAccessGrantTable.organizationId, organizationId),
+          inArray(PluginAccessGrantTable.pluginId, missing),
+        ))
+      return groupGrants(rows)
+    },
+    [],
+  )
 }
 
-async function listMarketplaceGrants(organizationId: OrganizationId, marketplaceIds: DenTypeId<"marketplace">[]) {
-  if (marketplaceIds.length === 0) return []
-  return db
-    .select({
-      resourceId: MarketplaceAccessGrantTable.marketplaceId,
-      orgMembershipId: MarketplaceAccessGrantTable.orgMembershipId,
-      orgWide: MarketplaceAccessGrantTable.orgWide,
-      removedAt: MarketplaceAccessGrantTable.removedAt,
-      role: MarketplaceAccessGrantTable.role,
-      teamId: MarketplaceAccessGrantTable.teamId,
-    })
-    .from(MarketplaceAccessGrantTable)
-    .where(and(
-      eq(MarketplaceAccessGrantTable.organizationId, organizationId),
-      inArray(MarketplaceAccessGrantTable.marketplaceId, marketplaceIds),
-    ))
+async function listMarketplaceGrants(organizationId: OrganizationId, marketplaceIds: DenTypeId<"marketplace">[]): Promise<Map<DenTypeId<"marketplace">, GrantRow[]>> {
+  if (marketplaceIds.length === 0) return new Map()
+  const scope = marketplaceReadScope()
+  return requestReadMany(
+    marketplaceIds,
+    (id) => `marketplace-grants:${scope}:${organizationId}:${id}`,
+    async (missing) => {
+      const rows = await db
+        .select({
+          resourceId: MarketplaceAccessGrantTable.marketplaceId,
+          orgMembershipId: MarketplaceAccessGrantTable.orgMembershipId,
+          orgWide: MarketplaceAccessGrantTable.orgWide,
+          removedAt: MarketplaceAccessGrantTable.removedAt,
+          role: MarketplaceAccessGrantTable.role,
+          teamId: MarketplaceAccessGrantTable.teamId,
+        })
+        .from(MarketplaceAccessGrantTable)
+        .where(and(
+          eq(MarketplaceAccessGrantTable.organizationId, organizationId),
+          inArray(MarketplaceAccessGrantTable.marketplaceId, missing),
+        ))
+      return groupGrants(rows)
+    },
+    [],
+  )
 }
 
 async function filterVisibleRows(input: {
@@ -674,21 +731,13 @@ async function filterVisibleRows(input: {
   organizationId: OrganizationId
   rows: MarketplaceCapabilityRow[]
 }): Promise<MarketplaceCapabilityRow[]> {
-  // Independent reads, so they run together.
-  const [configObjectGrantRows, pluginGrantRows, marketplaceGrantRows] = await Promise.all([
+  const [configObjectGrants, pluginGrants, marketplaceGrants] = await Promise.all([
     listConfigObjectGrants(input.organizationId, unique(input.rows.map((row) => row.configObject.id))),
     listPluginGrants(input.organizationId, unique(input.rows.map((row) => row.plugin.id))),
     listMarketplaceGrants(input.organizationId, unique(input.rows.flatMap((row) => row.marketplace ? [row.marketplace.id] : []))),
   ])
-  const configObjectGrants = groupGrants(configObjectGrantRows)
-  const pluginGrants = groupGrants(pluginGrantRows)
-  const marketplaceGrants = groupGrants(marketplaceGrantRows)
 
   return input.rows.filter((row) => {
-    // Administrative visibility in Den must not silently publish every
-    // capability to that administrator's personal desktop catalog. Desktop
-    // discovery follows the same explicit member, team, and org-wide grants
-    // for every role so admins can curate what OpenWork exposes to them.
     if (grantRole(input.member, configObjectGrants.get(row.configObject.id) ?? [])) return true
     if (grantRole(input.member, pluginGrants.get(row.plugin.id) ?? [])) return true
     return row.marketplace
@@ -712,11 +761,6 @@ export async function listAccessibleMarketplaceCapabilityReferences(input: {
   }))
 }
 
-/**
- * The same references for one config object, such as one App: the same rows
- * and visibility rules as the full list, read for that object only, so a
- * request about one App does not scan the whole organization's library.
- */
 export async function listAccessibleMarketplaceCapabilityReferencesFor(input: {
   member: McpMemberIdentity | null
   organizationId: string
@@ -810,23 +854,15 @@ export async function listAccessibleMarketplaceSkillDescriptors(input: {
     .sort((a, b) => a.name.localeCompare(b.name) || a.capability.localeCompare(b.capability))
 }
 
-/** Authorized SKILL.md source per marketplace capability, or why it is withheld. */
 export type MarketplaceSkillSource =
-  | { content: string; provenance: string }
+  | { content: string; provenance: string; files: SkillFileEntry[] }
   | { blocked: { status: string; message: string; action: unknown } }
 
-/**
- * The authorized source of every marketplace skill the member may use, read in
- * a few batched queries with the same visibility and connection-readiness rules
- * as executing each skill. Never records Library usage: this answers "what would
- * this skill load" for a catalog, not a member using it. Capabilities whose
- * content has not synced are absent.
- */
-export async function listAccessibleMarketplaceSkillSources(input: {
+async function accessibleInstructions(input: {
   member: McpMemberIdentity | null
   organizationId: string
-}): Promise<Map<string, MarketplaceSkillSource>> {
-  const sources = new Map<string, MarketplaceSkillSource>()
+}, kind: "skill" | "agent") {
+  const sources = new Map<string, { row: MarketplaceCapabilityRow; source: MarketplaceSkillSource }>()
   if (!input.member) return sources
   const organizationId = normalizeDenTypeId("organization", input.organizationId)
   if (!await getActiveMember(organizationId, input.member)) return sources
@@ -835,7 +871,7 @@ export async function listAccessibleMarketplaceSkillSources(input: {
     organizationId,
     member: input.member,
     rows: (await listActiveCapabilityRows(organizationId))
-      .filter((row) => row.configObject.objectType === "skill"),
+      .filter((row) => row.configObject.objectType === kind),
   })
   const byCapability = new Map<string, MarketplaceCapabilityRow>()
   for (const row of rows) {
@@ -858,19 +894,51 @@ export async function listAccessibleMarketplaceSkillSources(input: {
     const version = versions.get(row.configObject.id)
     if (!version) continue
     const blocking = firstBlockingRequirement(requirements.get(row.plugin.id) ?? [])
-    if (blocking) {
-      sources.set(capability, {
-        blocked: {
-          status: blocking.state,
-          message: requirementHint({ capabilityName: row.configObject.title, requirement: blocking }),
-          action: blocking.action,
-        },
-      })
-      continue
+    const source = blocking ? {
+      blocked: {
+        status: blocking.state,
+        message: requirementHint({ capabilityName: row.configObject.title, requirement: blocking }),
+        action: blocking.action,
+      },
+    } : {
+      content: version.rawSourceText ?? "",
+      provenance: provenance(row.plugin.name),
+      files: kind === "skill" ? skillFilesFromPayload(version.normalizedPayloadJson) : [],
     }
-    sources.set(capability, { content: version.rawSourceText ?? "", provenance: provenance(row.plugin.name) })
+    sources.set(capability, { row, source })
   }
   return sources
+}
+
+export async function listAccessibleMarketplaceSkillSources(input: { member: McpMemberIdentity | null; organizationId: string }) {
+  const entries = await accessibleInstructions(input, "skill")
+  return new Map([...entries].map(([key, { source }]) => [key, source]))
+}
+
+export async function listAccessiblePluginAgents(input: { member: McpMemberIdentity; organizationId: string }) {
+  const entries = await accessibleInstructions(input, "agent")
+  return [...entries.values()].flatMap(({ row, source }) => {
+    if ("blocked" in source) return []
+    const { data, body } = parseMarkdownFrontmatter(source.content.trim())
+    const mode = data.mode || "all"
+    if (!body.trim() || !["primary", "subagent", "all"].includes(mode)) return []
+    const legacy = row.configObject.title === "---"
+    const name = legacy ? data.title || data.name : row.configObject.title
+    if (!name) return []
+    return [{
+      pluginId: row.plugin.id, configObjectId: row.configObject.id, pluginName: row.plugin.name,
+      name, mode, description: (legacy ? data.description : row.configObject.description) || name,
+      instructions: body.trim(),
+    }]
+  })
+}
+
+export async function readMarketplaceSkillFiles(input: { configObjectId: string; organizationId: string }): Promise<SkillFileEntry[]> {
+  const version = await latestVersion(
+    normalizeDenTypeId("configObject", input.configObjectId),
+    normalizeDenTypeId("organization", input.organizationId),
+  )
+  return skillFilesFromPayload(version?.normalizedPayloadJson)
 }
 
 async function latestVersion(configObjectId: ConfigObjectId, organizationId: OrganizationId) {
@@ -1153,7 +1221,6 @@ async function statusForRequirement(input: {
     ...(connection && usable ? { connectionId: connection.id, connectionName: connection.name, credentialMode: connection.credentialMode } : {}),
   }
 
-  // Discovery preserves legacy credential readiness; execution still requires the mandatory client.
   if (!connection || !usable || (
     input.mode === "execution"
     && connection.authType === "oauth"
@@ -1336,11 +1403,6 @@ function readinessNeedsOAuthClient(dependency: MarketplaceMcpDependency, matched
   return dependency.requiredAuthType === "oauth" || matched.authType === "oauth"
 }
 
-/**
- * Everything the readiness of these dependencies reads, once for a whole
- * marketplace: their bindings, then each matched connection's sign-in state
- * and OAuth client in one query each.
- */
 async function readMcpReadiness(input: {
   allConnections: ExternalMcpConnectionRow[]
   connections: UsableExternalMcpConnection[]
@@ -1389,8 +1451,6 @@ function resolveMcpReadinessConnections(dependencies: MarketplaceMcpDependency[]
       authType: matched.authType,
       requiredAuthType: dependency.requiredAuthType,
     })
-    // Keep the published desktop readiness URL comparison, including query parameters.
-    // Execution and new setup use the stricter preset policy independently.
     const preset = ALL_EXTERNAL_MCP_PRESETS.find((candidate) => comparablePluginMcpRequirementUrl(candidate.url) === comparablePluginMcpRequirementUrl(matched.url))
     const oauthClientRequired = dependency.requiredAuthType === "oauth" && preset?.requiresOAuthClient === true
     const oauthClientConfigured = readinessNeedsOAuthClient(dependency, matched) ? reads.oauthClientConfigured.get(matched.id) ?? false : undefined
@@ -1428,7 +1488,6 @@ async function latestVersionsForReadiness(organizationId: OrganizationId, config
 }
 
 export async function resolveMarketplacePluginCloudReadiness(input: {
-  desktopManifestPluginIds?: PluginId[]
   member: McpMemberIdentity
   organizationId: OrganizationId
   pluginIds: PluginId[]
@@ -1457,14 +1516,13 @@ export async function resolveMarketplacePluginCloudReadiness(input: {
 
   const objectsByPluginId = groupReadinessObjects(rows)
   const latestVersions = await latestVersionsForReadiness(input.organizationId, rows.map((row) => row.id))
-  const desktopManifestPluginIds = new Set(input.desktopManifestPluginIds ?? [])
 
   const pending: Array<{ dependencies: MarketplaceMcpDependency[]; hasInstructional: boolean; pluginId: PluginId; requiredDependencies: MarketplaceMcpDependency[] }> = []
   for (const pluginId of pluginIds) {
     const objects = objectsByPluginId.get(pluginId) ?? []
     if (objects.length === 0) {
       readiness.set(pluginId, {
-        state: desktopManifestPluginIds.has(pluginId) ? "desktop_only" : "not_synced",
+        state: "not_synced",
         hasInstructional: false,
         connections: [],
       })
@@ -1491,7 +1549,6 @@ export async function resolveMarketplacePluginCloudReadiness(input: {
       const version = latestVersions.get(object.id)
       return version ? mcpDependenciesForObject({ object, version }) : []
     })
-    // Optional connections are listed but do not hold the plugin back.
     const requiredDependencies = hasInstructional
       ? dependencies.filter((dependency) => dependency.optional !== true)
       : dependencies
@@ -1627,8 +1684,6 @@ export async function searchMarketplaceCapabilities(input: {
     if (input.objectTypes && !input.objectTypes.includes(objectType)) continue
     const score = scoreMarketplaceRow(row, queryTokens, input.member.orgMembershipId)
     if (score <= 0) continue
-    // Authored Apps are exposed only by the rollout-gated App search, never
-    // as generic Plugin capabilities (including after the rollout is disabled).
     if (objectType === "app") {
       const version = await latestVersion(row.configObject.id, organizationId)
       if (version && isAuthoredMcpAppVersion(version)) continue
@@ -1676,7 +1731,6 @@ export async function searchMarketplaceCapabilities(input: {
 export async function listAccessibleWorkflows(input: {
   member: McpMemberIdentity
   organizationId: string
-  /** Only these Workflows, so a caller that needs a few skips loading the rest. */
   configObjectIds?: ReadonlySet<string>
 }): Promise<AccessibleWorkflow[]> {
   const organizationId = normalizeDenTypeId("organization", input.organizationId)
@@ -1712,6 +1766,7 @@ export async function listAccessibleWorkflows(input: {
 
 export async function executeMarketplaceCapability(input: {
   buildTools?: BuildCodemodeTools
+  readOnly?: boolean
   body?: unknown
   configObjectId: string
   configObjectVersionId?: string
@@ -1722,11 +1777,8 @@ export async function executeMarketplaceCapability(input: {
   redirectUriBase?: string
   validateScriptOutput?: boolean
   liveRuntime?: { timeZone?: string }
-  /** MCP callers record the run as workflow.execute; route and Automation callers omit it. */
   auditWorkflowExecution?: MarketplaceWorkflowAudit
-  /** Callers that serve a skill to someone name what started the use so it counts in Library usage; others omit it. */
   usageSource?: CapabilityUsageSource
-  /** Names the connection to fix when a required capability is missing. */
   describeUnavailable?: (missing: readonly { capabilityName: string }[]) => Promise<{
     connectionStatus: Record<string, unknown>
     connectionCard: Record<string, unknown>
@@ -1792,6 +1844,7 @@ export async function executeMarketplaceCapability(input: {
   }
 
   if (canonicalConfigObjectType(row.configObject.objectType) === "workflow") {
+    if (input.readOnly) return { ok: false, error: "forbidden", message: "This agent can read the library, but cannot start a saved Workflow." }
     const orgMembershipId = input.member.orgMembershipId
     const live = liveRuntime?.success === true
       || (liveRuntime === undefined && workflowRunNeedsLiveRuntime(version.rawSourceText ?? "", input.body))
@@ -1929,7 +1982,6 @@ export async function executeMarketplaceCapability(input: {
       result: {
         ...basePayload(row),
         content: version.rawSourceText ?? "",
-        // Connections the plugin can use but does not need: each says how to connect it.
         ...(optionalRequirements.length > 0 ? { mcpRequirements: optionalRequirements } : {}),
       },
     }

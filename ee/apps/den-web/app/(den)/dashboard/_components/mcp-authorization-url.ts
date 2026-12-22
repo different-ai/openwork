@@ -1,3 +1,5 @@
+import { isAppDashboard, openDashboardUrl } from "../../_lib/dashboard-host"
+
 function isLoopbackHostname(hostname: string): boolean {
   const normalized = hostname.toLowerCase().replace(/^\[|\]$/g, "")
   if (normalized === "localhost" || normalized.endsWith(".localhost") || normalized === "::1") return true
@@ -23,7 +25,6 @@ export function safeMcpAuthorizationUrl(rawUrl: string): string {
 }
 
 export type McpAuthorizationDebugDetails = {
-  /** "unavailable" when the browser never let the page read a response (network failure or CORS-blocked answer). */
   httpStatus: number | "unavailable"
   errorCode?: string
   diagnosticCode?: string
@@ -175,8 +176,6 @@ export function describeMcpAuthorizationFailure(input: {
     }
   }
 
-  // The provider refused to register OpenWork as an OAuth client: its registration is limited to apps it has approved
-  // (for example Figma answers 403 to unapproved clients while accepting allowlisted ones). Retrying cannot help.
   if (details?.phase === "AUTH_CLIENT_REGISTRATION" && (details.diagnosticCode === "MCP_HTTP_403" || details.providerStatus === 403)) {
     return {
       title: `${connectionName} only lets approved apps sign in`,
@@ -245,14 +244,14 @@ export function showMcpAuthorizationFailure(
     }), window.location.origin)
     tab.location.replace(failureUrl.toString())
   } catch {
-    // Leave an isolated provider tab open so its own error remains available.
   }
 }
 
 export function openMcpAuthorizationTab(input: {
   connectionId: string
   connectionName: string
-}): Window {
+}): Window | null {
+  if (isAppDashboard()) return null
   const tabName = `openwork-mcp-authorization-${crypto.randomUUID()}`
   const tab = window.open(mcpAuthorizationTabUrl(input), tabName)
   if (!tab) {
@@ -260,4 +259,25 @@ export function openMcpAuthorizationTab(input: {
   }
   tab.opener = null
   return tab
+}
+
+export function navigateMcpAuthorization(tab: Window | null, rawUrl: string) {
+  const url = safeMcpAuthorizationUrl(rawUrl)
+  if (isAppDashboard()) openDashboardUrl(url)
+  else if (tab) tab.location.href = url
+}
+
+export function watchMcpAuthorization(check: () => Promise<void>, intervalMs: number) {
+  let checking = false
+  const run = () => {
+    if (checking) return
+    checking = true
+    void check().finally(() => { checking = false })
+  }
+  const interval = setInterval(run, intervalMs)
+  if (isAppDashboard()) window.addEventListener("focus", run)
+  return () => {
+    clearInterval(interval)
+    if (isAppDashboard()) window.removeEventListener("focus", run)
+  }
 }

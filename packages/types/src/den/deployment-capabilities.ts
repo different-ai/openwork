@@ -4,14 +4,20 @@ import { organizationServiceReadinessSchema } from "@openwork/types/den/service-
 export const deploymentCapabilitiesSchema = z.object({
   version: z.literal(1),
   aiGateway: z.boolean(),
-  // Optional to preserve version-1 responses from older servers. Diagnostics
-  // are not an authorization grant and never change the configured capability.
+  deployment: z.enum(["cloud", "self_hosted"]).optional(),
   serviceReadiness: organizationServiceReadinessSchema.optional().catch(undefined),
+  controlMap: z.object({
+    canCheckServices: z.boolean().optional(),
+    automationRuntime: z.boolean(),
+    desktopEnabled: z.boolean(),
+    runnerConfigured: z.boolean(),
+    policy: z.object({ desktop: z.boolean(), cloud: z.boolean() }),
+    computerSizesConfigured: z.boolean().optional(),
+  }).optional().catch(undefined),
 })
 
 export type DeploymentCapabilities = z.infer<typeof deploymentCapabilitiesSchema>
 
-// Parse the top-level deploymentCapabilities value, not organization metadata.
 export function parseDeploymentCapabilities(value: unknown): DeploymentCapabilities {
   const parsed = deploymentCapabilitiesSchema.safeParse(value)
   return parsed.success ? parsed.data : { version: 1, aiGateway: false }

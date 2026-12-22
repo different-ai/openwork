@@ -1,12 +1,5 @@
-/**
- * State for the four-step "Add a custom provider" wizard. One in-memory
- * Zustand store per wizard: moving between steps never loses anything, and
- * the key never reaches localStorage or the URL. Nothing is written to den-api
- * until Add.
- */
-
 import { createStore } from "zustand/vanilla";
-import { normalizeGatewayCustomBaseUrl, type GatewayCustomDiscoverResponse, type GatewayCustomTestResponse } from "@openwork/types/den/gateway-custom-providers";
+import { gatewayCustomDiscoverySourceSchema, type GatewayCustomDiscoverySource, databricksChatBaseUrl, normalizeGatewayCustomBaseUrl, type GatewayCustomDiscoverResponse, type GatewayCustomTestResponse } from "@openwork/types/den/gateway-custom-providers";
 import {
   applyTemplateSettings, checkSelectedModels, connectionError, EMPTY_MODEL_SETTINGS, mergeDiscoveredModels, resolveTestModelKey, testFailureTarget, testFingerprint,
   type ConnectionField, type ModelDraft, type ModelSettingsDraft, type ModelSettingsField,
@@ -40,18 +33,17 @@ export type WizardAccess = { orgWide: boolean; memberIds: string[]; teamIds: str
 
 export type WizardData = {
   step: WizardStep;
+  databricks?: boolean;
+  discoverySource: GatewayCustomDiscoverySource | null;
   name: string;
   baseUrl: string;
   apiKey: string;
-  /** A field or model to point at, with the message that sent the admin there. */
   highlight: WizardHighlight;
   message: string | null;
   discovery: WizardDiscovery;
-  /** Ids the last answered fetch listed; only these can be flagged "no longer listed". Sent on create. */
   listedModelIds: string[];
   models: ModelDraft[];
   nextKey: number;
-  /** The model whose settings are open. */
   expandedKey: string | null;
   testModelKey: string | null;
   test: WizardTest;
@@ -61,10 +53,10 @@ export type WizardData = {
 export type WizardActions = {
   setName: (value: string) => void;
   setBaseUrl: (value: string) => void;
+  setDiscoverySource: (value: GatewayCustomDiscoverySource | null) => void;
   setApiKey: (value: string) => void;
   setAccess: (value: WizardAccess) => void;
   goTo: (step: WizardStep) => void;
-  /** Validates the current step; on success moves on, otherwise points at what to fix. Returns whether it moved. */
   next: () => boolean;
   back: () => void;
   discoveryStarted: (connection: string) => void;
@@ -81,21 +73,23 @@ export type WizardActions = {
   setExpanded: (key: string | null) => void;
   setTestModel: (key: string) => void;
   testStarted: (fingerprint: string) => void;
-  /** Keeps the result only if nothing changed while it ran; a failure sends the admin to the step that caused it. */
   testFinished: (fingerprint: string, result: GatewayCustomTestResponse) => void;
 };
 
 export type WizardState = WizardData & WizardActions;
 
 export const INITIAL_WIZARD: WizardData = {
-  step: 1, name: "", baseUrl: "", apiKey: "", highlight: null, message: null,
+  step: 1, discoverySource: null, name: "", baseUrl: "", apiKey: "", highlight: null, message: null,
   discovery: { state: "idle" }, listedModelIds: [], models: [], nextKey: 1, expandedKey: null, testModelKey: null,
   test: { state: "idle" }, access: { orgWide: true, memberIds: [], teamIds: [] },
 };
 
-/** Identifies the connection a discovery ran for; a different one needs a new fetch. */
-export function connectionKey(state: Pick<WizardData, "baseUrl" | "apiKey">): string {
-  return JSON.stringify([normalizeGatewayCustomBaseUrl(state.baseUrl) ?? state.baseUrl.trim(), state.apiKey.trim()]);
+export function wizardBaseUrl(state: Pick<WizardData, "databricks" | "baseUrl">): string | null {
+  return state.databricks ? databricksChatBaseUrl(state.baseUrl) : normalizeGatewayCustomBaseUrl(state.baseUrl);
+}
+
+export function connectionKey(state: Pick<WizardData, "baseUrl" | "apiKey" | "databricks" | "discoverySource">): string {
+  return JSON.stringify([wizardBaseUrl(state) ?? state.baseUrl.trim(), state.apiKey.trim(), state.discoverySource]);
 }
 
 export function needsDiscovery(state: WizardData): boolean {
@@ -107,15 +101,13 @@ export function wizardTestModelKey(state: WizardData): string | null {
 }
 
 export function wizardFingerprint(state: WizardData): string {
-  return testFingerprint({ baseUrl: state.baseUrl, apiKey: state.apiKey, drafts: state.models, testModelKey: wizardTestModelKey(state) });
+  return testFingerprint({ baseUrl: wizardBaseUrl(state) ?? state.baseUrl, apiKey: state.apiKey, drafts: state.models, testModelKey: wizardTestModelKey(state) });
 }
 
-/** The last test passed with exactly what is on screen now. */
 export function wizardTestPassed(state: WizardData): boolean {
   return state.test.state === "done" && state.test.result.ok && state.test.fingerprint === wizardFingerprint(state);
 }
 
-/** The last test result, only while it still describes what is on screen. */
 export function currentTestResult(state: WizardData): GatewayCustomTestResponse | null {
   return state.test.state === "done" && state.test.fingerprint === wizardFingerprint(state) ? state.test.result : null;
 }
@@ -140,6 +132,7 @@ export function createWizardStore(initial: Partial<WizardData> = {}) {
       ...INITIAL_WIZARD,
       ...initial,
       setName: (name) => set((state) => ({ name, ...clearHighlightFor(state, (highlight) => highlight.kind === "field" && highlight.field === "name") })),
+      setDiscoverySource: (discoverySource) => set({ discoverySource, message: null }),
       setBaseUrl: (baseUrl) => set((state) => ({ baseUrl, ...clearHighlightFor(state, (highlight) => highlight.kind === "field" && highlight.field === "baseUrl") })),
       setApiKey: (apiKey) => set((state) => ({ apiKey, ...clearHighlightFor(state, (highlight) => highlight.kind === "field" && highlight.field === "apiKey") })),
       setAccess: (access) => set({ access }),
@@ -147,6 +140,14 @@ export function createWizardStore(initial: Partial<WizardData> = {}) {
       next: () => {
         const state = get();
         if (state.step === 1) {
+          if (state.databricks && !wizardBaseUrl(state)) {
+            set({ highlight: { kind: "field", field: "baseUrl" }, message: "Enter your Databricks workspace HTTPS URL." });
+            return false;
+          }
+          if (state.discoverySource && !gatewayCustomDiscoverySourceSchema.safeParse(state.discoverySource).success) {
+            set({ message: "Check the model discovery settings." });
+            return false;
+          }
           const problem = connectionError({ name: state.name, baseUrl: state.baseUrl, apiKey: state.apiKey, apiKeyRequired: true });
           if (problem) { set({ highlight: { kind: "field", field: problem.field }, message: problem.message }); return false; }
           set({ step: 2, highlight: null, message: null });
@@ -173,7 +174,6 @@ export function createWizardStore(initial: Partial<WizardData> = {}) {
       discoveryFinished: (connection, response) => {
         if (get().discovery.state !== "loading" || connectionKey(get()) !== connection) return;
         const models = mergeDiscoveredModels(get().models, response.models, response.status, { selectMatched: true, makeKey, previouslyListed: new Set(get().listedModelIds) });
-        // An unavailable answer learned nothing, so the last listed ids stay.
         const listedModelIds = response.status === "unavailable" ? get().listedModelIds : [...new Set(response.models.map((entry) => entry.id))];
         set({ discovery: { state: "done", connection, response }, listedModelIds, models });
       },

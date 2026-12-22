@@ -1,4 +1,5 @@
 /** @jsxImportSource react */
+import { useControlPlaneDisplay } from "@/react-app/infra/control-plane-display";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useMutation, useQueries, useQuery } from "@tanstack/react-query";
 import { useNavigate } from "react-router";
@@ -16,6 +17,7 @@ import {
 } from "@heroicons/react/24/solid";
 
 import {
+  clearDenSession,
   createDenClient,
   readDenBootstrapConfig,
   readDenSettings,
@@ -50,7 +52,6 @@ import { orgOnboardingVisibilityEvent } from "../../shell/reload-coordinator";
 import { setOrgOnboardingOnScreen } from "../../shell/org-onboarding-visibility";
 import {
   Page,
-  PageBackground,
   PageContainer,
   PageContent,
   PageDescription,
@@ -73,6 +74,7 @@ import {
   EmptyHeader,
   EmptyTitle,
 } from "@/components/ui/empty";
+import { t } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { ScrollArea, ScrollAreaViewport } from "@/components/ui/scroll-area";
 import { Field, FieldLabel, FieldTitle } from "@/components/ui/field"
@@ -81,7 +83,8 @@ import {
   RadioGroupItem,
 } from "@/components/ui/radio-group"
 import { useOrgListWindow } from "./use-org-list-window";
-import { initialOrgOnboardingSelectionState, resolveOrgOnboardingPostListStep } from "./org-onboarding-selection";
+import { useDenAuth } from "@/react-app/kernel/den-auth-context";
+import { initialOrgOnboardingSelectionState, resolveOrgOnboardingExit, resolveOrgOnboardingPostListStep } from "./org-onboarding-selection";
 export { initialOrgOnboardingSelectionState, resolveOrgOnboardingPostListStep } from "./org-onboarding-selection";
 import { useDesktopConfig } from "./desktop-config-provider";
 import {
@@ -98,7 +101,7 @@ const BRANDING_RESTART_RESUME_KEY = "openwork.den.brandingRestartResume";
 
 type BrandingRestartState = {
   fingerprint: string;
-  updateReady: boolean;
+  stagedUpdate: { currentVersion: string | null; targetVersion: string | null } | null;
   warning: string | null;
 };
 
@@ -119,57 +122,80 @@ function onboardingUpdaterBridge(): OnboardingUpdaterBridge | undefined {
 
 async function stageOnboardingUpdate(
   desktopConfig: DenDesktopConfig,
-): Promise<boolean> {
+): Promise<BrandingRestartState["stagedUpdate"]> {
   const updater = onboardingUpdaterBridge();
-  if (!updater?.getChannel || !updater.check || !updater.download) return false;
+  if (!updater?.getChannel || !updater.check || !updater.download) return null;
 
-  let action: "check" | "download" = "check";
+  const check = updateAnalytics.attempt("onboarding");
   let currentVersion: string | null = null;
+  let targetVersion: string | undefined;
+  let downloadAttempt: ReturnType<typeof updateAnalytics.attempt> | undefined;
   try {
     const channelState = await updater.getChannel();
     currentVersion = channelState.currentVersion;
+    if (channelState.managed || channelState.pending) {
+      updateAnalytics.checked(currentVersion, check, "blocked");
+      return null;
+    }
     if (
       channelState.channel === "alpha" &&
       !isAlphaChannelAllowedByDesktopConfig(desktopConfig)
     ) {
       await updater.setChannel?.("stable");
-      return false;
+      updateAnalytics.checked(currentVersion, check, "blocked");
+      return null;
     }
-    let targetVersion: string | undefined;
     if (channelState.channel === "stable") {
       const selection = await resolveFreshStableDesktopUpdate({
         currentVersion: channelState.currentVersion,
         refreshDesktopConfig: async () => desktopConfig,
       });
-      if (selection?.kind !== "update") return false;
+      if (selection?.kind !== "update") {
+        if (!selection) updateAnalytics.checkFailed(currentVersion, check, undefined, { reason: "release_inventory_invalid", responsible: "openwork" });
+        else updateAnalytics.checked(currentVersion, check, selection.kind === "blocked" ? "blocked" : "up_to_date",
+          selection.kind === "blocked" ? selection.latestPublishedVersion : null);
+        return null;
+      }
       targetVersion = selection.targetVersion;
     }
 
     const update = await updater.check(channelState.channel, targetVersion);
-    if (update.reason) {
-      if (update.reason !== "unavailable") updateAnalytics.failed(currentVersion, "check");
-      return false;
+    if (update.managed || update.pending || update.reason === "managed" || update.reason === "policy-pending") {
+      updateAnalytics.checked(currentVersion, check, "blocked");
+      return null;
     }
-    if (!update.available) return false;
+    if (update.reason) {
+      if (update.reason === "unavailable" && !("telemetry" in update)) updateAnalytics.checked(currentVersion, check, "unsupported");
+      else updateAnalytics.checkFailed(currentVersion, check, update, { target: targetVersion });
+      return null;
+    }
+    if (update.unsupportedOs || !update.available) {
+      updateAnalytics.checked(currentVersion, check, update.unsupportedOs ? "unsupported" : "up_to_date", update.unsupportedOs ? update.latestVersion : null);
+      return null;
+    }
     if (
       channelState.channel === "alpha" &&
       update.latestVersion &&
-      !(await isAlphaUpdateAllowed(
-        update.latestVersion,
-        desktopConfig,
-        channelState.currentVersion,
-      ))
+      !isAlphaUpdateAllowed(update.latestVersion, desktopConfig)
     ) {
-      return false;
+      updateAnalytics.checked(currentVersion, check, "blocked", update.latestVersion);
+      return null;
     }
 
-    updateAnalytics.offered(currentVersion, update.latestVersion ?? undefined);
-    action = "download";
+    updateAnalytics.checked(currentVersion, check, "offered", update.latestVersion);
+    updateAnalytics.offered(currentVersion, check, update.latestVersion);
+    downloadAttempt = updateAnalytics.attempt("onboarding");
+    updateAnalytics.downloadStarted(currentVersion, downloadAttempt, update.latestVersion);
     const download = await updater.download();
-    if (!download.ok) updateAnalytics.failed(currentVersion, "download");
-    return download.ok;
+    if (!download.ok) {
+      updateAnalytics.failed(currentVersion, "download", downloadAttempt, download);
+      return null;
+    }
+    updateAnalytics.staged(currentVersion, downloadAttempt, download, update.latestVersion);
+    return { currentVersion, targetVersion: update.latestVersion ?? null };
   } catch (error) {
-    updateAnalytics.failed(currentVersion, action);
+    if (downloadAttempt) updateAnalytics.failed(currentVersion, "download", downloadAttempt);
+    else updateAnalytics.checkFailed(currentVersion, check, undefined, { target: targetVersion });
     throw error;
   }
 }
@@ -215,11 +241,6 @@ function useDenClient() {
   };
 }
 
-/**
- * When an agent-first install prepared this desktop, read the non-secret
- * prepared summary so the onboarding payoff can greet the
- * user with "Setup complete" instead of a generic resource list.
- */
 type PreparedBootstrapSummary = {
   orgName: string;
   skillTitle: string;
@@ -256,8 +277,6 @@ function PreparedWorkspacePage({ prepared }: { prepared: PreparedBootstrapSummar
   const [signInError, setSignInError] = useState<string | null>(null);
 
   const submitSignInCode = useCallback(async () => {
-    // The claim page hands over a full `openwork://den-auth?grant=…` link;
-    // accept that as well as a bare code, like the main sign-in page does.
     const parsed = parseManualAuthInput(signInCode);
     if (!parsed || signInBusy) {
       if (!parsed) setSignInError("Paste a valid one-time sign-in code.");
@@ -271,7 +290,6 @@ function PreparedWorkspacePage({ prepared }: { prepared: PreparedBootstrapSummar
     try {
       const result = await exchangeHandoffAndSignIn(parsed.grant, {
         baseUrl: settings.baseUrl,
-        // A pasted one-time code is a desktop-initiated sign-in.
         desktopInitiated: true,
       });
       if (!result.ok) setSignInError(result.error);
@@ -282,7 +300,6 @@ function PreparedWorkspacePage({ prepared }: { prepared: PreparedBootstrapSummar
 
   return (
     <Page>
-      <PageBackground />
       <PageTitlebarRegion />
       <PageContainer>
         <PageHeader>
@@ -391,17 +408,10 @@ function markProvidersSeen(providers: ReadonlyArray<{ id: string }>) {
   } catch {}
 }
 
-/**
- * Full-screen onboarding page shown after sign-in + org selection.
- * Fetches all org resources (providers, marketplaces, skills)
- * and shows them so the user knows what their org provides.
- *
- * Route: /onboarding
- */
 export function OrgOnboardingPage() {
   const navigate = useNavigate();
+  const denAuth = useDenAuth();
   const { authToken, denClient, orgId, settings } = useDenClient();
-  // The organization this visit started in; finishing in another one is a switch.
   const [startingOrgId] = useState(orgId);
   const { markRouteReady } = useBootState();
   const prepared = usePreparedBootstrap();
@@ -414,8 +424,6 @@ export function OrgOnboardingPage() {
   );
   const [autoSelectFailedOrgId, setAutoSelectFailedOrgId] = useState<string | null>(null);
   const autoSelectingOrgIdRef = useRef<string | null>(null);
-  // A desktop-initiated sign-in parks the exchange-reported org here instead
-  // of committing it; the chooser pre-highlights it as its default.
   const [suggestedOrgId] = useState(() => readOrgSelectionPending().suggestion?.id ?? "");
   const cancelSwitch = orgId && readOrgSelectionPending().pending
     ? () => {
@@ -438,12 +446,6 @@ export function OrgOnboardingPage() {
   }, [markRouteReady]);
 
   useEffect(() => {
-    if (!authToken && !prepared) {
-      navigate("/session", { replace: true });
-    }
-  }, [authToken, navigate, prepared]);
-
-  useEffect(() => {
     if (authToken && orgId && prepared && !readOrgSelectionPending().pending) {
       navigate("/session", { replace: true });
     }
@@ -460,12 +462,24 @@ export function OrgOnboardingPage() {
     queryKey: ["den-org-onboarding", settings.baseUrl, "orgs"],
     enabled: Boolean(authToken),
     refetchOnMount: "always",
-    // A request that timed out while the app was busy starting recovers by
-    // itself; Retry stays on screen meanwhile.
     refetchInterval: (query) => (query.state.status === "error" ? 10_000 : false),
     queryFn: () => denClient.listOrgs(),
   });
   const orgs = data?.orgs ?? [];
+  const exitReason = resolveOrgOnboardingExit({
+    hasToken: Boolean(authToken),
+    hasPreparedBootstrap: Boolean(prepared),
+    authStatus: denAuth.status,
+    fetchedEmptyOrgList: isFetchedAfterMount && !error && orgs.length === 0,
+  });
+  useEffect(() => {
+    if (!exitReason) return;
+    if (exitReason === "no-organizations" && readOrgSelectionPending().pending) {
+      clearOrgSelectionPending();
+    }
+    navigate("/session", { replace: true });
+  }, [exitReason, navigate]);
+
   const postListStep = resolveOrgOnboardingPostListStep({
     orgs,
     activeOrgId: orgId || suggestedOrgId,
@@ -474,8 +488,6 @@ export function OrgOnboardingPage() {
     orgSelectionPending: readOrgSelectionPending().pending,
     autoContinueResources,
     autoSelectFailedOrgId,
-    // An explicit switch must never auto-commit stale cached single-org data
-    // before the directory refetch discovers newly available organizations.
     allowAutoSelect: !cancelSwitch && isFetchedAfterMount && !error,
   });
   const autoSelectOrg = postListStep.kind === "auto-select-single-org"
@@ -512,14 +524,12 @@ export function OrgOnboardingPage() {
     };
   }, [authToken, autoSelectOrg, settings]);
 
-  if (!authToken) {
-    return prepared ? <PreparedWorkspacePage prepared={prepared} /> : null;
-  }
+  if (exitReason) return null;
+  if (!authToken && prepared) return <PreparedWorkspacePage prepared={prepared} />;
 
-  if (isPending || (!isFetchedAfterMount && !error)) {
+  if (!authToken || isPending || (!isFetchedAfterMount && !error)) {
     return (
       <Page>
-        <PageBackground />
         <PageTitlebarRegion />
         <PageContainer>
           <PageHeader>
@@ -544,7 +554,6 @@ export function OrgOnboardingPage() {
   if (error) {
     return (
       <Page>
-        <PageBackground />
         <PageTitlebarRegion />
         <PageContainer>
           <PageHeader>
@@ -558,6 +567,16 @@ export function OrgOnboardingPage() {
           </PageHeader>
           <PageFooter>
             <Button type="button" onClick={() => void refetch()}>Retry</Button>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => {
+                clearDenSession();
+                navigate("/signin", { replace: true });
+              }}
+            >
+              Sign out
+            </Button>
             {cancelSwitch ? (
               <Button type="button" variant="ghost" onClick={cancelSwitch}>Cancel</Button>
             ) : null}
@@ -570,7 +589,6 @@ export function OrgOnboardingPage() {
   if (postListStep.kind === "auto-select-single-org") {
     return (
       <Page>
-        <PageBackground />
         <PageTitlebarRegion />
         <PageContainer>
           <PageHeader>
@@ -613,6 +631,7 @@ export function ResourceSelectionPage({ autoContinue = false, previousOrgId = ""
   autoContinue?: boolean;
   previousOrgId?: string;
 }) {
+  const display = useControlPlaneDisplay({ brandAppName: useDesktopConfig().config.brandAppName });
   const navigate = useNavigate();
   const platform = usePlatform();
   const { markRouteReady } = useBootState();
@@ -630,7 +649,6 @@ export function ResourceSelectionPage({ autoContinue = false, previousOrgId = ""
   const [brandingRestart, setBrandingRestart] = useState<BrandingRestartState | null>(null);
   const autoContinueAttemptedRef = useRef(false);
 
-  // Redirect if no auth or no org — can't show onboarding without them
   useEffect(() => {
     markRouteReady();
   }, [markRouteReady]);
@@ -672,15 +690,12 @@ export function ResourceSelectionPage({ autoContinue = false, previousOrgId = ""
 
   const finishOnboarding = useCallback((optionsArg?: { requestReload?: boolean }) => {
     captureOnboardingEvent("onboarding_resources_completed", { choice: autoContinue ? "automatic" : "manual", model_selected: Boolean(selectedDefault) });
-    // If user picked a default model, write it
     if (selectedDefault) {
       writeStoredDefaultModel({
         providerID: selectedDefault.providerId,
         modelID: selectedDefault.modelId,
       });
     }
-    // Mark all providers shown on this page as "seen" so the global
-    // toast doesn't re-fire for them on the next sync interval.
     markProvidersSeen([...providers, ...gatewayProviders]);
     try {
       window.sessionStorage.removeItem(DEN_HANDOFF_AUTO_CONTINUE_KEY);
@@ -690,10 +705,7 @@ export function ResourceSelectionPage({ autoContinue = false, previousOrgId = ""
         window.localStorage.setItem(RELOAD_AFTER_ONBOARDING_KEY, "1");
       } catch {}
     }
-    // A sign-in started from a conversation returns there.
     if (!completeSignInReturn(navigate)) navigate("/session", { replace: true });
-    // Stores and caches across the app still hold the previous organization's
-    // providers, skills and connections. Start over at the route above.
     if (previousOrgId && previousOrgId !== orgId) window.location.reload();
   }, [autoContinue, gatewayProviders, navigate, orgId, previousOrgId, providers, selectedDefault]);
 
@@ -729,20 +741,20 @@ export function ResourceSelectionPage({ autoContinue = false, previousOrgId = ""
         applyBrandIcon(desktopConfig.brandIconUrl ?? null),
       ]);
 
-      let updateReady = false;
+      let stagedUpdate: BrandingRestartState["stagedUpdate"] = null;
       let warning = desktopConfig.brandIconUrl && !iconResult.ok
         ? "The workspace app icon could not be prepared."
         : null;
       try {
-        updateReady = await stageOnboardingUpdate(desktopConfig);
+        stagedUpdate = await stageOnboardingUpdate(desktopConfig);
       } catch (error) {
         warning ??= error instanceof Error ? error.message : "The application update could not be prepared.";
       }
-      setBrandingRestart({ fingerprint, updateReady, warning });
+      setBrandingRestart({ fingerprint, stagedUpdate, warning });
     } catch (error) {
       setBrandingRestart({
         fingerprint: workspaceBrandingFingerprint(orgId, {}),
-        updateReady: false,
+        stagedUpdate: null,
         warning: error instanceof Error ? error.message : "Workspace branding could not be prepared.",
       });
     } finally {
@@ -762,16 +774,18 @@ export function ResourceSelectionPage({ autoContinue = false, previousOrgId = ""
     if (!brandingRestart) return;
     window.localStorage.setItem(APPLIED_BRANDING_FINGERPRINT_KEY, brandingRestart.fingerprint);
     window.localStorage.setItem(BRANDING_RESTART_RESUME_KEY, orgId);
-    if (brandingRestart.updateReady) {
-      updateAnalytics.installing();
+    if (brandingRestart.stagedUpdate) {
+      const { currentVersion, targetVersion } = brandingRestart.stagedUpdate;
+      const attempt = updateAnalytics.attempt("manual");
       try {
-        const result = await onboardingUpdaterBridge()?.installAndRestart?.();
+        const updater = onboardingUpdaterBridge();
+        const result = await updater?.installAndRestart?.();
         if (result?.ok) return;
-        updateAnalytics.cancelInstall();
-        updateAnalytics.failed(null, "install");
+        updateAnalytics.failed(currentVersion, "install", attempt, result, updater?.installAndRestart
+          ? {}
+          : { target: targetVersion, reason: "bridge_unavailable", responsible: "openwork" });
       } catch (error) {
-        updateAnalytics.cancelInstall();
-        updateAnalytics.failed(null, "install");
+        updateAnalytics.failed(currentVersion, "install", attempt);
         throw error;
       }
     }
@@ -795,7 +809,6 @@ export function ResourceSelectionPage({ autoContinue = false, previousOrgId = ""
   if (preparingBranding) {
     return (
       <Page>
-        <PageBackground />
         <PageTitlebarRegion />
         <PageContainer>
           <PageHeader>
@@ -818,7 +831,6 @@ export function ResourceSelectionPage({ autoContinue = false, previousOrgId = ""
   if (brandingRestart) {
     return (
       <Page>
-        <PageBackground />
         <PageTitlebarRegion />
         <PageContainer>
           <PageHeader>
@@ -826,7 +838,7 @@ export function ResourceSelectionPage({ autoContinue = false, previousOrgId = ""
             <PageDescription>
               Restart OpenWork once to finish applying {orgName || "your workspace"}&apos;s name and app icon everywhere.
             </PageDescription>
-            {brandingRestart.updateReady ? (
+            {brandingRestart.stagedUpdate ? (
               <div className="mx-auto flex w-fit items-center gap-2 rounded-full border border-green-6/30 bg-green-2/30 px-3 py-1 text-xs font-semibold text-green-11">
                 <CheckCircle2 className="size-3.5" />
                 Application update downloaded
@@ -866,7 +878,6 @@ export function ResourceSelectionPage({ autoContinue = false, previousOrgId = ""
   if (autoContinuePending) {
     return (
       <Page>
-        <PageBackground />
         <PageTitlebarRegion />
         <PageContainer>
           <PageHeader>
@@ -885,11 +896,9 @@ export function ResourceSelectionPage({ autoContinue = false, previousOrgId = ""
 
   return (
     <Page ref={resourcesRef}>
-      <PageBackground />
       <PageTitlebarRegion />
 
       <PageContainer>
-        {/* Header */}
         <PageHeader>
           {prepared ? (
             <div
@@ -930,7 +939,7 @@ export function ResourceSelectionPage({ autoContinue = false, previousOrgId = ""
               <EmptyHeader>
                 <EmptyTitle>No resources have been configured for this organization yet.</EmptyTitle>
                 <EmptyDescription>
-                  Add AI providers or marketplaces from the OpenWork Cloud dashboard.
+                  {t("den.organization_dashboard_resources", { service: display.serviceName })}
                 </EmptyDescription>
               </EmptyHeader>
               <EmptyContent>
@@ -938,7 +947,7 @@ export function ResourceSelectionPage({ autoContinue = false, previousOrgId = ""
                   variant="outline"
                   onClick={() => platform.openLink(resolveDenBaseUrls(settings.baseUrl).baseUrl)}
                 >
-                  Open OpenWork Cloud
+                  {t("den.open_organization_dashboard")}
                   <ArrowUpRightIcon data-icon="inline-end" />
                 </Button>
               </EmptyContent>
@@ -995,7 +1004,6 @@ export function ResourceSelectionPage({ autoContinue = false, previousOrgId = ""
                     </Section>
                   ) : null}
 
-                  {/* Marketplaces */}
                   {marketplaces.length > 0 ? (
                     <Section
                       icon={<Square3Stack3DIcon className="size-5 text-foreground/60" />}
@@ -1012,7 +1020,6 @@ export function ResourceSelectionPage({ autoContinue = false, previousOrgId = ""
                 </Accordion>
               </ScrollAreaViewport>
             </ScrollArea>
-            {/* Selected default indicator */}
             {selectedDefault ? (
               <div className="rounded-xl border border-green-6/30 bg-green-2/30 px-4 py-3 text-center text-sm text-green-11">
                 <Check size={14} className="mr-1 inline" />
@@ -1023,10 +1030,9 @@ export function ResourceSelectionPage({ autoContinue = false, previousOrgId = ""
         )}
 
         <PageFooter>
-          {/* Footer hint */}
           {!loading && !error && hasResources ? (
             <p className="text-center text-xs text-muted-foreground text-balance leading-relaxed tracking-wide">
-              Available providers appear in AI Providers; some may require sign-in. Collections are available from Cloud settings.
+              {t("den.organization_dashboard_collections")}
             </p>
           ) : null}
           <Button
@@ -1087,10 +1093,6 @@ function MarketplaceCard({ marketplace }: MarketplaceCardProps) {
   );
 }
 
-/* ------------------------------------------------------------------ */
-/*  Section wrapper                                                    */
-/* ------------------------------------------------------------------ */
-
 interface SectionProps {
   icon: React.ReactNode;
   title: string;
@@ -1122,10 +1124,6 @@ function Section({ icon, title, description, count, children }: SectionProps) {
   );
 }
 
-/* ------------------------------------------------------------------ */
-/*  Provider card with "Use as default" option                         */
-/* ------------------------------------------------------------------ */
-
 interface ProviderCardProps {
   provider: DenOrgLlmProvider;
   selectedDefault: { providerId: string; modelId: string } | null;
@@ -1137,7 +1135,6 @@ interface ProviderCardProps {
 }
 
 function ProviderCard({ provider, selectedDefault, onSelectDefault }: ProviderCardProps) {
-  // The local provider ID matches the cloud provider's org-level ID
   const localProviderId = provider.id.trim();
   const firstModel = provider.models[0] ?? null;
   const isSelected = selectedDefault?.providerId === localProviderId;
@@ -1244,7 +1241,6 @@ function OrganizationSelectionPage({
 
   return (
     <Page ref={organizationRef}>
-      <PageBackground />
       <PageTitlebarRegion />
       <PageContainer>
         <PageHeader>

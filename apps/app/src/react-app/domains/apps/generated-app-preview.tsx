@@ -4,12 +4,13 @@ import { McpAppSandboxView, type McpAppSandboxViewProps } from "@/components/cha
 import { Skeleton } from "@/components/ui/skeleton";
 import { useWorkspace } from "@/react-app/shell/workspace-provider";
 import { useDashboardTileGeometry } from "../dashboard/use-dashboard-tile-geometry";
+import { useCloudArtifactHost } from "@/react-app/kernel/cloud-artifact-host";
+import { useAppsIdentity } from "./use-apps";
 
 const PREVIEW_ARGUMENTS = {};
 
 export type GeneratedAppPreviewGeometry = { scopeKey: string; entryId: string };
 
-/** Chat previews and dashboard apps use the same MCP renderer. */
 export function GeneratedAppPreview({ html, payload, title, revision, presentation = "inline", geometry }: {
   presentation?: "inline" | "dashboard";
   geometry?: GeneratedAppPreviewGeometry;
@@ -18,7 +19,10 @@ export function GeneratedAppPreview({ html, payload, title, revision, presentati
   title: string;
   revision: GeneratedArtifactViewRevision;
 }) {
-  const { openworkServerClient, workspaceId } = useWorkspace();
+  const workspace = useWorkspace();
+  const cloudHost = useCloudArtifactHost(useAppsIdentity());
+  const openworkServerClient = cloudHost?.client ?? workspace.openworkServerClient;
+  const workspaceId = cloudHost?.workspaceId ?? workspace.workspaceId;
   const resource = useMemo(() => ({
     serverName: "openwork",
     toolName: `render_artifact_${revision.artifactViewId}`,

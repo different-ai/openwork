@@ -21,7 +21,8 @@ import { OpenWorkMark } from "./openwork-mark";
 const valueClass: Record<CapabilityCell["value"], string> = {
   yes: "font-semibold text-[var(--lp-ink)]",
   partial: "text-[var(--lp-body)]",
-  no: "text-[var(--lp-muted)]"
+  no: "text-[var(--lp-muted)]",
+  unknown: "text-[var(--lp-muted)]"
 };
 
 function MatrixCell({ cell, number }: { cell: CapabilityCell; number?: number }) {
@@ -51,9 +52,7 @@ function MatrixCell({ cell, number }: { cell: CapabilityCell; number?: number })
 
 type Props = {
   caption: string;
-  /** Column whose header reads in full ink, for pages focused on it. */
   emphasis?: ProductKey;
-  /** Group labels to show, in order. Totals and notes cover only these rows. Defaults to every group. */
   groups?: string[];
 };
 

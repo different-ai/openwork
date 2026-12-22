@@ -22,6 +22,7 @@ import {
   addInitScript,
   attachFiles,
   callFunction, connect, debuggerUrlFor, listTargets,
+  clickAt,
   clickTarget,
   dumpScreenState,
   evaluateOnSurface,
@@ -44,6 +45,7 @@ import {
   mcpMock,
   server,
   requestBrowserTask,
+  requestPrivateValues,
   requestComputerProgram,
   readBrowserFixtureState,
   setBrowserFixtureDiscovery,
@@ -837,6 +839,14 @@ export class UserChannel implements User {
     });
   }
 
+  rightClickAt(point: { x: number; y: number }): Promise<void> {
+    const surface = requireSurface(this.#surface);
+    return this.#runtime.call("user", "rightClickAt", `rightClickAt(${point.x}, ${point.y})`, surface, async () => {
+      if (![point.x, point.y].every(Number.isFinite)) throw new Error("Click coordinates must be finite");
+      await clickAt(surface, point, { button: "right" });
+    });
+  }
+
   dblclick(target: Target): Promise<void> {
     return this.#click(target, 2, "dblclick");
   }
@@ -844,9 +854,13 @@ export class UserChannel implements User {
   #click(target: Target, clickCount: number, verb: "click" | "dblclick", options: ClickOptions = {}): Promise<void> {
     const surface = requireSurface(this.#surface);
     const hitTestDetail = options.hitTest === false ? ", hitTest=false" : "";
-    return this.#runtime.call("user", verb, `${verb}(${targetDetail(target)}${hitTestDetail})`, surface, async () => {
-      if (this.#runtime.adapters.user?.click) return this.#runtime.adapters.user.click(surface, target, clickCount);
-      const clicked = await clickTarget(surface, target, { mustHitTest: options.hitTest !== false, clickCount });
+    const modifierDetail = options.modifiers?.length ? `, modifiers=${options.modifiers.join("+")}` : "";
+    return this.#runtime.call("user", verb, `${verb}(${targetDetail(target)}${hitTestDetail}${modifierDetail})`, surface, async () => {
+      if (this.#runtime.adapters.user?.click) {
+        if (options.modifiers?.length) throw new Error(`${verb} with held keys is not supported on this surface.`);
+        return this.#runtime.adapters.user.click(surface, target, clickCount);
+      }
+      const clicked = await clickTarget(surface, target, { mustHitTest: options.hitTest !== false, clickCount, modifiers: options.modifiers });
       this.#runtime.emit({ stage: this.#runtime.stage, channel: "user", verb: "target", detail: targetDetail(target), surface: surfaceName(surface), ok: true, target: clicked.rect });
     });
   }
@@ -1025,6 +1039,12 @@ export class AgentChannel implements Agent {
     const surface = requireSurface(this.#surface);
     return this.#runtime.call("agent", "browserTask", `browserTask(${input.operation}, session=${input.sessionId}, tab=${input.args?.tabId ?? "owned"})`, surface,
       () => requestBrowserTask(surface, input));
+  }
+
+  privateValues(input: import("@openwork/behaviors").PrivateValuesInput) {
+    const surface = requireSurface(this.#surface);
+    return this.#runtime.call("agent", "privateValues", `privateValues(session=${input.sessionId}, ${input.args.run ? "run" : "request"})`, surface,
+      () => requestPrivateValues(surface, input));
   }
 
   run(action: string, args?: unknown): Promise<unknown> {

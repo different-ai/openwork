@@ -1,28 +1,53 @@
 "use client";
 
+import { usePathname } from "next/navigation";
 import { Lock } from "lucide-react";
+import { planUnitAmount, PLAN_CURRENCY, PLAN_INTERVAL } from "@openwork/types/den/billing-plans";
 import { buttonVariants } from "../../_components/ui/button";
 import { DenNotice } from "../../_components/ui/notice";
 import { ENTERPRISE_CONTACT_URL } from "../_lib/enterprise-contact";
 import { useOrgDashboard } from "../_providers/org-dashboard-provider";
+import { planName } from "../../_lib/plan-display";
+import { formatMoneyMinor } from "../../_lib/den-flow";
+import { getBillingRoute, getOrgAccessFlags } from "../../_lib/den-org";
+import { upgradeHref } from "../../_lib/billing-checkout";
 
 type Props = {
   feature: string;
-  /** Feature-specific state only; guidance for the current actor is added below. */
   detail?: string;
-  /** Lowest plan that includes the feature. Team features link to billing; Enterprise features link to sales. */
   plan?: "team" | "enterprise";
-  /** Billing page for the Team upgrade. Required when plan is "team". */
   billingHref?: string;
 };
 
+export function enterpriseUpgradeLabel(): string {
+  return `Upgrade to Enterprise · ${formatMoneyMinor(planUnitAmount("enterprise"), PLAN_CURRENCY)} per person per ${PLAN_INTERVAL}`;
+}
+
 export function EnterprisePlanNotice(props: Props) {
   const { orgContext } = useOrgDashboard();
+  const pathname = usePathname();
   const teamPlan = props.plan === "team";
-  const planLabel = teamPlan ? "Team" : "Enterprise";
-  const guidance = orgContext?.currentMember.isOwner
+  const planLabel = planName(teamPlan ? "team" : "enterprise");
+  const canManageBilling = orgContext
+    ? getOrgAccessFlags(orgContext.currentMember.role, orgContext.currentMember.isOwner, orgContext.currentMember.permissions).canManageBilling
+    : false;
+  const enterpriseByCard = !teamPlan && orgContext?.capabilities.enterpriseByCard === true && canManageBilling;
+  const billingHref = props.billingHref ?? getBillingRoute(orgContext?.organization.slug);
+  const guidance = canManageBilling || orgContext?.currentMember.isOwner
     ? "You can change the plan."
     : "Your workspace owner can change the plan.";
+
+  const contactLink = (variant: "primary" | "secondary") => (
+    <a
+      href={ENTERPRISE_CONTACT_URL}
+      target="_blank"
+      rel="noreferrer"
+      className={buttonVariants({ variant, size: "compact" })}
+      data-testid="enterprise-plan-notice-contact"
+    >
+      {variant === "primary" ? "Talk to us for Enterprise pricing" : "Talk to us"}
+    </a>
+  );
 
   return (
     <div className="mb-6" data-testid="enterprise-plan-notice">
@@ -43,19 +68,21 @@ export function EnterprisePlanNotice(props: Props) {
           </span>
         }
         action={teamPlan ? (
-          <a href={props.billingHref ?? "/dashboard"} className={buttonVariants({ variant: "primary", size: "compact" })}>
+          <a href={billingHref} className={buttonVariants({ variant: "primary", size: "compact" })}>
             Upgrade to Team
           </a>
-        ) : (
-          <a
-            href={ENTERPRISE_CONTACT_URL}
-            target="_blank"
-            rel="noreferrer"
-            className={buttonVariants({ variant: "primary", size: "compact" })}
-          >
-            Talk to us for Enterprise pricing
-          </a>
-        )}
+        ) : enterpriseByCard ? (
+          <span className="flex flex-wrap gap-2">
+            <a
+              href={upgradeHref({ billingHref, plan: "enterprise", returnTo: pathname })}
+              className={buttonVariants({ variant: "primary", size: "compact" })}
+              data-testid="enterprise-plan-notice-upgrade"
+            >
+              {enterpriseUpgradeLabel()}
+            </a>
+            {contactLink("secondary")}
+          </span>
+        ) : contactLink("primary")}
       />
     </div>
   );

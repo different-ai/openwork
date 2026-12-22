@@ -1,9 +1,9 @@
 {
-  "repository": "docker.io/library/alpine",
-  "tag": "3.22",
-  "indexDigest": "sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f",
+  "repository": "docker.io/alpine/git",
+  "tag": "2.56.1",
+  "indexDigest": "sha256:af4922c521d27bb75cb34e3c88c763134fec1d454a8e1f857a17558f5ea52fb1",
   "manifests": {
-    "arm64": "sha256:e233f2058b0628266762f745a2c17e623b418e0090f47d223909d1f9a7d4367e",
-    "x64": "sha256:9db2934886712d877c932e07249c75a59e6ca27adfbccc05261987a17bef2d63"
+    "arm64": "sha256:e6fc6dd0ec6527236175006704a67b2abca99c9304c15c32179c9c46fb0de359",
+    "x64": "sha256:54b33ed3a455c4905b9855e77c43cf235a2874d8839622b575123ebdb1610a0d"
   }
 }

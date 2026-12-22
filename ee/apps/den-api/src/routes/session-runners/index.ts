@@ -31,9 +31,11 @@ import { jsonValidator, orgMemberRoute, paramValidator, type OrganizationContext
 import { invalidRequestSchema, jsonResponse, textResponse } from "../../openapi.js"
 import type { AutomationService } from "../../automations/service.js"
 import { automationRunnerComputerIds } from "../../automations/repository.js"
-import { automationRunnerAudienceFromRequest, automationRunnerAuth } from "../../automations/runner-auth.js"
+import { automationOwnerUserId } from "../../automations/authority.js"
+import { automationRunnerAudienceFromRequest, automationRunnerAuth, type AutomationRunnerIdentity } from "../../automations/runner-auth.js"
 import { computerDisconnectedBody, dropDisconnectedRunner, findDisconnection, reconnectIfSignedInAgain, signInSessionOf, type SignInSession } from "../../computer-disconnect.js"
 import { env } from "../../env.js"
+import { organizationFeatureEnabled } from "../../features.js"
 import {
   readRemoteSessionAccessPolicy,
   runnerAccessCapabilities,
@@ -46,24 +48,27 @@ import { createRunnerProtocol, runnerRoute, runnerErrorSchema, runnerConflictRes
 import { sessionRunnerService, type SessionRunnerService } from "./service.js"
 import {
   RUNNER_KEEPALIVE_INTERVAL_MS,
+  RUNNER_NOTIFICATION_POLL_MAX_MS,
   RUNNER_NOTIFICATION_POLL_MIN_MS,
+  RUNNER_NOTIFICATION_POLL_REDIS_MAX_MS,
   capRunnerNotificationPollDelayForKeepalive,
   nextRunnerNotificationPollDelay,
 } from "../../automations/runner-notification-poll.js"
 import { appLogger } from "../../observability/logger.js"
 import { readOrganizationEnginePolicy } from "../engine-policy.js"
-import { onRemoteSessionWork } from "../../remote-sessions/work-signal.js"
+import { createSignalWaiter, hasRemoteSessionSignalPubSub, onAutomationRunnerNotification, onRemoteSessionWork } from "../../remote-sessions/work-signal.js"
 import { normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 
-/** Desktops that send this header want queued remote-session tasks announced. */
 const REMOTE_SESSION_PUSH_HEADER = "x-openwork-remote-session-push"
-/** Longest a push stream waits before checking for pending commands queued on another Den instance. */
-const REMOTE_SESSION_PUSH_CHECK_MS = 5_000
+const REMOTE_SESSION_PUSH_ACTIVE_CHECK_MS = 2_000
+const REMOTE_SESSION_PUSH_IDLE_CHECK_MS = 5_000
+const REMOTE_SESSION_PUSH_REDIS_CHECK_MS = 60_000
+const REMOTE_SESSION_PUSH_ACTIVE_WINDOW_MS = 5 * 60_000
+const RUNNER_OWNER_STANDING_CHECK_MS = 30_000
 
 const idParamsSchema = z.object({ id: z.string().min(1).max(160) })
 const computerDisconnectedSchema = z.object({ error: z.literal(COMPUTER_DISCONNECTED_ERROR), message: z.string() })
 
-/** True while the install is disconnected; a sign-in made after the disconnect connects it again and answers false. */
 async function refusesDisconnected(runner: { organizationId: string; ownerMemberId: string; runnerId: string }, session: SignInSession | null) {
   const disconnection = await findDisconnection(runner.organizationId, runner.ownerMemberId, runner.runnerId)
   return disconnection !== null && await reconnectIfSignedInAgain(disconnection, session) === "refused"
@@ -77,7 +82,6 @@ export function registerSessionRunnerRoutes<T extends { Variables: Partial<Organ
     commandStore?: RemoteSessionCommandStore
     requestStore?: RemoteSessionRequestStore
     readEnginePolicy?: typeof readOrganizationEnginePolicy
-    /** What the runner's organization lets other devices do on its members' computers; defaults to remote-sessions/access.ts. */
     readSessionAccess?: (identity: { organizationId: string; ownerMemberId: string }) => Promise<RemoteSessionAccessPolicy>
   } = {},
 ) {
@@ -87,21 +91,11 @@ export function registerSessionRunnerRoutes<T extends { Variables: Partial<Organ
   const { authenticateRunner, attributeRunner } = createRunnerProtocol(service)
   const readSessionAccess = options.readSessionAccess
     ?? ((identity: { organizationId: string; ownerMemberId: string }) => readRemoteSessionAccessPolicy(identity.organizationId, { memberId: identity.ownerMemberId }))
-  /**
-   * The policy a runner is told and reports under. Null for runners that
-   * understand neither session access nor the owner's choice, and in an
-   * organization that uses none of it: Den tells those nothing about it and
-   * takes no report from them.
-   */
   const sessionAccessFor = async (identity: { organizationId: string; ownerMemberId: string; capabilities: readonly string[] }) => {
     const runner = runnerAccessCapabilities(identity.capabilities)
     if (!runner.accessCapable && !runner.choiceCapable) return null
     return readSessionAccess(identity)
   }
-  /**
-   * Attaches reach sessions that were started on the computer: only a runner
-   * that can refuse one takes them; the organization ceiling and owner choice still apply.
-   */
   const attachesAllowed = (identity: Parameters<typeof sessionAccessFor>[0], policy: RemoteSessionAccessPolicy | null) =>
     policy !== null && runnerAccessCapabilities(identity.capabilities).accessCapable
   const takesAttaches = async (identity: Parameters<typeof sessionAccessFor>[0]) => attachesAllowed(identity, await sessionAccessFor(identity))
@@ -128,13 +122,9 @@ export function registerSessionRunnerRoutes<T extends { Variables: Partial<Organ
       if (!context) return c.json({ error: "organization_not_found" }, 404)
       const scope = { organizationId: context.organization.id, ownerMemberId: context.currentMember.id }
       const body = c.req.valid("json")
-      // This route can never opt into scheduling, even when the client omits
-      // the marker. All other capabilities and the released registration shape
-      // are preserved, including supportedExecutionTargets: ["desktop"].
       const registration = sessionOnly
         ? automationDesktopRunnerRegistrationSchema.parse({ ...body, capabilities: [...new Set([...body.capabilities, REMOTE_SESSION_ONLY_RUNNER_CAPABILITY])] })
         : body
-      // A disconnected computer gets no credential and no registration until someone signs in on it again.
       const session = signInSessionOf(c)
       const runner = { ...scope, runnerId: registration.runnerId }
       if (await refusesDisconnected(runner, session)) return c.json(computerDisconnectedBody, 403)
@@ -146,7 +136,6 @@ export function registerSessionRunnerRoutes<T extends { Variables: Partial<Organ
         }
         throw error
       }
-      // A disconnect that landed while the registration was being written wins.
       if (await refusesDisconnected(runner, session)) {
         await dropDisconnectedRunner(runner)
         return c.json(computerDisconnectedBody, 403)
@@ -176,8 +165,6 @@ export function registerSessionRunnerRoutes<T extends { Variables: Partial<Organ
     return [...recoverable, ...pending].map((request) => ({ kind: "remote_session_request", requestId: request.id }))
   }
 
-  // The released token response names this stream. Keep it alive even without
-  // a scheduler; only Automation-capable runners receive scheduler hints.
   app.get(
     "/v1/automation-runners/events",
     runnerRoute({
@@ -196,34 +183,44 @@ export function registerSessionRunnerRoutes<T extends { Variables: Partial<Organ
       let cursor = Number.isSafeInteger(requestedCursor) && requestedCursor >= 0 ? requestedCursor : 0
       const wantsPush = c.req.header(REMOTE_SESSION_PUSH_HEADER) === "1"
         && identity.capabilities.includes(REMOTE_SESSION_DESKTOP_RUNNER_CAPABILITY)
-      // An attach is announced like a new task, to runners that can take one.
       let announceAttach = wantsPush && await takesAttaches(identity)
       return streamSSE(c, async (stream) => {
         let lastKeepaliveAt = 0
         let lastOwnerCheckAt = Date.now()
         let notificationPollDelayMs = RUNNER_NOTIFICATION_POLL_MIN_MS
+        let lastNotificationCheckAt = 0
         let lastPushCheckAt = 0
-        const announced = new Set<string>()
+        let lastRemoteActivityAt = 0
+        let announced = new Set<string>()
+        const wantsNotifications = Boolean(options.automationService) && !identity.capabilities.includes(REMOTE_SESSION_ONLY_RUNNER_CAPABILITY)
         let woken = false
+        let notificationWoken = wantsNotifications
         let wake: (() => void) | null = null
-        const unsubscribe = wantsPush
-          ? onRemoteSessionWork(
-            normalizeDenTypeId("organization", identity.organizationId),
-            normalizeDenTypeId("member", identity.ownerMemberId),
-            () => { woken = true; wake?.() },
-          )
+        const normalizedOrgId = normalizeDenTypeId("organization", identity.organizationId)
+        const normalizedOwnerMemberId = normalizeDenTypeId("member", identity.ownerMemberId)
+        const unsubscribeWork = wantsPush
+          ? onRemoteSessionWork(normalizedOrgId, normalizedOwnerMemberId, () => { woken = true; wake?.() })
+          : () => undefined
+        const unsubscribeNotifications = wantsNotifications
+          ? onAutomationRunnerNotification(normalizedOrgId, normalizedOwnerMemberId, () => { notificationWoken = true; wake?.() })
           : () => undefined
         try {
           while (!stream.aborted) {
             if (Date.now() >= identity.expiresAt) break
-            if (Date.now() - lastOwnerCheckAt >= 15_000) {
-              // An inactive owner or a disconnected computer ends the stream; reconnecting is told why.
+            const pubSubReady = hasRemoteSessionSignalPubSub()
+            if (Date.now() - lastOwnerCheckAt >= RUNNER_OWNER_STANDING_CHECK_MS) {
               if (await service.runnerStanding(identity) !== "active") break
               announceAttach = wantsPush && await takesAttaches(identity)
               lastOwnerCheckAt = Date.now()
             }
-            const notifications = options.automationService && !identity.capabilities.includes(REMOTE_SESSION_ONLY_RUNNER_CAPABILITY)
-              ? await options.automationService.runnerNotifications(identity, cursor) : []
+            const notificationMaxMs = pubSubReady ? RUNNER_NOTIFICATION_POLL_REDIS_MAX_MS : RUNNER_NOTIFICATION_POLL_MAX_MS
+            let notifications: Awaited<ReturnType<NonNullable<typeof options.automationService>["runnerNotifications"]>> = []
+            if (wantsNotifications && options.automationService && (notificationWoken || Date.now() - lastNotificationCheckAt >= notificationPollDelayMs)) {
+              notificationWoken = false
+              lastNotificationCheckAt = Date.now()
+              notifications = await options.automationService.runnerNotifications(identity, cursor)
+              notificationPollDelayMs = nextRunnerNotificationPollDelay(notificationPollDelayMs, notifications.length > 0, notificationMaxMs)
+            }
             for (const notification of notifications) {
               cursor = notification.id
               const payload = automationRunnerNotificationSchema.parse({
@@ -233,42 +230,100 @@ export function registerSessionRunnerRoutes<T extends { Variables: Partial<Organ
               await stream.writeSSE({ id: payload.cursor, event: payload.type, data: JSON.stringify(payload) })
             }
             let pushed = false
-            if (wantsPush && (woken || Date.now() - lastPushCheckAt >= REMOTE_SESSION_PUSH_CHECK_MS)) {
+            const pushCheckMs = pubSubReady
+              ? REMOTE_SESSION_PUSH_REDIS_CHECK_MS
+              : Date.now() - lastRemoteActivityAt < REMOTE_SESSION_PUSH_ACTIVE_WINDOW_MS
+                ? REMOTE_SESSION_PUSH_ACTIVE_CHECK_MS
+                : REMOTE_SESSION_PUSH_IDLE_CHECK_MS
+            if (wantsPush && (woken || Date.now() - lastPushCheckAt >= pushCheckMs)) {
+              const now = Date.now()
               woken = false
-              lastPushCheckAt = Date.now()
-              const pending = await commandStore.listPendingForRunner({
-                organizationId: identity.organizationId, ownerMemberId: identity.ownerMemberId,
-                computerIds: automationRunnerComputerIds(identity), now: Date.now(), limit: 5,
-                ...(announceAttach ? { kinds: ["create", "attach"] as const } : {}),
-              })
-              const fresh = pending.filter((command) => !announced.has(command.id))
-              for (const command of fresh) announced.add(command.id)
-              if (fresh.length > 0) {
-                // No event id: remote announcements never move the Automation cursor.
+              lastPushCheckAt = now
+              const [pendingCommands, pendingRequests] = await Promise.all([
+                commandStore.listPendingForRunner({
+                  organizationId: identity.organizationId, ownerMemberId: identity.ownerMemberId,
+                  computerIds: automationRunnerComputerIds(identity), now, limit: 5,
+                  ...(announceAttach ? { kinds: ["create", "attach"] as const } : {}),
+                }),
+                pendingRequestItems(identity),
+              ])
+              const currentIds = [
+                ...pendingCommands.map((command) => `cmd:${command.id}`),
+                ...pendingRequests.map((request) => `req:${request.requestId}`),
+              ]
+              if (currentIds.length > 0) lastRemoteActivityAt = now
+              const hasFresh = currentIds.some((id) => !announced.has(id))
+              announced = new Set(currentIds)
+              if (hasFresh) {
                 const payload = automationRunnerNotificationSchema.parse({ type: "remote_session_work_available", cursor: String(cursor || 0) })
                 await stream.writeSSE({ event: payload.type, data: JSON.stringify(payload) })
                 pushed = true
               }
             }
             if (notifications.length === 0 && !pushed && Date.now() - lastKeepaliveAt >= RUNNER_KEEPALIVE_INTERVAL_MS) {
-              // Idle streams deliberately avoid durable presence writes.
               await stream.writeSSE({ event: "keepalive", data: "{}" })
               lastKeepaliveAt = Date.now()
             }
-            notificationPollDelayMs = nextRunnerNotificationPollDelay(notificationPollDelayMs, notifications.length > 0)
-            let delayMs = capRunnerNotificationPollDelayForKeepalive(notificationPollDelayMs, Date.now() - lastKeepaliveAt)
-            if (wantsPush) delayMs = Math.min(delayMs, Math.max(0, REMOTE_SESSION_PUSH_CHECK_MS - (Date.now() - lastPushCheckAt)))
-            if (woken) continue
-            // A command queued on this instance cuts the wait short.
+            const nowAfterWork = Date.now()
+            const nextNotificationMs = wantsNotifications
+              ? Math.max(0, notificationPollDelayMs - (nowAfterWork - lastNotificationCheckAt))
+              : RUNNER_KEEPALIVE_INTERVAL_MS
+            let delayMs = capRunnerNotificationPollDelayForKeepalive(nextNotificationMs, nowAfterWork - lastKeepaliveAt)
+            if (wantsPush) {
+              const nextPushMs = pubSubReady
+                ? REMOTE_SESSION_PUSH_REDIS_CHECK_MS
+                : nowAfterWork - lastRemoteActivityAt < REMOTE_SESSION_PUSH_ACTIVE_WINDOW_MS
+                  ? REMOTE_SESSION_PUSH_ACTIVE_CHECK_MS
+                  : REMOTE_SESSION_PUSH_IDLE_CHECK_MS
+              delayMs = Math.min(delayMs, Math.max(0, nextPushMs - (nowAfterWork - lastPushCheckAt)))
+            }
+            if ((wantsPush && woken) || (wantsNotifications && notificationWoken)) continue
             await Promise.race([stream.sleep(delayMs), new Promise<void>((resolve) => { wake = resolve })])
             wake = null
           }
         } finally {
-          unsubscribe()
+          unsubscribeWork()
+          unsubscribeNotifications()
         }
       })
     },
   )
+
+  const heldWorkCalls = new Map<string, number>()
+  async function listWithWorkWait<T extends { items: unknown[] }>(
+    identity: AutomationRunnerIdentity, waitMs: number, signal: AbortSignal, list: () => Promise<T>, onWait: () => void,
+  ): Promise<T> {
+    const userId = await automationOwnerUserId(identity)
+    if (!userId || !await organizationFeatureEnabled(identity.organizationId, "remoteSessionLiveSync", { userId })) return list()
+    const org = normalizeDenTypeId("organization", identity.organizationId)
+    const owner = normalizeDenTypeId("member", identity.ownerMemberId)
+    const key = `${org}\0${owner}\0${identity.runnerId}`
+    const held = heldWorkCalls.get(key) ?? 0
+    if (held >= 2) return list()
+
+    let signalled = false
+    const waiter = createSignalWaiter((wake) => onRemoteSessionWork(org, owner, () => { signalled = true; wake() }))
+    heldWorkCalls.set(key, held + 1)
+    try {
+      onWait()
+      const deadline = Date.now() + waitMs
+      let work = await list()
+      while (work.items.length === 0 && !signal.aborted) {
+        const fallback = !hasRemoteSessionSignalPubSub()
+        await waiter.wait(Math.min(3_000, deadline - Date.now()), signal)
+        if (signal.aborted) break
+        const done = signalled || Date.now() >= deadline
+        if (done || fallback || !hasRemoteSessionSignalPubSub()) work = await list()
+        if (done) break
+      }
+      return work
+    } finally {
+      waiter.dispose()
+      const remaining = (heldWorkCalls.get(key) ?? 1) - 1
+      if (remaining > 0) heldWorkCalls.set(key, remaining)
+      else heldWorkCalls.delete(key)
+    }
+  }
 
   const registerWorkRoute = (path: string, includeAutomations: boolean) => app.get(
     path,
@@ -282,46 +337,50 @@ export function registerSessionRunnerRoutes<T extends { Variables: Partial<Organ
       if (!identity) return c.json({ error: "runner_unauthorized" }, 401)
       const audited = await attributeRunner(c, identity)
       if (!audited.ok) return audited.response
-      // Released Automation work items keep their wire shape. Remote item kinds
-      // require their advertised capabilities; short control requests go first.
       try {
         await service.touchDesktopRunner(identity)
       } catch (error) {
         appLogger.warn("session runner presence update failed", { error, organization_id: identity.organizationId, owner_member_id: identity.ownerMemberId })
       }
-      const automationItems = includeAutomations && options.automationService
-        && !identity.capabilities.includes(REMOTE_SESSION_ONLY_RUNNER_CAPABILITY)
-        ? await options.automationService.discoverDesktopRunnerWork(identity) : []
-      const requestItems = await pendingRequestItems(identity)
-      const items: Array<
-        | (typeof automationItems)[number]
-        | { kind: "remote_session_create"; commandId: string }
-        | { kind: "remote_session_request"; requestId: string }
-        | { kind: "remote_session_attach"; commandId: string }
-      > = [...requestItems, ...automationItems]
-      const sessionAccess = await sessionAccessFor(identity)
-      if (identity.capabilities.includes(REMOTE_SESSION_DESKTOP_RUNNER_CAPABILITY)) {
-        const input = { organizationId: identity.organizationId, ownerMemberId: identity.ownerMemberId,
-          runnerId: identity.runnerId, now: Date.now(), limit: 5 }
-        const recovers = identity.capabilities.includes(REMOTE_SESSION_RECOVERY_RUNNER_CAPABILITY)
-        const recoverable = recovers ? await commandStore.listRecoverableForRunner(input) : []
-        const pending = recoverable.length < 5
-          ? await commandStore.listPendingForRunner({ ...input, computerIds: automationRunnerComputerIds(identity), limit: 5 - recoverable.length }) : []
-        for (const command of [...recoverable, ...pending]) {
-          items.push({ kind: "remote_session_create", commandId: command.id })
-        }
-        // Attach commands are a kind of their own: the listings above never
-        // return one, so a runner that cannot refuse a session is never handed it.
-        if (attachesAllowed(identity, sessionAccess)) {
-          const attach = { ...input, kinds: ["attach"] as const }
-          const recoverableAttaches = recovers ? await commandStore.listRecoverableForRunner(attach) : []
-          const pendingAttaches = recoverableAttaches.length < 5
-            ? await commandStore.listPendingForRunner({ ...attach, computerIds: automationRunnerComputerIds(identity), limit: 5 - recoverableAttaches.length }) : []
-          for (const command of [...recoverableAttaches, ...pendingAttaches]) {
-            items.push({ kind: "remote_session_attach", commandId: command.id })
+      const list = async () => {
+        const automationItems = includeAutomations && options.automationService
+          && !identity.capabilities.includes(REMOTE_SESSION_ONLY_RUNNER_CAPABILITY)
+          ? await options.automationService.discoverDesktopRunnerWork(identity) : []
+        const requestItems = await pendingRequestItems(identity)
+        const items: Array<
+          | (typeof automationItems)[number]
+          | { kind: "remote_session_create"; commandId: string }
+          | { kind: "remote_session_request"; requestId: string }
+          | { kind: "remote_session_attach"; commandId: string }
+        > = [...requestItems, ...automationItems]
+        const sessionAccess = await sessionAccessFor(identity)
+        if (identity.capabilities.includes(REMOTE_SESSION_DESKTOP_RUNNER_CAPABILITY)) {
+          const input = { organizationId: identity.organizationId, ownerMemberId: identity.ownerMemberId,
+            runnerId: identity.runnerId, now: Date.now(), limit: 5 }
+          const recovers = identity.capabilities.includes(REMOTE_SESSION_RECOVERY_RUNNER_CAPABILITY)
+          const recoverable = recovers ? await commandStore.listRecoverableForRunner(input) : []
+          const pending = recoverable.length < 5
+            ? await commandStore.listPendingForRunner({ ...input, computerIds: automationRunnerComputerIds(identity), limit: 5 - recoverable.length }) : []
+          for (const command of [...recoverable, ...pending]) {
+            items.push({ kind: "remote_session_create", commandId: command.id })
+          }
+          if (attachesAllowed(identity, sessionAccess)) {
+            const attach = { ...input, kinds: ["attach"] as const }
+            const recoverableAttaches = recovers ? await commandStore.listRecoverableForRunner(attach) : []
+            const pendingAttaches = recoverableAttaches.length < 5
+              ? await commandStore.listPendingForRunner({ ...attach, computerIds: automationRunnerComputerIds(identity), limit: 5 - recoverableAttaches.length }) : []
+            for (const command of [...recoverableAttaches, ...pendingAttaches]) {
+              items.push({ kind: "remote_session_attach", commandId: command.id })
+            }
           }
         }
+        return { items, sessionAccess }
       }
+      const rawWait = !includeAutomations && c.req.query("waitMs")
+      const waitMs = rawWait && /^\d+$/.test(rawWait) ? Math.min(20_000, Number(rawWait)) : 0
+      const { items, sessionAccess } = waitMs > 0
+        ? await listWithWorkWait(identity, waitMs, c.req.raw.signal, list, () => c.header("X-OpenWork-Work-Wait", "1"))
+        : await list()
       const enginePolicy = await (options.readEnginePolicy ?? readOrganizationEnginePolicy)(identity.organizationId, identity.ownerMemberId)
       c.header("Cache-Control", "no-store")
       return c.json(automationRunnerWorkResponseSchema.parse({
@@ -389,12 +448,8 @@ export function registerSessionRunnerRoutes<T extends { Variables: Partial<Organ
       if (!runner.accessCapable && !runner.choiceCapable) return c.json({ error: "runner_capability_missing" }, 403)
       const sessionAccess = await sessionAccessFor(identity)
       if (!sessionAccess) return c.json({ error: "feature_disabled" }, 404)
-      // What Den keeps never exceeds the ceiling, and titles the organization does not
-      // allow other devices to see are never kept.
       const report = storedRunnerSessionReport(runner, c.req.valid("json"), sessionAccess)
       const stored = await service.saveDesktopRunnerSessions(identity, report)
-      // The computer no longer shares the sessions that were started on it: the
-      // attaches it delivered stop reaching them, and reaching one again is a new attach.
       if (report.access !== "all") {
         await commandStore.detach({
           organizationId: identity.organizationId,
@@ -442,8 +497,6 @@ export function registerSessionRunnerRoutes<T extends { Variables: Partial<Organ
         command = await commandStore.claim(claim)
       } catch (error) {
         if (!(error instanceof RemoteSessionAttachClaimRefusedError)) throw error
-        // The command is an attach. Nothing was claimed: only a runner that can
-        // refuse a session takes one, and only while the feature is on.
         if (!identity.capabilities.includes(REMOTE_SESSION_ACCESS_RUNNER_CAPABILITY)) {
           return c.json({ error: "runner_capability_missing" }, 403)
         }
@@ -470,7 +523,6 @@ export function registerSessionRunnerRoutes<T extends { Variables: Partial<Organ
             prompt: command.prompt,
             model: command.model,
             expiresAt: command.expiresAt,
-            // Unpinned commands keep their long-standing assignment shape.
             ...(command.targetWorkspaceId ? { workspaceId: command.targetWorkspaceId } : {}),
           },
       }))
@@ -524,7 +576,11 @@ export function registerSessionRunnerRoutes<T extends { Variables: Partial<Organ
         200: jsonResponse("The report was recorded.", remoteSessionCommandSessionReportResponseSchema),
         403: jsonResponse("The runner did not register the remote-session capability.", runnerErrorSchema),
         404: jsonResponse("The command does not exist for this runner's member.", runnerErrorSchema),
-        409: jsonResponse("Another runner claimed the command, or it is not delivered.", runnerErrorSchema),
+        409: jsonResponse("The command is retired, the observation is stale, or the update conflicts with its current state.", z.discriminatedUnion("error", [
+          z.object({ error: z.literal("command_session_retired") }),
+          z.object({ error: z.literal("command_session_stale"), lastObservedAt: z.number().int().nonnegative() }),
+          z.object({ error: z.literal("command_session_conflict") }),
+        ])),
       },
     }),
     paramValidator(idParamsSchema), jsonValidator(remoteSessionCommandSessionReportSchema),
@@ -545,6 +601,8 @@ export function registerSessionRunnerRoutes<T extends { Variables: Partial<Organ
       })
       if (result === "not_found") return c.json({ error: "command_not_found" }, 404)
       if (result === "conflict") return c.json({ error: "command_session_conflict" }, 409)
+      if (result === "retired") return c.json({ error: "command_session_retired" }, 409)
+      if (typeof result === "object") return c.json({ error: "command_session_stale", lastObservedAt: result.lastObservedAt }, 409)
       return c.json(remoteSessionCommandSessionReportResponseSchema.parse({ ok: true }))
     },
   )
@@ -640,8 +698,6 @@ export function registerSessionRunnerRoutes<T extends { Variables: Partial<Organ
         ...body,
       })
       if (!request) return c.json({ error: "request_complete_conflict" }, 409)
-      // The request store records the receipt and first-turn reset atomically.
-      // Duplicate completions do not reset progress again.
       return c.json(remoteSessionRequestCompleteResponseSchema.parse({
         request: { id: request.id, status: request.status },
       }))

@@ -1,3 +1,4 @@
+import { t } from "@/i18n";
 import type { OpenworkCloudMcpHealth } from "@/app/lib/openwork-server";
 import { cloudMcpDisplaySummary } from "@/react-app/domains/connections/cloud-mcp-reconciler";
 
@@ -7,21 +8,18 @@ export type DiagnosticsSummary = {
   detail: string;
 };
 
-/** The one line Settings shows about connected tools; the full health stays in the copied report. */
 export function summarizeDiagnostics(input: {
   checking: boolean;
-  /** False while the workspace has no server connection to ask yet. */
   canCheck: boolean;
   signedIn: boolean;
   orgSelected: boolean;
   health: OpenworkCloudMcpHealth | null;
 }): DiagnosticsSummary {
-  // A re-check keeps the last result on screen; only the first check has nothing to show yet.
   if (input.checking && !input.health) {
     return { tone: "neutral", label: "Checking", detail: "Checking your connected tools." };
   }
   if (!input.signedIn) {
-    return { tone: "neutral", label: "Signed out", detail: "Sign in to OpenWork Cloud to use connected tools." };
+    return { tone: "neutral", label: "Signed out", detail: t("den.organization_tools_signin") };
   }
   if (!input.orgSelected) {
     return { tone: "neutral", label: "No organization", detail: "Choose an organization to use connected tools." };
@@ -54,7 +52,6 @@ export function summarizeDiagnostics(input: {
   };
 }
 
-/** "OpenWork v1.2.3, OpenCode 2.0.0": the versions support asks for first. */
 export function diagnosticsVersionLine(input: {
   appVersion: string | null;
   health: OpenworkCloudMcpHealth | null;

@@ -6,12 +6,12 @@ import {
   type AwsAssistants, type AwsRuntimeProfile, type AwsSignIn, type DeploymentLaunchKind, type ManagedDeployment,
 } from "@openwork/types/den/managed-deployments";
 import { CheckCircle2, ChevronRight, CircleDashed, Copy, ExternalLink, LockKeyhole, X, XCircle } from "lucide-react";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { DenButton, buttonVariants } from "../../_components/ui/button";
 import { DenInput } from "../../_components/ui/input";
-import { getDeploymentsRoute, orgFeatureEnabled, permissionLockReason } from "../../_lib/den-org";
-import { useFeatureIntro } from "../_features/feature-intros";
+import { openDashboardPopup } from "../../_lib/dashboard-host";
+import { getDeploymentsRoute, permissionLockReason } from "../../_lib/den-org";
 import { useOrgDashboard } from "../_providers/org-dashboard-provider";
 import { BackLink, ItemHeader, ItemPage, SectionTitle } from "./item-header";
 import { DetailRows, DisclosureGroup, DisclosureSection, ItemMenu, ItemPanel, ItemRow, ItemRowsSkeleton, type ItemMenuEntry } from "./item-list";
@@ -34,7 +34,6 @@ function clock(iso: string) {
   return new Date(iso).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 }
 
-/** An AWS account number in the groups AWS shows it in. */
 function accountNumber(id: string) {
   return id.replace(/^(\d{4})(\d{4})(\d{4})$/, "$1 $2 $3");
 }
@@ -76,7 +75,6 @@ function StepText({ title, description, pending = false }: { title: ReactNode; d
   );
 }
 
-/** Where the organization's people sign in to AWS, so every AWS link lands in the right account. */
 function AwsSignInDialog({ open, onClose, saved, onSave }: {
   open: boolean; onClose: () => void; saved: AwsSignIn | null; onSave: (value: AwsSignIn | null) => Promise<void>;
 }) {
@@ -141,42 +139,21 @@ function AwsSignInDialog({ open, onClose, saved, onSave }: {
   );
 }
 
-/** Deployments as a list; each one opens as its own page. */
 export function GuidedDeploymentsList() {
   const { orgSlug } = useOrgDashboard();
   const router = useRouter();
   const {
-    enabled, access, deployments, configuration, loading, loadedAt, error, setActionError, assistantsAvailable, available, runReauthableAction, replace, saveAwsSignIn,
+    enabled, access, deployments, configuration, loading, loadedAt, error, assistantsAvailable, available, runReauthableAction, replace, saveAwsSignIn,
   } = useManagedDeployments();
   const [dialogOpen, setDialogOpen] = useState(false);
   const [signInOpen, setSignInOpen] = useState(false);
   const signIn = configuration?.awsSignIn ?? null;
   const route = getDeploymentsRoute(orgSlug);
 
-  const intro = useFeatureIntro(
-    "deployments",
-    enabled && access.canViewDeployments && !loading && !error && configuration ? { deployments: deployments.length, cloudReady: available } : null,
-  );
-
-  // Feature intro action (DESIGN.md I5): ?new=1 opens Create deployment once, then leaves the address.
-  const searchParams = useSearchParams();
-  const newRequested = searchParams.get("new") === "1";
-  useEffect(() => {
-    if (!newRequested || loading) return;
-    if (enabled && access.canManageDeployments && available) { setActionError(null); setDialogOpen(true); }
-    const url = new URL(window.location.href);
-    url.searchParams.delete("new");
-    window.history.replaceState(null, "", url);
-  }, [newRequested, loading, enabled, access.canManageDeployments, available, setActionError]);
-
   const createDialog = (
     <CreateDeploymentDialog open={dialogOpen} onOpenChange={setDialogOpen} configuration={configuration} assistantsAvailable={assistantsAvailable} runReauthableAction={runReauthableAction}
       onCreated={(item) => { replace(item); setDialogOpen(false); router.push(`${route}/${item.id}`); }} />
   );
-
-  if (intro.size === "fullscreen") {
-    return <ItemPage wide testId="managed-deployments-screen">{intro.element}{createDialog}</ItemPage>;
-  }
 
   const locked = !enabled ? LOCKED : !access.canViewDeployments ? permissionLockReason("deployments.view") : null;
   const canCreate = Boolean(!locked && available && access.canManageDeployments);
@@ -205,7 +182,7 @@ export function GuidedDeploymentsList() {
                     description={`${item.domainName} · ${cloudAccount(item)} · ${item.target.region}`}
                     comparison={<span className="w-16 shrink-0 text-right text-[13px] text-[var(--dls-text-secondary)]" data-deployment-version>{item.installedVersion ?? ""}</span>}
                     status={<span className={TONE_TEXT[status.tone]} data-deployment-status>{status.label}</span>}
-                    action={<ChevronRight aria-hidden className="h-4 w-4 text-gray-400" strokeWidth={1.5} />} />
+                    action={<ChevronRight aria-hidden className="h-4 w-4 text-[color:var(--dls-text-secondary)]" strokeWidth={1.5} />} />
                 );
               })}
             </ItemPanel>
@@ -228,11 +205,9 @@ export function GuidedDeploymentsList() {
   );
 }
 
-/** One deployment: what to do next in the cloud account, then how it is running. */
 export function GuidedDeploymentPage({ deploymentId }: { deploymentId: string }) {
-  const { orgSlug, orgContext, runReauthableAction, reauthDialogOpen } = useOrgDashboard();
+  const { orgSlug, runReauthableAction, reauthDialogOpen } = useOrgDashboard();
   const [configuring, setConfiguring] = useState(false);
-  const configUpdates = orgFeatureEnabled(orgContext, "managedDeploymentConfigUpdates");
   const router = useRouter();
   const {
     enabled, access, deployments, configuration, loading, error, actionError, setActionError, launch, setLaunch, replace, busy, assistantsAvailable, prepare, reopen, remove, saveAwsSignIn,
@@ -247,12 +222,11 @@ export function GuidedDeploymentPage({ deploymentId }: { deploymentId: string })
   const run = deployment?.run ?? null;
   const awaiting = Boolean(run && run.state === "awaiting_approval" && !run.expired && !approvalReserved(run));
   const activeLaunch = deployment ? currentHandoff(launch, deployment) : null;
-  const configurationControls: ConfigurationControls | null = configUpdates ? {
+  const configurationControls: ConfigurationControls = {
     onEdit: () => setConfiguring(true), runReauthableAction, reauthDialogOpen, permissionReason: permissionLockReason("deployments.manage"),
     onResult: (item, next) => { replace(item); setLaunch(next); setActionError(null); },
-  } : null;
+  };
 
-  // Coming back to an approval that is still open: fetch its link again, once for each sign-in.
   const reopenKey = deployment && run && run.kind !== "configure" && awaiting && canManage && canPrepare && !activeLaunch ? `${run.id} ${signIn?.portalUrl ?? ""} ${signIn?.roleName ?? ""}` : null;
   const attempted = useRef<string | null>(null);
   const reopenRef = useRef<() => Promise<boolean>>(async () => false);
@@ -327,13 +301,14 @@ function DeploymentView({ deployment, launch, reopening, busy, canManage, canPre
     ? `https://console.cloud.google.com/?project=${encodeURIComponent(deployment.target.projectId)}&cloudshell=true`
     : `https://${deployment.target.region}.console.aws.amazon.com/cloudshell/home?region=${deployment.target.region}`);
   const approvalLink = launch?.approvalUrl ?? null;
+  const directUrl = aws && signIn ? launch?.handoff?.directUrl : null;
 
   function copy(value: string) {
     void navigator.clipboard.writeText(value).then(() => setCopied(true)).catch(onCopyFailed);
   }
 
   const menu: ItemMenuEntry[] = [
-    { label: `Open in ${cloud}`, onSelect: () => { window.open(deployment.consoleUrl, "_blank", "noopener,noreferrer"); } },
+    { label: `Open in ${cloud}`, onSelect: () => { openDashboardPopup(deployment.consoleUrl); } },
     ...(canManage && neverStarted ? [{
       label: "Remove", destructive: true, testId: "managed-deployment-remove", onSelect: onRemove,
       confirm: { title: `Remove ${deployment.name}?`, description: `This removes the deployment record and its pending approval from this workspace. ${cloud} resources and charges are unchanged. This cannot be undone.`, action: "Remove" },
@@ -381,6 +356,11 @@ function DeploymentView({ deployment, launch, reopening, busy, canManage, canPre
             </>
           )}
         </div>
+        {directUrl ? (
+          <div className="flex flex-wrap items-center gap-2 py-2">
+            <a className={buttonVariants({ variant: "ghost", size: "sm" })} data-testid="deployment-direct-link" href={directUrl} target="_blank" rel="noopener noreferrer">Already signed in to AWS? Open {approvalLink ? "the installer" : "CloudShell"} directly<ExternalLink aria-hidden className="size-4" /></a>
+          </div>
+        ) : null}
         <div className={ROW_CLASS}>
           <StepNumber value={aws ? signInStep + 2 : 2} />
           <StepText pending title={changeRun ? "OpenWork applies the configuration change" : run.kind === "update" ? "OpenWork updates" : "OpenWork installs"} description="About 20 minutes" />
@@ -400,7 +380,7 @@ function DeploymentView({ deployment, launch, reopening, busy, canManage, canPre
           const state = event ? (event.outcome === "succeeded" ? "ok" : "failing") : index === nextStep && run.state === "provisioning" && !run.expired ? "running" : "pending";
           return (
             <li key={step} className="flex min-h-10 items-center gap-3 py-2 text-[13px]">
-              {state === "ok" ? <CheckCircle2 aria-hidden className="size-4 text-gray-500" /> : state === "failing" ? <XCircle aria-hidden className="size-4 text-red-600" /> : <CircleDashed aria-hidden className={`size-4 ${state === "running" ? "text-gray-700 motion-safe:animate-pulse" : "text-gray-300"}`} />}
+              {state === "ok" ? <CheckCircle2 aria-hidden className="size-4 text-gray-500" /> : state === "failing" ? <XCircle aria-hidden className="size-4 text-red-600" /> : <CircleDashed aria-hidden className={`size-4 ${state === "running" ? "text-gray-700 motion-safe:animate-pulse" : "text-[color:var(--dls-text-secondary)]"}`} />}
               <span className={state === "pending" ? "text-[var(--dls-text-secondary)]" : "text-[var(--dls-text-primary)]"}>{!aws && step === "account_verified" ? "Google Cloud project and domain verified" : STEP_LABELS[step]}</span>
               {event ? <time className="ml-auto text-[var(--dls-text-secondary)]" dateTime={event.receivedAt}>{clock(event.receivedAt)}</time> : null}
             </li>
@@ -479,6 +459,7 @@ function DeploymentView({ deployment, launch, reopening, busy, canManage, canPre
         {awaiting && aws ? (
           <DisclosureSection label="If AWS shows something else" open={otherOpen} onToggle={() => setOtherOpen((value) => !value)} testId="deployment-aws-help-toggle">
             <DetailRows rows={[
+              ...(signIn ? [{ wrap: true, label: "A blank page saying “HTTP ERROR 400” on signin.aws.amazon.com", value: <span data-testid="deployment-aws-http-400-help">Your browser is sending AWS more saved sign-in data than it accepts. Nothing is wrong with the installer. {directUrl ? <><a className="underline underline-offset-2" href={directUrl} target="_blank" rel="noopener noreferrer">Open {approvalLink ? "the installer" : "CloudShell"} directly</a> if you are already signed in to account {account}, or open the approval link in a private window.</> : <>Sign in to account {account} and reopen this approval to use the direct link, or open the approval link in a private window.</>}</span> }] : []),
               { wrap: true, label: "A sign-in page asking for a root or IAM user", value: `This browser isn't signed in to account ${account}. ${signIn ? `Sign in at ${portalHost(signIn)}` : "Sign in on your company's AWS page"}, then open the link again.` },
               { wrap: true, label: "“Select a role”", value: `Choose ${signIn?.roleName ?? "a role that can create CloudFormation stacks"}. The filled-in form opens next.` },
               { wrap: true, label: "A different account number in the top right", value: `Don't create the stack. Switch to account ${account}, then open the link again.` },

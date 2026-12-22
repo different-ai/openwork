@@ -14,15 +14,15 @@ import { PLAY, shortDate } from "./admin-opportunity-labels";
 import { AdminOpportunityNav } from "./admin-opportunity-nav";
 import { requestAdmin, sendAdmin, withStoredBearer, type AdminResult } from "./admin-request";
 import { useAdminSessionCookie } from "./admin-shell";
+import { planName } from "../../app/(den)/_lib/plan-display";
 
 type Person = NonNullable<OutreachItem["contact"]>;
 type Outcome = "contacted" | "replied" | "dismissed" | "reopened";
 const FOLLOW_UP_DAYS = 7;
 const count = (value: number) => new Intl.NumberFormat().format(value);
 const personName = (person: Person) => person.name?.trim() || person.email;
-const planLabel = (billing: OutreachItem["billing"]) => `${billing.plan === "enterprise" ? "Enterprise" : billing.plan === "team" ? "Team" : "Free"}${billing.modelsAddOn ? " + Models" : ""}${billing.paying ? " · Paying" : ""}`;
+const planLabel = (billing: OutreachItem["billing"]) => `${planName(billing.plan)}${billing.modelsAddOn ? " + Models" : ""}${billing.paying ? " · Paying" : ""}`;
 
-/** One line per row, tab separated, so the list pastes into a sheet. */
 export function outreachRowsAsText(items: OutreachItem[]) {
   const cell = (value: string) => value.replace(/[\t\n\r]+/g, " ");
   return [
@@ -114,7 +114,6 @@ function Row({ item, busy, onOutcome }: { item: OutreachItem; busy: boolean; onO
 
 const WIN_BACK: OutreachPlay[] = ["shrinking", "quiet_paying", "lapsed_failed", "lapsed_limit", "lapsed"];
 
-/** What is waiting to be won back, and what happened to the accounts already contacted. */
 function Results({ data }: { data: AdminOutreach }) {
   const winBack = WIN_BACK.reduce((sum, play) => sum + data.totals[play], 0);
   const { results } = data;

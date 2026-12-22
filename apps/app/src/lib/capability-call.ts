@@ -1,18 +1,8 @@
 import type { DynamicToolUIPart } from "ai"
 
-/**
- * Paper rendering rules — "Capability calls → sentences":
- * never render raw JSON. Map connection name → service ("Granola"),
- * tool name → verb ("Asking about…"), body.query → quoted plain text.
- * IDs and schema digests live under "Technical details", collapsed.
- */
-
 export type CapabilityCallSentence = {
-  /** Human service name, e.g. "Granola" or "OpenWork Cloud". */
   service: string | null
-  /** Present-tense line while the call runs. */
   present: string
-  /** Past-tense line once the call completed. */
   past: string
   failure?: string
 }
@@ -26,12 +16,24 @@ const PAST_TENSE: Record<string, string> = {
   list: "Listed",
   read: "Read",
   check: "Checked",
+  prepare: "Prepared",
   create: "Created",
   add: "Added",
   send: "Sent",
   update: "Updated",
   delete: "Deleted",
   remove: "Removed",
+  archive: "Archived",
+  activate: "Activated",
+  deactivate: "Deactivated",
+  pause: "Paused",
+  resume: "Resumed",
+  cancel: "Cancelled",
+  share: "Shared",
+  unshare: "Unshared",
+  duplicate: "Duplicated",
+  remember: "Remembered",
+  request: "Requested",
   execute: "Ran",
   run: "Ran",
   open: "Opened",
@@ -47,12 +49,24 @@ const PRESENT_TENSE: Record<string, string> = {
   list: "Listing",
   read: "Reading",
   check: "Checking",
+  prepare: "Preparing",
   create: "Creating",
   add: "Adding",
   send: "Sending",
   update: "Updating",
   delete: "Deleting",
   remove: "Removing",
+  archive: "Archiving",
+  activate: "Activating",
+  deactivate: "Deactivating",
+  pause: "Pausing",
+  resume: "Resuming",
+  cancel: "Cancelling",
+  share: "Sharing",
+  unshare: "Unsharing",
+  duplicate: "Duplicating",
+  remember: "Remembering",
+  request: "Requesting",
   execute: "Running",
   run: "Running",
   open: "Opening",
@@ -63,7 +77,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
 }
 
-/** Tool outputs arrive as objects or JSON strings depending on transport. */
 export function parseRecord(value: unknown): Record<string, unknown> | null {
   if (isRecord(value)) return value
   if (typeof value !== "string") return null
@@ -75,7 +88,6 @@ export function parseRecord(value: unknown): Record<string, unknown> | null {
   }
 }
 
-/** Brand names whose casing a plain title case would get wrong. */
 const BRAND_WORDS: Record<string, string> = { openwork: "OpenWork", github: "GitHub", gitlab: "GitLab", hubspot: "HubSpot" }
 
 function titleCase(slug: string): string {
@@ -86,20 +98,11 @@ function titleCase(slug: string): string {
     .join(" ")
 }
 
-/**
- * Connection namespaces carry routing ids ("openwork-direct-slack-c1ca24").
- * People should see the service ("Slack"), never the plumbing around it.
- */
 export function serviceNameFromSlug(slug: string): string {
   const cleaned = slug.replace(/^openwork-direct-/i, "").replace(/-[0-9a-f]{6}$/i, "")
   return titleCase(cleaned || slug)
 }
 
-/**
- * Tool actions often repeat their service and lead with a qualifier
- * ("web_search_exa"). Drop the repeated service word, and move a known verb
- * to the front so "web_search" reads as "search web".
- */
 function normalizeAction(action: string, serviceSlug: string): string {
   const serviceWords = new Set(serviceSlug.toLowerCase().split(/[-_.\s]+/))
   const words = action.split(/[-_.\s]+/).filter(Boolean)
@@ -110,7 +113,6 @@ function normalizeAction(action: string, serviceSlug: string): string {
   return kept.join("_")
 }
 
-/** "list_files" → "list files", for "Couldn't list files". */
 function baseVerbPhrase(action: string): string {
   return humanize(action).toLowerCase()
 }
@@ -123,13 +125,10 @@ function truncate(text: string, max: number): string {
   return text.length > max ? `${text.slice(0, max - 1)}…` : text
 }
 
-/** Pull a short human query out of a capability call input, if one exists. */
 function extractQuery(input: unknown, max = 80): string | null {
   if (!isRecord(input)) return null
   const direct = input.query ?? input.q ?? input.search ?? input.prompt
   if (typeof direct === "string" && direct.trim()) return truncate(direct.trim(), max)
-  // Arguments and bodies arrive as objects or as a JSON string, depending on
-  // how the capability was invoked; an API operation nests its body.
   const args = parseRecord(input.arguments)
   for (const body of [args, parseRecord(args?.body), parseRecord(input.body)]) {
     const nested = body?.query ?? body?.q ?? body?.search ?? body?.prompt ?? body?.question ?? body?.message ?? body?.text
@@ -138,15 +137,10 @@ function extractQuery(input: unknown, max = 80): string | null {
   return null
 }
 
-/**
- * Full natural-language ask behind a capability call, for the failed-call
- * card's quote block (Paper "Failed Call Card" · Query Quote).
- */
 export function getCapabilityCallQuote(part: DynamicToolUIPart): string | null {
   return extractQuery(part.input, 280)
 }
 
-/** "granola.ask-about-meetings" or "granola/ask_about_meetings" → parts. */
 function splitCapabilityName(name: string): { service: string; action: string } | null {
   const separator = name.includes(".") ? "." : name.includes("/") ? "/" : null
   if (!separator) return null
@@ -168,7 +162,6 @@ function verbPhrase(action: string, tense: "present" | "past"): string {
   return `${prefix} ${humanize(action)}`
 }
 
-/** Skill slug from a get_skill call: the name asked for, else the one returned. */
 function skillReference(part: DynamicToolUIPart): string | null {
   const input = parseRecord(part.input)
   const asked = typeof input?.name === "string" ? input.name.trim() : ""
@@ -176,14 +169,11 @@ function skillReference(part: DynamicToolUIPart): string | null {
   const raw = "output" in part ? part.output : undefined
   const output = parseRecord(raw)
   if (typeof output?.name === "string" && output.name.trim()) return output.name.trim()
-  // The text result is the SKILL.md itself; its frontmatter carries the slug.
   const frontmatter = typeof raw === "string" ? /^---\r?\n([\s\S]*?)\r?\n---/.exec(raw)?.[1] : undefined
   const name = frontmatter ? /^name:\s*(.+)$/m.exec(frontmatter)?.[1]?.trim() ?? "" : ""
-  // Den keeps marketplace skill names unique with an 8-character id suffix.
   return (asked.startsWith("plugin:") ? name.replace(/-[a-z0-9]{8}$/, "") : name) || null
 }
 
-/** Den keeps marketplace skill names unique with an 8-character id suffix. */
 function plainSkillName(name: string): string {
   return name.replace(/-(?=[a-z0-9]*\d)[a-z0-9]{8}$/, "")
 }
@@ -192,12 +182,6 @@ function sentence(service: string | null, present: string, past: string, failure
   return { service, present, past, failure }
 }
 
-/**
- * Code Mode's own engine tools (`tools.opencode.*`) arrive as
- * "opencode_<tool>". They are the agent working inside OpenWork, so they never
- * name the engine as a service (T2): a skill read names the skill, anything
- * else names the connection it read from.
- */
 function engineToolSentence(action: string, input: Record<string, unknown> | null): CapabilityCallSentence {
   const server = typeof input?.server === "string" && input.server.trim() ? serviceNameFromSlug(input.server.trim()) : null
   if (action === "read_mcp_resource") {
@@ -230,16 +214,25 @@ function engineToolSentence(action: string, input: Record<string, unknown> | nul
   return sentence(null, verbPhrase(action, "present"), verbPhrase(action, "past"), `Couldn't ${baseVerbPhrase(action)}`)
 }
 
-/** The engine names an MCP tool `<server>_<tool>`; OpenWork Connect's server is `openwork-cloud`. */
 const CONNECT_TOOL_PREFIX = "openwork-cloud_"
 
-/** Shows the sign-in card of the connection its input names. */
+const ARTIFACT_CALL = /^(?:openwork-cloud_)?(prepare|create|update|read)_app$/
+
+export function isOpenWorkAgentTool(toolName: string): boolean {
+  return ARTIFACT_CALL.test(toolName) || /^(?:openwork-cloud_)?(?:search_capabilities|execute_capability)$/.test(toolName)
+}
+
+export function getArtifactCallSentence(part: DynamicToolUIPart, knownTitle?: string | null): CapabilityCallSentence | null {
+  const action = ARTIFACT_CALL.exec(part.toolName)?.[1]
+  if (!action) return null
+  const title = parseRecord(part.input)?.title
+  const name = (typeof title === "string" ? title.trim() : "") || knownTitle?.trim()
+  const target = name ? `“${truncate(name, 80)}”` : "an artifact"
+  return sentence(null, `${PRESENT_TENSE[action]} ${target}`, `${PAST_TENSE[action]} ${target}`, `Couldn't ${action} ${target}`)
+}
+
 export const CONNECT_STATUS_TOOL = `${CONNECT_TOOL_PREFIX}connection_status`
 
-/**
- * Connect's fixed tools. Every other tool on its server is one action of a
- * connection, Workflow, App or remote session, or one of OpenWork's operations.
- */
 const CONNECT_OWN_TOOLS = new Set([
   "search_capabilities",
   "execute_capability",
@@ -261,44 +254,36 @@ const CONNECT_OWN_TOOLS = new Set([
   "retire_artifact_view",
 ])
 
-/** `<namespace>_<tool>` when Connect lists this tool for one action, e.g. "linear_list_issues". */
 export function connectActionToolName(toolName: string): string | null {
   if (!toolName.startsWith(CONNECT_TOOL_PREFIX)) return null
   const action = toolName.slice(CONNECT_TOOL_PREFIX.length)
   return !action || CONNECT_OWN_TOOLS.has(action) || action.startsWith("run_artifact_") ? null : action
 }
 
-/** The first part of a connection's tool names, as Connect derives it from the connection's name. */
 export function connectToolNamespace(connectionName: string): string {
   const namespace = connectionName.toLowerCase().replace(/[^a-z0-9_]+/g, "_")
   if (!namespace) return "_"
   return /^[a-z_]/.test(namespace) ? namespace : `_${namespace}`
 }
 
-/** The connection's own tool name inside a Connect action tool, or null when the tool is not this connection's. */
 export function connectActionForConnection(action: string, connectionName: string): string | null {
   const namespace = connectToolNamespace(connectionName)
   if (!action.startsWith(`${namespace}_`)) return null
-  // Connect numbers a second connection of the same name ("linear_2").
   return action.slice(namespace.length + 1).replace(/^\d+_(?=.)/, "") || null
 }
 
-/** "create" for Connect's `remote-session.create` tool, and so on. */
 export function connectRemoteSessionAction(toolName: string): string | null {
   return /^openwork-cloud_remote-session_([a-z]+)$/.exec(toolName)?.[1] ?? null
 }
 
-/** One of OpenWork's own operations listed as a tool: `den.<operation>`, a namespace no connection can take. */
 export function connectDenOperation(toolName: string): string | null {
   return /^openwork-cloud_den_([A-Za-z0-9]+)$/.exec(toolName)?.[1] ?? null
 }
 
-/** A camelCase operation name's verb, its remaining words, and the native service those words name. */
 function operationParts(name: string): { verb: string | undefined; rest: string[]; service: string | null } {
   const words = name.split(/(?=[A-Z])|[-_.\s]+/).filter(Boolean)
   let rest = words.slice(1)
   if (/^capabilit(y|ies)$/i.test(rest[0] ?? "")) rest = rest.slice(1)
-  // "GoogleWorkspaceCalendarEvents" → service "Google Workspace", "calendar events".
   const service = /^GoogleWorkspace/.test(rest.join("")) ? "Google Workspace"
     : /^Microsoft365/.test(rest.join("")) ? "Microsoft 365" : null
   if (service) rest = rest.slice(service === "Google Workspace" ? 2 : 1)
@@ -307,14 +292,12 @@ function operationParts(name: string): { verb: string | undefined; rest: string[
 
 const HTTP_VERBS: Record<string, string> = { post: "create", put: "update", patch: "update" }
 
-/** "getCapabilitiesGoogleWorkspaceCalendarEvents" → "get_calendar_events"; other tool names are unchanged. */
 function operationAction(name: string): string {
   if (!/^[a-z]+[A-Z]/.test(name) || /[-_.\s]/.test(name)) return name
   const { verb, rest } = operationParts(name)
   return [verb ? HTTP_VERBS[verb] ?? verb : "", ...rest].filter(Boolean).join("_").toLowerCase() || name
 }
 
-/** A connection's own tool, named by the service the resolved connector gives it. */
 function connectionActionSentence(rawAction: string, service: string | null, quoted: string): CapabilityCallSentence {
   const action = normalizeAction(rawAction, service ?? "")
   if (service && /^(?:search|find|query)(?:_|$)/i.test(action)) {
@@ -332,7 +315,6 @@ function connectionActionSentence(rawAction: string, service: string | null, quo
     service,
     present: `${verbPhrase(action, "present")}${tail}${suffix}`,
     past: `${verbPhrase(action, "past")}${tail}${suffix}`,
-    // Without a known service there is nothing specific to say.
     ...(service ? { failure: `Couldn't ${baseVerbPhrase(action)}${tail}` } : {}),
   }
 }
@@ -348,6 +330,32 @@ export function getCapabilityCallSentence(
   options?: { includeQuery?: boolean; connectionName?: string | null },
 ): CapabilityCallSentence {
   const toolName = part.toolName
+  const artifact = getArtifactCallSentence(part)
+  if (artifact) return artifact
+  if (toolName === "browser_observe") return sentence(null, "Reading the page", "Read the page", "Couldn’t read the page")
+  if (toolName === "browser_click") return sentence(null, "Selecting an item", "Selected an item", "Couldn’t select an item")
+  if (toolName === "browser_scroll") return sentence(null, "Scrolling the page", "Scrolled the page", "Couldn’t scroll the page")
+  if (toolName === "browser_open") return sentence(null, "Opening a page", "Opened a page", "Couldn’t open a page")
+  if (toolName === "browser_extract") return sentence(null, "Reading the page", "Read the page", "Couldn’t read the page")
+  if (toolName === "browser_act") return sentence(null, "Working on the page", "Worked on the page", "Couldn’t work on the page")
+  if (toolName === "browser_tabs") return sentence(null, "Checking browser tabs", "Checked browser tabs", "Couldn’t check browser tabs")
+  if (toolName === "browser_handoff") return sentence(null, "Handing the browser to you", "Handed the browser to you", "Couldn’t hand over the browser")
+  if (toolName === "computer_run") {
+    const browser = parseRecord(part.input)?.surface === "browser"
+    return browser
+      ? sentence(null, "Using the browser", "Used the browser", "Couldn’t use the browser")
+      : sentence(null, "Using the computer", "Used the computer", "Couldn’t use the computer")
+  }
+  if (toolName === "computer_script") return sentence(null, "Using the computer", "Used the computer", "Couldn’t use the computer")
+  if (toolName === "runs_on") return sentence(null, "Switching computers", "Switched computers", "Couldn’t switch computers")
+  if (toolName === "question" || toolName === "ask_without_waiting") return sentence(null, "Asking a question", "Asked a question", "Couldn’t ask a question")
+  if (toolName === "openwork_gmail_draft" || toolName === "openwork_outlook_draft") {
+    const service = toolName === "openwork_gmail_draft" ? "Gmail" : "Outlook"
+    return { service, present: `Drafting an email in ${service}`, past: `Drafted an email in ${service}`, failure: `Couldn't draft an email in ${service}` }
+  }
+  if (toolName === "use_private_values") {
+    return sentence(null, "Using private values", "Used private values", "Couldn't use private values")
+  }
   if (toolName === "openwork_drive_upload") {
     const input = parseRecord(part.input)
     const name = typeof input?.path === "string" ? input.path.split(/[\\/]/).filter(Boolean).at(-1) : null
@@ -357,6 +365,21 @@ export function getCapabilityCallSentence(
       present: `Uploading ${file} to Google Drive`,
       past: `Uploaded ${file} to Google Drive`,
       failure: `Couldn't upload ${file} to Google Drive`,
+    }
+  }
+  if (toolName === "openwork_slack_upload") {
+    const input = parseRecord(part.input)
+    const names = Array.isArray(input?.paths)
+      ? input.paths.map((path: unknown) => typeof path === "string" ? path.split(/[\\/]/).at(-1)?.trim() : null)
+      : []
+    const files = names.length > 0 && names.every(Boolean)
+      ? names.length === 1 ? names[0] : `${names.length} files`
+      : "files"
+    return {
+      service: "Slack",
+      present: `Uploading ${files} to Slack`,
+      past: `Uploaded ${files} to Slack`,
+      failure: `Couldn't upload ${files} to Slack`,
     }
   }
   if (getConnectionStatusProbeId(part) || toolName === CONNECT_STATUS_TOOL) {
@@ -380,12 +403,20 @@ export function getCapabilityCallSentence(
     }
   }
 
+  if (toolName === "request_agent_connector_access") {
+    return { service: null, present: "Asking you for access…", past: "Asked you for access", failure: "Couldn't ask you for access" }
+  }
+  if (toolName === "bash") {
+    return { service: "Computer", present: "Running a command · Computer", past: "Ran a command · Computer", failure: "Couldn't run command · Computer" }
+  }
+  if (toolName === "look") {
+    return { service: "Computer", present: "Checking files · Computer", past: "Checked files · Computer", failure: "Couldn't check files · Computer" }
+  }
+
   if (toolName.endsWith("_list_skills")) {
     return { service: null, present: "Looking through your skills…", past: "Looked through your skills" }
   }
 
-  // Code Mode's own catalog lookup is plumbing: say what it did, never echo
-  // the internal tool name it searched for.
   if (toolName === "search") {
     return {
       service: null,
@@ -398,17 +429,25 @@ export function getCapabilityCallSentence(
   const query = options?.includeQuery === false ? null : extractQuery(part.input)
   const quoted = query ? ` “${query}”` : ""
 
-  if (toolName.endsWith("search_capabilities")) {
+  if (toolName === "cloud_connector_act" && part.state === "output-error") {
+    const error = part.errorText.toLowerCase()
+    const failure = error.includes("could not confirm whether the connected account changed") ? "Connector outcome unknown — check the account before trying again"
+      : error.includes("user rejected this tool call") ? "Connector action denied — no changes made"
+      : error.includes("organization blocked") ? "Connector action blocked by your organization"
+      : error.includes("separate approval") ? "Connector action needs separate approval"
+      : error.includes("do not have access") ? "Connector action unavailable to your account" : "Couldn’t run the connector action"
+    return sentence(null, "Running a connector action", "Ran a connector action", failure)
+  }
+
+  if (toolName.endsWith("search_capabilities") || toolName === "cloud_connector_search") {
     return {
       service: null,
-      present: `Searching your connections for${quoted || " capabilities"}`,
-      past: `Searched your connections for${quoted || " capabilities"}`,
+      present: `Searching your connections${quoted ? ` for${quoted}` : ""}`,
+      past: `Searched your connections${quoted ? ` for${quoted}` : ""}`,
       failure: "Couldn't search your connections",
     }
   }
 
-  // A Den Code Mode script: the work happens inside the script, so name the
-  // place it ran rather than the plumbing tool ("execute capability script").
   if (toolName.endsWith("execute_capability_script")) {
     return {
       service: "OpenWork Cloud",
@@ -418,12 +457,9 @@ export function getCapabilityCallSentence(
     }
   }
 
-  // One of OpenWork's operations reads the same whether execute_capability
-  // ran it or Connect listed it as its own tool.
   const denOperation = connectDenOperation(toolName)
-  if (toolName.endsWith("execute_capability") || denOperation) {
+  if (toolName.endsWith("execute_capability") || denOperation || toolName === "cloud_connector_read" || toolName === "cloud_connector_act") {
     const name = denOperation ?? (isRecord(part.input) && typeof part.input.name === "string" ? part.input.name : null)
-    // Reading the organization directory to find a person or team by name.
     if (name && /(?:^|:)getOrg$/.test(name)) {
       return {
         service: null,
@@ -432,7 +468,7 @@ export function getCapabilityCallSentence(
         failure: "Couldn't look up people in your organization",
       }
     }
-    const split = name ? splitCapabilityName(name) : null
+    const split = name && !/^(?:mcp|native|plugin|skill):/.test(name) ? splitCapabilityName(name) : null
     if (split) {
       const suffix = quoted ? `:${quoted}` : ""
       return {
@@ -443,35 +479,17 @@ export function getCapabilityCallSentence(
       }
     }
 
-    // Org MCP capabilities arrive as "mcp:<connection-id>:<tool_name>". The
-    // connection id is opaque, so the trailing tool name carries the meaning
-    // ("query_granola_meetings" → "Queried granola meetings").
-    if (name?.startsWith("mcp:")) {
-      const rawAction = name.split(":").filter(Boolean).at(-1)
-      // The connection id is opaque; the resolved connector names the service.
-      if (rawAction) return connectionActionSentence(rawAction, options?.connectionName?.trim() || null, quoted)
-    }
+    const rawAction = name ? /^mcp:[^:]+:([^:]+)$/.exec(name)?.[1] : null
+    if (rawAction && rawAction !== "*") return connectionActionSentence(rawAction, options?.connectionName?.trim() || null, quoted)
 
-    // "plugin:plg_…:cob_…" refs are opaque; the human name only exists in
-    // the output ({ kind: "skill", plugin: "Plan My Day", … }).
     if (name?.startsWith("plugin:")) {
       const output = parseRecord("output" in part ? part.output : undefined)
-      const kind = typeof output?.kind === "string" ? output.kind : "plugin"
-      const pluginName = typeof output?.plugin === "string"
-        ? output.plugin
-        : typeof output?.name === "string"
-          ? humanize(output.name)
-          : null
-      const label = pluginName ? `${kind} “${pluginName}”` : `a ${kind} capability`
-      return {
-        service: pluginName,
-        present: `Using ${label}`,
-        past: `Used ${label}`,
-      }
+      const kind = output?.kind === "workflow" ? "workflow" : output?.kind === "skill" ? "skill" : "plugin"
+      const pluginName = typeof output?.plugin === "string" ? output.plugin.trim() : ""
+      const label = pluginName ? `${kind} “${pluginName}”` : `a ${kind} action`
+      return sentence(pluginName || null, `Using ${label}`, `Used ${label}`, `Couldn't use ${label}`)
     }
 
-    // Native camelCase capabilities, e.g.
-    // "native:<connection>:getCapabilitiesGoogleWorkspaceCalendarEvents".
     if (name) {
       const { verb: first, rest, service: nativeService } = operationParts(name.replace(/^native:[^:]+:/, ""))
       const verbPast = first ? PAST_TENSE[first] : undefined
@@ -490,14 +508,12 @@ export function getCapabilityCallSentence(
 
     return {
       service: null,
-      present: `Running a capability${quoted ? ` for${quoted}` : ""}`,
-      past: `Ran a capability${quoted ? ` for${quoted}` : ""}`,
+      present: `Running an action${quoted ? ` for${quoted}` : ""}`,
+      past: `Ran an action${quoted ? ` for${quoted}` : ""}`,
+      failure: "Couldn't run the action",
     }
   }
 
-  // A connection's action listed as its own Connect tool
-  // ("openwork-cloud_linear_list_issues") reads like the same action run
-  // through execute_capability, once the connector that owns it is known.
   const connectAction = connectActionToolName(toolName)
   const connection = options?.connectionName?.trim()
   const ownAction = connectAction && connection ? connectActionForConnection(connectAction, connection) : null
@@ -507,15 +523,11 @@ export function getCapabilityCallSentence(
     return engineToolSentence(toolName.slice("opencode_".length), parseRecord(part.input))
   }
 
-  // Generic "{connection}_{tool}" MCP tools.
   const underscore = toolName.indexOf("_")
   if (underscore > 0) {
     const serviceSlug = toolName.slice(0, underscore)
     const service = serviceNameFromSlug(serviceSlug)
     const action = normalizeAction(toolName.slice(underscore + 1), serviceSlug)
-    // A bare search reads as "Searched Exa", not "Searched · Exa".
-    // Search qualifiers ("search_public_and_private", "web_search") add
-    // nothing a person needs; the query says what was searched.
     if (/^(?:search|find|query)(?:_|$)/i.test(action)) {
       const verb = action.split("_")[0]!.toLowerCase()
       const suffix = quoted ? ` for${quoted}` : ""

@@ -7,37 +7,40 @@ import { ChevronRight } from "lucide-react"
 import {
   agentName,
   useElapsedSeconds,
+  useRunningSubagentIds,
   useSubagentRunState,
 } from "@/components/chat/subagent-run-line"
 import { isTaskToolPart, taskChildSessionId, type TaskToolPart } from "@/lib/build-in-tools"
 import { useSessionActivityStore, type SessionActivityStatus } from "@/react-app/domains/session/status/session-activity-store"
-import { REMOTE_SESSION_STATUS_THREADS_MAX } from "@openwork/types/automations"
-import { readDenSettings } from "@/app/lib/den"
+import { NO_RUNNING_JOBS, type RunningJob } from "@/app/lib/background-shell-tasks"
 import {
+  mergeRemoteThreadStart,
   remoteFollowUpMatches,
-  remoteToolCallStartedAt,
   type RemoteThreadFollowUp,
   type RemoteThreadStart,
 } from "@/lib/remote-session-thread"
-import { remoteThreadFollowUpsInParts, remoteThreadStartsInParts } from "@/lib/remote-thread-starts"
+import {
+  remoteThreadActivitiesInParts,
+  remoteThreadFollowUpsInParts,
+} from "@/lib/remote-thread-starts"
 import { RemoteTrackerRow } from "@/react-app/domains/session/remote-threads/remote-tracker-row"
 import {
-  REMOTE_THREAD_FOLLOW_MAX_MS,
+  fetchBoundRemoteSessions,
   remoteThreadAwaitingFollowUp,
   reviveRemoteThreads,
+  useRemoteThreadOrganization,
   useRemoteThreadStore,
   type RemoteThreadEntry,
   type RemoteThreadOwner,
 } from "@/react-app/domains/session/remote-threads/remote-thread-store"
+import { useDesktopFeature } from "@/react-app/domains/session/status/use-desktop-feature"
 import { formatElapsedSeconds } from "@/lib/tool-call-duration"
 import { cn } from "@/lib/utils"
 import { t } from "@/i18n"
 import { AgentTrackerRow, type AgentTrackerKind } from "./agent-tracker-row"
 
-/** What the person needs to know about one agent, in the order the header reports it. */
 export type SubagentTrackerKind = AgentTrackerKind
 
-/** Interaction cards (approval, question) the Review action brings into focus. */
 export const COMPOSER_INTERACTION_SELECTOR = "[data-composer-interaction]"
 
 function currentTurnStart(messages: readonly UIMessage[]): number {
@@ -47,7 +50,6 @@ function currentTurnStart(messages: readonly UIMessage[]): number {
   return 0
 }
 
-/** Sub-agent tasks the current turn started: everything after the latest message the person sent. */
 export function currentTurnSubagentParts(messages: readonly UIMessage[]): TaskToolPart[] {
   const start = currentTurnStart(messages)
   const seen = new Set<string>()
@@ -63,7 +65,6 @@ export function currentTurnSubagentParts(messages: readonly UIMessage[]): TaskTo
   return parts
 }
 
-/** Sub-agent tasks earlier turns started, before the latest message the person sent, once each. */
 export function earlierTurnSubagentParts(messages: readonly UIMessage[]): TaskToolPart[] {
   const start = currentTurnStart(messages)
   const seen = new Set<string>()
@@ -84,36 +85,30 @@ function currentTurnKey(messages: readonly UIMessage[]): string {
   return start === 0 ? "" : messages[start - 1]?.id ?? ""
 }
 
-/** Whether a helper's own chat still works or waits on the person. */
 function childStillActive(status: SessionActivityStatus | undefined): boolean {
   return status !== undefined && status !== "idle" && status !== "error"
 }
 
 const NO_PARTS: readonly TaskToolPart[] = []
 
-/**
- * The local helpers the Agents list shows: the current turn's, plus (unless
- * `keepEarlier` is off, as in an archived chat) an earlier turn's helper whose chat still works or
- * waits on the person (a helper started in the background keeps working after
- * the person sends a follow-up). Once listed during a turn, an earlier helper
- * stays until that turn ends, so it settles to Done in place instead of
- * vanishing mid-turn. Earlier helpers come first, in the order they started.
- */
 export function useComposerSubagentParts(
   messages: readonly UIMessage[],
   workspaceId: string,
-  options: { enabled: boolean; keepEarlier: boolean },
+  options: { enabled: boolean; keepEarlier: boolean; jobs?: readonly RunningJob[] },
 ): readonly TaskToolPart[] {
   const current = useMemo(() => options.enabled ? currentTurnSubagentParts(messages) : [], [options.enabled, messages])
   const earlier = useMemo(
     () => options.enabled && options.keepEarlier ? earlierTurnSubagentParts(messages) : [],
     [options.enabled, options.keepEarlier, messages],
   )
+  const jobs = options.enabled ? options.jobs ?? NO_RUNNING_JOBS : NO_RUNNING_JOBS
   const turnKey = currentTurnKey(messages)
-  const candidates = earlier
+  const candidates = useMemo(() => earlier
     .map((part) => ({ part, childSessionId: taskChildSessionId(part) }))
-    .filter((entry): entry is { part: TaskToolPart; childSessionId: string } => Boolean(entry.childSessionId))
-  // A string that changes only when which earlier helpers are active does.
+    .filter((entry): entry is { part: TaskToolPart; childSessionId: string } => Boolean(entry.childSessionId)), [earlier])
+  const earlierChildIds = useMemo(() => candidates.map((entry) => entry.childSessionId), [candidates])
+  const runningEarlierChildIds = useRunningSubagentIds(workspaceId, earlierChildIds)
+  const runningEarlier = useMemo(() => new Set(runningEarlierChildIds), [runningEarlierChildIds])
   const activeSignature = useSessionActivityStore((state) => {
     const statuses = state.statusesByWorkspaceId[workspaceId]
     return candidates
@@ -122,44 +117,54 @@ export function useComposerSubagentParts(
       .join("\n")
   })
   const kept = useRef<{ turnKey: string; ids: Set<string> }>({ turnKey, ids: new Set() })
-  const active = activeSignature ? activeSignature.split("\n") : []
-  // A new turn keeps only what still works; within a turn the set only grows.
+  const active = [
+    ...(activeSignature ? activeSignature.split("\n") : []),
+    ...candidates.filter((entry) => runningEarlier.has(entry.childSessionId)).map((entry) => entry.part.toolCallId),
+  ]
   if (kept.current.turnKey !== turnKey) kept.current = { turnKey, ids: new Set(active) }
   else for (const id of active) kept.current.ids.add(id)
   const keptSignature = [...kept.current.ids].sort().join("\n")
   return useMemo(() => {
     const ids = new Set(keptSignature ? keptSignature.split("\n") : [])
     const listed = earlier.filter((part) => ids.has(part.toolCallId))
-    if (listed.length === 0 && current.length === 0) return NO_PARTS
-    return [...listed, ...current]
-  }, [earlier, current, keptSignature])
+    const parts = [...listed, ...current]
+    const byChild = new Map(parts.map(part => [taskChildSessionId(part) ?? part.toolCallId, part]))
+    for (const job of jobs) {
+      if (job.kind !== "subagent" || byChild.has(job.childSessionId)) continue
+      const part = earlier.findLast(part => taskChildSessionId(part) === job.childSessionId)
+      byChild.set(job.childSessionId, part ?? {
+        type: "dynamic-tool", toolName: "task", toolCallId: job.id, state: "input-available",
+        input: { description: job.label, subagent_type: job.agent, prompt: "" },
+        callProviderMetadata: { openwork: { childSessionId: job.childSessionId, toolStartedAt: job.startedAt } },
+      })
+    }
+    return byChild.size ? [...byChild.values()] : NO_PARTS
+  }, [earlier, current, keptSignature, jobs])
 }
 
-/** A task the current turn started on another computer. */
 export type RemoteTrackerTask = { start: RemoteThreadStart; startedAt: number | null }
 
-/** Tasks the current turn started on other computers, directly or from a script, once each. */
 export function currentTurnRemoteTasks(messages: readonly UIMessage[]): RemoteTrackerTask[] {
-  const seen = new Set<string>()
-  const tasks: RemoteTrackerTask[] = []
+  const tasks = new Map<string, RemoteTrackerTask>()
   for (const message of messages.slice(currentTurnStart(messages))) {
     if (message.role !== "assistant") continue
-    for (const { start, part } of remoteThreadStartsInParts(message.parts)) {
-      if (seen.has(start.key)) continue
-      seen.add(start.key)
-      tasks.push({ start, startedAt: remoteToolCallStartedAt(part) })
+    for (const { start, kind, startedAt } of remoteThreadActivitiesInParts(message.parts)) {
+      if (kind !== "create" && kind !== "interaction") continue
+      const existing = tasks.get(start.key)
+      tasks.set(
+        start.key,
+        existing
+          ? { start: mergeRemoteThreadStart(existing.start, start), startedAt: latest(existing.startedAt, startedAt) }
+          : { start, startedAt },
+      )
     }
   }
-  return tasks
+  return [...tasks.values()]
 }
 
-/** A conversation's tasks on other computers, as the Agents list needs them. */
 export type ConversationRemoteTasks = {
-  /** Started by the current turn: always listed, as before. */
   current: RemoteTrackerTask[]
-  /** Started by an earlier turn and recent enough to still be followed, newest first: listed while they work or wait, or once this turn follows up on them. */
   earlier: RemoteTrackerTask[]
-  /** Follow-ups the current turn sent that their computer accepted. */
   followUps: RemoteThreadFollowUp[]
 }
 
@@ -167,124 +172,138 @@ function latest(left: number | null, right: number | null): number | null {
   return left === null ? right : right === null ? left : Math.max(left, right)
 }
 
-/**
- * Every task the conversation started on other computers, directly or from
- * a script, once each. An earlier turn's task is a candidate only while Den
- * would still follow it (6 hours after it last got work), and at most as
- * many as one status call checks, so reopening a long chat costs one call.
- */
-export function conversationRemoteTasks(messages: readonly UIMessage[], now = Date.now()): ConversationRemoteTasks {
+export function conversationRemoteTasks(messages: readonly UIMessage[]): ConversationRemoteTasks {
   const turnStart = currentTurnStart(messages)
-  const current = currentTurnRemoteTasks(messages)
-  const currentKeys = new Set(current.map((task) => task.start.key))
+  const currentMap = new Map<string, RemoteTrackerTask>()
+  for (const task of currentTurnRemoteTasks(messages)) currentMap.set(task.start.key, task)
   const earlier = new Map<string, RemoteTrackerTask>()
   const allFollowUps: RemoteThreadFollowUp[] = []
   const followUps: RemoteThreadFollowUp[] = []
   messages.forEach((message, index) => {
     if (message.role !== "assistant") return
     if (index < turnStart) {
-      for (const { start, part } of remoteThreadStartsInParts(message.parts)) {
-        if (!currentKeys.has(start.key) && !earlier.has(start.key)) earlier.set(start.key, { start, startedAt: remoteToolCallStartedAt(part) })
+      for (const { start, kind, startedAt } of remoteThreadActivitiesInParts(message.parts)) {
+        if (kind !== "create" && kind !== "interaction") continue
+        const currentTask = currentMap.get(start.key)
+        if (currentTask) {
+          currentMap.set(start.key, {
+            start: kind === "create" ? mergeRemoteThreadStart(start, currentTask.start) : mergeRemoteThreadStart(currentTask.start, start),
+            startedAt: latest(currentTask.startedAt, startedAt),
+          })
+          continue
+        }
+        const existing = earlier.get(start.key)
+        earlier.set(
+          start.key,
+          existing
+            ? {
+                start: kind === "create" ? mergeRemoteThreadStart(start, existing.start) : mergeRemoteThreadStart(existing.start, start),
+                startedAt: latest(existing.startedAt, startedAt),
+              }
+            : { start, startedAt },
+        )
       }
     }
     const sent = remoteThreadFollowUpsInParts(message.parts)
     allFollowUps.push(...sent)
     if (index >= turnStart) followUps.push(...sent)
   })
+  const current = [...currentMap.values()]
   const candidates = [...earlier.values()]
-    // The task last got work when it started or was last followed up.
     .map((task) => ({
       ...task,
       startedAt: allFollowUps.filter((followUp) => remoteFollowUpMatches(followUp, task.start, null))
         .reduce<number | null>((at, followUp) => latest(at, followUp.sentAt), task.startedAt),
     }))
-    .filter((task) => task.startedAt === null || now - task.startedAt <= REMOTE_THREAD_FOLLOW_MAX_MS)
     .reverse()
     .sort((left, right) => (right.startedAt ?? 0) - (left.startedAt ?? 0))
-    .slice(0, REMOTE_SESSION_STATUS_THREADS_MAX)
   return { current, earlier: candidates, followUps }
 }
 
-function remoteEntryListed(entry: RemoteThreadEntry, followUps: readonly RemoteThreadFollowUp[], now: number): boolean {
-  // Until Den answers, an earlier task may long be finished: list it only once its state is known.
+function remoteEntryListed(
+  entry: RemoteThreadEntry,
+  followUps: readonly RemoteThreadFollowUp[],
+  now: number,
+  includeSettled = false,
+): boolean {
   if (!entry.status) return false
   if (followUps.some((followUp) => remoteFollowUpMatches(followUp, entry.start, entry.status?.sessionId ?? null))) return true
   if (remoteThreadAwaitingFollowUp(entry, now)) return true
   const state = entry.status?.state
+  if (includeSettled && state === "idle") return true
   return state !== undefined && state !== "idle" && state !== "error"
 }
 
-/**
- * Which of a conversation's tasks the Agents list shows: the current turn's,
- * plus an earlier turn's task while it still works or waits on the person,
- * or once this turn sent it a follow-up. Earlier tasks are followed (not
- * shown) until Den says which they are, so a finished task never flashes and
- * reopening the chat finds the ones still working. A follow-up the agent just
- * sent revives its task, however the agent sent it.
- */
 export function selectComposerRemoteTasks(
   tasks: ConversationRemoteTasks,
   threads: Readonly<Record<string, RemoteThreadEntry>>,
   organizationId: string | null,
   now: number,
   owner?: RemoteThreadOwner,
+  options?: ReadonlySet<string> | { retained?: ReadonlySet<string>; includeSettled?: boolean },
 ): RemoteTrackerTask[] {
+  const retained = options ? ("has" in options ? options : options.retained) : undefined
+  const includeSettled = options && !("has" in options) ? options.includeSettled === true : false
   const listable = (entry: RemoteThreadEntry | undefined): entry is RemoteThreadEntry =>
-    Boolean(entry && organizationId && entry.organizationId === organizationId && remoteEntryListed(entry, tasks.followUps, now))
+    Boolean(entry && organizationId && entry.organizationId === organizationId
+      && (retained?.has(entry.start.key) || remoteEntryListed(entry, tasks.followUps, now, includeSettled)))
   const listed = tasks.earlier.filter((task) => listable(threads[task.start.key]))
-  // A task this window already follows for this conversation, whose start is
-  // outside the loaded history (a long chat opens on its newest page): the
-  // sidebar lists it under the chat, so the Agents list does too.
   const known = new Set([...tasks.earlier, ...tasks.current].map((task) => task.start.key))
-  const ownerKey = owner ? `${owner.workspaceId}:${owner.sessionId}` : null
-  const followed = ownerKey === null ? [] : Object.values(threads)
-    .filter((entry) => !known.has(entry.start.key) && Object.hasOwn(entry.owners, ownerKey) && listable(entry))
+  const owned = !owner ? [] : Object.values(threads)
+    .filter((entry) => !known.has(entry.start.key)
+      && Object.values(entry.owners).some((candidate) => candidate.sessionId === owner.sessionId)
+      && listable(entry))
     .sort((left, right) => (left.activeSince ?? left.firstSeenAt) - (right.activeSince ?? right.firstSeenAt))
     .map((entry) => ({ start: entry.start, startedAt: entry.activeSince }))
-  // Oldest first, in the order the conversation started them.
-  return [...followed, ...listed.reverse(), ...tasks.current]
+  return [...owned, ...listed.reverse(), ...tasks.current]
 }
 
 const NO_FOLLOW_UPS: readonly RemoteThreadFollowUp[] = []
 
-/** The Agents list's tasks on other computers for one conversation, following earlier ones while it is open. */
-export function useComposerRemoteTasks(messages: readonly UIMessage[], owner: RemoteThreadOwner): RemoteTrackerTask[] {
+export function useComposerRemoteTasks(messages: readonly UIMessage[], owner: RemoteThreadOwner, parentActive: boolean): RemoteTrackerTask[] {
+  const liveSyncEnabled = useDesktopFeature("remoteSessionLiveSync")
   const tasks = useMemo<ConversationRemoteTasks>(
     () => conversationRemoteTasks(messages),
     [messages],
   )
-  const organizationId = readDenSettings().activeOrgId?.trim() || null
+  const organizationId = useRemoteThreadOrganization()
   const { workspaceId, sessionId } = owner
   const earlierSignature = tasks.earlier.map((task) => task.start.key).join("\n")
   const latestTasks = useRef(tasks)
   latestTasks.current = tasks
-  // Follow earlier tasks while the conversation is open, so their state is known before they are listed.
   useEffect(() => {
+    if (liveSyncEnabled && organizationId && sessionId) void fetchBoundRemoteSessions(sessionId)
     if (!earlierSignature || !organizationId) return
     const store = useRemoteThreadStore.getState()
     const stops = latestTasks.current.earlier.map((task) => store.watch(task.start, { owner: { workspaceId, sessionId }, organizationId, startedAt: task.startedAt }))
     return () => { for (const stop of stops) stop() }
-  }, [earlierSignature, organizationId, workspaceId, sessionId])
-  // The current turn's accepted follow-ups revive their task once its entry can be matched (a registered task's sessionId arrives with its status).
+  }, [liveSyncEnabled, earlierSignature, organizationId, workspaceId, sessionId])
   const followUps = tasks.followUps.length > 0 ? tasks.followUps : NO_FOLLOW_UPS
   const matchSignature = useRemoteThreadStore((state) => followUps.length === 0 ? ""
     : Object.values(state.threads).map((entry) => `${entry.start.key}=${entry.status?.sessionId ?? entry.start.sessionId ?? ""}`).sort().join("\n"))
   useEffect(() => {
     if (followUps.length > 0) reviveRemoteThreads(followUps)
   }, [followUps, matchSignature])
-  // A string that changes only when the listed set does: status updates that change nothing here never re-render the chat.
+  const scope = JSON.stringify([organizationId, workspaceId, sessionId, currentTurnKey(messages), liveSyncEnabled])
+  const kept = useRef({ scope, ids: new Set<string>() })
   const listedSignature = useRemoteThreadStore((state) =>
-    selectComposerRemoteTasks(tasks, state.threads, organizationId, Date.now(), owner).map((task) => task.start.key).join("\n"))
-  return useMemo(() => {
+    selectComposerRemoteTasks(tasks, state.threads, organizationId, Date.now(), owner, {
+      retained: parentActive && kept.current.scope === scope ? kept.current.ids : undefined,
+      includeSettled: liveSyncEnabled,
+    }).map((task) => task.start.key).join("\n"))
+  const listed = useMemo(() => {
     if (!listedSignature) return []
     const keys = new Set(listedSignature.split("\n"))
     const threads = useRemoteThreadStore.getState().threads
-    return selectComposerRemoteTasks(tasks, threads, organizationId, Date.now(), { workspaceId, sessionId })
-      .filter((task) => keys.has(task.start.key))
-  }, [tasks, listedSignature, organizationId, workspaceId, sessionId])
+    return selectComposerRemoteTasks(tasks, threads, organizationId, Date.now(), { workspaceId, sessionId }, {
+      retained: keys,
+      includeSettled: liveSyncEnabled,
+    }).filter((task) => keys.has(task.start.key))
+  }, [tasks, listedSignature, organizationId, workspaceId, sessionId, liveSyncEnabled])
+  kept.current = { scope, ids: new Set(listed.map((task) => task.start.key)) }
+  return listed
 }
 
-/** The header's counts, attention first; empty groups are left out. */
 export function subagentTrackerSummary(kinds: readonly SubagentTrackerKind[]): { kind: SubagentTrackerKind; text: string }[] {
   const count = (kind: SubagentTrackerKind) => kinds.filter((value) => value === kind).length
   const attention = count("attention")
@@ -300,18 +319,16 @@ export function subagentTrackerSummary(kinds: readonly SubagentTrackerKind[]): {
 }
 
 type ComposerSubagentTrackerProps = {
+  compact?: boolean
   messages: readonly UIMessage[]
   workspaceId: string
-  /** The parent turn is still running. Once it ends and every agent has settled, the list goes away. */
   parentActive: boolean
   syncDegraded: boolean
   onOpenSubagentSession?: (sessionId: string) => void
   onStopSubagentSession?: (sessionId: string) => void | Promise<void>
-  /** Local helpers are listed only where their state can be followed (OpenCode v2); defaults to true. */
   includeLocal?: boolean
-  /** The local helpers to list (useComposerSubagentParts); defaults to the current turn's. */
   parts?: readonly TaskToolPart[]
-  /** Tasks the turn started on other computers, listed and counted with the local helpers. */
+  jobs?: readonly RunningJob[]
   remote?: {
     tasks: readonly RemoteTrackerTask[]
     owner: RemoteThreadOwner
@@ -321,12 +338,36 @@ type ComposerSubagentTrackerProps = {
 
 const NO_REMOTE_TASKS: readonly RemoteTrackerTask[] = []
 
-/**
- * The current turn's sub-agents, attached to the top of the composer so they
- * stay in view while their transcript rows scroll away. Local helpers and
- * tasks on other computers share one row (AgentTrackerRow): name, task, one
- * status word or time, then a fixed action lane (DESIGN.md OW-LIST, V2).
- */
+type BatchStop = { callId: string; confirmed: boolean }
+
+function useBatchSubagentStops(turnKey: string, callsByChild: ReadonlyMap<string, string>, runningIds: readonly string[]) {
+  const [state, setState] = useState(() => ({ turnKey, callsByChild, runningIds, byChild: new Map<string, BatchStop>() }))
+  if (state.turnKey !== turnKey || state.callsByChild !== callsByChild || state.runningIds !== runningIds) {
+    const byChild = new Map<string, BatchStop>()
+    if (state.turnKey === turnKey) {
+      for (const [id, stop] of state.byChild) {
+        const restarted = runningIds.includes(id) && !state.runningIds.includes(id)
+        if (!restarted && callsByChild.get(id) === stop.callId) byChild.set(id, stop)
+      }
+    }
+    setState({ turnKey, callsByChild, runningIds, byChild })
+  }
+  const stopAll = (stopChild: NonNullable<ComposerSubagentTrackerProps["onStopSubagentSession"]>) => {
+    const attempts = runningIds.flatMap((id): [string, BatchStop][] => {
+      const callId = callsByChild.get(id)
+      return callId === undefined ? [] : [[id, { callId, confirmed: false }]]
+    })
+    setState((current) => ({ ...current, byChild: new Map([...current.byChild, ...attempts]) }))
+    return Promise.allSettled(attempts.map(async ([id, attempt]) => {
+      await stopChild(id)
+      setState((current) => current.byChild.get(id) === attempt
+        ? { ...current, byChild: new Map(current.byChild).set(id, { ...attempt, confirmed: true }) }
+        : current)
+    }))
+  }
+  return { stoppedByBatch: state.byChild, stopAll }
+}
+
 export function ComposerSubagentTracker(props: ComposerSubagentTrackerProps) {
   const includeLocal = props.includeLocal !== false
   const providedParts = props.parts
@@ -334,6 +375,32 @@ export function ComposerSubagentTracker(props: ComposerSubagentTrackerProps) {
     () => !includeLocal ? [] : providedParts ?? currentTurnSubagentParts(props.messages),
     [includeLocal, providedParts, props.messages],
   )
+  const callsByChild = useMemo(() => new Map(parts.flatMap((part): [string, string][] => {
+    const id = taskChildSessionId(part)
+    return id ? [[id, part.toolCallId]] : []
+  })), [parts])
+  const childSessionIds = useMemo(() => [...callsByChild.keys()], [callsByChild])
+  const runningIds = useRunningSubagentIds(props.workspaceId, childSessionIds, includeLocal ? props.jobs : undefined)
+  const runningLocalIds = useMemo(() => runningIds.filter((id) => callsByChild.has(id)), [runningIds, callsByChild])
+  const { stoppedByBatch, stopAll } = useBatchSubagentStops(currentTurnKey(props.messages), callsByChild, runningLocalIds)
+  const [stoppingAll, setStoppingAll] = useState(false)
+  const toggleButtonRef = useRef<HTMLButtonElement>(null)
+  const stopButtonRef = useRef<HTMLButtonElement>(null)
+  const attachStopButton = useCallback((button: HTMLButtonElement | null) => {
+    stopButtonRef.current = button
+    if (!button) return
+    return () => {
+      stopButtonRef.current = null
+      const doc = button.ownerDocument
+      if (doc.activeElement !== button) return
+      queueMicrotask(() => {
+        const toggle = toggleButtonRef.current
+        if (!stopButtonRef.current && toggle?.isConnected && !toggle.closest("[hidden]") &&
+          (doc.activeElement === doc.body || doc.activeElement === button)) toggle.focus({ preventScroll: true })
+      })
+    }
+  }, [])
+  const stopSubagent = props.onStopSubagentSession
   const remote = props.remote
   const remoteTasks = remote?.tasks ?? NO_REMOTE_TASKS
   const ids = [...parts.map((part) => part.toolCallId), ...remoteTasks.map((task) => task.start.key)]
@@ -343,7 +410,6 @@ export function ComposerSubagentTracker(props: ComposerSubagentTrackerProps) {
     setKinds((current) => (current[toolCallId] === kind ? current : { ...current, [toolCallId]: kind }))
   }, [])
   const partIds = parts.map((part) => part.toolCallId).join("\n")
-  // A new turn starts collapsed or expanded by its own rule again.
   const firstPartId = ids[0]
   useEffect(() => { setManualExpanded(null) }, [firstPartId])
 
@@ -351,50 +417,75 @@ export function ComposerSubagentTracker(props: ComposerSubagentTrackerProps) {
   const anyAttention = current.includes("attention")
   const settled = current.length === ids.length && current.every((kind) => kind === "done" || kind === "stopped" || kind === "error")
   const allQuiet = current.length === ids.length && current.every((kind) => kind === "done" || kind === "stopped")
-  const expanded = manualExpanded ?? (anyAttention || (!allQuiet && ids.length <= 3))
-  const summary = subagentTrackerSummary(current)
+  const expanded = manualExpanded ?? (anyAttention || (!props.compact && (!allQuiet || remoteTasks.length > 0) && ids.length <= 3))
+  const summary = current.length === 0 && runningLocalIds.length > 0
+    ? [{ kind: "working" as const, text: t("session.subagent_tracker_summary_working", { count: runningLocalIds.length }) }]
+    : subagentTrackerSummary(current)
 
-  if (ids.length === 0 || (!props.parentActive && settled)) return null
-  // Reopening a finished turn: wait for every row's state before showing
-  // anything, so a list that is about to go away never flashes.
-  const unresolved = !props.parentActive && current.length < ids.length
+  if (ids.length === 0) return null
+  const hasLiveLocalControls = runningLocalIds.length > 0 || stoppingAll
+  const finished = !props.parentActive && !hasLiveLocalControls && settled && remoteTasks.length === 0
+  const unresolved = !props.parentActive && !hasLiveLocalControls && current.length < ids.length
+  const showStopAll = !props.syncDegraded && stopSubagent && (stoppingAll || runningLocalIds.length >= (expanded ? 2 : 1))
 
   return (
     <div
-      hidden={unresolved}
-      data-subagent-tracker
+      hidden={unresolved || finished}
+      data-subagent-tracker={finished ? undefined : ""}
       data-subagent-tracker-count={ids.length}
       data-subagent-tracker-expanded={expanded ? "true" : "false"}
       data-subagent-tracker-parts={partIds}
       className="overflow-hidden bg-transparent"
     >
-      <button
-        type="button"
-        data-testid="subagent-tracker-toggle"
-        aria-expanded={expanded}
-        className="group/toggle flex w-full cursor-pointer items-center gap-1.5 px-4 pt-3 pb-1.5 text-start text-xs"
-        onClick={() => setManualExpanded(!expanded)}
-      >
-        <span className="shrink-0 font-medium text-gray-12">{t("session.subagent_tracker_label")}</span>
-        <span data-subagent-tracker-summary className="min-w-0 truncate text-gray-9 transition-colors group-hover/toggle:text-gray-11">
-          {summary.map((entry, index) => (
-            <span key={entry.kind} className={cn(entry.kind === "attention" && "font-medium text-amber-11")}>
-              {index > 0 ? ", " : ""}{entry.text}
-            </span>
-          ))}
-        </span>
-        <ChevronRight
-          aria-hidden="true"
-          size={14}
-          className={cn("shrink-0 text-gray-9 transition-transform duration-150 ease-out group-hover/toggle:text-gray-11 motion-reduce:transition-none", expanded && "rotate-90")}
-        />
-      </button>
-      {/* Rows stay mounted while collapsed so the header's counts stay live. */}
+      <div className="flex items-center">
+        <button
+          type="button"
+          ref={toggleButtonRef}
+          data-testid="subagent-tracker-toggle"
+          aria-expanded={expanded}
+          className="group/toggle flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-md px-4 pt-3 pb-1.5 text-start text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+          onClick={() => setManualExpanded(!expanded)}
+        >
+          <span className="shrink-0 font-medium text-gray-12">{t("session.subagent_tracker_label")}</span>
+          <span data-subagent-tracker-summary className="min-w-0 truncate text-gray-9 transition-colors group-hover/toggle:text-gray-11">
+            {summary.map((entry, index) => (
+              <span key={entry.kind} className={cn(entry.kind === "attention" && "font-medium text-amber-11")}>
+                {index > 0 ? ", " : ""}{entry.text}
+              </span>
+            ))}
+          </span>
+          <ChevronRight
+            aria-hidden="true"
+            size={14}
+            className={cn("shrink-0 text-gray-9 transition-transform duration-150 ease-out group-hover/toggle:text-gray-11 motion-reduce:transition-none", expanded && "rotate-90")}
+          />
+        </button>
+        {showStopAll ? (
+          <button
+            type="button"
+            ref={attachStopButton}
+            data-subagent-tracker-stop-all
+            aria-disabled={stoppingAll}
+            className="mr-4 mt-1.5 shrink-0 cursor-pointer rounded-sm text-xs text-muted-foreground/70 underline-offset-2 outline-none transition-colors hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 aria-disabled:cursor-default aria-disabled:opacity-50"
+            onClick={() => {
+              if (stoppingAll) return
+              setStoppingAll(true)
+              void stopAll(stopSubagent).finally(() => setStoppingAll(false))
+            }}
+          >
+            {stoppingAll ? t("session.subagent_tracker_stopping") : runningLocalIds.length === 1 ? t("text_activity.stop") : t("session.subagent_tracker_stop_all")}
+          </button>
+        ) : null}
+      </div>
       <div hidden={!expanded} className="max-h-44 overflow-y-auto pt-0.5 pb-2">
-        {parts.map((part) => (
-          <SubagentTrackerRow
+        {parts.map((part) => {
+          const childId = taskChildSessionId(part)
+          const stop = childId ? stoppedByBatch.get(childId) : undefined
+          return <SubagentTrackerRow
             key={part.toolCallId}
             part={part}
+            job={props.jobs?.find(job => job.kind === "subagent" && job.childSessionId === childId)}
+            stoppedByParent={stop?.confirmed === true && stop.callId === part.toolCallId}
             workspaceId={props.workspaceId}
             parentActive={props.parentActive}
             syncDegraded={props.syncDegraded}
@@ -402,7 +493,7 @@ export function ComposerSubagentTracker(props: ComposerSubagentTrackerProps) {
             onStopSubagentSession={props.onStopSubagentSession}
             onKind={report}
           />
-        ))}
+        })}
         {remote ? remoteTasks.map((task) => (
           <RemoteTrackerRow
             key={task.start.key}
@@ -414,7 +505,6 @@ export function ComposerSubagentTracker(props: ComposerSubagentTrackerProps) {
           />
         )) : null}
       </div>
-      {/* Inset hairline between the list and the message, on the composer text's edges. */}
       <div aria-hidden="true" className={cn("mx-4 h-px bg-dls-border", !expanded && "mt-1.5")} />
     </div>
   )
@@ -431,6 +521,8 @@ function focusComposerInteraction(): boolean {
 
 function SubagentTrackerRow(props: {
   part: TaskToolPart
+  job?: RunningJob
+  stoppedByParent: boolean
   workspaceId: string
   parentActive: boolean
   syncDegraded: boolean
@@ -441,11 +533,11 @@ function SubagentTrackerRow(props: {
   const { part, onKind } = props
   const [stopping, setStopping] = useState(false)
   const stoppedByPerson = useRef(false)
-  const state = useSubagentRunState(part, props.parentActive, props.workspaceId, props.syncDegraded)
+  const state = useSubagentRunState(part, props.parentActive, props.workspaceId, props.syncDegraded, props.job?.startedAt)
   const elapsedSeconds = useElapsedSeconds(state.inFlight, state.startedAt, props.syncDegraded, part.toolCallId)
   const agent = agentName(part.input?.subagent_type ?? "")
   const task = part.input?.description?.trim().slice(0, 160) || t("session.subagent_task")
-  const stopped = (stoppedByPerson.current || state.stoppedByError) && !state.childRunning
+  const stopped = (stoppedByPerson.current || props.stoppedByParent || state.stoppedByError) && !state.childRunning
   const kind: SubagentTrackerKind = state.activity === "waiting-permission" || state.activity === "waiting-question" ? "attention"
     : stopped ? "stopped"
     : state.activity === "failed" ? "error"
@@ -469,8 +561,6 @@ function SubagentTrackerRow(props: {
       .finally(() => setStopping(false))
   }
   const review = () => {
-    // Approvals and answers for a sub-agent already sit above the composer;
-    // without one there, the agent's own chat is where it waits.
     if (!focusComposerInteraction()) open()
   }
 

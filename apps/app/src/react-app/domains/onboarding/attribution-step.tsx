@@ -2,7 +2,6 @@
 import { useState, type Ref } from "react";
 
 import {
-  PageBackground,
   PageDescription,
   PageHeader,
   PageTitle,
@@ -72,18 +71,12 @@ type AttributionStepProps = {
   onSkip: () => void;
 };
 
-/**
- * Self-reported attribution survey shown once during onboarding.
- * When the user picks "AI assistant" we ask which prompt led them
- * here — first-party data on how answer engines describe OpenWork.
- */
 export function AttributionStep({ ref, onSubmit, onSkip }: AttributionStepProps) {
   const [aiSelected, setAiSelected] = useState(false);
   const [aiPrompt, setAiPrompt] = useState("");
 
   return (
     <div ref={ref} className="fixed inset-0 z-50 flex items-center justify-center bg-background">
-      <PageBackground />
       <PageTitlebarRegion />
 
       <div className="relative z-10 mx-6 w-full max-w-md rounded-3xl border border-border bg-background px-8 py-10">

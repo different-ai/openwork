@@ -3,7 +3,7 @@
   "private": true,
   "version": "0.0.0",
   "engines": {
-    "node": ">=24.22.1 <25"
+    "node": ">=24.24.0 <25"
   },
   "scripts": {
     "sdk:generate": "pnpm den:contract",
@@ -19,6 +19,7 @@
     "dev:worktree": "OPENWORK_DEV_MODE=1 OPENWORK_DEV_PROFILE=auto OPENWORK_ELECTRON_USE_MOCK_KEYCHAIN=${OPENWORK_ELECTRON_USE_MOCK_KEYCHAIN:-1} OPENWORK_ELECTRON_REMOTE_DEBUG_PORT=0 PORT=0 pnpm --filter @openwork/desktop dev",
     "dev:electron": "OPENWORK_DEV_MODE=1 pnpm --filter @openwork/desktop dev:electron",
     "dev:sandbox": "bash .devcontainer/dev-sandbox.sh",
+    "sandbox:image": "node scripts/sandbox-image.mjs",
     "dev:ui": "OPENWORK_DEV_MODE=1 pnpm --filter @openwork/app dev",
     "dev:web": "pnpm run dev:den:web",
     "dev:web-local": "DEN_ORG_MODE=${DEN_ORG_MODE:-multi_org} DEN_SINGLE_ORG_ALLOW_PUBLIC_SIGNUP=${DEN_SINGLE_ORG_ALLOW_PUBLIC_SIGNUP:-true} pnpm run dev:den",
@@ -45,7 +46,7 @@
     "typecheck": "pnpm --filter @openwork/app typecheck",
     "api:snapshot": "pnpm --filter @openwork-ee/den-api openapi:snapshot",
     "api:lint": "node scripts/api-lint.mjs",
-    "check:enterprise-mcp-mock-server": "pnpm --filter @openwork/enterprise-mcp-mock-server check",
+    "check:mcp-enterprise-mock-server": "pnpm --filter @openwork/mcp-enterprise-mock-server check",
     "check:enterprise-mock-lab": "pnpm --filter @openwork-ee/enterprise-mock-lab check",
     "test:health": "pnpm --filter @openwork/app test:health",
     "test:sessions": "pnpm --filter @openwork/app test:sessions",
@@ -69,6 +70,8 @@
     "evals:typecheck": "pnpm --dir evals typecheck",
     "evals:pr": "pnpm --dir evals run test:pr",
     "world": "node evals/bin/world.mjs",
+    "demo:desktops": "node scripts/demo/launch.ts",
+    "test:demo-desktops": "node --test scripts/demo/launch.test.ts",
     "release:review": "node scripts/release/review.mjs",
     "release:rollback": "node scripts/release/rollback.mjs",
     "release:cut": "node scripts/release/cut.mjs",

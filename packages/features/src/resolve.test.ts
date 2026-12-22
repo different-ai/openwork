@@ -7,6 +7,10 @@ import {
   FEATURE_DOCS_BASE_URL,
   featuresByCategory,
   featureDocsUrl,
+  featureAvailableOn,
+  featureConfigurableOn,
+  featureGraduatedOn,
+  rolloutCatalogKeys,
   featureKeySchema,
   featureLockEnvName,
   mapFeatures,
@@ -21,12 +25,47 @@ import {
 const base: FeatureContext = { deployment: "cloud", locks: {}, rollouts: {}, overrides: {} }
 const featureDocs = (feature: FeatureDefinition) => feature.docs
 
-test("without stored state, every feature follows its registry default", () => {
-  for (const key of FEATURE_KEYS) {
-    const resolved = resolveFeature(key, base)
-    assert.equal(resolved.enabled, FEATURES[key].default)
-    assert.equal(resolved.source, "everyone")
-    assert.equal(resolved.overrideApplies, true)
+test("without stored state, every feature follows its deployment availability and registry default", () => {
+  for (const deployment of ["cloud", "self_hosted"] as const) {
+    for (const key of FEATURE_KEYS) {
+      const resolved = resolveFeature(key, { ...base, deployment })
+      const available = featureAvailableOn(key, deployment)
+      const graduated = featureGraduatedOn(key, deployment)
+      if (graduated) assert.ok(available, `${deployment}: ${key} must be supported before graduation`)
+      assert.equal(resolved.enabled, graduated || (available && FEATURES[key].default), `${deployment}: ${key}`)
+      assert.equal(resolved.source, available ? "everyone" : "unavailable", `${deployment}: ${key}`)
+      assert.equal(resolved.overrideApplies, available && !graduated, `${deployment}: ${key}`)
+    }
+  }
+})
+
+test("Cloud graduation ignores stale controls while self-hosted keeps its rollout", () => {
+  const graduated = [
+    "automationHourRuntime", "automationSimpleReview", "bedrockGuardrails", "computers", "endedSandboxNotice",
+    "gmailThreadRead", "remoteDesktopDeviceLogin", "remoteSessionLiveSync", "runnerDurableEngine", "slackFileUploads",
+    "slackRichMessages", "ssoModelSignIn", "workbotLitellmMemberModel", "workbotSettingsPage",
+  ] as const
+  assert.deepEqual(FEATURE_KEYS.filter((key) => featureGraduatedOn(key, "cloud")), graduated)
+  for (const key of graduated) {
+    const lock = { [featureLockEnvName(key)]: "false" }
+    assert.equal(parseFeatureEnvironment({ ...lock, DEN_DEPLOYMENT: "cloud" }).locks[key], undefined)
+    assert.equal(parseFeatureEnvironment({ ...lock, DEN_DEPLOYMENT: "self_hosted" }).locks[key], false)
+    assert.equal(featureConfigurableOn(key, "cloud"), false)
+    assert.equal(rolloutCatalogKeys("cloud").includes(key), false)
+    assert.deepEqual(resolveFeature(key, { ...base, locks: { [key]: false }, overrides: { [key]: false },
+      memberOverrides: { [key]: false }, rollouts: { [key]: { enabled: false, killed: true } } }), {
+      key, enabled: true, everyone: true, killed: false, override: null, lock: null, source: "everyone", overrideApplies: false,
+    })
+    const local = { ...base, deployment: "self_hosted" } as const
+    assert.ok(rolloutCatalogKeys(local.deployment).includes(key))
+    const optIn = key === "runnerDurableEngine" || key === "automationSimpleReview" || key === "workbotSettingsPage"
+    assert.equal(resolveFeature(key, local).enabled, !optIn, key)
+    assert.equal(resolveFeature(key, { ...local, rollouts: { [key]: { enabled: false, killed: false } } }).enabled, false, key)
+    assert.equal(resolveFeature(key, { ...local, overrides: { [key]: false } }).enabled, false, key)
+    assert.equal(resolveFeature(key, { ...local, memberOverrides: { [key]: false } }).enabled, false, key)
+    assert.equal(resolveFeature(key, { ...local, locks: { [key]: false }, overrides: { [key]: true } }).enabled, false, key)
+    assert.equal(resolveFeature(key, { ...local, memberOverrides: { [key]: true } }).enabled, true)
+    assert.equal(resolveFeature(key, { ...local, locks: { [key]: true }, rollouts: { [key]: { enabled: true, killed: true } } }).enabled, false)
   }
 })
 
@@ -50,7 +89,7 @@ test("feature docs resolve to internal docs in the repo or no link", () => {
 })
 
 test("precedence: unavailable, kill switch, lock, override, everyone", () => {
-  const key = "connectStandardTools"
+  const key = "browserDemonstrations"
   assert.equal(resolveFeature(key, { ...base, rollouts: { [key]: { enabled: true, killed: false } } }).enabled, true)
   const overridden = resolveFeature(key, { ...base, overrides: { [key]: true } })
   assert.equal(overridden.enabled, true)
@@ -63,7 +102,7 @@ test("precedence: unavailable, kill switch, lock, override, everyone", () => {
 })
 
 test("an organization override can turn a feature off while it is on for everyone", () => {
-  const key = "connectStandardTools"
+  const key = "browserDemonstrations"
   const resolved = resolveFeature(key, { ...base, rollouts: { [key]: { enabled: true, killed: false } }, overrides: { [key]: false } })
   assert.equal(resolved.everyone, true)
   assert.equal(resolved.enabled, false)
@@ -114,7 +153,7 @@ test("every key maps to a unique DEN_FEATURE_ name", () => {
   const names = FEATURE_KEYS.map(featureLockEnvName)
   for (const name of names) assert.match(name, /^DEN_FEATURE_[A-Z0-9]+(?:_[A-Z0-9]+)*$/)
   assert.equal(new Set(names).size, names.length)
-  assert.equal(featureLockEnvName("connectStandardTools"), "DEN_FEATURE_CONNECT_STANDARD_TOOLS")
+  assert.equal(featureLockEnvName("browserDemonstrations"), "DEN_FEATURE_BROWSER_DEMONSTRATIONS")
 })
 
 test("environment: self_hosted by default, strict values, unknown keys warn", () => {
@@ -125,23 +164,23 @@ test("environment: self_hosted by default, strict values, unknown keys warn", ()
 
   const parsed = parseFeatureEnvironment({
     DEN_DEPLOYMENT: "cloud",
-    DEN_FEATURE_WORKBOT_DOCUMENTS: "true",
-    DEN_FEATURE_CONNECT_STANDARD_TOOLS: "false",
+    DEN_FEATURE_ENDED_SANDBOX_NOTICE: "true",
+    DEN_FEATURE_BROWSER_DEMONSTRATIONS: "false",
     DEN_FEATURE_WORKBOT: "false",
     DEN_FEATURE_PERMISSIONS: "false",
     DEN_FEATURE_ORG_MANAGED_DASHBOARDS: "",
     DEN_FEATURE_NOT_A_THING: "true",
   })
   assert.equal(parsed.deployment, "cloud")
-  assert.deepEqual(parsed.locks, { workbotDocuments: true, connectStandardTools: false })
+  assert.deepEqual(parsed.locks, { browserDemonstrations: false })
   assert.deepEqual(parsed.problems.map((problem) => [problem.variable, problem.fatal]), [["DEN_FEATURE_WORKBOT", false], ["DEN_FEATURE_PERMISSIONS", false], ["DEN_FEATURE_NOT_A_THING", false]])
 
-  const fatal = parseFeatureEnvironment({ DEN_DEPLOYMENT: "prod", DEN_FEATURE_CONNECT_STANDARD_TOOLS: "yes" })
-  assert.deepEqual(fatal.problems.map((problem) => [problem.variable, problem.fatal]), [["DEN_DEPLOYMENT", true], ["DEN_FEATURE_CONNECT_STANDARD_TOOLS", true]])
+  const fatal = parseFeatureEnvironment({ DEN_DEPLOYMENT: "prod", DEN_FEATURE_BROWSER_DEMONSTRATIONS: "yes" })
+  assert.deepEqual(fatal.problems.map((problem) => [problem.variable, problem.fatal]), [["DEN_DEPLOYMENT", true], ["DEN_FEATURE_BROWSER_DEMONSTRATIONS", true]])
 })
 
 test("member overrides inherit by default and take priority over organization and everyone", () => {
-  const key = "connectStandardTools"
+  const key = "browserDemonstrations"
   const context: FeatureContext = { ...base, overrides: { [key]: false }, memberOverrides: { [key]: true } }
   assert.equal(resolveFeature(key, context).enabled, true)
   assert.equal(resolveFeature(key, context).source, "member")
@@ -153,7 +192,7 @@ test("member overrides inherit by default and take priority over organization an
 })
 
 test("member overrides cannot bypass deployment restrictions, operator locks or the kill switch", () => {
-  const key = "connectStandardTools"
+  const key = "browserDemonstrations"
   const context: FeatureContext = { ...base, memberOverrides: { [key]: true } }
   assert.equal(resolveFeature(key, { ...context, locks: { [key]: false } }).source, "lock")
   assert.equal(resolveFeature(key, { ...context, locks: { [key]: false } }).enabled, false)

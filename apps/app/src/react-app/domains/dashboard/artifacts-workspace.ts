@@ -1,17 +1,21 @@
 import type { SavedAppSummary } from "@openwork/types/workflows";
 import type { BuiltMcpAppCatalogEntry } from "@/app/lib/built-mcp-app-catalog";
+import type { LocalTracker } from "./local-trackers";
 
 export type ArtifactRow =
   | { kind: "built"; id: string; title: string; pinned: boolean; isOwner: boolean; app: BuiltMcpAppCatalogEntry }
-  | { kind: "saved"; id: string; title: string; pinned: boolean; isOwner: boolean; app: SavedAppSummary };
+  | { kind: "saved"; id: string; title: string; pinned: boolean; isOwner: boolean; app: SavedAppSummary }
+  | { kind: "tracker"; id: string; title: string; pinned: false; isOwner: true; tracker: LocalTracker };
+
+export const trackerArtifactId = (id: string) => `tracker:${id}`;
 
 export type ArtifactGroup = { title: "Pinned" | "Yours" | "Team"; rows: ArtifactRow[] };
 
-/** Placement never determines access: every accessible catalog entry gets a row. */
 export function artifactRows(
   builtApps: readonly BuiltMcpAppCatalogEntry[],
   pinnedIds: readonly string[],
   savedApps: readonly SavedAppSummary[],
+  localTrackers: readonly LocalTracker[] = [],
 ): ArtifactRow[] {
   const pinned = new Set(pinnedIds);
   const unique = new Map<string, ArtifactRow>();
@@ -21,9 +25,11 @@ export function artifactRows(
   }
   for (const app of savedApps) {
     const id = `saved:${app.view.id}`;
-    // Legacy summaries expose management permission, not authorship. Admin
-    // access must never turn an unknown author into an ownership claim.
     unique.set(id, { kind: "saved", id, title: app.view.title, pinned: app.onDashboard, isOwner: false, app });
+  }
+  for (const tracker of localTrackers) {
+    const id = trackerArtifactId(tracker.id);
+    unique.set(id, { kind: "tracker", id, title: tracker.title, pinned: false, isOwner: true, tracker });
   }
   return [...unique.values()];
 }
@@ -38,7 +44,6 @@ export function groupArtifacts(rows: readonly ArtifactRow[], search = ""): Artif
   return groups;
 }
 
-/** Session memory is partitioned by the verified member/org/deployment scope. */
 const selectedByScope = new Map<string, string>();
 export function readArtifactSelection(scope: string): string | null {
   return selectedByScope.get(scope) ?? null;

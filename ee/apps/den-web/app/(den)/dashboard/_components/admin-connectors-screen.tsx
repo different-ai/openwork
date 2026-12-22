@@ -18,13 +18,12 @@ import { LibraryCompactRow, LibraryCompactSection, LibraryCompactSkeleton, Libra
 import { DenButton } from "../../_components/ui/button";
 import { connectorNeedsFirstCheck, connectorReadinessState, connectorReadinessNote } from "./connector-readiness";
 import { useCheckMcpConnection, useRefreshUncheckedConnections } from "./mcp-connections-data";
-import { getOrgAccessFlags } from "../../_lib/den-org";
-import { FeatureIntroGate, useFeatureIntroRuntime } from "../_features/feature-intros";
-import { useConnectorsIntroFacts } from "./connectors-intro-facts";
+import { getOrgAccessFlags, orgFeatureEnabled } from "../../_lib/den-org";
+import { ConnectorRequestInbox } from "./connector-request-inbox";
 import { connectorSetupUnfinished, finishSetupHref } from "./admin-connectors";
 import { type ExternalMcpConnection, isNativeProviderConnectionId, useDeleteMcpConnection, useMcpConnections } from "./mcp-connections-data";
+import { WrittenRulesCard } from "./tool-permissions/written-rules";
 
-/** Show the name filter once more than this many connectors are listed. */
 const FILTER_AFTER = 10;
 
 function ConnectorsEmpty({ orgSlug }: { orgSlug: string | null }) {
@@ -47,7 +46,6 @@ function ConnectorsEmpty({ orgSlug }: { orgSlug: string | null }) {
   );
 }
 
-/** C1 and C5: every connector the organization manages, and who has each one. */
 export function AdminConnectorsScreen() {
   const toast = useDenToast();
   const { orgSlug, orgContext } = useOrgDashboard();
@@ -55,7 +53,8 @@ export function AdminConnectorsScreen() {
   const usable = useMcpConnections("usable");
   const deleteConnection = useDeleteMcpConnection();
   const checkConnection = useCheckMcpConnection();
-  const canCheck = orgContext ? getOrgAccessFlags(orgContext.currentMember.role, orgContext.currentMember.isOwner, orgContext.currentMember.permissions).canManageConnections : false;
+  const access = orgContext ? getOrgAccessFlags(orgContext.currentMember.role, orgContext.currentMember.isOwner, orgContext.currentMember.permissions) : null;
+  const canCheck = access?.canManageConnections === true;
   const prefetchCatalog = usePrefetchConnectorCatalog();
   const [query, setQuery] = useState("");
   const viewerId = orgContext?.currentMember.id ?? null;
@@ -63,10 +62,10 @@ export function AdminConnectorsScreen() {
   const needle = query.trim().toLowerCase();
   const visible = needle ? all.filter((connection) => connection.name.toLowerCase().includes(needle)) : all;
   const empty = !connections.isLoading && !connections.error && all.length === 0;
-  const introFacts = useConnectorsIntroFacts(useFeatureIntroRuntime().enabled);
+  const writtenRules = orgContext && orgContext.deploymentCapabilities.deployment === "cloud"
+    && getOrgAccessFlags(orgContext.currentMember.role, orgContext.currentMember.isOwner, orgContext.currentMember.permissions).isAdmin
+    ? <WrittenRulesCard key={orgContext.organization.id} orgId={orgContext.organization.id} /> : null;
 
-  // Connectors with no stored status are brought up to date once per visit:
-  // a member's Ready check is copied, or the connector is checked now.
   const refreshUnchecked = useRefreshUncheckedConnections();
   const requested = useRef(new Set<string>());
   const [firstChecks, setFirstChecks] = useState<ReadonlySet<string>>(new Set());
@@ -81,7 +80,6 @@ export function AdminConnectorsScreen() {
     });
   }, [canCheck, connections.data]);
 
-  // Check again runs per row, so one slow service never blocks the others.
   const [rechecking, setRechecking] = useState<ReadonlySet<string>>(new Set());
   function checkAgain(connection: ExternalMcpConnection) {
     setRechecking((current) => new Set([...current, connection.id]));
@@ -131,15 +129,12 @@ export function AdminConnectorsScreen() {
       : readinessState === "Sign in" && connection.credentialMode === "shared" ? <LinkButton size="xs" href={href}>Reconnect</LinkButton>
       : unfinished ? <LinkButton size="xs" href={finishSetupHref(orgSlug, connection)}>Finish</LinkButton>
       : menu;
-    // What an admin must act on. A per-person connector the admin hasn't signed in to
-    // themselves is not an organization problem.
     const attention = unfinished || readinessState === "Couldn't verify" || readinessState === "Not checked" || readinessState === "Set up"
       || (readinessState === "Sign in" && connection.credentialMode === "shared");
     const personalSignInPending = readinessState === "Sign in" && connection.credentialMode !== "shared";
     return { href, readinessView, readinessState, status, signInNote, action, attention, personalSignInPending, menu };
   }
 
-  // A short list is read at a glance; the filter earns its place once it runs long.
   const showFilter = all.length > FILTER_AFTER || query !== "";
   const needsAttention = visible.filter((connection) => rowFor(connection).attention);
   const working = visible.filter((connection) => !rowFor(connection).attention);
@@ -166,18 +161,21 @@ export function AdminConnectorsScreen() {
     );
   }
 
-  const page = (
+  return (
     <ItemPage testId="admin-connectors" wide>
       <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3" data-testid="connectors-compact-toolbar">
         <h1 className="text-xl font-semibold tracking-tight text-[var(--dls-text-primary)]">Connectors</h1>
         {empty ? null : (
-          // One toolbar: find and add sit together on the title's row (DESIGN P6, S2).
           <div className="flex w-full items-center gap-2 sm:w-auto">
             {showFilter && !connections.error ? <FilterInput value={query} onChange={setQuery} className="min-w-0 flex-1 sm:w-56 sm:flex-none" /> : null}
             <DenButton size="sm" variant="secondary" icon={Plus} href={getAddConnectorRoute(orgSlug)} onPointerEnter={prefetchCatalog} onFocus={prefetchCatalog}>Add</DenButton>
           </div>
         )}
       </div>
+
+      {orgContext && canCheck && access?.canViewAllConnections && orgFeatureEnabled(orgContext, "onboardingImprovement") && (
+        <ConnectorRequestInbox key={`${orgContext.organization.id}:${orgContext.currentMember.id}`} context={orgContext} orgSlug={orgSlug} connections={connections.data ?? []} />
+      )}
 
       {connections.error ? (
         <p role="alert" className="border-y border-[var(--den-list-line)] py-4 text-[13px] text-[var(--ow-danger)]">
@@ -201,7 +199,6 @@ export function AdminConnectorsScreen() {
                 {working.map(compactRow)}
               </LibraryCompactSection>
             ) : null}
-            {/* With nothing to fix there is one group, so it needs no heading or count. */}
             {working.length > 0 && needsAttention.length === 0 ? (
               <div className="flex flex-col" data-testid="connectors-section-connected">{working.map(compactRow)}</div>
             ) : null}
@@ -211,10 +208,7 @@ export function AdminConnectorsScreen() {
           ) : null}
         </>
       ) : null}
+      {writtenRules}
     </ItemPage>
   );
-
-  // With feature intros on, the Connectors intro replaces the whole page while there are none (DESIGN.md I1, I2);
-  // with the flag off, the page and ConnectorsEmpty render as before.
-  return <FeatureIntroGate introKey="connectors" facts={introFacts}>{page}</FeatureIntroGate>;
 }

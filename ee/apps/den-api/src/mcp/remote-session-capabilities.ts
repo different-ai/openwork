@@ -23,13 +23,25 @@ import {
   type DesktopRunnerInventory,
 } from "@openwork/types/automations"
 import {
+  cloudChatAgentSchema,
+  cloudChatFilesSchema,
+  cloudChatSelectionSchema,
+  cloudChatSessionIdSchema,
+  cloudChatDeliverySchema,
+  cloudChatDeliveryReceiptSchema,
+  cloudChatTurnSchema,
+  cloudRunSchema,
   remoteSessionAttachRequestSchema,
+  type BoundRemoteSession,
+  type CloudChatFileInfo,
   type MemberSessionListResponse,
   type RemoteSessionAttachRequest,
 } from "@openwork/types/den/remote-sessions"
 import { COMPUTER_DISCONNECTED_ERROR } from "@openwork/types/den/remote-devices"
 import { REMOTE_ACCESS_OFF_ERROR } from "@openwork/types/den/remote-sessions"
 import { sessionTimestampIso } from "../remote-sessions/timestamps.js"
+import { createSignalWaiter, onRemoteSessionRequestDone, onCloudChatChanged } from "../remote-sessions/work-signal.js"
+import { listRemoteSessionTailUpdatedAt, saveRemoteSessionTail } from "../remote-sessions/tails.js"
 import { db } from "../db.js"
 import { env } from "../env.js"
 import { appLogger } from "../observability/logger.js"
@@ -40,10 +52,6 @@ import {
   OPENWORK_WEB_ACCESS_REQUIRED_MESSAGE,
   type OpenWorkWebRuntimeAccessResolver,
 } from "../openwork-web-runtime-access.js"
-// The automation repository is the presence source of truth. Importing the
-// automation service instead would pull the codemode execution graph (and
-// its `effect` dependency) into every spec that imports this module, which
-// the evals layer rules forbid.
 import { automationRepository, automationRunnerRowId } from "../automations/repository.js"
 import { COMPUTER_DISCONNECTED_SESSION_MESSAGE, computerDisconnected, runnerDisconnected } from "../computer-disconnect.js"
 import { cloudHostingAvailable } from "../capability-sources/cloud-hosting.js"
@@ -87,14 +95,8 @@ import {
   sessionAccessOf,
 } from "../remote-sessions/sessions.js"
 import { listedTargets } from "../remote-sessions/targets.js"
-import { readRemoteSessionStatus, type RemoteSessionStatusSources } from "./remote-session-status.js"
+import { commandProjection, projectionVersion, readRemoteSessionStatus, type RemoteSessionStatusSources } from "./remote-session-status.js"
 import { scoreText, tokenize, type CapabilityMatch } from "./search.js"
-
-/**
- * Remote sessions over the capability gateway: create and drive a native
- * OpenWork session on the member's OpenWork Cloud worker or connected
- * desktop — from any MCP client.
- */
 
 export const REMOTE_SESSION_CAPABILITY_PREFIX = "remote-session:"
 export const REMOTE_SESSION_ACTIONS = ["create", "send", "read", "stop", "list", "targets", "status", "answer", "attach"] as const
@@ -124,6 +126,8 @@ const createBodySchema = z.object({
   model: modelSchema.optional(),
   computerId: z.string().trim().min(1).max(160).optional(),
   workspaceId: z.string().trim().min(1).max(240).optional(),
+  originSessionId: z.string().trim().min(1).max(240).optional(),
+  originWorkspaceId: z.string().trim().min(1).max(240).optional(),
 }).superRefine((body, context) => {
   if (body.idempotencyKey !== undefined && body.target !== "desktop" && body.target !== "registered") {
     context.addIssue({ code: z.ZodIssueCode.custom, path: ["idempotencyKey"], message: "Idempotent admission currently applies only to desktop or registered client targets." })
@@ -155,7 +159,21 @@ const sendBodySchema = z.object({
   workspaceId: desktopWorkspaceSchema,
   prompt: z.string().min(1).max(100_000),
   model: modelSchema.optional(),
+  originSessionId: z.string().trim().min(1).max(240).optional(),
+  originWorkspaceId: z.string().trim().min(1).max(240).optional(),
 })
+
+export const cloudChatSendRequestSchema = sendBodySchema.pick({ model: true }).extend({
+  prompt: cloudChatTurnSchema.shape.prompt,
+  promptContext: cloudChatTurnSchema.shape.promptContext,
+  sessionId: cloudChatSessionIdSchema,
+  messageId: cloudRunSchema.shape.messageId.optional(),
+  expectedBindingRevision: cloudChatSelectionSchema.shape.revision.optional(),
+  delivery: cloudChatDeliverySchema.optional(),
+  files: cloudChatFilesSchema.optional(),
+  agent: cloudChatAgentSchema.optional(),
+})
+const cloudChatSendBodySchema = cloudChatSendRequestSchema.required({ messageId: true })
 
 const readBodySchema = z.object({
   messageId: z.string().optional(),
@@ -176,13 +194,13 @@ const readBodySchema = z.object({
   }
 })
 
-/** The person's answer to an open question or permission of a session, or a question dismissed. Never "always". */
 const answerBodySchema = z.object({
   sessionId: z.string().trim().min(1),
   workspaceId: desktopWorkspaceSchema,
+  originSessionId: z.string().trim().min(1).max(240).optional(),
+  originWorkspaceId: z.string().trim().min(1).max(240).optional(),
 }).and(remoteSessionAnswerInputSchema)
 
-/** The same arguments as the capabilities, for the member routes that call them. */
 export {
   answerBodySchema as remoteSessionAnswerBodySchema,
   readBodySchema as remoteSessionReadBodySchema,
@@ -391,11 +409,6 @@ const REMOTE_SESSION_DEFINITIONS: RemoteSessionDefinition[] = [
 
 export type RemoteSessionCapabilityMatch = CapabilityMatch & { kind: "remote_session" }
 
-/** Every remote-session capability with its summary and arguments schema, as search returns them. */
-/**
- * Answers and attaches are restricted to an agent chat with the person, never
- * background scripts; attach also needs the organization's remoteSessionAccess.
- */
 type RemoteSessionCapabilityOptions = { answer?: boolean; attach?: boolean }
 
 function definitionAvailable(action: RemoteSessionAction, options: RemoteSessionCapabilityOptions): boolean {
@@ -470,22 +483,17 @@ export type RemoteSessionRuntimeResult =
 
 export type RemoteSessionThreadClient = Pick<AgentSessionClient, "createThread" | "sendTurn" | "getThreadSnapshot">
   & Partial<Pick<AgentSessionClient, "abortThread">>
-  & Partial<Pick<HeadlessThreadClient, "getThreadWaitingFor" | "getThreadPending" | "getThreadPendingItems" | "answerThread">>
+  & Partial<Pick<HeadlessThreadClient, "listRootThreads" | "getThreadWaitingFor" | "getThreadPending" | "getThreadPendingItems" | "answerThread">>
 
-/** One of the member's desktops that can take remote sessions, with its latest inventory. */
 export type RemoteSessionDesktopRecord = {
   computerId: string
   platform: "darwin" | "win32" | "linux"
   appVersion: string
   lastSeenAt: number
   inventory: DesktopRunnerInventory | null
-  /** Negotiated durable offload protocol; not an Automation eligibility signal. */
   registered?: boolean
-  /** What the runner registered; absent reads as none of the newer capabilities. */
   capabilities?: readonly string[]
-  /** Which sessions the owner lets other devices reach there, as last reported; null until it reports. */
   sessionAccess?: RemoteSessionAccessMode | null
-  /** The sessions it last reported, read only for callers that list or attach sessions. */
   sessions?: RunnerReportedSession[] | null
   sessionsUpdatedAt?: number | null
 }
@@ -500,60 +508,49 @@ type DesktopRunnerState = {
   controlCapable: boolean
   registered?: boolean
   answerCapable?: boolean
-  /** The runner honours session access: attaches and dismissals. */
   accessCapable?: boolean
-  /** The runner's owner can turn remote access off or leave it unchosen, and its reports say which. */
   choiceCapable?: boolean
   sessionAccess?: RemoteSessionAccessMode | null
-  /** The computer was disconnected from the organization: nothing reaches it until someone signs in on it again. */
   disconnected?: boolean
-  /** The install has no registration: it is gone, not a computer whose owner has yet to choose. */
   missing?: boolean
 }
 
 export type RemoteSessionExecuteDeps = {
   getOpenWorkWebAccess: OpenWorkWebRuntimeAccessResolver
-  /** readyBudgetMs bounds how long a starting runtime is awaited; 0 checks once. */
   resolveRuntime: (scope: { organizationId: DenTypeId<"organization">; userId: string; provisionIfMissing?: boolean; readyBudgetMs?: number }) => Promise<RemoteSessionRuntimeResult>
   createClient: (runtime: RemoteSessionRuntime) => RemoteSessionThreadClient
+  sendCloudChatTurn?: (
+    scope: Pick<RemoteSessionExecuteInput, "organizationId" | "userId" | "signal">,
+    body: z.infer<typeof cloudChatSendBodySchema>,
+  ) => Promise<Response>
   commandStore: RemoteSessionCommandStore
   desktopPresence: (scope: {
     organizationId: DenTypeId<"organization">
     userId: string
   }) => Promise<{ connected: boolean; ownerMemberId: string | null }>
   requestStore: RemoteSessionRequestStore
-  /** Whether the runner that owns a desktop session is connected and can answer requests. */
   desktopRunner: (scope: {
     organizationId: string
     ownerMemberId: string
     runnerId: string
   }) => Promise<DesktopRunnerState>
-  /** How long a desktop request is awaited before returning its requestId. */
   requestWait?: { timeoutMs: number; pollMs: number }
-  /**
-   * Links a queued desktop command to the run that created it (a Slack thread),
-   * so the outcome is posted there. Resolves true when linked.
-   */
   linkDesktopCommand?: (input: {
     commandId: string
     organizationId: DenTypeId<"organization">
     userId: string
     runTokenId: string
   }) => Promise<boolean>
-  /** The member's desktops and their inventories; defaults to the runner table. `sessions` also reads what each reported. */
   desktopTargets?: (scope: {
     organizationId: DenTypeId<"organization">
     userId: string
     sessions?: boolean
   }) => Promise<RemoteSessionDesktopTargets>
-  /** Which sessions the organization lets other devices reach, for the caller; defaults to remote-sessions/access.ts. */
   sessionAccess?: (scope: {
     organizationId: DenTypeId<"organization">
     userId: string
   }) => Promise<RemoteSessionAccessPolicy>
-  /** Whether this deployment can run cloud remote sessions; defaults to the deployment config. */
   cloudAvailable?: () => boolean
-  /** Whether a computer the member names, and no longer has, was disconnected; defaults to computer-disconnect.ts. */
   computerDisconnected?: (scope: { organizationId: string; ownerMemberId: string; computerId: string }) => Promise<boolean>
 }
 
@@ -652,8 +649,6 @@ async function defaultResolveRuntime(
     })
     if (access.status === "missing") {
       if (scope.provisionIfMissing) {
-        // Load on first use to avoid a startup cycle through the route and MCP
-        // registries. Browser and MCP creation share one store and in-flight map.
         const { ensureMemberCloudWorker } = await import("../routes/cloud/index.js")
         await ensureMemberCloudWorker({
           orgId: scope.organizationId,
@@ -736,11 +731,8 @@ async function activeMemberId(scope: {
   return members[0]?.id ?? null
 }
 
-/** Desktops listed by remote-session:targets; a member rarely has more than a few. */
 const DESKTOP_TARGET_LIMIT = 50
 
-// Keep older numeric reports readable even when their time is outside today's
-// ingestion bounds. Public session responses render those stored times as null.
 const reportedSessionsSchema = z.array(runnerReportedSessionSchema.extend({ updatedAt: z.number() }))
 
 async function defaultDesktopTargets(scope: {
@@ -760,8 +752,6 @@ async function defaultDesktopTargets(scope: {
   return {
     ownerMemberId,
     computers: rows.map((row) => {
-      // Stored reports were validated on the way in; a row that no longer
-      // parses (an older shape) reads as a desktop that reported nothing.
       const inventory = row.inventory ? desktopRunnerInventorySchema.safeParse(row.inventory) : null
       const sessions = row.sessions ? reportedSessionsSchema.safeParse(row.sessions) : null
       return {
@@ -800,7 +790,6 @@ async function defaultDesktopRunner(scope: {
   runnerId: string
 }): Promise<DesktopRunnerState> {
   const runner = await automationRepository.desktopRunnerById(scope)
-  // A disconnected computer has no registration; say so rather than "update" or "offline".
   if (!runner) return { connected: false, controlCapable: false, missing: true, disconnected: await runnerDisconnected(scope) }
   return {
     connected: desktopRunnerConnected({ lastSeenAt: runner.lastSeenAt, now: Date.now() }),
@@ -824,7 +813,6 @@ export const DEFAULT_REMOTE_SESSION_DEPS: RemoteSessionExecuteDeps = {
   desktopPresence: defaultDesktopPresence,
   requestStore: databaseRemoteSessionRequestStore,
   desktopRunner: defaultDesktopRunner,
-  // Loaded lazily: the Slack module pulls in the assistant repository.
   linkDesktopCommand: async (input) =>
     (await import("../slack-assistant/desktop-handoff.js")).linkDesktopCommandToSlack(input),
   desktopTargets: defaultDesktopTargets,
@@ -846,10 +834,7 @@ function targetsPayload(
       appVersion: computer.inventory?.computer.appVersion ?? computer.appVersion,
       online: computerOnline(computer, options.now),
       lastSeenAt: computer.lastSeenAt,
-      // What other devices may do there right now; `off` takes no task.
       access: sessionAccessOf(computer, options.policy).effectiveAccess,
-      // Null means this desktop has not reported its workspaces (an older
-      // app version); it can still take untargeted remote sessions.
       workspaces: computer.inventory
         ? computer.inventory.workspaces.map((workspace) => ({
           workspaceId: workspace.workspaceId,
@@ -871,11 +856,6 @@ type DesktopTargetResolution =
 
 const TARGETS_HINT = "Call remote-session:targets to list your computers and workspaces."
 
-/**
- * Checks a desktop create's computerId, workspaceId and model against the
- * member's latest desktop inventories. A workspaceId without a computerId
- * resolves to the most recently seen online desktop that has it.
- */
 export function resolveDesktopTarget(
   body: { computerId?: string; workspaceId?: string; model?: { providerId: string; modelId: string } },
   computers: readonly RemoteSessionDesktopRecord[],
@@ -942,9 +922,6 @@ function threadErrorStatus(error: unknown): number | null {
 
 function threadErrorResult(action: RemoteSessionAction, sessionId: string | null, error: unknown): RemoteSessionToolResult {
   const status = threadErrorStatus(error)
-  // The worker binds HTTP before its managed engine finishes starting. Only
-  // retry creation when the session endpoint itself rejected the request;
-  // a later prompt failure may already have created a session.
   if (action === "create" && status === 400 && isRecord(error)
     && error.code === "opencode_unconfigured" && typeof error.path === "string"
     && error.path.endsWith("/opencode/session")) {
@@ -979,17 +956,14 @@ function modelInput(model: z.infer<typeof modelSchema> | undefined): HeadlessThr
   }
 }
 
-/** The caller reached this session through an attach that no longer connects them to it. */
 function sessionDisconnected(identity: Record<string, unknown>): RemoteSessionToolResult {
   return errorResult({ target: "desktop", ...identity, error: "session_unavailable", message: DETACHED_MESSAGE, retryable: false })
 }
 
-/** The computer was disconnected from the organization. Retrying cannot help: someone has to sign in on it again. */
 function computerDisconnectedResult(identity: Record<string, unknown>): RemoteSessionToolResult {
   return errorResult({ target: "desktop", ...identity, error: COMPUTER_DISCONNECTED_ERROR, message: COMPUTER_DISCONNECTED_SESSION_MESSAGE, retryable: false })
 }
 
-/** A computer the member names that is not among theirs: null unless it is one of theirs that was disconnected. */
 async function disconnectedTargetRefusal(
   deps: RemoteSessionExecuteDeps,
   input: Pick<RemoteSessionExecuteInput, "organizationId">,
@@ -1001,11 +975,11 @@ async function disconnectedTargetRefusal(
   return disconnected ? computerDisconnectedResult({ computerId }) : null
 }
 
-/** `attached`: the request went through an attach command rather than one that started the session. */
 function desktopRequestResult(request: RemoteSessionRequest, options: { attached: boolean }): RemoteSessionToolResult {
   const identity = {
     target: "desktop",
     requestId: request.id,
+    commandId: request.commandId,
     sessionId: request.sessionId,
     workspaceId: request.workspaceId,
   }
@@ -1028,8 +1002,6 @@ function desktopRequestResult(request: RemoteSessionRequest, options: { attached
   }
   if (request.status === "failed" || !request.outcome) {
     const error = request.error ?? { code: "desktop_request_failed", message: "The desktop could not complete the request." }
-    // The computer no longer holds this attach's receipt, so the request store
-    // detached the command: attaching again is what reaches the session.
     if (options.attached && error.code === UNKNOWN_RECEIPT_ERROR_CODE) return sessionDisconnected({ ...identity, action: request.action })
     return errorResult({
       ...identity,
@@ -1038,9 +1010,7 @@ function desktopRequestResult(request: RemoteSessionRequest, options: { attached
       message: error.message,
       retryable: !["unknown_session", "unknown_receipt", "invalid_cursor", "cursor_unavailable", "message_conflict", "session_conflict", "ambiguous_creation", "ambiguous_send",
         "stale_request", "invalid_answer", "answer_unsupported", "ambiguous_answer",
-        // The computer's own refusals of a session its owner no longer shares, or that is gone.
         "session_access_denied", "session_unavailable", REMOTE_ACCESS_OFF_ERROR,
-        // Disconnecting the computer failed the request.
         COMPUTER_DISCONNECTED_ERROR].includes(error.code),
     })
   }
@@ -1051,7 +1021,6 @@ function desktopRequestResult(request: RemoteSessionRequest, options: { attached
   if (outcome.action === "send") {
     return jsonResult({
       ...identity,
-      commandId: request.commandId,
       state: "accepted",
       messageId: outcome.result.messageId,
       alreadyPresent: outcome.result.alreadyPresent,
@@ -1072,10 +1041,6 @@ function bodySessionLocation(body: unknown): { sessionId: string; workspaceId?: 
   }
 }
 
-/**
- * A session created through a desktop command belongs to the runner that
- * delivered it. Anything else keeps the Cloud path unchanged.
- */
 async function findDesktopSession(
   input: RemoteSessionExecuteInput,
   body: unknown,
@@ -1092,7 +1057,7 @@ async function findDesktopSession(
 
 function desktopRequestInput(action: "read" | "send" | "stop" | "answer", body: unknown): RemoteSessionRequestInput {
   if (action === "answer") {
-    const { sessionId: _sessionId, workspaceId: _workspaceId, ...answer } = answerBodySchema.parse(body)
+    const { sessionId: _sessionId, workspaceId: _workspaceId, originSessionId: _originSessionId, originWorkspaceId: _originWorkspaceId, ...answer } = answerBodySchema.parse(body)
     return { action: "answer", input: remoteSessionAnswerInputSchema.parse(answer) }
   }
   if (action === "read") {
@@ -1129,7 +1094,6 @@ async function executeDesktopSessionAction(
   if (input.action !== "read" && input.action !== "send" && input.action !== "stop" && input.action !== "answer") {
     throw new Error("remote_session_desktop_action_invariant")
   }
-  // Dismissing a question arrived with session access: a runner without it would misread the answer.
   const dismissal = input.action === "answer" && answerBodySchema.parse(body).kind === "dismiss"
   if (input.action === "answer" && runner.controlCapable && (!runner.answerCapable || (dismissal && !runner.accessCapable))) {
     return errorResult({
@@ -1159,6 +1123,24 @@ async function executeDesktopSessionAction(
       retryable: true,
     })
   }
+  if ((input.action === "send" || input.action === "answer") && deps.commandStore.bindParentIfUnbound) {
+    const parsedOrigin = isRecord(body) ? body : null
+    const originSessionId = (typeof parsedOrigin?.originSessionId === "string" && parsedOrigin.originSessionId.trim())
+      || input.originSessionId?.trim()
+      || null
+    const originWorkspaceId = (typeof parsedOrigin?.originWorkspaceId === "string" && parsedOrigin.originWorkspaceId.trim())
+      || input.originWorkspaceId?.trim()
+      || null
+    if (originSessionId) {
+      await deps.commandStore.bindParentIfUnbound({
+        organizationId: input.organizationId,
+        createdByUserId: input.userId,
+        commandId: session.commandId,
+        parentSessionId: originSessionId,
+        parentWorkspaceId: originWorkspaceId,
+      }).catch(() => undefined)
+    }
+  }
   const request = await deps.requestStore.enqueue({
     ...desktopRequestInput(input.action, body),
     organizationId: input.organizationId,
@@ -1174,17 +1156,23 @@ async function executeDesktopSessionAction(
   const wait = deps.requestWait ?? DESKTOP_REQUEST_WAIT
   const deadline = Date.now() + wait.timeoutMs
   let current = request
-  while (current.status === "pending" || current.status === "claimed") {
-    const remaining = deadline - Date.now()
-    if (remaining <= 0) break
-    await sleep(Math.min(wait.pollMs, remaining))
-    const next = await deps.requestStore.get({
-      requestId: request.id,
-      organizationId: input.organizationId,
-      createdByUserId: input.userId,
-    })
-    if (!next) break
-    current = next
+  const waiter = createSignalWaiter((wake) => onRemoteSessionRequestDone(request.id, wake))
+  try {
+    while (current.status === "pending" || current.status === "claimed") {
+      const remaining = deadline - Date.now()
+      if (remaining <= 0 || input.signal?.aborted) break
+      await waiter.wait(Math.min(wait.pollMs, remaining), input.signal)
+      if (input.signal?.aborted) break
+      const next = await deps.requestStore.get({
+        requestId: request.id,
+        organizationId: input.organizationId,
+        createdByUserId: input.userId,
+      })
+      if (!next) break
+      current = next
+    }
+  } finally {
+    waiter.dispose()
   }
   return desktopRequestResult(current, { attached: session.kind === "attach" })
 }
@@ -1195,26 +1183,21 @@ export type RemoteSessionExecuteInput = {
   userId: string
   hasWriteScope: boolean
   body: unknown
-  /** Set when the call is made with a headless-run token Den minted (for example for a Slack run). */
+  cloudOnly?: boolean
   headlessRunTokenId?: string | null
-  /** Ends a waiting status call when the caller goes away. */
+  originSessionId?: string | null
+  originWorkspaceId?: string | null
   signal?: AbortSignal
 }
 
-/** The desktop took the command but its local OpenWork server or engine did not answer. */
 const DESKTOP_RUNTIME_UNREACHABLE_CODE = "openwork_unreachable"
 const desktopRuntimeUnreachableFields = {
   retryable: false,
   note: "OpenWork is not running on that desktop, so the task did not start. Tell the person to make sure OpenWork is running there; do not create the same task again until they say it is.",
 }
 
-/** After a desktop reported OpenWork unreachable, new desktop tasks for it fail at once for this long instead of queueing. */
 const DESKTOP_UNREACHABLE_HOLD_MS = 2 * 60_000
 
-/**
- * The owner's latest settled command failed because OpenWork was not running on the desktop, and nothing has
- * delivered since: queueing again would fail the same way. A delivered command (or its progress) clears it.
- */
 async function recentDesktopUnreachable(
   deps: RemoteSessionExecuteDeps,
   input: RemoteSessionExecuteInput,
@@ -1240,13 +1223,11 @@ async function recentDesktopUnreachable(
   })
 }
 
-/** Added to a desktop create that a Slack run made: Den posts the outcome there, so the run should not wait. */
 const postedInThreadFields = {
   resultPostedInThread: true,
   note: "OpenWork will post the result in this Slack thread when the desktop finishes, fails, or needs approval. Tell the person that, then end your turn; for status questions later, use remote-session:read with this commandId.",
 }
 
-/** Never fails the create: the command is already queued, only the thread report is lost. */
 async function linkToOriginatingRun(
   deps: RemoteSessionExecuteDeps,
   input: RemoteSessionExecuteInput,
@@ -1267,10 +1248,10 @@ async function linkToOriginatingRun(
   }
 }
 
-/** Status reads scoped to the caller: their commands, their computers, their Cloud. */
 function remoteSessionStatusSources(input: RemoteSessionExecuteInput, deps: RemoteSessionExecuteDeps): RemoteSessionStatusSources {
   const scope = { organizationId: input.organizationId, userId: input.userId }
   return {
+    watchCloud: input.cloudOnly ? (sessionId, wake) => onCloudChatChanged(scope, sessionId, wake) : undefined,
     commands: (commandIds) => deps.commandStore.getMany({ commandIds, organizationId: input.organizationId, createdByUserId: input.userId }),
     async computerLabels() {
       const targets = await (deps.desktopTargets ?? defaultDesktopTargets)(scope)
@@ -1281,15 +1262,13 @@ function remoteSessionStatusSources(input: RemoteSessionExecuteInput, deps: Remo
       if (!(await deps.getOpenWorkWebAccess(input.organizationId, { userId: input.userId })).hasAccess) {
         return { error: { code: OPENWORK_WEB_ACCESS_REQUIRED_CODE, message: OPENWORK_WEB_ACCESS_REQUIRED_MESSAGE } }
       }
-      // A status read never waits for a waking workspace: the caller asks again.
       const runtime = await deps.resolveRuntime({ ...scope, readyBudgetMs: 0 })
-      if (runtime.ok) return { client: deps.createClient(runtime.runtime) }
+      if (runtime.ok) return { client: deps.createClient(runtime.runtime), emptyChatIsIdle: input.cloudOnly }
       return runtime.retryable ? null : { error: { code: runtime.error, message: runtime.message } }
     },
   }
 }
 
-/** Compact, read-only event observation. Reuse access checks without queuing desktop read requests. */
 export async function readRemoteSessionEventStatus(
   scope: { organizationId: DenTypeId<"organization">; userId: string },
   reference: { commandId?: string; sessionId?: string },
@@ -1322,18 +1301,10 @@ function sessionAccessDenied(message: string, identity: Record<string, unknown>)
   return errorResult({ target: "desktop", ...identity, error: "session_access_denied", message, retryable: false })
 }
 
-/** Nothing reaches the computer: its owner, or the organization, does not take tasks from other devices there. */
 function remoteAccessOff(message: string, identity: Record<string, unknown>): RemoteSessionToolResult {
   return errorResult({ target: "desktop", ...identity, error: REMOTE_ACCESS_OFF_ERROR, message, retryable: false })
 }
 
-/**
- * Why a session on one of the caller's computers may not be reached right now.
- * A computer that is off refuses every session there. A session reached
- * through an attach was started on the computer itself: it also needs the
- * organization and the computer's owner to both allow every session. A
- * computer with no registration is not off; it is offline or gone.
- */
 async function desktopSessionRefusal(
   deps: RemoteSessionExecuteDeps,
   scope: CallerScope,
@@ -1352,12 +1323,6 @@ async function desktopSessionRefusal(
   return denial ? sessionAccessDenied(denial, identity) : null
 }
 
-/**
- * The same check for a command read by its commandId or through one of its
- * requests: what a session returned is told only while that session may still
- * be reached. A command that reached no session has only its own outcome,
- * which is always told.
- */
 async function commandRefusal(
   deps: RemoteSessionExecuteDeps,
   input: RemoteSessionExecuteInput,
@@ -1378,11 +1343,6 @@ const ATTACH_OFFLINE_MESSAGE = "That computer is not connected. Start OpenWork t
 const ATTACH_DEFAULT_TITLE = "Session"
 const ATTACH_TITLE_MAX_LENGTH = 120
 
-/**
- * Attach the caller to a session that was started on one of their own
- * computers. Den checks everything it can before anything is queued; the
- * computer checks again when it takes the command.
- */
 async function attachDesktopSession(
   input: RemoteSessionExecuteInput,
   body: RemoteSessionAttachRequest,
@@ -1393,10 +1353,8 @@ async function attachDesktopSession(
   const organizationOff = remoteAccessOffReason(policy, null)
   if (organizationOff) return remoteAccessOff(organizationOff, {})
   const targets = await (deps.desktopTargets ?? defaultDesktopTargets)({ ...scope, sessions: true })
-  // Only the caller's own computers are ever read, so someone else's is as unknown as one that does not exist.
   const computer = targets.computers.find((candidate) => candidate.computerId === body.computerId)
   const identity = { computerId: body.computerId, workspaceId: body.workspaceId, sessionId: body.sessionId }
-  // A computer that takes nothing says so before anything about which sessions may be reached.
   const access = computer ? sessionAccessOf(computer, policy) : null
   const off = remoteAccessOffReason(policy, access)
   if (off) return remoteAccessOff(off, identity)
@@ -1406,7 +1364,6 @@ async function attachDesktopSession(
   if (!targets.ownerMemberId || !computer || !access) {
     return errorResult({ error: "unknown_computer", message: `No computer "${body.computerId}" can take remote sessions for your account. ${TARGETS_HINT}`, retryable: false })
   }
-  // Reaching a session that was started on the computer takes an app that can refuse one.
   if (!runnerAccessCapabilities(computer.capabilities).accessCapable || !computer.registered || computer.capabilities?.includes(REMOTE_SESSION_CONTROL_RUNNER_CAPABILITY) !== true) {
     return errorResult({ target: "desktop", ...identity, error: "desktop_update_required", message: ATTACH_UPDATE_REQUIRED_MESSAGE, retryable: false })
   }
@@ -1436,11 +1393,12 @@ async function attachDesktopSession(
     targetComputerId: computer.computerId,
     targetWorkspaceId: body.workspaceId,
     targetSessionId: body.sessionId,
+    ...((body.originSessionId ?? input.originSessionId) ? { parentSessionId: body.originSessionId ?? input.originSessionId ?? undefined } : {}),
+    ...((body.originWorkspaceId ?? input.originWorkspaceId) ? { parentWorkspaceId: body.originWorkspaceId ?? input.originWorkspaceId ?? undefined } : {}),
   })
   return jsonResult({ target: "desktop", state: "queued", commandId: command.id, ...identity, expiresAt: sessionTimestampIso(command.expiresAt) })
 }
 
-/** The member's computers that take nothing from other devices right now, each with why, most recently seen first. */
 function computersOff(computers: readonly RemoteSessionDesktopRecord[], policy: RemoteSessionAccessPolicy): Map<string, string> {
   const off = new Map<string, string>()
   for (const computer of computers) {
@@ -1450,7 +1408,6 @@ function computersOff(computers: readonly RemoteSessionDesktopRecord[], policy: 
   return off
 }
 
-/** `GET /v1/sessions`: the caller's own sessions across their computers. */
 export async function listMemberRemoteSessions(
   scope: CallerScope,
   deps: RemoteSessionExecuteDeps = DEFAULT_REMOTE_SESSION_DEPS,
@@ -1469,10 +1426,6 @@ function reportedSessionStatus(session: RunnerReportedSession): "running" | "idl
   return session.working ? "running" : "idle"
 }
 
-/**
- * `remote-session:list`: the sessions the caller reaches through a delivered
- * command, then the ones their computers report that they could attach to.
- */
 async function listCallerSessions(
   input: RemoteSessionExecuteInput,
   body: z.infer<typeof listBodySchema>,
@@ -1489,16 +1442,13 @@ async function listCallerSessions(
     }),
     sessionAccessPolicy(deps, scope),
   ])
-  // Nothing on anyone's computer is reached while the organization has it off.
   if (remoteAccessOffReason(policy, null)) return jsonResult({ target: body.target, sessions: [] })
-  // What each computer reported is read only where sessions started on them can be reached at all.
   const computers = (await (deps.desktopTargets ?? defaultDesktopTargets)({ ...scope, sessions: policy.ceiling === "all" })).computers
   const covered = new Set<string>()
   const reachable = delivered.flatMap((session) => {
     const runner = { organizationId: input.organizationId, ownerMemberId: session.ownerMemberId, runnerId: session.runnerId }
     const computer = commandComputer({ ...runner, claimedByRunnerId: session.runnerId, targetComputerId: null }, computers)
     const access = computer ? sessionAccessOf(computer, policy).effectiveAccess : null
-    // A computer that is off shares nothing; its sessions are listed again once it is allowed.
     if (access === "off") return []
     if (session.kind === "attach" && access !== "all") return []
     if (computer) covered.add(coveredSessionKey(computer, session.workspaceId, session.sessionId))
@@ -1507,7 +1457,6 @@ async function listCallerSessions(
       workspaceId: session.workspaceId,
       commandId: session.commandId,
       title: session.title,
-      // Null until the desktop first reports progress (older desktops never do).
       status: session.status,
       updatedAt: session.updatedAt,
       origin: session.kind === "attach" ? "local" : "remote",
@@ -1534,12 +1483,87 @@ async function listCallerSessions(
   })
 }
 
-/** `send` only continues an existing session; a send with no sessionId was meant to start a task. */
 function newTaskSentToExistingSessionHint(action: RemoteSessionAction, body: unknown): { hint?: string } {
   if (action !== "send") return {}
   const normalized = normalizeToolBody(body)
   if (normalized && typeof normalized === "object" && "sessionId" in normalized && normalized.sessionId) return {}
   return { hint: "remote-session:send only continues an existing session. To start a new task, call remote-session:create with the computerId from remote-session:targets and the task as prompt." }
+}
+
+const cloudChatPromptReceiptSchema = z.union([
+  z.object({ alreadyPresent: z.literal(true) }),
+  z.object({ data: z.object({ id: cloudRunSchema.shape.messageId, sessionID: cloudChatSessionIdSchema.optional() }) }),
+])
+const cloudChatConflictSchema = z.object({ error: z.string().max(100) })
+const cloudChatConflictMessages = new Map([
+  ["no_models_available", "No models are available to you for Cloud chats. Ask an admin for model access."],
+  ["binding_changed", "The Computer selection changed. Refresh and try again."],
+  ["cloud_run_queue_full", "The Cloud chat queue is full. Wait for a turn to finish or remove a queued message."],
+  ["cloud_steer_rejected", "Cloud chat could not steer this turn. Your message was not sent."],
+  ["cloud_run_busy", "Wait for the current turn to finish before sending another message."],
+  ["cloud_run_message_conflict", "This message ID belongs to a different Cloud run request."],
+  ["cloud_run_outcome_unknown", "Cloud chat did not confirm this turn. It may have started and will not be sent again."],
+  ["model_not_available", "That model is not available for Cloud chats."],
+])
+
+async function sendCloudChatTurn(input: RemoteSessionExecuteInput, body: unknown, deps: RemoteSessionExecuteDeps) {
+  const parsed = cloudChatSendBodySchema.safeParse(body)
+  if (!parsed.success) {
+    return errorResult({ error: "invalid_capability_arguments", message: "Cloud chat sends require a valid sessionId, messageId, prompt and composer options.", retryable: false })
+  }
+  const { organizationId, userId, signal } = input
+  if (!(await deps.getOpenWorkWebAccess(organizationId, { userId })).hasAccess) {
+    return errorResult({ error: OPENWORK_WEB_ACCESS_REQUIRED_CODE, message: OPENWORK_WEB_ACCESS_REQUIRED_MESSAGE, retryable: false })
+  }
+  const { sessionId, messageId } = parsed.data
+  const identity = { target: "cloud", sessionId, messageId }
+  if (!deps.sendCloudChatTurn) {
+    return errorResult({ ...identity, error: "cloud_not_available", message: "Cloud chats are not configured on this deployment.", retryable: false })
+  }
+  const response = await deps.sendCloudChatTurn({ organizationId, userId, signal }, parsed.data)
+  if (response.status === 404) {
+    await response.body?.cancel()
+    return errorResult({ ...identity, error: "unknown_session", message: "Cloud chat not found.", retryable: false })
+  }
+  if (response.status === 409) {
+    const conflict = cloudChatConflictSchema.safeParse(await response.json().catch(() => null))
+    const code = conflict.data?.error ?? "cloud_chat_conflict"
+    const message = cloudChatConflictMessages.get(code)
+    return errorResult({
+      ...identity,
+      error: message ? code : "cloud_chat_conflict",
+      message: message ?? "The Cloud chat could not accept this turn.",
+      retryable: false,
+    })
+  }
+  if (response.status === 503) {
+    const code = cloudChatConflictSchema.safeParse(await response.json().catch(() => null)).data?.error
+    if (code === "cloud_catalog_unavailable" || code === "cloud_model_not_configured") {
+      const retryable = code === "cloud_catalog_unavailable"
+      const message = retryable ? "Couldn’t load the Cloud chat models. Try again." : "Cloud chats have no model configured on this deployment."
+      return errorResult({ ...identity, error: code, message, retryable })
+    }
+  } else if (!response.ok) await response.body?.cancel()
+  if (response.status === 400 || response.status === 413) {
+    return errorResult({ ...identity, error: "invalid_capability_arguments", message: "The Cloud chat could not accept this prompt.", retryable: false })
+  }
+  if (response.ok) {
+    const rawReceipt: unknown = await response.json().catch(() => null)
+    if (response.status === 202) {
+      const delivery = cloudChatDeliveryReceiptSchema.safeParse(rawReceipt)
+      if (delivery.success && delivery.data.messageId === messageId && parsed.data.delivery === ("queued" in delivery.data ? "queue" : "steer")) {
+        return jsonResult(delivery.data)
+      }
+    }
+    const receipt = cloudChatPromptReceiptSchema.safeParse(rawReceipt)
+    if (receipt.success && "alreadyPresent" in receipt.data) {
+      return jsonResult({ ...identity, state: "accepted", alreadyPresent: true })
+    }
+    if (receipt.success && "data" in receipt.data && receipt.data.data.id === messageId && (receipt.data.data.sessionID ?? sessionId) === sessionId) {
+      return jsonResult({ ...identity, state: "accepted", alreadyPresent: false, note: "The prompt was accepted asynchronously. Poll remote-session:read for the reply." })
+    }
+  }
+  return errorResult({ ...identity, error: "cloud_chat_unavailable", message: "Couldn’t confirm whether the Cloud chat accepted this turn. Retry with the same message ID.", retryable: true })
 }
 
 async function executeRemoteSession(
@@ -1554,7 +1578,9 @@ async function executeRemoteSession(
     })
   }
 
-  const parsedBody = BODY_SCHEMAS[input.action].safeParse(normalizeToolBody(input.body) ?? {})
+  const normalizedBody = normalizeToolBody(input.body) ?? {}
+  if (input.cloudOnly && input.action === "send") return sendCloudChatTurn(input, normalizedBody, deps)
+  const parsedBody = BODY_SCHEMAS[input.action].safeParse(normalizedBody)
   if (!parsedBody.success) {
     return errorResult({
       error: "invalid_capability_arguments",
@@ -1586,7 +1612,6 @@ async function executeRemoteSession(
         createdByUserId: input.userId,
       })
       if (!request) return errorResult({ error: "unknown_request", retryable: false })
-      // A result from an attached session is handed over only while that session may still be reached.
       const command = await deps.commandStore.get({ commandId: request.commandId, organizationId: input.organizationId, createdByUserId: input.userId })
       const refusal = command ? await commandRefusal(deps, input, command) : null
       return refusal ?? desktopRequestResult(request, { attached: command?.kind === "attach" })
@@ -1604,7 +1629,6 @@ async function executeRemoteSession(
         commandId: command.id,
         target: "desktop",
         state: command.status,
-        // The computer that took the command, or the one it waits for.
         computerId: command.claimedByRunnerId
           ? automationRunnerRowId({
             organizationId: command.organizationId,
@@ -1638,13 +1662,9 @@ async function executeRemoteSession(
     }))
   }
 
-  // Registered clients are an OpenWork offload surface, not an entitlement to
-  // a Cloud worker. Keep Cloud and legacy desktop access rules unchanged.
   const registeredCreate = input.action === "create" && createBodySchema.parse(parsedBody.data).target === "registered"
-  // Resolve ownership and runner presence once for this call, including a miss.
-  // Registered clients bypass Web access; legacy desktops still check it first.
   let desktop: { session: RemoteSessionDesktopSession; runner: Awaited<ReturnType<RemoteSessionExecuteDeps["desktopRunner"]>> } | null = null
-  if (input.action === "read" || input.action === "send" || input.action === "stop" || input.action === "answer") {
+  if (!input.cloudOnly && (input.action === "read" || input.action === "send" || input.action === "stop" || input.action === "answer")) {
     const session = await findDesktopSession(input, parsedBody.data, deps)
     if (session) {
       const runner = await deps.desktopRunner({ organizationId: input.organizationId, ownerMemberId: session.ownerMemberId, runnerId: session.runnerId })
@@ -1652,7 +1672,6 @@ async function executeRemoteSession(
       if (runner.disconnected) return computerDisconnectedResult(identity)
       const refusal = await desktopSessionRefusal(deps, callerScope(input), runner, session.kind, identity)
       if (refusal) return refusal
-      // Access is fine but this attach was let go of: nothing is sent through it.
       if (session.kind === "attach" && session.detached) return sessionDisconnected(identity)
       desktop = { session, runner }
       if (runner.registered) {
@@ -1677,8 +1696,6 @@ async function executeRemoteSession(
       const targets = await (deps.desktopTargets ?? defaultDesktopTargets)({ organizationId: input.organizationId, userId: input.userId })
       const disconnected = body.computerId === undefined ? null : await disconnectedTargetRefusal(deps, input, targets, body.computerId)
       if (disconnected) return disconnected
-      // Registered admission has separate access rules. Never let that alias
-      // select a legacy desktop that still requires Web access.
       const computers = body.target === "registered"
         ? targets.computers.filter((computer) => computer.registered === true)
         : targets.computers
@@ -1691,7 +1708,6 @@ async function executeRemoteSession(
           message: "No desktop is connected for your account. Open the OpenWork desktop app and try again.",
         })
       }
-      // A computer that takes nothing is refused when it is named, and never chosen when none is.
       const off = computersOff(computers, policy)
       const named = body.computerId === undefined ? undefined : off.get(body.computerId)
       if (named) return remoteAccessOff(named, { computerId: body.computerId })
@@ -1707,7 +1723,6 @@ async function executeRemoteSession(
         : body
       const resolved = resolveDesktopTarget(selection, candidates, Date.now())
       if (!resolved.ok) {
-        // The workspace is only on a computer that takes nothing.
         const holder = resolved.error === "unknown_workspace"
           ? computers.find((computer) => off.has(computer.computerId) && computer.inventory?.workspaces.some((workspace) => workspace.workspaceId === body.workspaceId))
           : undefined
@@ -1730,9 +1745,9 @@ async function executeRemoteSession(
           : createDenTypeId("remoteSessionCommand"),
         targetComputerId: resolved.computerId,
         ...(resolved.workspaceId === null ? {} : { targetWorkspaceId: resolved.workspaceId }),
+        ...((body.originSessionId ?? input.originSessionId) ? { parentSessionId: body.originSessionId ?? input.originSessionId ?? undefined } : {}),
+        ...((body.originWorkspaceId ?? input.originWorkspaceId) ? { parentWorkspaceId: body.originWorkspaceId ?? input.originWorkspaceId ?? undefined } : {}),
       })
-      // A Slack run that picked a computer hands off the same way as one that didn't: the result is posted to
-      // its thread, so the run can end instead of waiting for the desktop.
       const postsToThread = await linkToOriginatingRun(deps, input, command.id, body.prompt !== undefined)
       return jsonResult({
         target: body.target,
@@ -1757,8 +1772,6 @@ async function executeRemoteSession(
       const presence = env.automations.runtimeEnabled
         ? await deps.desktopPresence({ organizationId: input.organizationId, userId: input.userId })
         : { connected: false, ownerMemberId: null }
-      // Any of the member's desktops may take an unaddressed task. While some of them take nothing,
-      // the task is addressed to one that does, so it cannot land on the others.
       const taker = off.size > 0
         ? targets.computers.find((computer) => !off.has(computer.computerId) && computerOnline(computer, Date.now()))
         : undefined
@@ -1782,6 +1795,8 @@ async function executeRemoteSession(
           ? `remote_${createHash("sha256").update(`${input.organizationId}\0${input.userId}\0${body.idempotencyKey}`).digest("hex")}`
           : createDenTypeId("remoteSessionCommand"),
         ...(taker ? { targetComputerId: taker.computerId } : {}),
+        ...((body.originSessionId ?? input.originSessionId) ? { parentSessionId: body.originSessionId ?? input.originSessionId ?? undefined } : {}),
+        ...((body.originWorkspaceId ?? input.originWorkspaceId) ? { parentWorkspaceId: body.originWorkspaceId ?? input.originWorkspaceId ?? undefined } : {}),
       })
       const postsToThread = await linkToOriginatingRun(deps, input, command.id, body.prompt !== undefined)
       return jsonResult({
@@ -1872,7 +1887,7 @@ async function executeRemoteSession(
   }
 
   if (input.action === "answer") {
-    const { sessionId, workspaceId: _workspaceId, ...answer } = answerBodySchema.parse(parsedBody.data)
+    const { sessionId, workspaceId: _workspaceId, originSessionId: _originSessionId, originWorkspaceId: _originWorkspaceId, ...answer } = answerBodySchema.parse(parsedBody.data)
     if (!client.answerThread) return errorResult({ error: "answer_unsupported", retryable: false })
     try {
       await client.answerThread(sessionId, remoteSessionAnswerInputSchema.parse(answer))
@@ -1889,37 +1904,83 @@ async function executeRemoteSession(
   const body = readBodySchema.parse(parsedBody.data)
   if (!body.sessionId) throw new Error("remote_session_read_body_invariant")
   try {
-    const snapshot = await client.getThreadSnapshot(body.sessionId)
+    const limit = body.limit ?? READ_DEFAULT_MESSAGE_LIMIT
+    const snapshot = input.cloudOnly && !body.messageId
+      ? await client.getThreadSnapshot(body.sessionId, { limit: Math.min(200, 2 * (limit + 1)), signal: input.signal })
+      : await client.getThreadSnapshot(body.sessionId)
     const currentMessages = body.messageId
       ? snapshot.messages.filter(message => message.id === body.messageId || message.parentId === body.messageId)
       : snapshot.messages
     const transcript = toTranscript({ ...snapshot, messages: currentMessages })
-    const limit = body.limit ?? READ_DEFAULT_MESSAGE_LIMIT
-    // Only a running session can wait on anyone; an unreadable list leaves pending out.
     const waiting = isRunning(snapshot.status)
-    // Every open request where the worker lists them, so any can be answered by its requestId; null where it lists one.
     const pendingItems = !client.getThreadPendingItems
       ? null
       : waiting ? await client.getThreadPendingItems(body.sessionId).catch(() => undefined) : []
     const pending = pendingItems === null
       ? waiting && client.getThreadPending ? await client.getThreadPending(body.sessionId).catch(() => undefined) : null
       : pendingItems && (pendingItems[0] ?? null)
+    const cloudMessages = boundCloudPage(transcript.messages.slice(-limit).map((message) => ({
+      id: message.id,
+      role: message.role,
+      createdAt: message.createdAt,
+      completedAt: message.completedAt,
+      text: message.text.slice(0, READ_MESSAGE_TEXT_LIMIT),
+      toolCalls: message.toolCalls.map((tool) => ({ id: tool.partId, name: tool.name, status: tool.status })),
+      parts: cloudTranscriptParts(message, READ_MESSAGE_TEXT_LIMIT),
+      ...(input.cloudOnly && message.role === "user" && message.files?.length
+        ? { files: message.files.map(({ name, mime, path }): CloudChatFileInfo => path === undefined ? { name, mime } : { name, mime, path }) }
+        : {}),
+    })))
+    const cloudStatus = snapshot.status.type === "idle" ? "idle" : pending ? "waiting" : "running"
+    if (!body.messageId && !input.cloudOnly) {
+      await saveRemoteSessionTail({
+        organizationId: input.organizationId,
+        createdByUserId: input.userId,
+        threadKey: `cloud:${body.sessionId}`,
+        page: {
+          title: transcript.title,
+          status: cloudStatus,
+          waitingFor: pending ? pending.kind : null,
+          lastError: transcript.terminalError
+            ? { code: transcript.terminalError.name || "session_error", message: transcript.terminalError.message || "The task stopped with an error." }
+            : null,
+          messageCount: transcript.messages.length,
+          from: "end",
+          messages: cloudMessages.map((msg) => ({
+            id: msg.id,
+            role: msg.role === "user" ? "user" : "assistant",
+            createdAt: msg.createdAt,
+            completedAt: msg.completedAt,
+            text: msg.text,
+            truncated: false,
+            toolCalls: msg.toolCalls.map((tool) => ({
+              id: tool.id,
+              name: tool.name,
+              status: tool.status,
+              title: null,
+              input: null,
+              output: null,
+              error: null,
+              truncated: false,
+              startedAt: null,
+              endedAt: null,
+            })),
+            error: null,
+            parts: msg.parts,
+          })),
+          nextCursor: null,
+          ...(pending === undefined ? {} : { pending }),
+          ...(pendingItems ? { pendingItems } : {}),
+        },
+      }).catch(() => undefined)
+    }
     return jsonResult({
       target: "cloud",
       sessionId: body.sessionId,
       title: transcript.title,
       status: snapshot.status.type,
-      messageCount: transcript.messages.length,
-      messages: boundCloudPage(transcript.messages.slice(-limit).map((message) => ({
-        id: message.id,
-        role: message.role,
-        createdAt: message.createdAt,
-        completedAt: message.completedAt,
-        text: message.text.slice(0, READ_MESSAGE_TEXT_LIMIT),
-        toolCalls: message.toolCalls.map((tool) => ({ id: tool.partId, name: tool.name, status: tool.status })),
-        // The same ordered steps a desktop runner sends, so readers render one shape.
-        parts: cloudTranscriptParts(message, READ_MESSAGE_TEXT_LIMIT),
-      }))),
+      ...(input.cloudOnly ? { hasEarlier: transcript.messages.length > cloudMessages.length } : { messageCount: transcript.messages.length }),
+      messages: cloudMessages,
       finalAssistantText: body.messageId
         ? transcript.messages.filter(message => message.role === "assistant" && message.text).map(message => message.text).join("\n\n").slice(0, 100_000)
         : transcript.finalAssistantText.slice(0, FINAL_TEXT_LIMIT),
@@ -1944,4 +2005,74 @@ export async function executeRemoteSessionCapability(
     }
     throw error
   }
+}
+
+export async function listBoundRemoteSessions(
+  input: { organizationId: DenTypeId<"organization">; userId: string; parentSessionId?: string; limit?: number },
+  deps: RemoteSessionExecuteDeps = DEFAULT_REMOTE_SESSION_DEPS,
+): Promise<BoundRemoteSession[]> {
+  const now = Date.now()
+  const limit = Math.min(100, Math.max(1, input.limit ?? 40))
+  const listBound = deps.commandStore.listBoundForCreator
+  const commands = listBound
+    ? await listBound({
+        organizationId: input.organizationId,
+        createdByUserId: input.userId,
+        ...(input.parentSessionId ? { parentSessionId: input.parentSessionId } : {}),
+        now,
+        limit,
+      })
+    : await deps.commandStore.listForCreator({
+        organizationId: input.organizationId,
+        createdByUserId: input.userId,
+        now,
+        limit,
+      })
+  if (commands.length === 0) return []
+  const [targets, tailUpdatedByKey, latestSendByCommandId] = await Promise.all([
+    deps.desktopTargets
+      ? deps.desktopTargets({ organizationId: input.organizationId, userId: input.userId }).catch(() => ({ ownerMemberId: null, computers: [] }))
+      : Promise.resolve({ ownerMemberId: null, computers: [] }),
+    listRemoteSessionTailUpdatedAt({
+      organizationId: input.organizationId,
+      createdByUserId: input.userId,
+      threadKeys: commands.map((command) => `command:${command.id}`),
+      now,
+    }).catch(() => new Map<string, number>()),
+    deps.requestStore.listLatestSendCreatedAt
+      ? deps.requestStore.listLatestSendCreatedAt({
+          organizationId: input.organizationId,
+          createdByUserId: input.userId,
+          commandIds: commands.map((command) => command.id),
+        }).catch(() => new Map<string, number>())
+      : Promise.resolve(new Map<string, number>()),
+  ])
+  const labels = new Map(targets.computers.map((computer) => [computer.computerId, computerLabel(computer)]))
+  return commands.map((command) => {
+    const projection = commandProjection(command)
+    const threadKey = `command:${command.id}`
+    const version = projectionVersion(projection)
+    const rawPrompt = command.prompt?.trim() ?? null
+    const latestSendAt = latestSendByCommandId.get(command.id) ?? null
+    const activeSince = latestSendAt !== null ? Math.max(command.createdAt, latestSendAt) : command.createdAt
+    return {
+      threadKey,
+      commandId: command.id,
+      parentSessionId: command.parentSessionId,
+      parentWorkspaceId: command.parentWorkspaceId,
+      title: command.title,
+      prompt: rawPrompt ? (rawPrompt.length > 1000 ? `${rawPrompt.slice(0, 999)}…` : rawPrompt) : null,
+      target: "desktop",
+      status: {
+        ref: command.id,
+        changed: true,
+        version,
+        ...projection,
+        computerLabel: projection.computerId ? labels.get(projection.computerId) ?? null : null,
+      },
+      activeSince,
+      updatedAt: command.updatedAt,
+      tailUpdatedAt: tailUpdatedByKey.get(threadKey) ?? null,
+    }
+  })
 }

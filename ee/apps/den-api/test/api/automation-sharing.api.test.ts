@@ -43,14 +43,6 @@ test("sharing definitions isolates owners, audiences, copies and lifecycle clean
   const created = status(await create("POST", "/v1/automations", definition), 201)
   const source = automationDetailSchema.parse(created.body)
   const id = source.automation.id
-  for (const response of [
-    await create("GET", `/v1/automations/${id}/sharing`),
-    await create("PUT", `/v1/automations/${id}/sharing`, {}),
-    await receive("GET", "/v1/shared-automations"),
-    await receive("POST", `/v1/shared-automations/${id}/copy`, {}),
-  ]) error(response, 404, "feature_disabled")
-  status(await den.setFeature(orgId, "automationSharing", true), 200)
-
   const shared = status(await create("PUT", `/v1/automations/${id}/sharing`, { memberIds: [creator.memberId, recipient.memberId, recipient.memberId] }), 200)
   assert.deepEqual(shared.body, { orgWide: false, memberIds: [recipient.memberId], teamIds: [] })
   assert.deepEqual(status(await create("GET", `/v1/automations/${id}/sharing`), 200).body, shared.body)
@@ -59,7 +51,7 @@ test("sharing definitions isolates owners, audiences, copies and lifecycle clean
   assert.ok(item)
   assert.equal(item.id, id)
   assert.equal(item.sharedBy.memberId, creator.memberId)
-  assert.ok(item.sharedAt > 0)
+  assert.ok(Date.parse(item.sharedAt) > 0)
   assert.deepEqual(Object.keys(list(field(listed.body, "items"))[0] ?? {}).sort(), ["id", "name", "sharedBy", "sharedAt", "schedule", "executionTarget", "action"].sort())
   assert.deepEqual(field(status(await other("GET", "/v1/shared-automations"), 200).body, "items"), [])
   assert.deepEqual(field(status(await create("GET", "/v1/shared-automations"), 200).body, "items"), [])
@@ -82,10 +74,6 @@ test("sharing definitions isolates owners, audiences, copies and lifecycle clean
   status(await create("PUT", `/v1/automations/${id}/sharing`, { memberIds: [recipient.memberId] }), 200)
   const unchangedShare = sharedAutomationListSchema.parse(status(await receive("GET", "/v1/shared-automations"), 200).body).items[0]
   assert.equal(unchangedShare?.sharedAt, firstSharedAt, "unchanged grants retain their original sharing time")
-  status(await den.setFeature(orgId, "automationSharing", false), 200)
-  error(await receive("GET", "/v1/shared-automations"), 404, "feature_disabled")
-  status(await den.setFeature(orgId, "automationSharing", true), 200)
-  assert.equal(sharedAutomationListSchema.parse(status(await receive("GET", "/v1/shared-automations"), 200).body).items[0]?.sharedAt, firstSharedAt)
   error(await receive("POST", `/v1/shared-automations/${id}/copy`, { model: { ...model, modelId: "missing-model" } }), 409, "model_access_lost")
 
   for (const audience of [{ memberIds: [foreign.owner.memberId] }, { memberIds: ["invalid"] }, { teamIds: ["invalid"] }]) {
@@ -112,6 +100,20 @@ test("sharing definitions isolates owners, audiences, copies and lifecycle clean
     assert.equal(list(field(status(await caller("GET", "/v1/shared-automations"), 200).body, "items")).some((row) => row.id === adminId), true)
   }
   assert.deepEqual(field(status(await admin("GET", "/v1/shared-automations"), 200).body, "items"), [])
+  status(await create("PUT", `/v1/automations/${id}/sharing`, { memberIds: [recipient.memberId] }), 200)
+  const everyShare = sharedAutomationListSchema.parse(status(await receive("GET", "/v1/shared-automations"), 200).body)
+  assert.equal(everyShare.nextCursor, null)
+  assert.deepEqual(new Set(everyShare.items.map((row) => row.id)), new Set([id, adminId]))
+  const firstPage = sharedAutomationListSchema.parse(status(await receive("GET", "/v1/shared-automations?limit=1"), 200).body)
+  assert.deepEqual(firstPage.items.map((row) => row.id), [everyShare.items[0]?.id])
+  assert.ok(firstPage.nextCursor)
+  const lastPage = sharedAutomationListSchema.parse(status(await receive("GET", `/v1/shared-automations?limit=1&cursor=${firstPage.nextCursor}`), 200).body)
+  assert.deepEqual(lastPage.items.map((row) => row.id), [everyShare.items[1]?.id])
+  assert.equal(lastPage.nextCursor, null)
+  error(await receive("GET", "/v1/shared-automations?cursor=not-a-cursor"), 400, "invalid_request")
+  const foreignIdCursor = Buffer.from(JSON.stringify({ at: 1, id: "not-an-automation" })).toString("base64url")
+  assert.deepEqual(status(await receive("GET", `/v1/shared-automations?cursor=${foreignIdCursor}`), 200).body, { items: [], nextCursor: null })
+  status(await create("PUT", `/v1/automations/${id}/sharing`, {}), 200)
   status(await admin("DELETE", `/v1/automations/${adminId}`), 200)
   assert.deepEqual(field(status(await receive("GET", "/v1/shared-automations"), 200).body, "items"), [])
   error(await admin("PUT", `/v1/automations/${adminId}/sharing`, {}), 404, "automation_not_found")
@@ -121,7 +123,6 @@ test("sharing definitions isolates owners, audiences, copies and lifecycle clean
   assert.deepEqual(field(status(await create("GET", `/v1/automations/${id}/sharing`), 200).body, "memberIds"), [recipient.memberId])
   status(await admin("DELETE", `/v1/members/${creator.memberId}`), 204)
   assert.deepEqual(field(status(await receive("GET", "/v1/shared-automations"), 200).body, "items"), [])
-  status(await den.setFeature(orgId, "automationSharing", false), 200)
   assert.equal(field(status(await receive("GET", `/v1/automations/${copied.automation.id}`), 200).body, "automation", "state"), "inactive")
   assert.equal(field(status(await receive("POST", `/v1/automations/${copied.automation.id}/activate`, {}), 200).body, "automation", "state"), "active")
   status(await receive("POST", `/v1/automations/${copied.automation.id}/deactivate`, {}), 200)

@@ -1,3 +1,5 @@
+import Link from "next/link";
+
 import { HeroDownloadButton } from "./hero-download-button";
 import { LandingFaq } from "./landing-faq";
 import { LandingHeroPrompt } from "./landing-hero-prompt";
@@ -45,8 +47,11 @@ export function MigrationGuidePage({ stars }: Props) {
                 <span className="block">in one prompt.</span>
               </h1>
               <p className="mt-6 max-w-xl text-[17px] leading-[1.6] text-[var(--lp-body)] lg:text-lg">
-                Bring your Cowork plugins and Claude skills to OpenWork, the
-                open-source Claude Cowork alternative. Your agent moves them and
+                Bring your Cowork plugins and Claude skills to{" "}
+                <Link href="/" className="underline decoration-[var(--lp-border)] underline-offset-4 hover:decoration-current">
+                  OpenWork, the open-source Claude Cowork alternative
+                </Link>
+                . Your agent moves them and
                 tells you what is left.
               </p>
               <div className="mt-8 flex flex-wrap items-center gap-3">

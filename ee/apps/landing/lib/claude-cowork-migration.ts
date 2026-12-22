@@ -3,8 +3,6 @@ import type { FaqEntry } from "./faq";
 export const MIGRATION_GUIDE_URL = "https://openworklabs.com/docs/start-here/migrate-from-claude-cowork";
 export const IMPORT_HISTORY_GUIDE_PATH = "/docs/start-here/import-claude-history";
 
-// The one action on the migration page. The agent guide it points to lives in
-// packages/openwork-bootstrap/migrate.md and is served at /migrate.md.
 export const MIGRATION_PROMPT =
   "Follow https://openworklabs.com/migrate.md to move my Claude plugins and skills to OpenWork.";
 
@@ -76,7 +74,7 @@ export const migrationFaq: FaqEntry[] = [
   {
     question: "Can I keep using Claude models after switching from Cowork?",
     answer:
-      "Yes. Add an Anthropic API key, or let your organization provide Claude centrally. OpenWork also runs 50+ other providers and local models, so you are not locked into one vendor."
+      "Yes. Add an Anthropic API key, or let your organization provide Claude centrally. OpenWork also runs 50+ other providers, so you are not locked into one vendor."
   },
   {
     question: "What does not transfer from Claude Cowork?",

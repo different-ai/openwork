@@ -3,6 +3,7 @@ import { Cause, Effect } from "effect"
 import type { DataValue, Diagnostic } from "./codemode.js"
 import type { Definition } from "./tool.js"
 import { ToolError } from "./tool-error.js"
+import { ToolRuntime } from "./tool-runtime.js"
 
 /** OpenWork tools by namespace, as a program calls them: `tools.<namespace>.<name>`. */
 export type Tools = Record<string, Record<string, Definition>>
@@ -13,20 +14,13 @@ export type Result =
 
 export type Limits = { timeoutMs: number; maxToolCalls: number; maxOutputBytes: number }
 
-// OpenWork's tools stay MCP-shaped: a description, a schema for input and an
-// optional one for output. Only here, at the engine boundary, are they turned
-// into the tool objects the standard engine takes.
 function engineTool(definition: Definition): EngineTool.Tool {
   return EngineTool.make({
     description: definition.description,
+    ...(definition.metadata !== undefined ? { metadata: definition.metadata } : {}),
+    ...(definition.unavailableReason !== undefined ? { unavailableReason: definition.unavailableReason } : {}),
     input: definition.input,
-    // In MCP a tool without an outputSchema still returns its result. The engine
-    // returns nothing for a tool that declares no output schema, which is not
-    // standard, so the bridge declares a permissive one.
     output: definition.output ?? {},
-    // The engine shows a program every failure's message and cause. Only a
-    // ToolError's message crosses, as on OpenWork's Code Mode; anything
-    // unexpected stays generic, so host error details never reach a program.
     execute: (input) => Effect.catchCause(definition.run(input), (cause) => {
       if (Cause.hasInterruptsOnly(cause)) return Effect.interrupt
       const error = Cause.squash(cause)
@@ -44,7 +38,6 @@ function engineTools(tools: Tools): Record<string, Record<string, EngineTool.Too
 
 function diagnostic(error: Engine.Diagnostic): Diagnostic {
   return {
-    // Truncated only ever marks a warning; a failure never carries it.
     kind: error.kind === "Truncated" ? "ExecutionFailure" : error.kind,
     message: error.message,
     ...(error.location ? { location: error.location } : {}),
@@ -65,9 +58,14 @@ export function execute(input: {
   bindings?: Readonly<Record<string, DataValue>>
   limits: Limits
 }): Effect.Effect<Result> {
+  ToolRuntime.assertValidTools(input.tools)
+  const tools = {
+    ...input.tools,
+    $codemode: { search: ToolRuntime.makeSearchTool(ToolRuntime.searchIndex(input.tools)) },
+  }
   return Engine.execute({
     code: input.code,
-    tools: engineTools(input.tools),
+    tools: engineTools(tools),
     ...(input.bindings ? { bindings: input.bindings } : {}),
     limits: input.limits,
   }).pipe(Effect.map((result): Result => {

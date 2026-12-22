@@ -1,5 +1,6 @@
 /** @jsxImportSource react */
 
+import { UnassignedDraftContext, useUnassignedDraftKey } from "../domains/session/chat/unassigned-draft";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Navigate, Route, Routes, useLocation, useNavigate } from "react-router";
 
@@ -19,14 +20,11 @@ import {
 } from "../../app/lib/den-session-events";
 import { evalRelaunchDesktopApp, readDesktopDistributionInfo } from "../../app/lib/desktop";
 import { outboundEgressAllowed } from "../../app/lib/enterprise-activation";
-import { isDesktopRuntime, isElectronRuntime } from "../../app/lib/runtime-env";
-import { DeviceReporter } from "../domains/devices/device-reporter";
-import { ComputerBridge } from "../domains/session/computer/computer-store";
+import { isDesktopRuntime } from "../../app/lib/runtime-env";
 import { Button } from "../../components/ui/button";
 import { t } from "../../i18n";
 import { useDenAuth } from "../domains/cloud/den-auth-provider";
 import { useMemberActivitySync } from "../domains/cloud/use-member-activity-sync";
-import { useDesktopConfig } from "../domains/cloud/desktop-config-provider";
 import {
   clearCloudInventoryCache,
   prefetchCloudInventory,
@@ -39,6 +37,7 @@ import { ChatDeepLinkListener } from "./chat-deep-link-listener";
 import { NewProvidersListener } from "./new-providers-listener";
 import { LowStorageNotifier } from "./low-storage-notifier";
 import { AutomationFailureNotifier } from "@/react-app/domains/automations/automation-failure-notifier";
+import { NotifyDesktopWatcher } from "./notify-desktop-watcher";
 import { useDesktopFontZoomBehavior } from "./font-zoom";
 import { LoadingOverlay } from "./loading-overlay";
 import { useVisualViewportInset } from "../../hooks/use-visual-viewport-inset";
@@ -57,9 +56,11 @@ import {
 } from "./control/control-provider";
 import { OpenworkContextPublisher } from "./openwork-context-publisher";
 import { SessionRoute } from "./session-route";
-import { DesktopUpdaterProvider } from "../domains/settings/state/desktop-updater-provider";
+import { DesktopUpdaterProvider, useDesktopUpdater } from "../domains/settings/state/desktop-updater-provider";
+import { OrganizationSurface, organizationRuntime } from "./organization-settings-route";
+import { organizationPath } from "../infra/organization-navigation";
 import { SettingsRoute } from "./settings-route";
-import { ShellConfigProvider } from "./shell-config";
+import { AppProviders, type AppRuntime } from "./providers";
 import { WelcomeRoute } from "./welcome-route";
 import { readOrgSelectionPending } from "../../app/lib/den-sign-in-intent";
 import { readSignInReturnTarget, resolvePostHandoffRoute, shouldHandleSignInReturnAttempt } from "../../app/lib/den-sign-in-return";
@@ -72,6 +73,7 @@ import {
 import { StartupScreen } from "./startup-screen";
 import { WebStartupScreen } from "./workspace-startup-status";
 import { isOpenworkGatewayRuntime } from "../../app/lib/gateway-runtime";
+import { CloudChatWeb, cloudChatWebLocation } from "./cloud-chat-web";
 
 
 type DenSigninGateProps = {
@@ -79,6 +81,7 @@ type DenSigninGateProps = {
 };
 
 const readDenBootstrapSnapshot = () => readDenBootstrapConfig();
+const readDenHasActiveOrg = () => Boolean(readDenSettings().activeOrgId?.trim());
 
 const subscribeToDenBootstrap = (onStoreChange: () => void) => {
   if (typeof window === "undefined") return () => {};
@@ -88,22 +91,9 @@ const subscribeToDenBootstrap = (onStoreChange: () => void) => {
   };
 };
 
-/**
- * Forced-signin gate ported from the Solid shell.
- *
- * When the desktop bootstrap config has `requireSignin: true` (always the case
- * for enterprise and cloud builds, and opt-in for public builds through
- * `desktop-bootstrap.json`), the UI is held at `/signin` until the user
- * authenticates with Den. This is a build property, not a desktop policy, so
- * it is independent of DESKTOP_POLICY_ENFORCEMENT_ENABLED.
- * When sign-in is NOT required, we
- * never let users land on `/signin` — redirect them to `/session` instead.
- *
- * While we're still checking the Den session AND sign-in is required, we
- * show startup progress without mounting transcript/settings behind the gate.
- */
 function DenSigninGate({ children }: DenSigninGateProps) {
   const denAuth = useDenAuth();
+  const draftKey = useUnassignedDraftKey(readDenSettings(), denAuth.user?.id);
   const location = useLocation();
   const navigate = useNavigate();
   const locationRef = useRef(location);
@@ -113,17 +103,13 @@ function DenSigninGate({ children }: DenSigninGateProps) {
     readDenBootstrapSnapshot,
     readDenBootstrapSnapshot,
   );
-  // Enterprise and cloud builds always persist requireSignin: true; the
-  // bootstrap file can only raise it (apps/desktop/electron/workspace-store.mjs).
+  const hasActiveOrg = useSyncExternalStore(subscribeToDenBootstrap, readDenHasActiveOrg, readDenHasActiveOrg);
   const requireSignin = bootstrap.requireSignin;
   const path = location.pathname.toLowerCase();
   const onSignin = path === "/signin" || path.startsWith("/signin/");
   const onOnboarding = path === "/onboarding" || path.startsWith("/onboarding/");
   const hasPreparedBootstrap = Boolean(bootstrap.prepared);
   const routeInput = {
-    // Wait for the first auth check so we don't bounce the user between
-    // `/session` and `/signin` every navigation while we figure out if
-    // their cached token is still valid.
     authChecking: denAuth.status === "checking",
     isSignedIn: denAuth.isSignedIn,
     requireSignin,
@@ -143,6 +129,7 @@ function DenSigninGate({ children }: DenSigninGateProps) {
       onSignin,
       onOnboarding,
       orgSelectionPending: denAuth.isSignedIn && readOrgSelectionPending().pending,
+      hasActiveOrg,
     });
     if (redirect === "signed-in-home") {
       navigate(
@@ -157,6 +144,7 @@ function DenSigninGate({ children }: DenSigninGateProps) {
   }, [
     denAuth.isSignedIn,
     denAuth.status,
+    hasActiveOrg,
     hasPreparedBootstrap,
     location,
     navigate,
@@ -165,8 +153,6 @@ function DenSigninGate({ children }: DenSigninGateProps) {
     requireSignin,
   ]);
 
-  // After a fresh sign-in, returning members go straight to chat. Give org
-  // restoration a brief chance to settle before treating the user as new.
   useEffect(() => {
     const handler = (event: WindowEventMap[typeof denSessionUpdatedEvent]) => {
       if (event.detail?.status === "error") {
@@ -184,17 +170,9 @@ function DenSigninGate({ children }: DenSigninGateProps) {
           || currentLocation.hash !== signInLocation.hash
         ) return;
         const target = readSignInReturnTarget();
-        // Onboarding can already have returned to the very same URL before
-        // this delayed check runs. Consuming the target is not a new sign-in
-        // without a target: never bounce that conversation to the session root.
         if (!shouldHandleSignInReturnAttempt(signInAttempt, target)) return;
         attempts++;
         const settings = readDenSettings();
-        // Desktop-initiated sign-in with the choice deliberately open: the org
-        // chooser decides (and returns to the recorded route when it
-        // finishes) — do not race it to /session. With an organization
-        // active, chat opens where sign-in started,
-        // otherwise on the session root.
         const route = resolvePostHandoffRoute({
           hasToken: Boolean(settings.authToken?.trim()),
           activeOrgId: settings.activeOrgId,
@@ -206,14 +184,11 @@ function DenSigninGate({ children }: DenSigninGateProps) {
             navigate(route.kind === "return" ? "/session" : route.path, { replace: true });
           }
         } else if (attempts < 10) {
-          // Session persistence should already be done, but retry briefly in
-          // case another consumer is still applying the handoff result.
           setTimeout(check, 500);
         } else if (settings.authToken?.trim()) {
           navigate(signedInRoute(settings.activeOrgId), { replace: true });
         }
       };
-      // First check after a short delay for the auth to settle
       setTimeout(check, 500);
     };
     window.addEventListener(denSessionUpdatedEvent, handler);
@@ -251,15 +226,11 @@ function DenSigninGate({ children }: DenSigninGateProps) {
           </div>
         </div>
       ) : null}
-      {children}
+      <UnassignedDraftContext.Provider value={draftKey}>{children}</UnassignedDraftContext.Provider>
     </>
   );
 }
 
-/**
- * Control actions for cloud auth. Placed inside OpenworkControlProvider so
- * the actions are available on every route (including /welcome and /signin).
- */
 function DenAuthControlActions() {
   const denAuth = useDenAuth();
   const deviceLoginEnabled = useDeploymentFeature("remoteDesktopDeviceLogin");
@@ -271,7 +242,6 @@ function DenAuthControlActions() {
     isConfiguredDestination: isConfiguredDenDeviceDestination,
   }), []);
   useEffect(() => {
-    // Stop a pending configured-server flow when its deployment switch goes off.
     if (deviceLoginEnabled.enabled === false) deviceLoginControl.status();
   }, [deviceLoginControl, deviceLoginEnabled]);
 
@@ -297,8 +267,6 @@ function DenAuthControlActions() {
       const result = await exchangeHandoffAndSignIn(grant.trim(), {
         baseUrl: targetBaseUrl,
         apiBaseUrl,
-        // Automation surface: commit the exchange-reported org directly; a
-        // UI chooser would strand a headless driver.
         desktopInitiated: false,
         fallbackErrorMessage: "No token returned",
       });
@@ -415,10 +383,6 @@ function DenAuthControlActions() {
   return null;
 }
 
-/**
- * Control action for eval automation: inject brand theme (logo, icon, accent color)
- * via the dev-only desktop config bridge. Placed inside OpenworkControlProvider.
- */
 function BrandThemeControlActions() {
   const applyAction = useMemo<OpenworkControlAction | null>(() => {
     if (!import.meta.env.DEV) return null;
@@ -483,31 +447,66 @@ function BrandThemeControlActions() {
 
 let appOpenedCaptured = false;
 
-/**
- * Analytics and the Cloud inventory prefetch mount above the activation gate.
- * An activation-required install holds them back until it is activated.
- * Desktop policy readiness is optional while enforcement is suspended.
- */
 function useOutboundEgressAllowed() {
   const bootstrap = useSyncExternalStore(
     subscribeToDenBootstrap,
     readDenBootstrapSnapshot,
     readDenBootstrapSnapshot,
   );
-  const desktopConfig = useDesktopConfig();
-  return outboundEgressAllowed(readDesktopDistributionInfo(), bootstrap, {
-    desktopConfigLoading: desktopConfig.loading,
-  });
+  return outboundEgressAllowed(readDesktopDistributionInfo(), bootstrap);
+}
+
+function DesktopSigninPage() {
+  const { updateEnv } = useDesktopUpdater();
+  const updateNotice = updateEnv?.pending ? t("settings.updates_policy_pending")
+    : updateEnv?.managed && updateEnv.policySource === "den" ? t("settings.updates_managed_by_it") : null;
+  return <ForcedSigninPage developerMode={false} updateNotice={updateNotice} />;
 }
 
 export function AppRoot() {
+  const location = useLocation();
+  const cloud = cloudChatWebLocation(location);
+  if (cloud && location.pathname !== cloud.pathname) return <Navigate to={cloud} replace />;
+  const runtime: AppRuntime = cloud || organizationRuntime(location, isDesktopRuntime()) ? "durable" : "workspace";
+  return <AppProviders runtime={runtime}><AppViewport runtime={runtime} /></AppProviders>;
+}
+
+function AppViewport({ runtime }: { runtime: AppRuntime }) {
   useDesktopFontZoomBehavior();
   useVisualViewportInset();
+  const location = useLocation();
+  if (runtime === "durable") return <AppControls>
+    {organizationPath(location.pathname)
+      ? <DenSigninGate><OpenWorkWebAccessGate><OrganizationSurface durable /></OpenWorkWebAccessGate></DenSigninGate>
+      : <OrganizationSurface durable><CloudChatWeb /></OrganizationSurface>}
+  </AppControls>;
+  return <WorkspaceAppRoot />;
+}
+
+function AppControls({ children, workspace = false }: { children: ReactNode; workspace?: boolean }) {
+  return (
+    <OpenworkControlProvider>
+      <OpenworkRouteControlActions />
+      {workspace ? <ChatDeepLinkListener /> : null}
+      {workspace ? <OpenworkContextPublisher /> : null}
+      <DenAuthControlActions />
+      {workspace ? <BrandThemeControlActions /> : null}
+      <EnterpriseActivationGate>{children}</EnterpriseActivationGate>
+    </OpenworkControlProvider>
+  );
+}
+
+function DesktopStartRoute() {
+  const location = useLocation();
+  const startup = isDesktopRuntime() && location.key === "default" && !location.search && !location.hash;
+  return <Navigate to="/session" replace state={startup ? { desktopStartup: true } : undefined} />;
+}
+
+function WorkspaceAppRoot() {
   const egressAllowed = useOutboundEgressAllowed();
   useMemberActivitySync(egressAllowed);
   useEngineRouting(egressAllowed);
 
-  // Module-level dedupe keeps StrictMode double-mounts from double-counting.
   useEffect(() => {
     if (!egressAllowed || appOpenedCaptured) return;
     appOpenedCaptured = true;
@@ -515,9 +514,6 @@ export function AppRoot() {
     captureAnalyticsEvent("app_opened", {});
   }, [egressAllowed]);
 
-  // Fetch what the organization shares with this member up front. Settings
-  // mounts cold every time the extensions panel opens, so without this the
-  // readiness groups wait on a Den round-trip the app could have done already.
   useEffect(() => {
     if (!egressAllowed) return;
     prefetchCloudInventory();
@@ -533,28 +529,18 @@ export function AppRoot() {
     <>
       <DevProfiler id="AppRoot">
         <DesktopUpdaterProvider>
-        <ShellConfigProvider>
         <AppMenuProvider>
-        <OpenworkControlProvider>
-          <OpenworkRouteControlActions />
-          <ChatDeepLinkListener />
-          <OpenworkContextPublisher />
-          <DenAuthControlActions />
-          <BrandThemeControlActions />
-          <EnterpriseActivationGate>
+          <AppControls workspace>
             <DenSigninGate>
               <OpenWorkWebAccessGate>
+                <OrganizationSurface>
                 <CloudWorkspaceStatusProvider>
-                  {/* Settings unmounts the chat; computer use stays connected on every route. */}
-                  {isElectronRuntime() ? <ComputerBridge /> : null}
-                  {/* This desktop keeps itself in its organization's devices list while that feature is on. */}
-                  {isElectronRuntime() ? <DeviceReporter /> : null}
                   <Routes>
               <Route
                 path="/signin"
                 element={
                   <DevProfiler id="SigninRoute">
-                    <ForcedSigninPage developerMode={false} />
+                    <DesktopSigninPage />
                   </DevProfiler>
                 }
               />
@@ -659,9 +645,7 @@ export function AppRoot() {
                   </DevProfiler>
                 }
               />
-              {/* Default + fallback: land on the session view. Users open
-                  settings deliberately via the sidebar or command palette. */}
-              <Route path="/" element={<Navigate to="/session" replace />} />
+              <Route path="/" element={<DesktopStartRoute />} />
               <Route path="*" element={<Navigate to="/session" replace />} />
                   </Routes>
                   <LoadingOverlay />
@@ -669,25 +653,16 @@ export function AppRoot() {
                   <EngineSwitchOverlay />
                   <MemberApiKeyDialog />
                 </CloudWorkspaceStatusProvider>
+                </OrganizationSurface>
               </OpenWorkWebAccessGate>
             </DenSigninGate>
-          </EnterpriseActivationGate>
-        </OpenworkControlProvider>
+          </AppControls>
         </AppMenuProvider>
-        </ShellConfigProvider>
         </DesktopUpdaterProvider>
       </DevProfiler>
-      {/*
-        DevProfilerOverlay sits OUTSIDE the AppRoot <Profiler> zone on
-        purpose. The overlay re-renders on every emit() to refresh its
-        table, and any commit inside a <Profiler> is recorded as a
-        commit on that zone. Mounting the overlay inside AppRoot would
-        inflate AppRoot's commit count by hundreds of overlay
-        self-renders for every real user-visible commit, masking the
-        true app-level signal.
-      */}
       <NewProvidersListener />
       <AutomationFailureNotifier />
+      <NotifyDesktopWatcher />
       <LowStorageNotifier />
       <DevProfilerOverlay />
       <ReactRenderWatchdogOverlay />

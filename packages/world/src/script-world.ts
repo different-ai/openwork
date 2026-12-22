@@ -6,7 +6,8 @@ import { dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { EVENTS_ENV, eventsPath } from "./events.ts";
 import { LEDGER_ENV, ledgerPath } from "./ledger.ts";
-import { formatOutputLines, type OutputMeta } from "./outputs.ts";
+import { isRecord, parseOutputMeta } from "./output-meta.ts";
+import { formatOutputLines } from "./outputs.ts";
 import { receiptName } from "./stage.ts";
 import { assertWorldName } from "./store.ts";
 import type { ScriptWorldSnapshot } from "./hold.ts";
@@ -18,32 +19,8 @@ const DEFAULT_START_TIMEOUT_MS = 10 * 60 * 1_000;
 const DOWN_TIMEOUT_MS = 60 * 1_000;
 const POLL_INTERVAL_MS = 500;
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 function isStringRecord(value: unknown): value is Record<string, string> {
   return isRecord(value) && Object.values(value).every((entry) => typeof entry === "string");
-}
-
-function parseOutputMeta(value: unknown): Record<string, OutputMeta> | false {
-  if (!isRecord(value)) return false;
-  const outputMeta: Record<string, OutputMeta> = {};
-  for (const [key, entry] of Object.entries(value)) {
-    if (
-      !isRecord(entry)
-      || Object.keys(entry).some((name) => name !== "secret" && name !== "group" && name !== "note")
-      || (entry.secret !== undefined && typeof entry.secret !== "boolean")
-      || (entry.group !== undefined && typeof entry.group !== "string")
-      || (entry.note !== undefined && typeof entry.note !== "string")
-    ) return false;
-    outputMeta[key] = {
-      ...(typeof entry.secret === "boolean" ? { secret: entry.secret } : {}),
-      ...(typeof entry.group === "string" ? { group: entry.group } : {}),
-      ...(typeof entry.note === "string" ? { note: entry.note } : {}),
-    };
-  }
-  return outputMeta;
 }
 
 function recordedPid(text: string): number | undefined {
@@ -129,8 +106,6 @@ export async function computeLocalSourceHash(cwd: string): Promise<string | unde
   const names = (await git(["ls-files", "--others", "--exclude-standard", "--full-name", "-z"])).split("\0").filter(Boolean).sort();
   for (const name of names) {
     hash.update(JSON.stringify(name));
-    // Git lists a nested repository (e.g. a worktree inside the checkout) as one
-    // `dir/` entry; fingerprint its own state instead of reading it as a file.
     if (name.endsWith("/")) hash.update(JSON.stringify(await computeLocalSourceHash(join(root, name)) ?? null));
     else hash.update(createHash("sha256").update(await readFile(join(root, name))).digest());
   }
@@ -269,17 +244,11 @@ export interface LaunchScriptWorldOptions {
   recipeHash?: string;
   invocationHash?: string;
   env?: NodeJS.ProcessEnv;
-  /**
-   * Keys the person selected with `--env`. Only these are recorded in the
-   * selection marker that launchers forward to apps; keys the CLI adds itself
-   * (sources, seeds, pinned refs) are not selections.
-   */
   selectedEnvKeys?: readonly string[];
   place?: string;
   os?: string;
   print: (line: string) => void;
   foregroundLog?: boolean;
-  /** The CLI view already renders outputs on ready; avoid printing them twice. */
   quietReady?: boolean;
   onSpawn?: (pid: number) => void;
 }
@@ -308,8 +277,6 @@ export async function launchScriptWorld(options: LaunchScriptWorldOptions): Prom
   else env.OPENWORK_WORLD_PLACE = options.place;
   if (options.os === undefined) delete env[OS_ENV];
   else env[OS_ENV] = options.os;
-  // Composed inputs are CLI-owned; never inherit an un-fingerprinted recipe
-  // from the operator's shell or a parent world.
   if (options.env?.[SOURCES_ENV] === undefined) delete env[SOURCES_ENV];
   if (options.env?.[SEEDS_ENV] === undefined) delete env[SEEDS_ENV];
   await assertNoRunningSnapshot(snapshotPath, stagedName);

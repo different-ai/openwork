@@ -36,6 +36,11 @@ test("app boots with a control route and meaningful visible content", async ({ w
     expect(sessions.body).toEqual([]);
     const tools = await world.packagedToolIds();
     expect(tools).toEqual(expect.arrayContaining(["openwork_docs_search", "openwork_query"]));
+    const popouts = await world.packagedPopoutWindows();
+    expect(popouts).toEqual({
+      floatingBrowser: { opened: true, scriptable: true },
+      computerWatch: { opened: true, scriptable: true },
+    });
   } else {
     expect(world.workspace?.workspaceId).toBeTruthy();
     await user.looks([

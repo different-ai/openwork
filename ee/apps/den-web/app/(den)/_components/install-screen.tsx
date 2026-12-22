@@ -3,6 +3,7 @@
 import { detectPlatform, DownloadPlatformGrid, type DetectedPlatform, type DownloadPlatformGroup, type DownloadPlatformOption } from "@openwork/ui/react";
 import { Check, ChevronDown, ShieldCheck } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { requestJson } from "../_lib/den-flow";
 import { getInstallConfigErrorMessage } from "../_lib/install-errors";
@@ -56,7 +57,6 @@ function installerOsFor(platform: InstallPlatform | null, detected: DetectedPlat
   return detected?.os ?? null;
 }
 
-/** Copy for opening the downloaded installer, per operating system. */
 function openGuidance(os: InstallerOs | null, fileName: string | null): OpenGuidance {
   const openFile = fileName
     ? `Double-click ${fileName} in Downloads.`
@@ -241,8 +241,6 @@ export function InstallScreen() {
 
   useEffect(() => {
     setIsMobile(isMobileUserAgent());
-    // Install pages once carried a one-off token; it is ignored now, so drop
-    // it from the address before anyone copies and shares it again.
     const url = new URL(window.location.href);
     if (url.searchParams.has("token")) {
       url.searchParams.delete("token");
@@ -401,7 +399,8 @@ export function InstallScreen() {
     return (
       <JoinPanel state="install-error">
         <div className="grid gap-[18px]" data-testid="install-page">
-          <JoinHeading title="This install link can't be opened." copy={error ?? "Ask your workspace admin for a fresh install link."} />
+          <JoinHeading title="This install link can't be opened." copy={error ?? "Ask your workspace admin for help."} />
+          <Link href="/dashboard" className="den-button-secondary w-full">Open your workspace</Link>
         </div>
       </JoinPanel>
     );
@@ -420,7 +419,6 @@ export function InstallScreen() {
           ) : (
             <>
               <DownloadPlatformGrid groups={downloadGroups} variant="flat" stacked />
-              {/* Reload so the auth provider reads the desktop handoff parameters on mount. */}
               <SetupQuietButton className="self-center rounded-md px-2 py-1" onClick={() => window.location.assign(DESKTOP_SIGN_IN_PATH)}>
                 I already installed OpenWork
               </SetupQuietButton>
@@ -436,10 +434,11 @@ export function InstallScreen() {
     config.desktopVersion,
   );
   const guidance = openGuidance(installerOsFor(downloadPlatform, detected), installerFile);
+  const setupAppName = config.appName === "OpenWork" ? "OpenWork Enterprise" : config.appName;
 
   return (
     <InstallGuideFrame organization={{ name: config.clientName, brand: { appName: config.appName, logoUrl: config.logoUrl, iconUrl: config.iconUrl } }}>
-          <div className="pb-3"><JoinHeading title="Set up OpenWork Enterprise." copy={`For ${config.clientName}.`} /></div>
+          <div className="pb-3"><JoinHeading title={`Set up ${setupAppName}.`} copy={`For ${config.clientName}.`} /></div>
 
         {isMobile ? (
           <div className="grid gap-3 border-t border-slate-200 pt-5" data-testid="install-mobile-note">

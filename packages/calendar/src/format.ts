@@ -23,6 +23,7 @@ export function timeZoneLabel(timeZone: string, at = Date.now(), locale?: string
 
 /** "Every Friday at 3:00 PM PDT", "Every weekday at 9:00 AM", "Every 3 hours from 9:00 AM to 6:00 PM on weekdays", "Once on Thu, Oct 8 at 4:00 PM". */
 export function describeSchedule(schedule: AutomationSchedule, displayTimeZone: string, locale?: string): string {
+  if (schedule.kind === "event") return "On listener events only"
   const zone = schedule.timezone === displayTimeZone ? "" : ` ${timeZoneLabel(schedule.timezone, Date.now(), locale)}`
   if (schedule.kind === "once") {
     return `Once on ${new Intl.DateTimeFormat(locale, { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: schedule.timezone }).format(new Date(schedule.at))}${zone}`

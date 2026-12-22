@@ -8,6 +8,8 @@ import type { ComposerMentionKind } from "./composer/mention-encoding";
 export type QueuedComposerItem = {
   id: string;
   draft: ComposerDraft;
+  attachmentNames?: string[];
+  held?: "binding_changed" | "not_sent";
   steer?: { owner: string; generation: number; agent: string | null; order?: number };
 };
 
@@ -20,6 +22,7 @@ export type ComposerPastePart = {
 
 export type ComposerSessionState = {
   draft: string;
+  plainTextOnly?: boolean;
   attachments: ComposerAttachment[];
   mentions: Record<string, ComposerMentionKind>;
   pasteParts: ComposerPastePart[];
@@ -29,6 +32,7 @@ export type ComposerSessionState = {
 export function snapshotComposerSessionState(state: ComposerSessionState): ComposerSessionState {
   return {
     draft: state.draft,
+    ...(state.plainTextOnly ? { plainTextOnly: true } : {}),
     attachments: state.attachments.map((attachment) => ({ ...attachment })),
     mentions: { ...state.mentions },
     pasteParts: state.pasteParts.map((part) => ({ ...part })),
@@ -40,13 +44,13 @@ export type ComposerStateStore = {
   failedDrafts: Record<string, ComposerSessionState[]>;
   pendingMessages: Record<string, {
     draft: ComposerDraft & { messageId: string };
-    /** The composer as submitted, so a send whose hold is released later can still be saved as unsent. */
     composer: ComposerSessionState;
     previousMessageIds: string[];
     submissionMessageIds: readonly string[];
     serverMessageId?: string;
     preparedText?: string;
     settled: boolean;
+    heldForDelivery?: boolean;
     autoAccessWall?: AutoAccessWall;
   }[]>;
   settleAutoAccessWall: (owner: string, messageId: string, wall: AutoAccessWall) => void;
@@ -91,19 +95,44 @@ export function getComposerSessionDraftScope(sessionId: string) {
   return composerSessionDraftScopes.get(sessionId.trim()) ?? null;
 }
 
+export function composerSessionHasContent(state: ComposerSessionState | undefined) {
+  return Boolean(state && (state.draft || state.attachments.length || Object.keys(state.mentions).length || state.pasteParts.length || state.revertMessageId));
+}
+
+export function failedComposerLocation(state: Pick<ComposerStateStore, "sessions" | "failedDrafts">, sessionId: string, owner: string, draft: ComposerSessionState) {
+  if (state.sessions[sessionId] === draft) return "composer";
+  if (state.failedDrafts[owner]?.includes(draft)) return "failedDrafts";
+  return null;
+}
+
+export function consumeFailedComposer(sessionId: string, owner: string, draft: ComposerSessionState) {
+  const state = useComposerStateStore.getState();
+  const location = failedComposerLocation(state, sessionId, owner, draft);
+  if (location === "failedDrafts") {
+    useComposerStateStore.setState({ failedDrafts: { ...state.failedDrafts, [owner]: (state.failedDrafts[owner] ?? []).filter((entry) => entry !== draft) } });
+  }
+  return location;
+}
+
+export function restoreFailedComposer(input: {
+  sessionId: string; owner: string; draft: ComposerSessionState; cleared: ComposerSessionState | undefined; scope: string | null;
+}) {
+  const { sessionId, owner, draft, cleared, scope } = input;
+  const state = useComposerStateStore.getState();
+  const existing = failedComposerLocation(state, sessionId, owner, draft);
+  if (existing) return existing;
+  if (!draft.plainTextOnly && !composerSessionHasContent(cleared) && state.sessions[sessionId] === cleared && getComposerSessionDraftScope(sessionId) === scope) {
+    useComposerStateStore.setState({ sessions: { ...state.sessions, [sessionId]: draft } });
+    return "composer";
+  }
+  useComposerStateStore.setState({ failedDrafts: { ...state.failedDrafts, [owner]: [...(state.failedDrafts[owner] ?? []), draft] } });
+  return "failedDrafts";
+}
+
 export function persistableComposerDraftText(text: string) {
   return text.replace(/\[attachment [^\]]+\]/g, "");
 }
 
-/**
- * Decide whether the persisted draft snapshot should replace the in-memory
- * composer. Crossing an account or organization boundary always rehydrates so
- * the previous scope's text and attachments never survive into the next one.
- * Inside one claimed scope the person's live composer is the newest source of
- * truth: a snapshot that moved underneath it (another window, a queue mirror,
- * a refused compare-and-swap) may only fill an empty composer, never replace
- * text or attachments that are being edited here.
- */
 export function composerDraftNeedsHydration(input: {
   claimedScopeKey: string | null;
   nextScopeKey: string;
@@ -244,14 +273,24 @@ export const useComposerStateStore = create<ComposerStateStore>((set) => ({
     const current = state.queuedDrafts[sessionId];
     if (!current || current.length === 0) return state;
     if (ids.length !== current.length) return state;
+    if (current.every((item, index) => item.id === ids[index])) return state;
     const byId = new Map(current.map((item) => [item.id, item]));
     const next: QueuedComposerItem[] = [];
     for (const id of ids) {
       const item = byId.get(id);
       if (!item) return state;
+      byId.delete(id);
       next.push(item);
     }
-    return { queuedDrafts: { ...state.queuedDrafts, [sessionId]: next } };
+    const requested = next.filter((item) => item.steer);
+    const pending = next.filter((item) => !item.steer);
+    const prioritized = [...requested, ...pending];
+    if (current.every((item, index) => item === prioritized[index])) return state;
+    for (const item of requested) queuedSteerOrder = Math.max(queuedSteerOrder, item.steer?.order ?? 0);
+    const reordered = prioritized.map((item) => item.steer
+      ? { ...item, steer: { ...item.steer, order: ++queuedSteerOrder } }
+      : item);
+    return { queuedDrafts: { ...state.queuedDrafts, [sessionId]: reordered } };
   }),
   clearQueuedDrafts: (sessionId) => set((state) => {
     if (!state.queuedDrafts[sessionId]) return state;
@@ -292,11 +331,15 @@ export function getComposerQueuedDrafts(state: ComposerStateStore, sessionId: st
   return state.queuedDrafts[sessionId] ?? EMPTY_QUEUED_DRAFTS;
 }
 
+export function splitQueuedDraftsByPriority(items: readonly QueuedComposerItem[]) {
+  const requested = items.filter((item) => item.steer).sort((left, right) => (left.steer?.order ?? 0) - (right.steer?.order ?? 0));
+  const pending = items.filter((item) => !item.steer);
+  return { requested, pending };
+}
+
 export function getNextComposerQueuedDraft(state: ComposerStateStore, sessionId: string, owner: string | undefined, generation: number): QueuedComposerItem | undefined {
-  const eligible = getComposerQueuedDrafts(state, sessionId).filter((item) =>
-    !item.steer || (item.steer.owner === owner && item.steer.generation === generation));
-  const requested = eligible.filter((item) => item.steer).sort((left, right) => (left.steer?.order ?? 0) - (right.steer?.order ?? 0));
-  return requested[0] ?? eligible[0];
+  const { requested, pending } = splitQueuedDraftsByPriority(getComposerQueuedDrafts(state, sessionId));
+  return requested.find((item) => item.steer?.owner === owner && item.steer?.generation === generation) ?? pending[0];
 }
 
 export function getComposerRevertMessageId(state: ComposerStateStore, sessionId: string): string | null {

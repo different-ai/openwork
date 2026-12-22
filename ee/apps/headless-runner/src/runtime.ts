@@ -1,3 +1,4 @@
+import { MAX_COMPRESSED_BYTES, reviewPresentation } from "@openwork/workbook"
 import { createApp } from "./app.js"
 import { BackgroundJobs } from "./background.js"
 import { SessionEvents } from "./events.js"
@@ -8,10 +9,16 @@ import { createErrorReporter } from "./error-reporting.js"
 import { REACTION_TOOL_NAMES } from "./reactions.js"
 import { TASK_TOOL_NAMES } from "./tasks.js"
 import { mediaTypeFor, SavedFiles, SAVED_FILE_TOOL_NAMES } from "./saved-files.js"
-import type { Config } from "./config.js"
+import { differentlyWorkspaces, type WorkbotMetadata } from "./differently-workspace.js"
+import { DifferentlyComputerError, differentlyPolicy, sandboxLinks, sessionSandboxScope } from "./sandbox-links.js"
+import { routeSessionComputers } from "./session-computers.js"
+import type { Config, DifferentlyComputerConfig } from "./config.js"
 import { FILE_TOOL_NAMES } from "./files.js"
-import { remoteMcpConnector } from "./mcp.js"
+import { agentChatMcpConnector, remoteMcpConnector } from "./mcp.js"
 import { anthropicModel, createModelAdapter, openAIModel, openAIResponsesModel } from "./model.js"
+import type { HeadlessModelAccess } from "@openwork-ee/headless-protocol"
+import { PI_ENGINE, type Engine, type PiEngineOptions } from "./pi/contract.js"
+import { LazyEngine } from "./pi/lazy.js"
 import { gatewayModelCatalog } from "./model-catalog.js"
 import { createModelProbe } from "./model-probe.js"
 export { gatewayModelCatalog } from "./model-catalog.js"
@@ -20,49 +27,56 @@ import { workbotTelemetryReporter } from "./workbot-telemetry.js"
 import type { Store } from "./store.js"
 import { grantVault } from "./resume-grants.js"
 import { SelfResume } from "./self-resume.js"
+import { denSiteLoginsClient } from "./site-logins.js"
 import { SessionStorage } from "./storage/index.js"
 import { readToolFile } from "./tool-files.js"
 import type { SessionComputer } from "./types.js"
-import type { ComputerOptions } from "@openwork-ee/headless-computer"
-import { GatewayHealth, routeComputers } from "./computer-route.js"
 import type { CellsStore } from "./cells-store.js"
 import type { MemoryResolver } from "./memory.js"
+import { TraceJournal } from "./trace/journal.js"
 
-/**
- * How the host runs step-mode turns' steps (see steps.ts). Without it (Node), each step runs as soon as it is due, in
- * this process. A cell passes `stepAlarm`: steps run from its durable alarm (`runner.runDueSteps`), and `wake` tells
- * it a step is due so it keeps that alarm set at `runner.nextStepAt()`.
- */
+const TRACE_FAILURE_REPORT_MS = 10 * 60_000
+
 export type StepHost = { stepAlarm: true; wake: () => void }
 
-/** What a cell host changes (src/worker): where owner-scoped memory lives, and its session-cell tables. */
+export type EngineFactory = (options: Omit<PiEngineOptions, "host">) => Engine | Promise<Engine>
+
 export type CellsHost = {
   memory?: MemoryResolver
   cells?: CellsStore
-  /** While true, nothing goes to the Den index from this cell (a moved chat waiting for its owner cell's handoff). */
   indexHeld?: () => boolean
+  createEngine?: EngineFactory
 }
 
-/** Both hosts build the same runner, tools, file store and live events; only SQLite ownership differs. */
 export async function createRuntime(config: Config, store: Store, stepHost?: StepHost, cellsHost: CellsHost = {}) {
   const errors = createErrorReporter(config.errorReporting)
   if (store.migrationError) {
-    // The schema couldn't be brought up to date (storage/migrations.ts): stop here, as when recovery fails.
     await errors.report({ code: "store_migration_failed", error: store.migrationError })
     throw store.migrationError
   }
+  let traceFailureReported = 0
+  const trace = new TraceJournal(store.db, {
+    enabled: config.trace.enabled,
+    limits: { retentionMs: config.trace.retentionMs },
+    transaction: (fn) => store.transaction(fn),
+    onError: (operation, error) => {
+      const now = Date.now()
+      if (now - traceFailureReported < TRACE_FAILURE_REPORT_MS) return
+      traceFailureReported = now
+      console.warn(`[headless-runner] trace not written ${JSON.stringify({ operation })}`)
+      void errors.report({ code: "trace_write_failed", level: "warning", tags: { operation }, error })
+    },
+  })
+  if (trace.enabled) store.trace = trace
   let recovered: number
   try {
     recovered = store.recoverInterruptedTurns()
   } catch (error) {
-    // Startup stops here; wait for the report (it gives up after a few seconds) before failing.
     await errors.report({ code: "startup_recovery_failed", error })
     throw error
   }
   const events = new SessionEvents()
-  // Storage upkeep with no request (sealing, the Den index outbox, owner-cell splits); see background.ts.
   const background = new BackgroundJobs((job, error) => errors.report({ code: "background_job_failed", tags: { job }, error }))
-  // Den's content-free session index: needs Den's address and the callback token.
   if (config.selfResume) {
     const held = cellsHost.indexHeld
     const outbox: IndexOutbox = held
@@ -80,46 +94,93 @@ export async function createRuntime(config: Config, store: Store, stepHost?: Ste
   }
   const blobs = config.files.kind === "disk" ? diskBlobStore(config.files.directory) : config.files.kind === "s3" ? s3BlobStore(config.files) : null
   const files = blobs ? new SavedFiles(store, blobs, config.fileLimits) : undefined
-  // Sealed history and large outputs (storage/): sealing is off unless HEADLESS_SEGMENTS=on; reading always works.
   const storage = new SessionStorage(store, blobs, { ...config.storage, contextCharBudget: config.limits.contextCharBudget }, errors)
   for (const job of storage.jobs()) background.register(job)
-  // Provider SDKs load only when configured, including on the Worker host.
   let computer: SessionComputer | undefined
-  if (config.computer || config.computerGateway) {
-    const { Computers, createComputerProvider, createGatewayHealth, createGatewayProvider, isInfrastructureError } = await import("@openwork-ee/headless-computer")
-    const computers = (settings: NonNullable<Config["computer"] | Config["computerGateway"]>, provider: ComputerOptions["provider"]) => new Computers({
-      ...settings, provider,
-      pauses: { set: (sessionId, dueAt) => store.setComputerPause(sessionId, dueAt), clear: (sessionId) => store.clearComputerPause(sessionId) },
-    }, {
+  if (config.computer || config.differently || config.denCallback) {
+    const { Computers, COMPUTER_DEFAULTS, createComputerProvider, createDifferentlyProvider, verifyDifferentlyTemplate } = await import("@openwork-ee/headless-computer")
+    const deps = {
       files,
-      readFile: (file, counts) => readToolFile({ name: file.name, mimeType: mediaTypeFor(file.name), data: Buffer.from(file.bytes).toString("base64") }, counts),
+      presentationReview: {
+        enabled: (id: string) => store.getSession(id)?.officeVisualReview === true,
+        maxBytes: MAX_COMPRESSED_BYTES,
+        inspect: reviewPresentation,
+      },
+      readFile: (file: { name: string; bytes: Uint8Array }, counts: Parameters<typeof readToolFile>[1]) =>
+        readToolFile({ name: file.name, mimeType: mediaTypeFor(file.name), data: Buffer.from(file.bytes).toString("base64") }, counts),
+    }
+    const legacy = config.computer ? new Computers({
+      ...config.computer, provider: await createComputerProvider(config.computer),
+      pauses: { set: (sessionId, dueAt) => store.setComputerPause(sessionId, dueAt), clear: (sessionId) => store.clearComputerPause(sessionId) },
+    }, deps) : undefined
+    const scopeOf = (sessionId: string) => sessionSandboxScope(store.getSession(sessionId))
+    const metadataOf = (sessionId: string): WorkbotMetadata => {
+      const session = store.getSession(sessionId)
+      return { openwork: { orgId: sessionSandboxScope(session).organizationId, userId: session?.differentlyUserId, conversationId: sessionId } }
+    }
+    function create(connection: DifferentlyComputerConfig, policy: ReturnType<typeof differentlyPolicy>) {
+      const workspaces = differentlyWorkspaces(connection)
+      return {
+        verifyTemplate: () => verifyDifferentlyTemplate({ ...connection, requiredCapabilities: policy.requiredCapabilities }),
+        computer: new Computers({
+          provider: createDifferentlyProvider({
+            url: connection.url, apiKey: connection.apiKey, template: connection.template,
+            requiredCapabilities: policy.requiredCapabilities,
+            ...(connection.gateway ? { portMode: "gateway" } : {}),
+          }),
+          desktop: true, providerManagedLifecycle: true,
+          idlePauseMs: connection.idlePauseMs, keepDays: connection.keepDays,
+          beforeCreate: async sessionId => {
+            const { use } = scopeOf(sessionId)
+            await policy.allowCreate(use)
+            if (use !== "workbot_computer") return
+            const workspace = store.differentlyWorkspace(sessionId)
+            if (workspace.id || workspace.creating) throw new DifferentlyComputerError("differently_disabled", "Open the original workspace to recover this computer.")
+          },
+          launchMetadata: async sessionId => await workspaces.supportsMetadata() ? metadataOf(sessionId) : undefined,
+          openWorkspace: async sessionId => {
+            const { use } = scopeOf(sessionId)
+            if (use !== "workbot_computer") return null
+            const read = () => store.differentlyWorkspace(sessionId)
+            const state = read()
+            if (!state.id && !state.creating) {
+              if (store.workbotSandboxId(sessionId) || !await policy.portable().catch(() => false)) return null
+              if (!await workspaces.verifyPortable().catch(() => {
+                throw new DifferentlyComputerError("differently_connection", "Ask your admin to check the Differently workspace storage and published seed.")
+              })) {
+                store.saveDifferentlyWorkspace(sessionId, { legacyContract: true })
+                return null
+              }
+              await verifyDifferentlyTemplate({ ...connection, requiredCapabilities: [...policy.requiredCapabilities, "workspace.restore"] }).catch(() => {
+                throw new DifferentlyComputerError("differently_connection", "Ask your admin to check workspace restore support on the selected template's pools.")
+              })
+            } else if (!await workspaces.supportsMetadata()) {
+              throw new DifferentlyComputerError("differently_connection", "Ask your workspace admin to verify the deployed Differently revision.")
+            }
+            return workspaces.open({ ids: metadataOf(sessionId), read, save: value => store.saveDifferentlyWorkspace(sessionId, value), allowNew: policy.portable })
+          },
+          boundSandboxId: sessionId => store.differentlyWorkspace(sessionId).result?.sandboxId ?? store.workbotSandboxId(sessionId),
+          onResolved: (sessionId, box) => store.recordWorkbotSandbox(sessionId, box.ref.ref.sandboxId),
+        }, deps),
+      }
+    }
+    const onboarding = config.differently
+    const pilot = onboarding && differentlyPolicy(onboarding)
+    const links = config.denCallback && sandboxLinks({ den: config.denCallback, lifecycle: config.computerLifecycle, create })
+    const computers = routeSessionComputers({
+      store, legacy, links, defaults: COMPUTER_DEFAULTS,
+      pilot: onboarding && pilot ? { ...pilot, ...create(onboarding, pilot), organizationId: onboarding.organizationId } : undefined,
     })
-    const direct = config.computer && computers(config.computer, await createComputerProvider(config.computer))
-    // The sandbox gateway serves only conversations with `sandboxGateway` on (Den's per-organization flag).
-    const gateway = config.computerGateway && computers(config.computerGateway, await createGatewayProvider(config.computerGateway))
-    const routed = routeComputers({
-      direct,
-      gateway,
-      health: config.computerGateway ? new GatewayHealth(await createGatewayHealth(config.computerGateway)) : undefined,
-      viaGateway: (sessionId) => store.getSession(sessionId)?.sandboxGateway === true,
-      sides: { get: (sessionId) => store.computerSide(sessionId), set: (sessionId, side) => store.setComputerSide(sessionId, side), clear: (sessionId) => store.clearComputerSide(sessionId) },
-      infrastructure: isInfrastructureError,
-    })
-    // Idle computers pause from the stored time, so a restart or a recycled cell isolate can't leave one running.
-    background.register({
+    if (legacy) background.register({
       name: "computer-pause",
       nextAt: () => store.nextComputerPauseAt(),
       run: async () => {
-        for (const sessionId of store.dueComputerPauses(Date.now())) {
-          if (routed?.available?.(sessionId)) await routed.pauseIdle(sessionId)
-          else store.clearComputerPause(sessionId)
-        }
+        for (const sessionId of store.dueComputerPauses(Date.now())) await computers.pauseIdle(sessionId)
       },
     })
-    computer = routed
+    computer = computers
   }
   store.onChange = (sessionId, messageId, status) => events.emit(sessionId, { type: "changed", messageId, ...(status ? { status } : {}) })
-  // A native Workers fetch needs its global receiver; model adapters invoke their injected fetch as a method.
   const modelFetch: typeof fetch = (input, init) => fetch(input, init)
   const resume = config.selfResume
     ? new SelfResume({
@@ -129,17 +190,25 @@ export async function createRuntime(config: Config, store: Store, stepHost?: Ste
         errors,
       })
     : undefined
-  const runner = new Runner({
+  const model = config.model.protocol === "anthropic"
+    ? anthropicModel({ baseUrl: config.model.baseUrl, maxOutputTokens: config.model.maxOutputTokens, fetch: modelFetch })
+    : config.model.protocol === "openai-responses"
+      ? openAIResponsesModel({ baseUrl: config.model.baseUrl, maxOutputTokens: config.model.maxOutputTokens, fetch: modelFetch })
+      : openAIModel({ baseUrl: config.model.baseUrl, maxOutputTokens: config.model.maxOutputTokens, fetch: modelFetch })
+  const common = {
     store,
-    model:
-      config.model.protocol === "anthropic"
-        ? anthropicModel({ baseUrl: config.model.baseUrl, maxOutputTokens: config.model.maxOutputTokens, fetch: modelFetch })
-        : config.model.protocol === "openai-responses"
-          ? openAIResponsesModel({ baseUrl: config.model.baseUrl, maxOutputTokens: config.model.maxOutputTokens, fetch: modelFetch })
-          : openAIModel({ baseUrl: config.model.baseUrl, maxOutputTokens: config.model.maxOutputTokens, fetch: modelFetch }),
+    model,
     defaultModel: config.model.model,
     defaultModelApiKey: config.model.defaultApiKey,
-    modelForAccess: (access) => createModelAdapter(access, { maxOutputTokens: config.model.maxOutputTokens, fetch: modelFetch }),
+    modelForAccess: (access: HeadlessModelAccess) => createModelAdapter(access, { maxOutputTokens: config.model.maxOutputTokens, fetch: modelFetch }),
+    agentChatMcp: config.mcp ? agentChatMcpConnector(config.mcp.url) : undefined,
+    events,
+    files,
+    computer,
+    resume,
+  }
+  const runner = new Runner({
+    ...common,
     mcp: config.mcp
       ? remoteMcpConnector({
           url: config.mcp.url,
@@ -149,46 +218,62 @@ export async function createRuntime(config: Config, store: Store, stepHost?: Ste
       : undefined,
     limits: config.limits,
     systemPrompt: config.systemPrompt,
-    events,
-    files,
-    computer,
     errors,
     workbotTelemetry: workbotTelemetryReporter(config),
-    resume,
+    siteLogins: denSiteLoginsClient(config.selfResume),
     storage,
     ...(cellsHost.memory ? { memory: cellsHost.memory } : {}),
     ...(stepHost ? { stepAlarm: stepHost.stepAlarm, wake: stepHost.wake } : {}),
+    ...(trace.enabled ? { trace, ...(config.trace.runnerVersion ? { runnerVersion: config.trace.runnerVersion } : {}) } : {}),
   })
-  // Step-mode turns that startup recovery left going continue from their next step (never throws).
   const steps = runner.recoverSteps()
-  const app = createApp({ store, runner, apiToken: config.apiToken, healthConfig: config, computerFleet: config, models: gatewayModelCatalog(config), modelProbe: createModelProbe(config, modelFetch), events, files, computer, errors, cells: cellsHost.cells, memory: cellsHost.memory, storage })
+  const engine = await cellsHost.createEngine?.({ ...common, limits: { ...config.limits, maxOutputTokens: config.model.maxOutputTokens } })
+  if (engine) {
+    await engine.recover()
+    background.register({ name: "pi-engine-wake", nextAt: () => engine.nextWakeAt(), run: () => engine.wake() })
+    background.register({
+      name: "pi-session-deletion",
+      nextAt: () => (!(engine instanceof LazyEngine) || engine.loaded) && store.pendingPiDeletions().length ? 0 : null,
+      run: async () => {
+        await Promise.all(store.pendingPiDeletions().map((id) => store.completePiDeletion(id, () => engine.deleteSession(id))))
+      },
+    })
+  }
+  const app = createApp({ store, runner, engine, apiToken: config.apiToken, healthConfig: config, computerFleet: config, models: gatewayModelCatalog(config), modelProbe: createModelProbe(config, modelFetch), events, files, computer, errors, cells: cellsHost.cells, memory: cellsHost.memory, storage, trace })
   return {
     app,
     runner,
+    engine,
+    idle: async () => { await Promise.all([runner.idle(), engine?.idle()]) },
+    shutdown: async () => {
+      await Promise.all([runner.shutdown(), engine?.shutdown()])
+      await resume?.settled()
+    },
     recovered,
-    /** Step-mode turns continued after startup instead of interrupted, and those failed for unreadable state. */
     steps,
     blobKind: blobs?.kind ?? "off",
     computer,
-    /** Storage upkeep jobs, for the host to run when due (a timer on Node, the durable alarm in a cell). */
     background,
-    /** Session storage (sealed history, large bodies, object deletions), for a host that hands it a moved chat's. */
     storage,
-    /** Live session events, for a host that also publishes them to its WebSockets (a celld cell). */
     events,
-    /** Self-resume, for the host to run on its own schedule (a timer on Node, a durable alarm in a cell). */
     selfResume: resume
       ? {
-          /** Resumes what it can now; never throws (a failure is reported by code). */
           sweep: () =>
-            runner.selfResume().then(
+            runner.selfResume(({ sessionId, messageId, credentials }, session) => {
+              if (session?.engine !== PI_ENGINE) return undefined
+              if (!engine?.owns(sessionId) || store.piDeletionInProgress(sessionId)) return { ok: false }
+              if (credentials.readOnly) return { ok: false }
+              const { mcpToken, modelAccess, resumeGrant } = credentials
+              return store.withPiOperation(sessionId, () =>
+                engine.send({ sessionId, messageId, prompt: "", credentials: { agentChatToken: mcpToken, ...(modelAccess ? { modelAccess } : {}), resumeGrant } }),
+              )
+            }).then(
               () => undefined,
               (error: unknown) => {
                 console.error("[headless-runner] self-resume sweep failed", { error: error instanceof Error ? error.message : "unknown" })
                 return errors.report({ code: "resume_sweep_failed", error })
               },
             ),
-          /** When the next sweep is due, or null when nothing could need one. */
           nextSweepAt: () => resume.nextSweepAt(),
         }
       : undefined,

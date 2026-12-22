@@ -1,5 +1,5 @@
 /** @jsxImportSource react */
-import { useState, type ReactNode } from "react";
+import { useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
 import { Globe, Info, Loader2, Plus } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -66,10 +66,6 @@ export function kindLabel(taxonomy: ExtensionTaxonomy) {
   return t("extensions.kind_skill");
 }
 
-/**
- * Who can use something the member made. Changes stay on the page until the
- * member confirms; picking nobody turns the button into Stop sharing.
- */
 export function LibrarySharePage(props: {
   name: string;
   description: string | null;
@@ -90,9 +86,6 @@ export function LibrarySharePage(props: {
   const shared = isLibraryAudienceShared(audience);
   const unchanged = JSON.stringify(targetsFor(audience)) === JSON.stringify(targetsFor(props.initialAudience));
   const audienceName = libraryAudienceName(audience);
-  const teamsLeft = (directory?.teams ?? []).filter((team) => !audience.teams.some((entry) => entry.id === team.id));
-  const peopleLeft = (directory?.members ?? []).filter((member) =>
-    member.id !== directory?.currentMemberId && !audience.people.some((entry) => entry.id === member.id));
 
   const submit = async () => {
     setBusy(true);
@@ -167,6 +160,38 @@ export function LibrarySharePage(props: {
           hint={t("extensions.share_owner_hint")}
           trailing={<span className="text-xs text-dls-secondary">{t("extensions.share_owner_role")}</span>}
         />
+        <AudienceRecipients directory={directory} audience={audience} setAudience={setAudience} busy={busy} />
+      </section>
+      <p className="flex items-start gap-2 rounded-lg bg-dls-hover px-3.5 py-3 text-[13px] text-dls-secondary">
+        <Info size={15} className="mt-0.5 shrink-0" />
+        <span>
+          {whatTheyGet(props.taxonomy)}
+          {shared && directory ? ` ${t("extensions.share_people_count", { count: String(libraryAudiencePeopleCount(audience, directory)) })}` : ""}
+        </span>
+      </p>
+      {error ? <p role="alert" className="text-[13px] text-red-11">{error}</p> : null}
+    </LibraryPage>
+  );
+}
+
+export function AudienceRecipients({ directory, audience, setAudience, busy, includeSelf = false }: {
+  directory: DenLibraryOrgDirectory | null;
+  audience: LibraryAudience;
+  setAudience: Dispatch<SetStateAction<LibraryAudience>>;
+  busy: boolean;
+  includeSelf?: boolean;
+}) {
+  const teamsLeft = (directory?.teams ?? []).filter((team) => !audience.teams.some((entry) => entry.id === team.id));
+  const peopleLeft = (directory?.members ?? []).filter((member) =>
+    (includeSelf || member.id !== directory?.currentMemberId) && !audience.people.some((entry) => entry.id === member.id));
+  const names = new Map<string, number>();
+  for (const member of directory?.members ?? []) names.set(member.name, (names.get(member.name) ?? 0) + 1);
+  const displayName = (member: DenLibraryOrgDirectory["members"][number]) => {
+    if (member.id === directory?.currentMemberId) return t("extensions.share_owner_title", { name: member.name });
+    return member.email && (names.get(member.name) ?? 0) > 1 ? `${member.name} (${member.email})` : member.name;
+  };
+  return (
+    <>
         {audience.teams.length + audience.people.length > 0 ? (
           <div data-testid="library-share-recipients" className="max-h-64 min-w-0 overflow-y-auto overscroll-contain">
             {audience.teams.map((team) => (
@@ -174,7 +199,8 @@ export function LibrarySharePage(props: {
                 key={team.id}
                 avatar={<Avatar name={team.name} tone="team" />}
                 title={team.name}
-                hint={t("extensions.share_team_hint", { count: String(team.peopleCount), team: team.name })}
+                hint={team.peopleCount === 1 ? t("extensions.share_team_hint_one", { team: team.name })
+                  : t("extensions.share_team_hint", { count: String(team.peopleCount), team: team.name })}
                 trailing={(
                   <Button
                     variant="ghost"
@@ -216,11 +242,11 @@ export function LibrarySharePage(props: {
             label={t("extensions.share_add_person")}
             empty={t("extensions.share_add_person_empty")}
             disabled={busy}
-            options={peopleLeft.map((member) => ({ id: member.id, label: member.name }))}
+            options={peopleLeft.map(member => ({ id: member.id, label: displayName(member) }))}
             onPick={(id) => {
               const member = peopleLeft.find((entry) => entry.id === id);
               if (!member) return;
-              setAudience((current) => ({ ...current, people: [...current.people, { id: member.id, name: member.name, grantId: null }] }));
+              setAudience((current) => ({ ...current, people: [...current.people, { id: member.id, name: displayName(member), grantId: null }] }));
             }}
           />
           <AddAudienceMenu
@@ -238,16 +264,7 @@ export function LibrarySharePage(props: {
             }}
           />
         </div>
-      </section>
-      <p className="flex items-start gap-2 rounded-lg bg-dls-hover px-3.5 py-3 text-[13px] text-dls-secondary">
-        <Info size={15} className="mt-0.5 shrink-0" />
-        <span>
-          {whatTheyGet(props.taxonomy)}
-          {shared && directory ? ` ${t("extensions.share_people_count", { count: String(libraryAudiencePeopleCount(audience, directory)) })}` : ""}
-        </span>
-      </p>
-      {error ? <p role="alert" className="text-[13px] text-red-11">{error}</p> : null}
-    </LibraryPage>
+    </>
   );
 }
 

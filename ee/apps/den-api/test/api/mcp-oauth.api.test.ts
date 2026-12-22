@@ -241,12 +241,6 @@ test("sign-in asks for every scope a server's challenge names unless an admin as
   // A chosen scope is added to the challenge's; it never removes one.
   assert.deepEqual(await scopesAsked(connectionId), ["ads:manage", "ads:read", "pages:list"])
 
-  // The choice is a feature that is off until a platform administrator turns it on.
-  const early = await save(connectionId, { requestSelectedScopesOnly: true })
-  assert.equal(early.status, 404, summary(early))
-  assert.equal(field(early.body, "error"), "feature_disabled")
-  assert.equal((await den.setFeature(orgId, "connectionSelectedScopesOnly", true)).status, 200)
-
   const only = await save(connectionId, { requestSelectedScopesOnly: true })
   assert.equal(only.status, 200, summary(only))
   assert.equal(field(only.body, "requestSelectedScopesOnly"), true)
@@ -261,12 +255,6 @@ test("sign-in asks for every scope a server's challenge names unless an admin as
   // Asking for chosen scopes only needs scopes to ask for.
   const none = await save(connectionId, { requestedScopes: [], requestSelectedScopesOnly: true })
   assert.equal(none.status, 400, summary(none))
-
-  // Turning the feature off leaves the choice saved but stops applying it; turning it on applies it again.
-  assert.equal((await den.setFeature(orgId, "connectionSelectedScopesOnly", false)).status, 200)
-  assert.deepEqual(await scopesAsked(connectionId), ["ads:manage", "ads:read", "pages:list"])
-  assert.equal((await den.setFeature(orgId, "connectionSelectedScopesOnly", true)).status, 200)
-  assert.deepEqual(await scopesAsked(connectionId), ["ads:read"])
 
   const off = await save(connectionId, { requestSelectedScopesOnly: false })
   assert.equal(off.status, 200, summary(off))

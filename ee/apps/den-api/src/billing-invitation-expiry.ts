@@ -2,17 +2,8 @@ import { listOrganizationsWithInvitationsExpiredBetween } from "./billing-users.
 import { env } from "./env.js"
 import { appLogger } from "./observability/logger.js"
 import { captureException } from "./observability/runtime.js"
-import { syncOrganizationBillingQuantities } from "./stripe-billing.js"
+import { reconcileEnterpriseSeatsOnce, syncOrganizationBillingQuantities } from "./stripe-billing.js"
 
-/**
- * Pending invitations stop counting as users when they expire, which happens
- * without any request. This loop finds organizations whose invitations expired
- * recently and brings their Stripe quantities down to match.
- *
- * Runs hourly and looks back a day, so a missed run or a restart still catches
- * every expiry. Re-checking an organization is cheap and safe: quantities that
- * are already right are not sent to Stripe again.
- */
 const BILLING_INVITATION_EXPIRY_INTERVAL_MS = 60 * 60 * 1000
 const BILLING_INVITATION_EXPIRY_LOOKBACK_MS = 26 * 60 * 60 * 1000
 
@@ -44,15 +35,25 @@ export function startBillingInvitationExpiryLoop(intervalMs = BILLING_INVITATION
     return async () => undefined
   }
 
+  let nextEnterpriseCheck = 0
   const run = () => {
     if (running) {
       return
     }
     running = syncBillingForExpiredInvitationsOnce()
-      .then(() => undefined)
       .catch((error) => {
         logger.error("billing invitation expiry sync failed", { error })
         captureException(error, { component: "billing_invitation_expiry" })
+      })
+      .then(async () => {
+        const now = Date.now()
+        if (now < nextEnterpriseCheck) return
+        await reconcileEnterpriseSeatsOnce()
+        nextEnterpriseCheck = now + 24 * 60 * 60 * 1000
+      })
+      .catch((error) => {
+        logger.error("enterprise seat reconciliation failed", { error })
+        captureException(error, { component: "enterprise_seats" })
       })
       .finally(() => {
         running = null

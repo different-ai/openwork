@@ -4,16 +4,11 @@ import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { cn } from "@/lib/utils";
 
-/**
- * One presentation for task failures, interruptions and engine-owned retries:
- * a single line (what happened, the current state, the next action). The raw
- * error stays one quiet click away behind a code icon that appears on hover
- * or focus, so people who know what to look for can always copy it.
- */
 export function TaskRecovery(props: {
   title: string;
   state?: "failed" | "paused" | "retrying";
   description?: ReactNode;
+  beforeRetry?: ReactNode;
   actions?: ReactNode;
   technicalDetails?: string | null;
   testId?: string;
@@ -48,7 +43,8 @@ export function TaskRecovery(props: {
           {props.title}
         </p>
         {props.description ? <span className="min-w-0 text-xs leading-6 text-muted-foreground">{props.description}</span> : null}
-        <div className="flex shrink-0 items-center gap-1 text-foreground">
+        <div className="flex min-w-0 flex-wrap items-center gap-1 text-foreground">
+          {props.beforeRetry}
           {props.onRetry ? (
             <Button variant="ghost" size="xs" aria-label={props.retryLabel ?? "Retry task"} title={props.retryLabel ?? "Retry task"}
               data-testid={props.retryTestId} disabled={props.retryDisabled} onClick={props.onRetry}>

@@ -1,0 +1,49 @@
+name: Re-sign EE Update Feed
+
+# Differently stops trusting the EE chart's update feed 30 days after it was
+# signed. Publish EE Artifacts signs it on every chart release; this signs the
+# same list again every week, so installations keep updating between releases.
+
+on:
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  resign:
+    name: Re-sign the update feed
+    runs-on: ubuntu-latest
+    if: github.repository == 'different-ai/openwork'
+    environment:
+      name: update-feed
+      deployment: false
+    permissions:
+      contents: write
+    concurrency:
+      group: openwork-ee-update-feed
+      cancel-in-progress: false
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Check for the signing key
+        id: key
+        env:
+          OPENWORK_FEED_KEY: ${{ secrets.OPENWORK_FEED_KEY }}
+        run: bash .github/scripts/ee-update-feed.sh check-key
+
+      - name: Install differently
+        if: ${{ steps.key.outputs.signing == 'true' }}
+        run: bash .github/scripts/ee-update-feed.sh install
+
+      - name: Sign the feed again and publish it
+        if: ${{ steps.key.outputs.signing == 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OPENWORK_FEED_KEY: ${{ secrets.OPENWORK_FEED_KEY }}
+        run: bash .github/scripts/ee-update-feed.sh resign

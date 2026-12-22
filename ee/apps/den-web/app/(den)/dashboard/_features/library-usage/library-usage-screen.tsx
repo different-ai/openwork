@@ -12,8 +12,6 @@ import { AUTOMATION_CARD_CLASS } from "../../../_components/ui/dashboard-styles"
 import { FilterInput } from "../../_components/item-list";
 import { ListRow, RowList } from "../computers/computer-rows";
 import { useOrgDashboard } from "../../_providers/org-dashboard-provider";
-import { libraryUsageIntroFacts } from "../../_components/analytics-intro-facts";
-import { useFeatureIntro } from "../feature-intros";
 import { AnalyticsEmptyState, AnalyticsErrorState, AnalyticsPageHeader, analyticsPageClass, analyticsSurfaceClass } from "../analytics/analytics-layout";
 import { StatCard } from "../analytics/stat-card";
 import {
@@ -33,7 +31,6 @@ import {
 import { ItemUsageDetail, PersonUsageDetail, UsageItemLead, UsageLanes, UsageListHeader, UsageRowsLoading, usageLead, type UsageHref } from "./library-usage-detail";
 import { useLibraryUsage, useLibraryUsageAvailable } from "./use-library-usage";
 
-/** A row opens the item's usage: who uses it and how often; that page links to where it is managed. */
 function UsageRow({ kind, row, now, tracksFailures, usageHref }: { kind: LibraryUsageKind; row: LibraryUsageRow; now: number; tracksFailures: boolean; usageHref: UsageHref }) {
   return <div role="presentation" data-testid="library-usage-row" data-item={row.name} data-analytics-row>
     <ListRow lead={<UsageItemLead kind={kind} name={row.name} />} name={row.name} secondLine={row.detail} href={usageHref({ item: row.id, member: null })}
@@ -41,7 +38,6 @@ function UsageRow({ kind, row, now, tracksFailures, usageHref }: { kind: Library
   </div>;
 }
 
-/** Skeleton in the destination's layout: the same number of stat cards, then its list. */
 function UsageLoading({ cards = 4 }: { cards?: number }) {
   return (
     <>
@@ -83,13 +79,11 @@ export function LibraryUsageScreen() {
   function setParam(key: "view" | "days", value: string) {
     const params = new URLSearchParams(searchParams.toString());
     params.set(key, value);
-    // An item belongs to one kind; switching kinds goes back to its list.
     if (key === "view") params.delete("item");
     router.replace(`?${params.toString()}`, { scroll: false });
     if (key === "view") { setFilter("all"); setName(""); }
   }
 
-  /** Drill-down links keep the kind and range, so Back returns to the same list. */
   const usageHref: UsageHref = (change) => {
     const params = new URLSearchParams(searchParams.toString());
     params.set("view", kind);
@@ -108,10 +102,6 @@ export function LibraryUsageScreen() {
   const since = report ? countingSinceLabel(report, now) : null;
   const nothingRecorded = report ? !report.trackingSince && report.items.every((row) => row.uses === 0) : false;
   const focusedItem = report && focus && "itemId" in focus ? report.items.find((row) => row.id === focus.itemId) ?? null : null;
-  // Feature intro: the list view gets a box in place of "No {kind} yet" and a banner
-  // instead of "No usage yet". Drill-downs (one item or person) never show it.
-  const intro = useFeatureIntro("analytics.library", focus ? null : libraryUsageIntroFacts(kind, report));
-  const introBanner = intro.size === "banner";
 
   return (
     <div className={`${analyticsPageClass} min-w-0`} data-testid="library-usage">
@@ -138,16 +128,15 @@ export function LibraryUsageScreen() {
             : <div className={analyticsSurfaceClass} data-testid="library-usage-item-missing">
               <AnalyticsEmptyState title={`This ${copy.noun} is no longer in your library`} action={<DenButton variant="secondary" href={usageHref({ item: null })}>{`All ${copy.plural}`}</DenButton>} />
             </div>
-          ) : intro.size === "box" || intro.size === "fullscreen" ? intro.element : summary.total === 0 ? <KindEmpty kind={kind} /> : (
+          ) : summary.total === 0 ? <KindEmpty kind={kind} /> : (
             <>
-              {introBanner ? intro.element : null}
               {usage.isError ? <DenNotice tone="neutral" presentation="inline" message="Couldn't refresh. Showing the last counts." action={<DenButton variant="secondary" size="sm" onClick={() => void usage.refetch()}>Retry</DenButton>} /> : null}
 
-              {nothingRecorded ? (introBanner ? null : (
+              {nothingRecorded ? (
                 <div className={analyticsSurfaceClass} data-testid="library-usage-no-usage">
                   <AnalyticsEmptyState title="No usage yet" />
                 </div>
-              )) : (
+              ) : (
                 <div className={`grid gap-3 sm:grid-cols-2 ${tracksFailures ? "lg:grid-cols-4" : "lg:grid-cols-3"}`} data-testid="library-usage-summary">
                   <StatCard title="In use" value={`${summary.used} of ${summary.total}`} />
                   <StatCard title="Uses" value={summary.uses.toLocaleString()} />

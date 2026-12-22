@@ -23,6 +23,8 @@ export type SessionNumberShortcutCandidate = {
 
 type SessionNumberShortcutEvent = {
   key: string;
+  code?: string;
+  location?: number;
   metaKey: boolean;
   ctrlKey: boolean;
   shiftKey: boolean;
@@ -37,6 +39,8 @@ type SessionNumberShortcutIntent =
 type SessionNumberShortcutIntentOptions = {
   ownerActive: boolean;
   cancelled: boolean;
+  ignoreRightControl?: boolean;
+  ignoreRightMeta?: boolean;
 };
 
 export type SessionNumberShortcutTransition =
@@ -129,11 +133,29 @@ export function hasSessionNumberShortcutOwner(documentRoot: Document) {
   );
 }
 
+export function isRightControlEvent(
+  event: Pick<SessionNumberShortcutEvent, "key" | "code" | "location">,
+): boolean {
+  return event.code === "ControlRight" || (!event.code && event.key === "Control" && event.location === 2);
+}
+
+export function isRightMetaEvent(
+  event: Pick<SessionNumberShortcutEvent, "key" | "code" | "location">,
+): boolean {
+  return event.code === "MetaRight" || (!event.code && event.key === "Meta" && event.location === 2);
+}
+
 export function getSessionNumberShortcutIntent(
   event: SessionNumberShortcutEvent,
   os: SessionNumberShortcutOs,
   options: SessionNumberShortcutIntentOptions,
 ): SessionNumberShortcutIntent {
+  if (os !== "macos" && options.ignoreRightControl && event.key === "Control" && isRightControlEvent(event)) {
+    return { type: "ignore" };
+  }
+  if (os === "macos" && options.ignoreRightMeta && event.key === "Meta" && isRightMetaEvent(event)) {
+    return { type: "ignore" };
+  }
   const modifierKey = os === "macos" ? "Meta" : "Control";
   const modifierPressed = isSessionNumberModifierPressed(event, os);
   const oppositeModifierPressed = os === "macos" ? event.ctrlKey : event.metaKey;
@@ -165,10 +187,7 @@ export function isSessionNumberModifierPressed(
   return os === "macos" ? event.metaKey : event.ctrlKey;
 }
 
-// Holding the modifier only reveals the hints after this delay, so quick
-// presses for other shortcuts (Cmd+K, Cmd+T, ...) never flash them.
 export const SESSION_NUMBER_HINT_REVEAL_DELAY_MS = 300;
-// Matches the `duration-1000` fade on the sidebar badge.
 export const SESSION_NUMBER_HINT_FADE_IN_MS = 1000;
 
 type SessionNumberHintTimers = {
@@ -182,9 +201,7 @@ const defaultSessionNumberHintTimers: SessionNumberHintTimers = {
 };
 
 export type SessionNumberHintReveal = {
-  /** The modifier is (still) held: start the reveal timer if it is not running. */
   hold: () => void;
-  /** The modifier was released or the window lost focus: cancel and hide at once. */
   release: () => void;
   isVisible: () => boolean;
 };

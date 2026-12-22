@@ -1,7 +1,6 @@
-import { registerAdminManagedReleaseRoutes } from "./managed-releases.js"
 import { registerAdminMcpRegistrationRoutes } from "./mcp-registration.js"
-import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, sql } from "@openwork-ee/den-db/drizzle"
-import { expireUsageRequestsForMembers } from "@openwork-ee/den-db/gateway-usage-limits"
+import { and, asc, desc, eq, gt, gte, inArray, isNotNull, isNull, sql } from "@openwork-ee/den-db/drizzle"
+import { expireUsageRequestsForMembers, removeMemberUsageAssignments } from "@openwork-ee/den-db/gateway-usage-limits"
 import { revokeUpstreamCredentials, revokeInferenceCredentialsForMembers } from "../../llm/inference-provider-lifecycle.js"
 import type { SQL } from "@openwork-ee/den-db/drizzle"
 import {
@@ -13,6 +12,7 @@ import {
   FreeAutoPurchaseTable,
   ConnectedAccountTable,
   DesktopHandoffGrantTable,
+  GatewayUsageBucketTable,
   HeadlessResumeGrantTable,
   HeadlessResumeRevocationTable,
   ExternalIdentityTable,
@@ -44,13 +44,21 @@ import { z } from "zod"
 import { cache } from "../../cache.js"
 import { db } from "../../db.js"
 import { parseOrganizationPlan } from "../../entitlements.js"
+import { adoptionInput } from "../../enterprise-contract.js"
+import { contractInput } from "../../contract-checkout.js"
+import { adoptEnterpriseContract, createEnterpriseContract } from "../../stripe-billing.js"
 import { adminOrganizationPlanInputSchema, setOrganizationPlanByAdmin } from "../../admin-organization-plan.js"
 import { getOrganizationPlanStates } from "../../organization-plan-state.js"
 import { organizationPlanStateSchema, type PlanPaidBy } from "@openwork/types/den/billing-plans"
 import { adminRoute, jsonValidator, queryValidator } from "../../middleware/index.js"
 import { registerAdminFreeAutoConversionsRoutes } from "./free-auto-conversions.js"
+import { registerAdminSafetyCases } from "./free-auto-safety-cases.js"
+import { registerAdminWorkspaceCreateLimit } from "./workspace-create-limit.js"
+import { registerFundedModelSuspensions } from "./funded-model-suspensions.js"
 import { registerAdminFreeAutoUsageRoutes } from "./free-auto-usage.js"
 import { registerAdminSecurityRoutes } from "./security.js"
+import { registerAdminHarnessFeedbackRoutes } from "./harness-feedback.js"
+import { registerAdminSupportTriageRoutes } from "./support-triage.js"
 import { registerAdminDashboardRoute } from "./dashboard.js"
 import { registerAdminControlCenterRoutes } from "./control-center.js"
 import { registerAdminOpportunitiesRoute } from "./opportunities.js"
@@ -78,7 +86,8 @@ import {
   FEATURE_CATEGORIES,
   FEATURE_CATEGORY_KEYS,
   FEATURE_KEYS,
-  featureAvailableOn,
+  rolloutCatalogKeys,
+  featureConfigurableOn,
   featureDefinition,
   featureDocsUrl,
   featureKeySchema,
@@ -160,8 +169,6 @@ const updateOrganizationDpaSchema = z.object({
   reason: z.string().trim().min(3).max(500),
 }).strict()
 
-// Generated from the feature registry (packages/features/src/registry.ts):
-// every registry key is accepted; unknown and retired keys are ignored.
 const updateOrganizationCapabilitiesSchema = z.object({
   capabilities: z.object({
     ...mapFeatures(() => z.boolean().nullable().optional()),
@@ -416,7 +423,7 @@ function readAdminFeature(key: FeatureKey, rollouts: FeatureRollouts, changes: P
     docsUrl: featureDocsUrl(key),
     deployments: [...definition.deployments],
     default: definition.default,
-    available: featureAvailableOn(key, env.features.deployment),
+    available: featureConfigurableOn(key, env.features.deployment),
     enabled,
     killed,
     lock: env.features.locks[key] ?? null,
@@ -445,12 +452,6 @@ async function recordAdminMemberRemoval(member: MemberAuditRow & { organizationI
   }
 }
 
-/**
- * Admin user deletion deletes every session row directly (no better-auth hook):
- * session.revoked (reasonCode admin_user_deleted) per live session in each
- * organization the user was an active member of, actor = this admin, origin
- * platform_admin. Appended after the commit; a failed append logs [audit-outcome-lost].
- */
 async function recordAdminSessionsRevoked(member: { id: string; organizationId: OrganizationId }, sessions: readonly DirectlyDeletedSession[], adminUserId: UserId) {
   const live = sessions.filter((session) => session.expiresAt.getTime() > Date.now())
   if (live.length === 0) return
@@ -572,7 +573,6 @@ type AdminOrganizationRow = {
   freeSeatCount: number
   seatsFreeAdditional: number
   billableSeatCount: number
-  /** Users the plan allows (organization-plan.ts); null when nothing limits it. */
   userLimit: number | null
   endsAt: string | null
   ended: boolean
@@ -1384,8 +1384,6 @@ export async function loadAdminInitialOverviewPayload(user: AdminOverviewViewer,
 }
 
 
-// Admin mutation routes parse their JSON bodies in the handler with the schemas
-// above, so their descriptions spell out the accepted fields.
 const adminRequestErrorSchema = z.object({
   error: z.literal("invalid_request"),
   message: z.string(),
@@ -1401,10 +1399,14 @@ const adminRouteErrors = {
 }
 
 export function registerAdminRoutes<T extends { Variables: AuthContextVariables }>(app: Hono<T>) {
-  registerAdminManagedReleaseRoutes(app)
+  registerAdminSafetyCases(app)
+  registerAdminWorkspaceCreateLimit(app)
+  registerFundedModelSuspensions(app)
   registerAdminFreeAutoUsageRoutes(app)
   registerAdminFreeAutoConversionsRoutes(app)
   registerAdminSecurityRoutes(app)
+  registerAdminHarnessFeedbackRoutes(app)
+  registerAdminSupportTriageRoutes(app)
   registerAdminMemberFeatureRoutes(app)
   registerAdminFeatureUsageRoutes(app)
   registerAdminMcpRegistrationRoutes(app)
@@ -1419,6 +1421,7 @@ export function registerAdminRoutes<T extends { Variables: AuthContextVariables 
   app.post(
     "/v1/admin/admins",
     describeRoute({
+      "x-mcp": false,
       tags: ["Admin"],
       summary: "Add a platform admin",
       description: "Adds an email address to the platform admin allowlist. Body: { email: string, note?: string | null }.",
@@ -1465,6 +1468,7 @@ export function registerAdminRoutes<T extends { Variables: AuthContextVariables 
   app.delete(
     "/v1/admin/admins/:adminId",
     describeRoute({
+      "x-mcp": false,
       tags: ["Admin"],
       summary: "Remove a platform admin",
       description: "Removes an email address from the platform admin allowlist. Admins cannot remove themselves or the final remaining admin.",
@@ -1518,6 +1522,7 @@ export function registerAdminRoutes<T extends { Variables: AuthContextVariables 
   app.get(
     "/v1/admin/users/:userId/inference-usage",
     describeRoute({
+      "x-mcp": false,
       tags: ["Admin"],
       summary: "Get a user's inference usage",
       description: "Returns the user's inference usage per organization and limit window, alongside the organization-wide usage of the same windows.",
@@ -1627,6 +1632,7 @@ export function registerAdminRoutes<T extends { Variables: AuthContextVariables 
   app.post(
     "/v1/admin/users/:userId/inference-usage/reset",
     describeRoute({
+      "x-mcp": false,
       tags: ["Admin"],
       summary: "Reset a user's inference usage",
       description: "Removes the user's charges from the current inference limit windows of every organization they belong to and returns the total amount released.",
@@ -1653,7 +1659,6 @@ export function registerAdminRoutes<T extends { Variables: AuthContextVariables 
         const memberships = await tx.select({ organizationId: MemberTable.organizationId }).from(MemberTable)
           .where(and(eq(MemberTable.userId, userId), isNull(MemberTable.removedAt)))
         if (memberships.length === 0) return 0
-        // Same order as admission/settlement: policies before ledger, buckets and charges.
         await tx.select({ id: InferenceOrgLimitPolicyTable.id }).from(InferenceOrgLimitPolicyTable)
           .where(inArray(InferenceOrgLimitPolicyTable.organization_id, memberships.map((member) => member.organizationId)))
           .orderBy(asc(InferenceOrgLimitPolicyTable.organization_id), asc(InferenceOrgLimitPolicyTable.window_type)).for("update")
@@ -1690,7 +1695,6 @@ export function registerAdminRoutes<T extends { Variables: AuthContextVariables 
             .where(eq(InferenceOrgUsageBucketTable.id, bucketId))
         }
         if (charges.length > 0) {
-          // Keep the identity so retries cannot resurrect intentionally forgiven usage.
           await tx.update(InferenceUsageLedgerBucketChargeTable).set({ amount: 0 }).where(inArray(
             InferenceUsageLedgerBucketChargeTable.id,
             charges.map((charge) => charge.id),
@@ -1706,6 +1710,7 @@ export function registerAdminRoutes<T extends { Variables: AuthContextVariables 
   app.delete(
     "/v1/admin/users/:userId",
     describeRoute({
+      "x-mcp": false,
       tags: ["Admin"],
       summary: "Delete a user",
       description: "Deletes the user account, revokes its sessions, API keys, OAuth grants and connected accounts, and soft-removes its organization memberships. Admins cannot delete their own user.",
@@ -1748,16 +1753,42 @@ export function registerAdminRoutes<T extends { Variables: AuthContextVariables 
         .select({ id: AuthSessionTable.id, token: AuthSessionTable.token, userId: AuthSessionTable.userId, expiresAt: AuthSessionTable.expiresAt, activeOrganizationId: AuthSessionTable.activeOrganizationId })
         .from(AuthSessionTable)
         .where(eq(AuthSessionTable.userId, userId))
-      // Grant tombstones must cover exactly the deleted consent set. Snapshot
-      // the ids inside the transaction with a locking read so a concurrently
-      // authorized consent cannot slip between the snapshot and the delete
-      // (Warden RUD-WDK).
+      const preLockedOrgIds = [...new Set(membershipRows.map((member) => member.organizationId))].sort()
       const { oauthConsentRows, gatewayCredentials } = await db.transaction(async (tx) => {
-        const members = await tx.select({ id: MemberTable.id }).from(MemberTable)
-          .where(eq(MemberTable.userId, userId)).orderBy(MemberTable.id).for("update")
-        await expireUsageRequestsForMembers(tx, members.map((member) => member.id))
-        const credentials = await revokeInferenceCredentialsForMembers(tx, members.map((member) => member.id))
         const removedAt = new Date()
+        if (preLockedOrgIds.length > 0) {
+          await tx
+            .select({ id: OrganizationTable.id })
+            .from(OrganizationTable)
+            .where(inArray(OrganizationTable.id, preLockedOrgIds))
+            .orderBy(asc(OrganizationTable.id))
+            .for("update")
+        }
+        const members = await tx.select({ id: MemberTable.id, organizationId: MemberTable.organizationId }).from(MemberTable)
+          .where(eq(MemberTable.userId, userId)).orderBy(MemberTable.id).for("update")
+        const memberIdsByOrg = new Map<typeof OrganizationTable.$inferSelect.id, Array<typeof MemberTable.$inferSelect.id>>()
+        for (const member of members) {
+          const list = memberIdsByOrg.get(member.organizationId) ?? []
+          list.push(member.id)
+          memberIdsByOrg.set(member.organizationId, list)
+        }
+        for (const [organizationId, orgMemberIds] of [...memberIdsByOrg.entries()].sort(([a], [b]) => a.localeCompare(b))) {
+          await removeMemberUsageAssignments(tx, {
+            organizationId,
+            memberIds: orgMemberIds,
+            actorId: null,
+            now: removedAt,
+          })
+        }
+        const memberIds = members.map((member) => member.id)
+        await expireUsageRequestsForMembers(tx, memberIds)
+        if (memberIds.length > 0) {
+          await tx
+            .update(GatewayUsageBucketTable)
+            .set({ extensionMicroUsd: 0 })
+            .where(and(inArray(GatewayUsageBucketTable.memberId, memberIds), gt(GatewayUsageBucketTable.resetAt, removedAt)))
+        }
+        const credentials = await revokeInferenceCredentialsForMembers(tx, memberIds)
         const consentRows = await tx
           .select({ id: OAuthConsentTable.id })
           .from(OAuthConsentTable)
@@ -1772,7 +1803,6 @@ export function registerAdminRoutes<T extends { Variables: AuthContextVariables 
         await tx.delete(AuthSessionTable).where(eq(AuthSessionTable.userId, userId))
         await tx.delete(AuthAccountTable).where(eq(AuthAccountTable.userId, userId))
         await tx.delete(DesktopHandoffGrantTable).where(eq(DesktopHandoffGrantTable.user_id, userId))
-        // Each table on its own: one not migrated yet holds no rows; the other's rows must still go.
         await unlessResumeTableMissing("headless_resume_grant", () => tx.delete(HeadlessResumeGrantTable).where(eq(HeadlessResumeGrantTable.userId, userId)))
         await unlessResumeTableMissing("headless_resume_revocation", () => tx.delete(HeadlessResumeRevocationTable).where(eq(HeadlessResumeRevocationTable.userId, userId)))
         await tx.delete(ExternalIdentityTable).where(eq(ExternalIdentityTable.userId, userId))
@@ -1796,19 +1826,11 @@ export function registerAdminRoutes<T extends { Variables: AuthContextVariables 
         await tx.delete(AuthUserTable).where(eq(AuthUserTable.id, userId))
         return { oauthConsentRows: consentRows, gatewayCredentials: credentials }
       })
-      // Alternate member-removal path: each affected organization gets the same
-      // member.removed evidence as DELETE /v1/members/:memberId (members emitter,
-      // single writer), actor = this admin, origin platform_admin. Appended after
-      // the commit: one transaction cannot take several organizations' audit
-      // locks in order after the member row locks; a failed append logs
-      // [audit-outcome-lost].
       for (const membership of activeMembershipRows) {
         await recordAdminMemberRemoval(membership, currentUser.id)
         await recordAdminSessionsRevoked(membership, sessionRows, currentUser.id)
       }
       await revokeUpstreamCredentials(gatewayCredentials)
-      // Auth session cache hits intentionally avoid a DB liveness check; user deletion must clear
-      // both token and session-id cache entries for every deleted session instead.
       await Promise.all(sessionRows.flatMap((session) => [
         cache.auth.revokeSession(session.token),
         cache.auth.revokeSessionId(session.id),
@@ -1816,7 +1838,6 @@ export function registerAdminRoutes<T extends { Variables: AuthContextVariables 
       await Promise.all(oauthConsentRows.map((consent) => cache.auth.revokeGrant(consent.id)))
 
       const organizationIds = Array.from(new Set(activeMembershipRows.map((row) => row.organizationId).filter(isOrganizationId)))
-      // Admin user deletion soft-removes memberships; clear affected org membership caches.
       await Promise.all(organizationIds.map((organizationId) => cache.org.deleteMembers(organizationId)))
       for (const organizationId of organizationIds) {
         await syncOrganizationBillingQuantities({ organizationId })
@@ -1829,9 +1850,51 @@ export function registerAdminRoutes<T extends { Variables: AuthContextVariables 
     },
   )
 
+  app.post(
+    "/v1/admin/organizations/:organizationId/enterprise-contract",
+    describeRoute({
+      "x-mcp": false, tags: ["Admin"], summary: "Preview or issue an Enterprise payment link or invoice",
+      description: "Preview customerId, priceId, portalId, minimum, end, interval and collection. Repeat with the matching confirm value to issue the agreement.",
+      responses: {
+        200: jsonResponse("Preview or issued agreement.", z.object({ issued: z.boolean(), confirmation: z.string(), quote: z.object({}).passthrough(), url: z.string().optional(), subscriptionId: z.string().optional() })),
+        400: jsonResponse("Invalid request.", adminRequestErrorSchema),
+        409: jsonResponse("Agreement conflict.", adminConflictErrorSchema), ...adminRouteErrors,
+      },
+    }), adminRoute(), async (c) => {
+      const id = c.req.param("organizationId")
+      const input = contractInput.safeParse(await c.req.json().catch(() => null))
+      if (!isOrganizationId(id) || !input.success) return c.json({ error: "invalid_request", message: "Check the IDs, minimum and future end date." }, 400)
+      const result = await createEnterpriseContract(id, input.data)
+      if (!result) return c.json({ error: "contract_conflict", message: "Check the customer, price, open payments and recent agreement requests in Stripe before retrying." }, 409)
+      c.header("Cache-Control", "no-store")
+      return c.json(result)
+    },
+  )
+
+  app.post(
+    "/v1/admin/organizations/:organizationId/enterprise-adoption",
+    describeRoute({
+      "x-mcp": false, tags: ["Admin"], summary: "Preview or confirm an existing Enterprise subscription",
+      description: "Send subscriptionId for a preview. Repeat with confirm set to the returned confirmation to link the unchanged agreement. Never writes to Stripe.",
+      responses: {
+        200: jsonResponse("Preview or applied contract.", z.object({ applied: z.boolean(), confirmation: z.string(), quote: z.object({}).passthrough() })),
+        400: jsonResponse("Invalid request.", adminRequestErrorSchema),
+        409: jsonResponse("Agreement is not eligible or changed.", adminConflictErrorSchema), ...adminRouteErrors,
+      },
+    }), adminRoute(), async (c) => {
+      const id = c.req.param("organizationId")
+      const input = adoptionInput.safeParse(await c.req.json().catch(() => null))
+      if (!isOrganizationId(id) || !input.success) return c.json({ error: "invalid_request", message: "Enter a valid subscription ID." }, 400)
+      const result = await adoptEnterpriseContract(id, input.data)
+      if (!result) return c.json({ error: "contract_conflict", message: "Verify the existing paid agreement and preview it again." }, 409)
+      return c.json(result)
+    },
+  )
+
   app.patch(
     "/v1/admin/organizations/:organizationId/plan",
     describeRoute({
+      "x-mcp": false,
       tags: ["Admin"],
       summary: "Set an organization's plan",
       description: "Sets the organization's plan and how many users it allows, counting pending invitations; every way people join (invitations, SSO, SCIM) enforces it unless a paid Stripe plan bills every user. Body: { tier: \"free\" | \"team\" | \"enterprise\", seatLimit: integer (users allowed, at least 5), endsAt?: \"YYYY-MM-DD\" | null }. endsAt is a display-only end date for Team and Enterprise and is refused for Free. Never changes Stripe. Returns the resolved plan.",
@@ -1873,6 +1936,7 @@ export function registerAdminRoutes<T extends { Variables: AuthContextVariables 
   app.patch(
     "/v1/admin/organizations/:organizationId/free-seats",
     describeRoute({
+      "x-mcp": false,
       tags: ["Admin"],
       summary: "Set an organization's free seats",
       description: "Sets the total number of free seats for the organization and resynchronizes its seat subscription quantity. Body: { totalFreeSeats: integer }.",
@@ -1906,7 +1970,6 @@ export function registerAdminRoutes<T extends { Variables: AuthContextVariables 
         return c.json({ error: "not_found", message: "Organization not found." }, 404)
       }
 
-      // Kept for older clients; /admin sets this with the plan ("Users allowed" on Free). Ignored while a Team or Enterprise plan is set.
       const seatsFreeAdditional = body.data.totalFreeSeats - DEFAULT_ORGANIZATION_FREE_SEAT_COUNT
       await updateOrganizationMetadata(organizationId, (current) => ({
         ...current,
@@ -1932,6 +1995,7 @@ export function registerAdminRoutes<T extends { Variables: AuthContextVariables 
   app.patch(
     "/v1/admin/organizations/:organizationId/dpa",
     describeRoute({
+      "x-mcp": false,
       tags: ["Admin"],
       summary: "Record an organization DPA decision",
       description: "Allowlisted platform administrators only. Atomically updates the reserved metadata flag and records the authenticated actor and reason in the audit trail.",
@@ -1982,7 +2046,6 @@ export function registerAdminRoutes<T extends { Variables: AuthContextVariables 
         await tx.update(OrganizationTable)
           .set({ metadata: { ...metadata, dpaSigned: body.dpaSigned } })
           .where(eq(OrganizationTable.id, organizationId))
-        // Legacy row keeps its reason; the change event records only reasonProvided.
         const audit = await writeLegacyOrChangesInTx(tx, capture, {
           organizationId,
           actorUserId,
@@ -2010,6 +2073,7 @@ export function registerAdminRoutes<T extends { Variables: AuthContextVariables 
   app.put(
     "/v1/admin/organizations/:organizationId/openwork-web-access",
     describeRoute({
+      "x-mcp": false,
       tags: ["Admin"],
       summary: "Grant or revoke complimentary OpenWork Web access",
       description: "Toggles complimentary OpenWork Web access for the organization and records an audit event. Access cannot be granted while a paid OpenWork Web subscription is ongoing. Body: { enabled: boolean, reason: string }.",
@@ -2118,6 +2182,7 @@ export function registerAdminRoutes<T extends { Variables: AuthContextVariables 
   app.get(
     "/v1/admin/organizations/:organizationId/capabilities",
     describeRoute({
+      "x-mcp": false,
       tags: ["Admin"],
       summary: "Get an organization's capability overrides",
       description: "Returns the effective value of every registry feature (capabilities) and, per feature, its source and whether /admin can change it (featureStates). The deprecated gatewayDashboard compatibility field is always true, not a mutable organization flag; deployment configuration and authorization still apply.",
@@ -2159,6 +2224,7 @@ export function registerAdminRoutes<T extends { Variables: AuthContextVariables 
   app.put(
     "/v1/admin/organizations/:organizationId/capabilities",
     describeRoute({
+      "x-mcp": false,
       tags: ["Admin"],
       summary: "Set an organization's capability overrides",
       description: "Enables, disables or clears (null) per-organization feature overrides. Every key in the feature registry (packages/features/src/registry.ts) is accepted; a feature that is fixed on this deployment (unavailable, off or on for everyone) returns 400, and unknown or retired keys are ignored. A deployment lock (DEN_FEATURE_*) outranks a stored override; featureStates shows the effective value and its source. The deprecated gatewayDashboard boolean or null input is validated but ignored and never persisted; its response field is always true.",
@@ -2196,8 +2262,8 @@ export function registerAdminRoutes<T extends { Variables: AuthContextVariables 
       for (const key of FEATURE_KEYS) {
         const value = body.data.capabilities[key]
         if (value === undefined) continue
-        if (!featureAvailableOn(key, env.features.deployment)) {
-          return c.json({ error: "invalid_request", message: `${key} is not part of this deployment.` }, 400)
+        if (!featureConfigurableOn(key, env.features.deployment)) {
+          return c.json({ error: "invalid_request", message: `${key} rollout is not part of this deployment.` }, 400)
         }
         changes[key] = value
       }
@@ -2218,6 +2284,7 @@ export function registerAdminRoutes<T extends { Variables: AuthContextVariables 
   app.get(
     "/v1/admin/features",
     describeRoute({
+      "x-mcp": false,
       tags: ["Admin"],
       summary: "List features and their state",
       description: "Every feature in the registry (packages/features/src/registry.ts) with what is fixed in code (deployments, default) and this deployment's state: on or off for everyone, kill switch, and any operator lock.",
@@ -2229,13 +2296,14 @@ export function registerAdminRoutes<T extends { Variables: AuthContextVariables 
     adminRoute(),
     async (c) => {
       const [rollouts, changes] = await Promise.all([readFeatureRollouts(db), readLatestFeatureChanges(db)])
-      return c.json({ deployment: env.features.deployment, features: FEATURE_KEYS.map((key) => readAdminFeature(key, rollouts, changes)) })
+      return c.json({ deployment: env.features.deployment, features: rolloutCatalogKeys(env.features.deployment).map((key) => readAdminFeature(key, rollouts, changes)) })
     },
   )
 
   app.put(
     "/v1/admin/features/:key",
     describeRoute({
+      "x-mcp": false,
       tags: ["Admin"],
       summary: "Change a feature's state",
       description: "Turns the feature on or off for everyone on this deployment (organization overrides still apply), and/or sets the kill switch. The kill switch turns the feature off everywhere, outranking operator locks and organization overrides; it is the way to revert.",
@@ -2253,13 +2321,9 @@ export function registerAdminRoutes<T extends { Variables: AuthContextVariables 
       if (!body.success) {
         return c.json({ error: "invalid_request", message: body.error.issues[0]?.message ?? "Invalid feature request." }, 400)
       }
-      if (!featureAvailableOn(key.data, env.features.deployment)) {
-        return c.json({ error: "invalid_request", message: `${key.data} is not part of this deployment.` }, 400)
+      if (!featureConfigurableOn(key.data, env.features.deployment)) {
+        return c.json({ error: "invalid_request", message: `${key.data} rollout is not part of this deployment.` }, 400)
       }
-      // Turning Permissions on for everyone does not seed here: that could be
-      // every organization. Each organization's default sets are created on
-      // first use by permission resolution (ensureDefaultPermissionSets), and
-      // deploy-time reconciliation keeps existing sets current.
       const rollouts = await updateFeatureRollout({
         key: key.data,
         enabled: body.data.enabled,
@@ -2274,6 +2338,7 @@ export function registerAdminRoutes<T extends { Variables: AuthContextVariables 
   app.get(
     "/v1/admin/users",
     describeRoute({
+      "x-mcp": false,
       tags: ["Admin"],
       summary: "Get a bounded admin user page",
       description: "Returns one bounded page of users plus required pagination metadata. Search runs across the global user set and optional billing enrichment stays page-scoped.",
@@ -2297,6 +2362,7 @@ export function registerAdminRoutes<T extends { Variables: AuthContextVariables 
   app.get(
     "/v1/admin/organizations",
     describeRoute({
+      "x-mcp": false,
       tags: ["Admin"],
       summary: "Get a bounded admin organization page",
       description: "Returns one bounded page of organizations plus required pagination metadata. Set includeFeatures=0 to skip feature resolution and omit capabilities and featureStates; read them per organization when needed. Search runs across the global organization set without changing the global overview totals.",
@@ -2319,6 +2385,7 @@ export function registerAdminRoutes<T extends { Variables: AuthContextVariables 
   app.get(
     "/v1/admin/metrics",
     describeRoute({
+      "x-mcp": false,
       tags: ["Admin"],
       summary: "Load deferred admin analytics",
       description: "Calculates analytics that are intentionally deferred from the initial admin page: verified users, worker totals, activity, recurrence, invites, and chart series.",
@@ -2335,6 +2402,7 @@ export function registerAdminRoutes<T extends { Variables: AuthContextVariables 
   app.get(
     "/v1/admin/overview",
     describeRoute({
+      "x-mcp": false,
       tags: ["Admin"],
       summary: "Get admin overview",
       description: "Returns the initial admin overview with bounded user data, global totals, and required pagination metadata. Expensive analytics are loaded separately from /v1/admin/metrics.",

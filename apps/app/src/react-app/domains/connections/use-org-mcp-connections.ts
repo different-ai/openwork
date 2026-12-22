@@ -14,11 +14,6 @@ import { connectPollOutcome, type ConnectionSignInProblem } from "./connection-s
 import { connectionNeedsReconnect, isNativeProviderConnectionId } from "./native-provider-connections";
 import { openMemberApiKeyDialog } from "./member-api-key-dialog";
 
-// Mirrors the poll-until-connected pattern used for local MCP OAuth
-// (mcp-auth-modal.tsx) — the external server's redirect completes on a
-// background browser tab/window, so the desktop app finds out by polling
-// Den for the connection's `connectedForMe` flag rather than any callback
-// into the app itself.
 const CONNECT_POLL_INTERVAL_MS = 2_000;
 const CONNECT_TIMEOUT_MS = 90_000;
 
@@ -60,11 +55,17 @@ async function disconnectMemberAccount(
   await client.disconnectMyMcpConnectionAccount(orgId, connection.id);
 }
 
-export type OrgMcpConnectOptions = {
-  forceFreshAuthorization?: boolean;
+export type OrgMcpConnectionReady = {
+  isCurrent: () => boolean;
+  complete: (connection: DenExternalMcpConnection) => void;
 };
 
-/** A sign-in that came back to Den but did not connect, with Den's reason. */
+export type OrgMcpConnectOptions = {
+  forceFreshAuthorization?: boolean;
+  onReady?: OrgMcpConnectionReady | null;
+  verifyOnly?: boolean;
+};
+
 export type OrgMcpConnectFailureDetail = ConnectionSignInProblem & { connectionId: string };
 
 export type OrgMcpConnectionCardState = {
@@ -94,13 +95,6 @@ export function isOrgMcpPollScopeCurrent(
   return scope.generation === currentGeneration && scope.organizationId === activeOrganizationId;
 }
 
-/**
- * Pure projection from a raw Den connection to what the card should show.
- * A `shared`-credential connection is set up once by an admin — the member
- * never "connects" it themselves, so it's shown as managed, not actionable.
- * A `per_member` connection needs the CALLING member's own OAuth, tracked by
- * `connectedForMe` rather than the connection-wide `connected` flag.
- */
 export function resolveOrgMcpConnectionCardState(
   connection: Pick<DenExternalMcpConnection, "credentialMode" | "connected" | "connectedForMe" | "needsReconnect" | "missingFeatures">
     & Partial<Pick<DenExternalMcpConnection, "authType" | "credentialHealth">>,
@@ -136,15 +130,7 @@ export function resolveOrgMcpConnectionCardState(
   };
 }
 
-/**
- * Org-level External MCP Connections (Den's `/v1/mcp-connections`) usable by
- * the signed-in member. The settings catalog projects them into Marketplace
- * or My Extensions; they execute through Den's `search_capabilities` /
- * `execute_capability` surface, not local per-workspace `mcpServers` entries.
- */
 export function useOrgMcpConnections() {
-  // Settings remounts every time the extensions panel opens, so start from
-  // whatever the app already fetched instead of an empty list.
   const prefetched = readCloudInventoryScope();
   const [connections, setConnectionsState] = useState<DenExternalMcpConnection[]>(
     () => (prefetched ? readCachedOrgMcpConnections(prefetched) ?? [] : []),
@@ -209,6 +195,7 @@ export function useOrgMcpConnections() {
         || (expectedScope && !isActionScopeCurrent(expectedScope))
       ) return;
       setConnections(result);
+      return result;
     } catch (fetchError) {
       if (
         refreshRunRef.current !== run
@@ -227,6 +214,7 @@ export function useOrgMcpConnections() {
   }, [isActionScopeCurrent, setConnections]);
 
   const connect = useCallback(async (connectionId: string, options?: OrgMcpConnectOptions) => {
+    if (options?.onReady && !options.onReady.isCurrent()) return;
     const settings = readDenSettings();
     const token = settings.authToken?.trim() ?? "";
     const orgId = settings.activeOrgId?.trim() ?? "";
@@ -239,18 +227,46 @@ export function useOrgMcpConnections() {
     const previousConnectedAt = previous?.connectedAt ?? null;
     const attempt = { startedAt: Date.now(), previousCheckedAt: previous?.readiness?.checkedAt ?? null };
 
-    if (previous?.authType === "apikey" && previous.credentialMode === "per_member") {
-      const saved = await openMemberApiKeyDialog(connectionId, { connectionName: previous.name, replacing: previous.connectedForMe === true });
-      if (saved) featureAnalytics.connectionSignInSucceeded({ connector_kind: "custom" });
-      await refresh();
-      return;
-    }
-
     stopPolling();
     const pollScope: OrgMcpPollScope = {
       generation: pollGenerationRef.current,
       organizationId: orgId,
     };
+    const reportReady = (connection: DenExternalMcpConnection | undefined) => {
+      if (!connection || !options?.onReady) return;
+      const current = readDenSettings();
+      if (current.baseUrl !== settings.baseUrl || current.authToken?.trim() !== token || current.activeOrgId?.trim() !== orgId) return;
+      options.onReady.complete(connection);
+    };
+
+    if (options?.verifyOnly) {
+      setConnectingId(null);
+      try {
+        const client = createDenClient({ baseUrl: settings.baseUrl, token });
+        const list = () => client.listMcpConnections(orgId, "usable");
+        let match = (await list()).find(entry => entry.id === connectionId);
+        if (!match || !isActionScopeCurrent(pollScope) || !options.onReady?.isCurrent()) return;
+        if (match.readiness?.status !== "ready") {
+          await client.checkMcpConnection(orgId, connectionId);
+          if (!isActionScopeCurrent(pollScope)) return;
+          match = (await list()).find(entry => entry.id === connectionId);
+        }
+        if (isActionScopeCurrent(pollScope) && match?.readiness?.status === "ready") reportReady(match);
+      } catch {
+      }
+      return;
+    }
+
+    if (previous?.authType === "apikey" && previous.credentialMode === "per_member") {
+      setConnectingId(null);
+      const saved = await openMemberApiKeyDialog(connectionId, { connectionName: previous.name, replacing: previous.connectedForMe === true });
+      if (!isActionScopeCurrent(pollScope)) return;
+      if (saved) featureAnalytics.connectionSignInSucceeded({ connector_kind: "custom" });
+      const refreshed = await refresh(pollScope);
+      if (saved && isActionScopeCurrent(pollScope)) reportReady(refreshed?.find(entry => entry.id === connectionId));
+      return;
+    }
+
     setDisconnectingId(null);
     setConnectingId(connectionId);
     setError(null);
@@ -265,9 +281,10 @@ export function useOrgMcpConnections() {
       if (!isActionScopeCurrent(pollScope)) return;
       if (result.status === "connected") {
         if (!previous?.connectedForMe || options?.forceFreshAuthorization) featureAnalytics.connectionSignInSucceeded({ connector_kind: "custom" });
-        await refresh(pollScope);
+        const refreshed = await refresh(pollScope);
         if (!isActionScopeCurrent(pollScope)) return;
         setConnectingId(null);
+        reportReady(refreshed?.find(entry => entry.id === connectionId));
         return;
       }
       if (!result.authorizeUrl) {
@@ -276,6 +293,10 @@ export function useOrgMcpConnections() {
         return;
       }
 
+      if (options?.onReady && !options.onReady.isCurrent()) {
+        setConnectingId(null);
+        return;
+      }
       await openAuthorizationUrl(result.authorizeUrl);
 
       if (!isActionScopeCurrent(pollScope)) return;
@@ -318,6 +339,7 @@ export function useOrgMcpConnections() {
             featureAnalytics.connectionSignInSucceeded({ connector_kind: "custom" });
             stopPolling();
             setConnectingId(null);
+            reportReady(match);
           } else if (outcome.kind === "failed") {
             featureAnalytics.connectionSignInFailed({ connector_kind: "custom" });
             stopPolling();
@@ -326,7 +348,6 @@ export function useOrgMcpConnections() {
             setConnectingId(null);
           }
         } catch {
-          // Transient — keep polling until the timeout above gives up.
         }
       }, CONNECT_POLL_INTERVAL_MS);
     } catch (connectError) {

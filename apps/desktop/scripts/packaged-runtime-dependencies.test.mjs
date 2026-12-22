@@ -25,11 +25,35 @@ function write(root, file, content) {
   writeFileSync(join(root, file), content);
 }
 
-async function fixture(t, { omit = [], helperModule = "microsandbox", aliases = false } = {}) {
+// createPackage resolves before its write stream flushes, so a fast read can
+// see zeros past the end of the archive. Wait for every packed byte.
+async function archiveWritten(archive) {
+  const { header, headerSize } = asar.getRawHeader(archive);
+  let end = 0;
+  (function visit(node) {
+    for (const entry of Object.values(node.files ?? {})) {
+      if (entry.files) visit(entry);
+      else if (!entry.unpacked && "offset" in entry) end = Math.max(end, Number(entry.offset) + entry.size);
+    }
+  })(header);
+  const expected = 8 + headerSize + end;
+  for (let attempt = 0; statSync(archive).size < expected; attempt += 1) {
+    if (attempt === 500) throw new Error(`ASAR fixture was not fully written: ${archive}`);
+    await new Promise((done) => setTimeout(done, 10));
+  }
+}
+
+async function fixture(t, { omit = [], helperModule = "microsandbox", aliases = false, serverImport = "./provider-budget-transport.js" } = {}) {
   const root = mkdtempSync(join(tmpdir(), "packaged-sandbox-boundary-test-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const source = join(root, "input");
   const files = {
+    "server/dist/embedded.js": 'export { startEmbeddedServer } from "./engine-v2-preview.js";',
+    "server/dist/engine-v2-preview.js": `import ${JSON.stringify(serverImport)}; export const startEmbeddedServer = () => {};`,
+    "server/dist/provider-budget-transport.js": "export const verifyBudgetTransport = () => null;",
+    "server/dist/computers/incoming-runner.js": 'import { fixture } from "@openwork/computers"; export { fixture };',
+    "node_modules/@openwork/computers/package.json": JSON.stringify({ type: "module", exports: { ".": { development: "./src/index.ts", default: "./dist/index.js" } } }),
+    "node_modules/@openwork/computers/dist/index.js": "export const fixture = true;",
     "server/dist/local-sandbox-runtime.js": `import "ipaddr.js"; ${aliases ? 'import "ipaddr-alias.js"; import "ipaddr.js/alias";' : ""} export { loadSdk } from "./packaged-sandbox-assets.js"; const adapter = "@openwork/sandbox-microsandbox"; export const load = () => import(adapter);`,
     "node_modules/ipaddr.js/package.json": JSON.stringify({ name: "ipaddr.js", type: "module", exports: { ".": "./lib/ipaddr.js", "./alias": "./lib/alias.js" } }),
     "node_modules/ipaddr.js/lib/ipaddr.js": "export const fixture = true;",
@@ -52,6 +76,7 @@ async function fixture(t, { omit = [], helperModule = "microsandbox", aliases = 
   }
   const archive = join(root, "app.asar");
   await asar.createPackageWithOptions(source, archive, { unpackDir: `${nativeRoot}{,/**}` });
+  await archiveWritten(archive);
   const image = Buffer.from("OCI archive fixture");
   const lock = JSON.parse(files["server/dist/packaged-sandbox-image.json"]);
   write(root, "sandbox-image/alpine.oci.tar", image);
@@ -75,6 +100,31 @@ test("electron-builder unpack matcher includes native assets from the staged sou
   }
 });
 
+test("every desktop flavor stamps build info before electron-builder collects app files", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "packaged-build-info-test-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const builderRequire = createRequire(require.resolve("electron-builder"));
+  const { getFileMatchers } = builderRequire("app-builder-lib/out/fileMatcher");
+  const { computeFileSets, getDestinationPath } = builderRequire("app-builder-lib/out/util/appFileCopier");
+  const yaml = require("yaml");
+  for (const suffix of ["", ".cloud", ".enterprise"]) {
+    const flavor = yaml.parse(readFileSync(resolve(here, `../electron-builder${suffix}.yml`), "utf8"));
+    const config = yaml.parse(readFileSync(resolve(here, "..", flavor.extends), "utf8"));
+    const appDir = join(root, suffix || "public");
+    const out = join(root, "out");
+    write(appDir, "electron/generated/openwork-build-info.json", '{"buildEpoch":"stale"}');
+    require(resolve(here, "..", config.beforePack))({ packager: { info: { appDir } } });
+    const matchers = getFileMatchers(config, "files", out, { macroExpander: value => value, customBuildOptions: flavor, globalOutDir: out, defaultSrc: appDir });
+    const sets = await computeFileSets(matchers, null, { info: {} }, false);
+    const stamp = join(appDir, "electron/generated/openwork-build-info.json");
+    const packed = sets.find(set => set.files.includes(stamp));
+    assert.ok(packed, `electron-builder must include the build stamp for ${suffix || "public"}`);
+    assert.equal(getDestinationPath(stamp, packed), join(out, "electron/generated/openwork-build-info.json"));
+    const { buildEpoch } = JSON.parse(readFileSync(stamp, "utf8"));
+    assert.equal(new Date(buildEpoch).toISOString(), buildEpoch);
+  }
+});
+
 test("ASAR extraction skips package directories ending in .js without dropping their module files", async (t) => {
   const { archive, entries } = await fixture(t);
   assert.ok(entries.has("/node_modules/ipaddr.js"));
@@ -94,6 +144,14 @@ test("actual packaged ASAR graph resolves lazy adapter and SDK without checkout 
   assert.doesNotThrow(() => verifyPackagedSandboxDependencies(archive, entries, context));
 });
 
+test("embedded server rejects a transitive plugin import even when the plugin ships beside the archive", async (t) => {
+  const serverImport = "./opencode-plugins/openwork-gateway-quota-v2.js";
+  const { root, archive, entries } = await fixture(t, { serverImport });
+  write(root, "opencode-plugins/openwork-gateway-quota-v2.js", "export default {};");
+  assert.throws(() => verifyPackagedSandboxDependencies(archive, entries, context),
+    /Packaged server import .*openwork-gateway-quota-v2\.js from server\/dist\/engine-v2-preview\.js/);
+});
+
 test("package boundary includes the image helper's dynamically resolved SDK", async (t) => {
   const { archive, entries } = await fixture(t, { helperModule: "@fixture/missing-image-sdk" });
   assert.throws(() => verifyPackagedSandboxDependencies(archive, entries, context), /cannot resolve @fixture\/missing-image-sdk imported by server\/dist\/packaged-sandbox-assets.js/);
@@ -108,6 +166,12 @@ test("package boundary rejects a damaged bundled guest image archive", async (t)
 test("package boundary catches original missing lazy workspace adapter", async (t) => {
   const { archive, entries } = await fixture(t, { omit: ["node_modules/@openwork/sandbox-microsandbox/package.json"] });
   assert.throws(() => verifyPackagedSandboxDependencies(archive, entries, context), /Packaged runtime cannot resolve @openwork\/sandbox-microsandbox/);
+});
+
+test("package boundary rejects a computers manifest without the server's compiled entrypoint", async (t) => {
+  const { archive, entries } = await fixture(t, { omit: ["node_modules/@openwork/computers/dist/index.js"] });
+  assert.ok(entries.has("/node_modules/@openwork/computers/package.json"));
+  assert.throws(() => verifyPackagedSandboxDependencies(archive, entries, context), /missing: @openwork\/computers from server\/dist\/computers\/incoming-runner\.js/);
 });
 
 test("package boundary follows transitive dynamic imports, not only package manifests", async (t) => {
@@ -127,7 +191,8 @@ test("packaged binary resolver maps ASAR aliases to physical files and leaves no
   const code = `import {join} from 'node:path'; ${packagedMicrosandboxResolver(source)} console.log(locate('/App/Contents/Resources/app.asar/node_modules/native')); console.log(locate('/plain/node_modules/native'));`;
   const result = spawnSync(process.execPath, ["--input-type=module", "--eval", code], { encoding: "utf8" });
   assert.equal(result.status, 0, result.stderr);
-  assert.equal(result.stdout, "/App/Contents/Resources/app.asar.unpacked/node_modules/native/bin/msb\n/plain/node_modules/native/bin/msb\n");
+  // The transform keeps the SDK's own path.join, so output uses host separators.
+  assert.equal(result.stdout, `${join("/App/Contents/Resources/app.asar.unpacked/node_modules/native", "bin", "msb")}\n${join("/plain/node_modules/native", "bin", "msb")}\n`);
   assert.throws(() => packagedMicrosandboxResolver("changed upstream implementation"), /resolver changed/);
 });
 

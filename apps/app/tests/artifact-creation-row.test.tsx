@@ -81,7 +81,8 @@ test("named artifact stays one compact row through writing, building and gaps, w
   await render(run(build("input-available")), true, null);
   expect(host.querySelector("[data-artifact-progress]")).toBe(section);
   expect(section?.firstElementChild?.className).toBe(rowClass);
-  expect(host.querySelector("[data-app-builder-activity]")?.className).toContain("h-4");
+  expect(host.querySelector("[data-app-builder-activity]")?.textContent).toBe("Building the artifact");
+  expect(host.querySelector("[data-artifact-progress] button[aria-expanded=false] svg:not([data-text-rail-chevron])")).toBeNull();
   expect(host.textContent).toContain("Building the artifact");
   await toggleDetails();
   expect(host.querySelectorAll("[data-app-builder-checklist] li")).toHaveLength(5);
@@ -131,6 +132,28 @@ test("build rejection remains visible with recovery direction and full error in 
   expect(host.querySelector("[data-checklist-state=failed]")).not.toBeNull();
 });
 
+test("Plan refuses an artifact change with the full next step and no raw JSON", async () => {
+  await render(run({ ...build("input-available"), state: "output-error", errorText: '{"error":"plan_read_only"}' }));
+  expect(host.textContent).toContain("Couldn't create “Revenue pulse”");
+  expect(host.textContent).toContain("Plan is read-only. Switch to Build to make changes.");
+  expect(host.textContent).not.toMatch(/plan_read_only|Review details before retrying/);
+  await render(run({ ...build("input-available"), state: "output-error", errorText: '{"error":"unexpected_fixture_error"}' }));
+  expect(host.textContent).toContain("Couldn't create “Revenue pulse”");
+  expect(host.textContent).not.toContain("unexpected_fixture_error");
+});
+
+test("a JSON error body reads as plain words, with the raw body kept in details", async () => {
+  const errorText = JSON.stringify({ error: "duplicate_plugin", message: "You already have an active plugin named \"Revenue pulse\" (plg_1). Update it instead of creating a duplicate." });
+  await render(run({ ...build("input-available"), state: "output-error", errorText }));
+  expect(host.textContent).toContain("An artifact with this name already exists. Review details before retrying.");
+  expect(host.textContent).not.toContain("{\"error\"");
+  await toggleDetails();
+  expect(host.textContent).toContain("duplicate_plugin");
+
+  await render(run({ ...build("input-available"), state: "output-error", errorText: `MCP error -32602: ${JSON.stringify({ error: "mcp_app_too_large", message: "The App must fit within 4 MiB. Reduce its size." })}` }));
+  expect(host.textContent).toContain("The App must fit within 4 MiB. Review details before retrying.");
+});
+
 function completed(toolName = "create_app"): DynamicToolUIPart {
   const appId = `cob_0${"0".repeat(25)}`;
   const revisionId = `cov_0${"0".repeat(25)}`;
@@ -148,7 +171,7 @@ function completed(toolName = "create_app"): DynamicToolUIPart {
 test("success quietly names the created or updated artifact and retains Open and details", async () => {
   for (const [tool, verb] of [["create_app", "Created"], ["update_app", "Updated"]]) {
     await render(run(completed(tool)), false);
-    expect(host.textContent).toContain(`${verb} artifact “Revenue pulse”`);
+    expect(host.textContent).toContain(`${verb} “Revenue pulse”`);
     expect(host.textContent).toContain("Open");
     expect(host.textContent).not.toContain("verified");
     expect(host.querySelector("[data-app-builder-checklist]")).toBeNull();
@@ -163,6 +186,17 @@ test("unavailable and unrecorded results never pretend a launch exists", async (
   expect(host.textContent).not.toContain("Created artifact");
   expect(host.textContent).not.toContain("Open");
   await render(run({ ...build(), state: "output-available", output: "Unrecorded", callProviderMetadata: { openwork: { mcpResult: { structuredContent: { unrecorded: true } } } } }), false);
-  expect(host.textContent).toContain("Created artifact “Revenue pulse”");
+  expect(host.textContent).toContain("Created “Revenue pulse”");
   expect(host.textContent).toContain("Open it from your Library");
+});
+
+test("running artifact row shows loader, shimmer, and elapsed timer until paused or done", async () => {
+  await render(run(build("input-available")), true);
+  expect(host.querySelector("[data-artifact-progress] .ow-dot-matrix-dot")).not.toBeNull();
+  expect(host.querySelector("[data-app-builder-activity]")?.className).toContain("ow-text-shimmer");
+  expect(host.querySelector('[data-app-builder-live-timer][role="timer"]')).not.toBeNull();
+  await render(run(build("input-available")), false);
+  expect(host.querySelector("[data-artifact-progress] .ow-dot-matrix-dot")).toBeNull();
+  expect(host.querySelector("[data-app-builder-activity]")?.className).not.toContain("ow-text-shimmer");
+  expect(host.querySelector("[data-app-builder-live-timer]")).toBeNull();
 });

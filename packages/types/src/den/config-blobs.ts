@@ -10,6 +10,14 @@ export const CONFIG_BLOB_FORMAT = "openwork.config-blob" as const;
 export const CONFIG_BLOB_FORMAT_VERSION = 1 as const;
 /** Largest blob accepted inline, in bytes of JSON. */
 export const CONFIG_BLOB_MAX_BYTES = 5 * 1024 * 1024;
+/** Largest individual skill supporting file, aligned with skill file limits (10 MiB). */
+export const CONFIG_SKILL_FILE_MAX_BYTES = 10 * 1024 * 1024;
+/** Entry path of the ConfigBlob JSON inside a config `.zip` archive. */
+export const CONFIG_ARCHIVE_BLOB_ENTRY = "blob.json";
+/** Prefix of deduplicated skill supporting-file entries inside a config `.zip` archive (`assets/<sha256>`). */
+export const CONFIG_ARCHIVE_ASSETS_PREFIX = "assets/";
+/** Maximum number of file digests checked in one `/v1/config-blobs/skill-files/check` request. */
+export const CONFIG_SKILL_FILES_CHECK_MAX = 5_000;
 /** Most items one area of a blob may hold. */
 export const CONFIG_BLOB_MAX_ITEMS_PER_AREA = 2_000;
 /** Most items a whole blob may hold. */
@@ -61,11 +69,13 @@ export const CONFIG_AREA_KEYS = [
   "ai-gateway.byok",
   "desktop-policies",
   "settings.general",
+  "settings.sandbox-link",
   "settings.web-origins",
   "settings.advanced.collections",
   "members.agent-permissions",
   "members.default-models",
   "members.prompts",
+  "members.automations",
   "ai-gateway.limits",
   "ai-gateway.smart-routers",
   "ai-gateway.openwork-models",
@@ -97,6 +107,7 @@ export const configItemKeySchema = z.string().regex(/^[a-z0-9][a-z0-9._-]{0,127}
  */
 export const configRefSchema = z.object({
   $ref: z.string().min(3).max(300),
+  fallbackKeys: z.array(z.string().min(1).max(280)).max(2).optional(),
   name: z.string().max(300).optional(),
 }).strict();
 export type ConfigRef = z.infer<typeof configRefSchema>;
@@ -142,11 +153,9 @@ export type ResolvedConfigSecret =
 export type ConfigSpec = { [key: string]: unknown };
 
 export const configBlobItemSchema = z.object({
-  /** Source TypeID. Optional for hand-written items. */
   id: z.string().min(1).max(100).optional(),
   key: configItemKeySchema.nullable().optional(),
   name: z.string().min(1).max(300),
-  /** `sha256:` hash of the canonical spec at export: the three-way base. */
   rev: z.string().regex(/^sha256:[a-f0-9]{64}$/).optional(),
   spec: z.record(z.string(), z.unknown()),
 }).strict();
@@ -192,7 +201,6 @@ export const configBlobSchema = z.object({
   baseHash: z.string().regex(/^sha256:[a-f0-9]{64}$/).optional(),
   areas: z.record(z.string(), z.unknown()),
   secrets: z.array(configBlobSecretIndexEntrySchema).optional(),
-  /** Areas left out of an export because the exporter could not view them. */
   omitted: z.array(z.object({ area: configAreaKeySchema, reason: z.string() }).strict()).optional(),
 }).strict();
 export type ConfigBlob = Omit<z.infer<typeof configBlobSchema>, "areas"> & { areas: ConfigBlobAreasTree };
@@ -231,7 +239,6 @@ export function flattenConfigAreas(tree: unknown): { areas: Partial<Record<Confi
       errors.push(`areas.${path.join(".")} must be an object`);
       return;
     }
-    // Area keys are at most three segments deep ("settings.advanced.collections").
     if (path.length > 3) {
       errors.push(`unknown area "${path.join(".")}"`);
       return;
@@ -254,7 +261,6 @@ export function flattenConfigAreas(tree: unknown): { areas: Partial<Record<Confi
           return;
         }
       }
-      // Checked on the raw input: schema parsing may silently drop a `__proto__` key.
       const shape = findConfigShapeProblem(rawItems, `areas.${key}.items`, CONFIG_BLOB_MAX_SPEC_DEPTH + 2);
       if (shape) {
         errors.push(shape);
@@ -273,9 +279,6 @@ export function flattenConfigAreas(tree: unknown): { areas: Partial<Record<Confi
   walk(tree, []);
   return { areas, errors };
 }
-
-// ---------------------------------------------------------------------------
-// Plans
 
 export const CONFIG_IMPORT_MODES = ["merge", "mirror"] as const;
 export type ConfigImportMode = (typeof CONFIG_IMPORT_MODES)[number];
@@ -314,11 +317,8 @@ export type ConfigFieldChange = {
   path: string;
   from?: unknown;
   to?: unknown;
-  /** Value at export, when known (three-way). */
   base?: unknown;
-  /** Changed on both sides since export. */
   conflict?: boolean;
-  /** For set-valued fields (e.g. `access.teams`): elements added / removed. */
   added?: unknown[];
   removed?: unknown[];
 };
@@ -335,19 +335,12 @@ export type ConfigPlanSecret = {
 };
 
 export type ConfigPlanRef = {
-  /** Spec path where the reference sits, e.g. `access.teams[0]`. */
   path: string;
   ref: string;
   name?: string;
   resolvedId: string | null;
-  /** How it resolved: an existing target item, a planned create in this request, or an explicit decision. */
   via: "target" | "planned" | "decision" | null;
   decision?: "drop" | "invite" | null;
-  /**
-   * Decisions the plan would refuse for this reference, on one that does not resolve on its own: `invite` for a
-   * person left out of this import or who can't be invited here, `drop` where the item can't be imported without
-   * it. Display only (a client leaves those choices out); absent when nothing is known to be refused.
-   */
   refuses?: ConfigRefRefusal[];
 };
 
@@ -355,7 +348,6 @@ export type ConfigRefRefusal = "drop" | "invite";
 
 export type ConfigPlanItem = {
   area: ConfigAreaKey;
-  /** Stable handle for decisions: the blob item's id, else `key:<key>`, else `#<index>`. Target-only items use `target:<id>`. */
   ref: string;
   op: ConfigPlanOp;
   blob?: { id?: string; key?: string | null; name: string };
@@ -367,9 +359,7 @@ export type ConfigPlanItem = {
   candidates?: ConfigMatchCandidate[];
   secrets?: ConfigPlanSecret[];
   refs?: ConfigPlanRef[];
-  /** Hash of the target's current spec this item was planned against. */
   targetRev?: string;
-  /** Effects of writing this item that a later "Restore previous config" can't undo (from the area's `irreversible`). */
   irreversible?: string[];
 };
 
@@ -379,21 +369,12 @@ export type ConfigPlan = {
   planHash: string;
   mode: ConfigImportMode;
   summary: ConfigPlanSummary;
-  areas: Array<{ area: ConfigAreaKey; label: string; items: ConfigPlanItem[] }>;
-  /** Request-level problems (version skew, omitted areas, …). */
+  areas: Array<{ area: ConfigAreaKey; label: string; items: ConfigPlanItem[]; reviewNote?: string }>;
   issues: Array<{ level: "error" | "warning" | "info"; message: string; area?: ConfigAreaKey }>;
-  /**
-   * What is already in the organization that a reference could be pointed at, for the areas this file does not
-   * carry (the items of an area it carries are in `areas`). Listed for the areas named by a reference that does
-   * not resolve on its own. Display only: not part of `planHash`, and without the areas the reader may not view.
-   */
   refTargets?: ConfigPlanRefTargets[];
 };
 
 export type ConfigPlanRefTargets = { area: ConfigAreaKey; items: Array<{ id: string; name: string }> };
-
-// ---------------------------------------------------------------------------
-// Decisions and inputs
 
 export const configDecisionsSchema = z.object({
   matches: z.array(z.object({ area: configAreaKeySchema, ref: z.string(), targetId: z.union([z.string(), z.literal("create")]) }).strict()).default([]),
@@ -403,15 +384,11 @@ export const configDecisionsSchema = z.object({
     z.object({ invite: z.literal(true) }).strict(),
   ]) }).strict()).default([]),
   deletes: z.array(z.object({ area: configAreaKeySchema, targetId: z.string() }).strict()).default([]),
-  /** Overwrite a drifted item with the blob anyway. */
   overrides: z.array(z.object({ area: configAreaKeySchema, ref: z.string() }).strict()).default([]),
   skips: z.array(z.object({ area: configAreaKeySchema, ref: z.string() }).strict()).default([]),
-  /** For a create that collides on a unique name: the new name to use. */
   renames: z.array(z.object({ area: configAreaKeySchema, ref: z.string(), name: z.string().min(1).max(300) }).strict()).default([]),
   people: z.object({ sendInviteEmails: z.boolean().default(false) }).strict().default({ sendInviteEmails: false }),
-  /** `false`: this import only changes what already exists. An item that would be created is blocked until it is matched or left out. */
   createMissing: z.boolean().optional(),
-  /** Set by the server when these answers started as those of an earlier import of the same source: that request's id. */
   reusedFrom: z.string().optional(),
 }).strict();
 export type ConfigDecisions = z.infer<typeof configDecisionsSchema>;
@@ -428,9 +405,7 @@ export const CONFIG_DECISIONS_FILE_FORMAT = "openwork.config-decisions";
 export const configDecisionsFileSchema = z.object({
   format: z.literal(CONFIG_DECISIONS_FILE_FORMAT),
   formatVersion: z.literal(1),
-  /** The organization the imported file was exported from; null when the file did not say. */
   source: z.object({ organizationId: z.string() }).strict().nullable(),
-  /** The organization the answers were given in: ids in them are its items. */
   target: z.object({ organizationId: z.string() }).strict(),
   changeRequestId: z.string(),
   decisions: configDecisionsSchema.pick({ matches: true, refs: true, skips: true, renames: true }).strict(),
@@ -445,9 +420,6 @@ export const configSecretInputSchema = z.discriminatedUnion("decision", [
 ]);
 export type ConfigSecretInput = z.infer<typeof configSecretInputSchema>;
 export const configSecretInputsSchema = z.object({ inputs: z.array(configSecretInputSchema).max(500) }).strict();
-
-// ---------------------------------------------------------------------------
-// Change requests
 
 export const CONFIG_CHANGE_REQUEST_STATUSES = [
   "uploaded",
@@ -515,10 +487,8 @@ export type ConfigApplyStep = {
 export type ConfigApplyFailure = {
   code: string;
   message: string;
-  /** Spec path the failure is about, e.g. "baseUrl" or "access.teams[1]". */
   field?: string;
   step?: ConfigApplyStep;
-  /** HTTP-like status from the underlying service, when there is one. */
   status?: number;
 };
 
@@ -538,15 +508,12 @@ export type ConfigApplyReportItem = {
   op: ConfigPlanOp;
   localId: string | null;
   status: ConfigApplyItemStatus;
-  /** Writes performed, in order. For a failed item: the ones done before the failure. */
   steps: ConfigApplyStep[];
   warnings: string[];
   failure?: ConfigApplyFailure;
-  /** Effects a later revert cannot undo (emails sent, sign-ins revoked, history lost…). */
   irreversible: string[];
   startedAt: string | null;
   durationMs: number | null;
-  /** @deprecated use `failure.message`. Kept for older stored reports. */
   error?: string;
 };
 
@@ -563,17 +530,15 @@ export type ConfigApplyReport = {
   requestedBy: { memberId: string | null; name: string | null; apiKeyName: string | null } | null;
   runsAs: { memberId: string; name: string | null } | null;
   counts: Record<ConfigApplyItemStatus, number>;
-  /** The first failed item, repeated here so callers don't have to search. */
   failure: { area: ConfigAreaKey; ref: string; name: string; failure: ConfigApplyFailure } | null;
   items: ConfigApplyReportItem[];
   warnings: string[];
-  /** `rev` of every item written, right after the apply, keyed `<area>/<id>`: the three-way base of a revert. */
   afterRevs?: Record<string, string>;
+  automationReviewSkips?: Array<{ reason: string; count: number; alreadyImported: boolean }>;
 };
 
 /** Organization settings for config change requests (GET/PATCH `/v1/config-blobs/settings`). */
 export type ConfigBlobSettings = {
-  /** Two different approvers; the second must be neither the creator nor the first approver (D5). */
   requireSecondApprover: boolean;
 };
 export const configBlobSettingsPatchSchema = z.object({ requireSecondApprover: z.boolean() }).strict();
@@ -582,7 +547,6 @@ export type ConfigBlobSettingsResponse = { settings: ConfigBlobSettings };
 export type ConfigAreaDescriptor = {
   key: ConfigAreaKey;
   label: string;
-  /** Sidebar breadcrumb for the export tree, e.g. ["AI Gateway", "AI Providers"]. */
   path: string[];
   specVersion: number;
   supported: boolean;
@@ -593,13 +557,9 @@ export type ConfigAreaDescriptor = {
   secretFields: string[];
 };
 
-// ---------------------------------------------------------------------------
-// HTTP API shapes (den-api `/v1/config-blobs/*`, consumed by den-web)
-
 export type ConfigAreasResponse = {
   areas: ConfigAreaDescriptor[];
   deployment: ConfigDeployment;
-  /** Whether `env` secret decisions are allowed here (self-hosted with an operator allowlist). */
   allowEnvSecrets: boolean;
 };
 export type ConfigChangeRequestResponse = { changeRequest: ConfigChangeRequestSummary };
@@ -607,5 +567,61 @@ export type ConfigChangeRequestListResponse = { changeRequests: ConfigChangeRequ
 /** `report` is the latest apply attempt; `runs` lists every attempt, newest first. */
 export type ConfigChangeRequestDetailResponse = { changeRequest: ConfigChangeRequestSummary; report: ConfigApplyReport | null; runs: ConfigApplyReport[] };
 export type ConfigApplyRunResponse = { run: ConfigApplyReport };
+export const configSkillFileRefSchema = z.object({
+  sha256: z.string().regex(/^[a-f0-9]{64}$/),
+  size: z.number().int().min(0).max(CONFIG_SKILL_FILE_MAX_BYTES),
+}).strict();
+export type ConfigSkillFileRef = z.infer<typeof configSkillFileRefSchema>;
+
+export const configSkillFilesCheckRequestSchema = z.object({
+  files: z.array(configSkillFileRefSchema).max(CONFIG_SKILL_FILES_CHECK_MAX),
+}).strict();
+export type ConfigSkillFilesCheckRequest = z.infer<typeof configSkillFilesCheckRequestSchema>;
+
+export const configSkillFilesCheckResponseSchema = z.object({
+  present: z.array(z.string()),
+  missing: z.array(z.string()),
+}).strict();
+export type ConfigSkillFilesCheckResponse = z.infer<typeof configSkillFilesCheckResponseSchema>;
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Collects unique `{ sha256, size }` skill supporting-file references from a
+ * config blob's `plugins.skills` area. Returns `conflict` if two items declare
+ * the same digest with different byte sizes.
+ */
+export function collectConfigSkillFileRefs(blob: ConfigBlob): { refs: ConfigSkillFileRef[]; totalBytes: number; conflict: string | null } {
+  const flat = flattenConfigAreas(blob.areas);
+  const skills = flat.areas["plugins.skills"];
+  if (!skills) return { refs: [], totalBytes: 0, conflict: null };
+  const byHash = new Map<string, number>();
+  let totalBytes = 0;
+  for (const item of skills.items) {
+    if (item.spec.type !== "skill") continue;
+    const content = item.spec.content;
+    if (!isPlainRecord(content)) continue;
+    const payload = content.payload;
+    if (!isPlainRecord(payload) || !Array.isArray(payload.files)) continue;
+    for (const entry of payload.files) {
+      if (!isPlainRecord(entry)) continue;
+      const { sha256, size } = entry;
+      if (typeof sha256 !== "string" || !/^[a-f0-9]{64}$/.test(sha256) || typeof size !== "number" || !Number.isSafeInteger(size) || size < 0) continue;
+      const existing = byHash.get(sha256);
+      if (existing !== undefined && existing !== size) {
+        return { refs: [], totalBytes: 0, conflict: `Conflicting sizes for skill file ${sha256}: ${existing} vs ${size} bytes.` };
+      }
+      if (existing === undefined) byHash.set(sha256, size);
+      totalBytes += size;
+    }
+  }
+  const refs = [...byHash.entries()]
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([sha256, size]) => ({ sha256, size }));
+  return { refs, totalBytes, conflict: null };
+}
+
 export type ConfigChangeRequestPlanResponse = { plan: ConfigPlan | null; decisions: ConfigDecisions };
 export type ConfigChangeRequestPlanUpdateResponse = { changeRequest: ConfigChangeRequestSummary; plan: ConfigPlan | null };

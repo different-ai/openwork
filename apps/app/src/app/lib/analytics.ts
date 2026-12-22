@@ -1,19 +1,3 @@
-/**
- * Product analytics for the OpenWork desktop app (PostHog, zero-dependency).
- *
- * Principles (mirrors `den-telemetry.ts`):
- * - Never send message content, file paths, code, or prompts. Only event
- *   names, counts, lengths, durations, and coarse context (workspace type,
- *   provider/model id). Sole exception: answers the user types directly
- *   into an explicit survey field (e.g. the onboarding attribution survey).
- * - Fire-and-forget: analytics must never break or slow the app.
- * - Respect the user: a single `analyticsEnabled` preference (Settings ->
- *   Preferences) turns everything off; an explicitly blank PostHog key means
- *   no network.
- * - Every capture is mirrored into the local app inspector
- *   (`window.__openwork.record("analytics.<event>")`) so coded evals can
- *   assert instrumentation without any analytics backend.
- */
 import { denSessionUpdatedEvent, denSettingsChangedEvent, type DenSessionUpdatedDetail } from "./den-session-events";
 import { readDenSettings } from "./den";
 import { readDesktopDistributionInfo } from "./desktop";
@@ -27,9 +11,6 @@ const ENV_APP_VERSION = String(import.meta.env.VITE_OPENWORK_APP_VERSION ?? "").
 
 const DEFAULT_POSTHOG_HOST = "https://us.i.posthog.com";
 
-// Packaged releases use the default publishable key; dev builds stay silent
-// unless VITE_OPENWORK_POSTHOG_KEY is set. Set it to "" to disable analytics
-// in any build. The inspector mirror still records events locally either way.
 const POSTHOG_KEY = resolvePosthogKey(import.meta.env.VITE_OPENWORK_POSTHOG_KEY, import.meta.env.DEV);
 const POSTHOG_HOST = (ENV_POSTHOG_HOST || DEFAULT_POSTHOG_HOST).replace(/\/+$/, "");
 
@@ -42,11 +23,13 @@ export type AnalyticsProperties = Record<string, string | number | boolean | nul
 
 type QueuedEvent = {
   event: string;
+  uuid?: string;
   properties: AnalyticsProperties;
   timestamp: string;
 };
 
-const queue: QueuedEvent[] = [];
+const legacyQueue: QueuedEvent[] = [];
+let consentEpoch = 0;
 let initialized = false;
 let launch: ReturnType<typeof recordAnalyticsLaunch> | undefined;
 let sessionId: string | undefined;
@@ -89,66 +72,84 @@ export function getAnalyticsDistinctId(): string {
   }
 }
 
+export function syncAnalyticsPreference(enabled = isAnalyticsEnabled()) {
+  if (typeof window === "undefined") return;
+  const send = enabled && Boolean(POSTHOG_KEY) && telemetryAllowedForInstall();
+  if (!send) {
+    consentEpoch += 1;
+    legacyQueue.length = 0;
+    if (!enabled || !telemetryAllowedForInstall()) clearFirstTaskFunnel();
+  }
+  try {
+    window.__OPENWORK_ELECTRON__?.analytics?.configure(send ? {
+      host: POSTHOG_HOST, key: POSTHOG_KEY, distinctId: getAnalyticsDistinctId(),
+    } : null);
+  } catch { }
+}
+
 function baseProperties(): AnalyticsProperties {
   initAnalytics();
+  const desktop = typeof window !== "undefined" ? window.__OPENWORK_ELECTRON__ : undefined;
   return {
     app_version: ENV_APP_VERSION || null,
     platform: typeof navigator === "undefined" ? null : navigator.platform || null,
     ...analyticsRuntimeProperties(
-      typeof window === "undefined" ? undefined : window.__OPENWORK_ELECTRON__?.meta,
+      desktop?.meta,
       import.meta.env.VITE_OPENWORK_OFFICIAL_RELEASE === "1",
       typeof navigator === "undefined" ? "" : navigator.platform,
     ),
-    ...(launch ? analyticsLaunchProperties(launch) : {}),
+    ...(launch ? analyticsLaunchProperties(launch, Date.now(), desktop?.analytics?.launchId) : {}),
     $session_id: sessionId ?? null,
     signed_in: signedIn,
   };
 }
 
-/**
- * Queue an analytics event. Always mirrored to the local inspector;
- * only sent over the network when enabled and a key is configured.
- */
+function reportEvent(event: string, properties: AnalyticsProperties) {
+  if (!POSTHOG_KEY || !isAnalyticsEnabled()) return;
+  const entry = { event, properties, timestamp: new Date().toISOString(), uuid: globalThis.crypto?.randomUUID?.() };
+  const epoch = consentEpoch;
+  const pushLegacy = () => {
+    if (epoch !== consentEpoch || !isAnalyticsEnabled()) return;
+    legacyQueue.push(entry);
+    if (legacyQueue.length >= MAX_BATCH) void flushAnalytics();
+  };
+  const queuedInDesktop = window.__OPENWORK_ELECTRON__?.analytics?.enqueue(event, properties);
+  if (!queuedInDesktop) {
+    pushLegacy();
+    return;
+  }
+  void queuedInDesktop.then((queued) => {
+    if (queued === false) pushLegacy();
+  }).catch(() => undefined);
+}
+
 export function captureAnalyticsEvent(event: string, properties: AnalyticsProperties = {}) {
   try {
     const eventProperties = { ...baseProperties(), ...properties };
     recordInspectorEvent(`analytics.${event}`, eventProperties);
-    if (!POSTHOG_KEY || !isAnalyticsEnabled()) return;
-
-    queue.push({
-      event,
-      properties: eventProperties,
-      timestamp: new Date().toISOString(),
-    });
-    if (queue.length >= MAX_BATCH) void flushAnalytics();
+    reportEvent(event, eventProperties);
   } catch {
   }
 }
 
-/**
- * Link the anonymous distinct id to the signed-in Den user so DAU and
- * retention survive sign-in. Sends only the user id — no email or name.
- */
 function identify(denUserId: string) {
   if (!POSTHOG_KEY || !isAnalyticsEnabled()) return;
-  queue.push({
-    event: "$identify",
-    properties: {
-      ...baseProperties(),
-      distinct_id: denUserId,
-      $anon_distinct_id: getAnalyticsDistinctId(),
-    },
-    timestamp: new Date().toISOString(),
+  reportEvent("$identify", {
+    ...baseProperties(),
+    distinct_id: denUserId,
+    $anon_distinct_id: getAnalyticsDistinctId(),
   });
 }
 
 export async function flushAnalytics(): Promise<void> {
-  if (queue.length === 0 || !POSTHOG_KEY) return;
+  if (typeof window === "undefined" || !POSTHOG_KEY) return;
   if (!isAnalyticsEnabled()) {
-    queue.length = 0;
+    if (legacyQueue.length) syncAnalyticsPreference(false);
     return;
   }
-  const batch = queue.splice(0, MAX_BATCH);
+  window.__OPENWORK_ELECTRON__?.analytics?.flush();
+  if (!legacyQueue.length) return;
+  const batch = legacyQueue.splice(0, MAX_BATCH);
   const distinctId = getAnalyticsDistinctId();
 
   try {
@@ -160,6 +161,7 @@ export async function flushAnalytics(): Promise<void> {
         api_key: POSTHOG_KEY,
         batch: batch.map((entry) => ({
           event: entry.event,
+          uuid: entry.uuid,
           distinct_id:
             typeof entry.properties.distinct_id === "string"
               ? entry.properties.distinct_id
@@ -170,14 +172,9 @@ export async function flushAnalytics(): Promise<void> {
       }),
     });
   } catch {
-    // Network failure — drop silently. Analytics must never surface errors.
   }
 }
 
-// Task run duration tracking: sendDraft marks the start, the session.idle
-// sync event takes it. Also acts as a dedupe guard so idle events that do
-// not correspond to an instrumented run (or arrive from a second workspace
-// sync) emit nothing.
 const taskRunStarts = new Map<string, number>();
 
 export function markTaskRunStart(sessionId: string) {
@@ -191,13 +188,13 @@ export function takeTaskRunStart(sessionId: string): number | null {
   return startedAt;
 }
 
-/**
- * One-time setup: flush loop, unload flush, and cloud sign-in listener.
- * Mounted from AppRoot.
- */
 export function initAnalytics() {
   if (initialized || typeof window === "undefined") return;
   initialized = true;
+  syncAnalyticsPreference();
+  window.addEventListener("storage", (event) => {
+    if (event.key === PREFS_STORAGE_KEY || event.key === null) syncAnalyticsPreference();
+  });
   let storage: Storage | undefined;
   try { storage = window.localStorage; } catch { }
   launch = recordAnalyticsLaunch(storage);
@@ -235,4 +232,115 @@ export const updateAnalytics = createUpdateAnalytics(
 
 export function captureOnboardingEvent(event: `onboarding_${string}`, properties: AnalyticsProperties = {}) {
   if (taskRunQuality.isFirstRun()) captureAnalyticsEvent(event, properties);
+}
+
+export type FirstTaskSource = "typed" | "paste" | "attachment" | "starter" | "sample";
+export type FirstSubmitBlock = "model" | "auth" | "policy" | "runtime" | "attachment" | "network";
+export type StarterVariant = "default" | "organization" | "library" | "none";
+
+let firstComposer: "hidden" | "readonly" | "editable" = "hidden";
+let firstAttempt: { id: string; submitted: boolean; blocked: boolean; disabled: FirstSubmitBlock | null; turns: Set<string> } | undefined;
+let firstTaskAccepted = false;
+const FIRST_TASK_STORAGE_KEY = "openwork.analytics.firstTask";
+let firstTaskLaunch: boolean | undefined;
+
+function clearFirstTaskFunnel() {
+  firstAttempt = undefined;
+  firstComposer = "hidden";
+  try { window.sessionStorage.removeItem(FIRST_TASK_STORAGE_KEY); } catch { }
+}
+
+function firstTaskLaunchId() {
+  return window.__OPENWORK_ELECTRON__?.analytics?.launchId;
+}
+
+function saveFirstTaskFunnel() {
+  const launchId = firstTaskLaunchId();
+  if (!launchId) return;
+  const attempt = firstAttempt && { id: firstAttempt.id, submitted: firstAttempt.submitted, blocked: firstAttempt.blocked };
+  try {
+    window.sessionStorage.setItem(FIRST_TASK_STORAGE_KEY, JSON.stringify({ launchId, attempt, composer: firstComposer, accepted: firstTaskAccepted }));
+  } catch { }
+}
+
+function firstTaskEligible() {
+  if (!isAnalyticsEnabled()) return false;
+  initAnalytics();
+  if (firstTaskLaunch === undefined) {
+    firstTaskLaunch = launch?.runNumber === 1;
+    try {
+      const launchId = firstTaskLaunchId();
+      const stored = JSON.parse(window.sessionStorage.getItem(FIRST_TASK_STORAGE_KEY) ?? "null");
+      if (launchId && stored?.launchId === launchId) {
+        firstTaskLaunch = true;
+        firstTaskAccepted = stored.accepted === true;
+        if (stored.composer === "readonly" || stored.composer === "editable") firstComposer = stored.composer;
+        const attempt = stored.attempt;
+        if (typeof attempt?.id === "string" && /^[0-9a-f-]{36}$/i.test(attempt.id)) {
+          firstAttempt = { id: attempt.id, submitted: attempt.submitted === true, blocked: attempt.blocked === true, disabled: null, turns: new Set() };
+        }
+      }
+    } catch { }
+  }
+  return firstTaskLaunch && !firstTaskAccepted && taskRunQuality.isFirstRun();
+}
+
+export function observeFirstComposer(editable: boolean, modelState: "ready" | "pending" | "unavailable", starterVariant: StarterVariant) {
+  if (!firstTaskEligible() || firstComposer === "editable" || (firstComposer === "readonly" && !editable)) return;
+  firstComposer = editable ? "editable" : "readonly";
+  saveFirstTaskFunnel();
+  captureOnboardingEvent("onboarding_composer_shown", { editable, model_state: modelState, starter_variant: starterVariant });
+}
+
+export function startFirstTask(source: FirstTaskSource, restoredDraft = false) {
+  if (!firstTaskEligible() || firstAttempt) return;
+  const id = globalThis.crypto?.randomUUID?.();
+  if (!id) return;
+  firstAttempt = { id, submitted: false, blocked: false, disabled: null, turns: new Set() };
+  saveFirstTaskFunnel();
+  captureAnalyticsEvent("first_task_started", { attempt_id: id, source, restored_draft: restoredDraft });
+}
+
+export function attemptFirstSubmit() {
+  if (!firstTaskEligible() || !firstAttempt) return;
+  firstAttempt.submitted = true;
+  saveFirstTaskFunnel();
+  captureAnalyticsEvent("first_submit_attempted", { attempt_id: firstAttempt.id });
+}
+
+export function blockFirstSubmit(reason: FirstSubmitBlock) {
+  if (!firstTaskEligible() || !firstAttempt?.submitted) return;
+  firstAttempt.blocked = true;
+  saveFirstTaskFunnel();
+  captureAnalyticsEvent("first_submit_blocked", { attempt_id: firstAttempt.id, reason });
+}
+
+export function observeFirstSubmitDisabled(reason: FirstSubmitBlock | null) {
+  if (!firstTaskEligible() || !firstAttempt || firstAttempt.disabled === reason) return;
+  firstAttempt.disabled = reason;
+  if (reason) captureAnalyticsEvent("first_submit_disabled", { attempt_id: firstAttempt.id, reason });
+}
+
+export function captureTaskTurnEvent(event: string, properties: AnalyticsProperties) {
+  const attempt = firstAttempt;
+  const turn = properties.turn_id;
+  const eligible = attempt && typeof turn === "string" && isAnalyticsEnabled();
+  if (eligible && event === "task_message_sent" && attempt.submitted && !firstTaskAccepted && properties.origin === "composer") {
+    attempt.turns.add(turn);
+  }
+  const correlated = eligible && attempt.turns.has(turn);
+  captureAnalyticsEvent(event, correlated ? { ...properties, attempt_id: attempt.id } : properties);
+  if (!correlated) {
+    if (event === "task_message_accepted" && firstTaskEligible()) {
+      firstTaskAccepted = true;
+      saveFirstTaskFunnel();
+    }
+    return;
+  }
+  if (event === "task_message_accepted" && !firstTaskAccepted) {
+    firstTaskAccepted = true;
+    saveFirstTaskFunnel();
+    if (attempt.blocked) captureAnalyticsEvent("first_submit_recovery", { attempt_id: attempt.id, outcome: "accepted" });
+  }
+  if (event === "task_send_failed" || event.startsWith("task_run_")) attempt.turns.delete(turn);
 }

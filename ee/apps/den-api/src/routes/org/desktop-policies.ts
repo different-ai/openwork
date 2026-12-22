@@ -167,7 +167,6 @@ async function loadDesktopPolicies(organizationId: typeof DesktopPolicyTable.$in
 
 export type DesktopPolicyWriteInput = z.infer<typeof desktopPolicyWriteSchema>
 
-/** `preferredId`: reuse this id for the new row (config-blob imports; the caller checked it is free). */
 export async function createDesktopPolicy(c: ResourceActionContext, payload: ResourceOrganizationContext, input: z.infer<typeof desktopPolicyWriteSchema>, externalKey?: string, preferredId?: DesktopPolicyId) {
   const entitlement = checkEntitlement(payload.organization.metadata, "desktopPolicies")
   if (!entitlement.ok) {
@@ -231,7 +230,6 @@ export async function createDesktopPolicy(c: ResourceActionContext, payload: Res
       }
     })
 
-    // primary: reads back the policy created above.
     const [desktopPolicy] = await loadDesktopPolicies(payload.organization.id, db.$primary)
       .then((policies) => policies.filter((policy) => policy.id === desktopPolicyId))
     return c.json({ desktopPolicy }, 201)
@@ -242,11 +240,6 @@ export async function createDesktopPolicy(c: ResourceActionContext, payload: Res
   }
 }
 
-/**
- * `scope` (config-blob imports) limits the write to the policy row's fields or
- * to its assignments; routes write both. Assignments are written as a diff:
- * only assignments that are added or removed touch a row.
- */
 export async function updateDesktopPolicy(c: ResourceActionContext, payload: ResourceOrganizationContext, rawId: string, input: z.infer<typeof desktopPolicyWriteSchema>, replace = false, scope: { fields?: boolean; assignments?: boolean } = {}) {
   const writeFields = scope.fields ?? true
   const writeAssignments = scope.assignments ?? true
@@ -262,7 +255,6 @@ export async function updateDesktopPolicy(c: ResourceActionContext, payload: Res
     return c.json({ error: "desktop_policy_not_found" }, 404)
   }
 
-  // primary: the update merges into the stored policy, and declarative applies run back to back.
   const rows = await db.$primary
     .select()
     .from(DesktopPolicyTable)
@@ -342,7 +334,6 @@ export async function updateDesktopPolicy(c: ResourceActionContext, payload: Res
       }
     })
 
-    // primary: reads back the policy updated above.
     const [desktopPolicy] = await loadDesktopPolicies(payload.organization.id, db.$primary)
       .then((policies) => policies.filter((policy) => policy.id === existing.id))
     return c.json({ desktopPolicy })
@@ -361,7 +352,6 @@ export async function deleteDesktopPolicy(c: ResourceActionContext, payload: Res
     return c.json({ error: "desktop_policy_not_found" }, 404)
   }
 
-  // primary: the update merges into the stored policy, and declarative applies run back to back.
   const rows = await db.$primary
     .select()
     .from(DesktopPolicyTable)
@@ -389,7 +379,7 @@ export function registerOrgDesktopPolicyRoutes<T extends { Variables: OrgRouteVa
 
   app.get(
     "/v1/desktop-policies/by-key/:externalKey",
-    describeRoute({ tags: ["Desktop Policies"], summary: "Read desktop-policies by stable key", description: "Reads the desktop policy identified by the stable externalKey assigned through declarative provisioning.", responses: {
+    describeRoute({ "x-mcp": true, tags: ["Desktop Policies"], summary: "Read desktop-policies by stable key", description: "Reads the desktop policy identified by the stable externalKey assigned through declarative provisioning.", responses: {
       200: jsonResponse("Resource configuration.", desktopPolicyResponseSchema),
       404: jsonResponse("Resource not found.", notFoundSchema),
     } }),
@@ -407,7 +397,7 @@ export function registerOrgDesktopPolicyRoutes<T extends { Variables: OrgRouteVa
 
   app.get(
     "/v1/desktop-policies/:desktopPolicyId",
-    describeRoute({ tags: ["Desktop Policies"], summary: "Read desktop-policies by id", description: "Reads a single desktop policy by id.", responses: {
+    describeRoute({ "x-mcp": true, tags: ["Desktop Policies"], summary: "Read desktop-policies by id", description: "Reads a single desktop policy by id.", responses: {
       200: jsonResponse("Resource configuration.", desktopPolicyResponseSchema),
       404: jsonResponse("Resource not found.", notFoundSchema),
     } }),
@@ -426,6 +416,7 @@ export function registerOrgDesktopPolicyRoutes<T extends { Variables: OrgRouteVa
   app.put(
     "/v1/desktop-policies/by-key/:externalKey",
     describeRoute({
+      "x-mcp": true,
       tags: ["Desktop Policies"],
       summary: "Apply desktop-policies by stable key",
       description: "Creates or replaces an organization-scoped resource. Names do not identify resources; existing unkeyed resources are never adopted automatically. Assignments are replaced. Omitted write-only secrets are preserved. Concurrent writes are last-write-wins; conditional headers are not supported on this route.",
@@ -441,7 +432,6 @@ export function registerOrgDesktopPolicyRoutes<T extends { Variables: OrgRouteVa
       }
       const { externalKey } = c.req.valid("param")
       const input = { ...c.req.valid("json"), priority: c.req.valid("json").priority ?? 0, isEnabled: c.req.valid("json").isEnabled ?? true }
-      // primary: declarative applies run back to back; a stale miss would create a duplicate.
       const [existing] = await db.$primary.select().from(DesktopPolicyTable).where(and(
         eq(DesktopPolicyTable.organizationId, payload.organization.id),
         eq(DesktopPolicyTable.externalKey, externalKey), isNull(DesktopPolicyTable.deletedAt),
@@ -451,8 +441,6 @@ export function registerOrgDesktopPolicyRoutes<T extends { Variables: OrgRouteVa
         return await createDesktopPolicy(c, payload, input, externalKey)
       } catch (error) {
         if (!isDuplicateEntry(error)) throw error
-        // A concurrent creator can win between lookup and insert. Retry against
-        // its identity instead of creating a second resource.
         const [winner] = await db.$primary.select().from(DesktopPolicyTable).where(and(
         eq(DesktopPolicyTable.organizationId, payload.organization.id),
         eq(DesktopPolicyTable.externalKey, externalKey), isNull(DesktopPolicyTable.deletedAt),
@@ -466,6 +454,7 @@ export function registerOrgDesktopPolicyRoutes<T extends { Variables: OrgRouteVa
   app.delete(
     "/v1/desktop-policies/by-key/:externalKey",
     describeRoute({
+      "x-mcp": true,
       tags: ["Desktop Policies"],
       summary: "Delete desktop-policies by stable key",
       description: "Deletes the desktop policy identified by its stable externalKey. Idempotent: deleting a key that does not exist is reported as already removed.",
@@ -476,7 +465,6 @@ export function registerOrgDesktopPolicyRoutes<T extends { Variables: OrgRouteVa
     async (c) => {
       const payload = c.get("organizationContext")
       const { externalKey } = c.req.valid("param")
-      // primary: declarative applies run back to back; a stale miss would create a duplicate.
       const [existing] = await db.$primary.select().from(DesktopPolicyTable).where(and(
         eq(DesktopPolicyTable.organizationId, payload.organization.id),
         eq(DesktopPolicyTable.externalKey, externalKey), isNull(DesktopPolicyTable.deletedAt),
@@ -490,6 +478,7 @@ export function registerOrgDesktopPolicyRoutes<T extends { Variables: OrgRouteVa
   app.get(
     "/v1/desktop-policies",
     describeRoute({
+      "x-mcp": true,
       tags: ["Desktop Policies"],
       summary: "List desktop policies",
       description: "Returns the organization's desktop policies, default policy first and then by name, each with its member, team, and role assignments, alongside the definitions catalog describing every setting a policy document can control. Requires the View desktop policies permission; writes require Manage desktop policies.",
@@ -510,6 +499,7 @@ export function registerOrgDesktopPolicyRoutes<T extends { Variables: OrgRouteVa
   app.post(
     "/v1/desktop-policies",
     describeRoute({
+      "x-mcp": true,
       tags: ["Desktop Policies"],
       summary: "Create desktop policy",
       description: "Creates a desktop policy from a policy document plus optional priority, enabled flag, and assignments to members, teams, or roles (owner, admin, member). Requires the Enterprise plan; referenced members and teams must belong to the organization.",
@@ -530,6 +520,7 @@ export function registerOrgDesktopPolicyRoutes<T extends { Variables: OrgRouteVa
   app.patch(
     "/v1/desktop-policies/:desktopPolicyId",
     describeRoute({
+      "x-mcp": true,
       tags: ["Desktop Policies"],
       summary: "Update desktop policy",
       description: "Rewrites one desktop policy. The full write body is required: the policy document is replaced (access, execution, and onboarding prompts omitted from it are carried over from the stored document) and the member, team, and role assignments are replaced with the ones sent. The default policy keeps its name, priority, and assignments and cannot be disabled (400 default_policy_required).",
@@ -551,6 +542,7 @@ export function registerOrgDesktopPolicyRoutes<T extends { Variables: OrgRouteVa
   app.delete(
     "/v1/desktop-policies/:desktopPolicyId",
     describeRoute({
+      "x-mcp": true,
       tags: ["Desktop Policies"],
       summary: "Delete desktop policy",
       description: "Soft-deletes a custom desktop policy, disables it, and releases its stable externalKey for reuse. The default policy cannot be deleted (400 default_policy_required).",

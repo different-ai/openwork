@@ -1,21 +1,14 @@
-/**
- * AI Gateway custom OpenAI-compatible providers:
- * reading `GET {baseUrl}/models`, turning each entry into a models.dev-shaped
- * model record and matching it against the models.dev `openrouter` provider.
- *
- * Parsing, mapping and matching are pure. The fetch is egress-guarded (public
- * HTTPS or operator-allowlisted origins, guarded DNS, no redirects), time-boxed
- * and size-capped. Nothing here logs or returns the API key.
- */
-import { createInferenceEgressFetch } from "@openwork-ee/utils/inference-egress"
+import { createInferenceEgressFetch, validateInferenceUrl } from "@openwork-ee/gateway-upstreams"
 import {
   GATEWAY_CUSTOM_MATCH_PROVIDER_ID,
   GATEWAY_CUSTOM_MAX_MODELS,
+  databricksChatBaseUrl,
   gatewayCustomModelSchema,
   gatewayCustomReasoningOptionSchema,
   type GatewayCustomDiscoverResponse,
   type GatewayCustomDiscoveredModel,
   type GatewayCustomDiscoveryStatus,
+  type GatewayCustomDiscoverySource,
   type GatewayCustomModality,
   type GatewayCustomModel,
   type GatewayCustomModelMatch,
@@ -27,9 +20,8 @@ type JsonRecord = Record<string, unknown>
 
 export const CUSTOM_DISCOVERY_TIMEOUT_MS = 10_000
 export const CUSTOM_DISCOVERY_MAX_BYTES = 5 * 1024 * 1024
-/** Used when neither /models nor a models.dev match says how large the context is. */
+const MAX_CATALOG_PAGES = 100
 export const CUSTOM_DEFAULT_CONTEXT = 128_000
-/** Used when nothing says how many tokens a reply may have (capped at the context). */
 export const CUSTOM_DEFAULT_OUTPUT = 8_192
 
 const DETAIL_KEYS = ["name", "context_length", "pricing", "architecture", "top_provider", "supported_parameters"] as const
@@ -51,7 +43,6 @@ function readStringList(value: unknown): string[] | null {
   return Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === "string") : null
 }
 
-/** `file` is OpenRouter's name for documents; models.dev calls it `pdf`. Unknown modalities are dropped. */
 export function mapModalities(value: unknown): GatewayCustomModality[] | null {
   const list = readStringList(value)
   if (!list) return null
@@ -65,12 +56,6 @@ export function mapModalities(value: unknown): GatewayCustomModality[] | null {
   return mapped
 }
 
-/**
- * OpenRouter-style prices are USD per token as strings; models.dev uses USD per
- * million tokens. Zero, negative (OpenRouter's "-1" for variable pricing) and
- * unparseable values are dropped. Rounded to 12 significant digits to remove
- * float noise (0.0000025 * 1e6 is 2.4999999999999996).
- */
 export function perTokenToPerMillion(value: unknown): number | null {
   const number = typeof value === "string" && value.trim() ? Number(value) : value
   if (typeof number !== "number" || !Number.isFinite(number) || number <= 0) return null
@@ -80,14 +65,12 @@ export function perTokenToPerMillion(value: unknown): number | null {
 export type CustomModelsEntry = {
   id: string
   canonicalSlug: string | null
-  /** True when the entry carries any OpenRouter-style detail beyond its id. */
   detailed: boolean
   name: string | null
   context: number | null
   output: number | null
   input: GatewayCustomModality[] | null
   outputModalities: GatewayCustomModality[] | null
-  /** Null when the entry has no supported_parameters list. */
   parameters: string[] | null
   cost: NonNullable<GatewayCustomModel["cost"]> | null
 }
@@ -127,7 +110,6 @@ function readEntry(raw: JsonRecord): CustomModelsEntry | null {
   }
 }
 
-/** Reads an OpenAI-compatible `/models` body. At most GATEWAY_CUSTOM_MAX_MODELS distinct ids are kept. */
 export function parseModelsResponse(body: unknown): ParsedModelsResponse {
   if (!isRecord(body) || !Array.isArray(body.data)) return { status: "unavailable", reason: "The provider's model list has no data list." }
   const entries: CustomModelsEntry[] = []
@@ -151,12 +133,6 @@ function loose(value: string): string {
   return value.toLowerCase().replace(/[-_.:]/g, "")
 }
 
-/**
- * Finds the models.dev OpenRouter model for an upstream id: exact id, then
- * canonical_slug, then the unique model with the same last path segment, then
- * the unique one with the same segment ignoring case and `-`, `_`, `.`, `:`.
- * Ambiguous matches return null.
- */
 export function matchOpenRouterModel(entry: { id: string; canonicalSlug?: string | null }, catalog: readonly ModelsDevModel[]): { model: ModelsDevModel; by: GatewayCustomModelMatch["by"] } | null {
   const exact = catalog.find((model) => model.id === entry.id)
   if (exact) return { model: exact, by: "id" }
@@ -169,7 +145,6 @@ export function matchOpenRouterModel(entry: { id: string; canonicalSlug?: string
   if (!suffix) return null
   const bySuffix = catalog.filter((model) => lastSegment(model.id) === suffix)
   if (bySuffix.length === 1 && bySuffix[0]) return { model: bySuffix[0], by: "suffix" }
-  // A looser comparison only widens the candidates, so an ambiguous suffix stays ambiguous.
   if (bySuffix.length > 1) return null
   const key = loose(suffix)
   if (!key) return null
@@ -205,7 +180,6 @@ function limits(context: number | null, output: number | null): GatewayCustomMod
   return { context: resolvedContext, output: Math.min(output ?? CUSTOM_DEFAULT_OUTPUT, resolvedContext) }
 }
 
-/** A models.dev model record as a custom model with the upstream id. Null when it is not usable. */
 export function customModelFromModelsDev(id: string, record: JsonRecord): GatewayCustomModel | null {
   const modalities = isRecord(record.modalities) ? record.modalities : {}
   const input = mapModalities(modalities.input)
@@ -231,11 +205,6 @@ export function customModelFromModelsDev(id: string, record: JsonRecord): Gatewa
   return parsed.success ? parsed.data : null
 }
 
-/**
- * Settings for one `/models` entry: the models.dev match as the base, with the
- * entry's own limits, modalities and cost on top. Without a match, settings
- * come from the entry alone when it is detailed, else null (only the id is known).
- */
 export function suggestCustomModel(entry: CustomModelsEntry, match: ModelsDevModel | null): GatewayCustomModel | null {
   const base = match ? customModelFromModelsDev(entry.id, match.config) : null
   if (!base && !entry.detailed) return null
@@ -263,7 +232,6 @@ export function suggestCustomModel(entry: CustomModelsEntry, match: ModelsDevMod
   return parsed.success ? parsed.data : base
 }
 
-/** Suggested settings and matches for every listed model. */
 export function discoveredModels(entries: readonly CustomModelsEntry[], catalog: readonly ModelsDevModel[]): GatewayCustomDiscoveredModel[] {
   return entries.map((entry) => {
     const match = matchOpenRouterModel(entry, catalog)
@@ -286,13 +254,13 @@ function upstreamStatusReason(status: number): string {
   return `The provider answered with HTTP ${status}.`
 }
 
-async function readCappedText(response: Response, maxBytes: number): Promise<string | null> {
+async function readCappedBody(response: Response, maxBytes: number): Promise<Buffer | null> {
   const length = Number(response.headers.get("content-length"))
   if (Number.isFinite(length) && length > maxBytes) {
     await response.body?.cancel().catch(() => {})
     return null
   }
-  if (!response.body) return ""
+  if (!response.body) return Buffer.alloc(0)
   const reader = response.body.getReader()
   const chunks: Uint8Array[] = []
   let total = 0
@@ -306,20 +274,19 @@ async function readCappedText(response: Response, maxBytes: number): Promise<str
     }
     chunks.push(value)
   }
-  return Buffer.concat(chunks).toString("utf8")
+  return Buffer.concat(chunks, total)
 }
 
-/** `GET {baseUrl}/models` with the key. Never throws for upstream problems; never includes the key in a reason. */
-export async function fetchCustomProviderModels(input: { baseUrl: string; apiKey: string }, deps: { fetch?: typeof fetch; timeoutMs?: number; maxBytes?: number } = {}): Promise<FetchOutcome> {
-  const fetcher = deps.fetch ?? createInferenceEgressFetch()
-  const maxBytes = deps.maxBytes ?? CUSTOM_DISCOVERY_MAX_BYTES
+type PageOutcome = (Extract<FetchOutcome, { status: "ok" }> & { bytes: number }) | Extract<FetchOutcome, { status: "unavailable" }>
+
+async function fetchModelsPage(url: string, fetcher: typeof fetch, apiKey: string | null, signal: AbortSignal, maxBytes: number): Promise<PageOutcome> {
   let response: Response
   try {
-    response = await fetcher(`${input.baseUrl.replace(/\/+$/, "")}/models`, {
+    response = await fetcher(url, {
       method: "GET",
-      headers: { authorization: `Bearer ${input.apiKey}`, accept: "application/json" },
+      headers: { ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}), accept: "application/json" },
       redirect: "error",
-      signal: AbortSignal.timeout(deps.timeoutMs ?? CUSTOM_DISCOVERY_TIMEOUT_MS),
+      signal,
     })
   } catch (error) {
     const timedOut = error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError")
@@ -329,25 +296,129 @@ export async function fetchCustomProviderModels(input: { baseUrl: string; apiKey
     await response.body?.cancel().catch(() => {})
     return { status: "unavailable", upstreamStatus: response.status, reason: upstreamStatusReason(response.status) }
   }
-  let text: string | null
-  try { text = await readCappedText(response, maxBytes) } catch {
+  let body: Buffer | null
+  try { body = await readCappedBody(response, maxBytes) } catch {
     return { status: "unavailable", upstreamStatus: response.status, reason: "The provider's model list could not be read." }
   }
-  if (text === null) return { status: "unavailable", upstreamStatus: response.status, reason: "The provider's model list is too large." }
+  if (body === null) return { status: "unavailable", upstreamStatus: response.status, reason: "The provider's model list is too large." }
   try {
-    return { status: "ok", upstreamStatus: response.status, body: JSON.parse(text) }
+    return { status: "ok", upstreamStatus: response.status, body: JSON.parse(body.toString("utf8")), bytes: body.byteLength }
   } catch {
     return { status: "unavailable", upstreamStatus: response.status, reason: "The provider's model list is not JSON." }
   }
 }
 
-/**
- * Fetches, parses and matches. `loadMatchCatalog` returns the models.dev
- * OpenRouter models; when it fails, models are returned without matches.
- * `baseUrl` must already be normalized and checked by the caller.
- */
+function databricksChatModel(service: unknown) {
+  if (!isRecord(service) || !readStringList(service.supported_api_types)?.includes("mlflow/v1/chat/completions")) return null
+  const name = readString(service.name)
+  if (!name?.startsWith("model-services/system.ai.")) return null
+  const id = name.slice("model-services/".length)
+  if (id === "system.ai." || id.length > 255) return null
+  const capabilities = isRecord(service.capabilities) ? service.capabilities : {}
+  return {
+    id,
+    architecture: { input_modalities: capabilities.image_input === true ? ["text", "image"] : ["text"] },
+    supported_parameters: [
+      ...(capabilities.function_calling === true ? ["tools"] : []),
+      ...(capabilities.reasoning === true ? ["reasoning"] : []),
+    ],
+  }
+}
+
+function jsonField(value: unknown, path: string): unknown {
+  if (path === "$") return value
+  for (const part of path.split(".")) {
+    if (!isRecord(value) || !Object.hasOwn(value, part)) return undefined
+    value = value[part]
+  }
+  return value
+}
+
+function mapCatalogResponse(page: Extract<FetchOutcome, { status: "ok" }>, source: GatewayCustomDiscoverySource): FetchOutcome {
+  const items = jsonField(page.body, source.listPath)
+  if (!Array.isArray(items)) return { status: "unavailable", upstreamStatus: page.upstreamStatus, reason: "The model list field does not contain a JSON array. Check the list field path." }
+  const data = []
+  const seen = new Set<string>()
+  for (const item of items) {
+    const id = readString(jsonField(item, source.idPath))
+    if (!id || id.length > 255 || seen.has(id)) continue
+    seen.add(id)
+    data.push(isRecord(item) ? { ...item, id } : { id })
+    if (data.length === GATEWAY_CUSTOM_MAX_MODELS) break
+  }
+  if (items.length && !data.length) return { status: "unavailable", upstreamStatus: page.upstreamStatus, reason: "The model ID field did not return any model IDs. Check the ID field path." }
+  return { ...page, body: { data } }
+}
+
+export function customCatalogUrl(baseUrl: string, source: GatewayCustomDiscoverySource): URL | null {
+  try {
+    return validateInferenceUrl(new URL(source.endpoint || `${baseUrl.replace(/\/+$/, "")}/models`, baseUrl), { base: true })
+  } catch {
+    return null
+  }
+}
+
+export async function fetchCustomProviderModels(input: { baseUrl: string; apiKey: string; discoverySource?: GatewayCustomDiscoverySource | null }, deps: { fetch?: typeof fetch; timeoutMs?: number; maxBytes?: number } = {}): Promise<FetchOutcome> {
+  const fetcher = deps.fetch ?? createInferenceEgressFetch()
+  const signal = AbortSignal.timeout(deps.timeoutMs ?? CUSTOM_DISCOVERY_TIMEOUT_MS)
+  let remainingBytes = deps.maxBytes ?? CUSTOM_DISCOVERY_MAX_BYTES
+  const baseUrl = input.baseUrl.replace(/\/+$/, "")
+  if (input.discoverySource) {
+    const source = input.discoverySource
+    const url = customCatalogUrl(baseUrl, source)
+    if (!url) return { status: "unavailable", upstreamStatus: null, reason: "Use a public HTTPS model list URL or an origin approved by your operator." }
+    const sameOrigin = url.origin === new URL(baseUrl).origin
+    const page = await fetchModelsPage(url.href, fetcher, sameOrigin ? input.apiKey : null, signal, remainingBytes)
+    if (page.status === "ok") return mapCatalogResponse(page, source)
+    if (page.upstreamStatus === 404) return { ...page, reason: "The configured model list endpoint was not found." }
+    if (!sameOrigin && (page.upstreamStatus === 401 || page.upstreamStatus === 403)) {
+      return { ...page, reason: "The catalog requires sign-in. A catalog on another origin must allow access without the inference key." }
+    }
+    return page
+  }
+  const databricksBase = databricksChatBaseUrl(baseUrl)
+  if (!databricksBase || new URL(baseUrl).pathname === "/") {
+    return fetchModelsPage(`${baseUrl}/models`, fetcher, input.apiKey, signal, remainingBytes)
+  }
+
+  const url = new URL("/api/2.1/unity-catalog/model-services", databricksBase)
+  url.searchParams.set("parent", "schemas/system.ai")
+  url.searchParams.set("page_size", "100")
+  const models = new Map<string, NonNullable<ReturnType<typeof databricksChatModel>>>()
+  const cursors = new Set<string>()
+  for (;;) {
+    const page = await fetchModelsPage(url.href, fetcher, input.apiKey, signal, remainingBytes)
+    if (page.status === "unavailable") {
+      if (page.upstreamStatus === 403) return { ...page, reason: "This key cannot list model services in Unity Catalog." }
+      if (page.upstreamStatus === 404) return { ...page, reason: "This workspace does not expose the Unity Catalog model service list." }
+      return page
+    }
+    remainingBytes -= page.bytes
+    const body = page.body
+    if (!isRecord(body) || (body.model_services !== undefined && !Array.isArray(body.model_services))
+      || (body.next_page_token != null && typeof body.next_page_token !== "string")) {
+      return { status: "unavailable", upstreamStatus: page.upstreamStatus, reason: "Databricks returned an invalid model service list." }
+    }
+    for (const service of body.model_services ?? []) {
+      const model = databricksChatModel(service)
+      if (model) models.set(model.id, model)
+      if (models.size >= GATEWAY_CUSTOM_MAX_MODELS) break
+    }
+    const token = body.next_page_token
+    if (!token || models.size >= GATEWAY_CUSTOM_MAX_MODELS) {
+      if (!models.size) return { status: "unavailable", upstreamStatus: page.upstreamStatus, reason: "No chat models were listed in system.ai." }
+      return { status: "ok", upstreamStatus: page.upstreamStatus, body: { data: [...models.values()] } }
+    }
+    if (cursors.has(token) || cursors.size + 1 >= MAX_CATALOG_PAGES) {
+      return { status: "unavailable", upstreamStatus: page.upstreamStatus, reason: "Databricks could not finish paging through its model service list." }
+    }
+    cursors.add(token)
+    url.searchParams.set("page_token", token)
+  }
+}
+
 export async function discoverCustomProviderModels(
-  input: { baseUrl: string; apiKey: string },
+  input: { baseUrl: string; apiKey: string; discoverySource?: GatewayCustomDiscoverySource | null },
   deps: { fetch?: typeof fetch; timeoutMs?: number; maxBytes?: number; loadMatchCatalog: () => Promise<readonly ModelsDevModel[]> },
 ): Promise<GatewayCustomDiscoverResponse> {
   const fetched = await fetchCustomProviderModels(input, deps)

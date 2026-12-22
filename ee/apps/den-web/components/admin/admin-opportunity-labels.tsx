@@ -1,10 +1,10 @@
 import { Armchair, Building2, CalendarClock, CircleAlert, CreditCard, DoorOpen, Gauge, History, MoonStar, TrendingDown, UsersRound, type LucideIcon } from "lucide-react";
 import type { OutreachPlay } from "@openwork/types/den/admin-organization";
+import type { BillingPlanTier } from "@openwork/types/den/billing-plans";
 import { DenBadge } from "../../app/(den)/_components/ui/badge";
 
 export const shortDate = (value: string) => new Date(value).toLocaleDateString(undefined, { month: "short", day: "numeric", timeZone: "UTC" });
 
-// What each reason asks of the person working the list.
 export const PLAY: Record<OutreachPlay, { label: string; ask: string; icon: LucideIcon; tone: string }> = {
   follow_up: { label: "Follow up", ask: "You wrote and no reply is recorded. Nudge once, or close it.", icon: CalendarClock, tone: "text-[var(--dls-accent)]" },
   payment: { label: "Payment failed", ask: "Flag the failed payment before access is interrupted.", icon: CreditCard, tone: "text-[var(--ow-warning)]" },
@@ -20,11 +20,10 @@ export const PLAY: Record<OutreachPlay, { label: string; ask: string; icon: Luci
   lapsed: { label: "Went quiet", ask: "Regular use, then nothing. Ask what got in the way and offer a short session.", icon: History, tone: "text-[var(--dls-text-secondary)]" },
 };
 
-type Billing = { plan: "free" | "team" | "enterprise"; paying: boolean; modelsAddOn: boolean };
+type Billing = { plan: BillingPlanTier; paying: boolean; modelsAddOn: boolean };
 type Outreach = { status: "not_contacted" | "contacted"; lastContactedAt: string | null };
 const PLAN_LABEL: Record<Billing["plan"], string> = { free: "Free", team: "Team", enterprise: "Enterprise" };
 
-// Matches the sales sheet's "Paying or not paying" and "Plan they are on" columns.
 export function BillingCell({ billing }: { billing: Billing }) {
   return <div className="whitespace-nowrap">
     <DenBadge size="sm" tone={billing.paying ? "success" : "neutral"}>{billing.paying ? "Paying" : "Not paying"}</DenBadge>

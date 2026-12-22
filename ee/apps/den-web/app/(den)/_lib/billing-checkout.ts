@@ -6,7 +6,12 @@ import {
   billingPlanSummarySchema,
   billingPlansSchema,
   checkoutStartResponseSchema,
+  isPlanCheckoutTier,
   parseBillingReturnTo,
+  planChangeConfirmationSchema,
+  planChangePreviewSchema,
+  planChangeResultSchema,
+  planName,
   seatPlanQuoteSchema,
   withReturnParams,
   type BillingCheckoutReturnKind,
@@ -15,20 +20,17 @@ import {
   type BillingPlanSummary,
   type BillingReturnTo,
   type CheckoutStartResponse,
+  type PlanChangePreview,
+  type PlanChangeResult,
   type PlanCheckoutTier,
   type SeatPlanQuote,
 } from "@openwork/types/den/billing-plans";
 import { getRequestError, requestJson } from "./den-flow";
 
-/**
- * Den web's typed client for plan and product checkout (ENG-874). Screens
- * start checkouts, read the plan summary and the seat quote only through
- * these helpers so every surface quotes the same people and prices.
- */
-
 export {
   BILLING_RETURN_DESKTOP,
   billingNotConfiguredMessage,
+  isPlanCheckoutTier,
   parseBillingReturnTo,
   PLAN_MAX_ADD_PEOPLE,
   quotePlan,
@@ -40,11 +42,12 @@ export {
   type BillingPlans,
   type BillingPlanSummary,
   type BillingReturnTo,
+  type PlanChangePreview,
+  type PlanChangeResult,
   type PlanCheckoutTier,
   type SeatPlanQuote,
 } from "@openwork/types/den/billing-plans";
 
-/** The deployment does not sell this product. Show a neutral "not sold here" state, never an error. */
 export class BillingNotConfiguredError extends Error {
   readonly product: BillingNotConfiguredProduct;
 
@@ -59,7 +62,6 @@ export function isBillingNotConfiguredError(error: unknown): error is BillingNot
   return error instanceof BillingNotConfiguredError;
 }
 
-/** A 503 `billing_not_configured` body, or null. */
 export function parseBillingNotConfigured(payload: unknown): BillingNotConfiguredError | null {
   const parsed = billingNotConfiguredErrorSchema.safeParse(payload);
   return parsed.success ? new BillingNotConfiguredError(parsed.data.product, parsed.data.message) : null;
@@ -69,21 +71,18 @@ function billingRecord(payload: unknown): unknown {
   return payload && typeof payload === "object" && "billing" in payload ? payload.billing : null;
 }
 
-/** `billing.plan` from GET /v1/billing: tier, source and "N joined, M invited" counts. */
 export function parseBillingPlanSummary(payload: unknown): BillingPlanSummary | null {
   const billing = billingRecord(payload);
   const parsed = billingPlanSummarySchema.safeParse(billing && typeof billing === "object" && "plan" in billing ? billing.plan : null);
   return parsed.success ? parsed.data : null;
 }
 
-/** `billing.plans` from GET /v1/billing: which plans this organization can buy here, and their prices. */
 export function parseBillingPlans(payload: unknown): BillingPlans | null {
   const billing = billingRecord(payload);
   const parsed = billingPlansSchema.safeParse(billing && typeof billing === "object" && "plans" in billing ? billing.plans : null);
   return parsed.success ? parsed.data : null;
 }
 
-/** The Team quote on a seat 402 from POST /v1/invitations, or null. */
 export function parseSeatPlanQuote(payload: unknown): SeatPlanQuote | null {
   const parsed = seatPlanQuoteSchema.safeParse(payload && typeof payload === "object" && "quote" in payload ? payload.quote : null);
   return parsed.success ? parsed.data : null;
@@ -93,19 +92,12 @@ export type StartCheckoutInput = {
   type: "inference" | "seat" | "web" | "plan";
   plan?: PlanCheckoutTier;
   addPeople?: number;
-  /** `desktop` or a `/dashboard/...` path; anything else is dropped before the request. */
   returnTo?: string | null;
   headers?: Record<string, string>;
 };
 
 type CheckoutRequester = (path: string, init: RequestInit, timeoutMs: number) => Promise<{ response: Response; payload: unknown }>;
 
-/**
- * Starts a checkout and returns where to send the browser: a Stripe Checkout
- * page, or (with `completed`) the Den return page when the plan changed
- * without a new payment. Throws BillingNotConfiguredError for a 503
- * `billing_not_configured`, and the API's own error otherwise.
- */
 export async function startCheckout(input: StartCheckoutInput, request: CheckoutRequester = requestJson): Promise<CheckoutStartResponse> {
   const returnTo = parseBillingReturnTo(input.returnTo ?? null);
   const body = {
@@ -129,31 +121,58 @@ export async function startCheckout(input: StartCheckoutInput, request: Checkout
   return parsed.data;
 }
 
-/** "6 people (5 joined, 1 invited)": pending invitations count toward the plan. */
+type PlanChangeRequester = (path: string, init: RequestInit, timeoutMs: number) => Promise<{ response: Response; payload: unknown }>;
+
+async function planChangeRequest(path: string, init: RequestInit, request: PlanChangeRequester): Promise<unknown> {
+  const { response, payload } = await request(path, init, 15000);
+  if (!response.ok) {
+    const notConfigured = response.status === 503 ? parseBillingNotConfigured(payload) : null;
+    if (notConfigured) throw notConfigured;
+    throw getRequestError(payload, response, `Plan change failed (${response.status}).`);
+  }
+  return payload;
+}
+
+export async function previewPlanChange(plan: PlanCheckoutTier, request: PlanChangeRequester = requestJson): Promise<PlanChangePreview> {
+  const payload = await planChangeRequest(`/v1/billing/plan/change?plan=${plan}`, { method: "GET" }, request);
+  const parsed = planChangePreviewSchema.safeParse(payload);
+  if (!parsed.success) throw new Error("The plan change preview was incomplete.");
+  return parsed.data;
+}
+
+export async function changePlan(preview: PlanChangePreview, request: PlanChangeRequester = requestJson): Promise<PlanChangeResult> {
+  const confirmation = planChangeConfirmationSchema.parse(preview);
+  const payload = await planChangeRequest("/v1/billing/plan/change", { method: "POST", body: JSON.stringify(confirmation) }, request);
+  const parsed = planChangeResultSchema.safeParse(payload);
+  if (!parsed.success) throw new Error("The plan change response was incomplete.");
+  return parsed.data;
+}
+
+export function requestedPlanFromSearch(search: string): PlanCheckoutTier | null {
+  const value = new URLSearchParams(search).get("plan");
+  return isPlanCheckoutTier(value) ? value : null;
+}
+
+export function upgradeHref(input: { billingHref: string; plan: PlanCheckoutTier; returnTo: string | null }): string {
+  const params = new URLSearchParams({ plan: input.plan });
+  const returnTo = parseBillingReturnTo(input.returnTo);
+  if (returnTo && returnTo !== BILLING_RETURN_DESKTOP) params.set("returnTo", returnTo);
+  return `${input.billingHref}?${params.toString()}`;
+}
+
 export function peopleLabel(plan: Pick<BillingPlanSummary, "people" | "joined" | "invited">): string {
   return `${plan.people} ${plan.people === 1 ? "person" : "people"} (${plan.joined} joined, ${plan.invited} invited)`;
 }
 
-/**
- * People to start Team for: everyone counted, plus the next person once the
- * free people are used (or the `addPeople` a link asked for, up to 50).
- */
 export function defaultTeamPeople(plan: Pick<BillingPlanSummary, "people" | "freeSeatCount">, requestedAddPeople: number | null): number {
   const add = requestedAddPeople ?? (plan.people >= plan.freeSeatCount ? 1 : 0);
   return Math.max(1, plan.people + Math.min(PLAN_MAX_ADD_PEOPLE, Math.max(0, add)));
 }
 
-// ─── Stripe return page routing ──────────────────────────────────────────────
-
 export type CheckoutReturnDestination =
   | { kind: "desktop" }
   | { kind: "path"; href: string };
 
-/**
- * Where the return page sends the buyer once the checkout is confirmed: the
- * validated dashboard path with `checkout=complete` (and the session), or the
- * Desktop success state. Null when no valid `returnTo` was given.
- */
 export function checkoutReturnDestination(input: { returnTo: string | null; sessionId: string | null }): CheckoutReturnDestination | null {
   const returnTo = parseBillingReturnTo(input.returnTo);
   if (!returnTo) return null;
@@ -169,12 +188,17 @@ const RETURN_PAGE_NAMES: { prefix: string; name: string }[] = [
   { prefix: "/dashboard/billing", name: "Billing" },
   { prefix: "/dashboard/ai-gateway", name: "AI Gateway" },
   { prefix: "/dashboard/web", name: "OpenWork Web" },
+  { prefix: "/dashboard/org-settings", name: "Organization settings" },
+  { prefix: "/dashboard/brand-appearance", name: "Brand appearance" },
+  { prefix: "/dashboard/audit-logs", name: "Audit logs" },
+  { prefix: "/dashboard/analytics/workflow-runs", name: "Workflow Runs" },
+  { prefix: "/dashboard/analytics", name: "Analytics" },
+  { prefix: "/dashboard/desktop-policies", name: "Desktop policies" },
   { prefix: "/dashboard/sso", name: "Single sign-on" },
   { prefix: "/dashboard/scim", name: "SCIM" },
   { prefix: "/dashboard/auth-security", name: "Auth & Security" },
 ];
 
-/** The button label that names where the person goes next, e.g. "Back to Members". */
 export function checkoutReturnLabel(input: { returnTo: string | null; kind: BillingCheckoutReturnKind | null }): string {
   const returnTo = parseBillingReturnTo(input.returnTo);
   if (returnTo === BILLING_RETURN_DESKTOP) return "Back to OpenWork Desktop";
@@ -195,11 +219,10 @@ export type CheckoutSuccessTitleInput = {
   organizationName: string;
 };
 
-/** What the Desktop success state says is now on, per product. */
 export function checkoutSuccessTitle(input: CheckoutSuccessTitleInput): string {
   if (input.kind === "models") return `OpenWork Models is on for ${input.organizationName}`;
   if (input.kind === "web") return `OpenWork Web is on for ${input.organizationName}`;
-  if (input.kind === "plan" && input.planTier === "enterprise") return `Enterprise is active for ${input.organizationName}`;
+  if (input.kind === "plan" && input.planTier && input.planTier !== "free") return `${planName(input.planTier)} is active for ${input.organizationName}`;
   if (input.kind === "plan" || input.kind === "seat") return `Team is active for ${input.organizationName}`;
   return `Billing is up to date for ${input.organizationName}`;
 }
@@ -208,11 +231,6 @@ function record(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value) ? Object.fromEntries(Object.entries(value)) : null;
 }
 
-/**
- * Whether GET /v1/billing shows the purchase this return page is confirming:
- * Models active, Web eligible, seats active, or (for a plan) the plan
- * subscription active and the organization off Free.
- */
 export function isCheckoutConfirmed(kind: BillingCheckoutReturnKind | null, payload: unknown): boolean {
   const stripe = record(record(billingRecord(payload))?.stripe);
   if (!stripe) return false;

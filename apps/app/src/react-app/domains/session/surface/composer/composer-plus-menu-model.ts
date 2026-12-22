@@ -21,10 +21,8 @@ export type PlusMenuConnector = {
   key: string;
   name: string;
   serviceUrl?: string;
-  /** Present when the member must sign in before the connector works. */
   signIn: { connectionId: string; reconnect: boolean } | null;
   connecting: boolean;
-  /** Short reason shown only when the connector cannot be used as is. */
   note: string | null;
 };
 
@@ -34,6 +32,7 @@ type ItemBase = { id: string; label: string; highlights: number[] };
 
 export type PlusMenuItem =
   | (ItemBase & { kind: "attach" })
+  | (ItemBase & { kind: "attach-folder" })
   | (ItemBase & { kind: "section"; section: PlusMenuSection; count: number })
   | (ItemBase & { kind: "skill"; skill: SkillCard })
   | (ItemBase & { kind: "connector"; connector: PlusMenuConnector })
@@ -61,7 +60,6 @@ export type PlusMenuGroup = { id: PlusMenuGroupId; items: PlusMenuItem[] };
 
 export type PlusMenuModel = {
   groups: PlusMenuGroup[];
-  /** True when a query matched nothing; the browse list is shown instead. */
   noMatches: boolean;
 };
 
@@ -75,6 +73,8 @@ export type PlusMenuInput = {
   commands: SlashCommandOption[];
   files: string[];
   recentIds: string[];
+  sections?: readonly PlusMenuSection[];
+  folders?: boolean;
 };
 
 const QUERY_GROUP_LIMIT = 5;
@@ -89,7 +89,6 @@ const TIER_ORDER: Record<ComposerSearchTier, number> = {
   typo: 1,
 };
 
-/** "customer-briefing" reads as "Customer briefing"; names with capitals are kept. */
 export function humanizeCapabilityName(name: string): string {
   const trimmed = name.trim();
   if (!trimmed || /[A-Z\s]/.test(trimmed)) return trimmed;
@@ -133,8 +132,9 @@ function fileItem(path: string, highlights: number[] = []): PlusMenuItem {
   return { kind: "file", id: `file:${path}`, label: fileLabel(path), highlights, path };
 }
 
-function attachItem(): PlusMenuItem {
-  return { kind: "attach", id: "attach", label: "", highlights: [] };
+function attachItems(input: PlusMenuInput): PlusMenuItem[] {
+  const attach: PlusMenuItem = { kind: "attach", id: "attach", label: "", highlights: [] };
+  return input.folders ? [attach, { kind: "attach-folder", id: "attach-folder", label: "", highlights: [] }] : [attach];
 }
 
 function manageItem(section: PlusMenuSection): PlusMenuItem {
@@ -157,7 +157,7 @@ function sectionCount(input: PlusMenuInput, section: PlusMenuSection): number {
 function browseGroup(input: PlusMenuInput): PlusMenuGroup {
   return {
     id: "browse",
-    items: PLUS_MENU_SECTIONS.map((section) => ({
+    items: (input.sections ?? PLUS_MENU_SECTIONS).map((section) => ({
       kind: "section",
       id: `section:${section}`,
       label: "",
@@ -239,7 +239,7 @@ function recentGroup(input: PlusMenuInput): PlusMenuGroup {
 
 function rootModel(input: PlusMenuInput, query: string): PlusMenuModel {
   if (!query) {
-    const groups: PlusMenuGroup[] = [{ id: "attach", items: [attachItem()] }, recentGroup(input), browseGroup(input)];
+    const groups: PlusMenuGroup[] = [{ id: "attach", items: attachItems(input) }, recentGroup(input), browseGroup(input)];
     return { noMatches: false, groups: groups.filter((group) => group.items.length > 0) };
   }
   const ranked: { id: PlusMenuGroupId; ranked: Ranked }[] = [
@@ -259,7 +259,7 @@ function rootModel(input: PlusMenuInput, query: string): PlusMenuModel {
     noMatches: false,
     groups: [
       ...ordered.map((group): PlusMenuGroup => ({ id: group.id, items: group.ranked.items })),
-      { id: "files", items: [...files.items, attachItem()] },
+      { id: "files", items: [...files.items, ...attachItems(input)] },
     ],
   };
 }
@@ -294,7 +294,7 @@ function sectionModel(input: PlusMenuInput, section: PlusMenuSection, query: str
 
 function pluginModel(input: PlusMenuInput, pluginId: string, query: string): PlusMenuModel {
   const plugin = input.plugins.find((entry) => entry.pluginId === pluginId);
-  const files = plugin?.files ?? [];
+  const files = (plugin?.files ?? []).filter(file => !file.agentId || input.agents.some(agent => agent.name === file.agentId));
   const items = query ? rank(query, files, pluginFileEntry, pluginFileItem).items : files.map((file) => pluginFileItem(file));
   const groups: PlusMenuGroup[] = items.length ? [{ id: "plugin-files", items }] : [];
   return { noMatches: Boolean(query) && items.length === 0, groups: [...groups, { id: "manage", items: [manageItem("plugins")] }] };

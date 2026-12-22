@@ -49,7 +49,7 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v6
         with:
-          node-version: 24.22.1
+          node-version: 24.24.0
 
       # The generator comes from this workflow's own commit, never from the
       # dispatcher-chosen base branch, and is checked out without credentials,
@@ -184,7 +184,12 @@ jobs:
         run: |
           set -euo pipefail
 
-          gh pr merge "$PR_URL" --auto --squash --delete-branch
+          # Auto-merge is a repository setting; when it is off, a maintainer merges.
+          if [ "$(gh api "repos/$GITHUB_REPOSITORY" --jq .allow_auto_merge)" = true ]; then
+            gh pr merge "$PR_URL" --auto --squash --delete-branch
+          else
+            echo "::notice::Auto-merge is off for this repository; $PR_URL is approved and open for a maintainer to merge."
+          fi
 
       - name: No model changes
         if: steps.changes.outputs.changed == 'false'

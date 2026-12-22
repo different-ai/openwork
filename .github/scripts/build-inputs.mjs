@@ -24,11 +24,9 @@ const CONTRACT_SCRIPTS = [
   "scripts/den-contract*.mjs", "scripts/api-lint.mjs", "scripts/features-sync.mjs",
   "scripts/tests/den-contract*.test.mjs", ".spectral.yaml", ".spectral-baseline.json",
 ];
-// app-smoke, the journey the packaged desktop smoke boots, and the evals files
-// it imports by relative path (packages it imports are under evals/packages).
-// build-inputs.test.mjs recomputes this import closure.
 export const APP_SMOKE = [
-  "evals/core/app-smoke.e2e.test.ts", "evals/worlds/chat-continuity.ts", "evals/worlds/chat.ts",
+  "evals/core/enterprise-first-launch-activation.e2e.test.ts", "evals/worlds/enterprise-first-launch-activation.ts",
+  "evals/worlds/packaged-first-launch.ts", "evals/core/app-smoke.e2e.test.ts", "evals/worlds/chat-continuity.ts", "evals/worlds/chat.ts",
   "evals/worlds/desktop-policies.ts", "evals/worlds/first-run.ts", "evals/worlds/library.ts",
   "evals/worlds/openwork-server-cli.ts", "evals/worlds/sessionless-transition.ts", "evals/worlds/signed-in-app-web.ts",
 ];
@@ -131,7 +129,12 @@ export function buildInputPatterns(target, options = {}) {
   const runner = () => [
     ...closure("@openwork-ee/headless-runner"),
     "ee/apps/den-worker-runtime/scripts/cloud-desktop.sh",
-    ".github/workflows/celld-runner-deploy.yml",
+    ".github/workflows/workerd-runner-deploy.yml",
+  ];
+  // The Worker Den keeps artifact data in. It is deployed to its own workerd fleet and is in no image or installer.
+  const artifactStorage = () => [
+    ...closure("@openwork-ee/artifact-storage-cell"),
+    ".github/workflows/workerd-artifact-deploy.yml",
   ];
   const contract = () => [
     ...api(), ...closure("@openwork/sdk"), ...CONTRACT_SCRIPTS,
@@ -151,6 +154,7 @@ export function buildInputPatterns(target, options = {}) {
     case "client-web": patterns = [...client(), ...render, EE_WORKFLOW, EE_SELECTION]; break;
     case "headless-runner": patterns = [...runner(), ...copies("packaging/docker/Dockerfile.headless-runner"), EE_WORKFLOW, EE_SELECTION]; break;
     case "workbot": patterns = [...workbot(), ...copies("packaging/docker/Dockerfile.workbot"), EE_WORKFLOW, EE_SELECTION]; break;
+    case "artifact-storage-cell": patterns = artifactStorage(); break;
     case "desktop": patterns = desktop(); break;
     // Everything the packaged desktop contains.
     case "desktop-smoke": patterns = [...desktop(), ...PACKAGED_SMOKE_CI, ...APP_SMOKE_HARNESS]; break;
@@ -166,10 +170,14 @@ export function buildInputPatterns(target, options = {}) {
     // The MySQL-backed Den API tests (ee/apps/den-api/test/api) and the files
     // they read outside the den-api workspace closure.
     case "den-api-tests": patterns = [
-      ...api(), ...closure("@openwork-ee/headless-runner"), "evals/packages/labs/**", "evals/packages/open-workplace/**",
+      ...api(), ...closure("@openwork-ee/headless-runner"), ...closure("@openwork-ee/gateway"), "evals/packages/labs/**", "evals/packages/open-workplace/**",
       "packaging/helm/openwork-ee/values.schema.json",
       "packaging/docker/docker-compose.web-local.yml", "packaging/docker/docker-compose.ci-mysql.yml",
-      CI_WORKFLOW, ".github/scripts/classify-ci-changes.mjs", ".github/actions/setup-tests/**",
+      "examples/declarative-org/sandbox-link.config.json",
+      "packages/docs/self-host/export-import-configuration.mdx",
+      ...closure("openwork-server", "@openwork/cli"),
+      ".spectral.yaml", ".spectral-baseline.json", "scripts/api-lint.mjs",
+      CI_WORKFLOW, ".github/workflows/quick-check.yml", ".github/scripts/classify-ci-changes.mjs", ".github/actions/setup-tests/**",
     ]; break;
     case "api-docs": patterns = [...api(), ...render, ...CONTRACT_SCRIPTS, ".github/scripts/runtime-scope.mjs", ".github/workflows/refresh-api-docs.yml"]; break;
     case "i18n": patterns = ["apps/app/src/**", "scripts/i18n-audit.mjs", ".github/workflows/ci-i18n.yml"]; break;
@@ -191,7 +199,7 @@ export function buildInputPatterns(target, options = {}) {
       ".vercelignore", ".github/workflows/review-app-deploy.yml",
     ]; break;
     case "helm": patterns = [
-      "packaging/**", ".devcontainer/**", "scripts/tests/node-runtime-baseline.test.mjs",
+      "packaging/**", ".devcontainer/**", "scripts/tests/node-runtime-baseline.test.mjs", "scripts/helm-handoff/**",
       // The published chart lists every feature key, written at packaging time.
       "packages/features/**", "scripts/features-sync.mjs",
       "apps/server/package.json", "apps/desktop/package.json", EE_WORKFLOW, EE_SELECTION,

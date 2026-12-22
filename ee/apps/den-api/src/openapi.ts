@@ -1,6 +1,7 @@
 import { type DenTypeIdName, typeId } from "@openwork-ee/utils/typeid"
 import { resolver } from "hono-openapi"
 import { z } from "zod"
+import { BILLING_PLAN_TIERS } from "@openwork/types/den/billing-plans"
 
 const TYPE_ID_EXAMPLE_SUFFIX = "01h2xcejqtf2nbrexx3vqjhp41"
 
@@ -68,7 +69,11 @@ export const forbiddenSchema = z.object({
   message: z.string().optional(),
 }).meta({ ref: "ForbiddenError" })
 
-/** the organization requires SSO and this session did not sign in through it. */
+export const singleOrgModeSchema = z.object({
+  error: z.literal("single_org_mode"),
+  message: z.string(),
+}).meta({ ref: "SingleOrgModeError" })
+
 export const ssoRequiredSchema = z.object({
   error: z.literal("sso_required"),
   message: z.string(),
@@ -82,6 +87,7 @@ export const ssoRequiredSchema = z.object({
 export const enterprisePlanRequiredSchema = z.object({
   error: z.literal("enterprise_plan_required"),
   feature: z.string(),
+  plan: z.enum(BILLING_PLAN_TIERS).optional().describe("The cheapest plan that includes the feature."),
   message: z.string(),
 }).meta({ ref: "EnterprisePlanRequiredError" })
 
@@ -96,7 +102,6 @@ export const successSchema = z.object({
 
 export const emptyObjectSchema = z.object({}).passthrough().meta({ ref: "OpaqueObject" })
 
-/** `{ ok: true }` acknowledgement returned by several mutation endpoints. */
 export const okSchema = z.object({
   ok: z.literal(true),
 }).meta({ ref: "OkResponse" })
@@ -158,7 +163,6 @@ export function xmlResponse(description: string) {
   }
 }
 
-/** Raw bytes served under one of the listed media types (`type: string, format: binary`). */
 export function binaryResponse(description: string, mediaTypes: readonly string[]) {
   return {
     description,

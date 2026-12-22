@@ -32,9 +32,19 @@ commit. PRs run the quick check (`quick-check.yml`): its classifier checks
 paginated file counts and head consistency, and selects the Den API auth tests
 when their inputs change (`den-api-tests`). Its `openwork-tests-required`
 context requires the always-run static, typecheck and desktop build jobs to
-succeed, and the Den job to succeed when selected and be skipped otherwise.
+succeed. The Den and packaged smoke jobs must succeed when selected and be skipped otherwise.
 
-The quick check also runs in full on every dev push. That result gates
+For desktop startup or activation changes, `.githooks/pre-push` runs both Linux
+packages in Docker after `pnpm check`. Start Docker before pushing and enable
+hooks with `git config core.hooksPath .githooks`. The first run downloads the
+image and dependencies. The hook tests the outgoing commit, not uncommitted
+edits. It compares new branches to the merge base with `origin/dev` and updates
+to the previous remote tip. A failed build or boot stops the push. If Docker is
+unavailable, the hook warns and defers to the PR gate.
+
+The PR checks the entire diff using the same `needsPackagedSmoke` selector,
+even if a hook was skipped. On dev pushes Alpha owns packaged smoke instead.
+The remaining quick checks run on every dev push. That result gates
 releases: the alpha workflow publishes nothing, and a fresh release tags
 nothing, unless the quick check passed on that exact commit
 (`.github/scripts/require-quick-check.mjs`). A tag pushed by hand (the audited
@@ -283,8 +293,11 @@ Runs never overlap. GitHub keeps only the newest pending run, so pushes that
 land during a deploy go out together in the next one; that is why the plan
 compares with what is live rather than with the previous push.
 
-`den-api-env.yml` and `dev-daytona-snapshot.yml` redeploy the commit Den API
-already runs, never the dev head, so they cannot release an unchecked commit.
+`den-api-env.yml`, `managed-stable-release.yml`, `dev-daytona-snapshot.yml`, and
+`release-daytona-snapshot.yml` wait for any in-progress Render deploy to finish
+and redeploy the commit Den API already runs, never the dev head, so they
+neither cancel a running `production-deploy.yml` build nor release an unchecked
+commit.
 
 ### Rollout
 

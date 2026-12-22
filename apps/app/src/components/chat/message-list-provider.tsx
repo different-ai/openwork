@@ -7,7 +7,11 @@ import type {
   ChatToolReconnectResult,
 } from "@/components/tools/error-attribution"
 import * as React from "react"
-import type { ConnectorToolIdentity } from "@/react-app/domains/connections/connector-tool-identity"
+import type { GatewayModelAuthorization } from "@/app/types"
+import type { MenuAction } from "@/components/ui/action-menu-model"
+import type { AttachmentFileActionController } from "@/components/ui/file-actions/types"
+import type { DynamicToolUIPart } from "ai"
+import type { ConnectorToolIdentity } from "@/react-app/kernel/connector-tool-identity"
 import type { OpenworkServerClient } from "@/app/lib/openwork-server"
 import type { McpAppOrigin } from "./mcp-app-origin"
 import type { RemoteThreadStart } from "@/lib/remote-session-thread"
@@ -19,15 +23,43 @@ import { useModelPickerCatalogStore } from "@/react-app/domains/session/models/m
 import type { ChatConnectionDecisionBinding } from "@/react-app/domains/session/surface/mcp-chat-reconnect"
 import type { SentMessageDraft } from "@/react-app/domains/session/surface/composer/sent-message-tokens"
 
+export type RenderedMessageProse = { element: HTMLElement; source: string }
+export type UserMessageLink = { start: number; end: number; label: string; url: string }
+export type UserMessageLinkParser = (text: string) => readonly UserMessageLink[]
+
+export type MessageCopyRequest = {
+  markdown: string
+  enabled: boolean
+  source: string
+  getProse?: () => readonly RenderedMessageProse[]
+}
+
+export type PortableReplyCopyAdapter = {
+  enabled: boolean
+  copySelection: (
+    event: ClipboardEvent,
+    root: HTMLElement,
+    grouped: boolean,
+    proseGroups?: readonly HTMLElement[],
+  ) => boolean
+  menuActions: (request: MessageCopyRequest) => MenuAction[]
+  renderCopyButton: (request: MessageCopyRequest) => React.ReactNode
+  onPortableCopy?: () => void
+}
+
 interface MessageListContextValue {
   mcpAppOrigin: McpAppOrigin | null
   readOnly: boolean
+  assistantBubbles: boolean
+  unifiedFileActionsEnabled: boolean
+  fileActionController?: AttachmentFileActionController
+  userLinkParser?: UserMessageLinkParser
+  portableReplyCopy?: PortableReplyCopyAdapter
+  waitingFollowUpIds: readonly string[]
   workspaceId: string
   sessionId: string
-  /** Verified principal/org, endpoint, workspace and session; absent means no retention. */
   uiStateOwner?: string | null
   getConnectionDecision?: (toolCallId: string) => ChatConnectionDecisionBinding | null
-  /** A Connect card's sign-in landed with no question waiting on it: carry the latest turn on. */
   continueAfterConnection?: (toolCallId: string, prompt?: string) => void
   connectionQuestionToolCallId?: string | null
   showThinking: boolean
@@ -36,34 +68,23 @@ interface MessageListContextValue {
   displaySuggestions: boolean
   providerConnectedCount: number
   resolveReplyModelTitle: ReplyModelTitleResolver
-  /** Smart Model Router: the gateway's routing decisions for this session's replies. */
   autoRoutes: readonly AutoRouterReplyRoute[]
   resolveAutoRouteName: AutoRouteNameResolver
   connectorIdentities: ConnectorToolIdentity[]
-  /**
-   * True while the workspace sync layer cannot validate live run status
-   * (failed status revalidation). Working indicators must stop ticking.
-   */
   syncDegraded: boolean
+  renderAgentProposal?: (part: DynamicToolUIPart) => React.ReactNode
   dispatchAction: (action: DispatchAction) => void
   setPrompt: (prompt: string) => void
   onRevertToUserMessage: (messageId: string) => void
-  /** Absent where a reply cannot be branched into a new chat (a task on another computer). */
   onForkAtMessage?: (messageId: string) => void | Promise<void>
   forkingMessageId?: string
-  /** `text` is the draft with chip tokens; `draft` names the chips' mentions and pasted text. */
   onEditUserMessage: (messageId: string, text: string, draft?: SentMessageDraft) => void
-  /** Open a sub-agent (child) session in the main chat surface. */
   onOpenSubagentSession?: (sessionId: string) => void
-  /** Stop one running sub-agent (child) session without stopping the parent turn. */
   onStopSubagentSession?: (sessionId: string) => void | Promise<void>
-  /** Open a task on another computer in the main pane, like a helper. Absent where it opens beside the chat. */
   onOpenRemoteTask?: (start: RemoteThreadStart) => void
-  /** Sub-agent calls the composer's Agents list shows; their Stop lives there, not on the chat row. */
   composerSubagentToolCallIds: ReadonlySet<string>
-  /** Re-submit an interrupted run by sending its recovery prompt. */
   onResumeInterrupted?: (recoveryPrompt: string) => void
-  /** Open one Library item's detail, by the same id Library rows use. Absent where there is no Library. */
+  onRunCommand?: (command: string) => void
   onOpenLibraryDetail?: (detailId: string) => void
   onMcpReconnect: (
     action: ChatToolReconnectAction,
@@ -81,6 +102,12 @@ interface MessageListProviderProps {
   client?: OpenworkServerClient
   mcpAppEngine?: "v1" | "v2"
   readOnly?: boolean
+  assistantBubbles?: boolean
+  unifiedFileActionsEnabled?: boolean
+  fileActionController?: AttachmentFileActionController
+  userLinkParser?: UserMessageLinkParser
+  portableReplyCopy?: PortableReplyCopyAdapter
+  waitingFollowUpIds?: readonly string[]
   children: React.ReactNode
   workspaceId: string
   sessionId: string
@@ -100,6 +127,7 @@ interface MessageListProviderProps {
   onOpenRemoteTask?: (start: RemoteThreadStart) => void
   composerSubagentToolCallIds?: ReadonlySet<string>
   onResumeInterrupted?: (recoveryPrompt: string) => void
+  onRunCommand?: (command: string) => void
   onOpenLibraryDetail?: (detailId: string) => void
   onMcpReconnect: (
     action: ChatToolReconnectAction,
@@ -111,20 +139,33 @@ interface MessageListProviderProps {
   providerConnectedCount: number
   connectorIdentities?: ConnectorToolIdentity[]
   syncDegraded?: boolean
+  renderAgentProposal?: (part: DynamicToolUIPart) => React.ReactNode
   dispatchAction: (action: DispatchAction) => void
   setPrompt: (prompt: string) => void
 }
 
-export interface DispatchAction {
+export type DispatchAction = {
   target: "settings"
   action: "open"
   section: "commands" | "skills" | "mcps" | "plugins" | "providers"
+} | {
+  target: "gateway"
+  action: "connect"
+  authorization: GatewayModelAuthorization
 }
+
+const NO_WAITING_FOLLOW_UPS: readonly string[] = []
 
 export function MessageListProvider({
   client,
   mcpAppEngine,
   readOnly = false,
+  assistantBubbles = false,
+  unifiedFileActionsEnabled = false,
+  fileActionController,
+  userLinkParser,
+  portableReplyCopy,
+  waitingFollowUpIds = NO_WAITING_FOLLOW_UPS,
   children,
   workspaceId,
   sessionId,
@@ -139,6 +180,7 @@ export function MessageListProvider({
   providerConnectedCount,
   connectorIdentities = [],
   syncDegraded = false,
+  renderAgentProposal,
   dispatchAction,
   setPrompt,
   onRevertToUserMessage,
@@ -150,6 +192,7 @@ export function MessageListProvider({
   onOpenRemoteTask,
   composerSubagentToolCallIds = NO_TOOL_CALL_IDS,
   onResumeInterrupted,
+  onRunCommand,
   onOpenLibraryDetail,
   onMcpReconnect,
   onMcpReopenAuthorization,
@@ -164,6 +207,7 @@ export function MessageListProvider({
     onStopSubagentSession,
     onOpenRemoteTask,
     onResumeInterrupted,
+    onRunCommand,
     onOpenLibraryDetail,
     onMcpReconnect,
     onMcpReopenAuthorization,
@@ -179,6 +223,7 @@ export function MessageListProvider({
       onStopSubagentSession,
       onOpenRemoteTask,
       onResumeInterrupted,
+      onRunCommand,
       onOpenLibraryDetail,
       onMcpReconnect,
       onMcpReopenAuthorization,
@@ -193,6 +238,7 @@ export function MessageListProvider({
     onStopSubagentSession,
     onOpenRemoteTask,
     onResumeInterrupted,
+    onRunCommand,
     onOpenLibraryDetail,
     onMcpReconnect,
     onMcpReopenAuthorization,
@@ -207,6 +253,7 @@ export function MessageListProvider({
     onStopSubagentSession: (sessionId: string) => handlersRef.current.onStopSubagentSession?.(sessionId),
     onOpenRemoteTask: (start: RemoteThreadStart) => handlersRef.current.onOpenRemoteTask?.(start),
     onResumeInterrupted: (recoveryPrompt: string) => handlersRef.current.onResumeInterrupted?.(recoveryPrompt),
+    onRunCommand: (command: string) => handlersRef.current.onRunCommand?.(command),
     onOpenLibraryDetail: (detailId: string) => handlersRef.current.onOpenLibraryDetail?.(detailId),
     onMcpReconnect: (
       action: ChatToolReconnectAction,
@@ -222,12 +269,12 @@ export function MessageListProvider({
   const canStopSubagentSession = Boolean(onStopSubagentSession)
   const canOpenRemoteTask = Boolean(onOpenRemoteTask)
   const canResumeInterrupted = Boolean(onResumeInterrupted)
+  const canRunCommand = Boolean(onRunCommand)
   const canOpenLibraryDetail = Boolean(onOpenLibraryDetail)
   const mcpAppOrigin = React.useMemo<McpAppOrigin | null>(
     () => client ? { client, workspaceId, sessionId, readOnly, ...(mcpAppEngine ? { engine: mcpAppEngine } : {}) } : null,
     [client, workspaceId, sessionId, readOnly, mcpAppEngine],
   )
-  // The composer owns a workspace-scoped catalog even for background panes.
   const replyModelOptions = useModelPickerCatalogStore(state => state.bySession[sessionId]?.options)
   const resolveReplyModelTitle = React.useCallback<ReplyModelTitleResolver>(
     model => {
@@ -237,8 +284,6 @@ export function MessageListProvider({
     [replyModelOptions],
   )
   const autoRoutes = useSessionAutoRoutes(sessionId)
-  // The gateway names the routed model; older gateways send only its id,
-  // which the member's catalog may know by name.
   const resolveAutoRouteName = React.useCallback<AutoRouteNameResolver>(
     modelID => {
       const option = replyModelOptions?.find(option => option.modelID === modelID || option.modelID.endsWith(`/${modelID}`));
@@ -250,6 +295,12 @@ export function MessageListProvider({
     () => ({
       mcpAppOrigin,
       readOnly,
+      assistantBubbles,
+      unifiedFileActionsEnabled,
+      fileActionController,
+      userLinkParser,
+      portableReplyCopy,
+      waitingFollowUpIds,
       workspaceId,
       sessionId,
       uiStateOwner,
@@ -267,6 +318,7 @@ export function MessageListProvider({
       resolveAutoRouteName,
       connectorIdentities,
       syncDegraded,
+      renderAgentProposal,
       composerSubagentToolCallIds,
       ...stableHandlers,
       onForkAtMessage: canForkAtMessage ? stableHandlers.onForkAtMessage : undefined,
@@ -280,6 +332,7 @@ export function MessageListProvider({
       onResumeInterrupted: canResumeInterrupted
         ? stableHandlers.onResumeInterrupted
         : undefined,
+      onRunCommand: canRunCommand ? stableHandlers.onRunCommand : undefined,
       onOpenLibraryDetail: canOpenLibraryDetail
         ? stableHandlers.onOpenLibraryDetail
         : undefined,
@@ -287,6 +340,12 @@ export function MessageListProvider({
     [
       mcpAppOrigin,
       readOnly,
+      assistantBubbles,
+      unifiedFileActionsEnabled,
+      fileActionController,
+      userLinkParser,
+      portableReplyCopy,
+      waitingFollowUpIds,
       workspaceId,
       sessionId,
       uiStateOwner,
@@ -304,6 +363,7 @@ export function MessageListProvider({
       resolveAutoRouteName,
       connectorIdentities,
       syncDegraded,
+      renderAgentProposal,
       composerSubagentToolCallIds,
       stableHandlers,
       canForkAtMessage,
@@ -311,6 +371,7 @@ export function MessageListProvider({
       canStopSubagentSession,
       canOpenRemoteTask,
       canResumeInterrupted,
+      canRunCommand,
       canOpenLibraryDetail,
     ],
   )

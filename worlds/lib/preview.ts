@@ -325,7 +325,8 @@ export async function bootDesktopPreview(stack: AsyncDisposableStack, place: Pla
  * Owned, disposable infrastructure only. Never attach a preview to an existing
  * test or production sandbox.
  */
-export async function bootDenPreview(stack: AsyncDisposableStack, place: Place, surface: "den" | "full", scenario: PreviewScenario) {
+export async function bootDenPreview(stack: AsyncDisposableStack, place: Place, surface: "den" | "full", scenario: PreviewScenario,
+  chat?: { trustedOrigin: string; env: Record<string, string> }) {
   if (targetFromEnv().os === "windows") throw new Error(`preview-${surface} does not run on Windows; use preview-desktop for a published Windows release.`);
   assertIsolatedInfrastructure();
   const source = await previewSourceRef(place);
@@ -336,12 +337,14 @@ export async function bootDenPreview(stack: AsyncDisposableStack, place: Place, 
   const ownerEmail = `preview-${randomBytes(6).toString("hex")}@example.test`;
   const den = stack.use(await server({
     place, provision: !fresh, web: true,
+    ...(chat ? { trustedOrigins: [chat.trustedOrigin] } : {}),
     daytonaAutoStopMinutes: 0,
     ...(plans
       ? { org: { name: "Northwind Trial", admin: { name: "Preview owner", email: ownerEmail }, members: { quinn: { name: "Quinn Joined" } } } }
       : !fresh ? { org: { name: "Preview team", admin: { name: "Preview owner", email: ownerEmail } } } : {}),
     env: {
       OPENWORK_DEV_MODE: "1", DEN_REQUIRE_EMAIL_VERIFICATION: "false", RESEND_API_KEY: "", SMTP_HOST: "",
+      ...chat?.env,
       ...(stripe ? { ...stripe.denEnv, DEN_PLAN_GATING_ENABLED: "true" } : {}),
     },
   }));
@@ -402,8 +405,8 @@ export interface FreestyleDesktopDeps {
 }
 
 async function defaultFreestyleDeps(): Promise<FreestyleDesktopDeps> {
-  const { ensureSnapshot } = await import("../../packages/freestyle/src/builder.ts");
-  const { launchPreview, deletePreview } = await import("../../packages/freestyle/src/index.ts");
+  const { ensureSnapshot } = await import("../../packages/world-freestyle/src/builder.ts");
+  const { launchPreview, deletePreview } = await import("../../packages/world-freestyle/src/index.ts");
   return {
     ensureSnapshot: (sha) => ensureSnapshot(sha, undefined, (message) => console.error(message), "desktop"),
     launch: (sha, lifetimeMinutes) => launchPreview({ gitSha: sha, lifetimeMinutes, world: "desktop" }),
@@ -476,6 +479,22 @@ export async function bootFreestyleDesktop(
 
 function isPreviewScenario(value: string): value is PreviewScenario {
   return value === "blank" || value === "fresh" || value === "team" || value === "restricted" || value === "workspace" || value === "plans";
+}
+
+/** The current origin/dev commit: what a remote preview builds when no source is given. */
+async function resolveRemoteDev(): Promise<string> {
+  try {
+    const { stdout } = await promisify(execFile)("git", ["ls-remote", "--exit-code", "origin", "refs/heads/dev"], {
+      cwd: fileURLToPath(new URL("../..", import.meta.url)),
+      timeout: 30_000,
+    });
+    const ref = stdout.trim().split(/\s+/)[0];
+    if (!ref || !/^[0-9a-f]{40}$/.test(ref)) throw new Error("Remote dev did not return a full commit SHA.");
+    console.error(`preview  defaulting to origin/dev at ${ref}`);
+    return ref;
+  } catch (cause) {
+    throw new Error("Could not resolve remote dev for this preview. Check access to origin or set OPENWORK_EVAL_REF to a reviewed, pushed full 40-character commit SHA.", { cause });
+  }
 }
 
 function pinSourceRef(sha: string, label: string): void {
@@ -555,18 +574,7 @@ export async function runPreview(surface: PreviewSurface, argv = process.argv.sl
   const { lifetimeMinutes } = parsed;
   if (target.os === "windows" && lifetimeMinutes > 1410) throw new Error("Windows previews support --lifetime 0-1410 (30 minutes reserved for sandbox startup).");
   if (place.kind === "daytona" && !process.env.OPENWORK_EVAL_REF?.trim()) {
-    try {
-      const { stdout } = await promisify(execFile)("git", ["ls-remote", "--exit-code", "origin", "refs/heads/dev"], {
-        cwd: fileURLToPath(new URL("../..", import.meta.url)),
-        timeout: 30_000,
-      });
-      const ref = stdout.trim().split(/\s+/)[0];
-      if (!ref || !/^[0-9a-f]{40}$/.test(ref)) throw new Error("Remote dev did not return a full commit SHA.");
-      process.env.OPENWORK_EVAL_REF = ref;
-      console.error(`preview  defaulting to origin/dev at ${ref}`);
-    } catch (cause) {
-      throw new Error("Could not resolve remote dev for this preview. Check access to origin or set OPENWORK_EVAL_REF to a reviewed, pushed full 40-character commit SHA.", { cause });
-    }
+    process.env.OPENWORK_EVAL_REF = await resolveRemoteDev();
   }
   if (place.kind === "daytona") process.env.OPENWORK_WORLD_PREVIEW_DAYTONA = "1";
   process.env.OPENWORK_WORLD_PREVIEW_LIFETIME_MINUTES = String(lifetimeMinutes);

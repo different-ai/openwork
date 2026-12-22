@@ -41,16 +41,10 @@ export function validateMcpName(name: string): void {
   }
 }
 
-/**
- * Provider ids only OpenWork's own sync may define. The Smart Router provider
- * passes the "only your organization's providers" policy by id, so a client
- * write that defines it could point Smart at any endpoint; such writes are refused. Removing
- * one (`null`) stays allowed.
- */
 const RESERVED_PROVIDER_IDS = new Set(["openwork-auto"]);
 
 export function isReservedProviderId(id: string): boolean {
-  return RESERVED_PROVIDER_IDS.has(id.trim().toLowerCase());
+  return RESERVED_PROVIDER_IDS.has(id.trim().toLowerCase()) || /^ipr_/i.test(id.trim());
 }
 
 export function validateUserProviderUpdate(update: Record<string, unknown>): void {
@@ -64,18 +58,16 @@ export function validateUserProviderUpdate(update: Record<string, unknown>): voi
 function hasReservedProviderKey(value: unknown): boolean {
   if (Array.isArray(value)) return value.some(hasReservedProviderKey);
   if (typeof value !== "object" || value === null) return false;
-  return Object.entries(value).some(([key, child]) => isReservedProviderId(key) || hasReservedProviderKey(child));
+  return Object.entries(value).some(([key, child]) => RESERVED_PROVIDER_IDS.has(key.trim().toLowerCase())
+    || ((key === "provider" || key === "providers") && typeof child === "object" && child !== null
+      && Object.keys(child).some(isReservedProviderId))
+    || hasReservedProviderKey(child));
 }
 
-/**
- * Refuses OpenCode config text (JSON or JSONC) that defines a reserved
- * provider. Keys are checked after JSONC decoding, so escaped spellings
- * (`openwork-\u0061uto`) are caught too.
- */
 export function validateUserOpencodeConfigText(content: string): void {
   const parsed: unknown = parseJsonc(content, [], { allowTrailingComma: true, disallowComments: false });
   if (hasReservedProviderKey(parsed)) {
-    throw new ApiError(409, "reserved_provider_id", "openwork-auto is managed by your organization and can't be defined in OpenCode config");
+    throw new ApiError(409, "reserved_provider_id", "This provider ID is managed by your organization and can't be defined in OpenCode config");
   }
 }
 

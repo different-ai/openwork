@@ -53,8 +53,8 @@ export async function lowStorageWarningWorld(seed: Seed) {
       if (!disk) throw new Error("The disk reading is not installed");
       return { asked: disk.asked, real: disk.real };
     }),
-    /** A platform admin turns the warning on for the organization. */
-    turnOnWarning: () => enableOrganizationCapabilities(seed, den.admin, { lowStorageWarning: true }),
+    /** Low-storage warnings are GA; kept as a no-op for proof compatibility. */
+    turnOnWarning: async () => {},
     async [Symbol.asyncDispose]() { await registration.dispose(); },
   };
 }

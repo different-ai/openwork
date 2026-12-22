@@ -155,15 +155,14 @@ export function parseDesktopPolicyList(payload: unknown) {
   };
 }
 
-/** Names the organization on screen on a request, as the dashboard's other data hooks do. */
 export function orgScopeHeaders(orgId: string | null | undefined): Record<string, string> {
   return orgId ? { [ORG_SCOPE_HEADER]: orgId } : {};
 }
 
-export function useOrgDesktopPolicies(orgId: string | null) {
+export function useOrgDesktopPolicies(orgId: string | null, showInitialLoading = false) {
   const [definitions, setDefinitions] = useState<DesktopPolicyDefinition[]>([]);
   const [desktopPolicies, setDesktopPolicies] = useState<DenDesktopPolicy[]>([]);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState(showInitialLoading && Boolean(orgId));
   const [error, setError] = useState<string | null>(null);
 
   async function reloadPolicies() {

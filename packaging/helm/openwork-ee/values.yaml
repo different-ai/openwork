@@ -1,3 +1,6 @@
+# New installs: standard includes AI Gateway; minimal omits it. Both start
+# without hosted execution. Omit this key to preserve existing chart behavior.
+# installationProfile: standard
 nameOverride: ""
 fullnameOverride: ""
 
@@ -9,10 +12,46 @@ image:
   tag: ""
   pullPolicy: IfNotPresent
 
+# Omit imageLocks to keep tags. If present, pin every rendered image, including
+# jobs and tests, by its exact repository:tag after any component overrides.
+# imageLocks:
+#   ghcr.io/different-ai/openwork-den-api:1.2.3: sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+
 imagePullSecrets: []
+
+# Optional chart-managed companions. Independent opt-ins, both OFF by default.
+# Older saved values also keep both companions default-off. See companions.md
+# for the complete interface and staged lifecycle.
+# headlessRunner.runtime defaults to node. See companions.md for workerd-staging and workerd.
+headlessRunner: {}
+workbot:
+  httpRoute:
+    enabled: false
+    parentRefs: []
+    hostnames: []
+    annotations: {}
+    labels: {}
+    matches:
+      - path:
+          type: PathPrefix
+          value: /
+    filters: []
+    timeouts: {}
+    extraRules: []
 
 config:
   databaseMode: mysql
+  database:
+    pool:
+      # Optional MySQL connection pool settings for den-api and gateway pods.
+      # Leave blank to use runtime defaults (connectionLimit: 10, maxIdle:
+      # connectionLimit <= 1 ? 1 : min(connectionLimit - 1, max(4, floor(connectionLimit / 2))),
+      # idleTimeoutMs: 60000, gateway auxConnectionLimit: min(5, connectionLimit)).
+      # Verify total connections across all replicas fit inside MySQL max_connections.
+      connectionLimit: ""
+      maxIdle: ""
+      idleTimeoutMs: ""
+      auxConnectionLimit: ""
   openworkDevMode: "0"
   # Passed to the den-api Node.js process as NODE_OPTIONS at container startup.
   denApiNodeOptions: ""
@@ -31,23 +70,18 @@ config:
   # lowerCamelCase; `node scripts/features-sync.mjs --chart` writes them here.
   features: {}
   # END GENERATED features
-  administratorRecovery:
-    # Processed only with config.features.administratorRecovery on. Flag off is a
-    # silent recovery no-op; normal database upgrades remain unchanged.
-    # Flag on defaults to read-only check. Use apply only for the chosen team;
-    # the normal application/database upgrade must already have completed.
-    mode: check
-    # Optional active roster count. Mismatch refuses before any recovery writes.
-    # Count does not detect a same-size swap; exact roster binding is still pending.
-    expectedMembers: null
-    # Organization ID or exact slug. May be empty only when exactly one org exists.
-    organization: ""
-    # Existing designated non-SCIM Admin team ID or exact name. Check prints its ID;
-    # pin that ID for apply, because names can be renamed. No roster fingerprint yet.
-    team: ""
-    # Alternative batch/legacy form: organization ID or slug -> team ID or exact name.
-    # Use this map OR organization/team above, never both. Apply needs the feature on.
-    teams: {}
+  sandboxLink:
+    # Default Differently server for organizations without their own sandbox link.
+    # Leave URL empty to omit all sandbox link settings from the Den API pod.
+    url: ""
+    projectId: ""
+    template: ""
+    portMode: native
+    # Optional 40-digit hexadecimal commit for the Differently contract.
+    contractCommit: ""
+    # Required when URL is set. Use a separate existing Secret in this release namespace.
+    apiKeySecret: ""
+    apiKeyKey: DEN_SANDBOX_LINK_API_KEY
   tenancy:
     mode: single_org
     singleOrgName: OpenWork
@@ -71,6 +105,13 @@ config:
     # Applies to keys created after the change; existing keys keep their limit.
     # Renders DEN_API_KEY_RATE_LIMIT_MAX.
     apiKeyRateLimitMax: ""
+    # Blank keeps 1500 authenticated SCIM requests per organization per minute.
+    # Microsoft's Entra App Gallery requires at least 25 requests/sec per tenant for listed apps.
+    # That is the sizing target for this per-minute default, not a general SCIM requirement.
+    # https://learn.microsoft.com/en-us/entra/identity/enterprise-apps/app-gallery-user-provisioning-requirements
+    # https://learn.microsoft.com/en-us/entra/identity/enterprise-apps/troubleshoot-user-provisioning-validation
+    # Use the same value on every Den API replica. Renders DEN_SCIM_RATE_LIMIT_MAX.
+    scimRateLimitMax: ""
   email:
     # Where replies to invitation emails and their "Report abuse" link go, such as
     # your IT help desk. Leave blank to send replies to the person who invited them.
@@ -105,7 +146,8 @@ config:
     automationsEnabled: "true"
     # Self-hosted Dashboards are opt-in. Hosted environments use the same Den flag.
     dashboardsEnabled: "false"
-    # OpenWork Web is hosted-only by default. OpenWork Cloud enables it explicitly.
+    # OpenWork Web is offered on OpenWork Cloud only and is not supported on
+    # self-hosted installs; this chart does not deploy the OpenWork Web proxy.
     openworkWebEnabled: "false"
     # Preserve the Den runtime for published legacy Desktops during upgrades.
     # Set false only after every Desktop is v0.18.35+ to hard-disable Automations.
@@ -222,6 +264,7 @@ secret:
     inferenceAdminToken: INFERENCE_ADMIN_TOKEN
     inferenceWebhookSecret: INFERENCE_WEBHOOK_SECRET
     emailFrom: EMAIL_FROM
+    emailUrl: EMAIL_URL
     smtpHost: SMTP_HOST
     smtpPort: SMTP_PORT
     smtpUser: SMTP_USER
@@ -246,6 +289,12 @@ secret:
     inferenceAdminToken: ""
     inferenceWebhookSecret: ""
     emailFrom: ""
+    # The mail transport as one URL: smtp://user:password@smtp.example.com:587
+    # (STARTTLS required), smtps://user:password@smtp.example.com (TLS from the
+    # first byte) or ses://us-east-1 (Amazon SES with the pod's AWS
+    # credentials). Only rendered when set; when set, the smtp* values below
+    # are not read. See "Transactional Email" in the chart README.
+    emailUrl: ""
     smtpHost: ""
     smtpPort: "587"
     smtpUser: ""
@@ -271,6 +320,8 @@ installerArtifacts:
 
 denApi:
   replicaCount: 1
+  terminationGracePeriodSeconds: 270
+  preStopSleepSeconds: 10
   image:
     repository: ghcr.io/different-ai/openwork-den-api
     tag: ""
@@ -353,7 +404,11 @@ denWeb:
 # Sparse canonical overrides. Do not add defaults here: they would mask legacy
 # inference values. Only explicit enabled: true advertises the Gateway capability.
 # Same structural keys as inference; nonempty maps merge recursively, empty maps
-# and lists clear inherited values. See README for admin/webhook opt-in.
+# and lists clear inherited values. These overrides affect AI Gateway runtime
+# and workload settings. Even with installationProfile: standard, configure
+# public Kubernetes routing under inference.ingress and inference.httpRoute.
+# The chart does not read gateway.ingress or gateway.httpRoute.
+# See README for admin/webhook opt-in.
 gateway: {}
 
 # Legacy runtime defaults. Resource names, selectors and image repo stay stable.
@@ -383,6 +438,30 @@ inference:
     annotations: {}
     loadBalancerClass: ""
     loadBalancerSourceRanges: []
+  # Opt-in public routing to the Service. Does not install an Ingress controller.
+  ingress:
+    enabled: false
+    className: ""
+    annotations: {}
+    host: "" # Falls back to the hostname in config.public.gatewayPublicBaseUrl.
+    path: /
+    pathType: Prefix
+    tls: []
+  httpRoute:
+    enabled: false
+    parentRefs: []
+    # Required when enabled: 1 to 16 explicit DNS hostnames. Unlike
+    # inference.ingress.host, these do not fall back to config.public.* URLs.
+    hostnames: []
+    annotations: {}
+    labels: {}
+    matches:
+      - path:
+          type: PathPrefix
+          value: /
+    filters: []
+    timeouts: {}
+    extraRules: []
   containerPort: 8791
   env: {}
   podAnnotations: {}
@@ -406,14 +485,12 @@ migrations:
   # lack the database name needed for the committed-migration phase).
   enabled: true
   hook: true
-  # Recovery uses this normal policy in both Secret modes; no retention override.
-  # Capture the result DURING the upgrade in a second terminal as the Job appears:
-  # kubectl --namespace my-openwork get jobs -w
-  # kubectl --namespace my-openwork logs -f job/<name-ending-in-migrate> > recovery.log
-  # Keep recovery.log privately. With this default policy, a refused/failed Job
-  # stays available with its log until the next upgrade.
+  # Default cleanup: replace a failed Job on retry; delete after success.
   hookDeletePolicy: before-hook-creation,hook-succeeded
   writersStoppedFor0097: false
+  # Acknowledge an external write fence for the supplementary text repair only.
+  writersStoppedForUtf8mb4: false
+  decodeFoldedUtf8mb4: false
   backoffLimit: 2
   # Counts from Job creation and includes pulling the den-api image (~800 MB),
   # so it must cover a cold pull on the slowest node. Pass a matching Helm
@@ -440,3 +517,39 @@ ingress:
     path: /
     pathType: Prefix
   tls: []
+
+# Each enabled Den route needs 1 to 16 explicit DNS hostnames. Unlike
+# inference.ingress.host, these do not fall back to config.public.* URLs.
+httpRoute:
+  enabled: false
+
+  # Shared Gateway attachments. A non-empty per-route list replaces these.
+  parentRefs: []
+
+  web:
+    enabled: true
+    parentRefs: []
+    hostnames: []
+    annotations: {}
+    labels: {}
+    matches:
+      - path:
+          type: PathPrefix
+          value: /
+    filters: []
+    timeouts: {}
+    extraRules: []
+
+  api:
+    enabled: false
+    parentRefs: []
+    hostnames: []
+    annotations: {}
+    labels: {}
+    matches:
+      - path:
+          type: PathPrefix
+          value: /
+    filters: []
+    timeouts: {}
+    extraRules: []

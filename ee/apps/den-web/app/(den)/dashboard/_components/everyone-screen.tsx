@@ -1,53 +1,55 @@
 "use client";
 
-import { useState } from "react";
+import { dashboardLocation, replaceDashboardLocation } from "../../_lib/dashboard-host";
+import { useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
 import { Laptop, Compass, Layers, MessageCircle, ScrollText, ShieldCheck, SquareTerminal } from "lucide-react";
 import type { TabItem } from "../../_components/ui/tabs";
-import { getMembersTeamsRoute, getOrgAccessFlags, getPermissionSetRoute } from "../../_lib/den-org";
+import { getMembersTeamsRoute, getOrgAccessFlags, getPermissionSetRoute, getWorkbotSettingsRoute, orgFeatureEnabled } from "../../_lib/den-org";
 import { desktopPolicyScreenRemoved } from "../_lib/desktop-policy-screen-rollout";
+import { workbotSettingsInTeams } from "../_lib/workbot-settings-rollout";
 import { DesktopSuggestionsPanel } from "./desktop-suggestions-panel";
 import { useOrgDashboard } from "../_providers/org-dashboard-provider";
 import { IconTile } from "./access-rows";
 import { AgentsPanel, agentsTabVisible } from "./agent-permissions-editor";
-import { ItemPanel, ItemRow } from "./item-list";
+import { ItemPanel, ItemRow, LinkButton } from "./item-list";
 import { ModelsPanel, modelsTabVisible } from "./team-models-panel";
 import { PromptsPanel, promptsTabVisible } from "./prompts-panel";
 import { EVERYONE_SCOPE } from "./team-scope";
 import { TeamPageFrame, TeamSections } from "./team-sections";
 import { WorkbotPanel, workbotTabVisible } from "./team-workbot-panel";
 import { usePermissionSets } from "./permissions-data";
-import { useFeatureIntroRuntime, useFeatureIntroUnseen } from "../_features/feature-intros";
-import type { TeamDetailFacts } from "../_features/feature-intros/intros/team-detail";
-import { useAiGatewayIntroFacts } from "./ai-gateway-intro-facts";
-import { TEAM_DETAIL_TAB_INTROS, TeamTabIntro } from "./team-detail-screen";
 
 export type EveryoneTab = "role" | "agents" | "browser" | "models" | "workbot" | "prompts" | "desktop";
 
-/**
- * Members › Teams › Everyone: every member, including people in no team.
- * Its Agents tab is the base every team's Agents tab changes.
- */
 export function EveryoneScreen({ initialTab }: { initialTab: EveryoneTab | null }) {
   const { orgContext, orgId, orgSlug } = useOrgDashboard();
+  const router = useRouter();
   const access = orgContext
     ? getOrgAccessFlags(orgContext.currentMember.role, orgContext.currentMember.isOwner, orgContext.currentMember.permissions)
     : null;
   const showAgents = agentsTabVisible(orgContext);
-  // Browser and Models hold the organization's defaults, as each team's page does.
 
   const showBrowser = showAgents;
   const showDesktop = desktopPolicyScreenRemoved(orgContext);
   const showModels = modelsTabVisible(orgContext);
   const showPrompts = promptsTabVisible(orgContext);
-  // Workbot holds Everyone's settings (on or off, model, name), which a team's Workbot tab can change for its members.
-  const showWorkbot = workbotTabVisible(orgContext);
+  const workbotSettingsHref = orgFeatureEnabled(orgContext, "workbotAdminPane") && workbotSettingsInTeams(orgContext)
+    ? getWorkbotSettingsRoute(orgSlug)
+    : null;
+  const showWorkbot = !workbotSettingsHref && workbotTabVisible(orgContext);
   const [chosenTab, setChosenTab] = useState<EveryoneTab | null>(initialTab);
-  // The tab is in the address, so a reload or a shared link opens it again.
+  useEffect(() => {
+    if (!workbotSettingsHref || (initialTab !== "workbot" && chosenTab !== "workbot")) return;
+    const { searchParams, hash } = new URL(dashboardLocation().href);
+    const tabs = searchParams.getAll("tab");
+    if (tabs.length === 1 && tabs[0] === "workbot") router.replace(`${workbotSettingsHref}${hash}`);
+  }, [chosenTab, initialTab, router, workbotSettingsHref]);
   const chooseTab = (tab: EveryoneTab) => {
     setChosenTab(tab);
-    const url = new URL(window.location.href);
+    const url = new URL(dashboardLocation().href);
     url.searchParams.set("tab", tab);
-    window.history.replaceState(null, "", url);
+    replaceDashboardLocation(url);
   };
   const activeTab: EveryoneTab = chosenTab === "agents" && showAgents ? "agents"
     : chosenTab === "browser" && showBrowser ? "browser"
@@ -56,11 +58,6 @@ export function EveryoneScreen({ initialTab }: { initialTab: EveryoneTab | null 
       : chosenTab === "prompts" && showPrompts ? "prompts"
         : chosenTab === "desktop" && showDesktop ? "desktop" : "role";
   const memberCount = orgContext?.members.length ?? 0;
-  // Everyone shares the team tabs' intros (DESIGN.md I10); only Models and Prompts can show a box here.
-  const introUnseen = useFeatureIntroUnseen();
-  const introsEnabled = useFeatureIntroRuntime().enabled;
-  const introFacts: TeamDetailFacts | null = orgContext ? {} : null;
-  const modelsFacts = useAiGatewayIntroFacts(introsEnabled && activeTab === "models");
   const canViewSets = Boolean(orgContext && access?.canViewPermissions);
   const setsQuery = usePermissionSets(orgId, canViewSets);
   const memberSet = setsQuery.data?.find((set) => set.kind === "member_default");
@@ -76,10 +73,17 @@ export function EveryoneScreen({ initialTab }: { initialTab: EveryoneTab | null 
 
   return (
     <TeamPageFrame title="Everyone" memberCount={memberCount} backHref={getMembersTeamsRoute(orgSlug)} testId="everyone-screen">
-      <TeamSections tabs={tabs.map((item) => ({ ...item, unseen: introUnseen(TEAM_DETAIL_TAB_INTROS[item.value]) }))} activeTab={activeTab} onChange={chooseTab}>
-        {activeTab === "desktop" ? (<div role="tabpanel" aria-label="Desktop"><TeamTabIntro tab="desktop" facts={introFacts}><DesktopSuggestionsPanel team={null} /></TeamTabIntro></div>) : activeTab === "role" ? (
+      {workbotSettingsHref ? (
+        <div className="mt-6 flex min-h-12 flex-wrap items-center justify-between gap-x-4 gap-y-2 border-y border-[var(--den-list-line)] py-1.5">
+          <span className="text-sm font-medium">Workbot</span>
+          <LinkButton size="sm" href={workbotSettingsHref} data-testid="everyone-workbot-settings-link">
+            Open Workbot settings for Everyone
+          </LinkButton>
+        </div>
+      ) : null}
+      <TeamSections tabs={tabs} activeTab={activeTab} onChange={chooseTab}>
+        {activeTab === "desktop" ? (<div role="tabpanel" aria-label="Desktop"><DesktopSuggestionsPanel team={null} /></div>) : activeTab === "role" ? (
           <div role="tabpanel" aria-label="Role">
-            <TeamTabIntro tab="role" facts={introFacts}>
             <ItemPanel>
               <ItemRow
                 logo={<IconTile icon={ShieldCheck} />}
@@ -90,21 +94,18 @@ export function EveryoneScreen({ initialTab }: { initialTab: EveryoneTab | null 
                 testId="everyone-role-member"
               />
             </ItemPanel>
-            </TeamTabIntro>
           </div>
         ) : activeTab === "browser" ? (
           <div role="tabpanel" aria-label="Browser">
-            <TeamTabIntro tab="browser" facts={introFacts}><AgentsPanel team={null} area="browser" /></TeamTabIntro>
+            <AgentsPanel team={null} area="browser" />
           </div>
         ) : activeTab === "models" ? (
           <div role="tabpanel" aria-label="Models">
-            <TeamTabIntro tab="models" facts={modelsFacts ? { providers: modelsFacts.providers, openworkModels: modelsFacts.openworkModels } : null}>
-              <ModelsPanel team={null} />
-            </TeamTabIntro>
+            <ModelsPanel team={null} />
           </div>
         ) : activeTab === "workbot" ? (
           <div role="tabpanel" aria-label="Workbot">
-            <TeamTabIntro tab="workbot" facts={introFacts}><WorkbotPanel scope={EVERYONE_SCOPE} /></TeamTabIntro>
+            <WorkbotPanel scope={EVERYONE_SCOPE} />
           </div>
         ) : activeTab === "prompts" ? (
           <div role="tabpanel" aria-label="Prompts">
@@ -112,7 +113,7 @@ export function EveryoneScreen({ initialTab }: { initialTab: EveryoneTab | null 
           </div>
         ) : (
           <div role="tabpanel" aria-label="Agents">
-            <TeamTabIntro tab="agents" facts={introFacts}><AgentsPanel team={null} area="agents" /></TeamTabIntro>
+            <AgentsPanel team={null} area="agents" />
           </div>
         )}
       </TeamSections>

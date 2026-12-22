@@ -5,7 +5,7 @@ import { ChevronDown, Menu, X } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import { OpenWorkMark } from "./openwork-mark";
 import { DownloadLink } from "./download-link";
-import { LP_PRODUCTS } from "./lp-products";
+import { PRODUCT_MENU } from "./lp-products";
 
 export type ActivePage =
   | "home"
@@ -15,6 +15,7 @@ export type ActivePage =
   | "connect"
   | "ai-gateway"
   | "desktop"
+  | "workbot"
   | "cloud"
   | "dashboard"
   | "docs"
@@ -35,11 +36,11 @@ type NavItem = {
   newTab?: boolean;
 };
 
-/** Pages that are a product in the Products menu, so the menu can mark the current one. */
 const PRODUCT_PAGE_HREF: Partial<Record<ActivePage, string>> = {
   connect: "/connect",
   "ai-gateway": "/ai-gateway",
   desktop: "/desktop",
+  workbot: "/workbot",
   cloud: "/cloud"
 };
 
@@ -53,6 +54,7 @@ export function SiteNav(props: Props) {
     window.addEventListener("scroll", onScroll, { passive: true });
     return () => window.removeEventListener("scroll", onScroll);
   }, []);
+  const prioritizeDemo = props.active === "home" || props.active === "enterprise";
   const callHref = props.callUrl || "/enterprise#book";
   const cloudSignupHref = "https://app.openworklabs.com?mode=sign-up";
   const mobilePrimaryHref = props.mobilePrimaryHref || cloudSignupHref;
@@ -65,13 +67,8 @@ export function SiteNav(props: Props) {
     { href: "/docs", label: "Docs", key: "docs", newTab: true },
     { href: "/roadmap", label: "Roadmap", key: "roadmap" }
   ];
-  const productsActive =
-    props.active === "connect" ||
-    props.active === "ai-gateway" ||
-    props.active === "desktop" ||
-    props.active === "cloud";
-
   const activeProductHref = props.active ? PRODUCT_PAGE_HREF[props.active] : undefined;
+  const desktopPrimaryClass = "lp-pill-primary lp-pill-sm !hidden lg:!inline-flex";
 
   const opensInNewTab = (item: NavItem) =>
     item.newTab || /^(?:https?:\/\/)/.test(item.href);
@@ -95,7 +92,7 @@ export function SiteNav(props: Props) {
           </Link>
 
           <nav className="hidden items-center justify-start gap-7 pl-10 text-[14px] font-normal lg:flex">
-            <ProductsMenu active={productsActive} currentHref={activeProductHref} />
+            <ProductsMenu currentHref={activeProductHref} />
             {navItems.map(item => (
               <Link
                 key={item.key}
@@ -126,11 +123,19 @@ export function SiteNav(props: Props) {
               </svg>
               {props.stars}
             </a>
-            <DownloadLink
-              className="lp-pill-primary lp-pill-sm !hidden lg:!inline-flex"
-            >
-              Download OpenWork
-            </DownloadLink>
+            {prioritizeDemo ? (
+              <a href={callHref} className={desktopPrimaryClass}>
+                Book a demo
+              </a>
+            ) : activeProductHref && mobilePrimaryHref !== "/download" ? (
+              <Link href={mobilePrimaryHref} className={desktopPrimaryClass}>
+                {mobilePrimaryLabel}
+              </Link>
+            ) : (
+              <DownloadLink className={desktopPrimaryClass}>
+                {activeProductHref ? mobilePrimaryLabel : "Download OpenWork"}
+              </DownloadLink>
+            )}
             <button
               type="button"
               className="rounded-full p-2 text-[#011627] transition-colors hover:bg-white/70 lg:hidden"
@@ -146,12 +151,12 @@ export function SiteNav(props: Props) {
         </div>
 
         {mobileOpen ? (
-          <div className="mb-8 rounded-xl bg-white p-4 shadow-[0_1px_3px_rgba(1,22,39,0.08)] lg:hidden">
+          <div className="mb-8 max-h-[calc(100dvh-100px)] overflow-y-auto rounded-xl bg-white p-4 shadow-[0_1px_3px_rgba(1,22,39,0.08)] lg:hidden">
             <div className="flex flex-col gap-1 text-[15px] font-medium text-gray-700">
               <div className="px-4 pb-1 pt-2 text-[13px] font-normal text-[var(--lp-muted)]">
                 Products
               </div>
-              {LP_PRODUCTS.map(product => (
+              {PRODUCT_MENU.map(product => (
                 <Link
                   key={product.key}
                   href={product.href}
@@ -160,7 +165,10 @@ export function SiteNav(props: Props) {
                   onClick={() => setMobileOpen(false)}
                 >
                   <product.icon size={16} strokeWidth={1.5} aria-hidden="true" />
-                  {product.name}
+                  <span>
+                    {product.name}
+                    {product.key === "workbot" && <span className="block text-[13px] font-normal text-[var(--lp-muted)]">{product.line}</span>}
+                  </span>
                 </Link>
               ))}
               <div className="mx-4 my-2 border-t border-[var(--lp-border)]" />
@@ -182,7 +190,7 @@ export function SiteNav(props: Props) {
             <div className="mt-4 flex flex-col gap-3">
               <Link
                 href={mobilePrimaryHref}
-                className="doc-button text-sm"
+                className={prioritizeDemo ? "secondary-button text-sm" : "doc-button text-sm"}
                 rel={mobilePrimaryExternal ? "noreferrer" : undefined}
                 target={mobilePrimaryExternal ? "_blank" : undefined}
                 onClick={() => setMobileOpen(false)}
@@ -191,11 +199,11 @@ export function SiteNav(props: Props) {
               </Link>
               <a
                 href={callHref}
-                className="secondary-button text-sm"
+                className={prioritizeDemo ? "doc-button text-sm" : "secondary-button text-sm"}
                 rel={callExternal ? "noreferrer" : undefined}
                 target={callExternal ? "_blank" : undefined}
               >
-                Book a call
+                Book a demo
               </a>
               <a
                 href="https://github.com/different-ai/openwork"
@@ -221,10 +229,11 @@ export function SiteNav(props: Props) {
   );
 }
 
-function ProductsMenu({ active, currentHref }: { active: boolean; currentHref?: string }) {
+function ProductsMenu({ currentHref }: { currentHref?: string }) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
+  const openedByHover = useRef(false);
   const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const panelId = useId();
 
@@ -277,6 +286,7 @@ function ProductsMenu({ active, currentHref }: { active: boolean; currentHref?: 
       onPointerEnter={event => {
         if (event.pointerType !== "mouse") return;
         cancelClose();
+        if (!open) openedByHover.current = true;
         setOpen(true);
       }}
       onPointerLeave={event => {
@@ -298,9 +308,14 @@ function ProductsMenu({ active, currentHref }: { active: boolean; currentHref?: 
         type="button"
         aria-expanded={open}
         aria-controls={panelId}
-        onClick={() => setOpen(current => !current)}
+        onClick={event => {
+          cancelClose();
+          const keepOpen = event.detail > 0 && openedByHover.current;
+          openedByHover.current = false;
+          setOpen(current => keepOpen || !current);
+        }}
         className={`inline-flex items-center gap-1.5 rounded-md focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[var(--lp-ink)] ${
-          active || open
+          currentHref || open
             ? "text-[#011627]"
             : "text-gray-600 transition-colors hover:text-[#011627]"
         }`}
@@ -318,23 +333,21 @@ function ProductsMenu({ active, currentHref }: { active: boolean; currentHref?: 
         hidden={!open}
         className="absolute left-[-18px] top-full z-30 pt-3"
       >
-        <ul className="lp-products-menu w-[420px] rounded-2xl bg-white p-2">
-          {LP_PRODUCTS.map(product => (
-            <li key={product.key}>
+        <ul className="lp-products-menu max-h-[calc(100dvh-110px)] w-[420px] overflow-y-auto rounded-2xl bg-white p-2">
+          {PRODUCT_MENU.map(product => (
+            <li key={product.key} className={product.key === "desktop-app" ? "mb-1 border-b border-[var(--lp-border)] pb-1" : undefined}>
               <Link
                 href={product.href}
                 aria-current={product.href === currentHref ? "page" : undefined}
                 onClick={() => setOpen(false)}
-                className={`flex h-12 items-center gap-3 rounded-[10px] px-2.5 text-[var(--lp-ink)] transition-colors duration-150 hover:bg-[#f5f7fa] focus-visible:bg-[#f5f7fa] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--lp-ink)] ${product.href === currentHref ? "bg-[#f5f7fa]" : ""}`}
+                className={`flex items-center gap-3 rounded-[10px] px-2.5 py-2.5 text-[var(--lp-ink)] transition-colors duration-150 hover:bg-[#f5f7fa] focus-visible:bg-[#f5f7fa] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--lp-ink)] ${product.href === currentHref ? "bg-[#f5f7fa]" : ""}`}
               >
                 <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--lp-tonal)]">
                   <product.icon size={16} strokeWidth={1.5} aria-hidden="true" />
                 </span>
                 <span className="flex-1 text-[14px] font-medium tracking-[-0.005em]">
                   {product.name}
-                </span>
-                <span className="w-[130px] shrink-0 text-right text-[13px] text-[var(--lp-muted)]">
-                  {product.fact}
+                  <span className="mt-0.5 block text-[13px] font-normal text-[var(--lp-muted)]">{product.line}</span>
                 </span>
               </Link>
             </li>

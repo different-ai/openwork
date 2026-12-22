@@ -1,9 +1,20 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { isTestFile, selectPackages, typecheckPlan, workspacePackages } from "./typecheck-shipped.mjs";
+import { buildTypechecksTests, isTestFile, packagesWithoutTypecheck, selectPackages, typecheckPlan, workspacePackages } from "./typecheck-shipped.mjs";
 
 const packages = workspacePackages();
+
+test("every package that builds TypeScript has a typecheck script", () => {
+  assert.deepEqual(packagesWithoutTypecheck(packages), [], "Add a `typecheck` script (tsc --noEmit -p <tsconfig>) so `pnpm check` and Quick check cover it.");
+});
+
+test("next build packages typecheck their test files too", () => {
+  assert.equal(buildTypechecksTests(packages.get("@openwork-ee/den-web")), true);
+  assert.equal(buildTypechecksTests(packages.get("@openwork-ee/landing")), true);
+  assert.equal(buildTypechecksTests(packages.get("@openwork/review-app")), true);
+  assert.equal(buildTypechecksTests(packages.get("@openwork-ee/den-api")), false);
+});
 
 test("test sources are left out; shipped sources are not", () => {
   for (const path of [

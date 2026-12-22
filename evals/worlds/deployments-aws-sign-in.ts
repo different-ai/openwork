@@ -43,9 +43,7 @@ export async function deploymentsAwsSignInWorld(seed: Seed) {
     den,
     web,
     deploymentId: deployment.id,
-    async turnOnGuidedDeployments() {
-      await enableOrganizationCapabilities(seed, den.admin, { managedDeploymentAwsSignIn: true }, organizationId);
-    },
+    async turnOnGuidedDeployments() {},
     /** The sign-in Den has saved for the organization. */
     async savedSignIn() {
       const result = await seed.api(den.admin, "/v1/managed-deployments/configuration");

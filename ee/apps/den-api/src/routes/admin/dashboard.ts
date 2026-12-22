@@ -14,8 +14,6 @@ async function activeUsers(now: Date) {
   const today = Math.floor(now.getTime() / DAY) * DAY
   const from = new Date(today - 29 * DAY)
   const end = new Date(today + DAY)
-  // Count identities in SQL rather than transferring all user/day pairs. As in
-  // existing admin analytics, activity means a sign-in or a telemetry event.
   const activity = db.$with("dashboard_activity").as(db.select({
     userId: sql<string>`${AuthSessionTable.userId}`.as("user_id"), at: sql<Date>`${AuthSessionTable.createdAt}`.as("at"),
   }).from(AuthSessionTable).where(and(gte(AuthSessionTable.createdAt, from), lt(AuthSessionTable.createdAt, end)))
@@ -32,6 +30,7 @@ async function activeUsers(now: Date) {
 
 export function registerAdminDashboardRoute<T extends { Variables: AuthContextVariables }>(app: Hono<T>) {
   app.get("/v1/admin/dashboard", describeRoute({
+    "x-mcp": false,
     tags: ["Admin"], summary: "Get bounded platform AI usage",
     description: "Returns 30 UTC calendar days of completed gateway usage across organizations, using the same raw and retained accounting as organization reports. Includes accounting coverage, 30 daily totals and at most eight organizations ranked by requests. Platform active users are a separate on-demand read (GET /v1/admin/dashboard/active-users). Does not hydrate features, billing or members.",
     responses: {
@@ -46,6 +45,7 @@ export function registerAdminDashboardRoute<T extends { Variables: AuthContextVa
   })
 
   app.get("/v1/admin/dashboard/active-users", describeRoute({
+    "x-mcp": false,
     tags: ["Admin"], summary: "Count platform active users",
     description: "Counts distinct users with a sign-in or telemetry event today, in the last 7 and in the last 30 UTC calendar days, across every organization. This scans 30 days of platform activity, so clients request it explicitly rather than on every dashboard load.",
     responses: {

@@ -2,17 +2,18 @@ import { dispatchMenuAction, type MenuAction } from "@/components/ui/action-menu
 import type { PaletteItem } from "./command-palette-search";
 
 const SESSION_ACTION_IDS: Record<string, string> = {
+  "add-to-group": "session.group.add",
   pin: "session.pin.toggle", rename: "session.rename",
   archive: "session.archive", delete: "session.delete",
 };
 const SESSION_ACTION_KEYWORDS: Record<string, string[]> = {
+  "add-to-group": ["group", "organize", "collect"],
   pin: ["pin", "unpin", "favorite", "star", "keep on top", "sidebar"],
   rename: ["rename", "title", "name", "edit title"],
   archive: ["archive", "restore", "unarchive", "done", "finished", "clear", "tidy", "sidebar"],
   delete: ["delete", "remove"],
 };
 
-/** Adapt the same human actions used by sidebar/native menus, never raw mutations. */
 export function sessionMenuActionsToPalette(actions: readonly MenuAction[], title: string, onClose: () => void): PaletteItem[] {
   return actions.flatMap((action): PaletteItem[] => {
     if (action.type !== "item" || !SESSION_ACTION_IDS[action.id]) return [];

@@ -1,8 +1,11 @@
 "use client";
 
+import { memberPage } from "./member-page";
+import { billingInvitation, clearBillingInvitation, saveBillingInvitation } from "../_lib/billing-recovery";
+import { dashboardLocation, isAppDashboard, replaceDashboardLocation } from "../../_lib/dashboard-host";
 import { Dialog } from "@base-ui/react/dialog";
-import { useSearchParams } from "next/navigation";
-import { type ElementType, type ReactNode, useEffect, useMemo, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
+import { type ElementType, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import {
   CheckCircle2,
   Circle,
@@ -17,21 +20,21 @@ import {
   canRefreshInvitationRole,
   assignableOrgRole,
   getOrgAccessFlags,
+  getBillingRoute,
+  getMembersRolesRoute,
   getMembersRoute,
+  getMembersTeamsRoute,
   getEveryoneRoute,
   getNewRoleRoute,
   getTeamRoute,
   type DenOrgMember,
   permissionLockReason,
 } from "../../_lib/den-org";
-import { type OrgLimitError, type OrgPaymentRequiredError, getOrgLimitError, getOrgPaymentRequiredError } from "../../_lib/den-flow";
+import { type OrgLimitError, type OrgPaymentRequiredError, formatMoneyMinor, getOrgLimitError, getOrgPaymentRequiredError } from "../../_lib/den-flow";
 import { buildDenFeedbackUrl } from "../../_lib/feedback";
 import { OrgLimitDialog } from "../../_components/org-limit-dialog";
 import { desktopPolicyScreenRemoved } from "../_lib/desktop-policy-screen-rollout";
 import { useOrgDashboard } from "../_providers/org-dashboard-provider";
-import { FeatureIntroGate, useFeatureIntro, useFeatureIntroUnseen, type FeatureIntroResolution } from "../_features/feature-intros";
-import type { MembersFacts } from "../_features/feature-intros/intros/members";
-import { UnderlineTabs } from "../../_components/ui/tabs";
 import { DashboardPageTemplate } from "../../_components/ui/dashboard-page-template";
 import { DenButton } from "../../_components/ui/button";
 import { DenInput } from "../../_components/ui/input";
@@ -39,6 +42,7 @@ import { DenNotice } from "../../_components/ui/notice";
 import { DenSelect } from "../../_components/ui/select";
 import { DenSkeleton } from "../../_components/ui/skeleton";
 import { DenSwitch } from "../../_components/ui/switch";
+import { membersSectionRedirect } from "../_lib/members-section";
 import { installPageUrl } from "../../_lib/install-download";
 import { ListRow, RowLane, RowLaneLabel, RowList, RowListHeader, RowListSkeleton } from "../_features/computers/computer-rows";
 import { PersonLead } from "../_features/computers/computer-parts";
@@ -57,21 +61,19 @@ import { RolePicker } from "./role-picker";
 import { useGiveRole } from "./use-give-role";
 import { useDenToast } from "./den-toast";
 import { InviteModelAccessPreview } from "./invite-model-access-preview";
+import { InvitationSaved } from "./invitation-saved";
+import { INVITE_EMAIL_NOTICES, INVITE_SUBMIT_LABELS, InvitationEmailNotSentError, inviteEmailAvailability } from "../../_lib/invitation-email";
 
-type MembersTab = "members" | "teams" | "roles";
+export type MembersSection = "members" | "teams" | "roles";
 
-/**
- * Copies text that is still being fetched. Safari only allows clipboard writes
- * started inside the click, so the pending text is handed to a ClipboardItem;
- * where that is unsupported, write it once it arrives.
- */
+const SECTION_TITLES: Record<MembersSection, string> = { members: "Members", teams: "Teams", roles: "Roles" };
+
 async function copyTextWhenReady(text: Promise<string>) {
   try {
     await navigator.clipboard.write([
       new ClipboardItem({ "text/plain": text.then((value) => new Blob([value], { type: "text/plain" })) }),
     ]);
   } catch {
-    // Rethrows the fetch error when the text itself failed.
     await navigator.clipboard.writeText(await text);
   }
 }
@@ -104,7 +106,7 @@ function ActionButton({
   );
 }
 
-export function ManageMembersScreen() {
+export function ManageMembersScreen({ section }: { section: MembersSection }) {
   const {
     activeOrg,
     orgSlug,
@@ -113,9 +115,12 @@ export function ManageMembersScreen() {
     orgError,
     mutationBusy,
     inviteMember,
+    invitationSavedWithoutEmail,
+    dismissInvitationSavedWithoutEmail,
     startSeatCheckout,
     cancelInvitation,
     getInvitationLink,
+    createPasswordResetLink,
     updateMemberRole,
     removeMember,
     setMemberOpenWorkWeb,
@@ -124,24 +129,25 @@ export function ManageMembersScreen() {
     updateTeam,
     deleteTeam,
   } = useOrgDashboard();
-  const [activeTab, setActiveTab] = useState<MembersTab>("members");
   const [memberFilter, setMemberFilter] = useState("");
   const [teamFilter, setTeamFilter] = useState("");
 
-  // Admins choose who gets OpenWork Web (and is billed for it) where the organization has Web.
   const webPerMember = (orgContext?.capabilities.openworkWeb ?? false);
   const webMemberCount = (orgContext?.members ?? []).filter((member) => member.openworkWeb).length;
   const memberRoleLane = "flex w-36 @2xl:w-44";
   const memberJoinedLane = "hidden w-28 @2xl:block";
   const memberWebLane = "flex w-8 @3xl:w-28";
-  const visibleMembers = (orgContext?.members ?? []).filter((member) => `${member.user.name} ${member.user.email}`.toLocaleLowerCase().includes(memberFilter.trim().toLocaleLowerCase()));
+  const [pageIndex, setPageIndex] = useState(0);
+  const { rows: visibleMembers, page, pages } = memberPage(orgContext?.members ?? [], memberFilter, pageIndex);
   const visibleTeams = (orgContext?.teams ?? []).filter((team) => team.name.toLocaleLowerCase().includes(teamFilter.trim().toLocaleLowerCase()));
   const [pageError, setPageError] = useState<string | null>(null);
-  // Shown inside Add member and Create team, where the person is looking.
   const [formError, setFormError] = useState<string | null>(null);
-  const [showInviteForm, setShowInviteForm] = useState(false);
-  const [inviteEmail, setInviteEmail] = useState("");
-  const [inviteRole, setInviteRole] = useState("member");
+  const draft = section === "members" ? billingInvitation() : null;
+  const sendingInvite = useRef(false);
+  const [showInviteForm, setShowInviteForm] = useState(Boolean(draft));
+  const [savedInvitationLink, setSavedInvitationLink] = useState<{ copied: boolean; error: string | null }>({ copied: false, error: null });
+  const [inviteEmail, setInviteEmail] = useState(draft?.email ?? "");
+  const [inviteRole, setInviteRole] = useState(draft?.role ?? "member");
   const [teamRoleDraft, setTeamRoleDraft] = useState("member");
   const [editingMemberTeamsId, setEditingMemberTeamsId] = useState<string | null>(null);
   const [permissionsMemberId, setPermissionsMemberId] = useState<string | null>(null);
@@ -167,35 +173,25 @@ export function ManageMembersScreen() {
   );
   const canStartSeatCheckout = access.canStartSeatCheckout;
 
-  // Members gets a Roles tab (built-in roles and each team's custom role).
-
   const searchParams = useSearchParams();
-  const introUnseen = useFeatureIntroUnseen();
+  const router = useRouter();
+  const legacyTab = searchParams.get("tab");
+  const editTeamRequested = searchParams.get("editTeam");
+  const movedTo = membersSectionRedirect({ section, tab: legacyTab, editTeam: editTeamRequested, search: searchParams.toString() }, {
+    teams: getMembersTeamsRoute(orgSlug),
+    roles: getMembersRolesRoute(orgSlug),
+  });
   useEffect(() => {
-    // ?tab=roles or ?tab=teams opens that tab, e.g. coming back from Create role or from a feature intro.
-    const tab = searchParams.get("tab");
-    if (tab === "roles" || tab === "teams") setActiveTab(tab);
-  }, [searchParams]);
-  // The tab is kept in the address, so `?` and a reload open the same tab.
-  function chooseTab(tab: MembersTab) {
-    setActiveTab(tab);
-    const url = new URL(window.location.href);
-    if (tab === "members") url.searchParams.delete("tab");
-    else url.searchParams.set("tab", tab);
-    window.history.replaceState(null, "", url);
-  }
-  const shownTab: MembersTab = activeTab;
-  // custom roles show wherever roles do (people's rows, the invite picker, the Teams list).
+    if (movedTo) router.replace(movedTo);
+  }, [movedTo, router]);
+  const shownTab: MembersSection = section;
 
   const toast = useDenToast();
   const organizationRoles = useOrganizationRoles(orgContext?.organization.id ?? null, access.canViewPermissions);
-  // The same list the Roles tab and the team picker show.
   const { roles } = organizationRoles;
   const { givePerson, giveTeam } = useGiveRole(orgContext?.organization.id ?? null);
   const setMemberRole = useSetMemberRole(orgContext?.organization.id ?? "");
-  // Giving anyone a role other than Member is a role change.
   const canChooseInviteRole = access.canManageRoles;
-  // A role can only be given by someone who holds everything it grants.
   const grantLocks = useRoleGrantLocks(orgContext?.organization.id ?? null, organizationRoles.sets, orgContext?.currentMember.permissions ?? [], orgContext?.currentMember.isOwner ?? false);
   const roleLocks = {
     roles,
@@ -212,15 +208,10 @@ export function ManageMembersScreen() {
     lockReasons: grantLocks,
   });
   const inviteTeamPicker = access.canManageTeams && (orgContext?.teams.length ?? 0) > 0;
-  const [inviteTeamId, setInviteTeamId] = useState("");
-  // Teams lists Everyone first, and what each team changes from it.
+  const [inviteTeamId, setInviteTeamId] = useState(draft?.teamId ?? "");
   const agentPermissionsColumn = Boolean(orgContext && access.canViewAgentPermissions);
   const agentPolicies = useAgentPermissions(orgContext?.organization.id ?? "", agentPermissionsColumn && Boolean(orgContext?.organization.id));
   const teamListColumns = teamsListColumns({ agentPermissions: agentPermissionsColumn });
-  const tabCounts: Record<Exclude<MembersTab, "roles">, number> = {
-    members: orgContext?.members.length ?? 0,
-    teams: orgContext?.teams.length ?? 0,
-  };
 
   const teamMemberNames = useMemo(() => {
     const membersById = new Map(
@@ -249,8 +240,16 @@ export function ManageMembersScreen() {
     [activeOrg],
   );
 
+  function reviewBilling() {
+    saveBillingInvitation({ email: inviteEmail, role: inviteRole, teamId: inviteTeamId });
+    router.push(`${getBillingRoute(orgSlug)}?plan=team&addPeople=1`);
+  }
+
   function resetInviteForm() {
+    clearBillingInvitation();
     setFormError(null);
+    dismissInvitationSavedWithoutEmail();
+    setSavedInvitationLink({ copied: false, error: null });
     setInviteEmail("");
     setInviteRole("member");
     setInviteTeamId("");
@@ -289,12 +288,10 @@ export function ManageMembersScreen() {
   }
 
   async function handleCopyInstallLink() {
-    const url = installPageUrl();
+    const url = isAppDashboard() ? new URL("/install", dashboardLocation()).href : installPageUrl();
     setPageError(null);
     setInstallLinkShareUrl(null);
     setInstallLinkShareCopied(false);
-    // Some browsers deny programmatic clipboard access entirely; fall back to
-    // showing the address for a manual copy instead of a raw browser error.
     try {
       await navigator.clipboard.writeText(url);
       setInstallLinkCopied(true);
@@ -322,32 +319,15 @@ export function ManageMembersScreen() {
   }
 
   useEffect(() => {
-    if (!access.canManageRoles) {
+    if (orgContext && !access.canManageRoles) {
       setInviteRole("member");
     }
-  }, [access.canManageRoles]);
+  }, [access.canManageRoles, orgContext]);
 
-  // Feature intro actions land here (DESIGN.md I5): ?invite=1 opens the invite form, ?newTeam=1 the
-  // Create team form and ?editTeam=<id> that team's form. Each is read once, then dropped from the address.
-  const inviteRequested = searchParams.get("invite") === "1";
-  const newTeamRequested = searchParams.get("newTeam") === "1";
-  const editTeamRequested = searchParams.get("editTeam");
-  const [focusInvite, setFocusInvite] = useState(false);
   useEffect(() => {
-    if (!orgContext || (!inviteRequested && !newTeamRequested && !editTeamRequested)) return;
-    if (inviteRequested && access.canInviteMembers) {
-      setActiveTab("members");
-      setShowInviteForm(true);
-      setFocusInvite(true);
-    }
-    if (newTeamRequested && access.canManageTeams) {
-      setActiveTab("teams");
-      setEditingTeamId(null);
-      setShowTeamForm(true);
-    }
-    const team = editTeamRequested ? orgContext.teams.find((entry) => entry.id === editTeamRequested) : undefined;
+    if (!orgContext || !editTeamRequested || section !== "teams") return;
+    const team = orgContext.teams.find((entry) => entry.id === editTeamRequested);
     if (team) {
-      setActiveTab("teams");
       if (!team.managedByScim && access.canManageTeams && (!team.grantsOrganizationAdmin || access.canManageAdminTeams)) {
         setShowTeamForm(false);
         setEditingTeamId(team.id);
@@ -355,18 +335,10 @@ export function ManageMembersScreen() {
         setTeamMemberDraft(team.memberIds);
       }
     }
-    const url = new URL(window.location.href);
-    for (const param of ["invite", "newTeam", "editTeam"]) url.searchParams.delete(param);
-    if (team || (newTeamRequested && access.canManageTeams)) url.searchParams.set("tab", "teams");
-    window.history.replaceState(null, "", url);
-  }, [orgContext, inviteRequested, newTeamRequested, editTeamRequested, access.canInviteMembers, access.canManageTeams, access.canManageAdminTeams]);
-  useEffect(() => {
-    if (!focusInvite || !showInviteForm) return;
-    const input = document.querySelector<HTMLInputElement>('[data-testid="invite-email"]');
-    if (!input) return;
-    input.focus();
-    setFocusInvite(false);
-  }, [focusInvite, showInviteForm]);
+    const url = new URL(dashboardLocation().href);
+    url.searchParams.delete("editTeam");
+    replaceDashboardLocation(url);
+  }, [orgContext, editTeamRequested, section, access.canManageTeams, access.canManageAdminTeams]);
 
   if (orgBusy && !orgContext) {
     return (
@@ -387,27 +359,68 @@ export function ManageMembersScreen() {
     );
   }
 
+  const quote = seatBillingDialogError?.quote;
+  const canReviewBilling = isAppDashboard() && access.canViewBilling && canStartSeatCheckout;
+  const eligibleTeams = orgContext.teams.filter((team) => !team.managedByScim && (!team.grantsOrganizationAdmin || access.canManageAdminTeams));
+  const emailDelivery = inviteEmailAvailability(orgContext.deploymentCapabilities);
+  const savedInvitation = invitationSavedWithoutEmail?.organizationId === orgContext.organization.id ? invitationSavedWithoutEmail : null;
   const inviteForm = (
-    <MembersFormDialog open={showInviteForm && access.canInviteMembers} title="Add member" onClose={resetInviteForm} testId="invite-dialog">
+    <MembersFormDialog open={(showInviteForm || Boolean(savedInvitation)) && access.canInviteMembers} title={savedInvitation ? "Invitation saved" : "Add member"} onClose={resetInviteForm} testId="invite-dialog">
+      {savedInvitation ? (
+        <InvitationSaved
+          email={savedInvitation.email}
+          message={savedInvitation.message}
+          copied={savedInvitationLink.copied}
+          copyError={savedInvitationLink.error}
+          onDone={resetInviteForm}
+          onCopyLink={async () => {
+            try {
+              await copyTextWhenReady(getInvitationLink(savedInvitation.invitationId));
+              setSavedInvitationLink({ copied: true, error: null });
+            } catch (error) {
+              setSavedInvitationLink({ copied: false, error: error instanceof Error ? error.message : "Could not copy the invite link." });
+            }
+          }}
+        />
+      ) : (
         <form
           className="grid gap-4"
           onSubmit={async (event) => {
             event.preventDefault();
+            if (sendingInvite.current) return;
+            sendingInvite.current = true;
             setFormError(null);
             try {
-              // Member, Admin and Super admin travel with the invitation; any other role is given to the pending member.
+              if (inviteTeamId && (!inviteTeamPicker || !eligibleTeams.some((team) => team.id === inviteTeamId))) {
+                setInviteTeamId("");
+                throw new Error("That team is no longer available. Review the invitation and try again.");
+              }
+              if (canChooseInviteRole && !inviteRoles.some((item) => item.value === inviteRole && !item.disabled)) {
+                throw new Error("That role is no longer available. Choose a role again.");
+              }
               const chosen = roles.find((role) => role.value === (canChooseInviteRole ? inviteRole : "member"));
               const state = chosen ? memberRoleStateAfter(chosen) : { role: "member", setId: null };
-              const memberId = await inviteMember({ email: inviteEmail, role: state.role, teamId: inviteTeamPicker ? inviteTeamId || null : undefined });
+              const invited = await inviteMember({ email: inviteEmail, role: state.role, teamId: inviteTeamPicker ? inviteTeamId || null : undefined })
+                .then((memberId) => ({ memberId, emailNotSent: null }), (error: unknown) => {
+                  if (error instanceof InvitationEmailNotSentError) return { memberId: error.memberId, emailNotSent: error };
+                  throw error;
+                });
+              clearBillingInvitation();
               if (chosen && state.setId) {
-                if (!memberId) throw new Error(`${inviteEmail} was invited as a Member. Give them ${chosen.label} from their row once they show in the list.`);
-                await setMemberRole.mutateAsync({ memberId, permissionSetId: state.setId });
+                const assigned = invited.memberId && await setMemberRole
+                  .mutateAsync({ memberId: invited.memberId, permissionSetId: state.setId })
+                  .then(() => true, () => false);
+                if (!assigned) {
+                  setPageError(`The invitation for ${inviteEmail} was saved. Check their role in Members and assign ${chosen.label} there.`);
+                  if (!invited.emailNotSent) resetInviteForm();
+                  return;
+                }
               }
+              if (invited.emailNotSent) return;
               resetInviteForm();
             } catch (error) {
               const paymentRequiredError = getOrgPaymentRequiredError(error);
               if (paymentRequiredError) {
-                // The plan dialog takes over; the typed email stays for the next try.
                 setShowInviteForm(false);
                 setSeatBillingDialogError(paymentRequiredError);
                 return;
@@ -421,6 +434,8 @@ export function ManageMembersScreen() {
               }
 
               setFormError(error instanceof Error ? error.message : "Could not invite member.");
+            } finally {
+              sendingInvite.current = false;
             }
           }}
         >
@@ -449,10 +464,9 @@ export function ManageMembersScreen() {
           {inviteTeamPicker ? (
             <label className="grid gap-3">
               <span className="text-[14px] font-medium text-gray-700">Team</span>
-              {/* Each team shows the role it gives, on top of the person's own. */}
               <DenSelect aria-label="Team" value={inviteTeamId} onChange={(event) => setInviteTeamId(event.target.value)} menuWidth="trigger">
                 <option value="">No team</option>
-                {orgContext.teams.filter((team) => !team.managedByScim && (!team.grantsOrganizationAdmin || access.canManageAdminTeams)).map((team) => (
+                {eligibleTeams.map((team) => (
                   <option key={team.id} value={team.id} title={team.name}>
                     {team.name}
                     <span className="ml-1.5 font-normal text-gray-500">{team.grantsOrganizationAdmin || access.canViewPermissions ? teamRoleLabel(teamRoleState(team), roles) ?? BUILT_IN_ROLES.member.label : ""}</span>
@@ -476,18 +490,19 @@ export function ManageMembersScreen() {
               gatewayAvailable={orgContext.deploymentCapabilities.version === 1 && orgContext.deploymentCapabilities.aiGateway === true}
             />
           ) : null}
+          {emailDelivery === "available" ? null : <DenNotice tone="info" message={INVITE_EMAIL_NOTICES[emailDelivery]} />}
           {formError ? <DenNotice tone="error" message={formError} /> : null}
           <div className="flex justify-end gap-2 pt-1">
             <ActionButton size="md" onClick={resetInviteForm}>Cancel</ActionButton>
             <DenButton type="submit" data-testid="invite-send" loading={mutationBusy === "invite-member" || setMemberRole.isPending}>
-              Send invite
+              {INVITE_SUBMIT_LABELS[emailDelivery]}
             </DenButton>
           </div>
         </form>
+      )}
     </MembersFormDialog>
   );
 
-  /** The role on a person's row is the control: changing it takes effect at once, with Undo (S2, P8). */
   async function changeMemberRole(member: DenOrgMember, value: string) {
     const current = memberRoleState(member);
     const previous = memberRoleEntry(current, roles);
@@ -531,7 +546,6 @@ export function ManageMembersScreen() {
                   name: teamNameDraft,
                   memberIds: teamMemberDraft,
                 });
-                // The team's role is given once the team exists, the same way Change role gives it.
                 const chosen = roles.find((role) => role.value === teamRoleDraft);
                 if (chosen && chosen.value !== "member") {
                   if (!teamId) throw new Error(`${teamNameDraft} was created as Member. Give it ${chosen.label} from the team's Role tab.`);
@@ -558,7 +572,6 @@ export function ManageMembersScreen() {
             />
           </label>
 
-          {/* A new team gets its role here; an existing team's role is changed on its Role tab. */}
           {editingTeamId ? null : (
             <label className="grid gap-3">
               <span className="text-[14px] font-medium text-gray-700">Role</span>
@@ -575,7 +588,6 @@ export function ManageMembersScreen() {
                 Invite a member before assigning people to this team.
               </div>
             ) : (
-              // the same people rows and Add person picker as Create role.
               <PeopleField
                 people={orgContext.members.map((member) => ({ id: member.id, name: member.user.name || member.user.email, email: member.user.email }))}
                 chosenIds={teamMemberDraft}
@@ -600,15 +612,6 @@ export function ManageMembersScreen() {
     </MembersFormDialog>
   );
 
-  // Section facts for the Members intro (DESIGN.md I2), all from `GET /v1/org` and the roles already loaded.
-  const membersIntroFacts: MembersFacts = {
-    people: orgContext.members.length,
-    pendingInvites: orgContext.invitations.filter((invitation) => invitation.status === "pending").length,
-    teams: orgContext.teams.length,
-    ...(access.canViewPermissions && !organizationRoles.loading && !organizationRoles.error ? { customRoles: roles.filter((role) => role.kind === "custom").length } : {}),
-  };
-  const teamFormOpen = showTeamForm || Boolean(editingTeamId);
-
   const everyoneRow = (agentPermissionsColumn || desktopPolicyScreenRemoved(orgContext)) && ("everyone".includes(teamFilter.trim().toLocaleLowerCase())) ? (
     <TeamsListRow
       testId="team-row-everyone"
@@ -628,7 +631,6 @@ export function ManageMembersScreen() {
     />
   ) : null;
 
-  // The page's one create action sits in the header, as on Computers, and follows the open tab.
   const headerAction = shownTab === "members"
     ? <div className="flex items-center gap-1">
         {access.canInviteMembers && orgContext.capabilities.installLinks ? <ItemMenu label="Member list actions" entries={[{ label: installLinkCopied ? "Copied" : "Copy install link", onSelect: handleCopyInstallLink }]} /> : null}
@@ -640,10 +642,10 @@ export function ManageMembersScreen() {
         ? <DenButton size="sm" variant="secondary" icon={Plus} href={getNewRoleRoute(orgSlug)} data-testid="roles-create">Create role</DenButton>
         : <DenButton size="sm" variant="secondary" icon={Lock} disabled title={permissionLockReason("permissions.manage")}>Create role</DenButton>;
 
-  const page = (
+  return (
     <DashboardPageTemplate
       icon={Users}
-      title="Members"
+      title={SECTION_TITLES[section]}
       description={null}
       action={headerAction}
     >
@@ -657,22 +659,30 @@ export function ManageMembersScreen() {
             ? `${limitDialogError.currentCount} of ${limitDialogError.limit} ${limitDialogError.limitType === "members" ? "users" : "workers"} are already in use.`
             : null
         }
-        actionLabel={limitDialogError?.limitType === "members" ? undefined : "Contact support"}
+        actionLabel={limitDialogError?.limitType === "members" ? "Review plans" : "Contact support"}
+        onAction={limitDialogError?.limitType === "members" && canReviewBilling ? reviewBilling : undefined}
         feedbackHref={limitDialogError?.limitType === "members" ? undefined : feedbackHref}
-        onClose={() => setLimitDialogError(null)}
+        onClose={() => {
+          setLimitDialogError(null);
+          if (isAppDashboard()) setShowInviteForm(true);
+        }}
       />
       <OrgLimitDialog
         open={Boolean(seatBillingDialogError)}
         eyebrow="Free plan limit"
         title="Upgrade to the Team plan"
-        message={`The Free plan is limited to ${seatBillingDialogError?.freeSeatCount ?? 5} users, counting pending invitations. Upgrade to the Team plan to invite more people. Team is $10 per user per month.`}
+        message={`The Free plan is limited to ${seatBillingDialogError?.freeSeatCount ?? 5} users, counting pending invitations. Upgrade to the Team plan to invite more people.${quote?.available ? ` Team is ${formatMoneyMinor(quote.unitAmount, quote.currency)} per user per ${quote.interval}.` : ""}`}
         detail={canStartSeatCheckout ? null : permissionLockReason("billing.manage")}
         closeLabel="Not now"
-        actionLabel="Upgrade to Team"
+        actionLabel={canReviewBilling ? "Review plans" : "Upgrade to Team"}
         actionLoading={mutationBusy === "seat-checkout"}
         actionDisabled={!canStartSeatCheckout}
-        onClose={() => setSeatBillingDialogError(null)}
+        onClose={() => {
+          setSeatBillingDialogError(null);
+          if (isAppDashboard()) setShowInviteForm(true);
+        }}
         onAction={() => {
+          if (canReviewBilling) return reviewBilling();
           if (!canStartSeatCheckout) {
             return;
           }
@@ -686,29 +696,17 @@ export function ManageMembersScreen() {
         <DenNotice message={pageError} className="mb-6" />
       ) : null}
 
-      <UnderlineTabs
-        className="mb-6"
-        activeTab={shownTab}
-        onChange={chooseTab}
-        tabs={[
-          { value: "members", label: "Members", icon: User, count: tabCounts.members },
-          { value: "teams", label: "Teams", icon: Users, count: tabCounts.teams, unseen: introUnseen("members.teams") },
-          ...([{ value: "roles" as const, label: "Roles", icon: ShieldCheck, unseen: introUnseen("members.roles") }]),
-        ]}
-      />
-
       {shownTab === "roles" ? (
-        <RolesTab showIntro headerOwnsAction />
+        <RolesTab headerOwnsAction />
       ) : null}
 
-      {/* Dialogs: the list stays where it is while someone is added or a team is made. */}
       {inviteForm}
       {teamForm}
 
       {shownTab === "members" ? (
         <div>
           <MemberListToolbar
-            collection="members" value={memberFilter} onChange={setMemberFilter}
+            collection="members" value={memberFilter} onChange={value => { setMemberFilter(value); setPageIndex(0); }}
           />
 
           {installLinkShareUrl ? (
@@ -757,6 +755,13 @@ export function ManageMembersScreen() {
             </p>
           ) : null}
 
+          {pages > 1 ? (
+            <nav aria-label="Member pages" className="flex items-center justify-end gap-3 py-3">
+              <DenButton variant="secondary" size="sm" disabled={page === 0} onClick={() => setPageIndex(page - 1)}>Previous</DenButton>
+              <span aria-live="polite" className="text-[13px]">Page {page + 1} of {pages}</span>
+              <DenButton variant="secondary" size="sm" disabled={page + 1 >= pages} onClick={() => setPageIndex(page + 1)}>Next</DenButton>
+            </nav>
+          ) : null}
           <RowList label="Members" header={(
             <div data-testid="members-column-header">
               <RowListHeader lead="Member" menu>
@@ -786,15 +791,34 @@ export function ManageMembersScreen() {
               const canResendInvitation = isInvited && canManageMemberGrants && canRefreshInvitationRole(member.role, access);
               const canTransferOwnershipToMember = access.canTransferOwnership && !isInvited && memberAccess.isAdmin;
               const canViewPermissions = !isInvited && canViewMemberPermissions(orgContext, member.id);
+              const canResetPassword = orgContext.canManageDeploymentServices && access.isAdmin && emailDelivery === "not_set_up"
+                && !orgContext.authMethods.sso && !isInvited && !member.isOwner && member.id !== orgContext.currentMember.id;
               const canOpenActions = member.isOwner
                 ? false
                 : isInvited
                   ? canResendInvitation || (access.canCancelInvitations && canManageMemberGrants)
-                  : access.canManageTeams || access.canRemoveMembers || canTransferOwnershipToMember || canViewPermissions;
-              // Nobody changes their own role, the owner's moves by transfer, and an invitation keeps the role it was sent with.
+                  : canResetPassword || access.canManageTeams || access.canRemoveMembers || canTransferOwnershipToMember || canViewPermissions;
               const canChangeRole = access.canManageRoles && !member.isOwner && !isInvited && member.id !== orgContext.currentMember.id;
 
               const memberActions = [
+                ...(canResetPassword ? [{
+                  label: "Copy password reset link",
+                  disabled: mutationBusy === "member-password-reset",
+                  confirm: {
+                    title: `Copy a reset link for ${member.user.email}?`,
+                    description: "Anyone with the link can change this password for 15 minutes. Verify the person's identity and share the link privately.",
+                    action: "Copy reset link",
+                  },
+                  onSelect: async () => {
+                    setPageError(null);
+                    try {
+                      await copyTextWhenReady(createPasswordResetLink(member.id));
+                      toast({ title: "Reset link copied. It expires in 15 minutes." });
+                    } catch (error) {
+                      setPageError(error instanceof Error ? error.message : "Could not copy the reset link. Try again.");
+                    }
+                  },
+                }] : []),
                 ...(canResendInvitation && inviteId ? [{ label: "Copy invite link", onSelect: async () => { setPageError(null); try { await copyTextWhenReady(getInvitationLink(inviteId)); } catch (error) { setPageError(error instanceof Error ? error.message : "Could not copy the invite link."); } } }] : []),
                 ...(canResendInvitation ? [{ label: "Resend invite", disabled: mutationBusy === "invite-member", onSelect: async () => { try { await inviteMember({ email: member.user.email, role: assignableOrgRole(member.role) }); } catch (error) { setPageError(error instanceof Error ? error.message : "Could not resend invitation."); } } }] : []),
                 ...(isInvited && access.canCancelInvitations && canManageMemberGrants && inviteId ? [{ label: "Cancel invite", destructive: true, onSelect: async () => { try { await cancelInvitation(inviteId); } catch (error) { setPageError(error instanceof Error ? error.message : "Could not cancel invitation."); } } }] : []),
@@ -931,7 +955,6 @@ export function ManageMembersScreen() {
                           onClick={async () => {
                             setPageError(null);
                             try {
-                              // For each team, update its member list to add or remove this member.
                               for (const team of orgContext?.teams ?? []) {
                                 const wasInTeam = team.memberIds.includes(member.id);
                                 const shouldBeInTeam = memberTeamsDraft.has(team.id);
@@ -961,119 +984,94 @@ export function ManageMembersScreen() {
         </div>
       ) : null}
 
-      {activeTab === "teams" ? (
-        // With feature intros on and no teams yet, the Teams intro takes the list's place (DESIGN.md I1); Everyone stays above it.
-        <MembersTeamsIntroSlot facts={teamFormOpen ? null : { teams: orgContext.teams.length }}>
-          {(intro) => intro.size === "box" ? (
-            <div data-testid="teams-intro">
-              {everyoneRow ? (
-                <div className="@container min-w-0" role="table" aria-label="Teams" data-testid="teams-list">
-                  <TeamsListHeader columns={teamListColumns} agentPermissions={agentPermissionsColumn} />
-                  {everyoneRow}
-                </div>
-              ) : null}
-              {intro.element}
-            </div>
-          ) : (
-            <div>
-              <MemberListToolbar collection="teams" value={teamFilter} onChange={setTeamFilter} />
+      {shownTab === "teams" ? (
+        <div>
+          <MemberListToolbar collection="teams" value={teamFilter} onChange={setTeamFilter} />
 
-              <div className="@container min-w-0" role="table" aria-label="Teams" data-testid="teams-list">
-                <TeamsListHeader columns={teamListColumns} agentPermissions={agentPermissionsColumn} />
+          <div className="@container min-w-0" role="table" aria-label="Teams" data-testid="teams-list">
+            <TeamsListHeader columns={teamListColumns} agentPermissions={agentPermissionsColumn} />
 
-                {everyoneRow}
+            {everyoneRow}
 
-                {visibleTeams.length === 0 ? (
-                  <div className="border-b border-[var(--den-list-line)] py-4 text-[13px] text-[var(--dls-text-secondary)]" role="status">
-                    {teamFilter.trim() ? "No teams match your filter." : "No teams yet."}
-                  </div>
-                ) : (
-                  visibleTeams.map((team) => {
-                    const names = teamMemberNames.get(team.id) ?? [];
-                    const role = team.grantsOrganizationAdmin || access.canViewPermissions
-                        ? teamRoleLabel(teamRoleState(team), roles) ?? BUILT_IN_ROLES.member.label
-                        : "—";
-                    const canEdit = !team.managedByScim && access.canManageTeams && (!team.grantsOrganizationAdmin || access.canManageAdminTeams);
-                    return (
-                      <TeamsListRow
-                        key={team.id}
-                        testId="team-row"
-                        columns={teamListColumns}
-                        icon={Users}
-                        name={team.name}
-                        href={access.canViewTeams ? getTeamRoute(orgSlug, team.id) : undefined}
-                        badge={team.managedByScim ? (
-                          <span className="shrink-0 rounded-full bg-gray-100 px-2 py-0.5 text-[11px] font-medium text-gray-600">Managed by SCIM</span>
-                        ) : null}
-                        subtitle={names.length > 0 ? names.join(", ") : team.memberIds.length > 0 ? peopleCount(team.memberIds.length) : "No members yet"}
-                        lanes={(
-                          <>
-                            <TeamsListLane testId="team-row-role" title={role}>{role}</TeamsListLane>
-                            {agentPermissionsColumn ? <TeamAgentPermissionsCell summary={agentPolicies.isSuccess ? teamOverrideSummary(agentPolicies.data.teams.find((policy) => policy.scopeId === team.id)) : undefined} failed={agentPolicies.isError} /> : null}
-                            <TeamsListLane testId="team-row-members" tone="muted">{peopleCount(team.memberIds.length)}</TeamsListLane>
-                          </>
-                        )}
-                        action={canEdit ? (
-                          <ItemMenu
-                            label={`Actions for ${team.name}`}
-                            entries={[
-                              {
-                                label: "Edit",
-                                onSelect: () => {
-                                  setShowTeamForm(false);
-                                  setEditingTeamId(team.id);
-                                  setTeamNameDraft(team.name);
-                                  setTeamMemberDraft(team.memberIds);
-                                },
-                              },
-                              {
-                                label: "Delete",
-                                destructive: true,
-                                disabled: mutationBusy === "delete-team",
-                                confirm: {
-                                  title: `Delete ${team.name}?`,
-                                  description: `${team.memberIds.length > 0 ? `${peopleCount(team.memberIds.length)} ${team.memberIds.length === 1 ? "loses" : "lose"}` : "Nobody loses"} this team's ${teamLosses({ agentPermissions: agentPermissionsColumn })}. This cannot be undone.`,
-                                  action: "Delete team",
-                                },
-                                onSelect: async () => {
-                                  setPageError(null);
-                                  await deleteTeam(team.id);
-                                  if (editingTeamId === team.id) resetTeamEditor();
-                                },
-                              },
-                            ]}
-                          />
-                        ) : (
-                          <TeamsListLocked
-                            reason={team.managedByScim
-                              ? "Managed by your identity provider"
-                              : access.canManageTeams ? permissionLockReason("teams.manage_admin") : permissionLockReason("teams.manage")}
-                          />
-                        )}
-                      />
-                    );
-                  })
-                )}
+            {visibleTeams.length === 0 ? (
+              <div className="border-b border-[var(--den-list-line)] py-4 text-[13px] text-[var(--dls-text-secondary)]" role="status">
+                {teamFilter.trim() ? "No teams match your filter." : "No teams yet."}
               </div>
-            </div>
-          )}
-        </MembersTeamsIntroSlot>
+            ) : (
+              visibleTeams.map((team) => {
+                const names = teamMemberNames.get(team.id) ?? [];
+                const role = team.grantsOrganizationAdmin || access.canViewPermissions
+                    ? teamRoleLabel(teamRoleState(team), roles) ?? BUILT_IN_ROLES.member.label
+                    : "—";
+                const canEdit = !team.managedByScim && access.canManageTeams && (!team.grantsOrganizationAdmin || access.canManageAdminTeams);
+                return (
+                  <TeamsListRow
+                    key={team.id}
+                    testId="team-row"
+                    columns={teamListColumns}
+                    icon={Users}
+                    name={team.name}
+                    href={access.canViewTeams ? getTeamRoute(orgSlug, team.id) : undefined}
+                    badge={team.managedByScim ? (
+                      <span className="shrink-0 rounded-full bg-gray-100 px-2 py-0.5 text-[11px] font-medium text-gray-600">Managed by SCIM</span>
+                    ) : null}
+                    subtitle={names.length > 0 ? names.join(", ") : team.memberIds.length > 0 ? peopleCount(team.memberIds.length) : "No members yet"}
+                    lanes={(
+                      <>
+                        <TeamsListLane testId="team-row-role" title={role}>{role}</TeamsListLane>
+                        {agentPermissionsColumn ? <TeamAgentPermissionsCell summary={agentPolicies.isSuccess ? teamOverrideSummary(agentPolicies.data.teams.find((policy) => policy.scopeId === team.id)) : undefined} failed={agentPolicies.isError} /> : null}
+                        <TeamsListLane testId="team-row-members" tone="muted">{peopleCount(team.memberIds.length)}</TeamsListLane>
+                      </>
+                    )}
+                    action={canEdit ? (
+                      <ItemMenu
+                        label={`Actions for ${team.name}`}
+                        entries={[
+                          {
+                            label: "Edit",
+                            onSelect: () => {
+                              setShowTeamForm(false);
+                              setEditingTeamId(team.id);
+                              setTeamNameDraft(team.name);
+                              setTeamMemberDraft(team.memberIds);
+                            },
+                          },
+                          {
+                            label: "Delete",
+                            destructive: true,
+                            disabled: mutationBusy === "delete-team",
+                            confirm: {
+                              title: `Delete ${team.name}?`,
+                              description: `${team.memberIds.length > 0 ? `${peopleCount(team.memberIds.length)} ${team.memberIds.length === 1 ? "loses" : "lose"}` : "Nobody loses"} this team's ${teamLosses({ agentPermissions: agentPermissionsColumn })}. This cannot be undone.`,
+                              action: "Delete team",
+                            },
+                            onSelect: async () => {
+                              setPageError(null);
+                              await deleteTeam(team.id);
+                              if (editingTeamId === team.id) resetTeamEditor();
+                            },
+                          },
+                        ]}
+                      />
+                    ) : (
+                      <TeamsListLocked
+                        reason={team.managedByScim
+                          ? "Managed by your identity provider"
+                          : access.canManageTeams ? permissionLockReason("teams.manage_admin") : permissionLockReason("teams.manage")}
+                      />
+                    )}
+                  />
+                );
+              })
+            )}
+          </div>
+        </div>
       ) : null}
 
     </DashboardPageTemplate>
   );
-
-  // The invite and team forms are the setup step itself, so they show even while the intro would.
-  if (showInviteForm || teamFormOpen) return page;
-  // Nobody else here yet (no other members, invites or teams): the section intro replaces the page (DESIGN.md I2).
-  return <FeatureIntroGate introKey="members" facts={membersIntroFacts}>{page}</FeatureIntroGate>;
 }
 
-/**
- * Add member and Create team: one dialog shell, as Den's other dialogs are
- * built, so the list underneath stays put (P11). Its content is mounted only
- * while open.
- */
 function MembersFormDialog({ open, title, onClose, testId, children }: { open: boolean; title: string; onClose: () => void; testId: string; children: ReactNode }) {
   return (
     <Dialog.Root open={open} onOpenChange={(next) => { if (!next) onClose(); }}>
@@ -1091,12 +1089,6 @@ function MembersFormDialog({ open, title, onClose, testId, children }: { open: b
   );
 }
 
-/** Teams tab body: lets the Teams intro (box) take the list's place while there are no teams. */
-function MembersTeamsIntroSlot({ facts, children }: { facts: Pick<MembersFacts, "teams"> | null; children: (intro: FeatureIntroResolution) => ReactNode }) {
-  return <>{children(useFeatureIntro("members.teams", facts))}</>;
-}
-
-/** A team's agent permissions in the Teams list: its own changes, or that it follows Everyone. */
 function TeamAgentPermissionsCell({ summary, failed }: { summary: string | null | undefined; failed: boolean }) {
   if (failed) return <TeamsListLane testId="team-row-agent-permissions" title="Couldn't load agent permissions" tone="muted">—</TeamsListLane>;
   if (summary === undefined) return <span role="status" aria-label="Loading agent permissions" data-testid="team-row-agent-permissions" className="hidden lg:block"><DenSkeleton className="h-3 w-24" /></span>;
@@ -1109,7 +1101,6 @@ function peopleCount(count: number): string {
   return `${count} ${count === 1 ? "member" : "members"}`;
 }
 
-/** What a team's members stop getting when it is deleted, for the confirmation (DESIGN.md P9). */
 function teamLosses({ agentPermissions }: { agentPermissions: boolean }): string {
   const parts = ["role", "access", agentPermissions ? "agent permissions" : null].filter((part): part is string => part !== null);
   return parts.length === 1 ? parts[0] ?? "" : `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;

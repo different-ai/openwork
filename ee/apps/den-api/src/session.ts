@@ -5,19 +5,22 @@ import { createHmac, randomBytes, timingSafeEqual } from "node:crypto"
 import type { Context, MiddlewareHandler } from "hono"
 import { getSignedCookie } from "hono/cookie"
 import { DEN_API_KEY_HEADER, getApiKeySessionById, type DenApiKeySession } from "./api-keys.js"
-import { sessionTokenMatches } from "./session-token.js"
+import { sessionTokenMatches, sessionTokenOrganizationScope } from "./session-token.js"
 import { auth, DEN_MCP_OPAQUE_ACCESS_TOKEN_PREFIX } from "./auth.js"
 import { cache, type CachedAuthSession } from "./cache.js"
 import { db } from "./db.js"
 import { env } from "./env.js"
 import { appLogger } from "./observability/logger.js"
 import { sessionRefreshDue } from "./session-security-settings.js"
+import { isSkillZipTicket, SKILL_ZIP_TICKET_TTL_SECONDS, verifySkillZipTicket } from "./skill-zip-ticket.js"
 
 type AuthSessionValue = {
+  signInSessionId: CachedAuthSession["session"]["id"] | null
   user: CachedAuthSession["user"]
   session: Omit<CachedAuthSession["session"], "id" | "token"> & {
     id: string
     token: string
+    organizationScopeId?: CachedAuthSession["session"]["activeOrganizationId"]
   }
 }
 type AuthSessionLike = AuthSessionValue | null
@@ -33,6 +36,7 @@ type SessionRequestContext = {
 }
 
 export type AuthContextVariables = {
+  signInSessionId: AuthSessionValue["signInSessionId"]
   user: AuthSessionValue["user"] | null
   session: AuthSessionValue["session"] | null
   apiKey: DenApiKeySession | null
@@ -41,8 +45,6 @@ export type AuthContextVariables = {
 const INTERNAL_MCP_PRINCIPAL_HEADER = "x-den-internal-mcp-principal"
 const INTERNAL_MCP_PRINCIPAL_TTL_MS = 60_000
 export const INTERNAL_CAPABILITY_CONNECTOR_HEADER = "x-den-internal-capability-connector"
-// With its own cookie prefix (a local world), this Den reads only its own cookies, never another Den's on the
-// same host; the legacy names are for the default prefix only.
 const BETTER_AUTH_SESSION_COOKIE_NAMES = env.authCookiePrefix === "openwork-den"
   ? [
     "openwork-den.session_token",
@@ -53,19 +55,14 @@ const BETTER_AUTH_SESSION_COOKIE_NAMES = env.authCookiePrefix === "openwork-den"
   ]
   : [`${env.authCookiePrefix}.session_token`, `__Secure-${env.authCookiePrefix}.session_token`]
 
-// Per-process secret used exclusively to sign the internal MCP principal header.
-// It is generated fresh at startup, lives only in memory, and is never derived
-// from betterAuthSecret. This binds the header to in-process callers: even an
-// attacker who learns betterAuthSecret cannot forge a valid principal from an
-// external request, closing the impersonation trust boundary.
 const INTERNAL_MCP_PRINCIPAL_SECRET = new Uint8Array(randomBytes(32))
 
 type InternalMcpPrincipal = {
   userId: string
   organizationId: string
   expiresAt: number
-  /** MCP grant/client/run-token identifier (`grant:<id>` …) for audit attribution; never token material. */
   credentialId?: string
+  agentId?: string
 }
 
 type InternalCapabilityConnector = InternalMcpPrincipal & {
@@ -101,12 +98,13 @@ function verifySignature(payload: string, signature: string) {
   return expectedBuffer.length === receivedBuffer.length && timingSafeEqual(expectedBuffer, receivedBuffer)
 }
 
-export function createInternalMcpPrincipalHeader(input: { userId: string; organizationId: string; credentialId?: string | null }) {
+export function createInternalMcpPrincipalHeader(input: { userId: string; organizationId: string; credentialId?: string | null; agentId?: string | null }) {
   const principal: InternalMcpPrincipal = {
     userId: normalizeDenTypeId("user", input.userId),
     organizationId: normalizeDenTypeId("organization", input.organizationId),
     expiresAt: Date.now() + INTERNAL_MCP_PRINCIPAL_TTL_MS,
     ...(input.credentialId ? { credentialId: input.credentialId } : {}),
+    ...(input.agentId ? { agentId: normalizeDenTypeId("personalAgent", input.agentId) } : {}),
   }
   const payload = Buffer.from(JSON.stringify(principal), "utf8").toString("base64url")
   return `${payload}.${signPrincipalPayload(payload)}`
@@ -127,10 +125,6 @@ export function createInternalCapabilityConnectorHeader(input: {
   return `${payload}.${signCapabilityConnectorPayload(payload)}`
 }
 
-// Verifies and parses the internal MCP principal header WITHOUT any DB access.
-// Returns the principal only when the signature (per-process secret) and TTL are
-// valid. Exported for unit testing of the trust boundary. Returns null for any
-// missing, malformed, forged, or expired header.
 export function verifyInternalMcpPrincipalHeader(header: string | null): InternalMcpPrincipal | null {
   if (!header) {
     return null
@@ -155,18 +149,18 @@ export function verifyInternalMcpPrincipalHeader(header: string | null): Interna
   return parsed
 }
 
-/**
- * The request is a Connect capability call: an agent acting for the member (in Slack or Workbot chat), not the
- * member's own browser. Only Den signs this header, so a caller cannot claim it.
- */
 export function cameThroughConnect(headers: Headers): boolean {
   return verifyInternalMcpPrincipalHeader(headers.get(INTERNAL_MCP_PRINCIPAL_HEADER)) !== null
 }
 
-/** The MCP credential identifier carried by a verified internal principal header (audit attribution only). */
 export function readInternalMcpPrincipalCredentialId(headers: Headers): string | null {
   const credentialId = verifyInternalMcpPrincipalHeader(headers.get(INTERNAL_MCP_PRINCIPAL_HEADER))?.credentialId
   return typeof credentialId === "string" && credentialId ? credentialId : null
+}
+
+export function readInternalMcpRunAgentId(headers: Headers): string | null {
+  const agentId = verifyInternalMcpPrincipalHeader(headers.get(INTERNAL_MCP_PRINCIPAL_HEADER))?.agentId
+  return typeof agentId === "string" && agentId ? agentId : null
 }
 
 export function readInternalCapabilityConnectorId(headers: Headers): string | null {
@@ -220,16 +214,19 @@ async function getSessionFromInternalMcpPrincipal(headers: Headers): Promise<(Au
     return null
   }
 
+  const organizationId = normalizeDenTypeId("organization", parsed.organizationId)
   return {
     user: {
       ...user,
       id: normalizeDenTypeId("user", user.id),
     },
+    signInSessionId: null,
     session: {
       id: "mcp_internal",
       token: "mcp_internal",
       userId: user.id,
-      activeOrganizationId: normalizeDenTypeId("organization", parsed.organizationId),
+      activeOrganizationId: organizationId,
+      organizationScopeId: organizationId,
       activeTeamId: null,
       expiresAt: new Date(parsed.expiresAt),
       createdAt: new Date(),
@@ -237,7 +234,7 @@ async function getSessionFromInternalMcpPrincipal(headers: Headers): Promise<(Au
       ipAddress: null,
       userAgent: null,
     },
-    activeOrganizationId: normalizeDenTypeId("organization", parsed.organizationId),
+    activeOrganizationId: organizationId,
   }
 }
 
@@ -257,8 +254,12 @@ function readBearerToken(headers: Headers): string | null {
 }
 
 function bearerSessionValue(row: CachedAuthSession): AuthSessionValue {
+  const organizationScope = sessionTokenOrganizationScope(row.session.token)
   return {
-    session: row.session,
+    signInSessionId: row.session.id,
+    session: organizationScope
+      ? { ...row.session, activeOrganizationId: normalizeDenTypeId("organization", organizationScope), organizationScopeId: normalizeDenTypeId("organization", organizationScope) }
+      : row.session,
     user: {
       ...row.user,
       id: normalizeDenTypeId("user", row.user.id),
@@ -341,6 +342,9 @@ function sessionRequestContext(context?: Context): SessionRequestContext | undef
 }
 
 async function getSessionFromToken(token: string, requestContext?: SessionRequestContext): Promise<AuthSessionLike> {
+  if (sessionTokenOrganizationScope(token) === "") {
+    return null
+  }
   const result = await cache.auth.sessionResult(token)
   const row = result.value
   if (!row) {
@@ -355,14 +359,11 @@ async function getSessionFromToken(token: string, requestContext?: SessionReques
     return bearerSessionValue(row)
   }
 
-  // Extending reads the person's session limits (Auth & Security › General), so
-  // shorter ones set by any of their organizations apply here too.
   let nextExpiresAt: Date
   try {
     const { userSessionExpiresAt } = await import("./session-security-lifetime.js")
     nextExpiresAt = await userSessionExpiresAt(row.session.userId, now, row.session.createdAt)
   } catch (error) {
-    // The session stays valid until its current expiry; a later request extends it.
     logger.error("session length could not be read", { auth_session_source: "den_session_middleware", request_id: requestContext?.requestId, error })
     return bearerSessionValue(row)
   }
@@ -376,7 +377,6 @@ async function getSessionFromToken(token: string, requestContext?: SessionReques
       .where(and(
         sessionTokenMatches(token),
         gt(AuthSessionTable.expiresAt, now),
-        // Not already extended by a concurrent request.
         eq(AuthSessionTable.updatedAt, row.session.updatedAt),
       ))
   } catch (error) {
@@ -398,6 +398,12 @@ async function getSessionFromToken(token: string, requestContext?: SessionReques
   return bearerSessionValue(renewed)
 }
 
+export function requestHasOrganizationBoundSession(c: Context<{ Variables: Partial<AuthContextVariables> }>): boolean {
+  if (c.get("session")?.organizationScopeId) return true
+  const bearerToken = readBearerToken(c.req.raw.headers)
+  return bearerToken !== null && sessionTokenOrganizationScope(bearerToken) !== null
+}
+
 export async function readSignedSessionCookieToken(c: Context) {
   for (const cookieName of BETTER_AUTH_SESSION_COOKIE_NAMES) {
     const token = await getSignedCookie(c, env.betterAuthSecret, cookieName).catch(() => null)
@@ -414,20 +420,16 @@ export async function revokeBearerSession(headers: Headers) {
     return false
   }
 
-  // primary: a session created moments ago must still have its cached id revoked.
   const rows = await db.$primary
     .select({ id: AuthSessionTable.id, userId: AuthSessionTable.userId, expiresAt: AuthSessionTable.expiresAt, activeOrganizationId: AuthSessionTable.activeOrganizationId })
     .from(AuthSessionTable)
     .where(sessionTokenMatches(token))
     .limit(1)
   await db.delete(AuthSessionTable).where(sessionTokenMatches(token))
-  // Sign-out/revocation is the authoritative point that invalidates cached auth.
   await cache.auth.revokeSession(token)
   const session = rows[0]
   if (session) {
     await cache.auth.revokeSessionId(normalizeDenTypeId("session", session.id))
-    // Direct delete (desktop bearer sign-out): no better-auth hook fires.
-    // Lazy import keeps session.ts free of an audit import cycle at load time.
     const { recordSessionRevoked } = await import("./audit/domain/sessions.js")
     await recordSessionRevoked(session, "sign_out").catch(() => undefined)
   }
@@ -449,6 +451,9 @@ export async function getRequestSession(headers: Headers, context?: Context): Pr
   }
 
   const bearerToken = readBearerToken(headers)
+  if (bearerToken && isSkillZipTicket(bearerToken)) {
+    return context ? getSessionFromSkillZipTicket(bearerToken, context) : null
+  }
   if (!bearerToken || isMcpAccessToken(bearerToken)) {
     return null
   }
@@ -456,12 +461,55 @@ export async function getRequestSession(headers: Headers, context?: Context): Pr
   return getSessionFromToken(bearerToken, sessionRequestContext(context))
 }
 
-/**
- * MCP access tokens are JWTs or opaque `ow_mcp_at_` tokens, and verifyMcpRequest
- * authenticates them. Den session tokens are 32 letters and digits, so no session
- * row can match either shape: skip the lookup rather than pay for a miss on every
- * MCP request (misses are not cached).
- */
+async function getSessionFromSkillZipTicket(token: string, context: Context): Promise<AuthSessionLike> {
+  const ticket = verifySkillZipTicket(token, { secret: env.betterAuthSecret })
+  if (!ticket || context.req.method !== ticket.method || context.req.path !== ticket.path) {
+    return null
+  }
+
+  const rows = await db.$primary
+    .select({
+      id: AuthSessionTable.id,
+      userId: AuthSessionTable.userId,
+      activeTeamId: AuthSessionTable.activeTeamId,
+      expiresAt: AuthSessionTable.expiresAt,
+      createdAt: AuthSessionTable.createdAt,
+      updatedAt: AuthSessionTable.updatedAt,
+      ipAddress: AuthSessionTable.ipAddress,
+      userAgent: AuthSessionTable.userAgent,
+    })
+    .from(AuthSessionTable)
+    .where(and(
+      eq(AuthSessionTable.id, normalizeDenTypeId("session", ticket.sessionId)),
+      eq(AuthSessionTable.userId, normalizeDenTypeId("user", ticket.userId)),
+      gt(AuthSessionTable.expiresAt, new Date()),
+    ))
+    .limit(1)
+  const session = rows[0]
+  if (!session || !(await cache.skillZipTickets.claim(ticket.nonce, SKILL_ZIP_TICKET_TTL_SECONDS))) {
+    return null
+  }
+  const user = await getUserById(session.userId)
+  if (!user) {
+    return null
+  }
+
+  const organizationId = normalizeDenTypeId("organization", ticket.organizationId)
+  return {
+    signInSessionId: normalizeDenTypeId("session", session.id),
+    user,
+    session: {
+      ...session,
+      id: normalizeDenTypeId("session", session.id),
+      token: "",
+      userId: user.id,
+      activeOrganizationId: organizationId,
+      organizationScopeId: organizationId,
+      activeTeamId: session.activeTeamId ? normalizeDenTypeId("team", session.activeTeamId) : null,
+    },
+  }
+}
+
 function isMcpAccessToken(token: string) {
   return token.includes(".") || token.startsWith(DEN_MCP_OPAQUE_ACCESS_TOKEN_PREFIX)
 }
@@ -469,8 +517,6 @@ function isMcpAccessToken(token: string) {
 export function shouldSkipRequestSession(request: Request) {
   const method = request.method.toUpperCase()
   const path = new URL(request.url).pathname
-  // Browser readiness reads its signed cookie and live session directly. Polling
-  // must not renew sessions or accept a bearer in place of browser authentication.
   return (method === "POST" && path === "/api/auth/sign-out")
     || (method === "GET" && path === "/v1/inference-providers/oauth/browser-status")
 }
@@ -481,10 +527,11 @@ export const sessionMiddleware: MiddlewareHandler<{ Variables: AuthContextVariab
     ? null
     : await getSessionFromApiKey(c.req.raw.headers)
   const resolved = apiKeyResolution
-    ? { user: apiKeyResolution.user, session: null }
+    ? { user: apiKeyResolution.user, session: null, signInSessionId: null }
     : (skipRequestSession
     ? null
     : await getRequestSession(c.req.raw.headers, c))
+  c.set("signInSessionId", resolved?.signInSessionId ?? null)
   c.set("user", resolved?.user ?? null)
   c.set("session", resolved?.session ?? null)
   const activeOrganizationId = apiKeyResolution?.activeOrganizationId ?? resolved?.session?.activeOrganizationId

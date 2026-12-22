@@ -2,6 +2,7 @@ import { and, eq, gt, inArray, isNull, or } from "@openwork-ee/den-db/drizzle"
 import { AuthSessionTable, GatewayCredentialSetTable, GatewayKeyTable, GatewayModelGroupModelTable, GatewayModelGroupTable, GatewayProviderAccessTable, GatewayProviderCredentialTable, GatewayProviderModelTable, GatewayProviderTable, MemberTable, OrganizationTable } from "@openwork-ee/den-db/schema"
 import { cache } from "../cache.js"
 import { db } from "../db.js"
+import { organizationFeatureEnabled } from "../features.js"
 import { env } from "../env.js"
 import { sessionTokenMatches } from "../session-token.js"
 import { effectiveGatewayGrants, memberGatewayTeams } from "./inference-provider-lifecycle.js"
@@ -17,29 +18,12 @@ export type ProviderInventoryPrincipal = {
   sessionToken: string
 }
 
-/**
- * What an open stream polls instead of the database: an opaque marker that
- * changes after a write to a table the fingerprint below depends on, so an idle
- * stream costs no queries. Throws once the session is revoked. Null when Redis
- * cannot answer, so the stream falls back to reading the database.
- */
 export async function readProviderInventoryMarker(principal: ProviderInventoryPrincipal): Promise<string | null> {
   const state = await cache.inventory.providerState(principal)
   if (state?.revoked) throw new Error("Provider inventory is no longer authorized.")
   return state?.generation ?? null
 }
 
-/**
- * Dependency fingerprint for the usable list + connect read by providers.ts.
- * Batched, organization-indexed reads in one snapshot, not N gatewaySummary
- * calls, catalog refreshes, key issuance, upstream requests, or timestamp/MAX
- * aggregates. The latter miss model/link deletes, access/team writes, and key
- * rotations that never touch a provider. Resolve grants first, then fingerprint
- * only caller-visible dependencies. Even an opaque revision is an activity
- * side channel if unrelated providers, models, grants or people can change it.
- * Team/access rows affect the effective projection, never the revision directly;
- * provider touch timestamps likewise reveal writes to inaccessible resources.
- */
 export async function readProviderInventoryRevision(principal: ProviderInventoryPrincipal): Promise<string> {
   return db.transaction(async (tx) => {
     const now = new Date()
@@ -48,7 +32,6 @@ export async function readProviderInventoryRevision(principal: ProviderInventory
     const [member] = await tx.select({ id: MemberTable.id }).from(MemberTable)
       .innerJoin(OrganizationTable, eq(OrganizationTable.id, MemberTable.organizationId))
       .where(and(eq(MemberTable.id, principal.memberId), eq(MemberTable.userId, principal.userId), eq(MemberTable.organizationId, principal.organizationId), isNull(MemberTable.removedAt)))
-    // Revalidate the session and membership on every read of an open stream.
     if (!session || !member) {
       throw new Error("Provider inventory is no longer authorized.")
     }
@@ -58,7 +41,8 @@ export async function readProviderInventoryRevision(principal: ProviderInventory
     const sets = ids.length ? await tx.select().from(GatewayCredentialSetTable).where(and(inArray(GatewayCredentialSetTable.gateway_provider_id, ids), eq(GatewayCredentialSetTable.status, "active"))) : []
     const access = ids.length ? await tx.select().from(GatewayProviderAccessTable).where(inArray(GatewayProviderAccessTable.gateway_provider_id, ids)) : []
     const teams = await memberGatewayTeams(tx, principal.organizationId, principal.memberId)
-    const groupById = new Map(groups.map((group) => [group.id, group]))
+    const profilesEnabled = groups.some((group) => group.profile) && await organizationFeatureEnabled(principal.organizationId, "gatewayModelProfiles", { database: tx })
+    const groupById = new Map(groups.filter((group) => !group.profile || profilesEnabled).map((group) => [group.id, group]))
     const setById = new Map(sets.map((set) => [set.id, set]))
     const grants = effectiveGatewayGrants(access.filter((grant) => groupById.get(grant.model_group_id)?.gateway_provider_id === grant.gateway_provider_id
       && setById.get(grant.credential_set_id)?.gateway_provider_id === grant.gateway_provider_id), principal.memberId, teams.map((team) => team.id))
@@ -88,8 +72,6 @@ export async function readProviderInventoryRevision(principal: ProviderInventory
           : credential.subject === principal.memberId && credential.org_membership_id === principal.memberId)
     })
     const keys = visibleProviders.length ? await tx.select().from(GatewayKeyTable).where(and(eq(GatewayKeyTable.organization_id, principal.organizationId), eq(GatewayKeyTable.org_membership_id, principal.memberId))) : []
-    // Time alone can remove readiness: LiteLLM/API-key expiry and the AWS SSO
-    // registered client's expiry inside its secret. Never hash the wall clock.
     const readiness = providerInventoryReadiness(visibleCredentials, now.getTime())
     return providerInventoryRevision({ organizationId: principal.organizationId, memberId: principal.memberId, gatewayBaseUrl: env.gatewayPublicBaseUrl,
       rows: {
@@ -98,12 +80,10 @@ export async function readProviderInventoryRevision(principal: ProviderInventory
           configurationError: gatewayConfigurationError(provider.provider_config, provider.settings),
           pinnedModelIds: provider.pinned_model_ids.filter((id) => visibleModels.some((model) => model.gateway_provider_id === provider.id && model.model_id === id)),
           migration: provider.settings.migration,
-          // Only these settings affect member issued-key and Microsoft sign-in readiness, not sync
-          // timestamps, management configuration or another member's attention.
-          mode: readLiteLlmSettings(provider.settings)?.mode, keySource: readLiteLlmSettings(provider.settings)?.keySource, entraScope: readLiteLlmSettings(provider.settings)?.entraScope })),
+          mode: readLiteLlmSettings(provider.settings)?.mode, keySource: readLiteLlmSettings(provider.settings)?.keySource, entraScope: readLiteLlmSettings(provider.settings)?.entraScope, oidcIssuer: readLiteLlmSettings(provider.settings)?.oidcIssuer, oidcScope: readLiteLlmSettings(provider.settings)?.oidcScope })),
         models: visibleModels.map((model) => ({ id: model.id, providerId: model.gateway_provider_id, upstreamModelId: model.model_id,
           config: buildGatewayModelConfig({ id: model.id, name: model.name, config: model.model_config }) })),
-        groups: groups.filter((group) => visibleGroupIds.includes(group.id)).map((group) => ({ id: group.id, name: group.name })),
+        groups: groups.filter((group) => visibleGroupIds.includes(group.id)).map((group) => ({ id: group.id, name: group.name, ...(group.profile ? { profile: group.profile } : {}) })),
         links: links.filter((link) => visibleModels.some((model) => model.id === link.gateway_provider_model_id && model.gateway_provider_id === groupById.get(link.model_group_id)?.gateway_provider_id))
           .map((link) => ({ groupId: link.model_group_id, modelId: link.gateway_provider_model_id })),
         sets: visibleSets.map((set) => ({ id: set.id, providerId: set.gateway_provider_id, name: set.name, credentialMode: set.credential_mode,

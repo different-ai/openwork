@@ -72,24 +72,18 @@ test("the remote-session actions are tools of their own, named for clients that 
   assert.equal(tools.some(tool => tool.name === "remote_session_attach"), false)
 })
 
-test("without the flag a started session says nothing about events and poll delivery is not offered", async () => {
+test("registers the desktop runner before exercising events and watches", async () => {
   const minted = await den.as(org.owner, org.orgId)("POST", "/v1/session-runners/token", {
     runnerId, protocolVersion: 1, supportedExecutionTargets: ["desktop"], appVersion: "1.6.0", platform: "darwin", concurrency: 1,
-    capabilities: ["remote_session_v1", "remote_session_control_v1", "remote_session_recovery_v1", "remote_session_answer_v1"],
+    capabilities: ["remote_session_v1", "remote_session_control_v1", "remote_session_recovery_v1", "remote_session_answer_v1", "remote_session_access_v1", "remote_session_choice_v1"],
   })
   assert.equal(minted.status, 200, summary(minted))
   desktop = text(field(minted.body, "token"), "desktop token")
+  assert.equal((await report("PUT", "/v1/session-runners/sessions", { access: "created", chosen: true, sessions: [] })).status, 200)
   assert.equal((await report("PUT", "/v1/session-runners/inventory", {
     computer: { label: "Thread laptop", platform: "darwin", appVersion: "1.6.0" },
     workspaces: [{ workspaceId: "fixture-workspace", name: "Fixture", active: true, engine: "v2", defaultModel: null, models: [] }],
   })).status, 200)
-  assert.equal((await den.setFeature(org.orgId, "nativeMcpEvents", true)).status, 200)
-  const created = await create(token)
-  assert.equal(created.isError, false, created.raw)
-  assert.equal(field(created.body, "event"), undefined)
-  assert.deepEqual(list(field((await rpc("events/list")).result, "events")).map(event => event.delivery), [["webhook"], ["webhook"]])
-  assert.equal(field((await rpc("events/poll", { name: SESSION, arguments: { commandId: text(field(created.body, "commandId"), "command") } })).error, "code"), -32601)
-  assert.equal((await den.setFeature(org.orgId, "mcpThreads", true)).status, 200)
 })
 
 test("a started session names its event, and a poll reports each settled change once", async () => {
@@ -132,7 +126,6 @@ test("a started session names its event, and a poll reports each settled change 
 })
 
 test("a hosted chat that starts a session is watched at once and gets one turn when it settles", async () => {
-  await den.setFeature(org.orgId, "mcpThreadEvents", true)
   sessions.set(chat, workbotOwner(org.orgId, org.owner.memberId))
   const minted = await den.request(token, "POST", "/v1/workbot/run-token", { body: { sessionId: chat, messageId: "fixture-thread-initial", model: models["gpt-6-luna"] } })
   assert.equal(minted.status, 200, summary(minted))

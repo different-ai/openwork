@@ -10,6 +10,7 @@ import {
   ExternalMcpConnectionTable,
   MemberTable,
   OrganizationTable,
+  PersonalAgentSlackChannelTable as AgentChannel,
 } from "@openwork-ee/den-db/schema"
 import type { DenTypeId } from "@openwork-ee/utils/typeid"
 import { z } from "zod"
@@ -21,14 +22,37 @@ import {
   type ExternalMcpConnectionRow,
 } from "../capability-sources/external-mcp-connections.js"
 import { listTeamsForMember } from "../orgs.js"
-import { canUseSlackAssistant, isSandboxSlackToken, scopeKey, slackClient, type SlackCall, type SlackEvent } from "./protocol.js"
+import { canUseSlackAssistant, isSandboxSlackToken, scopeKey, SLACK_CHOICE_PRESSED, slackClient, slackEventSchema, type SlackCall, type SlackEvent } from "./protocol.js"
 import { sandboxSlackApiBase } from "./sandbox-api.js"
 import { CLAIMABLE_STATUSES, THREAD_ACTIVE_STATUSES } from "./statuses.js"
 
 export type InstallationRow = typeof Installation.$inferSelect
 export type EventRow = typeof Event.$inferSelect
 export type ThreadRow = typeof Thread.$inferSelect
-/** Pass `db.$primary` when the installation may have been written moments ago. */
+type SlackTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
+type SlackIdentity = typeof Identity.$inferSelect
+
+async function retireSlackWork(
+  tx: SlackTransaction,
+  connectionId: InstallationRow["connectionId"],
+  identity?: Pick<SlackIdentity, "teamId" | "slackUserId">,
+) {
+  const eventScope = and(
+    eq(Event.connectionId, connectionId),
+    identity ? eq(Event.teamId, identity.teamId) : undefined,
+    identity ? eq(Event.slackUserId, identity.slackUserId) : undefined,
+  )
+  await tx.update(Event).set({
+    status: "expired", cancelled: true, leaseOwner: null, leaseUntil: null,
+    payload: JSON.stringify({ type: "expired" }), checkpoint: null,
+  }).where(and(eventScope, inArray(Event.status, [...CLAIMABLE_STATUSES, "awaiting_link", "context"])))
+  await tx.update(Thread).set({ activeEventId: null }).where(and(
+    eq(Thread.connectionId, connectionId),
+    identity
+      ? inArray(Thread.activeEventId, tx.select({ id: Event.id }).from(Event).where(and(eventScope, eq(Event.status, "expired"))))
+      : isNotNull(Thread.activeEventId),
+  ))
+}
 export async function getInstallation(connectionId: DenTypeId<"externalMcpConnection">, database: typeof db.$primary = db) {
   return (await database.select().from(Installation).where(eq(Installation.connectionId, connectionId)).limit(1))[0] ?? null
 }
@@ -40,11 +64,6 @@ export function isSlackConnection(connection: ExternalMcpConnectionRow) {
     new URL(connection.url).hostname === "mcp.slack.com"
   )
 }
-/**
- * A connection the assistant can answer and message members from: Slack's own, or a sandbox's sample Slack, whose
- * installation holds a sample bot token (only sandbox setup writes one). The setup and install routes keep the
- * stricter isSlackConnection, so a real Slack app is never installed on a sample connector.
- */
 export function isSlackAssistantConnection(connection: ExternalMcpConnectionRow, installation: Pick<InstallationRow, "botToken"> | null | undefined) {
   if (isSlackConnection(connection)) return true
   return (
@@ -54,72 +73,86 @@ export function isSlackAssistantConnection(connection: ExternalMcpConnectionRow,
     connection.oauthIssuerReviewRequiredAt === null
   )
 }
-/**
- * A member's own Slack calls with their connector token: Slack's API, or the sandbox's sample Slack when the
- * installation is a sample app. Null when that sample Slack can't be used now.
- */
 async function memberSlackCall(installation: InstallationRow, token: string, client: (token: string) => SlackCall): Promise<SlackCall | null> {
   if (!isSandboxSlackToken(installation.botToken)) return client(token)
   const baseUrl = await sandboxSlackApiBase(installation.connectionId)
   return baseUrl ? slackClient(token, fetch, baseUrl) : null
 }
 
-// Called only after the member completes the existing user OAuth flow. MCP's
-// oauth.v2.user.access has a standard token response; auth.test recovers the
-// provider-authenticated user/team (the equivalent of oauth.v2.access's
-// authed_user.id), never an email or an id supplied by the browser.
 export async function bindSlackOAuthMember(
   connection: ExternalMcpConnectionRow,
   memberId: DenTypeId<"member">,
   client: (token: string) => SlackCall = slackClient,
+  { allowRelink = false } = {},
 ) {
-  const installation = await getInstallation(connection.id)
-  if (!isSlackAssistantConnection(connection, installation)) return
-  if (!installation?.teamId) return
+  const installation = await getInstallation(connection.id, db.$primary)
+  if (!isSlackAssistantConnection(connection, installation)) return false
+  if (!installation?.teamId || !installation.botToken) return false
   const account = await readConnectedAccountForExternalMcpIdentity({ connection, orgMembershipId: memberId })
-  if (!account.current || !account.value?.accessToken) return
-  const slack = await memberSlackCall(installation, account.value.accessToken, client)
-  if (!slack) return
+  const verifiedAccount = account.current ? account.value : null
+  if (!verifiedAccount?.accessToken) throw new Error("slack_assistant_account_changed")
+  const slack = await memberSlackCall(installation, verifiedAccount.accessToken, client)
+  if (!slack) throw new Error("slack_assistant_verification_unavailable")
   const actor = z
-    .object({ user_id: z.string(), team_id: z.string(), bot_id: z.string().optional() })
+    .object({ user_id: z.string().min(1), team_id: z.string().min(1), bot_id: z.string().optional() })
     .parse(await slack("auth.test", {}))
   if (actor.bot_id || actor.team_id !== installation.teamId) throw new Error("slack_assistant_wrong_workspace")
-  await db.transaction(async (tx) => {
-    // Share the connector deletion lock so a late OAuth callback cannot
-    // recreate an identity after its connection has been removed.
+  return db.transaction(async (tx) => {
     const [current] = await tx
       .select()
       .from(ExternalMcpConnectionTable)
       .where(eq(ExternalMcpConnectionTable.id, connection.id))
       .for("update")
-    if (!current) throw new Error("slack_assistant_connection_changed")
-    const [installed] = await tx
-      .select()
-      .from(Installation)
-      .where(eq(Installation.connectionId, connection.id))
-      .for("update")
-    if (!installed || !isSlackAssistantConnection(current, installed) || installed.teamId !== actor.team_id)
+    if (!current || current.organizationId !== connection.organizationId || current.url !== connection.url)
       throw new Error("slack_assistant_connection_changed")
-    const existing = await tx
-      .select()
-      .from(Identity)
-      .where(
-        and(
-          eq(Identity.connectionId, connection.id),
-          eq(Identity.teamId, actor.team_id),
-          eq(Identity.slackUserId, actor.user_id),
-        ),
-      )
-      .for("update")
-    if (existing[0] && existing[0].memberId !== memberId) throw new Error("slack_assistant_identity_already_bound")
-    await tx.delete(Identity).where(and(eq(Identity.connectionId, connection.id), eq(Identity.memberId, memberId)))
-    await tx.insert(Identity).values({
-      id: scopeKey(connection.id, actor.team_id, actor.user_id),
-      connectionId: connection.id,
-      memberId,
-      teamId: actor.team_id,
-      slackUserId: actor.user_id,
-    })
+    const installed = await lockSlackInstallation(tx, connection.id)
+    if (!installed || !isSlackAssistantConnection(current, installed) || installed.teamId !== actor.team_id
+      || installed.organizationId !== current.organizationId || installed.botToken !== installation.botToken)
+      throw new Error("slack_assistant_connection_changed")
+    const [existing] = await tx.select().from(Identity).where(and(
+      eq(Identity.connectionId, current.id),
+      eq(Identity.teamId, actor.team_id),
+      eq(Identity.slackUserId, actor.user_id),
+    )).for("update")
+    const replacing = existing && existing.memberId !== memberId
+    const members = await tx.select().from(MemberTable).where(and(
+      eq(MemberTable.organizationId, current.organizationId),
+      inArray(MemberTable.id, replacing ? [memberId, existing.memberId] : [memberId]),
+    )).orderBy(asc(MemberTable.id)).for("update")
+    const member = members.find((row) => row.id === memberId)
+    if (!member?.userId || member.removedAt !== null) throw new Error("slack_assistant_inactive_member")
+    if (replacing && (!allowRelink || members.some((row) => row.id === existing.memberId && row.removedAt === null)))
+      throw new Error("slack_assistant_identity_already_bound")
+
+    const [saved] = await tx.select().from(ConnectedAccountTable).where(and(
+      eq(ConnectedAccountTable.organizationId, current.organizationId),
+      eq(ConnectedAccountTable.orgMembershipId, memberId),
+      eq(ConnectedAccountTable.providerId, current.id),
+    )).for("update")
+    if (!saved || saved.id !== verifiedAccount.id || saved.accessToken !== verifiedAccount.accessToken)
+      throw new Error("slack_assistant_account_changed")
+
+    if (existing?.memberId !== memberId) {
+      const [previous] = await tx.select().from(Identity).where(and(
+        eq(Identity.connectionId, current.id), eq(Identity.memberId, memberId),
+      )).for("update")
+      if (previous) {
+        await retireSlackWork(tx, current.id, previous)
+        await tx.delete(Identity).where(eq(Identity.id, previous.id))
+      }
+      if (replacing) {
+        await retireSlackWork(tx, current.id, existing)
+        await tx.update(Identity).set({ memberId, createdAt: new Date() }).where(eq(Identity.id, existing.id))
+        return true
+      }
+      await tx.insert(Identity).values({
+        id: scopeKey(current.id, actor.team_id, actor.user_id),
+        connectionId: current.id,
+        memberId,
+        teamId: actor.team_id,
+        slackUserId: actor.user_id,
+      })
+    }
     await tx
       .update(Event)
       .set({ status: "pending", availableAt: new Date() })
@@ -132,6 +165,7 @@ export async function bindSlackOAuthMember(
           gt(Event.createdAt, new Date(Date.now() - 15 * 60_000)),
         ),
       )
+    return true
   })
 }
 
@@ -139,12 +173,6 @@ const LINK_BACKFILL_INTERVAL_MS = 10 * 60_000
 const LINK_BACKFILL_MAX_MEMBERS = 200
 const lastLinkBackfill = new Map<string, number>()
 
-/**
- * Members who connected Slack before the assistant was installed have a token but no Slack identity link,
- * which used to force them to disconnect and reconnect. Link them from their existing token instead
- * (auth.test through bindSlackOAuthMember, which also replays their pending requests). Runs at most once
- * per installation every ten minutes per process. Returns how many members were newly linked.
- */
 export async function linkConnectedSlackMembers(installation: InstallationRow, client: (token: string) => SlackCall = slackClient, now = Date.now) {
   const last = lastLinkBackfill.get(installation.connectionId)
   if (last !== undefined && now() - last < LINK_BACKFILL_INTERVAL_MS) return 0
@@ -172,10 +200,8 @@ export async function linkConnectedSlackMembers(installation: InstallationRow, c
   for (const { memberId } of accounts) {
     if (alreadyLinked.has(memberId)) continue
     try {
-      await bindSlackOAuthMember(connection, memberId, client)
-      count += 1
+      if (await bindSlackOAuthMember(connection, memberId, client)) count += 1
     } catch {
-      // Wrong workspace, revoked token or an identity bound elsewhere: that member reconnects as before.
     }
   }
   return count
@@ -187,7 +213,6 @@ export async function resolveSlackActor(installation: InstallationRow, slackUser
     connectionId: installation.connectionId,
   })
   if (!connection || !isSlackAssistantConnection(connection, installation)) return null
-  // primary: events re-queued by bindSlackOAuthMember run right away, and a revoked identity must stop at once.
   const identities = await db.$primary
     .select()
     .from(Identity)
@@ -201,7 +226,7 @@ export async function resolveSlackActor(installation: InstallationRow, slackUser
     .limit(1)
   const identity = identities[0]
   if (!identity) return null
-  const members = await db
+  const members = await db.$primary
     .select()
     .from(MemberTable)
     .where(
@@ -248,18 +273,28 @@ export async function resolveSlackActor(installation: InstallationRow, slackUser
 }
 export type SlackActor = NonNullable<Awaited<ReturnType<typeof resolveSlackActor>>>
 
-export async function enqueueSlackEvent(installation: InstallationRow, eventId: string, event: SlackEvent) {
+type SlackEventInstallation = Pick<InstallationRow, "connectionId" | "teamId" | "botToken">
+
+export async function enqueueSlackEvent(installation: SlackEventInstallation, eventId: string, event: SlackEvent) {
+  return (await recordSlackEventOnce(installation, eventId, event))?.id ?? null
+}
+
+export async function recordSlackEventOnce(
+  installation: SlackEventInstallation,
+  eventId: string,
+  event: SlackEvent,
+  source?: EventRow,
+): Promise<{ id: string; created: boolean; event: SlackEvent } | null> {
   const id = scopeKey(installation.connectionId, eventId)
   return db.transaction(async (tx) => {
-    // Serialize ingress quota admission per installed workspace. Retries are
-    // checked first and do not consume the quota a second time.
-    await tx
-      .select({ id: Installation.connectionId })
-      .from(Installation)
-      .where(eq(Installation.connectionId, installation.connectionId))
-      .for("update")
-    const existing = (await tx.select({ id: Event.id }).from(Event).where(eq(Event.id, id)).limit(1))[0]
-    if (existing) return existing.id
+    const current = await lockSlackInstallation(tx, installation.connectionId)
+    if (!current?.botToken || current.botToken !== installation.botToken || current.teamId !== installation.teamId) return null
+    if (source) await requireSlackLease(tx, source)
+    const existing = (await tx.select({ id: Event.id, payload: Event.payload }).from(Event).where(eq(Event.id, id)).limit(1))[0]
+    if (existing) {
+      const stored = slackEventSchema.safeParse(JSON.parse(existing.payload))
+      return { id: existing.id, created: false, event: stored.success ? stored.data : event }
+    }
     const minute = new Date(Date.now() - 60_000)
     const [total] = await tx
       .select({ total: count() })
@@ -275,7 +310,7 @@ export async function enqueueSlackEvent(installation: InstallationRow, eventId: 
           gt(Event.createdAt, minute),
         ),
       )
-    const invocation = event.type === "app_mention" || event.type === "message"
+    const invocation = event.type === "app_mention" || event.type === "message" || event.type === SLACK_CHOICE_PRESSED
     if (invocation && ((total?.total ?? 0) >= 120 || (member?.total ?? 0) >= 10)) return null
     await tx.insert(Event).values({
       id,
@@ -288,7 +323,7 @@ export async function enqueueSlackEvent(installation: InstallationRow, eventId: 
       createdAt: new Date(),
       availableAt: new Date(),
     })
-    return id
+    return { id, created: true, event }
   })
 }
 
@@ -329,9 +364,18 @@ export async function checkpointEvent(
     .set({ ...changes, availableAt: new Date(Date.now() + delayMs), leaseUntil: null, leaseOwner: null })
     .where(and(eq(Event.id, event.id), eq(Event.leaseOwner, event.leaseOwner ?? "")))
 }
+export async function requireSlackLease(tx: SlackTransaction, event: EventRow) {
+  const [current] = await tx.select({ status: Event.status }).from(Event).where(and(
+    eq(Event.id, event.id), eq(Event.leaseOwner, event.leaseOwner ?? ""), gt(Event.leaseUntil, new Date()),
+  )).for("update")
+  if (!current) throw new SlackLeaseLostError()
+  return current
+}
+
 export async function lockSlackThread(event: EventRow, actor: SlackActor) {
   const id = scopeKey(event.connectionId, event.teamId, event.channelId, event.threadTs, actor.memberId)
   return db.transaction(async (tx) => {
+    await requireSlackLease(tx, event)
     await tx
       .insert(Thread)
       .values({
@@ -344,10 +388,8 @@ export async function lockSlackThread(event: EventRow, actor: SlackActor) {
       .onDuplicateKeyUpdate({ set: { id } })
     const thread = (await tx.select().from(Thread).where(eq(Thread.id, id)).for("update"))[0]
     if (!thread) return { thread: null, busy: false }
-    // `busy`: another of this member's tasks is running here, so this message waits its turn.
     if (thread.activeEventId && thread.activeEventId !== event.id) return { thread: null, busy: true }
     if (thread.activeEventId !== event.id) {
-      // Messages in a thread run in the order they were sent: an older one still waiting goes first.
       const older = await tx
         .select({ id: Event.id })
         .from(Event)
@@ -376,50 +418,54 @@ export async function releaseSlackThread(event: EventRow) {
 export async function saveSlackSession(threadId: string, sessionId: string) {
   await db.update(Thread).set({ sessionId, workspaceId: "headless" }).where(eq(Thread.id, threadId))
 }
-/** The thread's runner session is gone: its next message starts a fresh one. */
 export async function clearSlackSession(threadId: string) {
   await db.update(Thread).set({ sessionId: null, workspaceId: null }).where(eq(Thread.id, threadId))
 }
-export async function cancelSlackThread(installation: InstallationRow, event: SlackEvent) {
+export async function cancelSlackThread(installation: InstallationRow, event: SlackEvent, source: EventRow) {
   if (!event.user || !event.channel || !event.thread_ts) return
-  // Private replies may run in a DM while the source mention was in a channel.
-  // Search only this signed actor's active events, then match source or output.
-  // primary: Stop must see the event that started running moments ago.
-  const candidates = await db.$primary
-    .select()
-    .from(Event)
-    .where(
-      and(
-        eq(Event.connectionId, installation.connectionId),
-        eq(Event.slackUserId, event.user),
-        inArray(Event.status, THREAD_ACTIVE_STATUSES),
-      ),
-    )
-  const matches = candidates.filter((candidate) => {
-    const output = z
-      .object({ channel: z.string().optional(), threadTs: z.string().optional() })
-      .safeParse(candidate.checkpoint ? JSON.parse(candidate.checkpoint) : {})
-    const matchesSource = candidate.channelId === event.channel && candidate.threadTs === event.thread_ts
-    const matchesOutput =
-      output.success && output.data.channel === event.channel && output.data.threadTs === event.thread_ts
-    return matchesSource || matchesOutput
+  const user = event.user
+  await db.transaction(async (tx) => {
+    await lockSlackInstallation(tx, installation.connectionId)
+    await requireSlackLease(tx, source)
+    const candidates = await tx.select().from(Event).where(and(
+      eq(Event.connectionId, installation.connectionId),
+      eq(Event.teamId, source.teamId),
+      eq(Event.slackUserId, user),
+      inArray(Event.status, THREAD_ACTIVE_STATUSES),
+    ))
+    const matches = candidates.filter((candidate) => {
+      const output = z
+        .object({ channel: z.string().optional(), threadTs: z.string().optional() })
+        .safeParse(candidate.checkpoint ? JSON.parse(candidate.checkpoint) : {})
+      const matchesSource = candidate.channelId === event.channel && candidate.threadTs === event.thread_ts
+      const matchesOutput = output.success && output.data.channel === event.channel && output.data.threadTs === event.thread_ts
+      return matchesSource || matchesOutput
+    })
+    const running = matches.filter((candidate) => candidate.status === "running")
+    for (const candidate of running.length ? running : matches)
+      await tx.update(Event).set({ cancelled: true, availableAt: new Date() }).where(eq(Event.id, candidate.id))
   })
-  // Stop ends the task that is running; messages the member sent while it ran start next. With nothing
-  // running yet, Stop cancels the request itself.
-  const running = matches.filter((candidate) => candidate.status === "running")
-  for (const candidate of running.length ? running : matches)
-    await db.update(Event).set({ cancelled: true, availableAt: new Date() }).where(eq(Event.id, candidate.id))
 }
+
+async function lockSlackInstallation(tx: SlackTransaction, connectionId: DenTypeId<"externalMcpConnection">) {
+  const [installation] = await tx.select().from(Installation).where(eq(Installation.connectionId, connectionId)).for("update")
+  return installation
+}
+
 export async function revokeSlackInstallation(connectionId: DenTypeId<"externalMcpConnection">) {
-  await db
-    .update(Installation)
-    .set({ enabled: false, botToken: null })
-    .where(eq(Installation.connectionId, connectionId))
-  await db.delete(Identity).where(eq(Identity.connectionId, connectionId))
-  await db
-    .update(Event)
-    .set({ cancelled: true, availableAt: new Date() })
-    .where(and(eq(Event.connectionId, connectionId), inArray(Event.status, ["pending", "running", "watching", "awaiting_link"])))
+  await db.transaction(async (tx) => {
+    await tx.select({ id: ExternalMcpConnectionTable.id }).from(ExternalMcpConnectionTable)
+      .where(eq(ExternalMcpConnectionTable.id, connectionId)).for("update")
+    const installation = await lockSlackInstallation(tx, connectionId)
+    if (!installation) return
+    if (installation.teamId)
+      await tx.delete(AgentChannel).where(and(
+        eq(AgentChannel.organization_id, installation.organizationId), eq(AgentChannel.slack_team_id, installation.teamId),
+      ))
+    await tx.update(Installation).set({ enabled: false, botToken: null }).where(eq(Installation.connectionId, connectionId))
+    await tx.delete(Identity).where(eq(Identity.connectionId, connectionId))
+    await retireSlackWork(tx, connectionId)
+  })
 }
 
 function updatedRows(result: unknown): number {
@@ -451,15 +497,23 @@ export async function renewSlackLease(event: EventRow) {
   if (!updatedRows(result)) throw new SlackLeaseLostError()
 }
 export async function removeSlackIdentities(connectionId: DenTypeId<"externalMcpConnection">, slackUserIds: string[]) {
-  if (slackUserIds.length)
-    await db
-      .delete(Identity)
-      .where(and(eq(Identity.connectionId, connectionId), inArray(Identity.slackUserId, slackUserIds)))
+  if (!slackUserIds.length) return
+  await db.transaction(async (tx) => {
+    await tx.select({ id: ExternalMcpConnectionTable.id }).from(ExternalMcpConnectionTable)
+      .where(eq(ExternalMcpConnectionTable.id, connectionId)).for("update")
+    if (!await lockSlackInstallation(tx, connectionId)) return
+    const identities = await tx.select().from(Identity).where(and(
+      eq(Identity.connectionId, connectionId), inArray(Identity.slackUserId, slackUserIds),
+    )).for("update")
+    for (const identity of identities) {
+      await retireSlackWork(tx, connectionId, identity)
+      await tx.delete(Identity).where(eq(Identity.id, identity.id))
+    }
+  })
 }
 export async function findSlackThread(event: EventRow, actor: SlackActor) {
   return (
     (
-      // primary: lockSlackThread/saveSlackSession wrote this row moments ago.
       await db.$primary
         .select()
         .from(Thread)
@@ -478,10 +532,8 @@ export async function admitSlackRun(event: EventRow, installation: InstallationR
       .from(Installation)
       .where(eq(Installation.connectionId, event.connectionId))
       .for("update")
-    const current = (await tx.select({ status: Event.status }).from(Event).where(eq(Event.id, event.id)))[0]
-    if (current?.status === "running") return true
-    // A burst of terminal failures pauses new work for this installation;
-    // already admitted runs can finish. The window expires automatically.
+    const current = await requireSlackLease(tx, event)
+    if (current.status === "running") return true
     const [failures] = await tx
       .select({ total: count() })
       .from(Event)
@@ -519,8 +571,6 @@ export async function pruneSlackEvents() {
     .update(Event)
     .set({ status: "expired", payload: JSON.stringify({ type: "expired" }) })
     .where(and(eq(Event.status, "awaiting_link"), lt(Event.createdAt, new Date(Date.now() - 900_000))))
-  // Retain encrypted run content for seven days, then remove it together with
-  // its dedupe record. Native sessions follow the member's existing retention.
   await db
     .delete(Event)
     .where(
@@ -531,7 +581,6 @@ export async function pruneSlackEvents() {
     )
 }
 export async function latestSlackContext(event: EventRow) {
-  // primary: the context event is enqueued just before the invocation that reads it.
   const rows = await db.$primary
     .select({ payload: Event.payload })
     .from(Event)

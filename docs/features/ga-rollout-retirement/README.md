@@ -6,6 +6,21 @@ A [second pass retires 18 additional globally enabled rollouts](../globally-enab
 
 ## Retired switches
 
+The December pass folds 11 nested child flags under their parent flags and graduates 15 additional rollouts to GA:
+
+- Nested under parent flags: `agentChatArtifacts`, `agentChatDesktop`, `agentConnectorChanges`, `agentSlackChannels` (under `personalAgents`), `agentCloudCoding` (under `personalAgents` + `cloudCoding`), `eventOnlyAgentRoutines` (under `personalAgents` + `eventListeners`), `cloudCodingSyncApprove` (under `cloudCoding`), `managedOpencodeConfigLock` (under `managedOpencodeConfig`), `managedGoogleCloudDeployments` (under `managedDeployments`), `computerSizes` (under `computerGrants` / `adminComputerSetup`), and `portableWorkbotWorkspaces` (under `workbotDifferently`).
+- Graduated to GA: `artifactFastOpen`, `artifactShareLinks`, `microsoft365ReadResources`, `microsoft365CollaborationTools`, `teamsMeetingTranscripts`, `flatSessionPanes`, `composerInlineSuggestions`, `followUpDelivery`, `questionInThread`, `sessionTree`, `sideChatFromSelection`, `automationAtomicCancellation`, `mcpDiscoveryCancelStream`, `providerOauthPollSingleFlight`, and `workspaceSyncRetiredErrorFence`.
+
+The late-November retirement graduates 26 additional flags to GA: `workbotWorkspaceAssistant`, `workbotDocuments`, `remoteComputers`, `remoteTasksOptIn`, `workbotCalmChat`, `workbotAgentCheckGate`, `workbotAgentSendCheck`, `workbotMobile`, `browserSecretHandles`, `activationLocalSetup`, `importOpencodeConnections`, `questionMinimize`, `connectionSelectedScopesOnly`, `lowStorageWarning`, `automationFailureNotifications`, `mcpThreads`, `gatewayOpenCodeSetup`, `providerFilterSyncFix`, `managedDeploymentAssistants`, `managedDeploymentConfigUpdates`, `automationSharing`, `chatSkillCardShare`, `managedDeploymentAwsSignIn`, `desktopSystemProxy`, `officeOutlinePreview`, and `automationArchiveRestore`. `opencodeV2Only` and `managedDeployments` remain behind feature flags. `workbotAgentCheckGate` and `workbotAgentSendCheck` remain Cloud-only.
+
+The November follow-up makes `workbotAgentBrief`, `workbotProfileComputers`, `workbotDeviceActivity`, `workbotEnableAllConnectors`, `workbotAgentStoppedSources`, `chatRunCommands`, `chatTableExpand`, `sessionMultiSelect`, `followUpSuggestions`, `sideChatPanel`, `personalSkillPortability`, `denGreySidebar`, `litellmEntraMemberSignIn`, `sandboxTools`, `mcpThreadEvents`, `nativeMcpEvents` standard behavior on Cloud and self-hosted.
+
+The November cleanup removes the opt-in paths for `connectEngineTools`, `connectStandardTools`, `connectionMcpServers`, `sandboxGateway`, and `workbotDocumentEditing`. The previous off behavior remains; historical overrides and operator locks are ignored.
+
+Deploy-time `administratorRecovery` was also removed rather than graduated.
+Upgrades accept and ignore its legacy Helm values and leave any already-granted
+roles and historical feature rows in place.
+
 - Connect: `googleCalendarRecurrence`, `googleDrivePdfText`, `desktopPersonalConnectors`, `outlookAttachments`.
 - Artifacts: `appToolRepair`, `publicApps`, `appSites`.
 - Desktop: `plainFreeModel`, `settledSessions`, `composerBackgroundTasks`, `agentQuestions`, `steadyLiveTurn`, `remoteSessionPush`.
@@ -22,7 +37,7 @@ GA does not mean unrestricted. Authentication, membership, roles, public-artifac
 
 `standardCodeMode` no longer chooses an interpreter by rollout. Previously saved Workflows still use their recorded interpreter; retirement does not rewrite them.
 
-After the second pass, 26 flags remain: unfinished rollouts and operational controls, including the two MCP event rollouts added since the first pass. They are not promoted based on age or merely having an organization override. In particular, managed deployments and administrator recovery remain separately controlled.
+At the end of the second pass, 26 flags remained: unfinished rollouts and operational controls, including the two MCP event rollouts added since the first pass. This is a historical count, before later retirements. Age or an organization override alone does not justify graduation; managed deployments remain separately controlled.
 
 ## Compatibility
 
@@ -112,32 +127,13 @@ Revert this code change to restore the switches and their checks. Their historic
 ## Flags intentionally retained
 
 November 2026 follow-up: `teamSettingsSidebar` was removed; `workbotSettingsTabs`
-and Cloud sandbox-only `sandboxSlack` and `sandboxModelChoice` became standard behavior without rollout switches.
+and Cloud sandbox-only `sandboxSlack` and `sandboxModelChoice` became standard behavior without rollout switches; desktop `settingsFind` (Cmd/Ctrl+F on a settings page) is always on.
 
 These remain controlled rollouts or operational switches. Neither a stale code default nor a single-organization override is sufficient evidence of GA. The 18 deployment-wide completed rollouts listed in the second-pass guide are no longer in this registry.
 
 | Key | Feature |
 | --- | --- |
-| `nativeMcpEvents` | Session and computer MCP events |
-| `mcpThreadEvents` | MCP thread events |
 | `remoteDesktopDeviceLogin` | Remote desktop device sign-in |
-| `followUpSuggestions` | Desktop: suggested follow-ups |
-| `denGreySidebar` | Den: grey sidebar, white pages |
-| `administratorRecovery` | Deploy-time administrator recovery |
-| `connectionMcpServers` | Connect: an MCP server for each connection |
 | `opencodeV2Only` | OpenCode v2 only |
 | `managedDeployments` | Managed deployments |
-| `workbotDocuments` | Workbot Documents |
-| `workbotDocumentEditing` | Workbot Documents: editing |
-| `workbotWorkspaceAssistant` | Workbot: workspace assistant |
-| `workbotProfileComputers` | Workbot: Computers in its profile |
-| `workbotCalmChat` | Workbot: calm chat look |
-| `workbotAgentBrief` | Workbot: Your agent's brief and check rhythm |
-| `workbotAgentCheckGate` | Workbot: Your agent skips checks when nothing new arrived |
-| `workbotAgentSendCheck` | Workbot: Your agent checks each message before sending |
 | `browserDemonstrations` | Workbot: teach browser tasks |
-| `remoteComputers` | Desktop: computer use on remote computers |
-| `remoteTasksOptIn` | Desktop: other devices reach a computer only after its owner allows it |
-| `sandboxGateway` | Workbot: computers through the sandbox gateway |
-| `connectStandardTools` | Connect: standard tools |
-| `connectEngineTools` | Connect: a tool for each action in OpenWork's engine |

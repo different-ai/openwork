@@ -3,7 +3,7 @@
   "private": true,
   "version": "0.0.0",
   "engines": {
-    "node": ">=24.22.1 <25"
+    "node": ">=24.24.0 <25"
   },
   "scripts": {
     "dev": "next dev --hostname 127.0.0.1 --port ${REVIEW_PORT:-3011}",
@@ -12,11 +12,11 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@openwork/daytona-evidence": "workspace:*",
+    "@openwork/evidence-daytona": "workspace:*",
     "@openwork/evidence-provider": "workspace:*",
-    "@openwork/freestyle": "workspace:*",
+    "@openwork/world-freestyle": "workspace:*",
     "@openwork/review": "workspace:*",
-    "next": "16.4.5",
+    "next": "16.5.2",
     "react": "catalog:",
     "react-dom": "catalog:"
   },

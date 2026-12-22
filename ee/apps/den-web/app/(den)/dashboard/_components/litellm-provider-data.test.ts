@@ -3,7 +3,7 @@ import { test } from "node:test";
 import type { GatewayLiteLlmStatus, GatewayModelGroup } from "@openwork/types/den/gateway";
 import { signInBrand, type LibraryModelProvider } from "./library-models";
 import {
-  EMPTY_LITELLM_ENTRA, buildLiteLlmCreateBody, buildLiteLlmEntraUpdateBody, liteLlmAccessGroupId, liteLlmAccessTitle, liteLlmCreateError, liteLlmEntraError,
+  EMPTY_LITELLM_ENTRA, EMPTY_LITELLM_OIDC, buildLiteLlmCreateBody, buildLiteLlmOidcUpdateBody, isLiteLlmSignInMode, liteLlmOidcError, liteLlmOidcUpdateSignsPeopleOut, normalizeLiteLlmOidcIssuer, suggestedLiteLlmOidcIssuer, type LiteLlmOidcInput, buildLiteLlmEntraUpdateBody, liteLlmAccessGroupId, liteLlmAccessTitle, liteLlmCreateError, liteLlmEntraError,
   liteLlmEntraUpdateSignsPeopleOut, liteLlmModeLabel, liteLlmModeOptions, liteLlmSpendLabel, liteLlmStatusMode, parseLiteLlmModelList, type LiteLlmCreateInput, type LiteLlmEntraInput, type LiteLlmMode,
 } from "./litellm-provider-data";
 
@@ -16,13 +16,13 @@ function keyInput(mode: "org" | "member" | "issued"): LiteLlmCreateInput {
   return { name: "LiteLLM", baseUrl: " https://litellm.example.com ", mode, apiKey: " sk-fixture ", access: everyone, issueStrategy: "mirror", mirrorFallback: "error" };
 }
 
-test("turning Microsoft sign-in off keeps a locked choice and leaves every key mode available", () => {
-  const off = liteLlmModeOptions(false);
-  const on = liteLlmModeOptions(true);
-  assert.deepEqual(off.map((option) => option.value), ["org", "member", "issued", "entra"]);
-  assert.deepEqual(off.filter((option) => !option.disabled), on.filter((option) => option.value !== "entra"));
-  assert.deepEqual(off.find((option) => option.value === "entra"), { value: "entra", label: "Microsoft sign-in", disabled: true });
-  assert.equal(on.every((option) => !option.disabled), true);
+test("Microsoft sign-in is offered alongside every key mode", () => {
+  assert.deepEqual(liteLlmModeOptions(), [
+    { value: "org", label: "One organization key" },
+    { value: "member", label: "Each person's own key" },
+    { value: "issued", label: "OpenWork creates keys" },
+    { value: "entra", label: "Microsoft sign-in" },
+  ]);
 });
 
 test("the three key modes send exactly what they sent before Microsoft sign-in existed", () => {
@@ -126,4 +126,87 @@ test("the library names the account a person signs in with", () => {
   assert.equal(signInBrand({ providerKey: "google-vertex", memberSets: [microsoft] }), "Google");
   assert.equal(signInBrand({ providerKey: "amazon-bedrock" }), "AWS");
   assert.equal(signInBrand({ providerKey: "microsoft-foundry" }), "Microsoft");
+});
+
+const ISSUER = "https://sso.example.test/oauth2/default";
+const oidc: LiteLlmOidcInput = { issuer: ISSUER, clientId: "company-client-fixture", clientSecret: "client-secret-fixture", scope: "litellm.access", models: "gpt-fixture\nclaude-fixture" };
+
+test("company SSO sign-in is offered only when the organization has it", () => {
+  assert.deepEqual(liteLlmModeOptions({ companySso: false }), liteLlmModeOptions());
+  assert.deepEqual(liteLlmModeOptions({ companySso: true }).map((option) => option.value), ["org", "member", "issued", "entra", "oidc"]);
+  assert.equal(liteLlmModeOptions({ companySso: true }).at(-1)?.label, "Company SSO sign-in");
+  assert.equal(isLiteLlmSignInMode("oidc"), true);
+  assert.equal(isLiteLlmSignInMode("entra"), true);
+  assert.equal(isLiteLlmSignInMode("member"), false);
+});
+
+test("company SSO sign-in sends the issuer, the app, one API scope and the model list, and no LiteLLM key", () => {
+  const body = buildLiteLlmCreateBody({ ...keyInput("org"), mode: "oidc", apiKey: "", entra,
+    oidc: { issuer: ` ${ISSUER}/ `, clientId: " company-client-fixture ", clientSecret: " client-secret-fixture ", scope: " litellm.access ", models: "gpt-fixture\n gpt-fixture" } });
+  assert.deepEqual(body, {
+    name: "LiteLLM", baseUrl: "https://litellm.example.com", mode: "oidc", oidcIssuer: ISSUER, oidcScope: "litellm.access",
+    oauthClientId: "company-client-fixture", oauthClientSecret: "client-secret-fixture", modelIds: ["gpt-fixture"], allMembers: true,
+  });
+  assert.equal("apiKey" in body, false);
+  assert.equal("oauthTenantId" in body, false);
+  // Unsaved company sign-in fields never leak into another mode's request.
+  assert.deepEqual(buildLiteLlmCreateBody({ ...keyInput("member"), oidc }), buildLiteLlmCreateBody(keyInput("member")));
+  assert.deepEqual(buildLiteLlmCreateBody({ ...keyInput("org"), mode: "entra", apiKey: "", entra, oidc }), buildLiteLlmCreateBody({ ...keyInput("org"), mode: "entra", apiKey: "", entra }));
+});
+
+test("company SSO sign-in settings are checked before they are sent", () => {
+  const input = (overrides: Partial<LiteLlmOidcInput>): LiteLlmCreateInput => ({ ...keyInput("org"), mode: "oidc", apiKey: "", oidc: { ...oidc, ...overrides } });
+  assert.equal(liteLlmCreateError(input({})), null);
+  assert.equal(liteLlmCreateError({ ...keyInput("org"), mode: "oidc", apiKey: "" }), liteLlmOidcError(EMPTY_LITELLM_OIDC));
+  for (const issuer of ["", "sso.example.test", "ftp://sso.example.test", "https://user:pass@sso.example.test", "https://sso.example.test/?a=1", "https://sso.example.test/#x"]) {
+    assert.match(liteLlmCreateError(input({ issuer })) ?? "", /issuer URL/, issuer);
+  }
+  assert.match(liteLlmCreateError(input({ clientId: " " })) ?? "", /client ID/);
+  assert.match(liteLlmCreateError(input({ clientSecret: "" })) ?? "", /client secret/);
+  assert.notEqual(liteLlmCreateError(input({ scope: "" })), null);
+  assert.notEqual(liteLlmCreateError(input({ scope: "openid" })), null);
+  assert.match(liteLlmCreateError(input({ models: "openai/*" })) ?? "", /not wildcards/);
+  assert.equal(liteLlmOidcError({ ...oidc, clientSecret: "" }, true), null);
+});
+
+test("an issuer is stored as tokens name it", () => {
+  assert.equal(normalizeLiteLlmOidcIssuer(` ${ISSUER}// `), ISSUER);
+});
+
+test("Okta's own sign-in server is swapped for its default authorization server, other issuers are kept", () => {
+  assert.equal(suggestedLiteLlmOidcIssuer("https://example.okta.com"), "https://example.okta.com/oauth2/default");
+  assert.equal(suggestedLiteLlmOidcIssuer("https://example.okta.com/"), "https://example.okta.com/oauth2/default");
+  assert.equal(suggestedLiteLlmOidcIssuer("https://example.oktapreview.com"), "https://example.oktapreview.com/oauth2/default");
+  assert.equal(suggestedLiteLlmOidcIssuer("https://example.okta.com/oauth2/aus123"), "https://example.okta.com/oauth2/aus123");
+  assert.equal(suggestedLiteLlmOidcIssuer("https://login.example.test/realms/company"), "https://login.example.test/realms/company");
+  assert.equal(suggestedLiteLlmOidcIssuer("https://notokta.com"), "https://notokta.com");
+});
+
+test("saving a company sign-in edit sends only what changed, and says when it signs people out", () => {
+  const saved: LiteLlmOidcInput = { ...oidc, clientSecret: "" };
+  assert.equal(buildLiteLlmOidcUpdateBody(saved, saved), null);
+  assert.equal(buildLiteLlmOidcUpdateBody(saved, { ...saved, issuer: `${ISSUER}/` }), null);
+  const models = buildLiteLlmOidcUpdateBody(saved, { ...saved, models: "gpt-fixture" });
+  assert.deepEqual(models, { modelIds: ["gpt-fixture"] });
+  assert.equal(liteLlmOidcUpdateSignsPeopleOut(models ?? {}), false);
+  for (const [change, body] of [
+    [{ issuer: "https://other.example.test/oauth2/default" }, { oidcIssuer: "https://other.example.test/oauth2/default" }],
+    [{ clientId: "another-client" }, { oauthClientId: "another-client" }],
+    [{ clientSecret: " rotated " }, { oauthClientSecret: "rotated" }],
+    [{ scope: "litellm.other" }, { oidcScope: "litellm.other" }],
+  ] as const) {
+    const update = buildLiteLlmOidcUpdateBody(saved, { ...saved, ...change });
+    assert.deepEqual(update, body);
+    assert.equal(liteLlmOidcUpdateSignsPeopleOut(update ?? {}), true);
+  }
+});
+
+test("a company sign-in provider is shown in its mode, and spends like Microsoft sign-in", () => {
+  assert.equal(liteLlmStatusMode({ mode: "member", keySource: "oidc" }), "oidc");
+  assert.equal(liteLlmModeLabel("oidc"), "Company SSO sign-in");
+  assert.equal(liteLlmAccessTitle("oidc"), "Who can sign in");
+  assert.equal(liteLlmSpendLabel({ spendTracking: false, keySource: "oidc" }), "Not tracked, LiteLLM budgets each person");
+  const company: LibraryModelProvider["memberSets"][number] = { providerId: "ipr_1", signInMethod: "oidc", credentialSetId: "gcs_1", providerName: "LiteLLM", name: "Company sign-in", ready: false, hasAccess: true, hasCredential: false,
+    configurationRequired: false, authorizationRevision: null, accountEmail: null };
+  assert.equal(signInBrand({ providerKey: "litellm", memberSets: [company] }), "Company SSO");
 });

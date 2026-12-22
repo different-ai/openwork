@@ -1,13 +1,21 @@
+import { GithubInstallationApprovalError } from "./github-installation-policy.js"
 import { declarativeDeleteSchema, declarativeResponses, externalKeyParamsSchema, isDuplicateEntry } from "../declarative.js"
 import { findMarketplaceByExternalKey } from "./store.js"
 import type { Context, Hono } from "hono"
 import { describeRoute } from "hono-openapi"
+import { bodyLimit } from "hono/body-limit"
 import { z } from "zod"
 import { credentialPromptResponseFields, pluginConnectionKeyPrompt } from "../../../credential-prompt.js"
-import { SECURE_ENTRY_REQUIRED } from "../../../middleware/refuse-machine-secrets.js"
+import { SECURE_ENTRY_REQUIRED, refuseMachineSecrets } from "../../../middleware/refuse-machine-secrets.js"
+import { ANTHROPIC_SKILLS_MAX, AnthropicSkillsError, downloadAnthropicSkill, listAnthropicCustomSkills } from "../../../anthropic-skills-import.js"
 import { normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import { queryValidator, jsonValidator, orgMemberRoute, paramValidator, resolveMemberTeamsMiddleware } from "../../../middleware/index.js"
-import { emptyResponse, forbiddenSchema, invalidRequestSchema, jsonResponse, notFoundSchema, unauthorizedSchema } from "../../../openapi.js"
+import { binaryResponse, emptyResponse, forbiddenSchema, invalidRequestSchema, jsonResponse, notFoundSchema, unauthorizedSchema } from "../../../openapi.js"
+import { readSkillFileBytes } from "../../../skill-file-blobs.js"
+import { skillFilesFromPayload, type SkillFileBody } from "../../../skill-files.js"
+import { SKILL_ZIP_MAX_BYTES, SkillZipError, readSkillZip, writeSkillZip } from "../../../skill-zip.js"
+import { createSkillZipTicket, SKILL_ZIP_TICKET_TTL_SECONDS, SKILL_ZIP_UPLOAD_PATH, skillZipDownloadPath, type SkillZipTicket } from "../../../skill-zip-ticket.js"
+import { env } from "../../../env.js"
 import type { PermissionKey } from "@openwork/types/den/permissions"
 import type { OrgRouteVariables } from "../shared.js"
 import {
@@ -213,6 +221,11 @@ const externalKeyConflictSchema = z.object({
   message: z.string().optional(),
 }).meta({ ref: "PluginArchExternalKeyConflictError" })
 
+const sourceManagedConflictSchema = z.object({
+  error: z.literal("source_managed"),
+  message: z.string().optional(),
+}).meta({ ref: "PluginArchSourceManagedError" })
+
 const marketplaceConflictSchema = z.object({
   error: z.string(),
   message: z.string().optional(),
@@ -250,10 +263,6 @@ function actorContext(c: OrgContext): PluginArchActorContext {
   }
 }
 
-/**
- * A non-sensitive permission plus today's recent sign-in requirement for this
- * specific action (the key itself does not require one everywhere it is used).
- */
 async function requirePermissionWithFreshSession(c: OrgContext, key: PermissionKey) {
   const permission = await requirePermission(c, key)
   if (!permission.ok) return c.json(permission.response, orgAccessFailureStatus(permission.response), permissionFailureHeaders(permission.response))
@@ -263,6 +272,9 @@ async function requirePermissionWithFreshSession(c: OrgContext, key: PermissionK
 }
 
 function routeErrorResponse(c: OrgContext, error: unknown) {
+  if (error instanceof GithubInstallationApprovalError) {
+    return c.json({ error: "github_installation_not_approved", message: error.message }, 403)
+  }
   if (error instanceof PluginArchAuthorizationError) {
     const authorizationError = error as PluginArchAuthorizationError
     return c.json({ error: authorizationError.error, reason: authorizationError.reason, message: authorizationError.message }, 403)
@@ -310,12 +322,90 @@ export function isAgentPluginMcpOAuthClientSetup(input: { apiKey?: string | null
   return isAgentPluginMcpSecretSetup(input)
 }
 
+function skillNameFromMarkdown(markdown: string): string | null {
+  const frontmatter = /^---\r?\n([\s\S]*?)\r?\n---/.exec(markdown)?.[1] ?? ""
+  return /^name:\s*["']?([a-z0-9-]{1,64})["']?\s*$/m.exec(frontmatter)?.[1] ?? null
+}
+
+async function uploadedSkillZip(c: OrgContext): Promise<{ skillMarkdown: string; files: SkillFileBody[]; pluginName: string | null }> {
+  if (!c.req.header("content-type")?.toLowerCase().startsWith("multipart/form-data")) {
+    throw new PluginArchRouteFailure(400, "invalid_skill_zip", "Upload the skill as multipart form data, with the .zip in a field named file.")
+  }
+  const body = await c.req.parseBody()
+  const file = body.file instanceof File ? body.file : null
+  if (!file) throw new PluginArchRouteFailure(400, "invalid_skill_zip", "Choose a .zip file of the skill.")
+  try {
+    const read = readSkillZip(Buffer.from(await file.arrayBuffer()))
+    const pluginName = typeof body.pluginName === "string" ? body.pluginName.trim().slice(0, 255) : ""
+    return { skillMarkdown: read.skillMarkdown, files: read.files, pluginName: pluginName || null }
+  } catch (error) {
+    if (error instanceof SkillZipError) throw new PluginArchRouteFailure(400, "invalid_skill_zip", error.message)
+    throw error
+  }
+}
+
+const anthropicApiKeySchema = z.string().trim().min(1).max(512).describe("An Anthropic API key from the workspace that holds the skills. Used for this request only; never stored.")
+const anthropicSkillsPreviewSchema = z.object({ apiKey: anthropicApiKeySchema }).strict()
+const anthropicSkillsImportSchema = z.object({
+  apiKey: anthropicApiKeySchema,
+  skillIds: z.array(z.string().regex(/^[A-Za-z0-9_-]{1,128}$/)).min(1).max(ANTHROPIC_SKILLS_MAX).describe("Custom skill ids from the preview."),
+}).strict()
+const anthropicSkillsPreviewResponseSchema = z.object({
+  skills: z.array(z.object({ id: z.string(), displayName: z.string(), latestVersionId: z.string(), updatedAt: z.string().datetime({ offset: true }) })),
+  truncated: z.boolean().describe(`True when the workspace has more than ${ANTHROPIC_SKILLS_MAX} custom skills; only the first are listed.`),
+}).meta({ ref: "AnthropicSkillsPreviewResponse" })
+const anthropicSkillsImportResponseSchema = z.object({
+  results: z.array(z.union([
+    z.object({ skillId: z.string(), name: z.string(), ok: z.literal(true), pluginId: z.string() }),
+    z.object({ skillId: z.string(), name: z.string().nullable(), ok: z.literal(false), error: z.string(), message: z.string() }),
+  ])),
+}).meta({ ref: "AnthropicSkillsImportResponse" })
+
+function anthropicFailure(error: unknown): unknown {
+  return error instanceof AnthropicSkillsError ? new PluginArchRouteFailure(error.status, error.code, error.message) : error
+}
+
+const skillZipUploadTicketResponseSchema = z.object({
+  ticket: z.string().describe("Send as `Authorization: Bearer <ticket>` with the archive. Works once."),
+  uploadUrl: z.string().url().nullable().describe("Where to send the archive: den-api's public POST /v1/plugins/skill-zip. Null when this deployment has no public API address; upload through the usual route then."),
+  expiresAt: z.string().datetime({ offset: true }),
+}).meta({ ref: "SkillZipUploadTicketResponse" })
+
+const skillZipDownloadTicketResponseSchema = z.object({
+  ticket: z.string().describe("Send as `Authorization: Bearer <ticket>` to `downloadUrl`. Works once."),
+  downloadUrl: z.string().url().nullable().describe("Where to download the archive: den-api's public GET /v1/config-objects/{configObjectId}/skill-zip. Null when this deployment has no public API address; download through the usual route then."),
+  expiresAt: z.string().datetime({ offset: true }),
+}).meta({ ref: "SkillZipDownloadTicketResponse" })
+
+function issueSkillZipTicket(c: OrgContext, route: { method: SkillZipTicket["method"]; path: string }) {
+  const signInSessionId = c.get("signInSessionId")
+  const user = c.get("user")
+  if (!signInSessionId || !user || c.get("apiKey") || !c.get("session")?.token) {
+    throw new PluginArchAuthorizationError(403, "forbidden", `Tickets are for members signed in to the web app. Call ${route.method} ${route.path} directly.`, "browser_session_required")
+  }
+  const issued = createSkillZipTicket({
+    sessionId: signInSessionId,
+    userId: user.id,
+    organizationId: actorContext(c).organizationContext.organization.id,
+    method: route.method,
+    path: route.path,
+  }, { secret: env.betterAuthSecret })
+  return {
+    ticket: issued.ticket,
+    url: env.apiPublicUrl ? `${env.apiPublicUrl.replace(/\/+$/, "")}${route.path}` : null,
+    expiresAt: issued.expiresAt.toISOString(),
+  }
+}
+
+const skillZipBodyLimit = bodyLimit({
+  maxSize: SKILL_ZIP_MAX_BYTES + 64 * 1024,
+  onError: (c) => c.json({ error: "invalid_skill_zip", message: `A skill archive can be at most ${SKILL_ZIP_MAX_BYTES / (1024 * 1024)} MB.` }, 413),
+})
+
 function withPluginArchOrgContext(app: Hono<any>, method: "delete" | "get" | "patch" | "post" | "put", path: string, ...handlers: unknown[]) {
   const routeHandler = handlers.pop() as unknown
   const routeMiddlewares = handlers as unknown[]
   const routeApp = app as unknown as Record<string, (...args: unknown[]) => unknown>
-  // A write route reads back what it wrote (often through shared helpers), so
-  // all of its reads go to the primary instead of a lagging replica.
   const readScope = method === "get" ? [] : [primaryReadsMiddleware]
   routeApp[method](path, orgMemberRoute(), ...readScope, ...routeMiddlewares, resolveMemberTeamsMiddleware, routeHandler)
 }
@@ -327,6 +417,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
     pluginArchRoutePaths.githubInstallStart,
     jsonValidator(githubInstallStartSchema),
     describeRoute({
+      "x-mcp": true,
       tags: ["GitHub"],
       summary: "Start GitHub install",
       description: "Builds a GitHub App install redirect URL for the current organization.",
@@ -355,6 +446,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
     pluginArchRoutePaths.githubInstallComplete,
     jsonValidator(githubInstallCompleteSchema),
     describeRoute({
+      "x-mcp": true,
       tags: ["GitHub"],
       summary: "Complete GitHub install",
       description: "Completes a GitHub App installation for the current organization and returns visible repositories.",
@@ -383,6 +475,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
     pluginArchRoutePaths.configObjects,
     queryValidator(configObjectListQuerySchema),
     describeRoute({
+      "x-mcp": true,
       tags: ["Config Objects"],
       summary: "List config objects",
       description: "Lists current config object projections visible to the current organization member.",
@@ -390,22 +483,28 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
         200: jsonResponse("Config objects returned successfully.", configObjectListResponseSchema),
         400: jsonResponse("The config object query parameters were invalid.", invalidRequestSchema),
         401: jsonResponse("The caller must be signed in to list config objects.", unauthorizedSchema),
+        403: jsonResponse("The caller lacks permission to view the requested connector instance or plugin.", forbiddenSchema),
+        404: jsonResponse("The requested connector instance or plugin could not be found.", notFoundSchema),
       },
     }),
     async (c: OrgContext) => {
-      const query = validQuery<any>(c)
-      return c.json(await listConfigObjects({
-        connectorInstanceId: query.connectorInstanceId,
-        context: actorContext(c),
-        cursor: query.cursor,
-        includeDeleted: query.includeDeleted,
-        limit: query.limit,
-        pluginId: query.pluginId,
-        q: query.q,
-        sourceMode: query.sourceMode,
-        status: query.status,
-        type: query.type,
-      }))
+      try {
+        const query = validQuery<z.infer<typeof configObjectListQuerySchema>>(c)
+        return c.json(await listConfigObjects({
+          connectorInstanceId: query.connectorInstanceId,
+          context: actorContext(c),
+          cursor: query.cursor,
+          includeDeleted: query.includeDeleted,
+          limit: query.limit,
+          pluginId: query.pluginId,
+          q: query.q,
+          sourceMode: query.sourceMode,
+          status: query.status,
+          type: query.type,
+        }))
+      } catch (error) {
+        return routeErrorResponse(c, error)
+      }
     },
   )
 
@@ -415,6 +514,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
     pluginArchRoutePaths.configObjects,
     jsonValidator(configObjectCreateSchema),
     describeRoute({
+      "x-mcp": true,
       tags: ["Config Objects"],
       summary: "Create a skill, agent, or other config object; optionally add it to an existing plugin",
       description: "Creates a config object and initial immutable version. Pass pluginIds to add the new component to existing plugins without creating a duplicate plugin; omit pluginIds for a private standalone object. Skills require complete SKILL.md in input.rawSourceText.",
@@ -448,6 +548,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
   withPluginArchOrgContext(app, "get", pluginArchRoutePaths.configObject,
     paramValidator(configObjectParamsSchema),
     describeRoute({
+      "x-mcp": true,
       tags: ["Config Objects"],
       summary: "Get config object",
       description: "Returns one config object detail when the caller can view it.",
@@ -471,6 +572,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
     paramValidator(configObjectParamsSchema),
     jsonValidator(configObjectCreateVersionSchema),
     describeRoute({
+      "x-mcp": true,
       tags: ["Config Objects"],
       summary: "Update config object with new version",
       description: "Updates an existing config object, including a Cloud skill, by creating a new immutable version without creating a duplicate.",
@@ -480,6 +582,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
         401: jsonResponse("The caller must be signed in to create config object versions.", unauthorizedSchema),
         403: jsonResponse("The caller lacks permission to edit this config object.", forbiddenSchema),
         404: jsonResponse("The config object could not be found.", notFoundSchema),
+        409: jsonResponse("The config object is synced from a connected source and is read-only (source_managed). Change it in the source repository.", sourceManagedConflictSchema),
       },
     }),
     async (c: OrgContext) => {
@@ -492,10 +595,120 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
       }
     })
 
+  withPluginArchOrgContext(app, "post", pluginArchRoutePaths.configObjectSkillZip,
+    paramValidator(configObjectParamsSchema),
+    describeRoute({
+      "x-mcp": true,
+      tags: ["Config Objects"],
+      summary: "Update a skill from a ZIP archive",
+      description: "Publishes a new immutable version of an existing skill from a .zip in the layout Anthropic's Agent Skills use: SKILL.md at the root, or in one folder named after the skill. Send multipart form data with the archive in `file`. The archive's supporting files replace the skill's current ones. Up to 40 MB per archive, 500 files, 10 MB per file and 30 MB of supporting files.",
+      responses: {
+        201: jsonResponse("Skill version created from the archive.", configObjectMutationResponseSchema),
+        400: jsonResponse("The archive or the skill in it was invalid.", invalidRequestSchema),
+        401: jsonResponse("The caller must be signed in to update skills.", unauthorizedSchema),
+        403: jsonResponse("The caller lacks permission to edit this skill.", forbiddenSchema),
+        404: jsonResponse("The skill could not be found.", notFoundSchema),
+        409: jsonResponse("The skill is synced from a connected source and is read-only (source_managed). Change it in the source repository.", sourceManagedConflictSchema),
+        413: jsonResponse("The archive is larger than 40 MB.", invalidRequestSchema),
+      },
+    }),
+    skillZipBodyLimit,
+    async (c: OrgContext) => {
+      try {
+        const params = validParam<any>(c)
+        const context = actorContext(c)
+        const existing = await getConfigObjectDetail(context, params.configObjectId)
+        if (existing.objectType !== "skill") throw new PluginArchRouteFailure(400, "not_a_skill", "Only a skill can be updated from a ZIP archive.")
+        const upload = await uploadedSkillZip(c)
+        return c.json({
+          ok: true,
+          item: await createConfigObjectVersion({
+            configObjectId: params.configObjectId,
+            context,
+            reason: "Uploaded as a ZIP archive",
+            value: { rawSourceText: upload.skillMarkdown, normalizedPayloadJson: { files: upload.files } },
+          }),
+        }, 201)
+      } catch (error) {
+        return routeErrorResponse(c, error)
+      }
+    })
+
+  withPluginArchOrgContext(app, "post", pluginArchRoutePaths.configObjectSkillZipDownloadTicket,
+    paramValidator(configObjectParamsSchema),
+    describeRoute({
+      "x-mcp": false,
+      "x-mcp-reason": "browser_session_only",
+      tags: ["Config Objects"],
+      summary: "Get a ticket to download a skill ZIP directly",
+      description: `Signs a ticket that stands in for the caller's sign-in session on GET /v1/config-objects/{configObjectId}/skill-zip for this skill only, so a browser can download a large archive straight from den-api instead of through the web app's proxy. Send it as \`Authorization: Bearer <ticket>\` to \`downloadUrl\`. It works once and expires after ${SKILL_ZIP_TICKET_TTL_SECONDS} seconds. Only a signed-in member who can view the skill gets one; API keys and agent tokens download directly instead.`,
+      responses: {
+        201: jsonResponse("Download ticket issued.", skillZipDownloadTicketResponseSchema),
+        400: jsonResponse("The config object is not a skill.", invalidRequestSchema),
+        401: jsonResponse("The caller must be signed in to download skills.", unauthorizedSchema),
+        403: jsonResponse("The caller cannot view this skill, or did not sign in with a browser session.", forbiddenSchema),
+        404: jsonResponse("The skill could not be found.", notFoundSchema),
+      },
+    }),
+    async (c: OrgContext) => {
+      try {
+        const params = validParam<z.infer<typeof configObjectParamsSchema>>(c)
+        const detail = await getConfigObjectDetail(actorContext(c), normalizeDenTypeId("configObject", params.configObjectId))
+        if (detail.objectType !== "skill") throw new PluginArchRouteFailure(400, "not_a_skill", "Only a skill can be downloaded as a ZIP archive.")
+        const issued = issueSkillZipTicket(c, { method: "GET", path: skillZipDownloadPath(detail.id) })
+        return c.json({ ticket: issued.ticket, downloadUrl: issued.url, expiresAt: issued.expiresAt }, 201)
+      } catch (error) {
+        return routeErrorResponse(c, error)
+      }
+    })
+
+  withPluginArchOrgContext(app, "get", pluginArchRoutePaths.configObjectSkillZip,
+    paramValidator(configObjectParamsSchema),
+    describeRoute({
+      "x-mcp": true,
+      tags: ["Config Objects"],
+      summary: "Download a skill as a ZIP archive",
+      description: "Returns the skill's latest version as a .zip: one folder named after the skill, holding SKILL.md and every supporting file. The layout uploads to Claude and back to OpenWork as it is.",
+      responses: {
+        200: binaryResponse("The skill as a ZIP archive, served as an attachment named after the skill.", ["application/zip"]),
+        400: jsonResponse("The config object is not a skill.", invalidRequestSchema),
+        401: jsonResponse("The caller must be signed in to download skills.", unauthorizedSchema),
+        403: jsonResponse("The caller cannot view this skill.", forbiddenSchema),
+        404: jsonResponse("The skill could not be found.", notFoundSchema),
+      },
+    }),
+    async (c: OrgContext) => {
+      try {
+        const params = validParam<any>(c)
+        const detail = await getConfigObjectDetail(actorContext(c), params.configObjectId)
+        const version = detail.latestVersion
+        if (detail.objectType !== "skill" || !version?.rawSourceText) throw new PluginArchRouteFailure(400, "not_a_skill", "Only a skill can be downloaded as a ZIP archive.")
+        const files: SkillFileBody[] = []
+        for (const entry of skillFilesFromPayload(version.normalizedPayloadJson)) {
+          const bytes = await readSkillFileBytes(detail.organizationId, entry)
+          if (!bytes) throw new PluginArchRouteFailure(502, "skill_file_unavailable", `The file ${entry.path} could not be read. Try again.`)
+          files.push({ path: entry.path, bytes })
+        }
+        const folder = skillNameFromMarkdown(version.rawSourceText) ?? "skill"
+        const zip = writeSkillZip({ folder, skillMarkdown: version.rawSourceText, files })
+        return new Response(new Uint8Array(zip), {
+          headers: {
+            "Content-Type": "application/zip",
+            "Content-Disposition": `attachment; filename="${folder}.zip"`,
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+          },
+        })
+      } catch (error) {
+        return routeErrorResponse(c, error)
+      }
+    })
+
   withPluginArchOrgContext(app, "get", pluginArchRoutePaths.configObjectVersions,
     paramValidator(configObjectParamsSchema),
     queryValidator(configObjectVersionListQuerySchema),
     describeRoute({
+      "x-mcp": true,
       tags: ["Config Objects"],
       summary: "List config object versions",
       description: "Returns immutable versions for one config object.",
@@ -516,10 +729,10 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
       }
     })
 
-  // Registered before :versionId so "latest" is not validated as a version id.
   withPluginArchOrgContext(app, "get", pluginArchRoutePaths.configObjectLatestVersion,
     paramValidator(configObjectParamsSchema),
     describeRoute({
+      "x-mcp": true,
       tags: ["Config Objects"],
       summary: "Get latest config object version",
       description: "Returns the latest config object version by created_at and id ordering.",
@@ -542,6 +755,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
   withPluginArchOrgContext(app, "get", pluginArchRoutePaths.configObjectVersion,
     paramValidator(configObjectVersionParamsSchema),
     describeRoute({
+      "x-mcp": true,
       tags: ["Config Objects"],
       summary: "Get config object version",
       description: "Returns one immutable config object version.",
@@ -565,6 +779,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
     paramValidator(configObjectParamsSchema),
     jsonValidator(configObjectExternalKeySchema),
     describeRoute({
+      "x-mcp": true,
       tags: ["Config Objects"],
       summary: "Set config object key",
       description: "Sets or clears the stable key a configuration import finds this config object by. The key is unique per organization and never follows the title.",
@@ -591,6 +806,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
     withPluginArchOrgContext(app, "post", path,
       paramValidator(configObjectParamsSchema),
       describeRoute({
+        "x-mcp": true,
         tags: ["Config Objects"],
         summary: `${action} config object`,
         description: `${action} a config object without removing its history.`,
@@ -615,6 +831,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
   withPluginArchOrgContext(app, "get", pluginArchRoutePaths.configObjectPlugins,
     paramValidator(configObjectParamsSchema),
     describeRoute({
+      "x-mcp": true,
       tags: ["Config Objects"],
       summary: "List config object plugins",
       description: "Lists plugins that currently include the config object.",
@@ -638,6 +855,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
     paramValidator(configObjectParamsSchema),
     jsonValidator(configObjectPluginAttachSchema),
     describeRoute({
+      "x-mcp": true,
       tags: ["Config Objects"],
       summary: "Attach config object to plugin",
       description: "Adds a config object to a plugin when the caller can edit the target plugin.",
@@ -662,6 +880,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
   withPluginArchOrgContext(app, "delete", pluginArchRoutePaths.configObjectPlugin,
     paramValidator(configObjectParamsSchema.extend(pluginParamsSchema.pick({ pluginId: true }).shape)),
     describeRoute({
+      "x-mcp": true,
       tags: ["Config Objects"],
       summary: "Remove config object from plugin",
       description: "Removes one active plugin membership from a config object.",
@@ -686,6 +905,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
   withPluginArchOrgContext(app, "get", pluginArchRoutePaths.configObjectAccess,
     paramValidator(configObjectParamsSchema),
     describeRoute({
+      "x-mcp": true,
       tags: ["Config Objects"],
       summary: "List config object access grants",
       description: "Lists direct, team, and org-wide grants for one config object.",
@@ -710,6 +930,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
     paramValidator(configObjectParamsSchema),
     jsonValidator(resourceAccessGrantWriteSchema),
     describeRoute({
+      "x-mcp": true,
       tags: ["Config Objects"],
       summary: "Grant config object access",
       description: "Creates or reactivates one access grant for a config object.",
@@ -734,6 +955,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
   withPluginArchOrgContext(app, "delete", pluginArchRoutePaths.configObjectAccessGrant,
     paramValidator(configObjectAccessGrantParamsSchema),
     describeRoute({
+      "x-mcp": true,
       tags: ["Config Objects"],
       summary: "Revoke config object access",
       description: "Soft-revokes one config object access grant.",
@@ -758,6 +980,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
   withPluginArchOrgContext(app, "get", pluginArchRoutePaths.plugins,
     queryValidator(pluginListQuerySchema),
     describeRoute({
+      "x-mcp": true,
       tags: ["Plugins"],
       summary: "List plugins",
       description: "Lists plugins visible to the current organization member.",
@@ -775,6 +998,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
   withPluginArchOrgContext(app, "post", pluginArchRoutePaths.plugins,
     jsonValidator(pluginCreateSchema),
     describeRoute({
+      "x-mcp": true,
       tags: ["Plugins"],
       summary: "Create plugin",
       description: "Creates a plugin and can also create components, share org-wide, and publish to a marketplace in one request. An mcp component may carry the same connection setup as the Connections page (authentication, credential mode, API key, OAuth app), or instead reference an existing organization connection by connectionId, so its server is configured immediately. Connection setup is for owners and admins; other members may reference only a connection they added themselves.",
@@ -822,9 +1046,147 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
       }
     })
 
+  withPluginArchOrgContext(app, "post", pluginArchRoutePaths.pluginSkillZipUploadTicket,
+    describeRoute({
+      "x-mcp": false,
+      "x-mcp-reason": "browser_session_only",
+      tags: ["Plugins"],
+      summary: "Get a ticket to upload a skill ZIP directly",
+      description: `Signs a ticket that stands in for the caller's sign-in session on POST /v1/plugins/skill-zip only, so a browser can send a large archive straight to den-api instead of through the web app's proxy. Send it as \`Authorization: Bearer <ticket>\` to \`uploadUrl\`. It works once and expires after ${SKILL_ZIP_TICKET_TTL_SECONDS} seconds. Only a signed-in member who may create plugins gets one; API keys and agent tokens upload directly instead.`,
+      responses: {
+        201: jsonResponse("Upload ticket issued.", skillZipUploadTicketResponseSchema),
+        401: jsonResponse("The caller must be signed in to import skills.", unauthorizedSchema),
+        403: jsonResponse("The caller lacks permission to create plugins, or did not sign in with a browser session.", forbiddenSchema),
+      },
+    }),
+    async (c: OrgContext) => {
+      try {
+        const context = actorContext(c)
+        await requirePluginArchCapability(context, "plugin.create")
+        await requirePluginArchCapability(context, "config_object.create")
+        const issued = issueSkillZipTicket(c, { method: "POST", path: SKILL_ZIP_UPLOAD_PATH })
+        return c.json({ ticket: issued.ticket, uploadUrl: issued.url, expiresAt: issued.expiresAt }, 201)
+      } catch (error) {
+        return routeErrorResponse(c, error)
+      }
+    })
+
+  withPluginArchOrgContext(app, "post", pluginArchRoutePaths.pluginSkillZip,
+    describeRoute({
+      "x-mcp": true,
+      tags: ["Plugins"],
+      summary: "Import a skill from a ZIP archive",
+      description: "Creates a private plugin holding one skill from a .zip in the layout Anthropic's Agent Skills use (and Claude exports): SKILL.md at the root, or in one folder named after the skill, with any supporting files beside it. Send multipart form data with the archive in `file` and an optional `pluginName` (the skill name by default). Files of any type; up to 40 MB per archive, 500 files, 10 MB per file and 30 MB of supporting files. The skill is available to its creator at once and is not shared.",
+      responses: {
+        201: jsonResponse("Plugin and skill created from the archive.", pluginMutationResponseSchema),
+        400: jsonResponse("The archive or the skill in it was invalid.", invalidRequestSchema),
+        401: jsonResponse("The caller must be signed in to import skills.", unauthorizedSchema),
+        403: jsonResponse("The caller lacks permission to create plugins.", forbiddenSchema),
+        413: jsonResponse("The archive is larger than 40 MB.", invalidRequestSchema),
+      },
+    }),
+    skillZipBodyLimit,
+    async (c: OrgContext) => {
+      try {
+        const context = actorContext(c)
+        await requirePluginArchCapability(context, "plugin.create")
+        await requirePluginArchCapability(context, "config_object.create")
+        const upload = await uploadedSkillZip(c)
+        return c.json({
+          ok: true,
+          item: await createPluginBundle({
+            context,
+            name: upload.pluginName ?? skillNameFromMarkdown(upload.skillMarkdown) ?? "Imported skill",
+            components: [{ type: "skill", value: { rawSourceText: upload.skillMarkdown, normalizedPayloadJson: { files: upload.files } } }],
+          }),
+        }, 201)
+      } catch (error) {
+        return routeErrorResponse(c, error)
+      }
+    })
+
+  withPluginArchOrgContext(app, "post", pluginArchRoutePaths.anthropicSkillsPreview,
+    refuseMachineSecrets(["apiKey"]),
+    jsonValidator(anthropicSkillsPreviewSchema),
+    describeRoute({
+      "x-mcp": false,
+      "x-mcp-reason": "requires_private_secret",
+      tags: ["Plugins"],
+      summary: "List a workspace's custom skills on Anthropic",
+      description: `Lists the custom Agent Skills in the Anthropic workspace of the API key a person enters, so they can choose which to bring to OpenWork. The key is used for this request only and is never stored; the agent and API keys cannot send it. Lists at most ${ANTHROPIC_SKILLS_MAX} skills.`,
+      responses: {
+        200: jsonResponse("The workspace's custom skills.", anthropicSkillsPreviewResponseSchema),
+        400: jsonResponse("The key was missing, not accepted, or sent by the agent.", invalidRequestSchema),
+        401: jsonResponse("The caller must be signed in.", unauthorizedSchema),
+        403: jsonResponse("The caller lacks permission to create plugins.", forbiddenSchema),
+        502: jsonResponse("Anthropic could not be reached or answered with an error.", invalidRequestSchema),
+      },
+    }),
+    async (c: OrgContext) => {
+      try {
+        const context = actorContext(c)
+        await requirePluginArchCapability(context, "plugin.create")
+        await requirePluginArchCapability(context, "config_object.create")
+        const body = validJson<z.infer<typeof anthropicSkillsPreviewSchema>>(c)
+        return c.json(await listAnthropicCustomSkills(body.apiKey))
+      } catch (error) {
+        return routeErrorResponse(c, anthropicFailure(error))
+      }
+    })
+
+  withPluginArchOrgContext(app, "post", pluginArchRoutePaths.anthropicSkillsImport,
+    refuseMachineSecrets(["apiKey"]),
+    jsonValidator(anthropicSkillsImportSchema),
+    describeRoute({
+      "x-mcp": false,
+      "x-mcp-reason": "requires_private_secret",
+      tags: ["Plugins"],
+      summary: "Import custom skills from Anthropic",
+      description: "Downloads each chosen custom skill's latest version from Anthropic with the API key a person enters, and creates one private plugin per skill holding it with all its files, like a ZIP import. The key is used for this request only and is never stored; the agent and API keys cannot send it. Each skill succeeds or fails on its own; the results say which and why.",
+      responses: {
+        200: jsonResponse("Each chosen skill's outcome.", anthropicSkillsImportResponseSchema),
+        400: jsonResponse("The request was invalid or the key was sent by the agent.", invalidRequestSchema),
+        401: jsonResponse("The caller must be signed in.", unauthorizedSchema),
+        403: jsonResponse("The caller lacks permission to create plugins.", forbiddenSchema),
+      },
+    }),
+    async (c: OrgContext) => {
+      try {
+        const context = actorContext(c)
+        await requirePluginArchCapability(context, "plugin.create")
+        await requirePluginArchCapability(context, "config_object.create")
+        const body = validJson<z.infer<typeof anthropicSkillsImportSchema>>(c)
+        const results: z.infer<typeof anthropicSkillsImportResponseSchema>["results"] = []
+        for (const skillId of [...new Set(body.skillIds)]) {
+          let name: string | null = null
+          try {
+            const downloaded = await downloadAnthropicSkill(body.apiKey, skillId)
+            name = downloaded.displayName
+            const skill = readSkillZip(downloaded.zip)
+            const plugin = await createPluginBundle({
+              context,
+              name: downloaded.displayName || skillNameFromMarkdown(skill.skillMarkdown) || "Imported skill",
+              components: [{ type: "skill", value: { rawSourceText: skill.skillMarkdown, normalizedPayloadJson: { files: skill.files } } }],
+            })
+            results.push({ skillId, name, ok: true, pluginId: plugin.id })
+          } catch (error) {
+            const failure = error instanceof SkillZipError
+              ? new PluginArchRouteFailure(400, "invalid_skill_zip", error.message)
+              : anthropicFailure(error)
+            if (!(failure instanceof PluginArchRouteFailure)) throw failure
+            results.push({ skillId, name, ok: false, error: failure.error, message: failure.message })
+          }
+        }
+        return c.json({ results })
+      } catch (error) {
+        return routeErrorResponse(c, anthropicFailure(error))
+      }
+    })
+
   withPluginArchOrgContext(app, "get", pluginArchRoutePaths.plugin,
     paramValidator(pluginParamsSchema),
     describeRoute({
+      "x-mcp": true,
       tags: ["Plugins"],
       summary: "Get plugin",
       description: "Returns one plugin detail when the caller can view it.",
@@ -848,6 +1210,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
     paramValidator(pluginParamsSchema),
     jsonValidator(pluginUpdateSchema),
     describeRoute({
+      "x-mcp": true,
       tags: ["Plugins"],
       summary: "Update plugin",
       description: "Updates plugin metadata.",
@@ -874,6 +1237,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
     withPluginArchOrgContext(app, "post", path,
       paramValidator(pluginParamsSchema),
       describeRoute({
+        "x-mcp": true,
         tags: ["Plugins"],
         summary: `${action} plugin`,
         description: `${action} a plugin without touching its historical memberships.`,
@@ -898,6 +1262,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
   withPluginArchOrgContext(app, "get", pluginArchRoutePaths.pluginConfigObjects,
     paramValidator(pluginParamsSchema),
     describeRoute({
+      "x-mcp": true,
       tags: ["Plugins"],
       summary: "List plugin config objects",
       description: "Lists plugin memberships and resolved config object projections.",
@@ -921,6 +1286,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
     paramValidator(pluginParamsSchema),
     jsonValidator(pluginMembershipWriteSchema),
     describeRoute({
+      "x-mcp": true,
       tags: ["Plugins"],
       summary: "Add plugin config object",
       description: "Adds a config object to a plugin. Workflows require manager access because this can expand their audience through Plugin and Marketplace grants.",
@@ -945,6 +1311,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
   withPluginArchOrgContext(app, "delete", pluginArchRoutePaths.pluginConfigObject,
     paramValidator(pluginParamsSchema.extend(configObjectParamsSchema.pick({ configObjectId: true }).shape)),
     describeRoute({
+      "x-mcp": true,
       tags: ["Plugins"],
       summary: "Remove plugin config object",
       description: "Removes one config object from a plugin. Workflows require manager access because this revokes inherited Plugin or Marketplace access.",
@@ -969,6 +1336,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
   withPluginArchOrgContext(app, "get", pluginArchRoutePaths.pluginResolved,
     paramValidator(pluginParamsSchema),
     describeRoute({
+      "x-mcp": true,
       tags: ["Plugins"],
       summary: "Get resolved plugin",
       description: "Lists active plugin memberships with the current config object projection for each item. Not recorded in organization audit logs: clients call it once per plugin on every load and sync, so it is excluded from audit capture as a high-volume read.",
@@ -997,6 +1365,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
   withPluginArchOrgContext(app, "get", pluginArchRoutePaths.resolvedPlugins,
     queryValidator(resolvedPluginsQuerySchema),
     describeRoute({
+      "x-mcp": true,
       tags: ["Plugins"],
       summary: "Get resolved plugins",
       description: "Returns GET /v1/plugins/:pluginId/resolved for up to 100 plugins in one request, so a client loading every plugin's contents makes one call instead of one per plugin. Each visible plugin's body is the one the single-plugin route returns; plugins the caller cannot view or that do not exist are listed under failures with that route's error. Not recorded in organization audit logs, like the single-plugin route.",
@@ -1015,6 +1384,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
     paramValidator(pluginParamsSchema),
     jsonValidator(pluginMcpRequirementConfigureSchema),
     describeRoute({
+      "x-mcp": true,
       tags: ["Plugins"],
       summary: "Configure plugin MCP requirement",
       description: "Admin-only privileged setup for one declared remote MCP server. The server name and URL are derived from the active plugin config object; the request never supplies a URL and does not start OAuth.",
@@ -1031,6 +1401,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
   withPluginArchOrgContext(app, "post", pluginArchRoutePaths.pluginGithubMcpImportPreview,
     jsonValidator(githubPluginMcpImportPreviewSchema),
     describeRoute({
+      "x-mcp": true,
       tags: ["GitHub"],
       summary: "Preview GitHub plugin marketplace import",
       description: "Reads a public GitHub plugin URL and returns skills and remote MCP servers that can be imported into an organization marketplace.",
@@ -1055,9 +1426,10 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
   withPluginArchOrgContext(app, "post", pluginArchRoutePaths.pluginGithubMcpImport,
     jsonValidator(githubPluginMcpImportSchema),
     describeRoute({
+      "x-mcp": true,
       tags: ["GitHub"],
       summary: "Create a plugin from GitHub",
-      description: "Creates one plugin from selected skills and remote MCP servers in a public GitHub plugin URL, applies the requested access grants, and optionally publishes it into an organization marketplace. Declared and known-server authentication requirements take precedence over the request-wide auth fallback.",
+      description: "Creates one plugin from selected skills and remote MCP servers in a public GitHub plugin URL, applies the requested access grants (private to the creator when access is omitted), and optionally publishes it into an organization marketplace. Declared and known-server authentication requirements take precedence over the request-wide auth fallback.",
       responses: {
         200: jsonResponse("GitHub plugin MCPs imported successfully.", githubPluginMcpImportResponseSchema),
         400: jsonResponse("The GitHub plugin MCP import request was invalid.", invalidRequestSchema),
@@ -1092,6 +1464,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
   withPluginArchOrgContext(app, "get", pluginArchRoutePaths.pluginAccess,
     paramValidator(pluginParamsSchema),
     describeRoute({
+      "x-mcp": true,
       tags: ["Plugins"],
       summary: "List plugin access grants",
       description: "Lists direct, team, and org-wide grants for a plugin.",
@@ -1114,6 +1487,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
 
   withPluginArchOrgContext(app, "get", pluginArchRoutePaths.mePluginAccess,
     describeRoute({
+      "x-mcp": true,
       tags: ["Plugins"],
       summary: "List my effective plugin access",
       description: "Lists active plugins in the caller's organization library and every access edge that applies to the caller.",
@@ -1132,6 +1506,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
 
   withPluginArchOrgContext(app, "get", pluginArchRoutePaths.meLibrary,
     describeRoute({
+      "x-mcp": true,
       tags: ["Plugins"],
       summary: "List my library",
       description: "Lists the Workflows, Remote MCP Apps, plugins, and connections the caller can use, with every applicable access edge. Workflows and Remote MCP Apps remain config objects contained by their parent OpenWork Connect Plugin.",
@@ -1163,6 +1538,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
   withPluginArchOrgContext(app, "get", pluginArchRoutePaths.teamPluginAccess,
     paramValidator(teamParamsSchema),
     describeRoute({
+      "x-mcp": true,
       tags: ["Plugins"],
       summary: "List effective team plugin access",
       description: "Lists plugins available to a team through direct grants, marketplace grants, and organization-wide grants.",
@@ -1190,6 +1566,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
     paramValidator(pluginParamsSchema),
     jsonValidator(resourceAccessGrantWriteSchema),
     describeRoute({
+      "x-mcp": true,
       tags: ["Plugins"],
       summary: "Grant plugin access",
       description: "Creates or reactivates one access grant for a plugin.",
@@ -1213,6 +1590,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
   withPluginArchOrgContext(app, "delete", pluginArchRoutePaths.pluginAccessGrant,
     paramValidator(pluginAccessGrantParamsSchema),
     describeRoute({
+      "x-mcp": true,
       tags: ["Plugins"],
       summary: "Revoke plugin access",
       description: "Soft-revokes one plugin access grant.",
@@ -1236,7 +1614,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
 
   withPluginArchOrgContext(app, "get", "/v1/marketplaces/by-key/:externalKey",
     paramValidator(externalKeyParamsSchema),
-    describeRoute({ tags: ["Marketplaces"], summary: "Read marketplace by stable key",
+    describeRoute({ "x-mcp": true, tags: ["Marketplaces"], summary: "Read marketplace by stable key",
       description: "Reads the marketplace identified by the stable externalKey assigned through declarative provisioning.",
       responses: { 200: jsonResponse("Marketplace configuration.", marketplaceDetailResponseSchema), 404: jsonResponse("Resource not found.", notFoundSchema) } }),
     async (c: OrgContext) => {
@@ -1255,6 +1633,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
     paramValidator(externalKeyParamsSchema),
     jsonValidator(marketplaceCreateSchema),
     describeRoute({
+      "x-mcp": true,
       tags: ["Marketplaces"],
       summary: "Apply marketplace by stable key",
       description: "Creates or replaces marketplace metadata. Omitted description and logo are cleared. Memberships and access grants are managed separately. Archived marketplaces must be explicitly restored before applying.",
@@ -1291,7 +1670,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
 
   withPluginArchOrgContext(app, "delete", "/v1/marketplaces/by-key/:externalKey",
     paramValidator(externalKeyParamsSchema),
-    describeRoute({ tags: ["Marketplaces"], summary: "Delete marketplace by stable key",
+    describeRoute({ "x-mcp": true, tags: ["Marketplaces"], summary: "Delete marketplace by stable key",
       description: "Deletes the marketplace identified by its stable externalKey. Idempotent: deleting a key that does not exist is reported as already removed.",
       responses: { 200: jsonResponse("Idempotent deletion result.", declarativeDeleteSchema) } }),
     async (c: OrgContext) => {
@@ -1312,6 +1691,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
   withPluginArchOrgContext(app, "get", pluginArchRoutePaths.marketplaces,
     queryValidator(marketplaceListQuerySchema),
     describeRoute({
+      "x-mcp": true,
       tags: ["Marketplaces"],
       summary: "List marketplaces",
       description: "Lists marketplaces visible to the current organization member.",
@@ -1329,6 +1709,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
   withPluginArchOrgContext(app, "post", pluginArchRoutePaths.marketplaces,
     jsonValidator(marketplaceCreateSchema),
     describeRoute({
+      "x-mcp": true,
       tags: ["Marketplaces"],
       summary: "Create marketplace",
       description: "Creates a new private marketplace and grants the creator manager access.",
@@ -1353,6 +1734,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
   withPluginArchOrgContext(app, "get", pluginArchRoutePaths.marketplace,
     paramValidator(marketplaceParamsSchema),
     describeRoute({
+      "x-mcp": true,
       tags: ["Marketplaces"],
       summary: "Get marketplace",
       description: "Returns one marketplace detail when the caller can view it.",
@@ -1376,6 +1758,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
     paramValidator(marketplaceParamsSchema),
     jsonValidator(marketplaceUpdateSchema),
     describeRoute({
+      "x-mcp": true,
       tags: ["Marketplaces"],
       summary: "Update marketplace",
       description: "Updates marketplace metadata.",
@@ -1405,6 +1788,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
     withPluginArchOrgContext(app, "post", path,
       paramValidator(marketplaceParamsSchema),
       describeRoute({
+        "x-mcp": true,
         tags: ["Marketplaces"],
         summary: `${action} marketplace`,
         description: action === "delete"
@@ -1434,6 +1818,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
   withPluginArchOrgContext(app, "get", pluginArchRoutePaths.marketplacePlugins,
     paramValidator(marketplaceParamsSchema),
     describeRoute({
+      "x-mcp": true,
       tags: ["Marketplaces"],
       summary: "List marketplace plugins",
       description: "Lists marketplace memberships and resolved plugin projections.",
@@ -1456,6 +1841,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
   withPluginArchOrgContext(app, "get", pluginArchRoutePaths.marketplaceResolved,
     paramValidator(marketplaceParamsSchema),
     describeRoute({
+      "x-mcp": true,
       tags: ["Marketplaces"],
       summary: "Get resolved marketplace plugin readiness",
       description: "Returns marketplace detail with plugins, derived source info, and each plugin's cloud readiness or required setup state.",
@@ -1479,6 +1865,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
     paramValidator(marketplaceParamsSchema),
     jsonValidator(marketplacePluginWriteSchema),
     describeRoute({
+      "x-mcp": true,
       tags: ["Marketplaces"],
       summary: "Add marketplace plugin",
       description: "Adds a plugin to a marketplace.",
@@ -1503,6 +1890,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
   withPluginArchOrgContext(app, "delete", pluginArchRoutePaths.marketplacePlugin,
     paramValidator(marketplacePluginParamsSchema),
     describeRoute({
+      "x-mcp": true,
       tags: ["Marketplaces"],
       summary: "Remove marketplace plugin",
       description: "Removes one plugin from a marketplace.",
@@ -1527,6 +1915,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
   withPluginArchOrgContext(app, "get", pluginArchRoutePaths.marketplaceAccess,
     paramValidator(marketplaceParamsSchema),
     describeRoute({
+      "x-mcp": true,
       tags: ["Marketplaces"],
       summary: "List marketplace access grants",
       description: "Lists direct, team, and org-wide grants for a marketplace.",
@@ -1551,6 +1940,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
     paramValidator(marketplaceParamsSchema),
     jsonValidator(resourceAccessGrantWriteSchema),
     describeRoute({
+      "x-mcp": true,
       tags: ["Marketplaces"],
       summary: "Grant marketplace access",
       description: "Creates or reactivates one access grant for a marketplace.",
@@ -1574,6 +1964,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
   withPluginArchOrgContext(app, "delete", pluginArchRoutePaths.marketplaceAccessGrant,
     paramValidator(marketplaceAccessGrantParamsSchema),
     describeRoute({
+      "x-mcp": true,
       tags: ["Marketplaces"],
       summary: "Revoke marketplace access",
       description: "Soft-revokes one marketplace access grant.",
@@ -1598,6 +1989,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
   withPluginArchOrgContext(app, "get", pluginArchRoutePaths.connectorAccounts,
     queryValidator(connectorAccountListQuerySchema),
     describeRoute({
+      "x-mcp": true,
       tags: ["Connectors"],
       summary: "List connector accounts",
       description: "Lists connector accounts for the organization.",
@@ -1615,6 +2007,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
   withPluginArchOrgContext(app, "post", pluginArchRoutePaths.connectorAccounts,
     jsonValidator(connectorAccountCreateSchema),
     describeRoute({
+      "x-mcp": true,
       tags: ["Connectors"],
       summary: "Create connector account",
       description: "Creates a connector account such as a GitHub App installation binding.",
@@ -1639,6 +2032,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
   withPluginArchOrgContext(app, "get", pluginArchRoutePaths.connectorAccount,
     paramValidator(connectorAccountParamsSchema),
     describeRoute({
+      "x-mcp": true,
       tags: ["Connectors"],
       summary: "Get connector account",
       description: "Returns one connector account detail.",
@@ -1661,6 +2055,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
     paramValidator(connectorAccountParamsSchema),
     jsonValidator(connectorAccountDisconnectSchema),
     describeRoute({
+      "x-mcp": true,
       tags: ["Connectors"],
       summary: "Disconnect connector account",
       description: "Disconnects a connector account and cleans up all associated connector-managed records.",
@@ -1687,6 +2082,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
   withPluginArchOrgContext(app, "get", pluginArchRoutePaths.connectorInstances,
     queryValidator(connectorInstanceListQuerySchema),
     describeRoute({
+      "x-mcp": true,
       tags: ["Connectors"],
       summary: "List connector instances",
       description: "Lists connector instances visible to the current member.",
@@ -1704,6 +2100,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
   withPluginArchOrgContext(app, "post", pluginArchRoutePaths.connectorInstances,
     jsonValidator(connectorInstanceCreateSchema),
     describeRoute({
+      "x-mcp": true,
       tags: ["Connectors"],
       summary: "Create connector instance",
       description: "Creates a new connector instance.",
@@ -1729,6 +2126,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
   withPluginArchOrgContext(app, "get", pluginArchRoutePaths.connectorInstance,
     paramValidator(connectorInstanceParamsSchema),
     describeRoute({
+      "x-mcp": true,
       tags: ["Connectors"],
       summary: "Get connector instance",
       description: "Returns one connector instance detail.",
@@ -1751,6 +2149,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
     paramValidator(connectorInstanceParamsSchema),
     jsonValidator(connectorInstanceUpdateSchema),
     describeRoute({
+      "x-mcp": true,
       tags: ["Connectors"],
       summary: "Update connector instance",
       description: "Updates one connector instance.",
@@ -1776,6 +2175,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
     withPluginArchOrgContext(app, "post", path,
       paramValidator(connectorInstanceParamsSchema),
       describeRoute({
+        "x-mcp": true,
         tags: ["Connectors"],
         summary: `${action} connector instance`,
         description: `${action} a connector instance.`,
@@ -1800,6 +2200,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
   withPluginArchOrgContext(app, "get", pluginArchRoutePaths.connectorInstanceConfiguration,
     paramValidator(connectorInstanceParamsSchema),
     describeRoute({
+      "x-mcp": true,
       tags: ["Connectors"],
       summary: "Get connector instance configuration",
       description: "Returns the currently configured plugins and import stats for a connector instance.",
@@ -1821,6 +2222,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
   withPluginArchOrgContext(app, "post", pluginArchRoutePaths.connectorInstanceRemove,
     paramValidator(connectorInstanceParamsSchema),
     describeRoute({
+      "x-mcp": true,
       tags: ["Connectors"],
       summary: "Remove connector instance",
       description: "Removes a connector instance and deletes the plugins, mappings, config objects, and bindings associated with it.",
@@ -1845,6 +2247,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
     paramValidator(connectorInstanceParamsSchema),
     jsonValidator(connectorInstanceAutoImportSchema),
     describeRoute({
+      "x-mcp": true,
       tags: ["Connectors"],
       summary: "Set connector instance auto-import",
       description: "Enables or disables auto-import of new plugins on future push webhooks for a connector instance.",
@@ -1870,6 +2273,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
   withPluginArchOrgContext(app, "post", pluginArchRoutePaths.connectorInstanceSyncNow,
     paramValidator(connectorInstanceParamsSchema),
     describeRoute({
+      "x-mcp": true,
       tags: ["Connectors"],
       summary: "Sync connector instance now",
       description: "Queues sync work for each connector target without sync work already queued or running.",
@@ -1899,6 +2303,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
   withPluginArchOrgContext(app, "get", pluginArchRoutePaths.connectorInstanceDiscovery,
     paramValidator(connectorInstanceParamsSchema),
     describeRoute({
+      "x-mcp": true,
       tags: ["GitHub"],
       summary: "Get GitHub connector discovery",
       description: "Analyzes a GitHub connector target and returns discovered plugin candidates.",
@@ -1921,6 +2326,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
     paramValidator(connectorInstanceParamsSchema),
     queryValidator(githubDiscoveryTreeQuerySchema),
     describeRoute({
+      "x-mcp": true,
       tags: ["GitHub"],
       summary: "List GitHub discovery tree entries",
       description: "Pages through the normalized GitHub repository tree used during discovery.",
@@ -1945,6 +2351,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
     paramValidator(connectorInstanceParamsSchema),
     jsonValidator(githubDiscoveryApplySchema),
     describeRoute({
+      "x-mcp": true,
       tags: ["GitHub"],
       summary: "Apply GitHub discovery selection",
       description: "Creates OpenWork plugins and connector mappings from selected discovery candidates.",
@@ -1973,6 +2380,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
   withPluginArchOrgContext(app, "get", pluginArchRoutePaths.connectorInstanceAccess,
     paramValidator(connectorInstanceParamsSchema),
     describeRoute({
+      "x-mcp": true,
       tags: ["Connectors"],
       summary: "List connector instance access grants",
       description: "Lists direct, team, and org-wide grants for a connector instance.",
@@ -1997,6 +2405,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
     paramValidator(connectorInstanceParamsSchema),
     jsonValidator(resourceAccessGrantWriteSchema),
     describeRoute({
+      "x-mcp": true,
       tags: ["Connectors"],
       summary: "Grant connector instance access",
       description: "Creates or reactivates one access grant for a connector instance.",
@@ -2020,6 +2429,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
   withPluginArchOrgContext(app, "delete", pluginArchRoutePaths.connectorInstanceAccessGrant,
     paramValidator(connectorInstanceAccessGrantParamsSchema),
     describeRoute({
+      "x-mcp": true,
       tags: ["Connectors"],
       summary: "Revoke connector instance access",
       description: "Soft-revokes one connector instance access grant.",
@@ -2045,6 +2455,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
     paramValidator(connectorInstanceParamsSchema),
     queryValidator(connectorTargetListQuerySchema),
     describeRoute({
+      "x-mcp": true,
       tags: ["Connectors"],
       summary: "List connector targets",
       description: "Lists connector targets for one connector instance.",
@@ -2069,6 +2480,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
     paramValidator(connectorInstanceParamsSchema),
     jsonValidator(connectorTargetCreateSchema),
     describeRoute({
+      "x-mcp": true,
       tags: ["Connectors"],
       summary: "Create connector target",
       description: "Creates a connector target under a connector instance.",
@@ -2093,6 +2505,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
   withPluginArchOrgContext(app, "get", pluginArchRoutePaths.connectorTarget,
     paramValidator(connectorTargetParamsSchema),
     describeRoute({
+      "x-mcp": true,
       tags: ["Connectors"],
       summary: "Get connector target",
       description: "Returns one connector target detail.",
@@ -2115,6 +2528,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
     paramValidator(connectorTargetParamsSchema),
     jsonValidator(connectorTargetUpdateSchema),
     describeRoute({
+      "x-mcp": true,
       tags: ["Connectors"],
       summary: "Update connector target",
       description: "Updates one connector target.",
@@ -2139,6 +2553,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
   withPluginArchOrgContext(app, "post", pluginArchRoutePaths.connectorTargetResync,
     paramValidator(connectorTargetParamsSchema),
     describeRoute({
+      "x-mcp": true,
       tags: ["Connectors"],
       summary: "Resync connector target",
       description: "Queues a manual resync for a connector target.",
@@ -2163,6 +2578,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
     paramValidator(connectorTargetParamsSchema),
     queryValidator(connectorMappingListQuerySchema),
     describeRoute({
+      "x-mcp": true,
       tags: ["Connectors"],
       summary: "List connector mappings",
       description: "Lists mappings under a connector target.",
@@ -2187,6 +2603,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
     paramValidator(connectorTargetParamsSchema),
     jsonValidator(connectorMappingCreateSchema),
     describeRoute({
+      "x-mcp": true,
       tags: ["Connectors"],
       summary: "Create connector mapping",
       description: "Creates a connector mapping.",
@@ -2212,6 +2629,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
     paramValidator(connectorMappingParamsSchema),
     jsonValidator(connectorMappingUpdateSchema),
     describeRoute({
+      "x-mcp": true,
       tags: ["Connectors"],
       summary: "Update connector mapping",
       description: "Updates one connector mapping.",
@@ -2236,6 +2654,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
   withPluginArchOrgContext(app, "delete", pluginArchRoutePaths.connectorMapping,
     paramValidator(connectorMappingParamsSchema),
     describeRoute({
+      "x-mcp": true,
       tags: ["Connectors"],
       summary: "Delete connector mapping",
       description: "Deletes one connector mapping.",
@@ -2259,6 +2678,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
   withPluginArchOrgContext(app, "get", pluginArchRoutePaths.connectorSyncEvents,
     queryValidator(connectorSyncEventListQuerySchema),
     describeRoute({
+      "x-mcp": true,
       tags: ["Connectors"],
       summary: "List connector sync events",
       description: "Lists connector sync events visible to the current member.",
@@ -2276,6 +2696,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
   withPluginArchOrgContext(app, "get", pluginArchRoutePaths.connectorSyncEvent,
     paramValidator(connectorSyncEventParamsSchema),
     describeRoute({
+      "x-mcp": true,
       tags: ["Connectors"],
       summary: "Get connector sync event",
       description: "Returns one connector sync event detail.",
@@ -2297,6 +2718,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
   withPluginArchOrgContext(app, "post", pluginArchRoutePaths.connectorSyncEventRetry,
     paramValidator(connectorSyncEventParamsSchema),
     describeRoute({
+      "x-mcp": true,
       tags: ["Connectors"],
       summary: "Retry connector sync event",
       description: "Re-queues one connector sync event.",
@@ -2320,6 +2742,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
   withPluginArchOrgContext(app, "post", pluginArchRoutePaths.githubAccounts,
     jsonValidator(githubConnectorAccountCreateSchema),
     describeRoute({
+      "x-mcp": true,
       tags: ["GitHub"],
       summary: "Create GitHub connector account",
       description: "Persists one GitHub App installation as a connector account.",
@@ -2335,7 +2758,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
         const context = actorContext(c)
         await requirePluginArchCapability(context, "connector_account.create")
         const body = validJson<any>(c)
-        return c.json({ ok: true, item: await createGithubConnectorAccount({ accountLogin: body.accountLogin, accountType: body.accountType, context, displayName: body.displayName, installationId: body.installationId }) }, 201)
+        return c.json({ ok: true, item: await createGithubConnectorAccount({ context, installationId: body.installationId }) }, 201)
       } catch (error) {
         return routeErrorResponse(c, error)
       }
@@ -2344,6 +2767,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
   withPluginArchOrgContext(app, "post", pluginArchRoutePaths.githubSetup,
     jsonValidator(githubConnectorSetupSchema),
     describeRoute({
+      "x-mcp": true,
       tags: ["GitHub"],
       summary: "Setup GitHub connector",
       description: "Creates a GitHub connector account, instance, target, and initial mappings in one flow.",
@@ -2369,6 +2793,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
     paramValidator(connectorAccountRepositoryParamsSchema),
     queryValidator(githubRepositoryListQuerySchema),
     describeRoute({
+      "x-mcp": true,
       tags: ["GitHub"],
       summary: "List GitHub repositories",
       description: "Lists repositories visible to one GitHub connector account.",
@@ -2392,6 +2817,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
   withPluginArchOrgContext(app, "post", pluginArchRoutePaths.githubValidateTarget,
     jsonValidator(githubValidateTargetSchema),
     describeRoute({
+      "x-mcp": true,
       tags: ["GitHub"],
       summary: "Validate GitHub target",
       description: "Validates one repository-branch target before persisting it.",
@@ -2399,10 +2825,17 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
         200: jsonResponse("GitHub target validated successfully.", githubValidateTargetResponseSchema),
         400: jsonResponse("The GitHub target validation request was invalid.", invalidRequestSchema),
         401: jsonResponse("The caller must be signed in to validate GitHub targets.", unauthorizedSchema),
+        403: jsonResponse("The caller or installation is not authorized for this organization.", forbiddenSchema),
       },
     }),
     async (c: OrgContext) => {
-      const body = validJson<any>(c)
-      return c.json({ ok: true, item: await validateGithubTarget({ branch: body.branch, installationId: body.installationId, ref: body.ref, repositoryFullName: body.repositoryFullName, repositoryId: body.repositoryId }) })
+      try {
+        const context = actorContext(c)
+        await requirePluginArchCapability(context, "connector_instance.create")
+        const body = validJson<z.infer<typeof githubValidateTargetSchema>>(c)
+        return c.json({ ok: true, item: await validateGithubTarget({ ...body, organizationId: context.organizationContext.organization.id }) })
+      } catch (error) {
+        return routeErrorResponse(c, error)
+      }
     })
 }

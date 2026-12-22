@@ -12,12 +12,6 @@ import type {
 } from "../../../../app/lib/den";
 import type { CloudImportedProvider } from "../../../../app/cloud/import-state";
 
-/**
- * Pure helpers that build and reconcile the cloud-managed ("lpr_*") provider
- * block inside a workspace `opencode.jsonc`. Extracted from the provider-auth
- * store so the diff/update behaviour can be unit tested directly (#2346).
- */
-
 const getStringList = (value: unknown): string[] =>
   Array.isArray(value)
     ? value.filter(
@@ -43,13 +37,6 @@ const removeCloudProviderComment = (raw: string, providerId: string) =>
 
 export const getCloudProviderEnv = readProviderEnvNames;
 
-/**
- * Split a connect payload's credential into the opencode auth.json entry and
- * the env vars to upsert. Multi-env providers (`apiKeys`) set every value as
- * an env var, then choose the auth entry by credential-shaped env name rather
- * than by position: Azure declares its resource name before its API key.
- * Legacy single-credential payloads (`apiKey`) keep today's auth-only behaviour.
- */
 export const resolveCloudProviderCredentials = (
   provider: Pick<
     DenOrgLlmProviderConnection,
@@ -81,45 +68,28 @@ export const getCloudManagedProviderId = (
   provider: Pick<DenOrgLlmProvider, "id" | "providerId" | "source">,
 ) => (provider.source === "openwork" ? "openwork" : provider.id.trim());
 
-/**
- * A provider key in `opencode.jsonc` that is owned by the cloud-import system:
- * `lpr_*` keys (org-managed providers), `ipr_*` keys (providers routed through
- * the OpenWork inference gateway), the `openwork` hosted provider and the
- * organization's Smart Routers (`openwork-auto`).
- * These keys are never hand-authored, so re-importing over an existing block
- * with one of these ids is a safe reconcile (recovers a lost import baseline)
- * rather than a clobber of a user's manual provider (#2346).
- */
 export const isCloudManagedProviderKey = (providerId: string) =>
   /^(lpr|ipr)_/i.test(providerId) || providerId.trim() === "openwork" || providerId.trim() === AUTO_ROUTER_PROVIDER_ID;
 
 export const OPENWORK_GATEWAY_PROVIDER_SOURCE = "openwork_gateway";
-/** Badge copy for providers routed through the OpenWork inference gateway. */
 export const OPENWORK_GATEWAY_BADGE_LABEL = "via OpenWork Gateway";
 
-/**
- * Runtime provider ids whose sync status reports the OpenWork inference
- * gateway as source — the UI badges these "via OpenWork Gateway".
- */
-/**
- * A gateway provider the server sync skipped because this member has not yet
- * authorized their own account (`member_auth_required`). Rendered as a
- * "Connect" row in Settings > AI providers and the model picker.
- */
 export type GatewayConnectProvider = {
   cloudProviderId: string;
   credentialSetId?: string;
   models?: GatewayUsableModel[];
   providerId: string;
+  sourceProviderId?: string;
   name: string;
-  /** Legacy metadata only; never opened or sent to an authenticated endpoint. */
   authUrl: string | null;
 };
 
-export const gatewayConnectProviderKey = (provider: { cloudProviderId: string; credentialSetId?: string }) =>
+export type GatewayConnectTarget = Pick<GatewayConnectProvider, "cloudProviderId" | "credentialSetId">;
+
+export const gatewayConnectProviderKey = (provider: GatewayConnectTarget) =>
   provider.credentialSetId ? `${provider.cloudProviderId}:${provider.credentialSetId}` : provider.cloudProviderId;
 
-export function isGatewaySetConnected(provider: GatewayConnectProvider, imported: Record<string, CloudImportedProvider>) {
+export function isGatewaySetConnected(provider: GatewayConnectTarget, imported: Record<string, CloudImportedProvider>) {
   const ready = imported[provider.cloudProviderId];
   if (!ready) return false;
   if (!provider.credentialSetId) return true;
@@ -129,13 +99,11 @@ export function isGatewaySetConnected(provider: GatewayConnectProvider, imported
 
 export const GATEWAY_MEMBER_AUTH_REQUIRED_REASON = "member_auth_required";
 
-/** Copy shown under a gateway provider that still needs the member's sign-in. */
 export const gatewayConnectCopy = (name: string) => `Sign in to ${name} to use it`;
 
-/** Skipped sync entries that need the member's own sign-in, in server order. */
 export const resolveGatewayConnectProviders = (
   skippedProviders:
-    | Record<string, { cloudProviderId: string; credentialSetId?: string; models?: GatewayUsableModel[]; providerId: string; name: string; reason: string; authUrl?: string | null }>
+    | Record<string, { cloudProviderId: string; credentialSetId?: string; models?: GatewayUsableModel[]; providerId: string; sourceProviderId?: string; name: string; reason: string; authUrl?: string | null }>
     | undefined
     | null,
 ): GatewayConnectProvider[] =>
@@ -146,11 +114,11 @@ export const resolveGatewayConnectProviders = (
       credentialSetId: provider.credentialSetId,
       ...(provider.models === undefined ? {} : { models: provider.models }),
       providerId: provider.providerId,
+      ...(provider.sourceProviderId ? { sourceProviderId: provider.sourceProviderId } : {}),
       name: provider.name,
       authUrl: provider.authUrl ?? null,
     }));
 
-/** The fields of a Den Gateway provider the live-sync helpers below read. */
 export type LiveGatewayProvider = {
   id: string;
   providerId: string;
@@ -161,28 +129,31 @@ export type LiveGatewayProvider = {
   authorizationRequests: { credentialSetId: string; name: string; authUrl: string; models?: GatewayUsableModel[] }[];
 };
 
-/**
- * Sign-in rows for live provider sync, built from Den's Gateway list the same
- * way the server sync derives its `member_auth_required` skips.
- */
 export const resolveLiveGatewayConnectProviders = (providers: readonly LiveGatewayProvider[]): GatewayConnectProvider[] =>
   providers.flatMap((provider) => {
-    const requests = provider.authorizationRequests.map((request) => ({
+    const sourceProviderId = provider.providerId.trim();
+    const connectProvider = {
       cloudProviderId: provider.id,
+      providerId: provider.id,
+      ...(sourceProviderId ? { sourceProviderId } : {}),
+      authUrl: null,
+    };
+    const requests = provider.authorizationRequests.map((request) => ({
+      ...connectProvider,
       credentialSetId: request.credentialSetId,
       ...(request.models === undefined ? {} : { models: request.models }),
-      providerId: provider.id,
       name: `${provider.name} / ${request.name}`,
-      authUrl: null,
     }));
     if (requests.length > 0 || provider.models.length > 0 || provider.credentialStatus !== GATEWAY_MEMBER_AUTH_REQUIRED_REASON) return requests;
-    return [{ cloudProviderId: provider.id, providerId: provider.id, name: provider.name, authUrl: null }];
+    return [{ ...connectProvider, name: provider.name }];
   });
 
-/**
- * Ready Gateway providers in the shape Settings lists synced providers, for
- * live provider sync where the engine (not the server sync) delivers them.
- */
+export const resolveLiveGatewayReadyProviders = (
+  providers: readonly LiveGatewayProvider[] | null,
+  listedCloudProviderIds: readonly string[] = [],
+): LiveGatewayProvider[] =>
+  (providers ?? []).filter((provider) => provider.models.length > 0 && !listedCloudProviderIds.includes(provider.id));
+
 export const resolveLiveGatewayImportedProviders = (providers: readonly LiveGatewayProvider[]): Record<string, CloudImportedProvider> =>
   Object.fromEntries(providers.filter((provider) => provider.models.length > 0).map((provider) => [provider.id, {
     cloudProviderId: provider.id,
@@ -195,8 +166,7 @@ export const resolveLiveGatewayImportedProviders = (providers: readonly LiveGate
     importedAt: null,
   } satisfies CloudImportedProvider]));
 
-/** Whether Den no longer asks this member to sign in to the row's provider or credential set. */
-export function isLiveGatewaySetConnected(provider: GatewayConnectProvider, providers: readonly LiveGatewayProvider[]) {
+export function isLiveGatewaySetConnected(provider: GatewayConnectTarget, providers: readonly LiveGatewayProvider[]) {
   const live = providers.find((entry) => entry.id === provider.cloudProviderId);
   if (!live) return false;
   if (provider.credentialSetId) {
@@ -205,6 +175,26 @@ export function isLiveGatewaySetConnected(provider: GatewayConnectProvider, prov
       && live.models.some((model) => model.id.split("_")[2] === suffix);
   }
   return live.models.length > 0;
+}
+
+export function resolvePendingGatewaySignIns(input: {
+  signedIn: boolean;
+  liveGatewayProviders: readonly LiveGatewayProvider[] | null;
+  skippedProviders: Parameters<typeof resolveGatewayConnectProviders>[0];
+}): GatewayConnectProvider[] {
+  if (!input.signedIn) return [];
+  return input.liveGatewayProviders !== null
+    ? resolveLiveGatewayConnectProviders(input.liveGatewayProviders)
+    : resolveGatewayConnectProviders(input.skippedProviders);
+}
+
+export function isPendingGatewaySignInConnected(
+  provider: GatewayConnectTarget,
+  snapshot: { liveGatewayProviders: readonly LiveGatewayProvider[] | null; importedCloudProviders: Record<string, CloudImportedProvider> },
+) {
+  return snapshot.liveGatewayProviders === null
+    ? isGatewaySetConnected(provider, snapshot.importedCloudProviders)
+    : isLiveGatewaySetConnected(provider, snapshot.liveGatewayProviders);
 }
 
 export function pendingGatewayModelOptions(providers: readonly GatewayConnectProvider[]): ModelOption[] {
@@ -221,7 +211,7 @@ export function pendingGatewayModelOptions(providers: readonly GatewayConnectPro
 }
 
 export function isGatewayModelReady(
-  provider: GatewayConnectProvider,
+  provider: GatewayConnectTarget,
   model: ModelRef,
   snapshot: { importedCloudProviders: Record<string, CloudImportedProvider>; cloudProviderServerSync: { reloadPending: boolean; skippedProviders: Record<string, { cloudProviderId: string; credentialSetId?: string }> } | null; gatewayUsageProviderScope?: number | null },
 ) {
@@ -234,37 +224,65 @@ export function isGatewayModelReady(
 
 export const GATEWAY_CONNECT_POLL_INTERVAL_MS = 10_000;
 export const GATEWAY_CONNECT_POLL_ATTEMPTS = 60;
+export const GATEWAY_CONNECT_SETTLE_INTERVAL_MS = 1_000;
+export const GATEWAY_CONNECT_SETTLE_ATTEMPTS = 30;
+export function subscribeWindowRefocus(wake: () => void): () => void {
+  if (typeof window === "undefined" || typeof document === "undefined") return () => {};
+  const onVisibility = () => { if (document.visibilityState === "visible") wake(); };
+  window.addEventListener("focus", wake);
+  document.addEventListener("visibilitychange", onVisibility);
+  return () => {
+    window.removeEventListener("focus", wake);
+    document.removeEventListener("visibilitychange", onVisibility);
+  };
+}
+
 export const GATEWAY_CONNECT_TIMEOUT_MESSAGE = "Sign-in has not been confirmed. Check the browser, then refresh AI Providers. If consent expired or was canceled, retry sign-in.";
 
 export async function connectGatewayProvider(input: {
-  provider: GatewayConnectProvider;
+  provider: GatewayConnectTarget;
   startOAuth: (providerId: string, credentialSetId?: string, signal?: AbortSignal) => Promise<{ authorizationUrl: string }>;
   signal: AbortSignal;
   openUrl: (url: string) => void | Promise<void>;
   resync: () => Promise<unknown>;
-  /** Whether the provider is now present in the materialized provider map. */
   isConnected: () => boolean;
+  isSignedIn?: () => boolean;
+  settle?: () => Promise<unknown>;
   wait?: (ms: number) => Promise<void>;
+  subscribeWake?: (wake: () => void) => () => void;
   pollIntervalMs?: number;
   attempts?: number;
+  settleIntervalMs?: number;
+  settleAttempts?: number;
 }): Promise<boolean> {
   if (input.signal.aborted) return false;
   const { authorizationUrl } = await input.startOAuth(input.provider.cloudProviderId, input.provider.credentialSetId, input.signal);
   if (input.signal.aborted) return false;
   await input.openUrl(authorizationUrl);
   if (input.signal.aborted) return false;
+  const subscribeWake = input.subscribeWake ?? subscribeWindowRefocus;
   const wait = input.wait ?? ((ms: number) => new Promise<void>((resolve) => {
+    let done = false;
+    let unsubscribe = () => {};
     const finish = () => {
+      if (done) return;
+      done = true;
       clearTimeout(timer);
+      unsubscribe();
       input.signal.removeEventListener("abort", finish);
       resolve();
     };
     const timer = setTimeout(finish, ms);
+    unsubscribe = subscribeWake(finish);
+    if (done) unsubscribe();
     input.signal.addEventListener("abort", finish, { once: true });
     if (input.signal.aborted) finish();
   }));
   const attempts = input.attempts ?? GATEWAY_CONNECT_POLL_ATTEMPTS;
   const interval = input.pollIntervalMs ?? GATEWAY_CONNECT_POLL_INTERVAL_MS;
+  const settleInterval = input.settleIntervalMs ?? GATEWAY_CONNECT_SETTLE_INTERVAL_MS;
+  const settleAttempts = input.settleAttempts ?? GATEWAY_CONNECT_SETTLE_ATTEMPTS;
+  let settled = false;
   for (let attempt = 0; attempt < attempts; attempt += 1) {
     if (input.signal.aborted) return false;
     await wait(interval);
@@ -276,6 +294,19 @@ export async function connectGatewayProvider(input: {
     }
     if (input.signal.aborted) return false;
     if (input.isConnected()) return true;
+    if (settled || !input.settle || !input.isSignedIn?.()) continue;
+    settled = true;
+    for (let check = 0; check < settleAttempts; check += 1) {
+      await wait(settleInterval);
+      if (input.signal.aborted) return false;
+      try {
+        await input.settle();
+      } catch {
+        continue;
+      }
+      if (input.signal.aborted) return false;
+      if (input.isConnected()) return true;
+    }
   }
   return false;
 }
@@ -290,7 +321,6 @@ export const resolveGatewayProviderIds = (
   );
 
 
-/** OpenCode provider id → the organization's Gateway provider id, for per-provider usage limits. */
 export const resolveGatewayCloudProviderIds = (
   importedCloudProviders: Record<string, Pick<CloudImportedProvider, "providerId" | "source" | "cloudProviderId">> | undefined,
 ): Map<string, string> =>
@@ -322,8 +352,6 @@ export const isCloudProviderOutOfSync = (
   (importedProvider.updatedAt ?? null) !== (provider.updatedAt ?? null) ||
   !sameStringList(
     importedProvider.modelIds,
-    // Normalize both sides: raw Den ids can include whitespace/empty values,
-    // which otherwise made providers permanently out-of-sync.
     getProviderModelIds(provider),
   );
 
@@ -331,7 +359,6 @@ export const buildCloudProviderConfig = (
   provider: DenOrgLlmProviderConnection,
 ): ProviderConfig => {
   const next: ProviderConfig = buildManagedProviderConfig(provider);
-  // Keep the renderer adapter's existing treatment of optional values.
   for (const key of ["npm", "api"] as const) {
     const value = provider.providerConfig[key];
     if (typeof value === "string" && value.trim()) next[key] = value;
@@ -346,12 +373,6 @@ export const buildCloudProviderConfig = (
   return next;
 };
 
-/**
- * Build the per-key runtime provider patch for a cloud import/reconcile.
- * Sent to `PATCH /workspace/:id/config` where record values upsert and
- * explicit `null` deletes (`mergeRuntimeProviderUpdate`) — no client-side
- * read-modify-write of the user's `opencode.jsonc` at all.
- */
 export const buildRuntimeProviderPatch = (
   provider: DenOrgLlmProviderConnection,
   localProviderId: string,

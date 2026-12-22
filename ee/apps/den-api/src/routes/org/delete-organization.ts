@@ -18,7 +18,10 @@ import {
   ConfigObjectAccessGrantTable,
   ConfigObjectTable,
   ConfigObjectVersionTable,
+  SkillFileBlobTable,
   ConnectedAccountTable,
+  AutomationOwnerCalendarTable,
+  ConnectorAccessRequestTable,
   ConnectorAccountTable,
   ConnectorInstanceAccessGrantTable,
   ConnectorInstanceTable,
@@ -85,6 +88,7 @@ import {
   PermissionSetTable,
   PermissionSetMemberTable,
   PermissionSetTeamTable,
+  PersonalAgentSlackChannelTable,
   PluginAccessGrantTable,
   PluginConfigObjectTable,
   PluginMcpRequirementBindingTable,
@@ -101,6 +105,7 @@ import {
   TelemetryEventTable,
   TelemetrySessionDimensionTable,
   WorkerBundleTable,
+  CloudComputerGrantTable,
   WorkerInstanceTable,
   WorkerTable,
   WorkerTokenTable,
@@ -112,6 +117,7 @@ import {
   McpEventReceiptTable,
   McpEventSubscriptionTable,
   McpEventTurnTable,
+  RemoteSessionTailTable,
   HeadlessResumeRevocationTable,
   SandboxOrganizationTable,
 } from "@openwork-ee/den-db/schema"
@@ -122,7 +128,12 @@ import type { Hono } from "hono"
 import { describeRoute } from "hono-openapi"
 import { z } from "zod"
 import { deleteOrganizationAgentPermissions } from "../../agent-permissions.js"
+import { deleteOrganizationManagedOpencodeConfigs } from "../../managed-opencode-configs.js"
+import { deleteComputerTeamGrants } from "../../computer-team-grant-cleanup.js"
+import { deleteOrganizationOrgSecrets } from "../../secrets/cleanup.js"
+import { deleteOrganizationListeners } from "../../listeners/repository.js"
 import { deleteOrganizationDefaultModels } from "../../default-model.js"
+import { deleteOrganizationSandboxLink } from "../../sandbox-link/store.js"
 import { deleteOrganizationWorkbotTeamSettings } from "../../workbot/team-settings.js"
 import { deleteOrganizationFeatureIntroStates } from "../../feature-intros.js"
 import { deleteOrganizationRemoteDevices } from "../../remote-devices.js"
@@ -141,6 +152,7 @@ import { ORGANIZATION_DELETION_METADATA_KEY, updateOrganizationMetadata } from "
 import { invalidateWebOriginApprovalCache } from "../../organization-web-origins.js"
 import { cancelOrganizationSubscriptions } from "../../stripe-billing.js"
 import { deleteSandboxModelKeyForOrganization } from "../../sandbox-organizations.js"
+import { deleteOrganizationMcpAppStorage } from "../../mcp-app-storage/lifecycle.js"
 import { purgeOrganizationHistory } from "./delete-organization-purge.js"
 import { ensureOwner, orgAccessFailureStatus, type OrgRouteVariables } from "./shared.js"
 
@@ -158,11 +170,6 @@ type DeletionRequestSnapshot = {
   organizationCreatedAt: string | null
 }
 
-/**
- * What a deletion has done so far, kept in the organization's metadata until the final transaction deletes the
- * organization. A retry after a failure resumes from it: one Linear ticket and one round of external cleanup per
- * deletion, not per attempt.
- */
 type DeletionProgress = {
   requestId: string
   startedAt: string
@@ -170,7 +177,6 @@ type DeletionProgress = {
   externalCleanupAt?: string
 }
 
-/** An attempt that claimed the deletion this recently may still be creating its Linear ticket. */
 const DELETION_TICKET_CLAIM_MS = 60_000
 
 const logger = appLogger.child({ component: "delete_organization" })
@@ -368,7 +374,6 @@ function readDeletionProgress(metadata: Record<string, unknown>): DeletionProgre
   }
 }
 
-/** Starts the deletion, or resumes the one an earlier attempt started. `claimed` is true for the attempt that started it. */
 async function claimDeletion(organizationId: OrganizationId) {
   const started: DeletionProgress = { requestId: createDenTypeId("request"), startedAt: new Date().toISOString() }
   const metadata = await updateOrganizationMetadata(organizationId, (current) =>
@@ -422,6 +427,7 @@ export function registerDeleteOrganizationRoutes<T extends { Variables: OrgRoute
     "/v1/org",
     orgRoleRoute(["owner"]),
     describeRoute({
+      "x-mcp": false,
       tags: ["Organizations"],
       summary: "Delete organization",
       description: "Permanently deletes the active organization and its organization-scoped data. Owners must have a fresh privileged session.",
@@ -433,9 +439,6 @@ export function registerDeleteOrganizationRoutes<T extends { Variables: OrgRoute
       },
     }),
     async (c) => {
-      // The purge removes this organization's tenant audit history, so the
-      // platform record (success or failure) carries it as the target; the id
-      // comes from the verified organizationContext, never request input.
       addAuditRequestResource(c, { type: "organization", id: c.get("organizationContext").organization.id, relationship: "target" })
       const permission = ensureOwner(c)
       if (!permission.ok) {
@@ -472,17 +475,15 @@ export function registerDeleteOrganizationRoutes<T extends { Variables: OrgRoute
       }
 
       await purgeOrganizationHistory(organizationId)
+      await deleteOrganizationMcpAppStorage(organizationId)
 
       let affectedSessions: Array<{ id: typeof AuthSessionTable.$inferSelect.id; token: typeof AuthSessionTable.$inferSelect.token }> = []
       let alreadyDeleted = false
       await db.transaction(async (tx) => {
         const [locked] = await tx.select({ metadata: OrganizationTable.metadata }).from(OrganizationTable)
           .where(eq(OrganizationTable.id, organizationId)).for("update")
-        // A concurrent attempt may have recorded the ticket after this one read the progress.
         linearIssueId = (locked ? readDeletionProgress(readOrganizationMetadata(locked.metadata))?.linearIssueId : undefined) ?? linearIssueId
         if (!locked) {
-          // A concurrent attempt already deleted the organization (and its rows) in this same transaction body,
-          // so there is nothing left to delete; finish as a successful, idempotent deletion.
           alreadyDeleted = true
           return
         }
@@ -520,8 +521,6 @@ export function registerDeleteOrganizationRoutes<T extends { Variables: OrgRoute
           }
         }
 
-        // Install links are no longer issued; erase rows created before that
-        // until a later migration drops both tables.
         const installLinkIds = (await tx
           .select({ id: InstallLinkTable.id })
           .from(InstallLinkTable)
@@ -541,8 +540,10 @@ export function registerDeleteOrganizationRoutes<T extends { Variables: OrgRoute
           await tx.delete(CloudRuntimeInstanceTable).where(inArray(CloudRuntimeInstanceTable.worker_id, workerIds))
           await tx.delete(DaytonaSandboxTable).where(inArray(DaytonaSandboxTable.worker_id, workerIds))
           await tx.delete(WorkerTokenTable).where(inArray(WorkerTokenTable.worker_id, workerIds))
+          await tx.delete(CloudComputerGrantTable).where(inArray(CloudComputerGrantTable.worker_id, workerIds))
           await tx.delete(WorkerBundleTable).where(inArray(WorkerBundleTable.worker_id, workerIds))
         }
+        await tx.delete(PersonalAgentSlackChannelTable).where(eq(PersonalAgentSlackChannelTable.organization_id, organizationId))
 
         const teamIds = (await tx
           .select({ id: TeamTable.id })
@@ -578,9 +579,7 @@ export function registerDeleteOrganizationRoutes<T extends { Variables: OrgRoute
           .map((row) => row.id)
         if (gatewayProviderIds.length > 0) {
           await tx.delete(GatewayProviderOauthStateTable).where(inArray(GatewayProviderOauthStateTable.gateway_provider_id, gatewayProviderIds))
-          // Keys OpenWork created in a customer's LiteLLM outlive this record; that proxy is not ours to change.
           await tx.delete(GatewayLiteLlmIssuedKeyTable).where(inArray(GatewayLiteLlmIssuedKeyTable.gateway_provider_id, gatewayProviderIds))
-          // Tokens OpenWork created in a customer's TrueFoundry tenant likewise stay there.
           await tx.delete(GatewayTrueFoundryUserTable).where(inArray(GatewayTrueFoundryUserTable.gateway_provider_id, gatewayProviderIds))
           const groups = await tx.select({ id: GatewayModelGroupTable.id }).from(GatewayModelGroupTable).where(inArray(GatewayModelGroupTable.gateway_provider_id, gatewayProviderIds))
           if (groups.length) await tx.delete(GatewayModelGroupModelTable).where(inArray(GatewayModelGroupModelTable.model_group_id, groups.map((group) => group.id)))
@@ -591,7 +590,6 @@ export function registerDeleteOrganizationRoutes<T extends { Variables: OrgRoute
           await tx.delete(GatewayProviderModelTable).where(inArray(GatewayProviderModelTable.gateway_provider_id, gatewayProviderIds))
         }
         await tx.delete(GatewayProviderCredentialTable).where(eq(GatewayProviderCredentialTable.organization_id, organizationId))
-        // Account erasure remains distinct from provider deletion, which retains its history.
         await tx.delete(GatewayRequestLogTable).where(eq(GatewayRequestLogTable.organization_id, organizationId))
         await tx.delete(GatewayUsageRollupTable).where(eq(GatewayUsageRollupTable.organization_id, organizationId))
         await tx.delete(WorkbotUsageDayTable).where(eq(WorkbotUsageDayTable.organization_id, organizationId))
@@ -609,7 +607,6 @@ export function registerDeleteOrganizationRoutes<T extends { Variables: OrgRoute
           await tx.delete(LlmProviderAccessTable).where(inArray(LlmProviderAccessTable.llmProviderId, llmProviderIds))
         }
 
-        // session.active_organization_id has no index; members' sessions are reached through their users.
         if (memberUserIds.length > 0) {
           affectedSessions = await tx
             .select({ id: AuthSessionTable.id, token: AuthSessionTable.token })
@@ -625,7 +622,6 @@ export function registerDeleteOrganizationRoutes<T extends { Variables: OrgRoute
         await tx.delete(WorkspaceBootstrapTable).where(eq(WorkspaceBootstrapTable.organizationId, organizationId))
         await tx.delete(InstallLinkTable).where(eq(InstallLinkTable.organizationId, organizationId))
         await tx.delete(OrganizationRoleTable).where(eq(OrganizationRoleTable.organizationId, organizationId))
-        // Permission rows are append-only; organization erasure is the one sanctioned hard delete.
         await tx.delete(PermissionSetTeamTable).where(eq(PermissionSetTeamTable.organizationId, organizationId))
         await tx.delete(PermissionSetMemberTable).where(eq(PermissionSetMemberTable.organizationId, organizationId))
         await tx.delete(PermissionSetPermissionTable).where(eq(PermissionSetPermissionTable.organizationId, organizationId))
@@ -639,9 +635,6 @@ export function registerDeleteOrganizationRoutes<T extends { Variables: OrgRoute
         await tx.delete(SessionSsoAuthenticationTable).where(eq(SessionSsoAuthenticationTable.organizationId, organizationId))
         await tx.delete(SessionSsoProofTable).where(eq(SessionSsoProofTable.organizationId, organizationId))
 
-        // Explicit owner-authorized organization erasure, not resource cleanup.
-        // No settlement is active for these pilot facts. Billing evidence needs
-        // a separate retention policy before commercial settlement is enabled.
         await tx.delete(AuditEventResourceTable).where(eq(AuditEventResourceTable.organization_id, organizationId))
         await tx.delete(AuditEventTable).where(eq(AuditEventTable.org_id, organizationId))
         await tx.delete(AuditOperationStepTable).where(eq(AuditOperationStepTable.organization_id, organizationId))
@@ -662,8 +655,8 @@ export function registerDeleteOrganizationRoutes<T extends { Variables: OrgRoute
         await tx.delete(McpEventReceiptTable).where(eq(McpEventReceiptTable.organizationId, organizationId))
         await tx.delete(McpEventSubscriptionTable).where(eq(McpEventSubscriptionTable.organizationId, organizationId))
         await tx.delete(McpEventTurnTable).where(eq(McpEventTurnTable.organizationId, organizationId))
+        await tx.delete(RemoteSessionTailTable).where(eq(RemoteSessionTailTable.org_id, organizationId))
         await deleteHeadlessSessionIndexForOrganization(tx, organizationId)
-        // Resume grants are useless once the members are gone (the exchange needs an active member); delete them too.
         await unlessResumeTableMissing("headless_resume_grant", () => tx.delete(HeadlessResumeGrantTable).where(eq(HeadlessResumeGrantTable.organizationId, organizationId)))
         await unlessResumeTableMissing("headless_resume_revocation", () => tx.delete(HeadlessResumeRevocationTable).where(eq(HeadlessResumeRevocationTable.organizationId, organizationId)))
         await tx.delete(TeamTable).where(eq(TeamTable.organizationId, organizationId))
@@ -683,8 +676,13 @@ export function registerDeleteOrganizationRoutes<T extends { Variables: OrgRoute
 
         await tx.delete(DesktopPolicyMemberTable).where(eq(DesktopPolicyMemberTable.organizationId, organizationId))
         await deleteOrganizationAgentPermissions(tx, organizationId)
+        await deleteOrganizationManagedOpencodeConfigs(tx, organizationId)
+        await deleteComputerTeamGrants(tx, organizationId)
+        await deleteOrganizationOrgSecrets(tx, organizationId)
+        await deleteOrganizationListeners(tx, organizationId)
         await deleteOrganizationDefaultModels(tx, organizationId)
         await deleteOrganizationWorkbotTeamSettings(tx, organizationId)
+        await deleteOrganizationSandboxLink(tx, organizationId)
         await deleteOrganizationPrompts(tx, organizationId)
         await deleteOrganizationAutoRouters(tx, organizationId)
         await tx.delete(DesktopPolicyTable).where(eq(DesktopPolicyTable.organizationId, organizationId))
@@ -696,6 +694,8 @@ export function registerDeleteOrganizationRoutes<T extends { Variables: OrgRoute
         await tx.delete(OrgOAuthClientTable).where(eq(OrgOAuthClientTable.organizationId, organizationId))
         await tx.delete(ConnectedAccountTable).where(eq(ConnectedAccountTable.organizationId, organizationId))
         await tx.delete(LlmProviderMemberCredentialTable).where(eq(LlmProviderMemberCredentialTable.organizationId, organizationId))
+        await tx.delete(AutomationOwnerCalendarTable).where(eq(AutomationOwnerCalendarTable.organization_id, organizationId))
+        await tx.delete(ConnectorAccessRequestTable).where(eq(ConnectorAccessRequestTable.organizationId, organizationId))
         await tx.delete(ExternalMcpConnectionAccessGrantTable).where(eq(ExternalMcpConnectionAccessGrantTable.organizationId, organizationId))
         await tx.delete(PluginMcpRequirementBindingTable).where(eq(PluginMcpRequirementBindingTable.organizationId, organizationId))
         await tx.delete(ExternalMcpConnectionTable).where(eq(ExternalMcpConnectionTable.organizationId, organizationId))
@@ -705,6 +705,7 @@ export function registerDeleteOrganizationRoutes<T extends { Variables: OrgRoute
         await tx.delete(ConnectorSourceTombstoneTable).where(eq(ConnectorSourceTombstoneTable.organizationId, organizationId))
         await tx.delete(ConnectorSourceBindingTable).where(eq(ConnectorSourceBindingTable.organizationId, organizationId))
         await tx.delete(ConfigObjectVersionTable).where(eq(ConfigObjectVersionTable.organizationId, organizationId))
+        await tx.delete(SkillFileBlobTable).where(eq(SkillFileBlobTable.organizationId, organizationId))
         await tx.delete(PluginConfigObjectTable).where(eq(PluginConfigObjectTable.organizationId, organizationId))
         await tx.delete(ConfigObjectAccessGrantTable).where(eq(ConfigObjectAccessGrantTable.organizationId, organizationId))
         await tx.delete(PluginAccessGrantTable).where(eq(PluginAccessGrantTable.organizationId, organizationId))
@@ -731,7 +732,6 @@ export function registerDeleteOrganizationRoutes<T extends { Variables: OrgRoute
         await tx.delete(OrganizationTable).where(eq(OrganizationTable.id, organizationId))
       })
 
-      // Org deletion removes every member row; clear aggregate and per-user membership cache keys.
       await cache.org.deleteMembers(organizationId)
       invalidateWebOriginApprovalCache()
       await Promise.all(affectedSessions.flatMap((session) => [

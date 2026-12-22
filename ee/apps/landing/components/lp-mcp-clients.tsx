@@ -12,8 +12,6 @@ import {
 
 export { MCP_SERVER_URL };
 
-// One-click install links, the same ones the docs publish
-// (packages/docs/model-context-protocol/cursor.mdx and vs-code.mdx).
 export const CURSOR_INSTALL_LINK =
   "cursor://anysphere.cursor-deeplink/mcp/install?name=openwork&config=eyJ1cmwiOiJodHRwczovL2FwaS5vcGVud29ya2xhYnMuY29tL21jcC9hZ2VudCJ9";
 export const VS_CODE_INSTALL_LINK =
@@ -26,11 +24,8 @@ export type McpClient = {
   id: string;
   name: string;
   mark: ReactNode;
-  /** Shell command to copy, when the client is set up from a terminal. */
   command?: string;
-  /** One-click link that opens the client, when it has one. */
   link?: { href: string; label: string };
-  /** What to do after the command or link. */
   next: string;
 };
 
@@ -42,14 +37,14 @@ export const MCP_CLIENTS: McpClient[] = [
     name: "Claude Code",
     mark: <BrandLogo name="claude" className={`${markClass} text-[#D97757]`} />,
     command: CLAUDE_CODE_COMMAND,
-    next: "Then run /mcp, pick openwork, and sign up in the browser."
+    next: "Then run /mcp, pick openwork, and sign in or create an account."
   },
   {
     id: "codex",
     name: "Codex",
     mark: <TerminalMark className={markClass} />,
     command: CODEX_COMMAND,
-    next: "Then run codex mcp login openwork and sign up in the browser."
+    next: "Then run codex mcp login openwork and sign in or create an account."
   },
   {
     id: "cursor",
@@ -85,6 +80,6 @@ export const MCP_CLIENTS: McpClient[] = [
     name: "ChatGPT",
     mark: <BrandLogo name="openai" className={`${markClass} text-[#10A37F]`} />,
     link: { href: CHATGPT_SETTINGS_URL, label: "Open ChatGPT settings" },
-    next: "Paste the URL under MCP servers and sign in."
+    next: "If your plan allows custom MCP servers, add one with the URL above and sign in."
   }
 ];

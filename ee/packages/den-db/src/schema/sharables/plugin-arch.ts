@@ -1,17 +1,20 @@
 import { relations, sql } from "drizzle-orm"
 import {
   boolean,
+  char,
   index,
   int,
   json,
   mysqlEnum,
   mysqlTable,
+  primaryKey,
   text,
   timestamp,
   uniqueIndex,
   varchar,
 } from "drizzle-orm/mysql-core"
-import { denTypeIdColumn, encryptedColumn, encryptedMediumTextColumn } from "../../columns"
+import { denTypeIdColumn, encryptedColumn, encryptedMediumBlobColumn, encryptedMediumTextColumn } from "../../columns"
+import { supplementaryTextColumn } from "../../supplementary-text"
 import { MemberTable, OrganizationTable } from "../org"
 import { TeamTable } from "../teams"
 
@@ -44,13 +47,12 @@ export const ConfigObjectTable = mysqlTable(
   {
     id: denTypeIdColumn("configObject", "id").notNull().primaryKey(),
     organizationId: denTypeIdColumn("organization", "organization_id").notNull(),
-    /** Stable key that travels with the object between organizations. Set once, editable, never follows the title. */
     externalKey: varchar("external_key", { length: 128 }),
     objectType: mysqlEnum("object_type", configObjectTypeValues).notNull(),
     sourceMode: mysqlEnum("source_mode", configObjectSourceModeValues).notNull(),
-    title: varchar("title", { length: 255 }).notNull(),
-    description: text("description"),
-    searchText: text("search_text"),
+    title: supplementaryTextColumn("title", { length: 255 }).notNull(),
+    description: supplementaryTextColumn("description"),
+    searchText: supplementaryTextColumn("search_text"),
     currentFileName: varchar("current_file_name", { length: 255 }),
     currentFileExtension: varchar("current_file_extension", { length: 64 }),
     currentRelativePath: varchar("current_relative_path", { length: 255 }),
@@ -98,15 +100,33 @@ export const ConfigObjectVersionTable = mysqlTable(
   ],
 )
 
+/**
+ * The contents of skills' supporting files, stored once per organization and
+ * keyed by their sha256. A skill version lists its files as { path, sha256,
+ * size } in normalizedPayloadJson.files, so a new version that keeps a file
+ * reuses its row, and reading a version's file list never loads contents.
+ * Rows are written before the version that names them and never changed.
+ */
+export const SkillFileBlobTable = mysqlTable(
+  "skill_file_blob",
+  {
+    organizationId: denTypeIdColumn("organization", "organization_id").notNull(),
+    sha256: char("sha256", { length: 64 }).notNull(),
+    size: int("size").notNull(),
+    bytes: encryptedMediumBlobColumn("bytes").notNull(),
+    createdAt: timestamp("created_at", { fsp: 3 }).notNull().defaultNow(),
+  },
+  (table) => [primaryKey({ name: "skill_file_blob_pk", columns: [table.organizationId, table.sha256] })],
+)
+
 export const PluginTable = mysqlTable(
   "plugin",
   {
     id: denTypeIdColumn("plugin", "id").notNull().primaryKey(),
     organizationId: denTypeIdColumn("organization", "organization_id").notNull(),
-    /** Stable key that travels with the plugin between organizations. Set once, editable, never follows the name. */
     externalKey: varchar("external_key", { length: 128 }),
-    name: varchar("name", { length: 255 }).notNull(),
-    description: text("description"),
+    name: supplementaryTextColumn("name", { length: 255 }).notNull(),
+    description: supplementaryTextColumn("description"),
     sourceRepositoryUrl: varchar("source_repository_url", { length: 1024 }),
     sourceFormat: varchar("source_format", { length: 64 }),
     sourceSchemaVersion: varchar("source_schema_version", { length: 100 }),
@@ -133,8 +153,8 @@ export const MarketplaceTable = mysqlTable(
     externalKey: varchar("external_key", { length: 128 }),
     id: denTypeIdColumn("marketplace", "id").notNull().primaryKey(),
     organizationId: denTypeIdColumn("organization", "organization_id").notNull(),
-    name: varchar("name", { length: 255 }).notNull(),
-    description: text("description"),
+    name: supplementaryTextColumn("name", { length: 255 }).notNull(),
+    description: supplementaryTextColumn("description"),
     logoUrl: varchar("logo_url", { length: 1024 }),
     status: mysqlEnum("status", marketplaceStatusValues).notNull().default("active"),
     createdByOrgMembershipId: denTypeIdColumn("member", "created_by_org_membership_id").notNull(),

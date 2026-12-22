@@ -12,11 +12,9 @@ import {
   parseOrgScimPayload,
   permissionLockReason,
 } from "../../_lib/den-org";
-import { FeatureIntroGate } from "../_features/feature-intros";
-import type { AuthSecurityFacts } from "../_features/feature-intros/intros/auth-security";
 import { useOrgDashboard } from "../_providers/org-dashboard-provider";
-import { scimIntroState } from "./auth-security-intro-facts";
 import { EnterprisePlanNotice } from "./enterprise-plan-notice";
+import { ScimTeamLinks } from "./scim-team-links";
 
 function formatDateTime(value: string | null) {
   if (!value) {
@@ -31,17 +29,8 @@ function formatDateTime(value: string | null) {
   return date.toLocaleString();
 }
 
-export type ScimScreenProps = {
-  /** `?setup=1` from an intro's action: open the connector settings instead of the intro (DESIGN.md I5). */
-  setupMode?: boolean;
-  /** Latest setup facts, so the Auth & Security section intro follows changes made here. */
-  onIntroFacts?: (facts: AuthSecurityFacts) => void;
-};
-
-/** The User provisioning tab of Settings › Auth & Security. The tab names it, so no second title (P2). */
-export function ScimScreen({ setupMode = false, onIntroFacts }: ScimScreenProps = {}) {
+export function ScimScreen() {
   const { orgId, orgContext, runReauthableAction } = useOrgDashboard();
-  const [loaded, setLoaded] = useState(false);
   const [baseUrl, setBaseUrl] = useState<string | null>(null);
   const [ssoReady, setSsoReady] = useState(false);
   const [connection, setConnection] = useState<DenOrgScimConnection | null>(null);
@@ -58,6 +47,7 @@ export function ScimScreen({ setupMode = false, onIntroFacts }: ScimScreenProps 
   const [rotating, setRotating] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [reconciling, setReconciling] = useState(false);
+  const [selectedLinks, setSelectedLinks] = useState<Record<string, string>>({});
   const [updatingGroupMapping, setUpdatingGroupMapping] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copiedValue, setCopiedValue] = useState<"base-url" | "token" | null>(null);
@@ -108,8 +98,8 @@ export function ScimScreen({ setupMode = false, onIntroFacts }: ScimScreenProps 
         setBaseUrl(parsed.baseUrl);
         setSsoReady(parsed.ssoReady);
         setConnection(parsed.connection);
+        setSelectedLinks({});
         setHealth(parsed.health);
-        setLoaded(true);
       }
     } catch (nextError) {
       if (isReauthRequiredError(nextError)) {
@@ -265,21 +255,31 @@ export function ScimScreen({ setupMode = false, onIntroFacts }: ScimScreenProps 
       : "create_teams";
     setError(null);
     setUpdatingGroupMapping(true);
+    const teamLinks = groupMappingMode === "create_teams"
+      ? connection.linkableTeams
+          .filter(link => selectedLinks[link.groupId] === link.teamId)
+          .map(({ groupId, teamId }) => ({ groupId, teamId }))
+      : [];
     try {
-      const { response, payload } = await requestJson(
-        "/v1/scim",
-        { method: "PATCH", body: JSON.stringify({ groupMappingMode }) },
-        12000,
-      );
-      if (!response.ok) {
-        throw getRequestError(payload, response, `Failed to update SCIM group mapping (${response.status}).`);
-      }
-      const parsed = parseOrgScimPayload(payload);
-      if (!parsed.connection) {
-        throw new Error("SCIM settings were updated, but the response was incomplete.");
-      }
-      setConnection(parsed.connection);
-      setHealth(parsed.health);
+      await runReauthableAction("update-scim-group-mapping", async () => {
+        const { response, payload } = await requestJson(
+          "/v1/scim",
+          { method: "PATCH", body: JSON.stringify({ groupMappingMode, ...(teamLinks.length ? { teamLinks } : {}) }) },
+          12000,
+        );
+        if (!response.ok) {
+          if (response.status === 409) await loadScimConfig();
+          throw getRequestError(payload, response, `Failed to update SCIM group mapping (${response.status}).`);
+        }
+        const parsed = parseOrgScimPayload(payload);
+        if (!parsed.connection) {
+          throw new Error("SCIM settings were updated, but the response was incomplete.");
+        }
+        setSelectedLinks({});
+        setConnection(parsed.connection);
+        setHealth(parsed.health);
+        if (groupMappingMode === "metadata_only") await loadScimConfig();
+      });
     } catch (nextError) {
       setError(nextError instanceof Error ? nextError.message : "Failed to update SCIM group mapping.");
     } finally {
@@ -332,18 +332,6 @@ export function ScimScreen({ setupMode = false, onIntroFacts }: ScimScreenProps 
     }
   }
 
-  // Feature intro facts (DESIGN.md I2) once the connector has loaded.
-  const introState = loaded ? scimIntroState(connection, health) : null;
-  const scimIncluded = orgContext?.entitlements.scim;
-  useEffect(() => {
-    if (!introState || scimIncluded === undefined) return;
-    onIntroFacts?.({ scim: introState, scimIncluded, ssoReady });
-  }, [introState, scimIncluded, ssoReady, onIntroFacts]);
-  // `?setup=1` skips the intro that stands in for an empty connector; a created one still gets its banner.
-  const introFacts = introState && scimIncluded !== undefined && !(setupMode && introState === "none")
-    ? { scim: introState, scimIncluded, ssoReady }
-    : null;
-
   if (!orgContext) {
     return (
       <div data-testid="scim-tab-content">
@@ -361,7 +349,7 @@ export function ScimScreen({ setupMode = false, onIntroFacts }: ScimScreenProps 
           {permissionLockReason("scim.view")}
         </div>
       ) : (
-        <FeatureIntroGate introKey="auth-security.scim" facts={introFacts}>
+        <>
           {!orgContext.entitlements.scim ? (
             <EnterprisePlanNotice feature="SCIM provisioning" />
           ) : null}
@@ -416,7 +404,7 @@ export function ScimScreen({ setupMode = false, onIntroFacts }: ScimScreenProps 
             </div>
           ) : null}
 
-          <div id="scim-base-url" className="mb-6 scroll-mt-6 rounded-[30px] border border-gray-200 bg-white p-6 shadow-[0_18px_48px_-34px_rgba(15,23,42,0.22)]">
+          <div className="mb-6 rounded-[30px] border border-gray-200 bg-white p-6 shadow-[0_18px_48px_-34px_rgba(15,23,42,0.22)]">
             <div className="flex flex-wrap items-start justify-between gap-4">
               <div>
                 <p className="text-[16px] font-semibold tracking-[-0.03em] text-gray-900">
@@ -458,14 +446,36 @@ export function ScimScreen({ setupMode = false, onIntroFacts }: ScimScreenProps 
                   </span>
                 </div>
                 <p className="mt-1 text-[14px] leading-6 text-gray-500">
-                  Create matching OpenWork teams and keep their memberships synchronized from your identity provider. Manually managed teams remain unchanged.
+                  {connection?.groupMappingMode === "create_teams"
+                    ? "Team memberships are synchronized from your identity provider."
+                    : "Push groups from your identity provider before enabling sync to link them to existing empty teams. Other groups get new teams."}
                 </p>
+                {connection?.groupMappingMode === "metadata_only" && access.canManageScim && access.canManageTeams && (
+                  <>
+                    <ScimTeamLinks
+                      candidates={connection.linkableTeams}
+                      selected={selectedLinks}
+                      disabled={updatingGroupMapping || busy}
+                      onSelect={(groupId, teamId) => setSelectedLinks(previous => ({ ...previous, [groupId]: teamId }))}
+                    />
+                    <DenButton
+                      variant="secondary"
+                      icon={RefreshCw}
+                      disabled={updatingGroupMapping || busy}
+                      onClick={() => void runReauthableAction("load-scim-settings", () => loadScimConfig()).catch(nextError => {
+                        setError(nextError instanceof Error ? nextError.message : "Failed to refresh groups.");
+                      })}
+                    >
+                      Refresh groups
+                    </DenButton>
+                  </>
+                )}
               </div>
               <DenButton
                 variant={connection?.groupMappingMode === "create_teams" ? "secondary" : "primary"}
                 onClick={() => void handleGroupMappingChange()}
                 loading={updatingGroupMapping}
-                disabled={!access.canManageScim || !connection}
+                disabled={!access.canManageScim || !connection || busy}
               >
                 {connection?.groupMappingMode === "create_teams" ? "Disable" : "Enable team sync"}
               </DenButton>
@@ -539,7 +549,7 @@ export function ScimScreen({ setupMode = false, onIntroFacts }: ScimScreenProps 
             </div>
 
             {visibleToken ? (
-              <div className="mt-5 rounded-[24px] bg-[#0f172a] p-6 text-white">
+              <div className="mt-5 rounded-[24px] bg-[#0f172a] p-6 text-[#ffffff]">
                 <div className="flex flex-wrap items-start justify-between gap-4">
                   <div>
                     <p className="text-[16px] font-semibold tracking-[-0.03em]">
@@ -566,7 +576,7 @@ export function ScimScreen({ setupMode = false, onIntroFacts }: ScimScreenProps 
               </div>
             ) : null}
           </div>
-        </FeatureIntroGate>
+        </>
       )}
     </div>
   );

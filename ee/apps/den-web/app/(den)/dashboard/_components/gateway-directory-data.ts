@@ -1,3 +1,4 @@
+import type { GatewayExternalBudget } from "@openwork/types/den/gateway-usage-limits";
 import type { GatewayAudience } from "@openwork/types/den/gateway";
 import {
   gatewayUsageTimeframes,
@@ -67,7 +68,6 @@ function usableGrant(provider: GatewayAccessProvider, grant: GatewayAccessProvid
   return provider.status !== "disabled" && group?.status !== "disabled" && credential?.status !== "disabled" && Boolean(group && credential);
 }
 
-/** Providers the subject can use today, with every rule that grants each one. */
 export function directoryAccess(providers: GatewayAccessProvider[], subject: DirectorySubject): DirectoryAccess[] {
   return providers.flatMap((provider) => {
     const sources = provider.accessGrants
@@ -78,12 +78,19 @@ export function directoryAccess(providers: GatewayAccessProvider[], subject: Dir
   });
 }
 
-/**
- * The default allowance the gateway enforces for the subject: the highest limit per timeframe
- * across every default policy that applies. Provider limits are shown on the person screen.
- */
-export function directoryLimit(policies: GatewayUsageLimitPolicy[], subject: DirectorySubject): DirectoryLimit {
-  const applicable = policies.filter((policy) => !policy.archivedAt && !policy.providerId && policy.assignments.some((assignment) => assignmentSource(subject, assignment)));
+export function directoryExternalCoverage(provider: GatewayAccessProvider, subject?: DirectorySubject): Pick<GatewayExternalBudget, "mode" | "partial"> | null {
+  if (provider.status !== "active") return null;
+  if (provider.truefoundry?.budgetAuthority === "provider") return { mode: "delegated" };
+  if (provider.truefoundry?.trackUsageCosts === false) return { mode: "untracked" };
+  if (!provider.litellm) return null;
+  const grants = subject ? provider.accessGrants.filter((grant) => usableGrant(provider, grant) && audienceSource(subject, grant.audience)) : null;
+  const modes = provider.credentialSets.filter((set) => set.status === "active" && (!grants || grants.some((grant) => set.id === grant.credentialSetId)))
+    .map((set) => set.credentialMode);
+  return modes.includes("member") ? { mode: "untracked", ...(modes.includes("org") ? { partial: true } : {}) } : null;
+}
+
+export function directoryLimit(policies: GatewayUsageLimitPolicy[], subject: DirectorySubject, providerId: string | null = null): DirectoryLimit {
+  const applicable = policies.filter((policy) => !policy.archivedAt && (policy.providerId ?? null) === providerId && policy.assignments.some((assignment) => assignmentSource(subject, assignment)));
   const winners = gatewayWinningPolicies(applicable);
   const sources = winners.flatMap(({ policy }) => {
     const [source] = uniqueSources(policy.assignments.map((assignment) => assignmentSource(subject, assignment)).filter(isSource));
@@ -110,25 +117,22 @@ function joinNames(names: string[]) {
   return names.length <= 1 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
 }
 
-/** Where the enforced allowance comes from, in the words an admin uses. */
 export function limitSourceLabel(limit: DirectoryLimit, subject: DirectorySubject, teams: DenOrgTeam[]) {
-  if (!limit.windows.length) return subject.type === "organization" ? "" : "Nothing pauses their models";
-  const soft = limit.windows.every((window) => !window.policy.hardLimit) ? " · warns only" : "";
-  if (subject.type === "organization") return soft.slice(3);
+  if (!limit.windows.length) return "";
+  const soft = limit.windows.every((window) => !window.policy.hardLimit) ? ", warns only" : "";
+  if (subject.type === "organization") return soft.slice(2);
   if (subject.type === "team" && limit.sources.every((source) => source.kind === "team")) return `Team limit${soft}`;
   if (subject.type === "member" && limit.sources.every((source) => source.kind === "member")) return `Their own limit${soft}`;
   const names = limit.sources.map((source) => source.kind === "organization" ? "Everyone" : source.kind === "team" ? teamName(teams, source.teamId) : "their own limit");
   return `From ${joinNames(names)}${soft}`;
 }
 
-/** Why a member can use a provider, e.g. "Everyone has it" or "Through Design". */
 export function accessReason(sources: DirectorySource[], teams: DenOrgTeam[]) {
   return sources.map((source) => source.kind === "organization" ? "Everyone has it"
     : source.kind === "team" ? `Through ${teamName(teams, source.teamId)}`
       : "Given to them directly").join(" · ");
 }
 
-/** Who a provider is limited to, for providers the member cannot use. */
 export function providerAudienceLabel(provider: GatewayAccessProvider, teams: DenOrgTeam[], members: DenOrgMember[]) {
   const names = [...new Set(provider.accessGrants.filter((grant) => usableGrant(provider, grant)).map((grant) => grant.audience.type === "team"
     ? teamName(teams, grant.audience.teamId)

@@ -2,20 +2,10 @@ import { getMediaBadge } from "@/components/chat/utils";
 import { formatAttachmentBytes } from "@/app/lib/v2-prompt-context";
 
 import { humanizeCapabilityName } from "./composer-plus-menu-model";
-import { composerConnectorLogoUrls } from "./composer-connector-logos";
+import { agentFaceColor, agentFaceLetter } from "@/react-app/design-system/agent-face";
+import { composerConnectorLogoUrls } from "@/react-app/design-system/connector-logos";
 import { composerPillTitle, type ComposerPill } from "./composer-pills";
 import { resolveExtensionIconSrc } from "@/react-app/design-system/extension-icon-src";
-
-/**
- * How composer chips look. The composer draws them as raw Lexical DOM and the
- * transcript and queue draw them with React; both read this module, so a chip
- * looks the same before and after it is sent.
- *
- * - Badges (skills, agents, connectors, apps, computers, file mentions, pasted
- *   text): one neutral 26px style; only the 18px icon slot carries color.
- * - File chips (non-image attachments): 40px, a 28px type icon, the name, and
- *   the type and size.
- */
 
 type IconElement = readonly [tag: "path" | "rect" | "circle" | "line", attrs: Readonly<Record<string, string>>];
 
@@ -24,7 +14,6 @@ const FILE_OUTLINE: IconElement[] = [
   ["path", { d: "M14 2v5a1 1 0 0 0 1 1h5" }],
 ];
 
-/** Lucide shapes (24px grid) shared by the DOM and React renderers. */
 export const CHIP_ICONS = {
   book: [
     ["path", { d: "M12 7v14" }],
@@ -56,16 +45,12 @@ export type ChipIcon = keyof typeof CHIP_ICONS;
 export type BadgeTone = "violet" | "sky" | "cyan" | "gray";
 
 export type ComposerBadge = {
-  /** Stable kind, exposed as `data-composer-badge`. */
-  kind: "skill" | "connect-skill" | "connector" | "computer" | "session" | "agent" | "file" | "pasted";
+  kind: "skill" | "connect-skill" | "connector" | "computer" | "session" | "personal-agent" | "agent" | "file" | "pasted";
   label: string;
-  /** Muted detail after the label, e.g. "42 lines". */
   meta?: string;
   title: string;
   tone: BadgeTone;
-  /** `invertInDark`: a monochrome logo drawn in black, inverted on dark themes. */
-  slot: { icon: ChipIcon } | { initial: string } | { logoUrls: string[]; fallback: ChipIcon; invertInDark?: boolean };
-  /** Shows a chevron: the badge opens a preview. */
+  slot: { icon: ChipIcon } | { initial: string; faceClassName?: string } | { logoUrls: string[]; fallback: ChipIcon; invertInDark?: boolean };
   disclosure?: boolean;
 };
 
@@ -98,15 +83,26 @@ export function composerPillBadge(pill: ComposerPill): ComposerBadge {
       return { kind: "computer", label: `@${pill.target}`, title, tone: "sky", slot: { icon: pill.target === "cloud" ? "cloud" : "monitor" } };
     case "session":
       return sessionReferenceBadge(pill.title);
+    case "personal-agent":
+      return personalAgentBadge(pill.name);
   }
 }
 
-/** The OpenWork mark, the same one task links in the transcript use. */
+export function personalAgentBadge(name: string): ComposerBadge {
+  const label = name.trim() || "Agent";
+  return {
+    kind: "personal-agent",
+    label,
+    title: `Agent: ${label}`,
+    tone: "sky",
+    slot: { initial: agentFaceLetter(label) || "@", faceClassName: agentFaceColor(label).className },
+  };
+}
+
 function openworkMarkSlot(): ComposerBadge["slot"] {
   return { logoUrls: [resolveExtensionIconSrc("/openwork-sidebar-mark.svg")], fallback: "message-square", invertInDark: true };
 }
 
-/** A referenced task. `title` is its current title when known, else the one saved with the reference. */
 export function sessionReferenceBadge(title: string, options?: { unavailable?: boolean }): ComposerBadge {
   const label = title.trim() || "Untitled task";
   return options?.unavailable
@@ -127,9 +123,9 @@ export function lineCount(text: string): number {
   return text ? text.split(/\r\n|\r|\n/).length : 0;
 }
 
-export function pastedTextBadge(lines: number): ComposerBadge {
+export function pastedTextBadge(lines: number, links = 0): ComposerBadge {
   return {
-    kind: "pasted", label: "Pasted text", meta: `${lines} line${lines === 1 ? "" : "s"}`,
+    kind: "pasted", label: "Pasted text", meta: `${lines} line${lines === 1 ? "" : "s"}${links ? ` · ${links} link${links === 1 ? "" : "s"}` : ""}`,
     title: "Pasted text", tone: "gray", slot: { icon: "lines" }, disclosure: true,
   };
 }
@@ -153,7 +149,6 @@ export function attachmentChipIcon(filename: string, mime: string): ChipIcon {
   return "file";
 }
 
-/** "MP4 · 18.4 MB"; the size is left out when unknown. */
 export function attachmentChipMeta(input: { filename: string; mime: string; bytes?: number }): string {
   const type = getMediaBadge({ filename: input.filename, mediaType: input.mime }) ?? "File";
   return input.bytes === undefined ? type : `${type} · ${formatAttachmentBytes(input.bytes)}`;
@@ -186,7 +181,6 @@ export function composerBadgeLogoClass(slot: ComposerBadge["slot"]) {
   return "invertInDark" in slot && slot.invertInDark ? "size-3.5 object-contain dark:invert" : "size-3.5 object-contain";
 }
 
-/** A logo carries its own color; icons and initials sit on the badge's tone. */
 export function composerBadgeSlotClass(badge: ComposerBadge, showsLogo: boolean) {
   return showsLogo ? COMPOSER_BADGE_SLOT_CLASS : `${COMPOSER_BADGE_SLOT_CLASS} ${COMPOSER_BADGE_TONE_CLASS[badge.tone]}`;
 }
@@ -194,11 +188,15 @@ export function composerBadgeSlotClass(badge: ComposerBadge, showsLogo: boolean)
 function createBadgeSlotDom(badge: ComposerBadge) {
   const { slot: content } = badge;
   const logoUrls = "logoUrls" in content ? content.logoUrls : [];
-  const slot = span(composerBadgeSlotClass(badge, logoUrls.length > 0));
   if ("initial" in content) {
+    const className = content.faceClassName
+      ? `${COMPOSER_BADGE_SLOT_CLASS} rounded-full text-white ${content.faceClassName}`
+      : composerBadgeSlotClass(badge, false);
+    const slot = span(className);
     slot.textContent = content.initial;
     return slot;
   }
+  const slot = span(composerBadgeSlotClass(badge, logoUrls.length > 0));
   const icon = "icon" in content ? content.icon : content.fallback;
   if (logoUrls.length === 0) {
     slot.append(createChipIconDom(icon, "size-3"));
@@ -224,7 +222,6 @@ function createBadgeSlotDom(badge: ComposerBadge) {
   return slot;
 }
 
-/** Fill `dom` with a badge. The composer's Lexical nodes own the outer element. */
 export function renderComposerBadgeDom(dom: HTMLElement, badge: ComposerBadge, disclosure?: HTMLElement) {
   dom.className = COMPOSER_BADGE_CLASS;
   dom.title = badge.title;
@@ -234,12 +231,28 @@ export function renderComposerBadgeDom(dom: HTMLElement, badge: ComposerBadge, d
   if (disclosure) dom.append(disclosure);
 }
 
-/** Fill `dom` with a file chip's icon, name and type. */
-export function renderAttachmentFileChipDom(dom: HTMLElement, input: { filename: string; mime: string; bytes?: number }) {
+function shortenMiddle(value: string, limit: number) {
+  const characters = Array.from(value);
+  if (characters.length <= limit) return value;
+  const tail = Math.ceil((limit - 1) * 0.6);
+  return `${characters.slice(0, limit - 1 - tail).join("")}…${characters.slice(-tail).join("")}`;
+}
+
+export function shortenAttachmentPath(path: string, limit = 30) {
+  if (path.length <= limit) return path;
+  const [root, ...rest] = path.split("/");
+  if (rest.length < 2) return shortenMiddle(path, limit);
+  let kept = 1;
+  while (kept < rest.length - 1 && `${root}/…/${rest.slice(-kept - 1).join("/")}`.length <= limit) kept += 1;
+  return shortenMiddle(`${root}/…/${rest.slice(-kept).join("/")}`, limit);
+}
+
+export function renderAttachmentFileChipDom(dom: HTMLElement, input: { filename: string; mime: string; bytes?: number; path?: string }) {
   dom.className = ATTACHMENT_CHIP_CLASS;
   const icon = span(ATTACHMENT_CHIP_ICON_CLASS);
   icon.append(createChipIconDom(attachmentChipIcon(input.filename, input.mime), "size-4"));
   const text = span("min-w-0");
-  text.append(span(ATTACHMENT_CHIP_NAME_CLASS, input.filename), span(ATTACHMENT_CHIP_META_CLASS, attachmentChipMeta(input)));
+  const name = input.path ? shortenAttachmentPath(input.path) : input.filename;
+  text.append(span(ATTACHMENT_CHIP_NAME_CLASS, name), span(ATTACHMENT_CHIP_META_CLASS, attachmentChipMeta(input)));
   dom.replaceChildren(icon, text);
 }

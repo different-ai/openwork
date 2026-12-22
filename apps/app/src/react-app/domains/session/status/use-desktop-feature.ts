@@ -8,19 +8,21 @@ import { useAutomationsDenContext } from "@/react-app/domains/automations/use-au
 
 const FEATURE_STALE_MS = 30_000
 
-type DesktopFeatureKey = "remoteComputers" | "followUpSuggestions" | "questionMinimize" | "questionInThread" | "importOpencodeConnections" | "lowStorageWarning" | "settingsFind" | "sessionTree" | "sideChatPanel" | "sideQuestions" | "providerFilterSyncFix" | "sandboxTools"
+export function useCloudChatAccess(scope: string | null) {
+  const context = useAutomationsDenContext()
+  const identity = useDenAuth().verifiedIdentity
+  const active = !!scope && context.ready && identity?.organizationId === context.organizationId
+  const flag = useOrgFeatureState("cloudChats", { active, memberScope: scope ?? undefined })
+  return { ...context, enabled: active && flag.resolved && flag.enabled, checking: active && flag.isLoading }
+}
 
-/**
- * Reads one desktop feature from the registry. Signed in, it follows the
- * active organization through the shared org-feature hook; signed out, the
- * deployment switch (`GET /v1/features`). Unreachable or missing means off.
- */
+type DesktopFeatureKey = "chatAndProjects" | "onboardingImprovement" | "providerAudience" | "compactChatActivity" | "remoteSessionLiveSync" | "parentSideChats" | "conversationMentions" | "dictationPushToTalk" | "assistantProseClipboard" | "composerPasteLinks" | "unifiedFileActions" | "officeVisualReview" | "computers"
+
 export function useDesktopFeature(key: DesktopFeatureKey): boolean {
   const denAuth = useDenAuth()
   const context = useAutomationsDenContext()
   const baseUrl = readDenSettings().baseUrl
   const deploymentClient = useMemo(() => createDenClient({ baseUrl }), [baseUrl])
-  // Not desktopOnly: the web app shows the cloud computer from these flags too.
   const organization = useOrgFeatureState(key)
   const deployment = useQuery({
     queryKey: ["den", "deployment-features", baseUrl],
@@ -32,5 +34,7 @@ export function useDesktopFeature(key: DesktopFeatureKey): boolean {
     retry: false,
     select: (features) => features[key] === true,
   })
-  return context.ready ? organization.enabled : denAuth.status === "signed_out" && !deployment.isError && deployment.data === true
+  return context.ready
+    ? organization.enabled
+    : denAuth.status === "signed_out" && !deployment.isError && deployment.data === true
 }

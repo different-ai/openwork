@@ -102,19 +102,14 @@ function verifies(delivery: typeof deliveries[number], key: string) {
   return String(delivery.headers["webhook-signature"]).split(" ").includes(`v1,${signature}`)
 }
 
-test("flag off hides methods and capability; existing computer reports and reads still work", async () => {
-
+test("computer reports and reads work with native events available", async () => {
   await report("resumed")
   const devices = await den.request(token, "GET", "/v1/workbot/devices")
   deviceId = text(field(list(field(devices.body, "devices")).find(device => device.workbotChat === "0123456789abcdef"), "id"), "computer")
-  const disabled = await rpc("events/list")
-  assert.equal(field(disabled.error, "code"), -32601, summary(disabled))
-  const discovered = await rpc("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "fixture", version: "1" } })
-  assert.equal(field(discovered.result, "capabilities", "events"), undefined)
-  assert.equal((await den.setFeature(org.orgId, "nativeMcpEvents", true)).status, 200)
+  assert.equal((await rpc("events/list")).error, undefined)
 })
 
-test("advertises both event profiles and webhook-only catalog; validates modern routing headers", async () => {
+test("advertises both event profiles and a webhook and poll catalog; validates modern routing headers", async () => {
   const initialized = await rpc("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "fixture", version: "1" } })
   assert.deepEqual(field(initialized.result, "capabilities", "events"), {}, summary(initialized))
   assert.deepEqual(field(initialized.result, "capabilities", "extensions", "io.modelcontextprotocol/events"), {})
@@ -122,7 +117,7 @@ test("advertises both event profiles and webhook-only catalog; validates modern 
   assert.deepEqual(field(modern.result, "capabilities", "events"), {}, summary(modern))
   assert.deepEqual(field(modern.result, "capabilities", "extensions", "io.modelcontextprotocol/events"), {})
   const catalog = await rpc("events/list")
-  assert.deepEqual(list(field(catalog.result, "events")).map(event => [event.name, event.delivery]), [[SESSION, ["webhook"]], [COMPUTER, ["webhook"]]])
+  assert.deepEqual(list(field(catalog.result, "events")).map(event => [event.name, event.delivery]), [[SESSION, ["webhook", "poll"]], [COMPUTER, ["webhook", "poll"]]])
   const bad = await rpc("events/subscribe", input(), token, { "mcp-protocol-version": "2026-07-28", "mcp-method": "events/subscribe", "mcp-name": "wrong" })
   assert.equal(field(bad.error, "code"), -32020, summary(bad))
   assert.equal(challenges, 0)
@@ -195,7 +190,6 @@ test("failed key rotation preserves the watch; successful rotation dual-signs an
 })
 
 test("hosted chat watches enter the existing same-thread harness once and cannot watch themselves", async () => {
-  await den.setFeature(org.orgId, "mcpThreadEvents", true)
   sessions.set(destinationSession, workbotOwner(org.orgId, org.owner.memberId))
   const minted = await den.request(token, "POST", "/v1/workbot/run-token", { body: { sessionId: destinationSession, messageId: "fixture-native-initial", model: models["gpt-6-luna"] } })
   assert.equal(minted.status, 200, summary(minted))
@@ -220,7 +214,7 @@ test("hosted chat watches enter the existing same-thread harness once and cannot
   assert.ok(![...turns.values()][0].prompt.includes(secret))
 })
 
-test("unsubscribe cancels queued work; a killed publisher leaves computer reports working", async () => {
+test("unsubscribe cancels queued work without disrupting computer reports", async () => {
   await report("resumed"); await observeAll()
   const stopped = await den.callMcpTool(threadToken, "unsubscribe_mcp_event", { id: watchId })
   assert.equal(field(stopped.body, "remoteStopped"), true, stopped.raw)
@@ -230,18 +224,11 @@ test("unsubscribe cancels queued work; a killed publisher leaves computer report
   const count = deliveries.length
   await deliverAll(); await dispatchMcpEvent()
   assert.equal(turns.size, 1); assert.equal(deliveries.length, count)
-  assert.equal((await rpc("events/subscribe", input())).error, undefined)
-  await report("paused"); await observeAll()
-  await den.setFeature(org.orgId, "nativeMcpEvents", false)
-  await deliverAll()
-  assert.equal(deliveries.length, count)
-  assert.equal(field((await rpc("events/list")).error, "code"), -32601)
   await report("resumed")
   assert.equal((await den.request(token, "GET", "/v1/workbot/devices")).status, 200)
 })
 
 test("unsubscribe during callback verification wins and leaves the normal source untouched", { timeout: 15_000 }, async () => {
-  await den.setFeature(org.orgId, "nativeMcpEvents", true)
   const args = { ...input(), delivery: { ...input().delivery, url: `${callback.url}/cancel-during-verification` } }
   let release = () => {}
   waitForChallenge = new Promise<void>(resolve => { release = resolve })
@@ -261,11 +248,12 @@ test("remote-session reports publish only matching state changes and preserve no
   const runnerId = "lifecycle-test-runner"
   const minted = await den.as(org.owner, org.orgId)("POST", "/v1/session-runners/token", {
     runnerId, protocolVersion: 1, supportedExecutionTargets: ["desktop"], appVersion: "1.6.0", platform: "darwin", concurrency: 1,
-    capabilities: ["remote_session_v1", "remote_session_control_v1", "remote_session_recovery_v1", "remote_session_answer_v1"],
+    capabilities: ["remote_session_v1", "remote_session_control_v1", "remote_session_recovery_v1", "remote_session_answer_v1", "remote_session_access_v1", "remote_session_choice_v1"],
   })
   assert.equal(minted.status, 200, summary(minted))
   const runnerToken = text(field(minted.body, "token"), "desktop token")
   const call = (method: "POST" | "PUT", path: string, body: unknown) => den.request(runnerToken, method, path, { body })
+  assert.equal((await call("PUT", "/v1/session-runners/sessions", { access: "created", chosen: true, sessions: [] })).status, 200)
   assert.equal((await call("PUT", "/v1/session-runners/inventory", {
     computer: { label: "Lifecycle laptop", platform: "darwin", appVersion: "1.6.0" },
     workspaces: [{ workspaceId: "fixture-workspace", name: "Fixture", active: true, engine: "v2", defaultModel: null, models: [] }],
@@ -319,7 +307,6 @@ test("access revocation after internal receipt acceptance suppresses the action 
 })
 
 test("current ownership is rechecked before queued delivery and organization deletion clears native state", async () => {
-  await den.setFeature(org.orgId, "nativeMcpEvents", true)
   const created = await rpc("events/subscribe", input())
   assert.equal(created.error, undefined, summary(created))
   await report("paused"); await observeAll()

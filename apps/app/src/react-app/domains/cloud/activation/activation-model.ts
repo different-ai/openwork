@@ -7,13 +7,9 @@ import {
   orderedActivationSteps,
   type ActivationClientEvent,
   type ActivationState,
+  type ActivationStep,
   type ActivationStepId,
 } from "@openwork/types/den/activation";
-
-/**
- * The Desktop "Get set up" card: what it shows for a checklist Den computed, and
- * when this app reports a step only it can observe. Pure, so the rules are unit-tested.
- */
 
 export type ActivationRowAction = "invite" | "skill" | "provider" | "gateway" | "connect";
 
@@ -21,9 +17,7 @@ export type ActivationRow = {
   id: ActivationStepId;
   title: string;
   state: "done" | "open" | "locked";
-  /** State in a person's words (done) or who can do it (locked). */
   line: string | null;
-  /** At most one action, only for an open step. */
   action: { kind: ActivationRowAction; label: string } | null;
 };
 
@@ -39,10 +33,53 @@ export type ActivationCardModel =
   | { presentation: "hidden" }
   | { presentation: "next" | "full"; done: number; total: number; next: string | null; rows: ActivationRow[]; dismissed: boolean };
 
-/** `hidden`: the person chose Hide setup on this device, which removes the card entirely. */
-export function activationCardModel(state: ActivationState | null | undefined, options: { hidden?: boolean } = {}): ActivationCardModel {
+function activationRow(step: ActivationStep): ActivationRow {
+  const state = step.done ? "done" : step.lockedReason ? "locked" : "open";
+  return {
+    id: step.id,
+    title: ACTIVATION_STEP_TITLES[step.id],
+    state,
+    line: step.done ? step.detail ?? null : step.lockedReason ?? (step.optional ? ACTIVATION_OPTIONAL_DETAIL : null),
+    action: state === "open" ? ACTIONS[step.id] ?? null : null,
+  };
+}
+
+function focusedActivationSteps(state: ActivationState): ActivationStep[] {
+  const steps = orderedActivationSteps(state);
+  const step = (id: ActivationStepId): ActivationStep => steps.find((entry) => entry.id === id) ?? { id, done: false };
+  const invite = step("invite_teammate");
+  const ownProvider = step("own_provider");
+  const gateway = step("gateway_provider");
+  return [
+    step("first_response"),
+    ...(invite.applicable === true ? [invite] : []),
+    step("connector"),
+    ...(gateway.done && (!ownProvider.done || ownProvider.applicable === false)
+      ? [{ id: ownProvider.id, done: true, detail: "Models from your organization" }]
+      : ownProvider.applicable !== false ? [ownProvider] : []),
+  ];
+}
+
+export function activationCardModel(state: ActivationState | null | undefined, options: { hidden?: boolean; onboardingImprovement?: boolean } = {}): ActivationCardModel {
+  if (!state || options.hidden) return { presentation: "hidden" };
+  if (options.onboardingImprovement) {
+    const steps = focusedActivationSteps(state);
+    if (!steps[0]?.done) return { presentation: "hidden" };
+    const required = steps.filter((step) => step.done || !step.optional);
+    const done = required.filter((step) => step.done).length;
+    const next = required.find((step) => !step.done && !step.lockedReason);
+    if (done === required.length) return { presentation: "hidden" };
+    return {
+      presentation: state.dismissed ? "next" : "full",
+      done,
+      total: required.length,
+      next: next ? ACTIVATION_STEP_TITLES[next.id] : null,
+      dismissed: state.dismissed,
+      rows: steps.map(activationRow),
+    };
+  }
   const presentation = activationChecklistPresentation(state);
-  if (presentation === "hidden" || !state || options.hidden) return { presentation: "hidden" };
+  if (presentation === "hidden") return { presentation: "hidden" };
   const progress = activationProgress(state);
   const next = nextActivationStep(state);
   return {
@@ -51,33 +88,16 @@ export function activationCardModel(state: ActivationState | null | undefined, o
     total: progress.total,
     next: next ? ACTIVATION_STEP_TITLES[next.id] : null,
     dismissed: state.dismissed,
-    rows: orderedActivationSteps(state).map((step) => {
-      const rowState = step.done ? "done" : step.lockedReason ? "locked" : "open";
-      return {
-        id: step.id,
-        title: ACTIVATION_STEP_TITLES[step.id],
-        state: rowState,
-        line: step.done ? step.detail ?? null : step.lockedReason ?? (step.optional ? ACTIVATION_OPTIONAL_DETAIL : null),
-        action: rowState === "open" ? ACTIONS[step.id] ?? null : null,
-      };
-    }),
+    rows: orderedActivationSteps(state).map(activationRow),
   };
 }
 
-/**
- * Report only while Den shows the checklist for this person and the step is still open: nothing is sent when the
- * checklist is unavailable, before it loaded, or once Den already counts the step.
- */
 export function shouldReportActivationEvent(state: ActivationState | null | undefined, step: ActivationClientEvent): boolean {
   if (!state) return false;
   if (step === "dismiss") return !state.dismissed;
   return orderedActivationSteps(state).some((entry) => entry.id === step && !entry.done);
 }
 
-/**
- * One report per step and scope at a time; a failure is swallowed (it never affects the person) and may be retried
- * on the next occurrence, since Den ignores repeats anyway.
- */
 export function createActivationReporter<Scope extends { key: string }>(input: {
   readState: (scope: Scope) => ActivationState | null | undefined;
   send: (scope: Scope, step: ActivationClientEvent, durationMs: number | undefined) => Promise<ActivationState | null>;
@@ -101,16 +121,8 @@ export function createActivationReporter<Scope extends { key: string }>(input: {
   };
 }
 
-/** The engine's built-in models: usable with no key of the person's own, so their id alone proves no setup. */
 const BUILT_IN_PROVIDER_ID = "opencode";
 
-/**
- * Whether a model provider the person set up on this device has served a completed answer, from the outcomes the
- * app already keeps per workspace and provider (`useProviderCredentialHealth`: "verified" is recorded only when an
- * answer from that provider finished without an error, and is dropped when its key changes or is rejected).
- * Counted only for workspaces that run on this device, and never for providers the organization or OpenWork
- * supplies (`managed`) or the engine's built-in models.
- */
 export function hasVerifiedDeviceProvider(
   health: {
     entries: Readonly<Record<string, { status: string }>>;
@@ -130,21 +142,14 @@ export function hasVerifiedDeviceProvider(
   });
 }
 
-/**
- * Whether the engine that serves chats reports a connection of the person's own as connected. Connections OpenWork
- * adds for the organization (`openwork-cloud`, `openwork-direct-*`) are Den's to count, and anything else named for
- * OpenWork is left out too, so only a connection the person added can check the step off.
- */
 export function hasDeviceConnection(statuses: Readonly<Record<string, { status: string }>> | null | undefined): boolean {
   return Object.entries(statuses ?? {}).some(([name, entry]) => entry.status === "connected" && !name.trim().toLowerCase().startsWith("openwork"));
 }
 
-/** Composer draft parts that run a skill (a local skill or one assigned through OpenWork). */
 export function draftUsesSkill(parts: readonly { type: string }[] | undefined): boolean {
   return Boolean(parts?.some((part) => part.type === "skill" || part.type === "connect-skill"));
 }
 
-/** Where Hide setup is remembered on this device: one person in one organization on one Den. */
 export function activationHiddenStorageKey(input: { origin: string; organizationId: string; principalId: string }): string {
   return `openwork.activation.hidden:${input.origin}:${input.organizationId}:${input.principalId}`;
 }

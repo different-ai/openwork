@@ -3,11 +3,10 @@ import { useQuery } from "@tanstack/react-query"
 
 import { createDenClient, readDenSettings } from "@/app/lib/den"
 
-const FEATURE_STALE_MS = 30_000
+const FEATURE_STALE_MS = 5 * 60_000
 
 export type DeploymentFeatureSnapshot = { enabled: boolean | undefined; updatedAt: number }
 
-/** Deployment-only; unknown discovery is not evidence that the deployment is off. */
 export function useDeploymentFeature(key: "remoteDesktopDeviceLogin"): DeploymentFeatureSnapshot {
   const settings = readDenSettings()
   const { baseUrl, apiBaseUrl } = settings

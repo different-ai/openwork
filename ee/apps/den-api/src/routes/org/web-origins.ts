@@ -28,8 +28,6 @@ const WEB_ORIGIN_ALREADY_APPROVED_MESSAGE = "This origin is already approved."
 const WEB_ORIGIN_LIMIT_REACHED_MESSAGE = `This organization already has ${ORGANIZATION_WEB_ORIGIN_LIMIT} approved web origins. Remove one before adding another.`
 const WEB_ORIGIN_NOT_FOUND_MESSAGE = "This approved origin no longer exists."
 
-// OpenAPI-only view of the shared contract: den-web parses responses with the
-// shared schema, so the `date-time` format is declared here instead of there.
 const organizationWebOriginDocumentSchema = organizationWebOriginSchema.extend({
   createdAt: z.string().datetime(),
 }).meta({ ref: "OrganizationWebOrigin" })
@@ -94,6 +92,7 @@ export function registerOrgWebOriginRoutes<T extends { Variables: OrgRouteVariab
   app.get(
     "/v1/org/web-origins",
     describeRoute({
+      "x-mcp": true,
       tags: ["Organizations"],
       summary: "List approved web origins",
       description: "Lists the exact HTTPS origins this organization approved for web sign-in handoff and browser access to the Den API.",
@@ -118,9 +117,10 @@ export function registerOrgWebOriginRoutes<T extends { Variables: OrgRouteVariab
   app.post(
     "/v1/org/web-origins",
     describeRoute({
+      "x-mcp": true,
       tags: ["Organizations"],
       summary: "Approve a web origin",
-      description: "Approves one exact HTTPS origin (scheme, host, and optional port) for this organization. Approved origins can receive web sign-in handoffs for this organization and make credentialed browser requests to the Den API.",
+      description: "Approves one exact HTTPS origin (scheme, host, and optional port) for this organization. Approved origins can receive web sign-in handoffs for this organization and make credentialed browser requests to the Den API. A member confirms each handoff, and the origin receives a session that works in this organization only.",
       responses: {
         201: jsonResponse("The web origin was approved.", organizationWebOriginDocumentSchema),
         400: jsonResponse("The origin was not an exact HTTPS origin.", approveWebOriginBadRequestSchema),
@@ -164,6 +164,7 @@ export function registerOrgWebOriginRoutes<T extends { Variables: OrgRouteVariab
   app.delete(
     "/v1/org/web-origins/:webOriginId",
     describeRoute({
+      "x-mcp": true,
       tags: ["Organizations"],
       summary: "Remove an approved web origin",
       description: "Removes one approved web origin from this organization. New web sign-in handoffs stop immediately; browser access stops within about 30 seconds on every Den API replica.",

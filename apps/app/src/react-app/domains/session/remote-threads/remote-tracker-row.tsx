@@ -9,15 +9,8 @@ import { stopRemoteThread } from "./remote-thread-actions"
 import { useFollowRemoteThread, useRemoteThread, type RemoteThreadOwner } from "./remote-thread-store"
 import { remoteThreadView } from "./remote-thread-view"
 
-/** How the composer's Agents list counts a row; the same kinds as a local helper. */
 export type RemoteTrackerKind = AgentTrackerKind
 
-/**
- * In the composer's Agents list: a task the turn
- * started on another computer, drawn by the same row as a local helper, with
- * the same words, time, Review, Stop and Open. Name = where it runs, task =
- * its title.
- */
 export function RemoteTrackerRow({ start, owner, startedAt, onKind, onOpen }: {
   start: RemoteThreadStart
   owner: RemoteThreadOwner
@@ -29,14 +22,17 @@ export function RemoteTrackerRow({ start, owner, startedAt, onKind, onOpen }: {
   const entry = useRemoteThread(start.key)
   const [stopping, setStopping] = useState(false)
   const [stoppedHere, setStoppedHere] = useState(false)
-  // The time ticks like a local helper's while the task works.
   const [now, setNow] = useState(() => Date.now())
-  const view = remoteThreadView(start, entry, now, stoppedHere)
+  const stale = entry?.stale ?? false
+  const view = remoteThreadView(start, entry, stale ? entry?.checkedAt ?? now : now, stoppedHere)
+  const ticking = view.active && !stale
   useEffect(() => {
-    if (!view.active) return
-    const interval = window.setInterval(() => setNow(Date.now()), 1_000)
+    if (!ticking) return
+    const update = () => setNow(Date.now())
+    update()
+    const interval = window.setInterval(update, 1_000)
     return () => window.clearInterval(interval)
-  }, [view.active])
+  }, [ticking])
   const kind: RemoteTrackerKind = view.state === "waiting" ? "attention"
     : view.state === "idle" ? "done"
     : view.state === "error" ? view.stopped ? "stopped" : "error"
@@ -60,10 +56,11 @@ export function RemoteTrackerRow({ start, owner, startedAt, onKind, onOpen }: {
       status={{
         kind,
         elapsed: view.elapsed,
-        workingNote: view.state === "starting" ? "starting" : null,
+        workingNote: stale ? "reconnecting" : view.state === "starting" ? "starting" : null,
         waitingFor: view.waitingFor,
         stopping,
-        shimmer: kind === "working",
+        shimmer: view.state === "running" && !stale,
+        lastChecked: view.lastChecked,
       }}
       onOpen={onOpen ? () => onOpen(start) : undefined}
       openLabel={t("session.remote_task_tracker_open", { title: view.title, computer: view.computer })}

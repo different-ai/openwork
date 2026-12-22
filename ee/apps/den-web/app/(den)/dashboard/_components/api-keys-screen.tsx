@@ -1,5 +1,6 @@
 "use client";
 
+import { dashboardLocation, replaceDashboardLocation } from "../../_lib/dashboard-host";
 import { type FormEvent, useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { Copy, KeyRound, Trash2 } from "lucide-react";
@@ -17,7 +18,6 @@ import {
     permissionLockReason,
 } from "../../_lib/den-org";
 import { useOrgDashboard } from "../_providers/org-dashboard-provider";
-import { useFeatureIntro } from "../_features/feature-intros";
 import { useConfigAreas } from "./config-blobs/config-blobs-data";
 import {
     ConfigTokenFields,
@@ -77,10 +77,7 @@ export function ApiKeysScreen() {
     const [createdKey, setCreatedKey] = useState<string | null>(null);
     const [createdKeyName, setCreatedKeyName] = useState<string | null>(null);
     const [copied, setCopied] = useState(false);
-    /** The list for this organization has loaded at least once (feature intro facts). */
-    const [loadedOrgId, setLoadedOrgId] = useState<string | null>(null);
     const searchParams = useSearchParams();
-    // Config token areas are optional (left out if they fail to load).
     const configAreasQuery = useConfigAreas(orgId, Boolean(orgContext));
     const configAreas = configAreasQuery.data ? configAreasQuery.data.areas : null;
 
@@ -118,7 +115,6 @@ export function ApiKeysScreen() {
 
             if (isCurrent()) {
                 setApiKeys(parseOrgApiKeysPayload(payload));
-                setLoadedOrgId(orgId);
             }
         } catch (nextError) {
             if (isReauthRequiredError(nextError)) {
@@ -316,14 +312,6 @@ export function ApiKeysScreen() {
         }
     }
 
-    // Feature intro: full screen while the organization has no keys, until the
-    // Issue a new key form is open or a new key is on screen (DESIGN.md I1, I2).
-    const intro = useFeatureIntro(
-        "api-keys",
-        access.canViewApiKeys && loadedOrgId === orgId && orgId && !error ? { apiKeys: apiKeys.length } : null,
-    );
-
-    // Feature intro action (DESIGN.md I5): ?new=1 opens the Issue a new key form once, then leaves the address.
     const newRequested = searchParams.get("new") === "1";
     useEffect(() => {
         if (!orgContext || !newRequested) return;
@@ -335,9 +323,9 @@ export function ApiKeysScreen() {
             setConfigDraft(EMPTY_CONFIG_TOKEN_DRAFT);
             setShowCreateForm(true);
         }
-        const url = new URL(window.location.href);
+        const url = new URL(dashboardLocation().href);
         url.searchParams.delete("new");
-        window.history.replaceState(null, "", url);
+        replaceDashboardLocation(url);
     }, [orgContext, newRequested, access.canManageApiKeys]);
 
     if (!orgContext) {
@@ -353,8 +341,6 @@ export function ApiKeysScreen() {
             </DashboardPageTemplate>
         );
     }
-
-    if (intro.size === "fullscreen" && !showCreateForm && !createdKey) return intro.element;
 
     return (
         <DashboardPageTemplate
@@ -380,7 +366,7 @@ export function ApiKeysScreen() {
 
                     <DenCard className="mb-6">
                         {createdKey && access.canManageApiKeys ? (
-                            <div className="rounded-[24px] bg-[#0f172a] p-6 text-white">
+                            <div className="rounded-[24px] bg-[#0f172a] p-6 text-[#ffffff]">
                                 <div className="flex flex-wrap items-start justify-between gap-4">
                                     <div>
                                         <p className="text-[16px] font-semibold tracking-[-0.03em]">
@@ -395,7 +381,7 @@ export function ApiKeysScreen() {
                                 </div>
 
                                 <div className="mt-5 rounded-[20px] border border-white/10 bg-white/5 p-4">
-                                    <code className="block break-all text-[13px] leading-6 text-emerald-200">
+                                    <code className="block break-all text-[13px] leading-6 text-[#a7f3d0]">
                                         {createdKey}
                                     </code>
                                 </div>

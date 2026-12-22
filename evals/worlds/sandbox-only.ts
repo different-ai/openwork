@@ -1,5 +1,5 @@
 import { browserScript } from "@openwork/cdp";
-import { engineSessionProbe, evalIn, go } from "@openwork/behaviors";
+import { denFetch, engineSessionProbe, evalIn, go } from "@openwork/behaviors";
 import { resolveEvalEngine, type Place, type Seed } from "@openwork/env";
 import type { MockAgentToolStep } from "@openwork/labs";
 import { randomUUID } from "node:crypto";
@@ -7,18 +7,16 @@ import { access, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:
 import { join } from "node:path";
 import { configureProvider } from "./chat.ts";
 import { isRecord, records } from "./library.ts";
-import { enableOrganizationCapabilities, seededOrganizationId } from "./organization-capabilities.ts";
+import { seededOrganizationId } from "./organization-capabilities.ts";
 
 /** Only isolated, seeded Den data; never a member's production organization. */
-async function organization(seed: Seed, enabled: boolean, web = true) {
-  const den = await seed.den({ web, org: {
+async function organization(seed: Seed) {
+  const den = await seed.den({ web: true, org: {
     name: `Sandbox tools proof ${Date.now()}`,
     admin: { name: "Avery Owner" },
     members: { riley: { name: "Riley Contractor" }, morgan: { name: "Morgan Staff" } },
   } });
-  const organizationId = enabled
-    ? await enableOrganizationCapabilities(seed, den.admin, { sandboxTools: true })
-    : await seededOrganizationId(seed, den.admin);
+  const organizationId = await seededOrganizationId(seed, den.admin);
   const riley = den.members.riley;
   const morgan = den.members.morgan;
   if (!riley || !morgan || !organizationId) throw new Error("The sandbox proof organization was not provisioned");
@@ -34,36 +32,38 @@ async function organization(seed: Seed, enabled: boolean, web = true) {
   return { den, organizationId, teamId, teamPath, riley, morgan };
 }
 
-async function controlsWorld(seed: Seed, enabled: boolean) {
-  const world = await organization(seed, enabled);
-  if (enabled) {
-    const saved = await seed.api(world.den.admin, world.teamPath, {
-      method: "PUT", headers: { "X-OpenWork-Sandbox-Only": "1" }, body: JSON.stringify({ settings: { hostExecution: { decision: "deny" } } }),
-    });
-    if (!saved.response.ok) throw new Error(`Arranging the team's existing restriction failed: ${saved.text}`);
-  }
+async function controlsWorld(seed: Seed) {
+  const world = await organization(seed);
+  // The native renderer supplies the real managed-policy host handoff. A
+  // non-directory runtime home prevents preparation from launching a microVM.
+  const member = await seed.desktop({ name: "sandbox-controls-member", den: world.den, as: "riley", env: { MSB_HOME: "/dev/null" } });
   const web = await seed.web({ den: world.den, signedInAs: world.den.admin,
     startPath: `/dashboard/members/teams/${world.teamId}?tab=agents`,
     headless: true, viewport: { width: 1440, height: 1200 },
   });
-  return { ...world, web,
+  return { ...world, web, member,
+    memberSettings: `/workspace/${encodeURIComponent(member.workspaceId)}/sandbox-settings`,
+    // A member's actual HTTP request is the witness; probe.api only permits reads.
+    tryMemberPolicyWrite: () => denFetch(world.riley, world.teamPath, {
+      method: "PUT", headers: { ...sandboxHeaders, authorization: `Bearer ${world.riley.token}`, "content-type": "application/json" },
+      body: JSON.stringify({ settings: {} }),
+    }),
     everyoneUrl: `${world.den.ref.webUrl}/dashboard/members/teams/everyone?tab=agents`,
     teamUrl: `${world.den.ref.webUrl}/dashboard/members/teams/${world.teamId}?tab=agents`,
   };
 }
 
 /** Portable Den-only proof: it needs no /dev/kvm, host token or microVM. */
-export const sandboxControls = (seed: Seed) => controlsWorld(seed, true);
-export const sandboxControlsFlagOff = (seed: Seed) => controlsWorld(seed, false);
+export const sandboxControls = (seed: Seed) => controlsWorld(seed);
 
-/** A signed-out person's real local settings, with no verified sandbox rollout. */
+/** A signed-out person's real local settings. */
 export async function sandboxSignedOutSettings(seed: Seed) {
   const workspacePath = seed.tmpPath("sandbox-signed-out");
   const app = await seed.appWeb({ workspacePath, engine: "v2", mouse: true });
   const workspace = await seed.workspace(app, workspacePath);
-  // A saved stricter local preference must remain visible even after sign-out
-  // removes rollout eligibility. Arrange that persisted preference through the
-  // same public API as Settings, before the first user act.
+  // A saved stricter local preference must remain in force after sign-out.
+  // Arrange that persisted preference through the same public API as Settings,
+  // before the first user act.
   const prepared = await evalIn(app, browserScript(async (workspaceId) => {
     const base = localStorage.getItem("openwork.server.urlOverride") || `http://127.0.0.1:${localStorage.getItem("openwork.server.port")}`;
     const response = await fetch(`${base.replace(/\/+$/, "")}/workspace/${workspaceId}/sandbox-settings`, {
@@ -99,13 +99,13 @@ async function ownedSandboxHome(stack: AsyncDisposableStack) {
  * Tool implementations and the microVM are real; only the model is scripted.
  * The nonce file is deliberately a sibling of, not inside, either mount.
  */
-async function desktopWorld(seed: Seed, place: Place, enabled: boolean, brokenRuntime = false) {
+async function desktopWorld(seed: Seed, place: Place, brokenRuntime = false) {
   if (place.kind !== "local") throw new Error("The live microVM proof must run locally; Daytona's default user cannot open /dev/kvm");
   if (resolveEvalEngine() !== "v2") throw new Error("Run this proof with --engine v2; sandbox tool replacement is a v2 plugin");
   const stack = new AsyncDisposableStack();
   try {
     // The native host handoff uses Den's web proxy as well as its API.
-    const world = await organization(seed, enabled);
+    const world = await organization(seed);
     const root = seed.tmpPath("sandbox-product");
     await mkdir(root, { recursive: true });
     const fixtureRoot = await realpath(root);
@@ -129,12 +129,12 @@ async function desktopWorld(seed: Seed, place: Place, enabled: boolean, brokenRu
     const runtimeHome = await ownedSandboxHome(stack);
     const sandboxHome = runtimeHome.path;
     const env: Record<string, string> = { MSB_HOME: sandboxHome };
+    const runtimePath = brokenRuntime ? join(sandboxHome, "unavailable") : sandboxHome;
     if (brokenRuntime) {
-      // A regular file cannot contain the SDK's sockets/database. This is a real
-      // unavailable runtime, not a fake provider or simulated tool response.
-      const unavailableHome = join(sandboxHome, "unavailable");
-      await writeFile(unavailableHome, "This isolated proof intentionally makes the runtime unavailable.");
-      env.MSB_HOME = unavailableHome;
+      // A regular file cannot contain the SDK's sockets/database. Restore the
+      // same path to a directory after observing the failure, without restarting.
+      await writeFile(runtimePath, "This isolated proof intentionally makes the runtime unavailable.");
+      env.MSB_HOME = runtimePath;
     }
     const providerConfig = { provider: { "sandbox-proof": {
       npm: "@ai-sdk/openai-compatible", name: "Sandbox proof witness",
@@ -166,6 +166,12 @@ async function desktopWorld(seed: Seed, place: Place, enabled: boolean, brokenRu
     return { ...world, app, appUrl, session, sandboxHome, workspacePath, authorizedPath, privateFile, sentinel, nonce,
       sharedFile, initialText, updatedText, guestText,
       settingsPath: `/workspace/${encodeURIComponent(app.workspaceId)}/sandbox-settings`,
+      statusPath: `/workspace/${encodeURIComponent(app.workspaceId)}/sandbox-status`,
+      async restoreRuntime() {
+        if (!brokenRuntime) throw new Error("This fixture did not disable the runtime");
+        await rm(runtimePath);
+        await mkdir(runtimePath);
+      },
       foldersPath: `/workspace/${encodeURIComponent(app.workspaceId)}/authorized-folders`,
       async prepareTurn(promptMarker: string, finalReply: string, steps: MockAgentToolStep[]) {
         const response = await fetch(`${mock.url}/admin/agent-workloads`, {
@@ -179,6 +185,10 @@ async function desktopWorld(seed: Seed, place: Place, enabled: boolean, brokenRu
         if (!snapshot.ok || !snapshot.data) return null;
         return snapshot.data.messages.flatMap(message => message.parts)
           .find(part => part.tool === tool && ["completed", "error"].includes(part.status) && matches(part.input)) ?? null;
+      },
+      async offeredCatalogs(promptMarker: string) {
+        const requests = await mock.agentRequests({ promptMarker, atLeast: 1, timeoutMs: 30_000 });
+        return requests.map(request => [...new Set(request.advertisedToolNames ?? [])].sort());
       },
       async offeredTools(promptMarker: string) {
         const requests = await mock.agentRequests({ promptMarker, atLeast: 1, timeoutMs: 30_000 });
@@ -195,15 +205,14 @@ async function desktopWorld(seed: Seed, place: Place, enabled: boolean, brokenRu
   } catch (error) { await stack.disposeAsync(); throw error; }
 }
 
-export const sandboxOnlyDesktop = (seed: Seed, { place }: { place: Place }) => desktopWorld(seed, place, true);
-export const sandboxFlagOffDesktop = (seed: Seed, { place }: { place: Place }) => desktopWorld(seed, place, false);
-export const sandboxUnavailableDesktop = (seed: Seed, { place }: { place: Place }) => desktopWorld(seed, place, true, true);
+export const sandboxOnlyDesktop = (seed: Seed, { place }: { place: Place }) => desktopWorld(seed, place);
+export const sandboxUnavailableDesktop = (seed: Seed, { place }: { place: Place }) => desktopWorld(seed, place, true);
 /** Managed Settings needs no inference provider or task: the policy itself is the subject. */
 export async function sandboxManagedDesktop(seed: Seed, { place }: { place: Place }) {
   if (place.kind !== "local") throw new Error("The managed native Settings proof requires local placement");
   const stack = new AsyncDisposableStack();
   try {
-    const world = await organization(seed, true);
+    const world = await organization(seed);
     const saved = await seed.api(world.den.admin, world.teamPath, {
       method: "PUT", headers: { "X-OpenWork-Sandbox-Only": "1" },
       body: JSON.stringify({ settings: { hostExecution: { decision: "deny" } } }),
@@ -221,8 +230,9 @@ export async function sandboxManagedDesktop(seed: Seed, { place }: { place: Plac
   } catch (error) { await stack.disposeAsync(); throw error; }
 }
 
+export const sandboxHeaders = { "X-OpenWork-Sandbox-Only": "1", "X-OpenWork-Sandbox-Modes": "1" };
+
 /** The public desktop-config response describes the permissions for that identity. */
-export function hostRules(body: unknown): Record<string, unknown>[] {
-  return isRecord(body) && isRecord(body.agentPermissions)
-    ? records(body.agentPermissions.rules).filter(rule => rule.action === "host_execution") : [];
+export function desktopRules(body: unknown): Record<string, unknown>[] {
+  return isRecord(body) && isRecord(body.agentPermissions) ? records(body.agentPermissions.rules) : [];
 }

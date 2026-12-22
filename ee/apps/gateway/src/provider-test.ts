@@ -1,13 +1,8 @@
-// Test a provider configuration before it is saved.
-// Den sends the provider, its settings, an organization credential and one model;
-// the gateway sends one short prompt the same way it would forward a member's
-// request, and answers whether the provider replied. Nothing is stored or logged
-// as usage, and the upstream body never reaches the caller.
-import { BEDROCK_MANTLE_DEFAULT_API_PATH } from "@openwork-ee/utils/bedrock-mantle-catalog"
-import { bedrockMantleHost, bedrockRuntimeHost, inferenceEgressAllowedOrigins, isAwsRegion, isPublicInferenceAddress, validateInferenceUrl } from "@openwork-ee/utils/inference-egress"
-import type { InferenceAddressResolver } from "@openwork-ee/utils/inference-egress"
-import { isInferenceCredentialKindSupported, pickInferenceApiKeyFromMap } from "@openwork-ee/utils/inference-credentials"
-import { PROVIDER_TEST_SIGNATURE_HEADER, verifyProviderTestSignature } from "@openwork-ee/utils/provider-test-signature"
+import { mintFederatedCredential, type FederationIdentity } from "./credentials/cloud-federation.js"
+import type { InferenceProviderSecret } from "@openwork/types/den/inference"
+import { BEDROCK_MANTLE_DEFAULT_API_PATH, isInferenceCredentialKindSupported, pickInferenceApiKeyFromMap, gatewayCustomCatalogProvider } from "@openwork-ee/gateway-catalog"
+import { bedrockMantleHost, bedrockRuntimeHost, inferenceEgressAllowedOrigins, isAwsRegion, isPublicInferenceAddress, validateInferenceUrl, PROVIDER_TEST_SIGNATURE_HEADER, verifyProviderTestSignature, bedrockMantleService, bedrockService, signAwsRequest, buildAuthHeader, classifyProtocolFamily, defaultBaseUrl, vertexPublisherBase } from "@openwork-ee/gateway-upstreams"
+import type { InferenceAddressResolver, AwsCredentials, MintGcpAccessToken, ProtocolFamily } from "@openwork-ee/gateway-upstreams"
 import { GATEWAY_PROVIDER_CREDENTIAL_KINDS, parseGatewayProviderSecret } from "@openwork/types/den/gateway"
 import type { GatewayAwsKeysSecret, GatewayGcpServiceAccountSecret, GatewayProviderTestResult } from "@openwork/types/den/gateway"
 import { gatewayCustomModelSchema, isGatewayCustomProviderId, normalizeGatewayCustomBaseUrl } from "@openwork/types/den/gateway-custom-providers"
@@ -16,15 +11,15 @@ import { lookup } from "node:dns/promises"
 import { isIP } from "node:net"
 import type { Context, Hono } from "hono"
 import { z } from "zod"
-import { bedrockMantleService, bedrockService, signAwsRequest } from "./credentials/aws-sigv4.js"
-import type { AwsCredentials } from "./credentials/aws-sigv4.js"
-import type { MintGcpAccessToken } from "./credentials/gcp-service-account.js"
+import { bedrockGuardrailIdentifierSchema, bedrockGuardrailVersionSchema, bedrockGuardrailSettingsPaired, vertexOAuthScope, vertexScopeSetting, vertexScopeSettingSchema } from "@openwork/types/den/inference"
+import { applyFederatedAttribution } from "./credentials/federated-attribution.js"
 import type { InferenceAuthVariables } from "./middleware/inference-auth.js"
 import type { OrganizationVariables } from "./middleware/org-context.js"
-import { buildAuthHeader, classifyProtocolFamily, defaultBaseUrl, vertexPublisherBase } from "./protocols.js"
-import type { ProtocolFamily } from "./protocols.js"
-import { gatewayCustomCatalogProvider } from "./provider-catalog.js"
-import type { CatalogProvider, ProviderCatalog } from "./provider-catalog.js"
+import type { CatalogProvider, ProviderCatalog } from "@openwork-ee/gateway-catalog"
+
+import { applyBedrockGuardrail, hasBedrockGuardrail } from "@openwork-ee/gateway-upstreams"
+import { BEDROCK_GUARDRAIL_BLOCKED_MESSAGE, normalizeBedrockGuardrailResponse } from "@openwork-ee/gateway-protocols"
+import { bedrockGuardrailsEnabled, vertexAiScopeEnabled } from "./features.js"
 
 export const gatewayProviderTestPath = "/api/v1/provider-tests"
 
@@ -36,8 +31,6 @@ const ERROR_BODY_LIMIT = 16_384
 const requestSchema = z.object({
   providerId: z.string().trim().min(1).max(255),
   model: z.string().trim().min(1).max(255),
-  // Upstream destination settings. upstreamBaseUrl is only used when the operator allowlisted its origin,
-  // except for a custom OpenAI-compatible provider, where it may be any public HTTPS address.
   settings: z.object({
     project: z.string().trim().max(255).optional(),
     location: z.string().trim().max(63).optional(),
@@ -45,9 +38,11 @@ const requestSchema = z.object({
     apiVersion: z.string().trim().max(64).optional(),
     region: z.string().trim().max(63).optional(),
     upstreamBaseUrl: z.string().trim().max(2048).optional(),
-  }).strict().default({}),
+    googleScope: vertexScopeSettingSchema.optional(),
+    guardrailIdentifier: bedrockGuardrailIdentifierSchema.optional(),
+    guardrailVersion: bedrockGuardrailVersionSchema.optional(),
+  }).strict().refine(bedrockGuardrailSettingsPaired, "Enter both the guardrail ID or ARN and its version, or leave both empty.").default({}),
   credential: z.object({ kind: z.enum(GATEWAY_PROVIDER_CREDENTIAL_KINDS), secret: z.string().min(1).max(65535) }).strict(),
-  /** Custom providers only: the model's settings as they will be saved (its id must equal `model`). */
   customModel: gatewayCustomModelSchema.optional(),
 }).strict()
 
@@ -55,18 +50,19 @@ type TestRequest = z.infer<typeof requestSchema>
 type Settings = TestRequest["settings"]
 type UpstreamCall = { url: URL; headers: Headers; body: string }
 type Credential =
+  | Extract<InferenceProviderSecret, { kind: "aws_assume_role" | "gcp_workload_identity" }>
   | { kind: "secret"; secret: string }
   | { kind: "aws_keys"; awsKeys: GatewayAwsKeysSecret }
   | { kind: "gcp_service_account"; serviceAccount: GatewayGcpServiceAccountSecret }
 
 export type ProviderTestDependencies = {
+  bedrockGuardrailsEnabled?: (organizationId: string) => Promise<boolean>
+  vertexAiScopeEnabled?: (organizationId: string) => Promise<boolean>
   fetch: typeof fetch
-  /** The database encryption key Den also holds; Den signs each test with a key derived from it. */
   signingSecret: string | undefined
   catalog: ProviderCatalog
   mintGcpAccessToken: MintGcpAccessToken
   now: () => Date
-  /** DNS for the custom-provider address check; the egress transport re-checks every connection. */
   resolveHost?: InferenceAddressResolver
 }
 
@@ -81,6 +77,9 @@ function readCredential(input: TestRequest, catalog: CatalogProvider): Credentia
   }
   if (!isInferenceCredentialKindSupported(parsed.kind, input.providerId)) return { error: "This kind of key isn't supported for this provider." }
   switch (parsed.kind) {
+    case "aws_assume_role":
+    case "gcp_workload_identity":
+      return parsed
     case "api_key":
       return { kind: "secret", secret: parsed.apiKey }
     case "api_key_map": {
@@ -96,32 +95,21 @@ function readCredential(input: TestRequest, catalog: CatalogProvider): Credentia
   }
 }
 
-/** Anthropic Messages and OpenAI Chat Completions share this shape. */
 function messagesBody(model: string) {
   return { model, max_tokens: MAX_OUTPUT_TOKENS, messages: [{ role: "user", content: TEST_PROMPT }] }
 }
 
-/**
- * A saved provider's base URL override, honoured here only for an origin the
- * operator allowlisted (a private endpoint or proxy the deployment owns). Any
- * other address would let a caller aim a test at a host of their choosing.
- */
 function operatorBaseUrl(settings: Settings): string | null | { error: string } {
   const override = settings.upstreamBaseUrl
   if (!override) return null
   try {
     if (inferenceEgressAllowedOrigins().has(new URL(override).origin)) return override
-  } catch { /* Reported below. */ }
+  } catch {}
   return { error: "This provider address can't be tested. Remove the custom address or ask your operator to allow it." }
 }
 
 const CUSTOM_ADDRESS_REFUSED = "AI Gateway only reaches public HTTPS addresses. Private networks (localhost, 10.x, 192.168.x, internal hosts) need your operator to allow the address first."
 
-/**
- * A custom provider's address: any public HTTPS base, or an origin the operator
- * allowlisted, with the same structural check the gateway applies when it
- * forwards (validateInferenceUrl). DNS answers are checked separately.
- */
 function customBaseUrl(settings: Settings): { url: URL } | { error: string; code: "invalid_settings" | "address_not_allowed" } {
   const normalized = settings.upstreamBaseUrl ? normalizeGatewayCustomBaseUrl(settings.upstreamBaseUrl) : null
   if (!normalized) return { code: "invalid_settings", error: "Enter the provider's API address, for example https://api.example.com/v1." }
@@ -130,11 +118,6 @@ function customBaseUrl(settings: Settings): { url: URL } | { error: string; code
   }
 }
 
-/**
- * Resolves a custom provider's host so a private address gets a clear answer
- * instead of a failed connection. The egress transport repeats the check for the
- * connection it actually makes, so this is for the message, not the guard.
- */
 async function checkCustomHost(url: URL, resolveHost: InferenceAddressResolver): Promise<{ code: string; message: string } | null> {
   const host = url.hostname.replace(/^\[|\]$/g, "")
   if (isIP(host) || inferenceEgressAllowedOrigins().has(url.origin)) return null
@@ -149,23 +132,16 @@ async function checkCustomHost(url: URL, resolveHost: InferenceAddressResolver):
 
 const TEST_TOOL = { type: "function", function: { name: "noop", description: "Does nothing. Do not call it.", parameters: { type: "object", properties: {} } } }
 
-/**
- * The OpenAI Chat Completions prompt for a custom model. Settings the desktop
- * will send are exercised too (tools when tool calling is on), so a provider
- * that refuses them fails here rather than in a member's chat.
- */
 function customBody(model: string, customModel: GatewayCustomModel | undefined, tokenField: "max_tokens" | "max_completion_tokens") {
   const { max_tokens: _maxTokens, ...base } = messagesBody(model)
   return { ...base, [tokenField]: MAX_OUTPUT_TOKENS, ...(customModel?.tool_call ? { tools: [TEST_TOOL] } : {}) }
 }
 
-/** Where the prompt goes and what it says, in the provider's own API. */
 function buildCall(family: ProtocolFamily, catalog: CatalogProvider, settings: Settings, model: string): { url: string; body: Record<string, unknown>; headers?: Record<string, string> } | { error: string } {
   const encoded = encodeURIComponent(model)
   const vertex = family === "google_vertex" || family === "google_vertex_anthropic"
   const override = vertex ? null : operatorBaseUrl(settings)
   if (override !== null && typeof override === "object") return override
-  // Same order as the gateway's own forwarding: operator override, catalog address, family default.
   const root = (fallback: string | null) => (override ?? fallback)?.replace(/\/+$/, "") ?? null
   const missing = { error: "This provider has no address to test." }
   const generateContent = { contents: [{ role: "user", parts: [{ text: TEST_PROMPT }] }], generationConfig: { maxOutputTokens: MAX_OUTPUT_TOKENS } }
@@ -192,7 +168,6 @@ function buildCall(family: ProtocolFamily, catalog: CatalogProvider, settings: S
     }
     case "openai": {
       const url = root(catalog.api ?? defaultBaseUrl(family, settings))
-      // The Responses API takes every current OpenAI model, reasoning ones included.
       return url ? { url: `${url}/responses`, body: { model, input: TEST_PROMPT, max_output_tokens: MAX_OUTPUT_TOKENS } } : missing
     }
     case "azure": {
@@ -249,10 +224,9 @@ async function readErrorMessage(response: Response, secrets: string[]) {
         if (typeof candidate === "string" && candidate.trim()) message = candidate
         else for (const child of Object.values(value)) if (typeof child === "object" && child !== null) pending.push(child)
       }
-    } catch { /* Not JSON: no message to show. */ }
+    } catch {}
     if (typeof message !== "string") return null
     let safe = message.trim().slice(0, 300)
-    // Never echo the key back, even partly masked by the provider.
     for (const secret of secrets) if (secret.length >= 8) safe = safe.split(secret).join("…")
     return safe.replace(/\b(sk|key|AKIA|ASIA)[-_A-Za-z0-9]{12,}\b/g, "…")
   } catch { return null }
@@ -261,7 +235,6 @@ async function readErrorMessage(response: Response, secrets: string[]) {
 const MODEL_MISSING = /\b(?:model[^.]{0,80}\b(?:not (?:be )?found|does ?n[o']t exist|not exist|is not (?:available|supported|a valid model)|unknown|invalid)|(?:unknown|invalid|unsupported|no such) model)\b/i
 const PARAMETER_REFUSED = /\b(?:unsupported (?:parameter|value|argument)|unrecognized (?:request )?(?:argument|parameter)|unknown (?:parameter|field|argument)|extra (?:inputs|fields) (?:are )?not permitted|(?:parameter|argument|field)[^.]{0,80}\bnot supported|does not support (?:tools|tool|function)|not supported (?:with|for|by) this model)/i
 
-/** A 400 that names a refused parameter, for example `max_tokens` on newer reasoning models. */
 function refusesParameter(status: number, providerMessage: string | null) {
   return (status === 400 || status === 422) && providerMessage !== null && PARAMETER_REFUSED.test(providerMessage)
 }
@@ -285,7 +258,6 @@ function statusMessage(status: number, providerMessage: string | null, model: st
 
 type PreparedCall = { url: string; body: Record<string, unknown>; headers?: Record<string, string> }
 
-/** The custom-provider call, or why it can't be made. Only an address that passes the gateway's egress checks is used. */
 async function buildCustomCall(input: TestRequest, dependencies: ProviderTestDependencies): Promise<PreparedCall | { code: string; error: string }> {
   if (input.customModel && input.customModel.id !== input.model) return { code: "invalid_request", error: "The model settings don't match the model being tested." }
   const base = customBaseUrl(input.settings)
@@ -295,21 +267,28 @@ async function buildCustomCall(input: TestRequest, dependencies: ProviderTestDep
   return { url: `${base.url.href.replace(/\/+$/, "")}/chat/completions`, body: customBody(input.model, input.customModel, "max_tokens") }
 }
 
-export async function runProviderTest(input: TestRequest, dependencies: ProviderTestDependencies): Promise<GatewayProviderTestResult> {
+export async function runProviderTest(input: TestRequest, dependencies: ProviderTestDependencies, guardrailsEnabled = false, identity?: FederationIdentity, vertexAiScope = false): Promise<GatewayProviderTestResult> {
   const { model } = input
   const custom = isGatewayCustomProviderId(input.providerId)
   const catalog = custom ? gatewayCustomCatalogProvider : dependencies.catalog.getCatalogProvider(input.providerId)
   const family = classifyProtocolFamily(catalog)
   if (!catalog || !family) return failed("unsupported_provider", "AI Gateway can't test this provider.", model)
   if (!custom && input.customModel) return failed("invalid_request", "Model settings can only be sent for a custom provider.", model)
-  const credential = readCredential(input, catalog)
+  let attributionEmail: string | undefined
+  let credential = readCredential(input, catalog)
   if ("error" in credential) return failed("invalid_credential", credential.error, model)
+  if (credential.kind === "aws_assume_role" || credential.kind === "gcp_workload_identity") {
+    if (!identity || input.settings.upstreamBaseUrl) return failed("invalid_settings", "Federation requires a member and a native cloud endpoint.", model)
+    const lease = await mintFederatedCredential(credential, identity, vertexOAuthScope(vertexAiScope))
+    if (lease.kind === "error") return failed("provider_authentication_failed", lease.message, model)
+    if (lease.kind === "aws_keys") attributionEmail = lease.attributionEmail
+    credential = lease
+  }
   let auth: { kind: "header"; name: string; value: string } | { kind: "aws"; credentials: AwsCredentials; region: string }
   const secrets: string[] = []
   if (credential.kind === "gcp_service_account") {
     if (family !== "google_vertex" && family !== "google_vertex_anthropic") return failed("invalid_credential", "A service account key only works with Google Vertex AI.", model)
-    // Each test signs in afresh; the cache key never matches a saved credential.
-    const minted = await dependencies.mintGcpAccessToken({ credentialId: `provider-test:${crypto.randomUUID()}`, serviceAccount: credential.serviceAccount, now: dependencies.now() })
+    const minted = await dependencies.mintGcpAccessToken({ credentialId: `provider-test:${crypto.randomUUID()}`, serviceAccount: credential.serviceAccount, now: dependencies.now(), scope: vertexOAuthScope(vertexAiScope) })
     if (minted.kind === "error") return failed("provider_authentication_failed", "Google rejected the service account key. Check that it's current and belongs to this project.", model)
     auth = { kind: "header", ...buildAuthHeader(family, minted.accessToken) }
   } else if (credential.kind === "aws_keys") {
@@ -341,10 +320,15 @@ export async function runProviderTest(input: TestRequest, dependencies: Provider
     try {
       const url = validateInferenceUrl(call.url)
       const headers = new Headers({ "content-type": "application/json", accept: "application/json", ...call.headers })
+      if (identity) applyFederatedAttribution(input.credential.kind, identity.orgMembershipId, family, url, headers, body, attributionEmail)
       upstream = { url, headers, body: JSON.stringify(body) }
     } catch {
       return custom ? failed("address_not_allowed", CUSTOM_ADDRESS_REFUSED, model) : failed("invalid_settings", "These settings don't make a valid provider address.", model)
     }
+    const guarded = applyBedrockGuardrail({ enabled: guardrailsEnabled, settings, family, url: upstream.url, headers: upstream.headers, body: upstream.body })
+    if ("error" in guarded) return failed("bedrock_guardrail_unsupported", guarded.error, model)
+    if (typeof guarded.body !== "string") return failed("invalid_settings", "The provider test requires a JSON request.", model)
+    upstream.body = guarded.body
     if (auth.kind === "header") upstream.headers.set(auth.name, auth.value)
     else signAwsRequest({ method: "POST", url: upstream.url, headers: upstream.headers, body: upstream.body, credentials: auth.credentials, region: auth.region, service: family === "bedrock_mantle" ? bedrockMantleService : bedrockService, now: dependencies.now() })
     try {
@@ -362,10 +346,8 @@ export async function runProviderTest(input: TestRequest, dependencies: Provider
   if (!(response instanceof Response)) return response
   let providerMessage: string | null = null
   if (!response.ok) {
-    // AWS signature errors can echo the canonical request, including the session token.
     providerMessage = isAwsFamily(family) ? null : await readErrorMessage(response, secrets)
     if (isAwsFamily(family)) await response.body?.cancel().catch(() => {})
-    // Newer OpenAI-compatible reasoning models take max_completion_tokens instead; the desktop sends whichever the model takes.
     if (custom && refusesParameter(response.status, providerMessage) && /max_tokens/.test(providerMessage ?? "")) {
       response = await send(customBody(model, input.customModel, "max_completion_tokens"))
       if (!(response instanceof Response)) return response
@@ -373,10 +355,17 @@ export async function runProviderTest(input: TestRequest, dependencies: Provider
     }
   }
   if (response.ok) {
-    await response.body?.cancel().catch(() => {})
+    if (guardrailsEnabled && family === "bedrock" && hasBedrockGuardrail(settings)) {
+      const checked = await normalizeBedrockGuardrailResponse(response, "converse")
+      if (!checked.ok) {
+        await checked.body?.cancel().catch(() => {})
+        return failed("invalid_guarded_response", "The provider did not return a valid guarded response. Ask your administrator to check the provider.", model, checked.status)
+      }
+      const result: unknown = await checked.json()
+      if (typeof result === "object" && result !== null && Reflect.get(result, "stopReason") === "guardrail_intervened") return failed("bedrock_guardrail_intervened", BEDROCK_GUARDRAIL_BLOCKED_MESSAGE, model, response.status)
+    } else await response.body?.cancel().catch(() => {})
     return { ok: true, model, status: response.status, code: null, message: null }
   }
-  // A 404 that doesn't name the model is the address, not the model: nothing answers at {base}/chat/completions.
   if (custom && response.status === 404 && !(providerMessage && (MODEL_MISSING.test(providerMessage) || providerMessage.includes(model)))) {
     return failed("endpoint_not_found", "Nothing answered at this API address. Check it ends where the provider's OpenAI-compatible API starts, usually /v1.", model, 404)
   }
@@ -391,7 +380,6 @@ export function registerProviderTestRoute(api: Hono<ProviderTestEnv>, dependenci
     c.header("cache-control", "no-store")
     const identity = c.get("inference")
     if (identity.kind !== "gateway") return c.json({ error: { code: "invalid_api_key", message: "An OpenWork Gateway key is required." } }, 401)
-    // Only Den, after checking that this member may manage providers, can ask for a test.
     const body = await c.req.text()
     const signature = c.req.header(PROVIDER_TEST_SIGNATURE_HEADER)
     if (!dependencies.signingSecret || !signature || !verifyProviderTestSignature(dependencies.signingSecret, { organizationId: identity.organizationId, memberId: identity.orgMembershipId, body }, signature, dependencies.now().getTime())) {
@@ -401,6 +389,18 @@ export function registerProviderTestRoute(api: Hono<ProviderTestEnv>, dependenci
     try { json = JSON.parse(body) } catch { return c.json({ error: { code: "invalid_json", message: "The request body must be JSON." } }, 400) }
     const parsed = requestSchema.safeParse(json)
     if (!parsed.success) return c.json({ error: { code: "invalid_request", message: "Send providerId, model, settings and an organization credential." } }, 400)
-    return c.json(await runProviderTest(parsed.data, dependencies))
+    let enabled = false
+    if (hasBedrockGuardrail(parsed.data.settings)) {
+      try { enabled = await (dependencies.bedrockGuardrailsEnabled ?? bedrockGuardrailsEnabled)(identity.organizationId) } catch {
+        return c.json(failed("bedrock_guardrail_policy_unavailable", "Your organization's guardrail policy could not be verified. Retry shortly or contact your administrator.", parsed.data.model, 503))
+      }
+    }
+    let vertexAiScope = false
+    if (parsed.data.credential.kind === "gcp_service_account" || parsed.data.credential.kind === "gcp_workload_identity") {
+      try { vertexAiScope = vertexScopeSetting(parsed.data.settings) ?? await (dependencies.vertexAiScopeEnabled ?? vertexAiScopeEnabled)(identity.organizationId) } catch {
+        return c.json(failed("vertex_scope_unavailable", "Your organization's Google access scope could not be verified. Retry shortly or contact your administrator.", parsed.data.model, 503))
+      }
+    }
+    return c.json(await runProviderTest(parsed.data, dependencies, enabled, identity, vertexAiScope))
   })
 }

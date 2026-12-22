@@ -2,11 +2,16 @@ import { useEffect, useMemo, useState, type ReactNode } from "react"
 import type { ComputerCrewMember } from "@openwork/types/desktop-ipc"
 import { ComputerCrew } from "./computer-crew"
 import type { DynamicToolUIPart } from "ai"
-import { ChevronRight, CodeXml, ExternalLink, FileText, FolderOpen, Monitor, MoreHorizontal, Paperclip, Pause, PictureInPicture2, Play } from "lucide-react"
+import { ChevronRight, CodeXml, ExternalLink, FileText, FolderOpen, MoreHorizontal, Paperclip, Pause, Play } from "lucide-react"
 
 import { desktopBridge } from "@/app/lib/desktop"
+import { isMacPlatform, isWindowsPlatform } from "@/app/utils"
+import { revealFileLabel } from "@/components/ui/file-actions/build-file-actions"
+import type { FileActionOs } from "@/components/ui/file-actions/types"
+import { t } from "@/i18n"
 import { Button } from "@/components/ui/button"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
+import { DotMatrixLoader } from "@/components/ui/dot-matrix-loader"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { Image } from "@/components/ui/image"
 import { toast } from "@/components/ui/sonner"
@@ -21,11 +26,9 @@ export type SavedFileActions = {
   open: (path: string) => void
   reveal: (path: string) => void
   attach: (path: string) => void
-  /** The files in the chat's output folder, however they were made. */
   list?: () => Promise<ComputerFolderFile[]>
 }
 
-/** Puts a saved file in the chat's composer as a file mention, as the composer's own file picker does. */
 export function attachFileToComposer(sessionId: string, path: string) {
   const state = useComposerStateStore.getState()
   const draft = getComposerDraft(state, sessionId)
@@ -38,10 +41,6 @@ export function attachFileToComposer(sessionId: string, path: string) {
   useComposerStateStore.setState({ pendingFocusSessionId: sessionId })
 }
 
-/**
- * Open and Show in Finder go through the desktop, which launches only a file this chat made
- * (a save it confirmed, or a file in its output folder) and otherwise shows it in its folder.
- */
 export function desktopSavedFileActions(sessionId: string): SavedFileActions {
   const show = (path: string, reveal: boolean) => void desktopBridge.computerOpenSavedFile({ sessionId, path, ...(reveal ? { reveal } : {}) }).then(result => {
     if (!result.ok) toast.error(result.error || "Could not open this file.")
@@ -52,31 +51,21 @@ export function desktopSavedFileActions(sessionId: string): SavedFileActions {
     list: () => desktopBridge.computerChatFiles({ sessionId }).then(result => result.files) }
 }
 
-/** Saved files shown before the rest fold behind "Show N more". */
 const FILES_SHOWN = 2
 
-/**
- * `live` is the chat's working computer: the card shows its work, and its live
- * view opens only from here.
- */
-/** Replay speeds, in turn: a capture every 1.5 s at 1×. */
 const SPEEDS = [1, 2, 4, 0.5] as const
 
-export function ComputerSessionHistory({ history, active, renderAction, live, fileActions, turnEndedAt = null, turnStartedAt = null, crew }: {
+export function ComputerSessionHistory({ history, active, renderAction, live, fileActions, turnEndedAt = null, turnStartedAt = null, crew, os = isMacPlatform() ? "macos" : isWindowsPlatform() ? "windows" : "linux" }: {
   history: History
   active: boolean
   renderAction: (part: DynamicToolUIPart) => ReactNode
   live?: { watching: boolean; onWatch: (watching: boolean) => void }
-  /** On the desktop: what the person can do with a file the session saved. */
   fileActions?: SavedFileActions
-  /** When this session's turn ended; null while it runs. Output-folder files after it belong to a later turn. */
+  os?: FileActionOs
   turnEndedAt?: number | null
-  /** When the turn started: the chat's subagents may have saved files before its own first step. */
   turnStartedAt?: number | null
-  /** The chat's subagents on its computer, one row each. */
   crew?: { members: readonly ComputerCrewMember[]; onOpen: (member: ComputerCrewMember) => void }
 }) {
-  // The output folder is read again as the session works and when its turn ends.
   const [folder, setFolder] = useState<ComputerFolderFile[]>([])
   const list = fileActions?.list
   const steps = history.parts.length
@@ -91,10 +80,8 @@ export function ComputerSessionHistory({ history, active, renderAction, live, fi
   const [open, setOpen] = useState(false)
   const [playing, setPlaying] = useState(false)
   const [speed, setSpeed] = useState<(typeof SPEEDS)[number]>(1)
-  // Null follows the newest capture. Browsing pins a stable frame as work continues.
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [unavailable, setUnavailable] = useState<string | null>(null)
-  // The shown view's pixel size: action marks are in the image pixels the agent acted on.
   const [size, setSize] = useState<{ url: string; width: number; height: number } | null>(null)
   const { frames, parts } = history
   const selectedIndex = selectedId === null ? frames.length - 1 : frames.findIndex(frame => frame.id === selectedId)
@@ -105,7 +92,6 @@ export function ComputerSessionHistory({ history, active, renderAction, live, fi
   const nextFrameId = frames[index + 1]?.id
   const unfinished = parts.some(isToolPartInFlight)
   const title = unfinished ? active ? "Using computer" : "Computer status unavailable" : "Used computer"
-  // With several apps in one session, each step says which one it ran in.
   const several = history.apps.length > 1
 
   useEffect(() => {
@@ -130,12 +116,14 @@ export function ComputerSessionHistory({ history, active, renderAction, live, fi
     setSelectedId(next === frames.length - 1 ? null : target.id)
   }
 
+  const running = active && (unfinished || Boolean(live))
   return (
     <Collapsible
       data-computer-session-history=""
+      data-active-work={running ? "" : undefined}
       role="group"
       aria-label="Computer session history"
-      className="w-full min-w-0 overflow-hidden rounded-xl border border-border bg-background"
+      className="w-full min-w-0 overflow-hidden text-sm text-muted-foreground"
       open={open}
       onOpenChange={value => {
         setOpen(value)
@@ -143,28 +131,17 @@ export function ComputerSessionHistory({ history, active, renderAction, live, fi
       }}
     >
       <div className="flex min-w-0 items-center">
-        <CollapsibleTrigger render={<Button variant="ghost" className="h-auto min-w-0 flex-1 justify-start gap-3 rounded-none p-3 text-left" />} aria-label="View computer session history">
-          <Monitor aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
-          <span className="min-w-0 flex-1">
-            <span className={cn("block text-sm font-medium", unfinished && active && "animate-text-shimmer motion-reduce:animate-none")}>{title}</span>
-            {/* While it works, what it is doing now; afterwards, what it was for. */}
-            {(unfinished && active ? history.latest : history.purpose ?? history.latest)
-              ? <span data-computer-session-description="" className="mt-0.5 block truncate text-xs font-normal text-muted-foreground">{unfinished && active ? history.latest : history.purpose ?? history.latest}</span> : null}
-            <span className="mt-0.5 flex flex-wrap gap-x-3 text-xs font-normal text-muted-foreground">
-              <span>{parts.length} {parts.length === 1 ? "action" : "actions"}</span>
-              {several ? <span data-computer-session-apps="">{history.apps.join(", ")}</span> : null}
-              {history.durationMs !== null ? <span>{formatToolCallDuration(history.durationMs)}</span> : null}
-            </span>
-          </span>
-          {latest ? <img src={latest.file.url} alt="" className="h-10 w-16 shrink-0 rounded object-contain" loading="lazy" decoding="async" /> : null}
-          <ChevronRight aria-hidden="true" className={cn("size-4 shrink-0 text-muted-foreground transition-transform duration-150 ease-out motion-reduce:transition-none", open && "rotate-90")} />
+        <CollapsibleTrigger className="flex min-h-7 min-w-0 cursor-pointer items-center gap-1.5 text-start text-sm hover:text-foreground" aria-label="View computer session history">
+          {running && <DotMatrixLoader label="Working" aria-hidden="true" className="size-3 text-muted-foreground" />}
+          <span className={cn("min-w-0 wrap-anywhere", running && "ow-text-shimmer")}>{title}{several ? <> in <span data-computer-session-apps="">{history.apps.join(", ")}</span></> : null}</span>
+          <ChevronRight aria-hidden="true" className={cn("size-3 shrink-0 transition-transform duration-150 ease-out motion-reduce:transition-none", open && "rotate-90")} />
         </CollapsibleTrigger>
-        {live ? <Button variant="ghost" size="sm" className="mr-2 shrink-0" aria-pressed={live.watching} onClick={() => live.onWatch(!live.watching)}>
-          <PictureInPicture2 aria-hidden="true" />{live.watching ? "Hide live view" : "Watch live"}
+        {latest && !open && <img src={latest.file.url} alt="" className="ms-3 h-7 w-11 shrink-0 rounded object-contain" loading="lazy" decoding="async" />}
+        {live ? <Button variant="ghost" size="sm" className="ms-2 shrink-0 text-foreground underline decoration-foreground/20 underline-offset-4" aria-pressed={live.watching} onClick={() => live.onWatch(!live.watching)}>
+          {live.watching ? "Hide live view" : "Watch live"}
         </Button> : null}
       </div>
       {crew ? <ComputerCrew members={crew.members} onOpen={crew.onOpen} /> : null}
-      {/* What the session made for the person, without opening the card. */}
       {handedBack.length > 0 ? <div data-computer-saved-files="" className="border-t border-border px-3 py-2">
         <ul aria-label="Saved files" className="space-y-1">
           {shownFiles.map(file => <li key={file.path} data-computer-saved-file="" className="flex min-w-0 items-center gap-2">
@@ -177,7 +154,7 @@ export function ComputerSessionHistory({ history, active, renderAction, live, fi
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="min-w-40">
                 <DropdownMenuItem onClick={() => fileActions.open(file.path)}><ExternalLink aria-hidden="true" />Open</DropdownMenuItem>
-                <DropdownMenuItem onClick={() => fileActions.reveal(file.path)}><FolderOpen aria-hidden="true" />Show in Finder</DropdownMenuItem>
+                <DropdownMenuItem onClick={() => fileActions.reveal(file.path)}><FolderOpen aria-hidden="true" />{t(revealFileLabel(os))}</DropdownMenuItem>
                 <DropdownMenuItem onClick={() => fileActions.attach(file.path)}><Paperclip aria-hidden="true" />Attach to chat</DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu> : null}
@@ -188,8 +165,13 @@ export function ComputerSessionHistory({ history, active, renderAction, live, fi
           {allFiles ? "Show fewer" : `Show ${handedBack.length - FILES_SHOWN} more`}
         </Button> : null}
       </div> : null}
-      <CollapsibleContent>
-        <div className="space-y-3 border-t border-border p-3">
+      <CollapsibleContent className="h-(--collapsible-panel-height) overflow-hidden transition-[height,opacity] duration-200 ease-out data-starting-style:h-0 data-ending-style:h-0 data-starting-style:opacity-0 data-ending-style:opacity-0 motion-reduce:transition-none">
+        <div className="mt-2 space-y-3 border-s border-foreground/10 ps-4">
+          <div className="flex min-w-0 flex-wrap gap-x-3 text-sm">
+            <span data-computer-session-description="" className="wrap-anywhere">{unfinished && active ? history.latest : history.purpose ?? history.latest}</span>
+            <span>{parts.length} {parts.length === 1 ? "action" : "actions"}</span>
+            {history.durationMs !== null ? <span>{formatToolCallDuration(history.durationMs)}</span> : null}
+          </div>
           <Collapsible>
             {frame ? <>
               {unavailable === frame.file.url ? <p className="py-6 text-sm text-muted-foreground" role="status">This view is unavailable. Choose another captured view.</p> : <div className="relative mx-auto w-fit max-w-full">
@@ -215,7 +197,6 @@ export function ComputerSessionHistory({ history, active, renderAction, live, fi
                   if (playing) setPlaying(false)
                   else { if (index === frames.length - 1) setSelectedId(frames[0]!.id); setPlaying(true) }
                 }}>{playing ? <Pause aria-hidden="true" /> : <Play aria-hidden="true" />}</Button>
-                {/* Native range: the shared UI has no slider primitive. Its end follows new captures. */}
                 <input type="range" min={0} max={frames.length - 1} step={1} value={index} disabled={frames.length < 2} aria-label="Browse captured views" aria-valuetext={`${index + 1} of ${frames.length}: ${frame.label}`} className="min-w-0 flex-1 accent-foreground" onInput={event => select(Number(event.currentTarget.value))} />
                 <span className="shrink-0 text-xs tabular-nums text-muted-foreground" data-computer-view-count="">{index + 1} / {frames.length}</span>
                 <Button variant="ghost" size="xs" className="shrink-0 tabular-nums text-muted-foreground" aria-label={`Playback speed ${speed}×`} disabled={frames.length < 2}
@@ -234,7 +215,6 @@ export function ComputerSessionHistory({ history, active, renderAction, live, fi
   )
 }
 
-/** Where the view's clicks landed and the paths its drags took, drawn over the capture. */
 function ActionMarks({ marks, width, height }: { marks: ComputerActionMark[]; width: number; height: number }) {
   const radius = Math.max(width, height) * 0.012
   return (

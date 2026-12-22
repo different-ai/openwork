@@ -27,7 +27,6 @@ export async function gatewayCursorSetupWorld(seed: Seed, options?: { openCode: 
     if (!organizationId) throw new Error("Could not resolve the seeded organization.");
     const allowed = await seed.api(den.admin, "/v1/org/ai-gateway-settings", { method: "PUT", body: JSON.stringify({ memberApiKeys: true }) });
     if (!allowed.response.ok) throw new Error(`Allowing 3rd party tools failed: HTTP ${allowed.response.status} ${allowed.text.slice(0, 300)}`);
-    if (options?.openCode) await enableOrganizationCapabilities(seed, den.admin, { gatewayOpenCodeSetup: true }, organizationId);
     const web = await seed.web({ den, signedInAs: den.admin, startPath: "/dashboard/library?show=models", headless: true, viewport: { width: 1440, height: 1100 } });
     return {
       den,

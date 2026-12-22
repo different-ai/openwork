@@ -63,12 +63,10 @@ async function listView(c: PermissionRouteContext, organizationId: DenTypeId<"or
   return { ...list, routing, canEdit }
 }
 
-/** Returns the caller's Gateway key, so agents never see it. */
 function secretRoute(options: DescribeRouteOptions): DescribeRouteOptions & { "x-mcp": false } {
   return { ...options, "x-mcp": false }
 }
 
-/** The gateway's OpenAI-compatible base, the same origin Gateway providers' configs point at. */
 function gatewayBaseUrl() {
   return `${env.gatewayPublicBaseUrl.replace(/\/+$/, "")}/api/v1`
 }
@@ -89,14 +87,7 @@ const assignmentResponses = {
   404: notFound,
 }
 
-/**
- * Smart Model Router: admins create named routers,
- * assign each to everyone, teams or members, and list AI Gateway models with
- * the tasks each handles; members pick "Smart: <name>" in the desktop and the
- * gateway routes each prompt (packages/types/src/den/auto-router.ts).
- */
 export function registerOrgAutoRouterRoutes<T extends { Variables: OrgRouteVariables }>(app: Hono<T>) {
-  /** Checks a name-and-models write and saves it; the response is the whole list and the router's id. */
   async function save(c: ResourceActionContext & PermissionRouteContext, write: AutoRouterWrite, routerId?: string) {
     const payload = c.get("organizationContext")
     if (!payload) return c.json({ error: "organization_not_found" }, 404)
@@ -114,16 +105,12 @@ export function registerOrgAutoRouterRoutes<T extends { Variables: OrgRouteVaria
     return c.json({ ...await listView(c, organizationId, { primary: true }), routerId: saved })
   }
 
-  /** Checks who a router should apply to and saves it. */
   async function saveAssignment(c: ResourceActionContext & PermissionRouteContext, write: AutoRouterAssignmentWrite, routerId: string) {
     const payload = c.get("organizationContext")
     if (!payload) return c.json({ error: "organization_not_found" }, 404)
     const organizationId = payload.organization.id
     const problem = await checkAutoRouterAssignment(organizationId, write.assignment)
     if (problem) return c.json(problem, 400)
-    // Everyone reaches every member, so it needs Share with everyone on its own;
-    // keeping an already org-wide router org-wide shares nothing new. The save
-    // decides that under the router's lock.
     const result = await saveAutoRouterAssignment({
       organizationId,
       memberId: payload.currentMember.id,
@@ -143,6 +130,7 @@ export function registerOrgAutoRouterRoutes<T extends { Variables: OrgRouteVaria
     "/v1/org/auto-routers",
     describeRoute({
       tags: ["Inference Providers"],
+      ...{ "x-mcp": true },
       summary: "List Smart Routers",
       description: "Returns the organization's Smart Routers, oldest first: each one's name, who it applies to (everyone, teams, members), and its AI Gateway models with the tasks each handles. Also returns every task in the organization and whether the AI Gateway can route (routing: ready, missing_key when it has no TypeSafe key, or unknown when it could not be reached). Requires the View Gateway providers permission.",
       responses: {
@@ -164,6 +152,7 @@ export function registerOrgAutoRouterRoutes<T extends { Variables: OrgRouteVaria
     "/v1/org/auto-router/options",
     describeRoute({
       tags: ["Inference Providers"],
+      ...{ "x-mcp": true },
       summary: "List models for Smart Routers",
       description: "Lists the AI Gateway models a Smart Router can use, and who can use each through the AI Gateway's access grants (everyone, team ids, member ids). Only models in an active model group of an active provider, whose protocol the gateway can route Smart requests to, are listed. Requires the View Gateway providers permission.",
       responses: {
@@ -184,6 +173,7 @@ export function registerOrgAutoRouterRoutes<T extends { Variables: OrgRouteVaria
   app.post(
     "/v1/org/auto-routers",
     describeRoute({
+      "x-mcp": false,
       tags: ["Inference Providers"],
       summary: "Create a Smart Router",
       description: "Creates a Smart Router: its name and its AI Gateway models in order, each with the tasks it handles (at least one). It applies to nobody until who it applies to is set with PUT /v1/org/auto-routers/{routerId}/assignment. Tasks are shared across the organization and matched case-insensitively; new names are created. The first model wins ties and is used when the router cannot decide. Refused with auto_router_not_configured while the AI Gateway has no TypeSafe key. Requires the Manage Gateway providers permission and a recent sign-in. Returns the whole list and the new router's id.",
@@ -198,6 +188,7 @@ export function registerOrgAutoRouterRoutes<T extends { Variables: OrgRouteVaria
   app.put(
     "/v1/org/auto-routers/:routerId",
     describeRoute({
+      "x-mcp": false,
       tags: ["Inference Providers"],
       summary: "Update a Smart Router",
       description: "Replaces a Smart Router's name and models with their tasks; who it applies to is kept. Tasks no model uses anymore are removed from the organization. Requires the Manage Gateway providers permission and a recent sign-in. Returns the whole list and the router's id.",
@@ -213,6 +204,7 @@ export function registerOrgAutoRouterRoutes<T extends { Variables: OrgRouteVaria
   app.put(
     "/v1/org/auto-routers/:routerId/assignment",
     describeRoute({
+      "x-mcp": false,
       tags: ["Inference Providers"],
       summary: "Set who a Smart Router applies to",
       description: "Replaces who a Smart Router applies to: everyone, teams and members. Members it applies to get \"Smart: <name>\" in the desktop at their next provider sync, when they can use at least one of its models. Making it apply to everyone also needs the Share with everyone permission. Requires the Manage Gateway providers permission and a recent sign-in. Returns the whole list and the router's id.",
@@ -228,6 +220,7 @@ export function registerOrgAutoRouterRoutes<T extends { Variables: OrgRouteVaria
   app.delete(
     "/v1/org/auto-routers/:routerId",
     describeRoute({
+      "x-mcp": false,
       tags: ["Inference Providers"],
       summary: "Delete a Smart Router",
       description: "Deletes a Smart Router; members it applied to lose its Smart model at their next provider sync. Tasks no other router uses are removed. Requires the Manage Gateway providers permission and a recent sign-in. Returns the whole list.",
@@ -253,6 +246,7 @@ export function registerOrgAutoRouterRoutes<T extends { Variables: OrgRouteVaria
     "/v1/org/auto-router/mine",
     describeRoute({
       tags: ["Inference Providers"],
+      ...{ "x-mcp": true },
       summary: "List my Smart Routers",
       description: "Lists the Smart Routers the caller can use: each one that applies to the caller and has at least one model they can use, by id and name. Empty while the AI Gateway has no TypeSafe key. 3rd party tools reach them through the AI Gateway as openwork/smart-<name>-<end of id>. Requires organization membership.",
       responses: {

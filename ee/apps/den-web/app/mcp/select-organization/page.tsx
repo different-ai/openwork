@@ -16,6 +16,7 @@ import {
   SetupStatus,
 } from "../../(den)/_components/setup-frame-parts";
 import { denApiCredentials, denBrowserEndpoint } from "../../(den)/_lib/den-api-origin";
+import { getWorkspaceLimitContact } from "../../(den)/_lib/den-flow";
 import {
   MCP_OAUTH_RESTART_MESSAGE,
   describeMcpOAuthError,
@@ -25,12 +26,14 @@ import { getRuntimeConfig } from "../../(den)/_lib/runtime-config";
 import { useOrgListWindow } from "../../(den)/_lib/use-org-list-window";
 import { FilterInput } from "../../(den)/dashboard/_components/item-list";
 import { McpReturnLine, McpUnverifiedAppWarning, mcpIdentityFacts, useMcpRedirect } from "../client-identity";
-import { McpConsentPermissions, McpTechnicalDetails } from "../consent-permissions";
+import { CHANGE_PERMISSIONS_ERROR, McpConsentPermissions, McpTechnicalDetails } from "../consent-permissions";
 import { McpStoryTiles, mcpStoryCopy } from "../mcp-story";
+import { useConsentScopeSelection } from "../use-consent-scope-selection";
 import { useLocationQuery } from "../use-location-query";
 import { FIRST_PARTY_APP_CLIENT_IDS } from "../client-trust-constants";
 import { useMcpClient } from "../use-mcp-client";
 import { isWorkbotSignIn } from "../workbot-sign-in";
+import { TeamToolsStep } from "./team-tools-step";
 
 type Organization = {
   id: string;
@@ -152,24 +155,22 @@ function parseEmail(payload: unknown) {
 
 export default function McpSelectOrganizationPage() {
   const [orgs, setOrgs] = useState<Organization[]>([]);
-  // Invitations sent to this person's email that they haven't joined yet. A person invited before they ever
-  // signed up lands here with no workspace, and should join their team rather than create a new one.
   const [invitations, setInvitations] = useState<Invitation[]>([]);
   const [createInstead, setCreateInstead] = useState(false);
+  const [teamToolsFor, setTeamToolsFor] = useState<Organization | null>(null);
   const [selectedOrgId, setSelectedOrgId] = useState("");
   const [flowState, setFlowState] = useState<FlowState>("loading");
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [createError, setCreateError] = useState<string | null>(null);
+  const [createErrorContact, setCreateErrorContact] = useState<string | null>(null);
   const [workspaceName, setWorkspaceName] = useState("");
   const [email, setEmail] = useState<string | null>(null);
 
   const locationQuery = useLocationQuery();
   const oauthQuery = locationQuery ?? "";
-  const params = useMemo(() => new URLSearchParams(oauthQuery), [oauthQuery]);
-  const requestedScope = params.get("scope") ?? "openid profile email mcp:read";
+  const selection = useConsentScopeSelection(locationQuery, orgs.some((org) => org.id === selectedOrgId) ? selectedOrgId : null);
   const client = useMcpClient(oauthQuery);
   const workbot = isWorkbotSignIn(oauthQuery);
-  // OpenWork's own apps (Workbot): choosing a workspace is all there is to it.
   const firstParty = client.clientId !== null && FIRST_PARTY_APP_CLIENT_IDS.has(client.clientId);
   const redirect = useMcpRedirect(oauthQuery);
   const appName = client.name ?? "this app";
@@ -214,9 +215,24 @@ export default function McpSelectOrganizationPage() {
     };
   }, [locationQuery, oauthQuery]);
 
-  async function joinInvitationAndContinue(invitation: Invitation) {
+  async function beginApproval() {
+    if (selection.cannotApprove) return null;
     setFlowState("submitting");
     setErrorMessage(null);
+    const scope = await selection.scopeForApproval();
+    if (scope === null) setFlowState(flowState);
+    return scope;
+  }
+
+  async function approveAndContinue(org: Organization | null = selectedOrg) {
+    if (!org && !selectedInvitation) return;
+    const scope = await beginApproval();
+    if (scope === null) return;
+    if (org) await continueFlow(org, scope);
+    else if (selectedInvitation) await joinInvitationAndContinue(selectedInvitation, scope);
+  }
+
+  async function joinInvitationAndContinue(invitation: Invitation, scope: string) {
     const accepted = await requestJson("/v1/orgs/invitations/accept", { method: "POST", body: JSON.stringify({ id: invitation.id }) });
     if (!accepted.response.ok) {
       setFlowState("ready");
@@ -228,17 +244,10 @@ export default function McpSelectOrganizationPage() {
     setOrgs((current) => [...current, org]);
     setInvitations((current) => current.filter((entry) => entry.id !== invitation.id));
     setSelectedOrgId(org.id);
-    await continueFlow(org);
+    await continueFlow(org, scope);
   }
 
-  async function continueFlow(org: Organization | null = selectedOrg) {
-    if (!org) {
-      if (selectedInvitation) await joinInvitationAndContinue(selectedInvitation);
-      return;
-    }
-    setFlowState("submitting");
-    setErrorMessage(null);
-
+  async function continueFlow(org: Organization, scope: string) {
     const active = await requestJson("/api/auth/organization/set-active", {
       method: "POST",
       body: JSON.stringify({ organizationId: org.id, organizationSlug: org.slug ?? null }),
@@ -249,9 +258,15 @@ export default function McpSelectOrganizationPage() {
       return;
     }
 
+    if (!(await selection.applyNarrowedApproval(scope))) {
+      setFlowState("ready");
+      setErrorMessage(CHANGE_PERMISSIONS_ERROR);
+      return;
+    }
+
     const continued = await requestJson("/api/auth/oauth2/consent", {
       method: "POST",
-      body: JSON.stringify({ accept: true, scope: requestedScope, oauth_query: oauthQuery }),
+      body: JSON.stringify({ accept: true, scope, oauth_query: oauthQuery }),
     });
     if (!continued.response.ok) {
       const message = describeMcpOAuthError(continued.payload, `Could not authorize ${appName}. Try again.`);
@@ -269,28 +284,33 @@ export default function McpSelectOrganizationPage() {
     window.location.reload();
   }
 
-  // A brand-new person reaches this page with no workspace. Create it here
-  // and keep going with the same signed query, so their agent's
-  // authorization never has to restart.
   async function createWorkspaceAndContinue(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const name = workspaceName.trim();
     if (name.length < 2) return;
-    setFlowState("submitting");
+    const scope = await beginApproval();
+    if (scope === null) return;
     setCreateError(null);
-    setErrorMessage(null);
+    setCreateErrorContact(null);
 
     const created = await requestJson("/v1/org", { method: "POST", body: JSON.stringify({ name }) });
     const org = created.response.ok ? parseCreatedOrg(created.payload) : null;
     if (!org) {
       setFlowState(invitations.length ? "ready" : "empty");
-      setCreateError("Could not create the workspace. Try again.");
+      const limitContact = getWorkspaceLimitContact(created.payload);
+      setCreateErrorContact(limitContact);
+      setCreateError(limitContact ? getErrorMessage(created.payload, "Could not create the workspace. Try again.") : "Could not create the workspace. Try again.");
       return;
     }
 
     setOrgs([org]);
     setSelectedOrgId(org.id);
-    await continueFlow(org);
+    if (workbot) {
+      setFlowState("ready");
+      setTeamToolsFor(org);
+      return;
+    }
+    await continueFlow(org, scope);
   }
 
   async function cancelFlow() {
@@ -298,7 +318,7 @@ export default function McpSelectOrganizationPage() {
     setErrorMessage(null);
     const denied = await requestJson("/api/auth/oauth2/consent", {
       method: "POST",
-      body: JSON.stringify({ accept: false, scope: requestedScope, oauth_query: oauthQuery }),
+      body: JSON.stringify({ accept: false, scope: selection.requested, oauth_query: oauthQuery }),
     });
     const redirectUrl = readPayloadString(denied.payload, "url");
     if (redirectUrl) {
@@ -358,6 +378,20 @@ export default function McpSelectOrganizationPage() {
     );
   }
 
+  if (teamToolsFor) {
+    const org = teamToolsFor;
+    return frame(
+      <TeamToolsStep
+        organizationId={org.id}
+        request={requestJson}
+        onContinue={() => {
+          setTeamToolsFor(null);
+          void approveAndContinue(org).catch(() => setFlowState("error"));
+        }}
+      />,
+    );
+  }
+
   const identity = mcpIdentityFacts(client, redirect);
   const facts = [
     identity.app,
@@ -388,7 +422,8 @@ export default function McpSelectOrganizationPage() {
             required
             disabled={isBusy}
           />
-          {createError ? <SetupErrorLine>{createError}</SetupErrorLine> : null}
+          {createError && createErrorContact ? <p role="status" className="m-0 text-[13px] leading-5 text-[var(--dls-text-secondary)]">{createError} <a href={createErrorContact} className="font-medium text-[var(--dls-text-primary)] underline">Contact us</a></p> : null}
+          {createError && !createErrorContact ? <SetupErrorLine>{createError}</SetupErrorLine> : null}
           {invitations.length > 0 ? (
             <SetupQuietButton className="self-start text-[var(--setup-ink-soft)]" onClick={() => setCreateInstead(false)} disabled={isBusy}>
               Join {invitations.length === 1 ? invitations[0]?.organizationName : "an invited workspace"} instead
@@ -474,7 +509,7 @@ export default function McpSelectOrganizationPage() {
 
       <SetupFacts rows={workbot ? [{ label: "Account", value: <span className="min-w-0 truncate" title={email ?? undefined}>{email ?? "…"}</span>, testId: "mcp-account-email" }] : facts} />
 
-      {firstParty ? null : <McpConsentPermissions scope={requestedScope} actor={actor} />}
+      {firstParty ? null : <McpConsentPermissions selection={selection} actor={actor} busy={isBusy} decline="cancel" />}
 
       <div className="flex flex-col gap-3.5">
         {firstParty ? null : <McpUnverifiedAppWarning redirect={redirect} client={client} />}
@@ -485,7 +520,8 @@ export default function McpSelectOrganizationPage() {
             type="submit"
             form="mcp-create-workspace"
             className="den-button-primary w-full"
-            disabled={isBusy || workspaceName.trim().length < 2}
+            disabled={isBusy || workspaceName.trim().length < 2 || selection.cannotApprove}
+            aria-describedby={selection.hintId}
           >
             {isBusy ? (firstParty ? "Opening…" : "Authorizing…") : workbot ? "Create workspace and open Workbot" : firstParty ? "Create workspace and continue" : "Create workspace and authorize"}
           </button>
@@ -493,14 +529,15 @@ export default function McpSelectOrganizationPage() {
           <button
             type="button"
             className="den-button-primary w-full"
-            onClick={() => void continueFlow().catch(() => setFlowState("error"))}
-            disabled={isBusy || flowState === "loading" || !selectedOrgId}
+            onClick={() => void approveAndContinue().catch(() => setFlowState("error"))}
+            disabled={isBusy || flowState === "loading" || !selectedOrgId || selection.cannotApprove}
+            aria-describedby={selection.hintId}
           >
             {isBusy ? (firstParty ? "Opening…" : "Authorizing…") : firstParty ? `Continue to ${client.name ?? "OpenWork"}` : client.name ? `Authorize ${client.name}` : "Authorize this app"}
           </button>
         )}
         <div className="flex items-start justify-between gap-4">
-          <McpTechnicalDetails scope={requestedScope} clientId={client.clientId} redirect={redirect} />
+          <McpTechnicalDetails scope={selection.requested} clientId={client.clientId} redirect={redirect} />
           <SetupQuietButton onClick={() => void cancelFlow().catch(() => setFlowState("error"))} disabled={isBusy || flowState === "loading"}>
             Cancel
           </SetupQuietButton>

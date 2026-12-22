@@ -34,13 +34,14 @@ linkTest("an owner copies a pending invite's link, and a plain member cannot rea
     expect(works).toBe(true);
   });
 
-  await step("a plain member's view of the workspace carries no join tokens", async () => {
+  await step("a plain member sees who is pending, without the invitation or its token", async () => {
     const asTeammate = await probe.api(teammate, "/v1/org", scoped);
     expect(asTeammate.response.ok, asTeammate.text).toBe(true);
-    const pendingRows = invitationsFor(record(asTeammate.body), invitation.email);
-    const leaked = asTeammate.text.includes(invitation.token) || pendingRows.some((row) => "inviteToken" in row);
-    evidence.recordAssertionEvidence("the member list still shows the invitation, without its token", `invitations listed for the pending email=${pendingRows.length}; token in the response=${leaked}`, pendingRows.length === 1 && !leaked);
-    expect(pendingRows).toHaveLength(1);
+    const org = record(asTeammate.body);
+    const pendingRows = rows(org.members).filter((member) => record(member.user).email === invitation.email);
+    const leaked = asTeammate.text.includes(invitation.token) || asTeammate.text.includes(invitation.id) || invitationsFor(org, invitation.email).length > 0;
+    evidence.recordAssertionEvidence("the member list shows the pending person, without the invitation", `members listed for the pending email=${pendingRows.length}; invitation id or token in the response=${leaked}`, pendingRows.length === 1 && !leaked);
+    expect(pendingRows).toEqual([expect.objectContaining({ joinedAt: null })]);
     expect(leaked).toBe(false);
   });
 
@@ -53,7 +54,7 @@ linkTest("an owner copies a pending invite's link, and a plain member cannot rea
   });
 });
 
-test("OPE-82: cloud invitations retain identity and organization through authentication", async ({ world, user, probe, seed, step, evidence }) => {
+test("cloud invitations retain identity and organization through authentication", async ({ world, user, probe, seed, step, evidence }) => {
   const { witnesses, identity } = world;
   const orgId = text(world.organization.id);
   const otherId = text(world.otherOrg.id);
@@ -77,7 +78,38 @@ test("OPE-82: cloud invitations retain identity and organization through authent
     await noCrossOrg();
   };
 
-  await step("OPE-82: an email/password invite proves the mailbox and joins without another verification challenge", async () => {
+  const codeField: Parameters<typeof user.type>[0] = { role: "textbox", label: /^verification code$/i };
+  const joinButton: Parameters<typeof user.click>[0] = { role: "button", label: `Join ${text(world.organization.name)}` };
+  const verify = async (actor: typeof user, email: string, previousCount: number, tryWrongCode = false) => {
+    await actor.see(codeField, { timeoutMs: 30_000 });
+    await actor.notSee(joinButton);
+    await pending(email);
+    expect(await world.sessionsFor(email)).toEqual([]);
+    const messages = await probe.eventually(() => witnesses.verificationEmails(email), {
+      within: 15_000, label: "the independent verification email arrived", until: (entries) => entries.length > previousCount,
+    });
+    expect(messages).toHaveLength(previousCount + 1);
+    const code = await witnesses.otp(email);
+    if (tryWrongCode) {
+      await actor.type(codeField, code === "000000" ? "000001" : "000000");
+      await actor.click({ role: "button", label: "Verify and join" });
+      await actor.see({ text: /invalid (otp|code)/i });
+      await actor.notSee(joinButton);
+      expect(await world.sessionsFor(email)).toEqual([]);
+      await pending(email);
+    }
+    await actor.type(codeField, code, { replace: true });
+    await actor.click({ role: "button", label: "Verify and join" });
+    await actor.click(joinButton);
+    expect(await witnesses.verificationEmails(email)).toHaveLength(previousCount + 1);
+  };
+  const installed = async (browser: typeof probe) => {
+    await browser.eventually(() => browser.url(), {
+      within: 30_000, label: "the browser lands on Install", until: (url) => new URL(url).pathname === "/install",
+    });
+  };
+
+  await step("an email/password invite verifies the mailbox before the invited account can join", async () => {
     const person = identity("password-invitee");
     const invite = await witnesses.invite(person.email, orgId);
     const verificationBefore = await witnesses.emails("verification", person.email);
@@ -88,14 +120,12 @@ test("OPE-82: cloud invitations retain identity and organization through authent
     await user.navigate(invite.link);
     await user.see({ text: person.email }, { timeoutMs: 90_000 });
     await user.type({ role: "textbox", label: /^name$/i }, person.name);
-    await user.type({ role: "textbox", label: /^password$/i }, person.password);
+    await user.type({ role: "textbox", label: /^password$/i }, person.password, { sensitive: true });
     await user.click({ role: "button", label: "Create account" });
-    await user.notSee({ role: "textbox", label: /^verification code$/i });
-    await user.see({ role: "button", label: `Join ${text(world.organization.name)}` }, { timeoutMs: 30_000 });
-    await user.click({ role: "button", label: `Join ${text(world.organization.name)}` });
+    await verify(user, person.email, verificationBefore.length, true);
+    await installed(probe);
     await joined(person.email);
     await user.notSee({ role: "button", label: "Resend code" });
-    expect(await witnesses.emails("verification", person.email)).toEqual(verificationBefore);
     // The member list does not refresh on its own; the owner reloads it.
     await ownerActor.reload();
     await ownerActor.see({ text: person.email }, { timeoutMs: 30_000 });
@@ -107,13 +137,13 @@ test("OPE-82: cloud invitations retain identity and organization through authent
     const verificationAfter = await witnesses.emails("verification", person.email);
     expect(memberships).toEqual([orgId]);
     evidence.recordAssertionEvidence(
-      "the invitee joined from the link without an emailed code",
-      `memberships=${memberships.length} (the invited workspace); verification emails ${verificationBefore.length} → ${verificationAfter.length}; code field shown=false`,
-      memberships.length === 1 && verificationAfter.length === verificationBefore.length,
+      "the invitee verified their email, joined only the invited workspace, and reached Install",
+      `memberships=${memberships.length}; verification emails=${verificationAfter.length - verificationBefore.length}; destination=/install`,
+      memberships.length === 1 && verificationAfter.length === verificationBefore.length + 1,
     );
   });
 
-  await step("ENG-550: an invitee whose sign-up stopped at the emailed code signs in, verifies, and joins", async () => {
+  await step("an invitee whose sign-up stopped at the emailed code signs in, verifies, and joins", async () => {
     const person = identity("returning-invitee");
     const invite = await witnesses.invite(person.email, orgId);
     await world.unverifiedAccount(person);
@@ -152,20 +182,20 @@ test("OPE-82: cloud invitations retain identity and organization through authent
     await actor.see({ text: person.email });
     await actor.type({ role: "textbox", label: /^name$/i }, person.name);
     const verificationBefore = await witnesses.emails("verification", person.email);
-    await actor.type({ role: "textbox", label: /^password$/i }, person.password);
+    await actor.type({ role: "textbox", label: /^password$/i }, person.password, { sensitive: true });
     await actor.click({ role: "button", label: "Create account" });
-    await actor.notSee({ role: "textbox", label: /^verification code$/i });
-    await actor.see({ role: "button", label: `Join ${text(world.organization.name)}` }, { timeoutMs: 30_000 });
-    await actor.click({ role: "button", label: `Join ${text(world.organization.name)}` });
+    await verify(actor, person.email, verificationBefore.length);
+    await installed(probe.on(surface));
     await joined(person.email, "admin");
-    const verificationAfter = await witnesses.emails("verification", person.email);
-    expect(verificationAfter).toEqual(verificationBefore);
+    const session = await witnesses.sessionFor(person);
+    expect((await invitationWitnesses(session).orgs()).map((org) => org.id)).toEqual([orgId]);
+    const verificationAfter = await witnesses.verificationEmails(person.email);
     const wrongAccountAfter = membersFor(await witnesses.org(orgId), world.other.email).map((member) => member.id);
     expect(wrongAccountAfter).toEqual(wrongAccountMembershipIds);
     evidence.recordAssertionEvidence(
       "the wrong account could not accept; the invited account joined as admin",
       `wrong-account accept HTTP ${denied.response.status}; its memberships unchanged=${wrongAccountAfter.length === wrongAccountMembershipIds.length}; invited account role=admin; verification emails ${verificationBefore.length} → ${verificationAfter.length}`,
-      !denied.response.ok && verificationAfter.length === verificationBefore.length,
+      !denied.response.ok && verificationAfter.length === verificationBefore.length + 1,
     );
   });
 

@@ -11,7 +11,7 @@ import { resolvePublicOrigin } from "../../capability-sources/generic-oauth.js"
 import { resolveInstallerReleaseTag } from "../../desktop-releases.js"
 import { env } from "../../env.js"
 import { jsonValidator, orgMemberRoute, publicRoute } from "../../middleware/index.js"
-import { denTypeIdSchema, emptyResponse, invalidRequestSchema, jsonResponse, notFoundSchema, textResponse, unauthorizedSchema } from "../../openapi.js"
+import { denTypeIdSchema, emptyResponse, forbiddenSchema, invalidRequestSchema, jsonResponse, notFoundSchema, textResponse, unauthorizedSchema } from "../../openapi.js"
 import { normalizeOrganizationMetadata } from "../../organization-limits.js"
 import {
   cloudDesktopReleaseAssetName,
@@ -26,7 +26,6 @@ const INSTALL_RATE_LIMIT_WINDOW_MS = 1000 * 60 * 60
 const INSTALL_CONFIG_RATE_LIMIT_MAX = 60
 const INSTALL_ARTIFACT_RATE_LIMIT_MAX = 20
 
-// Kept so older clients that still send it get a 200 rather than a 400.
 const createInstallLinkBodySchema = z.object({
   rotate: z.boolean().optional().describe("Ignored. Install pages carry no token, so there is nothing to rotate."),
 }).meta({ ref: "CreateInstallLinkRequest" })
@@ -210,18 +209,10 @@ async function resolveInstallConfigForOrganization(input: {
   }
 }
 
-/** The normal install page: signed-in members get their active organization's setup. */
 function installPageUrl() {
   return new URL("/install", env.betterAuthUrl).toString()
 }
 
-/**
- * Public deployment setup for desktop builds that still resolve pasted
- * `/install?token=…` links here. The token is ignored and nothing about any
- * organization is returned (not even a single-org deployment's name, logo or
- * version policy): only the server addresses and that sign-in is required.
- * The desktop then signs in normally.
- */
 async function resolvePublicInstallConfig(request: Request) {
   return {
     config: buildInstallConfig({
@@ -275,6 +266,11 @@ const setActiveOrganizationFromParam: MiddlewareHandler<{ Variables: OrgRouteVar
     return c.json({ error: "invalid_request", details: parsed.error.issues }, 400)
   }
 
+  const scope = c.get("session")?.organizationScopeId
+  if (scope && parsed.data !== scope) {
+    return c.json({ error: "forbidden", message: "This sign-in works in one organization only." }, 403)
+  }
+
   c.set("activeOrganizationId", parsed.data)
   await next()
 }
@@ -287,6 +283,7 @@ export function registerOrgInstallLinkRoutes<T extends { Variables: OrgRouteVari
   app.post(
     "/v1/orgs/:organizationId/install-links",
     describeRoute({
+      "x-mcp": true,
       tags: ["Organizations"],
       summary: "Get organization install page (download desktop app, install OpenWork)",
       description: "Download the desktop app and install OpenWork for this organization. Returns installPageUrl, the normal install page: people sign in there and download the desktop app approved for their organization. Creates nothing and carries no token, so the address can be shared freely.",
@@ -294,6 +291,7 @@ export function registerOrgInstallLinkRoutes<T extends { Variables: OrgRouteVari
         200: jsonResponse("Install page resolved successfully.", createInstallLinkResponseSchema),
         400: jsonResponse("The install-link request was invalid.", invalidRequestSchema),
         401: jsonResponse("The caller must be signed in to get the install page.", unauthorizedSchema),
+        403: jsonResponse("The sign-in is scoped to a different organization.", forbiddenSchema),
         404: jsonResponse("The organization could not be found.", notFoundSchema),
       },
     }),
@@ -306,6 +304,7 @@ export function registerOrgInstallLinkRoutes<T extends { Variables: OrgRouteVari
   app.get(
     "/v1/me/install-config",
     describeRoute({
+      "x-mcp": true,
       tags: ["Users"],
       summary: "Get current user's install configuration",
       description: "Returns desktop branding, distribution, and approved version for the signed-in member's active organization.",
@@ -333,6 +332,7 @@ export function registerOrgInstallLinkRoutes<T extends { Variables: OrgRouteVari
   app.get(
     "/v1/me/install/:platform",
     describeRoute({
+      "x-mcp": true,
       tags: ["Users"],
       summary: "Download current user's managed OpenWork desktop",
       description: "Downloads the Cloud or Enterprise artifact approved for the signed-in member's active organization.",
@@ -371,6 +371,7 @@ export function registerOrgInstallLinkRoutes<T extends { Variables: OrgRouteVari
   app.get(
     "/v1/install-config",
     describeRoute({
+      "x-mcp": true,
       tags: ["Organizations"],
       security: [],
       summary: "Get public install configuration",
@@ -400,6 +401,7 @@ export function registerOrgInstallLinkRoutes<T extends { Variables: OrgRouteVari
   app.get(
     "/v1/install/:platform",
     describeRoute({
+      "x-mcp": true,
       tags: ["Organizations"],
       security: [],
       summary: "Open the install page",

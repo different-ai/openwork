@@ -2,7 +2,6 @@ import { scoreText, tokenize } from "./search.js"
 
 export const EXTERNAL_MCP_SEARCH_CONNECTION_LIMIT = 16
 
-/** The parts of a provider tool that capability search reads. */
 export type SearchableExternalTool = { name: string; title?: string; description?: string }
 
 export function scoreExternalTool(connectionName: string, tool: SearchableExternalTool, queryTokens: string[]): number {
@@ -13,13 +12,22 @@ export function scoreExternalTool(connectionName: string, tool: SearchableExtern
   )
 }
 
-/**
- * A capability search must never turn an unbounded org connection list into
- * unbounded remote handshakes. Prefer connections whose names match the
- * query, or whose recently listed tools do ("my open issues" finds Linear
- * without naming it), keep source order as the deterministic tiebreaker, and
- * enforce one hard fanout ceiling before any provider network request is started.
- */
+export const EXTERNAL_MCP_INPUT_MATCH_SCORE = 0.5
+
+const GENERIC_INPUT_TERMS = new Set(["id", "limit", "cursor", "page", "offset", "description", "query", "name"])
+
+export function externalInputSearchTerms(queryTokens: readonly string[]): Set<string> {
+  return new Set(queryTokens.filter((term) => term.length >= 3 && !GENERIC_INPUT_TERMS.has(term)))
+}
+
+export function externalInputMatches(inputSchema: unknown, terms: ReadonlySet<string>): boolean {
+  if (!inputSchema || typeof inputSchema !== "object" || !("type" in inputSchema) || inputSchema.type !== "object"
+    || !Object.hasOwn(inputSchema, "properties") || !("properties" in inputSchema)) return false
+  const { properties } = inputSchema
+  if (!properties || typeof properties !== "object" || Array.isArray(properties)) return false
+  return Object.keys(properties).some((key) => tokenize(key).some((token) => terms.has(token)))
+}
+
 export function selectExternalMcpSearchConnections<T extends { name: string }>(
   connections: readonly T[],
   queryTokens: string[],

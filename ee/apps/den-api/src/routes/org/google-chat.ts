@@ -23,7 +23,6 @@ const pageSchema = {
   pageSize: z.coerce.number().int().min(1).max(100).default(25),
   pageToken: z.string().min(1).max(2048).optional().describe("nextPageToken from the previous page of the same request."),
 }
-// Zod objects strip unlisted keys, so responses keep only what an agent needs.
 const spaceSchema = z.object({
   name: z.string().regex(/^spaces\/[A-Za-z0-9_-]+$/),
   spaceType: z.string().optional(),
@@ -49,6 +48,7 @@ const sendBody = z.object({
 
 function route(operationId: string, summary: string, description: string, schema: z.ZodType) {
   return describeRoute({
+    "x-mcp": true,
     operationId, tags: ["Capability Sources"], summary,
     description: `${description} Uses only the calling member's selected connected Google account and requires the Google Chat permission on the Google Workspace connector.`,
     responses: {

@@ -1,16 +1,16 @@
 type Schedule = (callback: () => void, delayMs: number) => () => void
 
+type ConnectOutcome = void | "disconnected" | "unauthorized"
+
 type AutomationRunnerConnectCoordinatorOptions = {
-  /**
-   * Registers the runner. `"disconnected"`: Den refuses this computer until
-   * someone signs in on it again, so the next attempt waits `disconnectedRetryMs`.
-   */
-  connect: (isCurrent: () => boolean) => Promise<void | "disconnected">
+  connect: (isCurrent: () => boolean) => Promise<ConnectOutcome>
   refreshMs: number
-  /** How long to wait between attempts while this computer is disconnected. */
   disconnectedRetryMs: number
   schedule?: Schedule
 }
+
+const CREDENTIAL_REJECTED_MAX_DELAY_MS = 5 * 60_000
+const FAILURE_RETRY_MAX_DELAY_MS = 5 * 60_000
 
 function defaultSchedule(callback: () => void, delayMs: number) {
   const timer = setTimeout(callback, delayMs)
@@ -22,7 +22,7 @@ export function createAutomationRunnerConnectCoordinator(
 ) {
   let disposed = false
   let revision = 0
-  let running: Promise<void | "disconnected"> | undefined
+  let running: Promise<ConnectOutcome> | undefined
   let cancelRefresh: (() => void) | undefined
   let rejectionAttempt = 0
   let failureAttempt = 0
@@ -42,7 +42,7 @@ export function createAutomationRunnerConnectCoordinator(
     const drain = async () => {
       while (!disposed) {
         const connectRevision = revision
-        let outcome: void | "disconnected"
+        let outcome: ConnectOutcome
         try {
           outcome = await options.connect(() => !disposed && revision === connectRevision)
         } catch (error) {
@@ -54,20 +54,29 @@ export function createAutomationRunnerConnectCoordinator(
     }
     const task = drain()
     running = task
-    /** `nextMs` is when to connect again after an attempt that settled; null after one that failed. */
-    const settle = (nextMs: number | null) => {
+    const settle = (nextMs: number | null | "stop") => {
       if (running !== task) return
       running = undefined
+      if (nextMs === "stop") {
+        failureAttempt = 0
+        return
+      }
       failureAttempt = nextMs === null ? failureAttempt + 1 : 0
       if (!disposed && !cancelRefresh) {
         cancelRefresh = schedule(() => {
           cancelRefresh = undefined
           void request().catch(() => undefined)
-        }, nextMs ?? Math.min(30_000, 1_000 * (2 ** Math.min(failureAttempt - 1, 5))))
+        }, nextMs ?? Math.min(FAILURE_RETRY_MAX_DELAY_MS, 1_000 * (2 ** Math.min(failureAttempt - 1, 9))))
       }
     }
     void task.then(
-      (outcome) => settle(outcome === "disconnected" ? options.disconnectedRetryMs : options.refreshMs),
+      (outcome) => settle(
+        outcome === "unauthorized"
+          ? "stop"
+          : outcome === "disconnected"
+            ? options.disconnectedRetryMs
+            : options.refreshMs,
+      ),
       () => settle(null),
     )
     return task
@@ -80,7 +89,7 @@ export function createAutomationRunnerConnectCoordinator(
       clearRefresh()
       const delayMs = rejectionAttempt === 0
         ? 0
-        : Math.min(30_000, 500 * (2 ** (rejectionAttempt - 1)))
+        : Math.min(CREDENTIAL_REJECTED_MAX_DELAY_MS, 500 * (2 ** Math.min(rejectionAttempt - 1, 10)))
       rejectionAttempt += 1
       if (delayMs === 0) {
         void request(false).catch(() => undefined)
@@ -91,11 +100,6 @@ export function createAutomationRunnerConnectCoordinator(
         void request(false).catch(() => undefined)
       }, delayMs)
     },
-    /**
-     * Den told the running runner that this computer is disconnected. A new
-     * credential would be refused too: wait the long interval instead of
-     * minting one now. A new sign-in calls `request()`, which tries at once.
-     */
     computerDisconnected() {
       if (disposed) return
       clearRefresh()

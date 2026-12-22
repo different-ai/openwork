@@ -1,34 +1,38 @@
-// When a session was last active, for the Feed's "last interacted with" order.
-// OpenCode v2 does not move a session's `time.updated` when a message is sent,
-// so the sidebar also records work starting and finishing on this device.
 import { useSyncExternalStore } from "react";
 
 const ACTIVITY_CLOCK_MS = 5 * 60 * 1000;
 
 type SessionTimes = {
   id: string;
-  time?: { created?: number | null; updated?: number | null; archived?: number | null };
+  time?: {
+    created?: number | null;
+    updated?: number | null;
+    busy?: number | null;
+    idle?: number | null;
+    archived?: number | null;
+  };
 };
 
-// Engines report session times in seconds or milliseconds.
 const toMs = (raw: number) => raw > 0 && raw < 1_000_000_000_000 ? raw * 1000 : raw;
+const turnTimeMs = (raw: number | null | undefined) =>
+  typeof raw === "number" && Number.isFinite(raw) && raw > 0 ? toMs(raw) : 0;
 
-/** Last activity the engine reports, in milliseconds. */
 export function sessionActivityAt(session: SessionTimes): number {
-  return toMs(session.time?.updated ?? session.time?.created ?? 0);
+  const { time } = session;
+  const busy = turnTimeMs(time?.busy);
+  const idle = turnTimeMs(time?.idle);
+  if (busy > 0 || idle > 0) return Math.max(toMs(time?.created ?? 0), busy, idle);
+  return toMs(time?.updated ?? time?.created ?? 0);
 }
 
-/** Last activity including work started or finished on this device (`workedAt`). */
 export function sessionLastActivityAt(session: SessionTimes, workedAt: number | undefined): number {
   return Math.max(sessionActivityAt(session), workedAt ?? 0);
 }
 
-/** When the session was created, in milliseconds. */
 export function sessionCreatedAt(session: SessionTimes): number {
   return toMs(session.time?.created ?? session.time?.updated ?? 0);
 }
 
-// One shared, slow clock for Today / Yesterday sections: no per-row timers.
 let activityNow = Date.now();
 const activityClockListeners = new Set<() => void>();
 let activityClockTimer: ReturnType<typeof setInterval> | null = null;

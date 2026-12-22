@@ -10,7 +10,6 @@ import { DenSkeleton } from "../../../_components/ui/skeleton";
 import { getComputersRoute, getOrgAccessFlags } from "../../../_lib/den-org";
 import { useDenToast } from "../../_components/den-toast";
 import { useOrgDashboard } from "../../_providers/org-dashboard-provider";
-import { FeatureIntroGate } from "../feature-intros/feature-intro-gate";
 import { AddComputerDialog, ComputerMenu, type ComputerActionSet } from "./computer-action-controls";
 import { disconnectOwnConfirm, disconnectedLine, myComputerActions, removeConfirm } from "./computer-actions";
 import { StatusDot, TimeAgo, focusRing, hairline, secondaryText } from "./computer-parts";
@@ -23,7 +22,6 @@ import { disconnectMyComputer, myComputersQueryKey, removeMyComputer, renameMyCo
 const EVENT_TONE: Record<RemoteDeviceEvent["level"], DeviceTone> = { info: "neutral", warning: "warning", error: "danger" };
 const EVENT_LABEL: Record<RemoteDeviceEvent["level"], string> = { info: "Information", warning: "Needs attention", error: "Problem" };
 
-/** What happened to one computer lately, in the sentences Den recorded. No ids or codes: those are for admins. */
 export function MyComputerActivity({ events, now }: { events: readonly RemoteDeviceEvent[]; now: number }) {
   if (events.length === 0) return <p className={`py-2 text-[13px] ${secondaryText}`}>Nothing recorded yet.</p>;
   return <ul className="max-w-2xl text-[13px]" aria-label="Recent activity">
@@ -35,12 +33,6 @@ export function MyComputerActivity({ events, now }: { events: readonly RemoteDev
   </ul>;
 }
 
-/**
- * An open row's remote access: what other devices can do on this computer,
- * why when something other than the owner's choice decides it, and where to
- * change it. Read-only: the owner chooses on the computer itself. Nothing
- * for a computer that takes no tasks this way.
- */
 export function MyComputerRemoteAccess({ access }: { access: RemoteDeviceAccess | null }) {
   if (!access) return null;
   const note = remoteAccessNote(access, "owner");
@@ -52,23 +44,19 @@ export function MyComputerRemoteAccess({ access }: { access: RemoteDeviceAccess 
   </div>;
 }
 
-/** How many of a member's computers answer right now. A disconnected one never does. */
 export function onlineCount(devices: readonly Pick<RemoteDevice, "availability" | "disconnectedAt">[]): number {
   return devices.filter((device) => device.availability === "online" && !device.disconnectedAt).length;
 }
 
-/** The member's own and shared computers as rows. `detail` renders under the open row. */
 export function MyComputerRows({ devices, now, openId, onToggle, action, detail }: {
   devices: readonly RemoteDevice[];
   now: number;
   openId: string;
   onToggle: (deviceId: string) => void;
-  /** The row's `…` menu, in its fixed lane. */
   action: (device: RemoteDevice) => ReactNode;
   detail: (device: RemoteDevice) => ReactNode;
 }) {
   const notes = duplicateNameNotes(devices, (device) => device.access, now);
-  // The lane is there once any computer says what other devices can do on it; an older API says it for none.
   const remoteAccess = devices.some((device) => device.remoteAccess);
   return <RowList label="My computers" header={<RowListHeader lead="Computer" menu chevron>
     <RowLaneLabel lane={LANE.status}>Status</RowLaneLabel>
@@ -102,7 +90,6 @@ function Activity({ orgId, memberId, deviceId }: { orgId: string; memberId: stri
   return <MyComputerActivity events={activity.data} now={Date.now()} />;
 }
 
-/** An open row: what other devices can do on this computer, then its recent activity. */
 function OpenComputer({ orgId, memberId, device }: { orgId: string; memberId: string; device: RemoteDevice }) {
   return <>
     <MyComputerRemoteAccess access={device.remoteAccess} />
@@ -110,12 +97,6 @@ function OpenComputer({ orgId, memberId, device }: { orgId: string; memberId: st
   </>;
 }
 
-/**
- * My Computers: every member's own view in Den of the computers they have
- * connected to OpenWork and the ones shared with their organization. They
- * rename, disconnect and remove their own here; the team-wide list for owners
- * and admins is Manage › Computers.
- */
 export function MyComputersScreen() {
   const { orgId, orgContext, activeOrg, runReauthableAction } = useOrgDashboard();
   const queryClient = useQueryClient();
@@ -159,17 +140,15 @@ export function MyComputersScreen() {
       refreshing={query.isFetching} onRefresh={() => void query.refetch()} onAdd={() => setAdding(true)} />
     <AddComputerDialog open={adding} onClose={() => setAdding(false)} />
     {query.error ? <div role="alert" className="mb-4 flex flex-wrap items-center gap-3 text-[13px]"><p>{query.error.message}{query.data ? " Showing the last known list." : ""}</p><DenButton variant="secondary" size="sm" onClick={() => void query.refetch()}>Try again</DenButton></div> : null}
-    <FeatureIntroGate introKey="my-computers" facts={query.data ? { computers: query.data.length } : null}>
-      <div className="min-w-0">
-        {!query.data ? query.isPending ? <RowListSkeleton rows={3} /> : null
-          : devices.length ? <MyComputerRows devices={devices} now={now} openId={openId} onToggle={(id) => setOpenId((current) => current === id ? "" : id)}
-              action={(device) => <ComputerMenu set={actionsFor(device)} idPrefix="my-computer" id={device.id} />}
-              detail={(device) => <OpenComputer orgId={orgId} memberId={memberId} device={device} />} />
-            : <p className={`border-y ${hairline} py-6 text-[13px] ${secondaryText}`}>No computers yet. Sign in to OpenWork on a computer with this organization and it appears here.</p>}
-      </div>
-      {access.canViewComputers ? <p className={`mt-4 text-[12px] leading-4 ${secondaryText}`}>
-        Your whole team&apos;s computers are in <Link href={getComputersRoute(activeOrg?.slug)} className={`underline underline-offset-2 ${focusRing}`}>Manage &gt; Computers</Link>.
-      </p> : null}
-    </FeatureIntroGate>
+    <div className="min-w-0">
+      {!query.data ? query.isPending ? <RowListSkeleton rows={3} /> : null
+        : devices.length ? <MyComputerRows devices={devices} now={now} openId={openId} onToggle={(id) => setOpenId((current) => current === id ? "" : id)}
+            action={(device) => <ComputerMenu set={actionsFor(device)} idPrefix="my-computer" id={device.id} />}
+            detail={(device) => <OpenComputer orgId={orgId} memberId={memberId} device={device} />} />
+          : <p className={`border-y ${hairline} py-6 text-[13px] ${secondaryText}`}>No computers yet. Sign in to OpenWork on a computer with this organization and it appears here.</p>}
+    </div>
+    {access.canViewComputers ? <p className={`mt-4 text-[12px] leading-4 ${secondaryText}`}>
+      Your whole team&apos;s computers are in <Link href={getComputersRoute(activeOrg?.slug)} className={`underline underline-offset-2 ${focusRing}`}>Manage &gt; Computers</Link>.
+    </p> : null}
   </section>;
 }

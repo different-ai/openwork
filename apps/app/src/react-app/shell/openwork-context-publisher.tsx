@@ -1,4 +1,5 @@
 /** @jsxImportSource react */
+import { organizationPath, organizationRoot } from "@/react-app/infra/organization-navigation";
 import { useMemo } from "react";
 import { useLocation } from "react-router";
 
@@ -22,7 +23,7 @@ export function OpenworkContextPublisher() {
   const workspaceRightSidebarExpanded = useUiStateStore((state) => state.workspaceRightSidebarExpanded);
   const panelSessions = usePanelTabStore((state) => state.sessions);
   const pinnedSessionIds = useSessionManagementStore((state) => state.pinnedIds);
-  const route = `${location.pathname}${location.search}${location.hash}`;
+  const route = organizationPath(location.pathname) ? organizationRoot : `${location.pathname}${location.search}${location.hash}`;
 
   const context = useMemo(() => buildOpenworkContext({
     route,

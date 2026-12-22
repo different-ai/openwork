@@ -78,6 +78,7 @@ Each model reaches a person through a **key set**. The key set decides which ups
 | --- | --- | --- |
 | Organization key | The one key the admin saved | OpenAI, Anthropic, LiteLLM "One organization key" |
 | Each person's own credential | That person's own key or sign-in, never someone else's | Google sign-in for Vertex, LiteLLM "Each person's own key", LiteLLM "Microsoft sign-in" |
+| Federated organization credential (Preview) | Short-lived role credentials per member for AWS, or a workload token for the dedicated Google service account | Bedrock cross-account role, Vertex workload identity |
 | Keys OpenWork creates | The LiteLLM key OpenWork created for that person and team | LiteLLM "OpenWork creates keys" |
 
 If a person's own credential is missing, the gateway refuses the request and the app shows a **Connect** prompt for that provider. It never falls back to an organization key.

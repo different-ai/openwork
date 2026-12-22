@@ -17,7 +17,6 @@ import { sortModelsNewestFirst } from "./gateway-provider-models";
 
 export type ModelTemplate = { id: string; name: string; settings: ModelSettingsDraft };
 
-/** models.dev's OpenRouter list, offered as settings templates. */
 export function useModelTemplates(orgId: string | null) {
   const [templates, setTemplates] = useState<ModelTemplate[]>([]);
   const [busy, setBusy] = useState(true);
@@ -85,7 +84,6 @@ function ModalityPicker({ label, value, onChange, invalid, testId, disabled }: {
   );
 }
 
-/** Every setting of one model. */
 export function ModelSettingsForm({ settings, onChange, invalidField, disabled }: {
   settings: ModelSettingsDraft; onChange: (patch: Partial<ModelSettingsDraft>) => void; invalidField: ModelSettingsField | null; disabled?: boolean;
 }) {
@@ -160,7 +158,6 @@ export type ModelListProps = {
   onExpand: (key: string | null) => void;
 };
 
-/** The provider's models: tick to include, open a row to edit every setting. */
 export function CustomProviderModelList(props: ModelListProps) {
   const { drafts, expandedKey, highlight, templates, disabled } = props;
   const [query, setQuery] = useState("");
@@ -193,7 +190,7 @@ export function CustomProviderModelList(props: ModelListProps) {
               <div className="flex min-h-11 items-center gap-3 px-2 py-1.5">
                 <DenCheckbox checked={draft.selected} disabled={disabled} aria-label={`Include ${label}`} data-testid="custom-model-select" onCheckedChange={() => props.onToggle(draft.key)} />
                 <button type="button" className="flex min-w-0 flex-1 items-center gap-2 text-left" aria-expanded={open} data-testid="custom-model-expand" onClick={() => props.onExpand(open ? null : draft.key)}>
-                  <ChevronRight className={`h-3.5 w-3.5 shrink-0 text-gray-400 transition-transform ${open ? "rotate-90" : ""}`} aria-hidden="true" strokeWidth={1.5} />
+                  <ChevronRight className={`h-3.5 w-3.5 shrink-0 text-[color:var(--dls-text-secondary)] transition-transform ${open ? "rotate-90" : ""}`} aria-hidden="true" strokeWidth={1.5} />
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-[13px] text-gray-900">{label}</span>
                     <span className="block truncate font-mono text-[11px] text-gray-500">{draft.settings.id && label !== draft.settings.id ? draft.settings.id : origin ?? ""}</span>

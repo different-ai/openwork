@@ -17,6 +17,7 @@ on:
         type: string
         required: true
 
+cache-mode: none
 permissions: {}
 
 jobs:
@@ -44,9 +45,9 @@ jobs:
           fetch-depth: 0
           filter: blob:none
 
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version: 24.22.1
+          node-version: 24.24.0
 
       # Objects only. The head must still be the commit this run was asked to
       # screen; a newer push gets its own run.

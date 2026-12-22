@@ -1,20 +1,3 @@
-/**
- * Config blobs: export the organization's configuration as JSON and import it
- * back through change requests.
- * Design: docs/features/config-blobs/change-requests.md (API table).
- *
- * Every route: orgMemberRoute() → requireConfigScope(…) (UI sessions pass;
- * API keys only as config tokens holding the scope). Member permissions are the areas' own view /
- * manage keys, checked per request by the service (sensitive keys also need a
- * recent sign-in, exactly as in the dashboard).
- *
- * Every route that reads the organization (all but the schema and the area
- * list) reads from the primary: an export, a plan or a dry run compares
- * against what the organization holds now, and a script polls a change
- * request the moment it created it. A lagging replica would answer with a
- * stale export, a plan that is already out of date, or a 404 for a request
- * that exists. These are a few admin calls, not hot paths.
- */
 import {
   CONFIG_APPLY_RUN_STATUSES,
   CONFIG_BLOB_MAX_BYTES,
@@ -22,6 +5,7 @@ import {
   CONFIG_CHANGE_REQUEST_STATUSES,
   CONFIG_IMPORT_MODES,
   CONFIG_PLAN_OPS,
+  CONFIG_SKILL_FILE_MAX_BYTES,
   approveConfigChangeRequestSchema,
   configAreaKeySchema,
   configBlobSettingsPatchSchema,
@@ -29,6 +13,8 @@ import {
   configDecisionsSchema,
   configDeploymentSchema,
   configSecretInputsSchema,
+  configSkillFilesCheckRequestSchema,
+  configSkillFilesCheckResponseSchema,
   createConfigChangeRequestSchema,
 } from "@openwork/types/den/config-blobs"
 import type { PermissionKey } from "@openwork/types/den/permissions"
@@ -41,10 +27,11 @@ import {
   ConfigBlobError,
   approveChangeRequest,
   cancelChangeRequest,
+  checkConfigSkillFiles,
   describeAreas,
+  downloadBeforeSnapshot,
   dryRunChangeRequest,
-  exportBlob,
-  getBeforeSnapshot,
+  exportConfigDownload,
   getApplyRunDetail,
   getChangeRequestDetail,
   getChangeRequestPlan,
@@ -55,6 +42,7 @@ import {
   revertChangeRequest,
   submitChangeRequest,
   updateConfigBlobSettings,
+  uploadConfigSkillFile,
   getDecisionsFile,
   replayDecisionsFile,
   updateDecisions,
@@ -62,6 +50,7 @@ import {
   type ConfigCaller,
   type ConfigOrganization,
 } from "../../config-blobs/service.js"
+import type { ConfigDownloadPayload } from "../../config-blobs/archive.js"
 import { configBlobJsonSchema } from "../../config-blobs/json-schema.js"
 import { allowConfigTokenSecrets, apiKeyHasConfigScope, getConfigTokenAreas, requireConfigScope } from "../../config-blobs/token.js"
 import { jsonValidator, orgMemberRoute, paramValidator, publicRoute, queryValidator, requireOrgPermission } from "../../middleware/index.js"
@@ -82,9 +71,6 @@ import {
 
 const BASE = "/v1/config-blobs"
 const TAGS = ["Config blobs"]
-
-// ---------------------------------------------------------------------------
-// OpenAPI shapes (the TypeScript contract is @openwork/types/den/config-blobs)
 
 const errorSchema = z.object({ error: z.string(), message: z.string().optional() }).passthrough().meta({ ref: "ConfigBlobError" })
 const notFoundSchema = z.object({ error: z.string() }).meta({ ref: "ConfigBlobNotFound" })
@@ -117,7 +103,7 @@ const planSchema = z.object({
   planHash: z.string(),
   mode: z.enum(CONFIG_IMPORT_MODES),
   summary: planSummarySchema,
-  areas: z.array(z.object({ area: configAreaKeySchema, label: z.string(), items: z.array(z.record(z.string(), z.unknown())) })),
+  areas: z.array(z.object({ area: configAreaKeySchema, label: z.string(), items: z.array(z.record(z.string(), z.unknown())), reviewNote: z.string().optional() })),
   issues: z.array(z.object({ level: z.enum(["error", "warning", "info"]), message: z.string(), area: configAreaKeySchema.optional() })),
   refTargets: z.array(z.object({ area: configAreaKeySchema, items: z.array(z.object({ id: z.string(), name: z.string() })) })).optional(),
 }).meta({ ref: "ConfigPlan" })
@@ -156,6 +142,7 @@ const reportSchema = z.object({
   })),
   warnings: z.array(z.string()),
   afterRevs: z.record(z.string(), z.string()).optional(),
+  automationReviewSkips: z.array(z.object({ reason: z.string(), count: z.number().int(), alreadyImported: z.boolean() })).optional(),
 }).meta({ ref: "ConfigApplyReport" })
 
 const blobSchema = z.object({
@@ -212,7 +199,11 @@ const applyRunParams = z.object({ changeRequestId: denTypeIdSchema("configChange
 const listQuerySchema = z.object({ state: z.enum(["open", "closed"]).default("open") })
 const submitQuerySchema = z.object({ dryRun: z.enum(["true", "false"]).optional() })
 const schemaParamsSchema = z.object({ formatVersion: z.string().max(10) })
-const exportQuerySchema = z.object({ areas: z.string().max(2000).optional() })
+const exportFormatSchema = z.enum(["auto", "zip"]).default("auto")
+const exportQuerySchema = z.object({ areas: z.string().max(2000).optional(), format: exportFormatSchema.optional() })
+const snapshotQuerySchema = z.object({ format: exportFormatSchema.optional() })
+const skillFileParamsSchema = z.object({ sha256: z.string().regex(/^[a-f0-9]{64}$/) })
+const skillFileUploadResponseSchema = z.object({ sha256: z.string(), size: z.number().int().min(0) }).meta({ ref: "ConfigSkillFileUploadResponse" })
 const applyBodySchema = z.object({ planHash: z.string().optional() }).strict()
 
 const commonErrors = {
@@ -223,6 +214,7 @@ const commonErrors = {
 
 function describe(summary: string, description: string, ok: { status: 200 | 201 | 202; schema: z.ZodType; description: string }, extra: Record<number, ReturnType<typeof jsonResponse>> = {}) {
   return describeRoute({
+    "x-mcp": false,
     tags: TAGS,
     summary,
     description,
@@ -230,12 +222,8 @@ function describe(summary: string, description: string, ok: { status: 200 | 201 
   })
 }
 
-// ---------------------------------------------------------------------------
-// Caller
-
 type ConfigTokenVariables = { Variables: Partial<AuthContextVariables> }
 
-/** Any config scope (the area list is useful to every config token). Standard API keys: 403. */
 const requireAnyConfigScope: MiddlewareHandler<ConfigTokenVariables> = async (c, next) => {
   const apiKey: DenApiKeySession | null | undefined = c.get("apiKey")
   if (!apiKey) return next()
@@ -243,7 +231,6 @@ const requireAnyConfigScope: MiddlewareHandler<ConfigTokenVariables> = async (c,
   return c.json({ error: "config_scope_required", scope: "config:export" }, 403)
 }
 
-/** Settings are changed in the dashboard only: no API key may turn the second-approver rule off. */
 const refuseApiKeys: MiddlewareHandler<ConfigTokenVariables> = async (c, next) => {
   if (c.get("apiKey")) return c.json({ error: "forbidden", message: "Config settings can only be changed by a signed-in person." }, 403)
   return next()
@@ -273,12 +260,6 @@ async function configCaller(c: PermissionRouteContext, tokenAreas: string[] | nu
   }
 }
 
-/**
- * Approving and applying: a config token (D3: no session to step up), or a
- * person who signed in recently (the organization's "Enforce fresh admin
- * sessions" window, whatever the areas' permissions). Never an agent: the MCP
- * re-entry session is synthesized at request time, so it would always look fresh.
- */
 function requireApprovalStepUp(c: PermissionRouteContext): void {
   if (c.get("apiKey")) return
   const session = c.get("session")
@@ -291,20 +272,12 @@ function requireApprovalStepUp(c: PermissionRouteContext): void {
 
 const MCP_INTERNAL_SESSION_ID = "mcp_internal"
 
-/**
- * Downloads (export, before-snapshot) carry prompts, skills and other
- * confidential content: a person needs a recent sign-in (the organization's
- * "Enforce fresh admin sessions" window), answered with the same `reauth`
- * refusal as approving, which den-web turns into its re-sign-in prompt.
- * Config tokens skip it (no session to step up).
- */
 const requireRecentSignInForDownload: MiddlewareHandler<{ Variables: OrgRouteVariables }> = async (c, next) => {
   const fresh = checkFreshPrivilegedSession({ apiKey: c.get("apiKey"), session: c.get("session") }, organizationPrivilegedSessionMaxAgeMs(c.get("organizationContext")))
   if (!fresh.ok) return c.json({ ...fresh.response, message: "For security, confirm it's you before downloading configuration." }, 403)
   return next()
 }
 
-/** Sends a service refusal; anything else is a real error for the app's handler. */
 function refusal(error: unknown): Response {
   if (error instanceof ConfigBlobError) {
     return new Response(JSON.stringify(error.body), { status: error.status, headers: { "Content-Type": "application/json", ...error.headers } })
@@ -323,18 +296,38 @@ function attachment(body: unknown, fileName: string): Response {
   })
 }
 
+function downloadAttachment(payload: ConfigDownloadPayload, baseName: string): Response {
+  const safeBase = baseName.replace(/[^A-Za-z0-9._-]/g, "-")
+  if (payload.kind === "json") {
+    return new Response(payload.json, {
+      status: 200,
+      headers: {
+        "Content-Type": "application/json; charset=utf-8",
+        "Content-Disposition": `attachment; filename="${safeBase}.json"`,
+        "Cache-Control": "no-store",
+      },
+    })
+  }
+  return new Response(payload.stream, {
+    status: 200,
+    headers: {
+      "Content-Type": "application/zip",
+      "Content-Disposition": `attachment; filename="${safeBase}.zip"`,
+      "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff",
+    },
+  })
+}
+
 function today(): string {
   return new Date().toISOString().slice(0, 10)
 }
 
-// ---------------------------------------------------------------------------
-// Routes
-
 export function registerOrgConfigBlobRoutes<T extends { Variables: OrgRouteVariables }>(app: Hono<T>) {
-  // Public: the format is the same for everyone, and editors and CI fetch it without credentials.
   app.get(
     `${BASE}/schema/:formatVersion`,
     describeRoute({
+      "x-mcp": false,
       tags: TAGS,
       security: [],
       summary: "Get the config blob JSON Schema",
@@ -372,7 +365,7 @@ export function registerOrgConfigBlobRoutes<T extends { Variables: OrgRouteVaria
 
   app.get(
     `${BASE}/export`,
-    describe("Export configuration", "Downloads the organization's configuration as a config blob (JSON attachment): every area, or the comma-separated `areas`. Areas the caller can't view are left out and listed in `omitted`. Secrets are never exported; they appear as `$secret` placeholders. A signed-in person needs a recent sign-in (the organization's fresh admin session window); otherwise the answer is `403 { error: \"reauth\", reason: \"fresh_auth_required\" }`. Config tokens are exempt.", { status: 200, schema: blobSchema, description: "The config blob." }, { 400: jsonResponse("Unknown area.", errorSchema) }),
+    describe("Export configuration", "Downloads the organization's configuration as JSON, or as a `.zip` archive (`blob.json` + deduplicated `assets/<sha256>`) when skill supporting files exceed the 5 MB inline JSON limit or `format=zip` is requested. Areas the caller can't view are left out and listed in `omitted`. Secrets are never exported; they appear as `$secret` placeholders. A signed-in person needs a recent sign-in (the organization's fresh admin session window); otherwise the answer is `403 { error: \"reauth\", reason: \"fresh_auth_required\" }`. Config tokens are exempt.", { status: 200, schema: blobSchema, description: "The config blob (JSON) or config archive (ZIP)." }, { 400: jsonResponse("Unknown area.", errorSchema) }),
     orgMemberRoute(),
     primaryReadsMiddleware,
     requireConfigScope("config:export"),
@@ -381,8 +374,55 @@ export function registerOrgConfigBlobRoutes<T extends { Variables: OrgRouteVaria
     async (c) => {
       try {
         const { org, caller } = await configCaller(c, getConfigTokenAreas(c))
-        const blob = await exportBlob(org, caller, parseAreaList(c.req.valid("query").areas))
-        return attachment(blob, `openwork-config-${org.slug}-${today()}.json`)
+        const query = c.req.valid("query")
+        const payload = await exportConfigDownload(org, caller, parseAreaList(query.areas), query.format ?? "auto")
+        const response = downloadAttachment(payload, `openwork-config-${org.slug}-${today()}`)
+        if (payload.automationOmission) response.headers.set("X-Config-Automations-Omitted", payload.automationOmission)
+        return response
+      } catch (error) {
+        return refusal(error)
+      }
+    },
+  )
+
+  app.post(
+    `${BASE}/skill-files/check`,
+    describe("Check skill supporting files before config import", "Checks which content-addressed skill supporting files (`sha256` and exact byte `size`) are already stored in the target organization before uploading a config archive.", { status: 200, schema: configSkillFilesCheckResponseSchema, description: "Present and missing file digests." }, {
+      400: jsonResponse("Invalid request body.", invalidRequestSchema),
+    }),
+    orgMemberRoute(),
+    primaryReadsMiddleware,
+    requireConfigScope("config:submit"),
+    jsonValidator(configSkillFilesCheckRequestSchema),
+    async (c) => {
+      try {
+        const { org, caller } = await configCaller(c, getConfigTokenAreas(c))
+        return c.json(await checkConfigSkillFiles(org, caller, c.req.valid("json").files))
+      } catch (error) {
+        return refusal(error)
+      }
+    },
+  )
+
+  app.put(
+    `${BASE}/skill-files/:sha256`,
+    describe("Upload one skill supporting file for config import", "Uploads raw bytes (`application/octet-stream`, up to 10 MiB) of one skill supporting file referenced by a config archive, verified against its SHA-256 digest and stored in the organization's content-addressed skill file store.", { status: 200, schema: skillFileUploadResponseSchema, description: "File verified and stored." }, {
+      400: jsonResponse("Digest mismatch or invalid SHA-256 parameter.", errorSchema),
+      413: jsonResponse("The skill supporting file is larger than 10 MiB.", errorSchema),
+    }),
+    orgMemberRoute(),
+    primaryReadsMiddleware,
+    requireConfigScope("config:submit"),
+    paramValidator(skillFileParamsSchema),
+    bodyLimit({
+      maxSize: CONFIG_SKILL_FILE_MAX_BYTES,
+      onError: (c) => c.json({ error: "skill_file_too_large", message: `A skill supporting file can be at most ${CONFIG_SKILL_FILE_MAX_BYTES / (1024 * 1024)} MiB.` }, 413),
+    }),
+    async (c) => {
+      try {
+        const { org, caller } = await configCaller(c, getConfigTokenAreas(c))
+        const bytes = new Uint8Array(await c.req.arrayBuffer())
+        return c.json(await uploadConfigSkillFile(org, caller, c.req.valid("param").sha256, bytes))
       } catch (error) {
         return refusal(error)
       }
@@ -488,17 +528,19 @@ export function registerOrgConfigBlobRoutes<T extends { Variables: OrgRouteVaria
 
   app.get(
     `${BASE}/change-requests/:changeRequestId/before-snapshot`,
-    describe("Download a change request's before-snapshot", "The items the apply wrote, as they were just before it (JSON attachment; its scope is the areas written): the source of \"Restore previous config\". Like an export, a signed-in person needs a recent sign-in (`403 { error: \"reauth\" }` otherwise); config tokens are exempt.", { status: 200, schema: blobSchema, description: "The before-snapshot blob." }),
+    describe("Download a change request's before-snapshot", "The items the apply wrote, as they were just before it (JSON attachment, or `.zip` archive when skill supporting files exceed the inline JSON limit): the source of \"Restore previous config\". Like an export, a signed-in person needs a recent sign-in (`403 { error: \"reauth\" }` otherwise); config tokens are exempt.", { status: 200, schema: blobSchema, description: "The before-snapshot blob or archive." }),
     orgMemberRoute(),
     primaryReadsMiddleware,
     requireConfigScope("config:export"),
     requireRecentSignInForDownload,
     paramValidator(changeRequestParams),
+    queryValidator(snapshotQuerySchema),
     async (c) => {
       try {
         const { org, caller } = await configCaller(c, getConfigTokenAreas(c))
         const id = c.req.valid("param").changeRequestId
-        return attachment(await getBeforeSnapshot(org.id, id, caller), `openwork-config-${org.slug}-before-${id}.json`)
+        const payload = await downloadBeforeSnapshot(org.id, id, caller, c.req.valid("query").format ?? "auto")
+        return downloadAttachment(payload, `openwork-config-${org.slug}-before-${id}`)
       } catch (error) {
         return refusal(error)
       }

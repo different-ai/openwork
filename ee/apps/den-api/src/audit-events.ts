@@ -23,6 +23,7 @@ export const ORGANIZATION_AUDIT_ACTIONS = {
   scimConnectionDeleted: "organization.scim.connection_deleted",
   scimReconciliationRun: "organization.scim.reconciliation_run",
   scimGroupMappingUpdated: "organization.scim.group_mapping_updated",
+  scimMemberClaimed: "organization.scim.member_claimed",
   ssoConnectionRegistered: "organization.sso.connection_registered",
   ssoConnectionEnabled: "organization.sso.connection_enabled",
   ssoConnectionDisabled: "organization.sso.connection_disabled",
@@ -90,8 +91,6 @@ export function isOrganizationAuditAlertAction(action: OrganizationAuditAction) 
     case ORGANIZATION_AUDIT_ACTIONS.permissionSetPermissionsChanged:
     case ORGANIZATION_AUDIT_ACTIONS.permissionSetArchived:
       return true
-    // Intentionally unchanged by the operation audit work: ownership transfer
-    // has never raised an operator [audit-alert]; widening that contract is out of scope.
     case ORGANIZATION_AUDIT_ACTIONS.memberOwnershipTransferred:
     case ORGANIZATION_AUDIT_ACTIONS.scimReconciliationRun:
       return false
@@ -112,11 +111,6 @@ export function logOrganizationAuditEvent(event: OrganizationAuditEvent) {
   logOrganizationAuditAlert({ auditEventId: event.id, organizationId: event.org_id, actorUserId: event.actor_user_id ?? null, action: event.action, payload: event.payload })
 }
 
-/**
- * The `[audit-alert]` operator contract, independent of which store recorded the
- * action: the legacy row id, or the operation change event id (null when the
- * bridged action changed nothing) plus the request id.
- */
 export function logOrganizationAuditAlert(input: {
   auditEventId: string | null
   organizationId: string

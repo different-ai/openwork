@@ -30,7 +30,7 @@ function toLocalDateTime(value: number) {
   return `${date.getFullYear()}-${component(date.getMonth() + 1)}-${component(date.getDate())}T${component(date.getHours())}:${component(date.getMinutes())}`
 }
 
-function timeForSchedule(schedule: AutomationSchedule) {
+function timeForSchedule(schedule: Exclude<AutomationSchedule, { kind: "event" }>) {
   if (schedule.kind === "once" || schedule.kind === "calendar") return { hour: 9, minute: 0 }
   if (schedule.kind === "interval") return { hour: schedule.startHour, minute: 0 }
   return { hour: schedule.hour, minute: schedule.minute }
@@ -44,7 +44,6 @@ const meetingMinutesLabel = (minutes: number, edge: "start" | "end") => minutes 
 const INTERVAL_HOURS = [1, 2, 3, 4, 6, 8, 12] as const
 const hourLabel = (hour: number) => `${String(hour).padStart(2, "0")}:00`
 
-/** One schedule choice on the shared Select, labelled by the field's <Label htmlFor>. */
 function ScheduleSelect<T extends string | number>(props: {
   id: string
   value: T
@@ -72,25 +71,17 @@ function ScheduleSelect<T extends string | number>(props: {
   )
 }
 
-/**
- * Frequency, time, days and time zone of an Automation schedule. Shared by the
- * full Automation editor and the Calendar's "Edit schedule" dialog so both
- * edit schedules the same way.
- */
 export function AutomationScheduleFields(props: {
   schedule: AutomationSchedule
   onChange: (schedule: AutomationSchedule) => void
-  /** Prefix for element ids, so two editors can share a page. */
   idPrefix?: string
 }) {
   const id = (name: string) => `${props.idPrefix ?? "automation"}-${name}`
   const schedule = props.schedule
+  if (schedule.kind === "event") return null
   const time = timeForSchedule(schedule)
-  // Every-few-hours and around-meetings schedules are generally available; always offered.
-  const intervalOffered = true
-  const meetingsOffered = true
 
-  const changeScheduleKind = (kind: AutomationSchedule["kind"]) => {
+  const changeScheduleKind = (kind: typeof schedule.kind) => {
     const timezone = schedule.timezone
     const days = schedule.kind === "weekly" || schedule.kind === "interval" ? schedule.daysOfWeek : [1, 2, 3, 4, 5]
     if (kind === "once") return props.onChange({ kind, timezone, at: tomorrowAtNine() })
@@ -128,8 +119,8 @@ export function AutomationScheduleFields(props: {
               { value: "once", label: "Once" },
               { value: "daily", label: "Daily" },
               { value: "weekly", label: "Weekly" },
-              ...(intervalOffered ? [{ value: "interval" as const, label: "Every few hours" }] : []),
-              ...(meetingsOffered ? [{ value: "calendar" as const, label: "Around my meetings" }] : []),
+              { value: "interval", label: "Every few hours" },
+              { value: "calendar", label: "Around my meetings" },
             ]}
             onChange={changeScheduleKind}
           />
@@ -247,7 +238,6 @@ export function AutomationScheduleFields(props: {
   )
 }
 
-/** The time zone input, kept separate so the full editor can pair it with the model picker. */
 export function AutomationTimezoneField(props: {
   timezone: string
   onChange: (timezone: string) => void

@@ -1,13 +1,8 @@
-/**
- * One-step "Run task" from the empty-state hero: the route seeds the created
- * session's continuation draft and marks the submitted draft here; the
- * session surface consumes the mark and fires its normal send path once the
- * composer is ready.
- */
 import { snapshotComposerSessionState, type ComposerSessionState } from "./composer-state-store";
 
 export type ComposerAutoSendPayload = {
   scopeKey: string;
+  bindingRevision?: string;
   composer: ComposerSessionState;
 };
 
@@ -54,7 +49,7 @@ export function markComposerAutoSend(sessionId: string, payload?: ComposerAutoSe
   }
   const scoped = pendingScopedAutoSends.get(id) ?? new Map<string, ComposerAutoSendPayload>();
   scoped.set(payload.scopeKey, {
-    scopeKey: payload.scopeKey,
+    ...payload,
     composer: snapshotComposerSessionState(payload.composer),
   });
   pendingScopedAutoSends.set(id, scoped);

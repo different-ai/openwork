@@ -1,13 +1,21 @@
 import * as React from "react";
 import { defaultRangeExtractor, useVirtualizer, type Range, type Virtualizer } from "@tanstack/react-virtual";
+import { SidebarMenuSub } from "@/components/ui/sidebar";
+import { workbenchSessionKey } from "../chat/workbench-store";
 import { useDraggedSession } from "./session-reorder";
+import type { VisibleFeedRow } from "./session-feed";
 
-const ROW_HEIGHT = 50; // 48px row + the existing 2px gap.
+export function feedRowSizing(rows: readonly VisibleFeedRow[], compact = false) {
+  return {
+    count: rows.length,
+    getItemKey: (index: number) => rows[index]?.key ?? index,
+    estimateSize: (index: number) => compact ? 32 : rows[index]?.kind === "side-chat" ? 28 : 48,
+    gap: 2,
+  };
+}
 
 export function feedRowRange(range: Range, draggedIndex: number, focusedIndex: number): number[] {
   const indexes = new Set(defaultRangeExtractor(range));
-  // Keep the drag source alive while scrolling, and preserve native Tab order
-  // at the viewport edge (the focused row and its immediate neighbours).
   if (draggedIndex >= 0 && draggedIndex < range.count) indexes.add(draggedIndex);
   if (focusedIndex >= 0 && focusedIndex < range.count) {
     for (let i = Math.max(0, focusedIndex - 1); i <= Math.min(range.count - 1, focusedIndex + 1); i++) indexes.add(i);
@@ -15,36 +23,28 @@ export function feedRowRange(range: Range, draggedIndex: number, focusedIndex: n
   return [...indexes].sort((a, b) => a - b);
 }
 
-/**
- * How far the list's top has scrolled past the top of the sidebar's viewport, in px.
- * Negative while the list starts below it. Read from live geometry rather than
- * scrollTop plus a remembered offset, so it stays right when Pinned, the view
- * switch or an earlier section changes height without a scroll event.
- */
 export function feedListOffset(scrollerTop: number, listTop: number): number {
   return scrollerTop - listTop;
 }
 
 type FeedVirtualizer = Virtualizer<HTMLDivElement, Element>;
 
-/** Bound the mounted row/menu/title-observer count, not the available history. */
-export function VirtualFeedRows({ ids, children }: {
-  ids: readonly string[];
-  children: (index: number) => React.ReactNode;
+export function VirtualFeedRows({ rows, children, measureRows = false }: {
+  rows: readonly VisibleFeedRow[];
+  measureRows?: boolean;
+  children: (row: VisibleFeedRow) => React.ReactNode;
 }) {
-  const root = React.useRef<HTMLDivElement>(null);
+  const root = React.useRef<HTMLUListElement>(null);
   const drag = useDraggedSession();
   const [focusedId, setFocusedId] = React.useState<string | null>(null);
   const syncOffset = React.useRef<() => void>(() => undefined);
   const getScrollElement = React.useCallback(() => root.current?.closest<HTMLDivElement>('[data-sidebar="content"]') ?? null, []);
-  const draggedIndex = drag.session ? ids.indexOf(drag.session.id) : -1;
-  const focusedIndex = focusedId ? ids.indexOf(focusedId) : -1;
+  const sizing = React.useMemo(() => feedRowSizing(rows, measureRows), [rows, measureRows]);
+  const draggedKey = drag.session ? workbenchSessionKey({ workspaceId: drag.session.workspaceId, sessionId: drag.session.id }) : null;
+  const draggedIndex = draggedKey ? rows.findIndex((row) => row.key === draggedKey) : -1;
+  const focusedIndex = focusedId ? rows.findIndex((row) => row.key === focusedId) : -1;
   const rangeExtractor = React.useCallback((range: Range) => feedRowRange(range, draggedIndex, focusedIndex), [draggedIndex, focusedIndex]);
-  const getItemKey = React.useCallback((index: number) => ids[index] ?? index, [ids]);
 
-  // Sections share the sidebar's scroller with Pinned, the view switch and
-  // earlier sections, so the virtualizer's offset is this list's own position
-  // in that scroller, re-read on scroll, on any resize and on every render.
   const observeElementOffset = React.useCallback((instance: FeedVirtualizer, cb: (offset: number, isScrolling: boolean) => void) => {
     const scroller = instance.scrollElement;
     const list = root.current;
@@ -80,9 +80,6 @@ export function VirtualFeedRows({ ids, children }: {
     };
   }, []);
 
-  // The virtualizer's offsets are relative to this list, so turn a requested
-  // offset into the matching scroll of the shared scroller (a no-op when it
-  // already matches, as on mount).
   const scrollToFn = React.useCallback((offset: number, { adjustments = 0, behavior }: { adjustments?: number; behavior?: ScrollBehavior }, instance: FeedVirtualizer) => {
     const scroller = instance.scrollElement;
     const list = root.current;
@@ -93,10 +90,8 @@ export function VirtualFeedRows({ ids, children }: {
   }, []);
 
   const virtualizer = useVirtualizer({
-    count: ids.length,
+    ...sizing,
     getScrollElement,
-    estimateSize: () => ROW_HEIGHT,
-    getItemKey,
     overscan: 6,
     rangeExtractor,
     observeElementOffset,
@@ -108,21 +103,27 @@ export function VirtualFeedRows({ ids, children }: {
   });
 
   return (
-    <div
+    <SidebarMenuSub
       ref={root}
       data-feed-virtual-rows
       className="relative shrink-0"
-      style={{ height: Math.max(0, virtualizer.getTotalSize() - 2) }}
-      onFocusCapture={(event) => setFocusedId(event.target.closest<HTMLElement>('[data-sidebar-session-id]')?.dataset.sidebarSessionId ?? null)}
+      style={{ height: virtualizer.getTotalSize() }}
+      onFocusCapture={(event) => setFocusedId(event.target.closest<HTMLElement>('[data-feed-row-key]')?.dataset.feedRowKey ?? null)}
       onBlurCapture={(event) => {
         if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setFocusedId(null);
       }}
     >
-      {virtualizer.getVirtualItems().map((item) => (
-        <div key={item.key} className="absolute inset-x-0 top-0" style={{ transform: `translateY(${item.start}px)` }}>
-          {children(item.index)}
-        </div>
-      ))}
-    </div>
+      {virtualizer.getVirtualItems().map((item) => {
+        const row = rows[item.index];
+        if (!row) return null;
+        return (
+          <li key={item.key} role="presentation" data-feed-row-key={row.key} data-index={item.index}
+            ref={measureRows ? virtualizer.measureElement : undefined}
+            className="absolute inset-x-0 top-0" style={{ transform: `translateY(${item.start}px)` }}>
+            <ul role="presentation">{children(row)}</ul>
+          </li>
+        );
+      })}
+    </SidebarMenuSub>
   );
 }

@@ -1,3 +1,4 @@
+import { DemoFrame } from "../../components/lp-demo-frame";
 import type { Metadata } from "next";
 import type { ReactNode } from "react";
 import { ArrowUpRight, Route } from "lucide-react";
@@ -6,17 +7,13 @@ import { LandingFaq } from "../../components/landing-faq";
 import { BrandLogo } from "../../components/lp-brand-logos";
 import { LpDemoAiGateway } from "../../components/lp-demo-panels";
 import {
-  CLOUD_SIGNUP_URL,
   LpFact,
   LpMarkGrid,
-  LpPreviewFrame,
   LpProductCta,
   LpProductHeading,
   LpProductHero,
   LpProductShell,
   LpStatusBadge,
-  LpStep,
-  LpStepCard,
   LpTiers,
   salesCallHref
 } from "../../components/lp-product-page";
@@ -27,7 +24,9 @@ import { aiGatewayFaq, faqSchema } from "../../lib/faq";
 import { getGithubData } from "../../lib/github";
 import { withSocialMetadata } from "../../lib/seo";
 
+const ADD_PROVIDER_URL = "https://app.openworklabs.com/dashboard/ai-gateway/providers/new";
 const DOCS_URL = "/docs/ai-gateway/overview";
+const SETUP_GUIDE_URL = `${DOCS_URL}#set-it-up`;
 
 export const metadata: Metadata = withSocialMetadata({
   title: "AI Gateway — add a provider once, give everyone the right models",
@@ -46,7 +45,7 @@ export default async function AiGatewayPage() {
       callHref={callHref}
       active="ai-gateway"
       current="ai-gateway"
-      mobilePrimary={{ href: CLOUD_SIGNUP_URL, label: "Set up AI Gateway" }}
+      mobilePrimary={{ href: ADD_PROVIDER_URL, label: "Add a provider" }}
     >
       <StructuredData data={faqSchema(aiGatewayFaq)} />
 
@@ -54,85 +53,38 @@ export default async function AiGatewayPage() {
         id="ai-gateway-heading"
         label="AI Gateway"
         badge="Keys stay on the server"
-        lines={["Add a provider once.", "Everyone gets the right models."]}
-        sub="Connect OpenAI, Anthropic, Bedrock, Vertex or Azure, or keep the LiteLLM or TrueFoundry gateway you already run. Choose who can use each model and set spend limits. Members never handle a key."
+        lines={["Choose your team’s AI models."]}
+        sub="Connect a provider or keep your existing gateway. Set access and budgets, then see which models your team can pick in Desktop."
         actions={
-          <>
-            <div className="flex flex-col items-start gap-4 sm:flex-row sm:items-center">
-              <div className="flex flex-col gap-3 sm:flex-row">
-                <a href={CLOUD_SIGNUP_URL} className="lp-pill-primary">
-                  Set up AI Gateway
-                </a>
-                <a href={DOCS_URL} className="lp-pill-secondary">
-                  Read the docs
-                </a>
-              </div>
-              <span className="text-[13px] text-[var(--lp-muted)]">On OpenWork Cloud or self-hosted.</span>
+          <div className="flex flex-col items-start gap-4 sm:flex-row sm:items-center">
+            <div className="flex shrink-0 flex-col gap-3 sm:flex-row">
+              <a href={ADD_PROVIDER_URL} className="lp-pill-primary">
+                Add a provider
+              </a>
+              <a href={SETUP_GUIDE_URL} className="lp-pill-secondary">
+                Read the setup guide
+              </a>
             </div>
-            <a
-              href="#works-with-heading"
-              className="group mt-8 flex flex-wrap items-center gap-x-5 gap-y-2.5 text-[13px] text-[var(--lp-muted)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[var(--lp-ink)]"
-            >
-              <span className="transition-colors duration-150 ease-out group-hover:text-[var(--lp-ink)]">Works with</span>
-              {[...GATEWAYS, ...HARNESSES.slice(1, 5)].map((item) => (
-                <span key={item.name} className="inline-flex items-center gap-1.5 text-[var(--lp-body)]">
-                  <span className="flex h-4 w-4 items-center justify-center [&>svg]:h-4 [&>svg]:w-4">{item.mark}</span>
-                  {item.name}
-                </span>
-              ))}
-            </a>
-          </>
+            <span className="text-[13px] text-[var(--lp-muted)]">After sign-in: AI Gateway → AI Providers → Add provider. Ask your admin if you don’t see it.</span>
+          </div>
         }
       >
-        <LpPreviewFrame label="AI Gateway preview">
+        <DemoFrame label="AI Gateway preview" hint="Change who can use OpenAI and check the model list for Marketing.">
           <LpDemoAiGateway />
-        </LpPreviewFrame>
-        <p className="mt-3 text-[13px] text-[var(--lp-muted)]">
-          A working preview. Add a provider, change who can use it, raise a limit.
-        </p>
+        </DemoFrame>
       </LpProductHero>
-
-      <section aria-label="How to set up AI Gateway" className="mt-16 grid gap-6 md:mt-[72px] md:grid-cols-3">
-        <LpStep number="01" title="Add a provider">
-          <LpStepCard>
-            <span className="flex items-center gap-2 text-sm font-medium text-[#111827]">
-              <BrandLogo name="anthropic" className="h-4 w-4 text-[#191919]" /> Anthropic
-            </span>
-            <span className="mono flex h-[34px] items-center justify-between rounded-lg px-3 text-xs text-[#111827] shadow-[0_0_0_1px_#E5E7EB]">
-              sk-ant-•••••••••••• <span className="text-[#6B7280]">Shared API key</span>
-            </span>
-            <span className="self-start rounded-lg bg-[var(--lp-ink)] px-3 py-1.5 text-xs text-white">Add provider</span>
-          </LpStepCard>
-        </LpStep>
-        <LpStep number="02" title="Choose who can use it">
-          <LpStepCard>
-            <StepRow label="Who can use it" value="Engineering" />
-            <StepRow label="Models" value="Claude Sonnet, Haiku" />
-            <StepRow label="Members' own keys" value="Not allowed" />
-          </LpStepCard>
-        </LpStep>
-        <LpStep number="03" title="Members pick a model">
-          <LpStepCard>
-            <span className="text-[11px] text-[#6B7280]">From Acme Studio</span>
-            <span className="flex h-[30px] items-center justify-between rounded-lg bg-[#F5F7FA] px-2.5 text-[13px] font-medium text-[#111827]">
-              Claude Sonnet <span aria-hidden="true">✓</span>
-            </span>
-            <span className="flex h-[30px] items-center px-2.5 text-[13px] text-[#374151]">Claude Haiku</span>
-          </LpStepCard>
-        </LpStep>
-      </section>
 
       <section aria-labelledby="works-with-heading" className="mt-24 md:mt-28">
         <LpProductHeading
           id="works-with-heading"
           label="Works with"
-          lines={["Keep your gateway.", "Use any harness."]}
-          aside="Sign in with the OpenWork plugin for OpenCode. Other tools can connect with a personal AI Gateway key."
+          lines={["Already have an AI gateway? Keep it."]}
+          aside="Connect OpenWork to LiteLLM or TrueFoundry instead of setting up each provider again. If you don’t use a gateway, connect a provider directly."
           size="small"
         />
         <div className="mt-8 grid gap-10 lg:grid-cols-[minmax(0,1fr)_minmax(0,2fr)] lg:gap-12">
           <GuideList label="AI gateways you already run" items={GATEWAYS} />
-          <GuideList label="Harnesses" items={HARNESSES} twoColumns />
+          <GuideList label="Apps that can use your models" items={HARNESSES} twoColumns />
         </div>
       </section>
 
@@ -146,7 +98,7 @@ export default async function AiGatewayPage() {
           <FlowCard title="Priya in OpenWork" className="lg:w-[320px] lg:shrink-0">
             <FlowLine label="model" value="Claude Sonnet" />
             <FlowLine label="key" value="ow_gw_••••••••" />
-            <span className="mono mt-1 text-xs text-[var(--lp-ink)]">&gt; Summarize the Q3 pipeline</span>
+            <span className="mono mt-1 text-xs text-[var(--lp-ink)]">&gt; Total invoices by client</span>
           </FlowCard>
           <FlowConnector />
           <FlowCard title="AI Gateway" className="lg:w-[320px] lg:shrink-0">
@@ -238,7 +190,7 @@ export default async function AiGatewayPage() {
         id="ai-gateway-pricing-heading"
         tiers={[
           { name: "Team", price: "$10 per user a month", note: "Shared provider keys and model access rules." },
-          { name: "Enterprise", price: "Talk to us", note: "Spend observability, audit log and SCIM." },
+          { name: "Enterprise", price: "$25 per user a month", note: "Spend observability, audit log and SCIM." },
           { name: "OpenWork Models", price: "$10 per user a month", note: "Optional. Managed models with no keys to add." }
         ]}
         footnote="Your providers bill model usage. The same terms apply on OpenWork Cloud and self-hosted."
@@ -250,11 +202,11 @@ export default async function AiGatewayPage() {
 
       <LpProductCta heading="Give your team models without handing out keys." note="Shared provider keys are on the Team plan.">
         <div className="flex flex-col gap-3 sm:flex-row">
-          <a href={CLOUD_SIGNUP_URL} className="lp-pill-primary">
-            Set up AI Gateway
+          <a href={ADD_PROVIDER_URL} className="lp-pill-primary">
+            Add a provider
           </a>
-          <a href={DOCS_URL} className="lp-pill-secondary">
-            Read the docs
+          <a href={SETUP_GUIDE_URL} className="lp-pill-secondary">
+            Read the setup guide
           </a>
         </div>
       </LpProductCta>
@@ -299,7 +251,6 @@ const HARNESSES: Guide[] = [
   { name: "Any other tool", detail: "OpenAI or Anthropic compatible", href: "/docs/ai-gateway/third-party-tools", mark: <Route className="h-5 w-5 text-[var(--lp-ink)]" strokeWidth={1.5} aria-hidden="true" /> }
 ];
 
-/** A ruled list of setup guides: mark, name and one line, linking to the guide. */
 function GuideList({ label, items, twoColumns = false }: { label: string; items: Guide[]; twoColumns?: boolean }) {
   return (
     <div>
@@ -328,15 +279,6 @@ function GuideList({ label, items, twoColumns = false }: { label: string; items:
         ))}
       </ul>
     </div>
-  );
-}
-
-function StepRow({ label, value }: { label: string; value: string }) {
-  return (
-    <span className="flex items-center justify-between gap-3 text-[13px]">
-      <span className="text-[#4B5563]">{label}</span>
-      <span className="font-medium text-[#111827]">{value}</span>
-    </span>
   );
 }
 

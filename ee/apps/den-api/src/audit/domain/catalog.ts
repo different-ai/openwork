@@ -1,16 +1,22 @@
-// Event types appended by domain emitters (src/audit/domain/*) through
-// appendAuditChanges or the user-membership fan-out (src/audit/fanout.ts);
-// change category unless domainEventCategories says otherwise. Every emitted action must be listed here so the
-// event-type catalog (GET /v1/audit/event-types) can filter it; the coverage
-// script checks that every LEGACY_ACTION_BRIDGE target is registered.
+const cloudCodingChangeEmitters = {
+  "cloud_coding.github.connected": "cloud-coding/audit.ts",
+  "cloud_coding.github.disconnected": "cloud-coding/audit.ts",
+  "cloud_coding.settings.updated": "cloud-coding/audit.ts",
+  "cloud_coding.account.linked": "cloud-coding/audit.ts",
+  "cloud_coding.account.unlinked": "cloud-coding/audit.ts",
+  "cloud_coding.link_reminder.sent": "cloud-coding/audit.ts",
+  "cloud_coding.admin_request.sent": "cloud-coding/audit.ts",
+  "cloud_coding.task.started": "cloud-coding/mcp/capabilities.ts",
+  "cloud_coding.task.finished": "cloud-coding/mcp/capabilities.ts",
+  "cloud_coding.push.requested": "cloud-coding/gateway/audit.ts",
+  "cloud_coding.push.approved": "cloud-coding/gateway/audit.ts",
+  "cloud_coding.push.denied": "cloud-coding/gateway/audit.ts",
+  "cloud_coding.push.completed": "cloud-coding/gateway/audit.ts",
+  "cloud_coding.push.refused": "cloud-coding/gateway/audit.ts",
+  "cloud_coding.pull_request.opened": "cloud-coding/gateway/audit.ts",
+}
 
-/**
- * Emitter module per domain change action. api_key.revoked is not a legacy
- * bridge target: implicit revocation when a member's role, ownership or
- * membership changes (revokeOrganizationApiKeysForMember; enabled → false).
- */
 export const domainChangeEmitters: Readonly<Record<string, string>> = {
-  // Retired with organization grants (2026-10): nothing emits them any more; kept so past events stay filterable.
   "organization.benefit_setting.updated": "retired (organization grants)",
   "organization.benefit_grant.created": "retired (organization grants)",
   "organization.benefit_grant.revoked": "retired (organization grants)",
@@ -19,32 +25,49 @@ export const domainChangeEmitters: Readonly<Record<string, string>> = {
   "invitation.rejected": "audit/domain/invitations.ts",
   "role.created": "audit/domain/roles.ts", "role.updated": "audit/domain/roles.ts", "role.deleted": "audit/domain/roles.ts",
   "member.role_updated": "audit/domain/members.ts", "member.ownership_transferred": "audit/domain/members.ts", "member.removed": "audit/domain/members.ts",
+  "scim_group.team_linked": "audit/domain/scim.ts",
+  "member.scim_claimed": "orgs.ts",
   "scim_connection.token_rotated": "audit/domain/scim.ts", "scim_connection.deleted": "audit/domain/scim.ts", "scim_connection.reconciled": "audit/domain/scim.ts", "scim_group_mapping.updated": "audit/domain/scim.ts",
   "sso_connection.registered": "audit/domain/sso.ts", "sso_connection.enabled": "audit/domain/sso.ts", "sso_connection.disabled": "audit/domain/sso.ts", "sso_connection.deleted": "audit/domain/sso.ts",
   "sso_connection.renamed": "audit/domain/sso.ts",
   "organization.complimentary_access.granted": "audit/domain/organization-settings.ts", "organization.complimentary_access.revoked": "audit/domain/organization-settings.ts",
   "organization.dpa_signed.updated": "audit/domain/organization-settings.ts",
   "web_origin.approved": "audit/domain/web-origins.ts", "web_origin.removed": "audit/domain/web-origins.ts",
+  "private_value.filled": "audit/domain/private-values.ts", "private_value.fill_declined": "audit/domain/private-values.ts",
+  "private_value.fill_refused": "audit/domain/private-values.ts",
+  "private_value.always_granted": "audit/domain/private-values.ts", "private_value.always_revoked": "audit/domain/private-values.ts",
+  "private_value.command_remembered": "audit/domain/private-values.ts", "private_value.command_forgotten": "audit/domain/private-values.ts",
+  "private_value.terminal_source_removed": "audit/domain/private-values.ts",
+  "private_value.hands_off_enabled": "audit/domain/private-values.ts", "private_value.hands_off_disabled": "audit/domain/private-values.ts",
+  "private_value.ask_setting_changed": "audit/domain/private-values.ts", "private_value.ask_anyway_set": "audit/domain/private-values.ts",
+  "private_value.ask_anyway_cleared": "audit/domain/private-values.ts", "private_value.access_requested": "audit/domain/private-values.ts",
+  "private_value.access_request_withdrawn": "audit/domain/private-values.ts",
   "permission_set.created": "audit/domain/permissions.ts", "permission_set.permissions_changed": "audit/domain/permissions.ts", "permission_set.archived": "audit/domain/permissions.ts",
   "permission_set.renamed": "audit/domain/permissions.ts", "permission_set.teams_changed": "audit/domain/permissions.ts",
   "permission_set.members_changed": "audit/domain/permissions.ts",
   "agent_permission_policy.updated": "audit/domain/agent-permissions.ts", "agent_permission_policy.removed": "audit/domain/agent-permissions.ts",
   "managed_deployment.renamed": "audit/domain/managed-deployments.ts", "managed_deployment.configuration_change_requested": "audit/domain/managed-deployments.ts",
   "managed_deployment.configuration_change_withdrawn": "audit/domain/managed-deployments.ts",
-  // Organization-bound MCP OAuth tokens (consent referenceId; src/audit/better-auth.ts).
+  "oauth_consent.disconnected": "audit/domain/oauth-tokens.ts",
   "oauth_token.issued": "audit/domain/oauth-tokens.ts", "oauth_token.revoked": "audit/domain/oauth-tokens.ts",
-  // User-scoped events (attribution user_memberships, src/audit/fanout.ts).
   "session.created": "audit/domain/sessions.ts", "session.revoked": "audit/domain/sessions.ts", "session.organization_entered": "audit/domain/sessions.ts",
   "session.handed_off": "audit/domain/sessions.ts", "desktop_handoff.created": "audit/domain/sessions.ts",
   "session.sign_in_failed": "audit/domain/sessions.ts",
   "account.profile_updated": "audit/domain/account.ts", "account.email_changed": "audit/domain/account.ts", "account.password_changed": "audit/domain/account.ts",
   "account.identity_linked": "audit/domain/account.ts", "account.identity_unlinked": "audit/domain/account.ts", "account.deleted": "audit/domain/account.ts",
   "account.provider_token.accessed": "audit/domain/account.ts",
+
+  ...cloudCodingChangeEmitters,
 }
 
-/** Non-change categories of domain events (everything else is "change"). */
 export const domainEventCategories: Readonly<Record<string, "security" | "access">> = {
   "session.sign_in_failed": "security", "account.provider_token.accessed": "access",
+  "private_value.filled": "access", "private_value.fill_declined": "access", "private_value.fill_refused": "security",
+  "private_value.always_granted": "access", "private_value.always_revoked": "access",
+  "private_value.command_remembered": "access", "private_value.command_forgotten": "access", "private_value.terminal_source_removed": "security",
+  "private_value.hands_off_enabled": "access", "private_value.hands_off_disabled": "access", "private_value.ask_setting_changed": "access",
+  "private_value.ask_anyway_set": "access", "private_value.ask_anyway_cleared": "access",
+  "private_value.access_requested": "security", "private_value.access_request_withdrawn": "access",
 }
 
 export const domainChangeEventTypes: readonly string[] = Object.keys(domainChangeEmitters).sort()

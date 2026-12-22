@@ -1,5 +1,5 @@
 /** @jsxImportSource react */
-import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { act } from "react";
 import type { SettingsUpdateStatus } from "../src/react-app/domains/settings/state/electron-updater-state";
@@ -9,6 +9,7 @@ afterAll(async () => { await GlobalRegistrator.unregister(); });
 const { createRoot } = await import("react-dom/client");
 
 let status: SettingsUpdateStatus = null;
+let restartPending = false;
 let installs = 0;
 let downloads = 0;
 mock.module("../src/react-app/kernel/local-provider", () => ({
@@ -24,17 +25,7 @@ mock.module("../src/react-app/domains/cloud/brand-theme", () => ({ useBrandAppNa
 mock.module("../src/react-app/shell/notifications", () => ({ notifyAlert: () => {} }));
 // An unrelated rollout must not make Restart appear before the build is staged.
 mock.module("../src/react-app/domains/session/status/use-desktop-feature", () => ({ useDesktopFeature: () => true }));
-mock.module("../src/react-app/domains/settings/state/electron-updater-state", () => ({
-  useElectronUpdaterState: () => ({
-    appVersion: "0.18.0",
-    updateEnv: { supported: true },
-    updateStatus: status,
-    checkForUpdates: async () => {},
-    downloadUpdate: async () => { downloads += 1; },
-    installUpdateAndRestart: async () => { installs += 1; },
-    setReleaseChannel: async () => {},
-  }),
-}));
+const updaterModule = await import("../src/react-app/domains/settings/state/electron-updater-state");
 const { DesktopUpdaterProvider, DesktopUpdateButton } = await import("../src/react-app/domains/settings/state/desktop-updater-provider");
 
 describe("titlebar staged-update restart", () => {
@@ -50,7 +41,18 @@ describe("titlebar staged-update restart", () => {
   }
   beforeEach(() => {
     Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
+    spyOn(updaterModule, "useElectronUpdaterState").mockImplementation(() => ({
+      appVersion: "0.18.0",
+      updateEnv: { supported: true },
+      updateStatus: status,
+      restartPending,
+      checkForUpdates: async () => {},
+      downloadUpdate: async () => { downloads += 1; },
+      installUpdateAndRestart: async () => { installs += 1; restartPending = true; },
+      setReleaseChannel: async () => {},
+    }));
     status = null;
+    restartPending = false;
     installs = 0;
     downloads = 0;
     host = document.createElement("div");
@@ -59,6 +61,7 @@ describe("titlebar staged-update restart", () => {
   });
   afterEach(async () => {
     await act(async () => root.unmount());
+    mock.restore();
     host.remove();
     localStorage.clear();
   });
@@ -93,6 +96,40 @@ describe("titlebar staged-update restart", () => {
     expect(installs).toBe(0);
     expect(downloads).toBe(0);
     expect(host.querySelector("[data-update-button]")).not.toBeNull();
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+  });
+
+  test("shows progress in the same disabled restart control until the new build is staged", async () => {
+    status = { state: "ready", version: "0.18.5" };
+    await render();
+    const button = host.querySelector<HTMLButtonElement>("[data-update-button]")!;
+    await click("Restart to update");
+    await click("Restart & update");
+    await render();
+    expect(button.disabled).toBe(true);
+    expect(button.textContent).toContain("Restarting…");
+    expect(host.querySelector('[role="progressbar"]')).toBeNull();
+
+    status = { state: "downloading", version: "0.18.6", totalBytes: null };
+    await render();
+    expect(host.querySelector("[data-update-button]")).toBe(button);
+    expect(button.textContent).toContain("Downloading…");
+    const progress = host.querySelector('[role="progressbar"]');
+    expect(progress).not.toBeNull();
+    expect(progress?.hasAttribute("aria-valuenow")).toBe(false);
+    for (const [downloadedBytes, percent] of [[0, "0"], [80, "40"], [201, "100"]] as const) {
+      status = { ...status, downloadedBytes, totalBytes: 200 };
+      await render();
+      expect(progress?.getAttribute("aria-valuenow")).toBe(percent);
+    }
+
+    status = { state: "ready", version: "0.18.6" };
+    await render();
+    expect(host.querySelector("[data-update-button]")).toBe(button);
+    expect(button.textContent).toContain("Restarting…");
+    expect(host.querySelector('[role="progressbar"]')).toBeNull();
+    await act(async () => { button.click(); });
+    expect(installs).toBe(1);
     expect(document.querySelector('[role="alertdialog"]')).toBeNull();
   });
 });

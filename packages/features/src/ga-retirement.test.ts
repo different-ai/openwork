@@ -24,10 +24,40 @@ const graduated = [
   "nativeDictation", "workbotScrollToBottom", "workbotApps",
   "workbotProactive", "workbotTeamSettings", "workbotUsageAnalytics",
   "fileSendPermissions", "remoteDevices", "remoteSessionAccess",
-  "workbotSettingsTabs", "sandboxSlack", "sandboxModelChoice",
+  "workbotSettingsTabs", "sandboxSlack", "sandboxModelChoice", "settingsFind",
+  "freeAutoSharedBudgets", "freeAutoSafetyPauses", "desktopOnlyFreeAuto",
+  "freeAutoCrossOrgBudgets", "freeAutoSafetyCases", "fundedModelAccountSuspensions",
+  "workbotAgentBrief", "workbotProfileComputers", "workbotDeviceActivity",
+  "workbotEnableAllConnectors", "workbotAgentStoppedSources", "chatRunCommands",
+  "chatTableExpand", "sessionMultiSelect", "followUpSuggestions",
+  "sideChatPanel", "personalSkillPortability", "denGreySidebar",
+  "litellmEntraMemberSignIn", "sandboxTools", "mcpThreadEvents",
+  "nativeMcpEvents",
+  "workbotWorkspaceAssistant", "workbotDocuments", "remoteComputers",
+  "remoteTasksOptIn", "workbotCalmChat", "workbotAgentCheckGate",
+  "workbotAgentSendCheck", "workbotMobile", "browserSecretHandles",
+  "activationLocalSetup", "importOpencodeConnections", "questionMinimize",
+  "connectionSelectedScopesOnly", "lowStorageWarning", "automationFailureNotifications",
+  "mcpThreads", "gatewayOpenCodeSetup", "providerFilterSyncFix",
+  "managedDeploymentAssistants", "managedDeploymentConfigUpdates", "automationSharing",
+  "chatSkillCardShare", "managedDeploymentAwsSignIn", "desktopSystemProxy",
+  "officeOutlinePreview", "automationArchiveRestore",
+  "agentChatArtifacts", "agentChatDesktop", "agentConnectorChanges",
+  "agentSlackChannels", "agentCloudCoding", "eventOnlyAgentRoutines",
+  "cloudCodingSyncApprove", "managedOpencodeConfigLock",
+  "managedGoogleCloudDeployments", "computerSizes", "portableWorkbotWorkspaces",
+  "artifactFastOpen", "artifactShareLinks",
+  "microsoft365ReadResources", "microsoft365CollaborationTools", "teamsMeetingTranscripts",
+  "flatSessionPanes", "composerInlineSuggestions", "followUpDelivery",
+  "questionInThread", "sessionTree", "sideChatFromSelection",
+  "automationAtomicCancellation", "mcpDiscoveryCancelStream",
+  "providerOauthPollSingleFlight", "workspaceSyncRetiredErrorFence",
+  "artifactStorage", "landingAdConsent", "landingDownloadLinkEmail", "mcpLibrary",
+  "desktopEarlyComposer", "resumeDesktopSession", "smartRouterModelOrder",
+  "onboardingEmails", "poppyDiscovery", "toolPermissions", "usageAlertEmails",
 ]
 
-test("completed November rollouts are retired rather than permanently enabled flags", () => {
+test("completed rollouts are retired rather than permanently enabled flags", () => {
   const active = new Set<string>(FEATURE_KEYS)
   const retired = new Set<string>(RETIRED_FEATURE_KEYS)
   for (const key of graduated) {
@@ -55,4 +85,26 @@ test("old operator locks cannot turn graduated features off or enter the active 
     const features = resolveFeatures({ ...parsed, rollouts: {}, overrides: {} })
     for (const key of graduated) assert.equal(Object.hasOwn(features, key), false, key)
   }
+})
+
+const removed = [
+  "connectEngineTools", "connectStandardTools", "connectionMcpServers",
+  "sandboxGateway", "workbotDocumentEditing", "administratorRecovery",
+]
+
+test("removed experiments cannot be enabled with old operator locks", () => {
+  const env = Object.fromEntries(removed.map((key) => [
+    `DEN_FEATURE_${key.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toUpperCase()}`,
+    "true",
+  ]))
+  for (const key of removed) {
+    assert.ok(RETIRED_FEATURE_KEYS.some((retired) => retired === key), key)
+    assert.equal(featureKeySchema.safeParse(key).success, false, key)
+  }
+  const parsed = parseFeatureEnvironment(env)
+  assert.deepEqual(parsed.locks, {})
+  assert.equal(parsed.problems.length, removed.length)
+  assert.ok(parsed.problems.every((problem) => !problem.fatal))
+  const features = resolveFeatures({ ...parsed, rollouts: {}, overrides: {} })
+  for (const key of removed) assert.equal(Object.hasOwn(features, key), false, key)
 })

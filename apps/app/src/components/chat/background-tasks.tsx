@@ -18,13 +18,11 @@ import type { BackgroundShell } from "@/react-app/domains/session/status/backgro
 
 const COMMAND_PREVIEW_LENGTH = 80
 
-/** One line of a command, cut to fit a row. */
 export function commandPreview(command: string): string {
   const oneLine = command.replace(/\s+/g, " ").trim()
   return oneLine.length > COMMAND_PREVIEW_LENGTH ? `${oneLine.slice(0, COMMAND_PREVIEW_LENGTH - 1)}…` : oneLine
 }
 
-/** The completion notice a transcript message carries, if it is one. */
 export function backgroundShellNoticeFromMessage(message: UIMessage): BackgroundShellNotice | null {
   if (message.role !== "system") return null
   for (const part of message.parts) {
@@ -35,31 +33,33 @@ export function backgroundShellNoticeFromMessage(message: UIMessage): Background
   return null
 }
 
-/**
- * Where a background command ended, in the transcript: one quiet row in the
- * step rail's shape (sentence and command), never the engine's
- * raw `<shell>` hand-off text. The text-first rail drops the glyph.
- */
-export const BackgroundTaskNotice = React.memo(function BackgroundTaskNotice({ message, notice }: { message: UIMessage; notice: BackgroundShellNotice }) {
-  const command = commandPreview(notice.command)
+export function BackgroundTaskNoticeLine({ notice, describe }: { notice: BackgroundShellNotice; describe?: (command: string) => string | null }) {
+  const command = describe ? describe(notice.command) : commandPreview(notice.command)
+  return (
+    <div
+      data-background-task-notice={notice.outcome}
+      className="flex w-full min-w-0 items-center gap-2 py-1 text-sm text-muted-foreground"
+    >
+      <span className="shrink-0">{backgroundShellNoticeLabel(notice)}</span>
+      {command ? <span className="min-w-0 truncate text-sm text-muted-foreground" title={notice.command}>{command}</span> : null}
+    </div>
+  )
+}
+
+export const BackgroundTaskNotice = React.memo(function BackgroundTaskNotice({ message, notice, describe }: {
+  message: UIMessage; notice: BackgroundShellNotice; describe?: (command: string) => string | null
+}) {
   return (
     <Message
       className="mx-auto flex w-full max-w-3xl flex-col items-start gap-2 px-2 md:px-10"
       data-message-id={message.id}
       data-message-role={message.role}
     >
-      <div
-        data-background-task-notice={notice.outcome}
-        className="flex w-full min-w-0 items-center gap-2 py-1 text-sm text-muted-foreground"
-      >
-        <span className="shrink-0">{backgroundShellNoticeLabel(notice)}</span>
-        {command ? <code className="min-w-0 truncate font-mono text-xs text-slate-9" title={notice.command}>{command}</code> : null}
-      </div>
+      <BackgroundTaskNoticeLine notice={notice} describe={describe} />
     </Message>
   )
 })
 
-/** The background sub-agent completion notice a transcript message carries, if it is one. */
 export function subagentNoticeFromMessage(message: UIMessage): SubagentNotice | null {
   if (message.role !== "system") return null
   for (const part of message.parts) {
@@ -70,14 +70,7 @@ export function subagentNoticeFromMessage(message: UIMessage): SubagentNotice | 
   return null
 }
 
-/**
- * Where a background sub-agent ended, in the transcript: one quiet row in the
- * same shape as a background command's, never the engine's raw `<subagent>`
- * hand-off text. It opens the sub-agent's chat, like its run line does.
- * The text-first rail reads like every other step, "Sub-agent
- * finished Diagnose stuck conversion", with no glyph.
- */
-export const SubagentNoticeRow = React.memo(function SubagentNoticeRow({ message, notice }: { message: UIMessage; notice: SubagentNotice }) {
+export function SubagentNoticeLine({ notice }: { notice: SubagentNotice }) {
   const { onOpenSubagentSession } = useMessageList()
   const label = subagentNoticeLabel(notice)
   const content = (
@@ -87,46 +80,43 @@ export const SubagentNoticeRow = React.memo(function SubagentNoticeRow({ message
     </>
   )
   const rowClassName = "flex w-full min-w-0 items-center gap-2 py-1 text-start text-sm text-muted-foreground"
+  return onOpenSubagentSession ? (
+    <button
+      type="button"
+      data-subagent-notice={notice.outcome}
+      className={cn(rowClassName, "group cursor-pointer transition-colors hover:text-foreground")}
+      aria-label={`${label}${notice.description ? `: ${notice.description}` : ""}. ${notice.linkedSession ? "Open session" : "Open sub-agent chat"}`}
+      onClick={() => onOpenSubagentSession(notice.childSessionId)}
+    >
+      {content}
+      <ArrowUpRight aria-hidden="true" className="size-3.5 shrink-0 opacity-0 transition-opacity group-hover:opacity-100" />
+    </button>
+  ) : (
+    <div data-subagent-notice={notice.outcome} className={rowClassName}>{content}</div>
+  )
+}
+
+export const SubagentNoticeRow = React.memo(function SubagentNoticeRow({ message, notice }: { message: UIMessage; notice: SubagentNotice }) {
   return (
     <Message
       className="mx-auto flex w-full max-w-3xl flex-col items-start gap-2 px-2 md:px-10"
       data-message-id={message.id}
       data-message-role={message.role}
     >
-      {onOpenSubagentSession ? (
-        <button
-          type="button"
-          data-subagent-notice={notice.outcome}
-          className={cn(rowClassName, "group cursor-pointer transition-colors hover:text-foreground")}
-          aria-label={`${label}${notice.description ? `: ${notice.description}` : ""}. ${notice.linkedSession ? "Open session" : "Open sub-agent chat"}`}
-          onClick={() => onOpenSubagentSession(notice.childSessionId)}
-        >
-          {content}
-          <ArrowUpRight aria-hidden="true" className="size-3.5 shrink-0 opacity-0 transition-opacity group-hover:opacity-100" />
-        </button>
-      ) : (
-        <div data-subagent-notice={notice.outcome} className={rowClassName}>{content}</div>
-      )}
+      <SubagentNoticeLine notice={notice} />
     </Message>
   )
 })
 
 type BackgroundTasksProps = {
   shells: BackgroundShell[]
-  /** The connection cannot confirm the count right now: show it without the live shimmer. */
   stale?: boolean
 }
 
 type BackgroundTasksLabelProps = BackgroundTasksProps & {
-  /** Off when the label sits inside a line whose one shimmer already covers it. */
   shimmer?: boolean
 }
 
-/**
- * "2 running background tasks": commands the agent left running. Same
- * shimmer as the turn's "Working" line. The list stays one hover (or focus)
- * away: each command and how long it has been running.
- */
 export const BackgroundTasksLabel = React.memo(function BackgroundTasksLabel({ shells, stale = false, shimmer = true }: BackgroundTasksLabelProps) {
   const [open, setOpen] = React.useState(false)
   const [now, setNow] = React.useState(() => Date.now())
@@ -162,11 +152,6 @@ export const BackgroundTasksLabel = React.memo(function BackgroundTasksLabel({ s
   )
 })
 
-/**
- * The count on its own line, once the turn is over. It takes the Working
- * line's place with the same height, so the chat does not move when the
- * turn ends and the count stays.
- */
 export const BackgroundTasksMessage = React.memo(function BackgroundTasksMessage(props: BackgroundTasksProps) {
   return (
     <Message className="mx-auto flex w-full max-w-3xl flex-col items-start gap-2 px-2 md:px-10">

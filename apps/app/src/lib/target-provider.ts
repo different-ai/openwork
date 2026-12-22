@@ -1,24 +1,41 @@
 import * as React from "react";
 import type { OpenworkServerClient } from "@/app/lib/openwork-server";
+import type { AttachmentFileActionController, FileActionTarget } from "@/components/ui/file-actions/types";
 
 import type { OpenTarget } from "@/react-app/domains/session/artifacts/open-target";
+
+export const OfficeVisualReviewEnabled = React.createContext(false);
+export const useOfficeVisualReview = () => React.useContext(OfficeVisualReviewEnabled);
+export type FileListPresenter = (root: HTMLElement, loadImage: (path: string) => Promise<string | null>) => () => void;
+export const FileListPresentation = React.createContext<FileListPresenter | null>(null);
+export const useFileListPresenter = () => React.useContext(FileListPresentation);
 
 export type OpenTargetOptions = {
   external?: boolean;
   reveal?: boolean;
-  /** A person-selected installed application; still uses the same resolver and native guards. */
   appPath?: string;
-  /** Owning session's file evidence; never borrowed from the currently selected session. */
+  appName?: string;
+  nativePath?: string;
+  intent?: "preview";
   sessionTargets?: OpenTarget[];
 };
 
 type OpenTargetHandler = (target: OpenTarget, options?: OpenTargetOptions) => void;
 
-type OpenTargetContextValue = {
+export type OpenTargetFileActionController = AttachmentFileActionController & {
+  normalizeTarget: (target: OpenTarget, reference?: string) => FileActionTarget;
+  normalizeWorkspaceTreeEntry: (entry: { path: string }) => FileActionTarget;
+};
+
+export type OpenTargetFileActions = {
+  unifiedFileActionsEnabled?: boolean;
+  fileActionController?: OpenTargetFileActionController;
+};
+
+type OpenTargetContextValue = OpenTargetFileActions & {
   client?: OpenworkServerClient;
   workspaceId?: string;
   workspaceRoot?: string;
-  /** The conversation being shown; lets file reads follow it into a worktree. */
   sessionId?: string;
   isLocalWorkspace?: boolean;
   openTargets: OpenTarget[];
@@ -26,7 +43,7 @@ type OpenTargetContextValue = {
   onOpenTarget: OpenTargetHandler | undefined;
 };
 
-type OpenTargetProviderProps = {
+type OpenTargetProviderProps = OpenTargetFileActions & {
   children: React.ReactNode;
   client?: OpenworkServerClient;
   workspaceId?: string;
@@ -55,6 +72,8 @@ export function OpenTargetProvider({
   openTargets = EMPTY_OPEN_TARGETS,
   sessionFileEvidence,
   onOpenTarget,
+  unifiedFileActionsEnabled,
+  fileActionController,
 }: OpenTargetProviderProps) {
   const value = React.useMemo(
     () => ({
@@ -66,8 +85,10 @@ export function OpenTargetProvider({
       openTargets,
       sessionFileEvidence,
       onOpenTarget,
+      unifiedFileActionsEnabled,
+      fileActionController,
     }),
-    [client, workspaceId, workspaceRoot, sessionId, isLocalWorkspace, openTargets, sessionFileEvidence, onOpenTarget],
+    [client, workspaceId, workspaceRoot, sessionId, isLocalWorkspace, openTargets, sessionFileEvidence, onOpenTarget, unifiedFileActionsEnabled, fileActionController],
   );
 
   return React.createElement(OpenTargetContext.Provider, { value }, children);

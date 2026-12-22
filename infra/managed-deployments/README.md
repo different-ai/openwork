@@ -2,7 +2,8 @@
 
 OpenWork installed in a customer's own cloud account, launched and monitored
 from hosted OpenWork. AWS uses CloudFormation/CodeBuild; GCP adds a
-customer-approved Cloud Shell installer and Cloud Run platform behind the
+customer-approved installer that runs as a Cloud Build build in the customer's
+project, and a Cloud Run platform, behind the
 default-off `managedDeployments` rollout, shared with AWS and the deployment
 agent tools. Azure remains unsupported.
 GCP offline validation is not a live-install or publication receipt; do not
@@ -19,7 +20,7 @@ aws/
     modules/health-agent/  AWS health agent building block
 gcp/
   bootstrap/         Customer approval tutorial (immutable GCS artifact)
-  runner/            Cloud Shell bootstrap and impersonated Terraform runner
+  runner/            Approval and bootstrap, then the Terraform runner in Cloud Build
   health/            Read-only Cloud Run health job
   terraform/         Cloud Run, Cloud SQL, HTTPS load balancer, DNS and secrets
   README.md          GCP permission, identity, state and rollout gates
@@ -88,7 +89,7 @@ remain separate qualification requirements.
 
 Preparation and smoke never publish or change installer defaults. Promotion still
 requires exact-byte real-cloud fresh-install **and** approved-Update review, the
-dedicated non-self-review approval environment, explicit opt-in and serialized
+dedicated approval environment, explicit opt-in and serialized
 expected-current checks. An existing immutable installer version cannot be reused
 with different bundle bytes: if an older two-image candidate was already published
 under that version, stop and obtain a separately approved new release version;
@@ -228,6 +229,19 @@ an explicit snapshot and allows API URL/target configuration. **Both providers
 execute computers in their cloud, outside the customer's AWS account.**
 Slack processing does not create a Slack app or complete OAuth: the customer
 still configures the app and connection in the installed Den.
+
+The Daytona API URL and target are empty unless Daytona computers are selected;
+the runner then falls back to Daytona's public endpoint and `us`. With the
+computer provider `off` nothing in the deployment refers to Daytona.
+
+### Outbound email
+
+`EmailFrom`, `SmtpHost`, `SmtpPort`, `SmtpSecure` and
+`SmtpCredentialsSecretArn` are empty by default, which leaves mail off. The
+credential is a customer-created Secrets Manager secret in the same account and
+region with JSON keys `username` and `password`; the root passes it to the
+platform module as `extra_secrets` references, so ECS reads it at task start
+and no password enters Terraform state or the installer's parameters.
 
 Enabling a provider is infrastructure configuration, not a member permission
 grant. Use the installed Den's normal operator controls for intended members'
@@ -388,7 +402,7 @@ these failures or count process/HTTPS/backup health as an inference completion.
 1. **Bootstrap** the customer approves in their own console. It creates only an
    installer identity, a runner and encrypted, retained Terraform state. AWS:
    CloudFormation quick-create. Azure: a "Deploy to Azure" ARM/Bicep template.
-   GCP: Infrastructure Manager or a Cloud Shell tutorial.
+   GCP: a Cloud Shell approval that bootstraps and starts a Cloud Build build.
 2. **Runner** that enrolls with a cloud identity proof, verifies the release
    checksum, runs `terraform plan` + `apply` against the cloud root, refuses to
    delete data-bearing resources, verifies services and HTTPS health, and reports

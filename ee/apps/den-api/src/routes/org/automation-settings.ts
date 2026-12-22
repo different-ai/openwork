@@ -16,13 +16,9 @@ import type { OrganizationContext } from "../../orgs.js"
 import type { OrgRouteVariables } from "./shared.js"
 
 const automationSettingsViewSchema = z.object({
-  /** What the organization chose. */
   settings: organizationAutomationSettingsSchema,
-  /** What members can run now: the choice, the deployment's own switch and, for Cloud, its headless runner. */
   available: organizationAutomationSettingsSchema,
-  /** The deployment runs Automations at all (DEN_AUTOMATIONS_ENABLED). */
   deploymentEnabled: z.boolean(),
-  /** The deployment has a headless runner, which Cloud Automations need. */
   headlessRunnerConfigured: z.boolean(),
 }).meta({ ref: "OrganizationAutomationSettings" })
 
@@ -42,10 +38,6 @@ function view(metadata: unknown) {
   }
 }
 
-/**
- * PUT /v1/org/automation-settings without the HTTP layer (also used by
- * config-blob imports, src/config-blobs/areas/settings-general.ts).
- */
 export async function saveOrganizationAutomationSettings(organizationId: OrganizationContext["organization"]["id"], input: Partial<OrganizationAutomationSettings>) {
   if (input.cloud === true && !headlessAutomationsConfigured()) {
     return { ok: false as const, error: "headless_runner_required" as const, message: "Cloud Automations need OpenWork's headless runner on this deployment. Ask your OpenWork operator to set it up." }
@@ -54,11 +46,11 @@ export async function saveOrganizationAutomationSettings(organizationId: Organiz
   return { ok: true as const, metadata }
 }
 
-/** Settings › Automations: whether members may create and run Desktop and Cloud Automations. */
 export function registerOrgAutomationSettingsRoutes<T extends { Variables: OrgRouteVariables }>(app: Hono<T>) {
   app.get(
     "/v1/org/automation-settings",
     describeRoute({
+      "x-mcp": true,
       tags: ["Organizations"],
       summary: "Get Automation settings",
       description: "Returns whether the organization allows Desktop Automations (run on a member's signed-in desktop) and Cloud Automations (run headlessly in OpenWork Cloud), and what members can run now. Cloud Automations also need the deployment's headless runner. Any member can read it.",
@@ -77,6 +69,7 @@ export function registerOrgAutomationSettingsRoutes<T extends { Variables: OrgRo
   app.put(
     "/v1/org/automation-settings",
     describeRoute({
+      "x-mcp": true,
       tags: ["Organizations"],
       summary: "Set Automation settings",
       description: "Turns Desktop Automations and Cloud Automations on or off for the organization. Turning a kind off stops new ones from being created and skips its scheduled runs; existing Automations and their history are kept and resume when it is turned back on. Cloud Automations cannot be turned on until the deployment has a headless runner. Requires Edit organization settings.",

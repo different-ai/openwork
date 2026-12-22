@@ -17,11 +17,19 @@ import {
   isWriteToolPart,
 } from "./build-in-tools"
 import { parseFilename, truncateText } from "../components/tools/path"
+import { getCapabilityCallSentence, isOpenWorkAgentTool } from "./capability-call"
 
 type AnyToolPart = ToolUIPart | DynamicToolUIPart
 
 export function isToolPartInFlight(part: AnyToolPart): boolean {
   return part.state === "input-streaming" || part.state === "input-available"
+}
+
+export function sandboxRunningToolStep(part: AnyToolPart | undefined, running: boolean, step: string | null) {
+  if (!running || !step || !part || !isToolPartInFlight(part)) return null;
+  const name = part.type === "dynamic-tool" ? part.toolName : part.type.slice("tool-".length);
+  const metadata = part.callProviderMetadata?.openwork;
+  return name.startsWith("sandbox_") || metadata?.sandbox === true || metadata?.sandboxTool === true ? step : null;
 }
 
 function hostnameOf(url: string | undefined): string | undefined {
@@ -35,10 +43,6 @@ function hostnameOf(url: string | undefined): string | undefined {
   }
 }
 
-/**
- * Human-readable "what is this tool doing" label. Safe against partial
- * streamed input (fields may be missing despite the type contract).
- */
 export function getToolActivityLabel(part: AnyToolPart): string {
   if (isBashToolPart(part)) {
     const description = part.input?.description?.trim()
@@ -92,7 +96,17 @@ export function getToolActivityLabel(part: AnyToolPart): string {
       : "Running an agent"
   }
   if (part.type === "dynamic-tool") {
+    if (isOpenWorkAgentTool(part.toolName)) {
+      const { present, past, failure } = getCapabilityCallSentence(part)
+      return isToolPartInFlight(part) ? present : part.state === "output-error" || part.state === "output-denied" ? failure ?? `${past} failed` : past
+    }
     return `Running ${part.toolName.replace(/[_-]+/g, " ")}`
   }
   return "Working"
+}
+
+export function sandboxGroupTag(ranInSandbox: readonly boolean[]): { kind: "all" } | { kind: "some"; count: number } | null {
+  const count = ranInSandbox.filter(Boolean).length;
+  if (count === 0) return null;
+  return count === ranInSandbox.length ? { kind: "all" } : { kind: "some", count };
 }

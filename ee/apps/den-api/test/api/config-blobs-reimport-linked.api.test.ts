@@ -4,8 +4,8 @@
  *
  * In the source a plugin and two skills are shared with one person only. Their
  * creator copies the organization into another one and leaves that person
- * out, so in the target nobody but the importer can reach those items: they are personal there, and the target's own export
- * leaves them out. The link the first import saved still names them, so the
+ * out, so in the target nobody but the importer can reach those items. The
+ * target exports them as creator-only. The link the first import saved still names them, so the
  * second import of the file plans no write and creates nothing twice.
  */
 import assert from "node:assert/strict"
@@ -158,9 +158,10 @@ test("the second import of a file recognises items that only the importer can re
   const run = await apply(ada, target.orgId, first.id, first.plan)
   assert.equal(run.counts.failed, 0)
 
-  // Without the person they were shared with, only the importer reaches them: the target's export leaves them out.
+  // Without the person they were shared with, only the importer reaches them.
   const after = asBlob((await ok(apiB("GET", `/v1/config-blobs/export?areas=${AREAS}`), "export")).body)
-  assert.deepEqual([...areaNames(after, "plugins.plugins"), ...areaNames(after, "plugins.skills")].filter((name) => NAMES.includes(name)), [], "personal in the target")
+  assert.deepEqual([...areaNames(after, "plugins.plugins"), ...areaNames(after, "plugins.skills")].filter((name) => NAMES.includes(name)).sort(), NAMES, "personal items are exported from the target")
+  assert.equal((JSON.stringify(after.areas).match(/"creatorOnly":true/g) ?? []).length, 3)
   const before = await counts(apiB)
   assert.deepEqual(NAMES.map((name) => before[name]), [1, 1, 1], JSON.stringify(before))
 

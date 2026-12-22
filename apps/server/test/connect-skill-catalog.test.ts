@@ -5,9 +5,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
+  invalidateOpenWorkConnectSkillCatalogCache,
   readOpenWorkConnectSkillContent,
   readOpenWorkConnectSkillContents,
   readOpenWorkConnectSkillIndex,
+  readOpenWorkConnectSkillSource,
   resetOpenWorkConnectSkillCatalogCacheForTests,
 } from "../src/connect-skill-catalog.js";
 import { writeConnectCloudMcp } from "../src/connect-state.js";
@@ -228,5 +230,82 @@ describe("incremental sync with Den", () => {
     expect(Object.fromEntries(bodies)).toEqual({ [crmUrl]: crmBody, [tamperedUrl]: "not the published body" });
     expect(den.reads).toEqual([crmUrl, tamperedUrl]);
     expect(initializes).toBe(1);
+  });
+
+  test("reads a listed skill in full for its folder: text and binary files, each matching its digest", async () => {
+    const script = "print('folder proof')\n";
+    const logo = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0xff]);
+    const bytesDigest = (bytes: Uint8Array) => `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
+    const files = [
+      { path: "assets/logo.png", digest: bytesDigest(logo), size: logo.length },
+      { path: "scripts/build.py", digest: digest(script), size: script.length },
+    ];
+    let served: Record<string, { text?: string; blob?: string }> = {
+      [crmUrl]: { text: crmBody },
+      "skill://crm-sync/scripts/build.py": { text: script },
+      "skill://crm-sync/assets/logo.png": { blob: logo.toString("base64") },
+    };
+    const fetcher = async (_url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body));
+      if (body.method === "initialize") return Response.json({ jsonrpc: "2.0", id: body.id, result: { protocolVersion: "2025-06-18" } });
+      if (body.method === "notifications/initialized") return new Response(null, { status: 202 });
+      const uri: string = body.params.uri;
+      if (uri === "skill://index.json") {
+        const text = JSON.stringify({ $schema: SCHEMA, delivery: "native", skills: [{ ...skill("crm-sync", crmUrl, crmBody), files }] });
+        return Response.json({ jsonrpc: "2.0", id: body.id, result: { contents: [{ uri, text }] } });
+      }
+      return Response.json({ jsonrpc: "2.0", id: body.id, result: { contents: served[uri] ? [{ uri, ...served[uri] }] : [] } });
+    };
+
+    expect((await readOpenWorkConnectSkillIndex(config, fetcher)).skills[0]?.files).toEqual(files);
+    const source = await readOpenWorkConnectSkillSource(config, crmUrl, fetcher);
+    expect(source?.markdown).toBe(crmBody);
+    expect(source?.files.map(file => [file.path, Buffer.from(file.bytes).toString("base64")])).toEqual([
+      ["assets/logo.png", logo.toString("base64")],
+      ["scripts/build.py", Buffer.from(script).toString("base64")],
+    ]);
+
+    // One file that does not match its digest, or is missing, means no folder at all.
+    served = { ...served, "skill://crm-sync/scripts/build.py": { text: "tampered" } };
+    expect(await readOpenWorkConnectSkillSource(config, crmUrl, fetcher)).toBeNull();
+    served = { [crmUrl]: { text: crmBody } };
+    expect(await readOpenWorkConnectSkillSource(config, crmUrl, fetcher)).toBeNull();
+    // Only skills the index lists.
+    expect(await readOpenWorkConnectSkillSource(config, "skill://other/SKILL.md", fetcher)).toBeNull();
+  });
+
+  test("force refresh is rate-limited inside 30s and cache invalidation picks up newly published skills", async () => {
+    const state = { revision: "r1", skills: [skill("crm-sync", crmUrl, crmBody)], bodies: {} };
+    const den = syncDen(state);
+    expect((await readOpenWorkConnectSkillIndex(config, den.fetcher)).skills.map(entry => entry.name)).toEqual(["crm-sync"]);
+    expect(den.count("resources/read", "skill://index.json")).toBe(1);
+
+    // Publish a new skill without advancing the clock past the 30s cache TTL.
+    state.revision = "r2";
+    state.skills = [skill("crm-sync", crmUrl, crmBody), skill("notes", notesUrl, notesBody)];
+    expect((await readOpenWorkConnectSkillIndex(config, den.fetcher)).skills.map(entry => entry.name)).toEqual(["crm-sync"]);
+    expect(den.count("resources/read", "skill://index.json")).toBe(1);
+
+    // First forced read bypasses the 30s cache and merges the incremental diff immediately.
+    expect((await readOpenWorkConnectSkillIndex(config, den.fetcher, { force: true })).skills.map(entry => entry.name)).toEqual(["crm-sync", "notes"]);
+    expect(den.count("resources/read", "skill://index.json")).toBe(2);
+
+    // A back-to-back forced read inside the 30s cooldown is rate-limited and reuses the fresh cache.
+    state.revision = "r3";
+    state.skills = [skill("notes", notesUrl, notesBody)];
+    expect((await readOpenWorkConnectSkillIndex(config, den.fetcher, { force: true })).skills.map(entry => entry.name)).toEqual(["crm-sync", "notes"]);
+    expect(den.count("resources/read", "skill://index.json")).toBe(2);
+
+    // Explicit cache invalidation clears the cooldown and forces the next read to query Den immediately.
+    invalidateOpenWorkConnectSkillCatalogCache();
+    expect((await readOpenWorkConnectSkillIndex(config, den.fetcher)).skills.map(entry => entry.name)).toEqual(["notes"]);
+    expect(den.count("resources/read", "skill://index.json")).toBe(3);
+
+    // After the 30s forced-refresh cooldown elapses, force: true can bypass cache again.
+    state.revision = "r4";
+    state.skills = [skill("crm-sync", crmUrl, crmBody)];
+    later(30_000);
+    expect((await readOpenWorkConnectSkillIndex(config, den.fetcher, { force: true })).skills.map(entry => entry.name)).toEqual(["crm-sync"]);
+    expect(den.count("resources/read", "skill://index.json")).toBe(4);
   });
 });

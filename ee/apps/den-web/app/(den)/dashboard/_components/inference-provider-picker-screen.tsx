@@ -16,9 +16,9 @@ import { getProviderIconSlug, requestLlmProviderCatalog, type DenModelsDevProvid
 import { LITELLM_DOC_URL, LITELLM_PROVIDER_ID } from "./litellm-provider-data";
 import { TRUEFOUNDRY_DOC_URL, TRUEFOUNDRY_PROVIDER_ID } from "./truefoundry-provider-data";
 
-/** Plain-words taglines for the providers most orgs reach for; anything else falls back to its model count. */
 const TAGLINES: Record<string, string> = {
   openrouter: "One key, hundreds of models from every vendor",
+  concentrate: "One key for every major vendor, with spend limits per key",
   anthropic: "Claude models",
   openai: "GPT models",
   google: "Gemini models",
@@ -29,6 +29,7 @@ const TAGLINES: Record<string, string> = {
   "microsoft-foundry": "Claude on your Microsoft Foundry resource",
   litellm: "Your own LiteLLM proxy, with one shared key or each person's key",
   truefoundry: "Your TrueFoundry AI Gateway, with a key OpenWork creates for each person",
+  "databricks-ai-gateway": "Chat models from your Databricks workspace",
   mistral: "Mistral and Codestral models",
   groq: "Fast open models: Llama, Qwen, Kimi",
   deepseek: "DeepSeek V3 and R1",
@@ -38,7 +39,6 @@ const FEATURED = Object.keys(TAGLINES);
 const INITIAL_ROWS = 10;
 const ANOTHER_PROVIDER = { title: "Another provider", tagline: "Anything with an OpenAI-compatible API, self-hosted included" };
 
-/** The "Another provider" row shows unless the filter rules it out. */
 export function anotherProviderMatches(query: string): boolean {
   const normalized = query.trim().toLowerCase();
   return !normalized || `${ANOTHER_PROVIDER.title} ${ANOTHER_PROVIDER.tagline} custom`.toLowerCase().includes(normalized);
@@ -48,15 +48,12 @@ export function providerTagline(provider: Pick<DenModelsDevProviderSummary, "id"
   return TAGLINES[provider.id] ?? `${provider.modelCount} ${provider.modelCount === 1 ? "model" : "models"}`;
 }
 
-/** Gateways an organization already runs (LiteLLM, TrueFoundry) are always in the first rows, never behind "Show more". */
 const ALWAYS_VISIBLE = new Set([LITELLM_PROVIDER_ID, TRUEFOUNDRY_PROVIDER_ID]);
 
-/** The first rows of the unfiltered list, plus any always-visible provider beyond them, in list order. */
 export function initialProviders<T extends { id: string }>(providers: readonly T[], rows = INITIAL_ROWS): T[] {
   return providers.filter((item, index) => index < rows || ALWAYS_VISIBLE.has(item.id));
 }
 
-/** Featured providers first in a stable order, then the rest alphabetically. */
 export function orderCatalog<T extends { id: string; name: string }>(providers: readonly T[]): T[] {
   const rank = (id: string) => { const index = FEATURED.indexOf(id); return index === -1 ? FEATURED.length : index; };
   return [...providers].sort((a, b) => rank(a.id) - rank(b.id) || a.name.localeCompare(b.name));
@@ -86,9 +83,10 @@ export function InferenceProviderPickerScreen({ embedded = false }: { embedded?:
   }, [orgId, catalogAttempt]);
 
   const providers = useMemo(() => {
-    const supported = catalog.filter((item) => item.id !== LITELLM_PROVIDER_ID && item.id !== TRUEFOUNDRY_PROVIDER_ID && isSupportedGatewayNpm(item.npm));
+    const supported = catalog.filter((item) => item.id !== "databricks-ai-gateway" && item.id !== LITELLM_PROVIDER_ID && item.id !== TRUEFOUNDRY_PROVIDER_ID && isSupportedGatewayNpm(item.npm));
     supported.push({ id: LITELLM_PROVIDER_ID, name: "LiteLLM", npm: null, env: [], doc: LITELLM_DOC_URL, api: null, modelCount: 0 });
     supported.push({ id: TRUEFOUNDRY_PROVIDER_ID, name: "TrueFoundry", npm: null, env: [], doc: TRUEFOUNDRY_DOC_URL, api: null, modelCount: 0 });
+    supported.push({ id: "databricks-ai-gateway", name: "Databricks AI Gateway", npm: null, env: [], doc: "https://docs.databricks.com", api: null, modelCount: 0 });
     const ordered = orderCatalog(supported);
     const normalized = query.trim().toLowerCase();
     return normalized ? ordered.filter((item) => item.name.toLowerCase().includes(normalized) || item.id.toLowerCase().includes(normalized) || providerTagline(item).toLowerCase().includes(normalized)) : ordered;

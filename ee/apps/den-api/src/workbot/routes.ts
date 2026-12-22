@@ -8,15 +8,15 @@ import { bodyLimit } from "hono/body-limit"
 import { DEN_MCP_OAUTH_RESOURCE } from "../auth.js"
 import { cloudAutomationRuntime } from "../automations/headless-runtime.js"
 import { db } from "../db.js"
-import { attributeAuditRequest, auditUserPrincipalKey } from "../audit/request-capture.js"
+import { attributeAuditRequest, auditChangeCapture, auditUserPrincipalKey } from "../audit/request-capture.js"
 import { mcpPrincipalCredentialId, verifyMcpRequest } from "../mcp/auth.js"
 import { DEN_MCP_HEADLESS_RUN_TOKEN_MAX_TTL_MS } from "../mcp/headless-run-token.js"
 import { mintHeadlessTurnCredentials } from "../headless-runner/resume-grants.js"
 import { DEN_MCP_READ_SCOPE, DEN_MCP_WRITE_SCOPE } from "../mcp/scopes.js"
 import { workbotTurnLimitScopes } from "../mcp/workbot-turn-limits.js"
-import { jsonResponse, unauthorizedSchema } from "../openapi.js"
+import { invalidRequestSchema, jsonResponse, unauthorizedSchema } from "../openapi.js"
 import { getOrganizationFeatures, type FeatureMap } from "../features.js"
-import { jsonValidator, tokenRoute } from "../middleware/index.js"
+import { jsonValidator, paramValidator, tokenRoute } from "../middleware/index.js"
 import { checkRateLimit } from "../utils/rate-limit.js"
 import { openworkYourConnectionsUrl } from "../mcp/connection-navigation.js"
 import { createInternalMcpPrincipalHeader } from "../session.js"
@@ -34,7 +34,12 @@ import { CloudAgentGatewayAccessError } from "./gateway-model.js"
 import { workbotIncludedDefaultModel, workbotManagedLunaState, workbotUsesManagedDefault } from "./managed-luna.js"
 import { recordWorkbotTelemetry, workbotTelemetrySchema, workbotTelemetryServiceAuthorized } from "./telemetry.js"
 import { resolvePermissionsForMember } from "../permissions/resolve.js"
-import { workbotOrigin } from "./config.js"
+import { WORKBOT_OAUTH_CLIENT_ID, workbotOrigin } from "./config.js"
+import { cloudCodingPushApprovalListSchema, cloudCodingPushApprovalSchema, cloudCodingPushDecisionInputSchema } from "@openwork/types/den/cloud-coding"
+import { cloudCodingApprovalView, getCloudCodingApproval, listCloudCodingApprovals } from "../cloud-coding/gateway/approvals.js"
+import { decideAndSyncCloudCodingApproval } from "../cloud-coding/gateway/service.js"
+import { markFeaturesUsed } from "../feature-usage.js"
+import { headlessRunTokenId } from "../mcp/headless-run-token.js"
 import { workbotConnectRequestSchema } from "./connect-return-schema.js"
 import { resolvePublicApiBaseUrl } from "../capability-sources/generic-oauth.js"
 import { env } from "../env.js"
@@ -43,14 +48,11 @@ import { activationEventRequestSchema } from "@openwork/types/den/activation"
 import { activationResponseSchema } from "../routes/me/activation.js"
 import { readActivationState, recordActivationEvent } from "../activation.js"
 import { remoteDeviceListResponseSchema, remoteDeviceWorkbotReportSchema } from "@openwork/types/den/remote-devices"
+import { memberSessionListResponseSchema } from "@openwork/types/den/remote-sessions"
+import { listMemberRemoteSessions } from "../mcp/remote-session-capabilities.js"
 import { listMemberRemoteDevices, reportWorkbotComputer } from "../remote-devices.js"
+import { PreferenceRefusal, resolveExperiencePreference } from "../model-preferences/resolve.js"
 
-/**
- * What Den tells the Workbot app (ee/apps/workbot) about a signed-in person. Workbot calls these server-to-server
- * with the access token it got when the person signed in through Den (an OAuth token for `/mcp/agent`), so Den stays
- * the one place that decides who may use Workbot and what its turns can reach. Nothing else in Den accepts these
- * tokens on a REST route.
- */
 type WorkbotRouteOptions = DescribeRouteOptions & { "x-mcp": false }
 const describeWorkbotRoute = (options: WorkbotRouteOptions) => describeRoute(options)
 
@@ -58,129 +60,72 @@ const sessionSchema = z.object({
   user: z.object({ id: z.string(), name: z.string().nullable(), email: z.string() }),
   organization: z.object({ id: z.string(), name: z.string(), brandAppName: z.string().nullable() }),
   memberId: z.string(),
-  /** Workbot is on for this member: false when an admin turned it off for everyone or for their team (`workbotTeamSettings`). */
   enabled: z.boolean(),
-  /** Workbot may set up recurring work: the organization runs Automations on the headless runner. */
   canSchedule: z.boolean(),
-  /** Workbot may use the native apps on its cloud computer. */
   computer: z.boolean().optional(),
-  /** Workbot may use the browser on its cloud computer; off on older Dens, which gave the browser with `computer`. */
+  workbotDifferently: z.boolean().optional(),
   browser: z.boolean().optional(),
   browserDemonstrations: z.boolean().optional(),
-  /** Read-only browser recovery and blocker guidance; default off. */
   browserRecovery: z.boolean().optional(),
-  /** Compatibility for older clients: equals browser access. Remove when those clients are unsupported. */
   browserLiveView: z.boolean().optional(),
-  /** Workbot's computers run through the runner's sandbox gateway instead of its own provider; off on older Dens. */
-  sandboxGateway: z.boolean().optional(),
-  /** Workbot shows its Calendar tab: Workbot is on. Older Dens omit it. */
   calendar: z.boolean().optional(),
-  /** Connected document browsing; off on older Dens. */
   documents: z.boolean().optional(),
-  documentEditing: z.boolean().optional(),
   nativeDictation: z.boolean().optional(),
   workspaceAssistant: z.boolean().optional(),
-  /** Offers to open mentioned documents and keeps the chat beside them: on with the workspace assistant. */
   guidedNavigation: z.boolean().optional(),
-  /** Workbot is told how to read PDFs, Office and large files from Drive (`workbotDriveFiles`); older Dens omit it: off. */
   driveFiles: z.boolean().optional(),
   usageRecovery: z.boolean().optional(),
-  /** The Get set up checklist (`GET /v1/workbot/activation`); older Dens omit it: off. */
   activationChecklist: z.boolean().optional(),
-  /** The person can start side chats next to their main chat (while Workbot is on). */
   sideChats: z.boolean(),
-  /** The header avatar opens the account menu with Sign out (`workbotAccountMenu`); older Dens omit it: off. */
   accountMenu: z.boolean().optional(),
-  /** Work in progress shows in the header and task sheet, not the chat (`workbotWorkingStatus`); older Dens omit it: off. */
   workingStatus: z.boolean().optional(),
-  /** Brief acknowledgment before tools (`workbotQuickReply`); older Dens omit it: off. */
   quickReply: z.boolean().optional(),
-  /** The conversation stays docked beside the Browser and Computer views (`workbotBrowserChat`); older Dens omit it: off. */
   browserChat: z.boolean().optional(),
-  /** Chats open on the newest page kept on the device (`workbotInstantOpen`); older Dens omit it: off. */
   instantOpen: z.boolean().optional(),
-  /** Reading earlier messages keeps its place, with a return-to-latest button (`workbotScrollToBottom`); older Dens omit it: off. */
   scrollToBottom: z.boolean().optional(),
-  /** Tapping Workbot's name opens its profile: tasks, permissions, memory (`workbotProfileSheet`); older Dens omit it: off. */
   profileSheet: z.boolean().optional(),
-  /** Centre avatar and expanded profile, separately reversible from the original sheet. */
   centeredProfile: z.boolean().optional(),
-  /** Inline live thumbnail; never automatically opens the full browser. */
   browserPreview: z.boolean().optional(),
-  /** Read-only remote task status (`workbotRemoteTasks`); older Dens omit it: off. */
   remoteTasks: z.boolean().optional(),
-  /** Navigation lists only pages; Files and Apps live in the profile (`workbotProfileNav`); older Dens omit it: off. */
   profileNav: z.boolean().optional(),
   profileComputers: z.boolean().optional(),
-  /** Devices rows say what Workbot is doing on each computer (`workbotDeviceActivity`); older Dens omit it: off. */
   deviceActivity: z.boolean().optional(),
-  /** Apps built in OpenWork show as cards and open beside the chat (`workbotApps`); older Dens omit it: off. */
   openworkApps: z.boolean().optional(),
-  /** Meetings own the calendar grid, runs are quiet dots (`workbotQuietCalendar`); older Dens omit it: off. */
   quietCalendar: z.boolean().optional(),
-  /** The calm chat look (`workbotCalmChat`); older Dens omit it: off. */
   calmChat: z.boolean().optional(),
-  /** The Devices page and reports about Workbot's computers (`remoteDevices`); older Dens omit it: off. */
   devices: z.boolean().optional(),
-  /** Always true for older Workbot clients; the command palette is available by default. */
+  conversationMentions: z.boolean().optional(),
+  officeVisualReview: z.boolean().optional(),
   commandPalette: z.boolean().optional(),
-  /**
-   * The model Workbot's turns run on: the organization's default model. Null, and
-   * omitted by older Dens, means the headless runner's default.
-   */
   model: z.string().nullable().optional(),
-  /** Require an authenticated runner catalog before new turns; older Dens omit this. Reads remain available. */
+  modelFromRunToken: z.boolean().optional(),
   verifyModel: z.boolean().optional(),
-  /** Den authorizes the member’s scoped model access for every turn; no deployment catalog precheck. */
   gatewayModels: z.boolean().optional(),
-  /**
-   * Saved step turns (the wire field keeps its older name): Workbot sends turns to run one step at a time
-   * (`execution: "steps"`) and follows them over the runner's WebSocket, so a runner deploy doesn't cut a step off. The
-   * server also mints the turns' resume grants. Workbot reads it as off from older Dens.
-   */
   stepTurns: z.boolean(),
-  /**
-   * Per-chat session cells: Workbot creates new chats in their own session cells (`hs_c_…` ids, memory shared
-   * through the owner) and asks the runner to split the person's existing chats out. Workbot reads it as off from
-   * older Dens.
-   */
   sessionCells: z.boolean(),
-  /** The person can use Workbot from the OpenWork phone app (the workbotMobile feature). */
   mobile: z.boolean(),
 }).meta({ ref: "WorkbotSession" })
 
 const runTokenSchema = z.object({
   token: z.string(),
   expiresAt: z.iso.datetime(),
-  /**
-   * When the request names the turn (`sessionId` and `messageId`): a resume grant the
-   * headless runner can exchange for fresh tokens for this turn, so it continues on its own after a restart.
-   */
   resumeGrant: z.string().optional(),
-  /** Server-to-server only; never returned in Workbot's browser session or transcript. */
+  model: z.string().optional(),
   modelAccess: headlessModelAccessSchema.optional(),
-  /**
-   * When the request names the session: a capability the headless runner presents to report that conversation's
-   * content-free sizes and state to Den's session index. Server-to-server only.
-   */
   indexCapability: z.string().optional(),
 }).meta({ ref: "WorkbotRunToken" })
 const runTokenRequestSchema = z.object({
   ttlMs: z.number().int().min(60_000).max(DEN_MCP_HEADLESS_RUN_TOKEN_MAX_TTL_MS).optional(),
   readOnly: z.boolean().optional(),
-  /** The headless runner session and message the turn is sent as; both are needed for a resume grant. */
   sessionId: z.string().min(1).max(128).optional(),
   messageId: z.string().min(1).max(128).optional(),
-  /** A retry may name its original model. Den rechecks this member's current access to that exact alias. */
   model: z.string().min(1).max(512).optional(),
-  /** Recover an existing managed turn across rollout rollback; Den verifies its persisted owner and model. */
   modelAccessRequired: z.boolean().optional(),
 })
 const signedOutSchema = z.object({ error: z.string(), message: z.string().optional() })
 const insufficientScopeSchema = z.object({ error: z.literal("insufficient_scope") })
 const workbotOffSchema = z.object({ error: z.literal("workbot_not_enabled"), message: z.string() })
 
-/** Plenty for one person's turns (each send and resume needs one); stops a runaway client minting in a loop. */
 const RUN_TOKENS_PER_WINDOW = 120
 const RUN_TOKEN_WINDOW_MS = 10 * 60_000
 
@@ -191,11 +136,9 @@ type Resolved = {
   user: { id: string; name: string | null; email: string }
   organization: Pick<typeof OrganizationTable.$inferSelect, "id" | "name" | "metadata">
   memberId: string
-  /** MCP grant/client id of the Workbot token (never token material). */
   credentialId: string | null
 }
 
-/** What a ranged file answer says about its bytes, for a media player that asked for a range. */
 function rangeHeaders(headers: Headers): Record<string, string> {
   return Object.fromEntries(["content-length", "content-range", "accept-ranges"].flatMap((name) => {
     const value = headers.get(name)
@@ -203,11 +146,40 @@ function rangeHeaders(headers: Headers): Record<string, string> {
   }))
 }
 
-/** The person with their features and effective Workbot settings (their teams' when `workbotTeamSettings` is on). */
 type Member = Resolved & { features: FeatureMap; workbot: MemberWorkbotSettings }
-/** What a route answers a member whose Workbot is off. */
+
+function workbotPreference(resolved: Resolved) {
+  return resolveExperiencePreference({ ...resolved.principal, memberId: resolved.memberId }, "workbot")
+}
+
+async function workbotPreferencePreflight(resolved: Resolved) {
+  try {
+    return await workbotPreference(resolved)
+  } catch (error) {
+    if (error instanceof PreferenceRefusal) return error
+    throw error
+  }
+}
+
+async function legacyWorkbotDefaultModel(actor: Resolved["principal"], chosen: string | null) {
+  const managed = workbotUsesManagedDefault(chosen) ? await workbotIncludedDefaultModel(actor, chosen) : null
+  return managed ?? chosen ?? (await cloudAgentModelCatalog(actor).catch(() => null))?.defaultModel ?? WORKBOT_DEFAULT_MODEL_ID
+}
+
+function workbotPreferenceFailure(error: PreferenceRefusal) {
+  const failure = { error: "workbot_turn_access_denied" as const }
+  switch (error.reason) {
+    case "budget_exhausted":
+      return { ...failure, reason: "model_access_unavailable", message: "You’ve reached the spending limit for Workbot’s selected model. Ask a workspace admin about increasing your limit." }
+    case "no_usable_model":
+    case "team_conflict":
+      return { ...failure, reason: "gateway_model_unavailable", message: "No Workbot model is available under your workspace’s defaults. Ask a workspace admin to check your model access and defaults." }
+    default:
+      return { ...failure, reason: "model_access_unavailable", message: "Workbot couldn’t verify its model access. Try again, or ask a workspace admin to check the model setup." }
+  }
+}
+
 type WorkbotOff = { status: 403 | 404; error: string; message: string }
-/** The answers Den gave while Workbot was off for a whole workspace, now given per member. */
 const WORKBOT_OFF: WorkbotOff = { status: 403, error: "workbot_not_enabled", message: "Workbot is off for you in this workspace." }
 const WORKBOT_CALENDAR_OFF: WorkbotOff = { status: 403, error: "workbot_calendar_not_enabled", message: "Workbot's Calendar is off for you in this workspace." }
 const WORKBOT_DOCUMENTS_OFF: WorkbotOff = { status: 403, error: "workbot_documents_not_enabled", message: "Documents is off for this workspace." }
@@ -217,25 +189,16 @@ const workbotConnectionsSchema = z.object({
   connections: z.array(z.object({
     id: z.string(),
     name: z.string(),
-    app: z.enum(["gmail", "googleCalendar", "slack", "microsoft"]),
+    app: z.enum(["gmail", "googleCalendar", "slack", "microsoft", "other"]),
     ready: z.boolean(),
     connectUrl: z.string().nullable(),
     nativeProviderKey: z.string().nullable().optional(),
     connectMode: z.enum(["inline", "external", "admin"]).optional(),
   })),
-  /**
-   * Every connector this member can use, connected or not, for the Apps list on Workbot's profile: Connected first,
-   * then Needs sign-in, Not connected and Needs attention. Names, status, sign-in type and who manages it only.
-   */
   apps: z.array(workbotAppSchema).optional(),
-  /**
-   * Every connection this member may use, everyday app or not: its id, the name admins gave it and its website (host
-   * name only, never the URL), so Workbot can say "Searching Exa" with Exa's logo instead of a capability id.
-   */
   connectors: z.array(z.object({ id: z.string(), name: z.string(), site: z.string().nullable() })),
 })
 
-/** A connection's website for its logo: the MCP server's host without "mcp." or "api.", never its path or query. */
 export function connectorSite(url: string): string | null {
   try {
     const host = new URL(url).hostname.toLowerCase().replace(/^(mcp|api|www|server)\./, "")
@@ -245,21 +208,29 @@ export function connectorSite(url: string): string | null {
   }
 }
 
-/** Which everyday app a connection is, for Workbot's welcome: Gmail (or Google Workspace), Slack, or Microsoft 365. */
-function everydayApp(fact: { name: string; url: string; nativeProviderKey: string | null }): "gmail" | "googleCalendar" | "slack" | "microsoft" | null {
+function everydayApp(fact: { name: string; url: string; nativeProviderKey: string | null }): "gmail" | "googleCalendar" | "slack" | "microsoft" | "other" {
   const key = fact.nativeProviderKey?.toLowerCase() ?? ""
   const text = `${fact.name} ${fact.url}`.toLowerCase()
   if (/google[ -]calendar|\bgcal\b/.test(text)) return "googleCalendar"
   if (key.includes("google") || /gmail|google workspace/.test(text)) return "gmail"
   if (key.includes("microsoft") || /microsoft|outlook|office ?365|m365/.test(text)) return "microsoft"
   if (/slack/.test(text)) return "slack"
-  return null
+  return "other"
 }
 
-/** The person behind a Workbot access token: a live Den grant, an active member of the token's organization. */
-async function resolve(headers: Headers): Promise<Resolved | Response> {
+const workbotPersonRequired = { error: "workbot_person_required", message: "Sign in to Workbot to review this push." }
+
+async function resolve(headers: Headers, workbotPersonOnly = false): Promise<Resolved | Response> {
   const verified = await verifyMcpRequest(headers, DEN_MCP_OAUTH_RESOURCE)
-  if (verified instanceof Response) return verified
+  if (verified instanceof Response) {
+    if (workbotPersonOnly && verified.status === 401 && /^Bearer\s+\S/i.test(headers.get("authorization") ?? "")) {
+      return Response.json(workbotPersonRequired, { status: 403 })
+    }
+    return verified
+  }
+  if (workbotPersonOnly && (verified.payload.client_id !== WORKBOT_OAUTH_CLIENT_ID || headlessRunTokenId(verified.payload))) {
+    return Response.json(workbotPersonRequired, { status: 403 })
+  }
   const userId = normalizeDenTypeId("user", verified.userId)
   const organizationId = normalizeDenTypeId("organization", verified.organizationId)
   const [member] = await db
@@ -290,7 +261,6 @@ async function resolve(headers: Headers): Promise<Resolved | Response> {
   }
 }
 
-/** One cached feature read; the member's teams are read only while `workbotTeamSettings` is on. */
 async function withWorkbotSettings(resolved: Resolved): Promise<Member> {
   const features = await getOrganizationFeatures(resolved.organization.id, { userId: resolved.user.id })
   const workbot = await resolveMemberWorkbotSettings({
@@ -302,22 +272,14 @@ async function withWorkbotSettings(resolved: Resolved): Promise<Member> {
   return { ...resolved, features, workbot }
 }
 
-/**
- * Where every member-facing route starts, except the session (which reports the switch) and telemetry (which
- * still records): the person behind the token, with Workbot on for them. An admin can turn Workbot off for
- * everyone or for a team (`workbotTeamSettings`); the route then answers `off` and does nothing else. With the
- * feature off nobody is refused and no team is read.
- */
 async function resolveMember(c: Context, off: WorkbotOff = WORKBOT_OFF): Promise<Member | Response> {
   const resolved = await resolve(c.req.raw.headers)
   if (resolved instanceof Response) return resolved
   const member = await withWorkbotSettings(resolved)
   if (member.workbot.enabled) return member
-  // A refusal of a known member is attributed like the route's other refusals.
   return await attributeWorkbot(c, resolved) ?? Response.json({ error: off.error, message: off.message }, { status: off.status, headers: { "cache-control": "no-store" } })
 }
 
-/** Verified Workbot token + active membership: the token's organization and member are the audit tenant/actor. */
 async function attributeWorkbot(c: Context, resolved: Resolved) {
   const credentialId = resolved.credentialId
   const audited = await attributeAuditRequest(c, {
@@ -329,32 +291,20 @@ async function attributeWorkbot(c: Context, resolved: Resolved) {
 }
 
 const ID = "[A-Za-z0-9_-]{1,160}"
-/**
- * The Den routes Workbot's Calendar may reach, as the signed-in member: their own Automations and runs, the
- * Pause / Resume / Run now actions, editing an Automation's schedule, instructions or model, creating a Cloud
- * Automation, the models they may pick (names only), and their native Google and Outlook calendar reads.
- * Nothing else is forwarded.
- */
 const WORKBOT_CALENDAR_ROUTES: ReadonlyArray<{ method: "GET" | "POST" | "PATCH"; path: RegExp; write: boolean }> = [
   { method: "GET", path: /^\/v1\/automations$/, write: false },
   { method: "GET", path: /^\/v1\/automation-runs$/, write: false },
   { method: "GET", path: new RegExp(`^/v1/automations/${ID}/runs$`), write: false },
   { method: "GET", path: new RegExp(`^/v1/automation-runs/${ID}$`), write: false },
   { method: "GET", path: /^\/v1\/capabilities\/(google-workspace|microsoft-365)\/calendar-events$/, write: false },
-  // The models the member may pick, trimmed below to names and IDs.
   { method: "GET", path: /^\/v1\/llm-providers$/, write: false },
   { method: "GET", path: /^\/v1\/org\/workbot-settings$/, write: false },
   { method: "POST", path: new RegExp(`^/v1/automations/${ID}/(activate|deactivate|run)$`), write: true },
-  // Creating from the Calendar: always a Cloud Automation (Workbot has no desktop), validated by the route itself.
   { method: "POST", path: /^\/v1\/cloud-automations$/, write: true },
   { method: "PATCH", path: new RegExp(`^/v1/automations/${ID}$`), write: true },
 ]
 export const WORKBOT_CALENDAR_PREFIX = "/v1/workbot/calendar"
 
-/**
- * What Workbot's Calendar may change: the schedule, name, instructions and model. Never where it runs (Workbot
- * has no desktop) or its action; the destination route validates each value.
- */
 const calendarEditSchema = z.object({
   name: z.unknown().optional(),
   schedule: z.unknown().optional(),
@@ -362,7 +312,6 @@ const calendarEditSchema = z.object({
   model: z.unknown().optional(),
 }).strict().refine((value) => Object.keys(value).length > 0)
 
-/** A usable provider as Workbot's model picker needs it: no configuration, keys or access lists. */
 const providerNamesSchema = z.object({
   llmProviders: z.array(z.object({
     id: z.string(),
@@ -373,7 +322,62 @@ const providerNamesSchema = z.object({
   })),
 })
 
+const pushApprovalError = z.object({ error: z.string(), message: z.string().optional(), feature: z.string().optional() })
+const pushApprovalParams = z.object({ approvalId: z.string() })
+const pushApprovalNotFound = { error: "approval_not_found", message: "This push approval could not be found." }
+
+function pushApprovalDocs(operationId: string, summary: string, description: string, schema: z.ZodType, write = false) {
+  return describeWorkbotRoute({
+    operationId, tags: ["Workbot"], "x-mcp": false, summary, description,
+    security: [{ bearerAuth: [] }],
+    responses: {
+      200: jsonResponse(summary, schema),
+      401: jsonResponse("Sign in to Workbot to continue.", unauthorizedSchema),
+      403: jsonResponse("A Workbot person token with the required scope is needed.", pushApprovalError),
+      404: jsonResponse("Cloud coding is off or the approval was not found.", pushApprovalError),
+      ...(write ? { 400: jsonResponse("Check the decision you entered.", invalidRequestSchema), 409: jsonResponse("The approval is no longer pending.", pushApprovalError) } : {}),
+    },
+  })
+}
+
+async function workbotPushApprovalScope(c: Context, write = false) {
+  c.header("Cache-Control", "no-store")
+  const resolved = await resolve(c.req.raw.headers, true)
+  if (resolved instanceof Response) return resolved
+  const auditBlocked = await attributeWorkbot(c, resolved)
+  if (auditBlocked) return auditBlocked
+  if (!resolved.scopes.has(DEN_MCP_READ_SCOPE) || (write && !resolved.scopes.has(DEN_MCP_WRITE_SCOPE))) {
+    return c.json({ error: "insufficient_scope", message: "Sign in to Workbot again to review this push." }, 403)
+  }
+  const member = await withWorkbotSettings(resolved)
+  if (!member.features.cloudCoding) return c.json({ error: "feature_disabled", feature: "cloudCoding" }, 404)
+  if (!member.workbot.enabled) return c.json({ error: WORKBOT_OFF.error, message: WORKBOT_OFF.message }, WORKBOT_OFF.status)
+  const scope = { organizationId: resolved.organization.id, memberId: normalizeDenTypeId("member", resolved.memberId) }
+  markFeaturesUsed({ ...scope, keys: ["cloudCoding"] })
+  return scope
+}
+
 export function registerWorkbotRoutes<T extends { Variables: object }>(app: Hono<T>) {
+  app.get("/v1/workbot/cloud-coding/approvals", pushApprovalDocs("listWorkbotCloudCodingApprovals", "List your pending push approvals", "Lists pending Cloud coding pushes for the member signed in to Workbot.", cloudCodingPushApprovalListSchema), tokenRoute, async c => {
+    const scope = await workbotPushApprovalScope(c)
+    if (scope instanceof Response) return scope
+    return c.json(cloudCodingPushApprovalListSchema.parse({ approvals: await listCloudCodingApprovals(scope, "pending") }))
+  })
+  app.get("/v1/workbot/cloud-coding/approvals/:approvalId", pushApprovalDocs("getWorkbotCloudCodingApproval", "Read your push approval", "Returns the current decision and the pull request once it opens.", cloudCodingPushApprovalSchema), tokenRoute, paramValidator(pushApprovalParams), async c => {
+    const scope = await workbotPushApprovalScope(c)
+    if (scope instanceof Response) return scope
+    const approval = await getCloudCodingApproval(scope, c.req.param("approvalId"))
+    return approval ? c.json(await cloudCodingApprovalView(approval)) : c.json(pushApprovalNotFound, 404)
+  })
+  app.post("/v1/workbot/cloud-coding/approvals/:approvalId/decision", pushApprovalDocs("decideWorkbotCloudCodingApproval", "Allow once or deny your push", "Decides a pending push for the member signed in to Workbot. Allow once applies only to the commit shown in the approval.", cloudCodingPushApprovalSchema, true), tokenRoute, paramValidator(pushApprovalParams), jsonValidator(cloudCodingPushDecisionInputSchema), async c => {
+    const scope = await workbotPushApprovalScope(c, true)
+    if (scope instanceof Response) return scope
+    const { decision } = c.req.valid("json")
+    const approval = await decideAndSyncCloudCodingApproval(scope, c.req.param("approvalId"), decision, auditChangeCapture(c))
+    if (!approval) return c.json(pushApprovalNotFound, 404)
+    if (approval === "not_pending") return c.json({ error: "approval_not_pending", message: "This push approval is no longer waiting for a decision." }, 409)
+    return c.json(await cloudCodingApprovalView(approval))
+  })
   app.get("/v1/workbot/model-recovery", describeWorkbotRoute({
     tags: ["Workbot"], operationId: "getWorkbotModelRecovery", "x-mcp": false,
     summary: "Get my Workbot model recovery options",
@@ -391,14 +395,14 @@ export function registerWorkbotRoutes<T extends { Variables: object }>(app: Hono
     if (auditBlocked) return auditBlocked
     if (!resolved.scopes.has(DEN_MCP_READ_SCOPE)) return c.json({ error: "insufficient_scope" }, 403)
     const { organization, memberId, user } = resolved
-    const [permissions, access, allowed, subscribed] = await Promise.all([
+    const [permissions, access, allowed, subscribed, preference] = await Promise.all([
       resolvePermissionsForMember({ organizationId: organization.id, memberId: normalizeDenTypeId("member", memberId) }),
       getMemberInferenceAccess({ organizationId: organization.id, memberId: normalizeDenTypeId("member", memberId), userId: normalizeDenTypeId("user", user.id) }),
       organizationAllowsManagedModels(organization.id),
       organizationHasOngoingInferenceSubscription(organization.id),
+      workbotPreferencePreflight(resolved),
     ])
-    const chosen = resolved.workbot.model
-    const managedLuna = workbotUsesManagedDefault(chosen)
+    const managedLuna = preference === null && workbotUsesManagedDefault(resolved.workbot.model)
     const managed = managedLuna ? await workbotManagedLunaState({ organizationId: organization.id, userId: user.id }).catch(() => null) : null
     const purchaseEligible = allowed && !subscribed && !managed?.paid && Boolean(env.stripe.secretKey && env.stripe.inferencePriceId && env.openRouterManagementApiKey) && permissions.has("billing.manage") && permissions.has("inference.view")
     const afterUpgrade = managedLuna && managed?.allowed === true && ["free", "exhausted"].includes(managed.free.kind) && purchaseEligible
@@ -437,7 +441,6 @@ export function registerWorkbotRoutes<T extends { Variables: object }>(app: Hono
       const auditBlocked = await attributeWorkbot(c, resolved)
       if (auditBlocked) return auditBlocked
       const event = c.req.valid("json")
-      // Completion records even if the originating session has already ended.
       await recordWorkbotTelemetry({ organizationId: resolved.organization.id, memberId: resolved.memberId }, event, async () => {
         const organizationContext = await getOrganizationContextForUser({ userId: normalizeDenTypeId("user", resolved.principal.userId), organizationId: resolved.organization.id })
         if (!organizationContext) return null
@@ -471,69 +474,62 @@ export function registerWorkbotRoutes<T extends { Variables: object }>(app: Hono
       if (auditBlocked) return auditBlocked
       const { organization, user, memberId } = resolved
       const canSchedule = (await cloudAutomationRuntime(organization.id).catch(() => "web")) === "headless"
-      // The member's own default model, Workbot name and on/off switch: their team's when it sets one (workbotTeamSettings).
       const { features, workbot } = await withWorkbotSettings(resolved)
-      // Off for this member: the answer Workbot got while it was off for a whole workspace.
       const on = workbot.enabled
-      const chosen = workbot.model
-      const managed = workbotUsesManagedDefault(chosen) ? await workbotIncludedDefaultModel({ organizationId: organization.id, userId: user.id }, chosen) : null
-      // Keep history readable during access failures. Starting a turn reauthorizes the exact model in Den.
-      const model = managed
-        ?? chosen ?? (await cloudAgentModelCatalog({ organizationId: organization.id, userId: user.id }).catch(() => null))?.defaultModel ?? WORKBOT_DEFAULT_MODEL_ID
+      const preference = on ? await workbotPreferencePreflight(resolved) : null
+      const model = !on || preference instanceof PreferenceRefusal ? null
+        : preference?.model ?? await legacyWorkbotDefaultModel(resolved.principal, workbot.model)
       return c.json({
         user,
         organization: { id: organization.id, name: organization.name, brandAppName: workbot.name },
         memberId,
         enabled: on,
-        // Workbot's browser and other native apps share remote-computer availability.
-        computer: features.remoteComputers,
-        browser: features.remoteComputers,
+        computer: true,
+        workbotDifferently: on && features.workbotDifferently,
+        browser: true,
         browserRecovery: env.features.deployment === "cloud",
-        browserDemonstrations: features.browserDemonstrations && features.remoteComputers,
-        // Compatibility for older Workbot clients: the page stream now follows browser access.
-        browserLiveView: features.remoteComputers,
-        sandboxGateway: features.sandboxGateway,
+        browserDemonstrations: features.browserDemonstrations,
+        browserLiveView: true,
         canSchedule,
         calendar: on,
-        documents: on && features.workbotDocuments,
-        documentEditing: on && features.workbotDocuments && features.workbotDocumentEditing,
+        documents: on,
         nativeDictation: true,
-        workspaceAssistant: on && features.workbotWorkspaceAssistant,
-        guidedNavigation: on && features.workbotWorkspaceAssistant,
-        // Fixed response-only values for independently released Workbot clients.
+        workspaceAssistant: on,
+        guidedNavigation: on,
         driveFiles: true,
         accountMenu: true,
         workingStatus: true,
         quickReply: true,
-        browserChat: features.remoteComputers,
+        browserChat: true,
         instantOpen: true,
         profileSheet: true,
         centeredProfile: true,
-        browserPreview: features.remoteComputers,
+        browserPreview: true,
         remoteTasks: true,
         profileNav: true,
         quietCalendar: true,
-        // The limit card and model recovery links: included models need them as much as upgrades do.
         usageRecovery: true,
         activationChecklist: true,
         sideChats: on,
         scrollToBottom: true,
-        profileComputers: features.workbotProfileComputers,
-        deviceActivity: features.workbotDeviceActivity,
+        profileComputers: true,
+        deviceActivity: true,
         openworkApps: true,
-        calmChat: features.workbotCalmChat,
+        calmChat: true,
         devices: on,
+        conversationMentions: on && features.conversationMentions,
+        officeVisualReview: on && features.officeVisualReview,
         commandPalette: true,
         model,
+        modelFromRunToken: true,
         gatewayModels: true,
         stepTurns: true,
         sessionCells: true,
-        mobile: features.workbotMobile,
+        mobile: true,
       })
     },
   )
 
-  /** The member's Get set up checklist, for Workbot's header. Same facts and rules as `GET /v1/me/activation`. */
   const activationFor = async (c: Context, write: boolean) => {
     c.header("Cache-Control", "no-store")
     const resolved = await resolveMember(c)
@@ -584,7 +580,6 @@ export function registerWorkbotRoutes<T extends { Variables: object }>(app: Hono
     },
   )
 
-  /** The member behind a Workbot token with Devices on for them; `feature_disabled` otherwise, as on the member routes. */
   const devicesFor = async (c: Context, write: boolean) => {
     c.header("Cache-Control", "no-store")
     const resolved = await resolveMember(c)
@@ -616,6 +611,50 @@ export function registerWorkbotRoutes<T extends { Variables: object }>(app: Hono
     },
   )
   app.post(
+    "/v1/workbot/office-visual-review/usage",
+    describeWorkbotRoute({
+      tags: ["Workbot"], operationId: "reportWorkbotOfficeVisualReview", "x-mcp": false,
+      summary: "Record that the signed-in member opened a visual Office preview",
+      description: "For Workbot only. Records the feature and day for the token's member. No file information is sent.",
+      responses: { ...deviceResponses, 204: { description: "Usage accepted." }, 404: jsonResponse("Visual review is off.", signedOutSchema) },
+    }),
+    tokenRoute,
+    async (c) => {
+      const resolved = await resolveMember(c)
+      if (resolved instanceof Response) return resolved
+      const auditBlocked = await attributeWorkbot(c, resolved)
+      if (auditBlocked) return auditBlocked
+      if (!resolved.scopes.has(DEN_MCP_READ_SCOPE) || !resolved.scopes.has(DEN_MCP_WRITE_SCOPE)) return c.json({ error: "insufficient_scope" }, 403)
+      if (resolved.features.officeVisualReview !== true) return c.json({ error: "feature_disabled" }, 404)
+      markFeaturesUsed({ organizationId: resolved.organization.id, memberId: normalizeDenTypeId("member", resolved.memberId), keys: ["officeVisualReview"] })
+      return c.body(null, 204)
+    },
+  )
+  app.get(
+    "/v1/workbot/sessions",
+    describeWorkbotRoute({
+      tags: ["Workbot"], operationId: "listWorkbotSessions", "x-mcp": false,
+      summary: "The member's conversations across their enabled devices, for Workbot @ mentions",
+      description: "For the Workbot app only. With a live Workbot member token (read scope) and conversationMentions enabled, returns the same list as GET /v1/sessions for the token's organization and member, honoring the existing organization ceiling, per-computer owner choice, and disconnected-computer rules.",
+      responses: { 200: jsonResponse("The member's computers and sessions.", memberSessionListResponseSchema), ...deviceResponses },
+    }),
+    tokenRoute,
+    async (c) => {
+      c.header("Cache-Control", "no-store")
+      const resolved = await resolveMember(c)
+      if (resolved instanceof Response) return resolved
+      const auditBlocked = await attributeWorkbot(c, resolved)
+      if (auditBlocked) return auditBlocked
+      if (!resolved.scopes.has(DEN_MCP_READ_SCOPE)) return c.json({ error: "insufficient_scope" }, 403)
+      if (!resolved.features.conversationMentions) return c.json({ error: "feature_disabled" }, 404)
+      markFeaturesUsed({ organizationId: resolved.organization.id, memberId: normalizeDenTypeId("member", resolved.memberId), keys: ["conversationMentions"] })
+      return c.json(memberSessionListResponseSchema.parse(await listMemberRemoteSessions({
+        organizationId: resolved.organization.id,
+        userId: resolved.user.id,
+      })))
+    },
+  )
+  app.post(
     "/v1/workbot/devices/computer",
     describeWorkbotRoute({
       tags: ["Workbot"], operationId: "reportWorkbotComputer", "x-mcp": false,
@@ -640,9 +679,9 @@ export function registerWorkbotRoutes<T extends { Variables: object }>(app: Hono
       tags: ["Workbot"],
       operationId: "listWorkbotConnections",
       "x-mcp": false,
-      summary: "The everyday apps the person can connect for Workbot",
+      summary: "The apps the person can connect for Workbot",
       description:
-        "For the Workbot app only. `connections`: the Gmail or Google Workspace, Slack and Microsoft 365 connections the organization's admins set up and this member may use, with whether each is ready for them, and where in Den they connect their own account. `apps`: every connector this member can use (shared with them org-wide, by team or directly, brought by a plugin they can use, native providers and their own sign-ins), connected or not, with a status from Den's stored credential health and readiness checks; never URLs, headers, keys or tokens. `connectors`: every connection the member may use (id, name and website host only), so Workbot can name its work in each.",
+        "For the Workbot app only. `connections`: every connection the organization's admins set up and this member may use (Gmail or Google Workspace, Slack and Microsoft 365 are named; any other app is `other`), with whether each is ready for them, and where in Den they connect their own account. Everyday apps come first. `apps`: every connector this member can use (shared with them org-wide, by team or directly, brought by a plugin they can use, native providers and their own sign-ins), connected or not, with a status from Den's stored credential health and readiness checks; never URLs, headers, keys or tokens. `connectors`: every connection the member may use (id, name and website host only), so Workbot can name its work in each.",
       responses: {
         200: jsonResponse("The connections.", workbotConnectionsSchema),
         401: jsonResponse("The token is missing, expired or revoked, or the membership ended.", unauthorizedSchema),
@@ -664,14 +703,11 @@ export function registerWorkbotRoutes<T extends { Variables: object }>(app: Hono
       const inline = Boolean(workbotOrigin())
       const connections = facts.flatMap((fact) => {
         const app = everydayApp(fact)
-        if (!app) return []
-        // Set up by an admin but not finished there: not something the member can do anything about yet.
         if (fact.setupRequired === true && !inline) return []
         const ready = fact.connectedForMe && !fact.needsReconnect
         const connectMode: "admin" | "inline" | "external" = fact.setupRequired === true ? "admin" : inline ? "inline" : "external"
         return [{ id: fact.id, name: fact.name, app, ready, connectUrl: ready ? null : openworkYourConnectionsUrl(fact.id), nativeProviderKey: fact.nativeProviderKey, connectMode }]
-      })
-      // What Workbot's steps in each connection are called ("Searching Exa"), for everyone.
+      }).sort((a, b) => Number(a.app === "other") - Number(b.app === "other"))
       const connectors = facts.map((fact) => ({ id: fact.id, name: fact.name, site: connectorSite(fact.url) }))
       const apps = workbotApps(facts, { inline, canManage: permissions.has("connections.manage"), connectUrl: openworkYourConnectionsUrl })
       return c.json({ connections, apps, connectors })
@@ -780,14 +816,12 @@ export function registerWorkbotRoutes<T extends { Variables: object }>(app: Hono
     },
   )
 
-  app.on(
-    ["GET", "POST"],
+  app.get(
     "/v1/workbot/documents/*",
-    bodyLimit({ maxSize: 2 * 1024 * 1024 }),
     describeWorkbotRoute({
       tags: ["Workbot"], operationId: "workbotDocumentsProxy", "x-mcp": false,
-      summary: "Browse, open and explicitly save connected documents",
-      description: "Allowlisted Drive metadata and inline-editor routes only. Rechecks membership, scopes and both feature flags; signed internal re-entry retains connector authorization. File bytes and document contents never enter chat.",
+      summary: "Browse and open connected documents",
+      description: "Allowlisted read-only Drive and OneDrive listing, metadata, editor-view and content routes only. Rechecks membership, scopes and both feature flags; signed internal re-entry retains connector authorization. File bytes and document contents never enter chat.",
       responses: { 200: jsonResponse("The document route's response.", z.unknown()), 403: jsonResponse("Documents is disabled, Workbot is off for the member, or this scope is missing.", signedOutSchema) },
     }),
     tokenRoute,
@@ -798,31 +832,13 @@ export function registerWorkbotRoutes<T extends { Variables: object }>(app: Hono
       if (auditBlocked) return auditBlocked
       const inner = c.req.path.slice("/v1/workbot/documents".length)
       const editor = /^\/v1\/documents\/(?:google-drive|microsoft-365)\/files\/[A-Za-z0-9_-]{1,512}\/(editor|content|metadata)$/.exec(inner)
-      const office = /^\/v1\/documents\/google-drive\/files\/[A-Za-z0-9_-]{1,512}\/office(?:\/[0-9a-f-]{36}(?:\/(save|close))?)?$/.exec(inner)
-      const read = c.req.method === "GET"
-      if (!(read && (inner === "/v1/capabilities/google-workspace/drive-files" || inner === "/v1/documents/microsoft-365/files")) && !(editor && (read || editor[1] === "editor")) && !(office && (read ? !office[1] && /\/[0-9a-f-]{36}$/.test(inner) : inner.endsWith("/office") || !!office[1]))) return c.json({ error: "not_found" }, 404)
-      const features = resolved.features
-      if (editor?.[1] === "metadata" && !features.workbotWorkspaceAssistant) return c.json({ error: "feature_disabled", message: "Opening document links is off for this workspace." }, 403)
-      if (!features.workbotDocuments) return c.json({ error: "workbot_documents_not_enabled", message: "Documents is off for this workspace." }, 403)
-      if (!read && !inner.endsWith("/close") && !features.workbotDocumentEditing) return c.json({ error: "feature_disabled", message: "Document editing is off for this workspace." }, 403)
-      if (!resolved.scopes.has(read ? DEN_MCP_READ_SCOPE : DEN_MCP_WRITE_SCOPE)) return c.json({ error: "insufficient_scope" }, 403)
+      if (inner !== "/v1/capabilities/google-workspace/drive-files" && inner !== "/v1/documents/microsoft-365/files" && !editor) return c.json({ error: "not_found" }, 404)
+      if (!resolved.scopes.has(DEN_MCP_READ_SCOPE)) return c.json({ error: "insufficient_scope" }, 403)
       const url = new URL(c.req.url)
       const headers = new Headers({ accept: "application/json", "x-den-internal-mcp-principal": createInternalMcpPrincipalHeader({ userId: resolved.principal.userId, organizationId: resolved.principal.organizationId, credentialId: resolved.credentialId }) })
-      let body: string | undefined
-      if (!read) {
-        // The destination's bodyLimit is also authoritative, including for a forged Content-Length.
-        if (Number(c.req.header("content-length")) > 2 * 1024 * 1024) return c.json({ error: "file_too_large" }, 413)
-        body = await c.req.text()
-        if (Buffer.byteLength(body) > 2 * 1024 * 1024) return c.json({ error: "file_too_large" }, 413)
-        headers.set("content-type", "application/json")
-      }
-      // A media player asks for a file's bytes in ranges; the range and its answer pass through unchanged.
       const range = editor?.[1] === "content" ? c.req.header("range") : undefined
       if (range) headers.set("range", range)
-      const response = await app.fetch(new Request(new URL(`${inner}${url.search}`, "http://den-api.local"), { method: c.req.method, headers, body }))
-      // Den reports a Google refusal (for example a Google API turned off for the
-      // connector) as 502. The tunnel in front of Den replaces 502 bodies with its
-      // own page, so Workbot lost the reason. 424 carries the same body intact.
+      const response = await app.fetch(new Request(new URL(`${inner}${url.search}`, "http://den-api.local"), { method: "GET", headers }))
       const status = response.status === 502 ? 424 : response.status
       return new Response(response.body, { status, headers: { "content-type": response.headers.get("content-type") ?? "application/json", "cache-control": "no-store", "x-content-type-options": "nosniff", ...(editor?.[1] === "content" ? { "content-security-policy": "default-src 'none'; sandbox", ...rangeHeaders(response.headers) } : {}) } })
     },
@@ -836,7 +852,7 @@ export function registerWorkbotRoutes<T extends { Variables: object }>(app: Hono
       "x-mcp": false,
       summary: "A short-lived token for one Workbot turn",
       description:
-        "For the Workbot app only. Mints the member-scoped MCP token a Workbot turn uses to reach the person's connected apps on the headless runner, for at most an hour. With `sessionId` and `messageId`, and where turns keep going on their own for the workspace, also returns a resume grant for that turn. With `sessionId` and where the session index is on for the workspace, also returns an index capability for that session. With scoped model access, also returns the member’s Gateway or managed Models route and bearer credential for the exact selected model, rechecking access for every turn. This response is server-to-server only and must not be forwarded to a browser or logged. Refused when Workbot is off for the member.",
+        "For the Workbot app only. Mints the member-scoped MCP token a Workbot turn uses to reach the person's connected apps on the headless runner, for at most an hour. With `sessionId` and `messageId`, and where turns keep going on their own for the workspace, also returns a resume grant for that turn. With `sessionId` and where the session index is on for the workspace, also returns an index capability for that session. With scoped model access, also returns the member’s Gateway or managed Models route and bearer credential for the exact selected model, rechecking access for every turn. Returns the exact selected alias as `model`; when no model is supplied, resolves the member’s current Workbot default first. This response is server-to-server only and must not be forwarded to a browser or logged. Refused when Workbot is off for the member.",
       responses: {
         200: jsonResponse("The token.", runTokenSchema),
         401: jsonResponse("The token is missing, expired or revoked, or the membership ended.", unauthorizedSchema),
@@ -860,17 +876,9 @@ export function registerWorkbotRoutes<T extends { Variables: object }>(app: Hono
       const retryAfter = await checkRateLimit(`workbot-run-token:${principal.organizationId}:${principal.userId}`, RUN_TOKENS_PER_WINDOW, RUN_TOKEN_WINDOW_MS, Date.now())
       if (retryAfter !== null) return c.json({ error: "rate_limited" as const, retryAfter }, 429)
       const { ttlMs = DEN_MCP_HEADLESS_RUN_TOKEN_MAX_TTL_MS, sessionId, messageId, model: requestedModel } = c.req.valid("json")
-      let model = requestedModel
       try {
-        const features = resolved.features
-        // Only a turn without a pinned model needs the member's default (their team's when it sets one).
-        const chosen = model ? null : resolved.workbot.model
-        if (!model && workbotUsesManagedDefault(chosen)) {
-          model = await workbotIncludedDefaultModel(principal, chosen) ?? undefined
-        }
-        // Credential minting still reauthorizes the exact model for this member on every turn.
-        // "Not allowed" in the admin's Workbot settings covers the chat as well as Workbot's own checks.
-        // The member's own policy: their team's when it has one (already resolved with their Workbot settings).
+        const model = requestedModel ?? (await workbotPreference(resolved))?.model
+          ?? await legacyWorkbotDefaultModel(principal, resolved.workbot.model)
         const scopes = workbotTurnLimitScopes(memberAgentSettings(resolved.workbot, organization.metadata).sources)
         const { token, resumeGrant, modelAccess, indexCapability } = await mintHeadlessTurnCredentials({
           ...principal, ttlMs, readOnly, sessionId, messageId, model, indexKind: "workbot", memberId: resolved.memberId,
@@ -879,11 +887,13 @@ export function registerWorkbotRoutes<T extends { Variables: object }>(app: Hono
         return c.json({
           token,
           expiresAt: new Date(Date.now() + ttlMs).toISOString(),
+          model,
           ...(resumeGrant ? { resumeGrant } : {}),
           ...(modelAccess ? { modelAccess } : {}),
           ...(indexCapability ? { indexCapability } : {}),
         })
       } catch (error) {
+        if (error instanceof PreferenceRefusal) return c.json(workbotPreferenceFailure(error), 403)
         return c.json({ error: "workbot_turn_access_denied", reason: error instanceof CloudAgentGatewayAccessError ? error.reason : "model_access_unavailable" }, 403)
       }
     },

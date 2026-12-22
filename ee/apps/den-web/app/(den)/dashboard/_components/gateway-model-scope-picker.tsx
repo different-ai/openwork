@@ -2,6 +2,7 @@
 
 import { useMemo, useState, type ReactNode } from "react";
 import { Search } from "lucide-react";
+import { DenCheckbox } from "../../_components/ui/checkbox";
 import { DenInput } from "../../_components/ui/input";
 import { DenSkeleton } from "../../_components/ui/skeleton";
 
@@ -16,10 +17,6 @@ function Radio({ testId, checked, label, disabled, onSelect }: { testId: string;
   );
 }
 
-/**
- * The Models choice shared by AI providers: every model, or only the ones the
- * admin picks from a filterable list.
- */
 export function GatewayModelScopePicker({
   allLabel, allowAll, onAllowAll, onPick, models, selected, onSelectedChange, icon, loading = false, unavailable = false, disabled = false,
 }: {
@@ -31,9 +28,7 @@ export function GatewayModelScopePicker({
   selected: string[];
   onSelectedChange: (modelIds: string[]) => void;
   icon: (model: GatewayScopeModel) => ReactNode;
-  /** The model list is still loading. */
   loading?: boolean;
-  /** The model list could not be loaded. */
   unavailable?: boolean;
   disabled?: boolean;
 }) {
@@ -66,10 +61,15 @@ export function GatewayModelScopePicker({
               return (
                 <li key={model.id}>
                   <label className="flex items-center gap-3 rounded-[8px] px-2 py-1.5 hover:bg-white">
-                    <input type="checkbox" checked={checked} disabled={disabled} onChange={() => onSelectedChange(checked ? selected.filter((id) => id !== model.id) : [...selected, model.id])} className="h-4 w-4 accent-emerald-600" data-testid={`gateway-model-${model.id}`} />
+                    <DenCheckbox
+                      checked={checked}
+                      disabled={disabled}
+                      onCheckedChange={(next) => onSelectedChange(next ? [...selected, model.id] : selected.filter((id) => id !== model.id))}
+                      data-testid={`gateway-model-${model.id}`}
+                    />
                     {icon(model)}
                     <span className="min-w-0 flex-1 truncate text-[13px] text-gray-900" title={model.id}>{model.name}</span>
-                    <span className="text-[11px] text-gray-400">{model.source}</span>
+                    <span className="text-[11px] text-gray-500">{model.source}</span>
                   </label>
                 </li>
               );

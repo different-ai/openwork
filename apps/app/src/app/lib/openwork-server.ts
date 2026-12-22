@@ -1,6 +1,13 @@
 import { z } from "zod";
 import { claudeCodeSignInSchema, parseClaudeAgentIntegrationList } from "./claude-agent";
 import type { McpStatusMap } from "../types";
+import {
+  sessionComputerSelectResponseSchema,
+  sessionComputerStateSchema,
+  type SessionComputerSelectResponse,
+  type SessionComputerState,
+} from "@openwork/types/computer-picker";
+import { computerSharingStateSchema, type ComputerSharingUpdate } from "@openwork/types/computer-sharing";
 import type { ConnectionActionIntent } from "@openwork/types/connection-action-app";
 import type { Message, Part, Session, Todo } from "@opencode-ai/sdk/v2/client";
 import type { GatewayDesktopOauthStartRequest, GatewayDesktopOauthStartResponse, GatewayUsableModel } from "@openwork/types/den/gateway";
@@ -71,10 +78,9 @@ export type OpenworkCloudProviderSyncSkippedProvider = {
   credentialSetId?: string;
   models?: GatewayUsableModel[];
   providerId: string;
+  sourceProviderId?: string;
   name: string;
-  /** Machine-readable skip reason, e.g. "missing_credentials". */
   reason: string;
-  /** `member_auth_required` gateway providers: Den URL that starts the member's OAuth grant. */
   authUrl?: string | null;
 };
 
@@ -82,13 +88,10 @@ export type OpenworkCloudProviderSyncStatus = {
   hasSession: boolean;
   lastRun: { at: string | number; status: OpenworkCloudProviderSyncRun["status"]; message?: string } | null;
   providers: CloudImportedProvider[];
-  /** A managed engine reload is still owed: materialized providers are not served yet. */
   reloadPending: boolean;
-  /** Den-granted providers the server sync skipped, each with a reason. */
   skippedProviders: OpenworkCloudProviderSyncSkippedProvider[];
 };
 
-/** Work an engine switch would interrupt, as counts only. */
 export interface EngineActivityCount {
   verdict: "idle" | "busy" | "unknown";
   busySessions: number;
@@ -97,7 +100,6 @@ export interface EngineActivityCount {
 
 export interface EngineActivity {
   v1: EngineActivityCount;
-  /** Null while the v2 sidecar is not running. */
   v2: EngineActivityCount | null;
 }
 
@@ -123,35 +125,23 @@ export interface EngineV2PreviewStatus {
   enabled: boolean;
   running: boolean;
   chatRouting: boolean;
-  /** Effective server ownership of the live provider catalog. Older servers omit it. */
   liveProviderSync?: boolean;
-  /** Ownership of the engine selection; older servers omit these fields. */
   engineOrigin?: "fresh" | "manual" | "forced" | "reverted";
   engineChangedAt?: string;
   engineForced?: boolean;
   version?: string;
   pid?: number;
   binSource?: string;
-  /** The organization runs every chat on OpenCode v2 (the opencodeV2Only rollout). Older servers omit it: off. */
   v2Only?: boolean;
-  /** Shared history has been adopted by v2 and can no longer be opened safely by v1. */
   v1UnavailableReason?: string;
   mirroredProviderIds: string[];
   skippedProviderIds: string[];
-  /** Why each skipped provider is not on OpenCode v2. Older servers, and the rollout switched off, omit it. */
   skippedProviders?: EngineV2SkippedProvider[];
   catalogModelIds: string[];
   lastMirroredAt?: string;
   lastError?: string;
 }
 
-/**
- * `policy`: the organization allows only its own providers. Every other
- * reason means the provider is connected on this computer but OpenCode v2
- * cannot use it yet (`oauth` sign-ins, `unsupported` adapters, `metadata` or
- * `credentials` it could not read). A reason a newer server adds reads as
- * `unsupported`, never as ready.
- */
 export type EngineV2SkippedProviderReason = "policy" | "oauth" | "unsupported" | "metadata" | "credentials";
 
 export interface EngineV2SkippedProvider {
@@ -181,7 +171,6 @@ const workspaceDefaultModelStateSchema = z.object({
   updatedAt: z.number().nullable(),
 });
 
-/** The model a new chat in a workspace uses, as remembered by its OpenWork server. */
 export type WorkspaceDefaultModelRef = z.infer<typeof workspaceDefaultModelRefSchema>;
 export type WorkspaceDefaultModelState = z.infer<typeof workspaceDefaultModelStateSchema>;
 
@@ -282,8 +271,6 @@ function parseCloudProviderSyncStatus(value: unknown): OpenworkCloudProviderSync
     const run = parseCloudProviderSyncRun(value.lastRun);
     lastRun = { at: value.lastRun.at, status: run.status, message: run.message };
   }
-  // Additive fields (older servers omit them): tolerate absence and malformed
-  // entries instead of failing the whole status read.
   const reloadPending = "reloadPending" in value && value.reloadPending === true;
   const skippedProviders: OpenworkCloudProviderSyncSkippedProvider[] = [];
   if ("skippedProviders" in value && Array.isArray(value.skippedProviders)) {
@@ -298,6 +285,7 @@ function parseCloudProviderSyncStatus(value: unknown): OpenworkCloudProviderSync
       skippedProviders.push({
         cloudProviderId: raw.cloudProviderId,
         providerId: raw.providerId,
+        ...("sourceProviderId" in raw && typeof raw.sourceProviderId === "string" && raw.sourceProviderId.trim() ? { sourceProviderId: raw.sourceProviderId.trim() } : {}),
         name: raw.name,
         reason: raw.reason,
         ...("credentialSetId" in raw && typeof raw.credentialSetId === "string" ? { credentialSetId: raw.credentialSetId } : {}),
@@ -342,14 +330,12 @@ export type OpenworkRuntimeServiceSnapshot = {
   upgradeAvailable: boolean;
 };
 
-/** Free space on the disk that holds the server's saved data; null when the system does not say. */
 export type OpenworkDiskSpace = {
   freeBytes: number | null;
   totalBytes: number | null;
   level: "ok" | "low" | "critical";
 };
 
-/** Window event sent when a server reports that a write failed for lack of disk space. */
 export const openworkDiskFullEvent = "openwork-disk-full";
 
 export type OpenworkRuntimeSnapshot = {
@@ -376,8 +362,6 @@ export type OpenworkServerSettings = {
   hostToken?: string;
 };
 
-// The shared WorkspaceWire contract now carries the opencode block; keep the
-// historical name as an alias for the many existing imports.
 export type OpenworkWorkspaceInfo = WorkspaceInfo;
 
 export type OpenworkWorkspaceList = {
@@ -402,8 +386,6 @@ export type OpenworkSessionSnapshot = {
     | { type: "retry"; attempt: number; message: string; next: number };
 };
 
-// Stored history is independently readable. Missing activity fields are not an
-// observed idle state or an empty todo list; live hydration owns those values.
 export type OpenworkSessionHistory = Pick<OpenworkSessionSnapshot, "session" | "messages" | "pagination">
   & Partial<Pick<OpenworkSessionSnapshot, "status" | "todos">>;
 
@@ -472,11 +454,35 @@ export type OpenworkAuthorizedFoldersResponse = {
 };
 
 export type OpenworkSandboxSettingsResponse = {
+  useSandbox: boolean;
+  forceSandbox: boolean;
+  effectiveUseSandbox: boolean;
+  effectiveForceSandbox: boolean;
+  managedUse: boolean;
+  managedForce: boolean;
+  pending: boolean;
+  verification: "verified" | "refreshing" | "checking" | "unavailable";
   allowHostExecution: boolean;
   effectiveAllowHostExecution: boolean;
-  pending?: boolean;
   managed: boolean;
-  featureEnabled: boolean;
+};
+
+export type SandboxSettingsUpdate = { useSandbox?: boolean; forceSandbox?: boolean };
+export type SandboxStepId = "download" | "start" | "folders";
+export type SandboxFailureCode = "unsupported_platform" | "virtualization_unavailable" | "image_failed" | "start_failed"
+  | "folders_failed" | "timed_out" | "unavailable";
+export type OpenworkSandboxStatusResponse = {
+  mode: "off" | "use" | "force";
+  state: "off" | "idle" | "preparing" | "ready" | "failed" | "unsupported";
+  steps: { id: SandboxStepId; state: "waiting" | "active" | "done"; completedBytes?: number; totalBytes?: number }[];
+  imageBytes: number | null;
+  imageSource: "bundled" | "download";
+  estimatedRemainingMs: number | null;
+  startedAt: number | null;
+  readyAt: number | null;
+  lastPrepareMs: number | null;
+  folders: { path: string; access: "rw" | "ro"; kind: "workspace" | "folder" }[];
+  error: { code: SandboxFailureCode; message: string; action: string | null; retryable: boolean } | null;
 };
 
 export type OpenworkPermissionAction = "allow" | "ask" | "deny";
@@ -598,7 +604,6 @@ export type OpenworkMcpItem = {
 
 export type OpenworkMcpAppResource = {
   hostConnectionActions?: true;
-  /** Opaque, short-lived host context. Absent on generated previews and older servers. */
   launchId?: string;
   refresh?: { resourceDigest: string; expiresAt: number };
   serverName: string;
@@ -623,22 +628,18 @@ export type OpenworkMcpAppLaunchReference = {
 
 export type OpenworkMcpAppCatalogApp = {
   serverName: string;
-  /** Present for Connect app-host apps: launch them through this connection reference. */
   connectionId?: string;
   toolName: string;
   projectedToolName: string;
   resourceUri: string;
   title: string | null;
   description: string | null;
-  /** True when the launch tool declares required input, so a host cannot start it with empty arguments. */
   requiresInput: boolean;
-  /** True when calling the launch tool needs user approval (not explicitly read-only, or destructive). */
   requiresApproval: boolean;
 };
 
 export type OpenworkMcpAppCatalogServer = {
   serverName: string;
-  /** Human-readable provider name for Connect app-host servers. */
   displayName?: string;
   connectionId?: string;
   reachable: boolean;
@@ -662,6 +663,25 @@ export type OpenworkMcpAppSandbox = {
 
 export function normalizeMcpAppHostOrigin(hostOrigin: string): string {
   return hostOrigin === "file://" ? "null" : hostOrigin;
+}
+
+export function mcpAppSandbox(baseUrl: string, app: OpenworkMcpAppResource, hostOrigin: string, separateLoopback = true): OpenworkMcpAppSandbox {
+  const messageOrigin = normalizeMcpAppHostOrigin(hostOrigin);
+  const url = new URL(`${baseUrl}/mcp-apps/sandbox.html`);
+  if (separateLoopback && url.origin === hostOrigin) {
+    if (url.hostname === "localhost") url.hostname = "127.0.0.1";
+    else if (url.hostname === "127.0.0.1") url.hostname = "localhost";
+  }
+  const version = String(import.meta.env.VITE_OPENWORK_MCP_APP_SANDBOX_VERSION ?? "").trim();
+  if (version) url.searchParams.set("v", version);
+  url.searchParams.set("csp", JSON.stringify(app.csp));
+  url.searchParams.set("hostOrigin", messageOrigin);
+  const sameOrigin = url.origin === messageOrigin;
+  return {
+    url: url.toString(),
+    expectedOrigin: sameOrigin ? "null" : url.origin,
+    sandbox: sameOrigin ? "allow-scripts" : "allow-scripts allow-same-origin",
+  };
 }
 
 export type OpenworkManagedMcpConnection = {
@@ -880,7 +900,6 @@ export type OpenworkCloudMcpHealth = {
   usable: boolean;
   usableByCurrentModel: boolean | null;
   connectCatalogEnabled: boolean;
-  /** Local private credential readiness, not provider health. Older servers omit it. */
   appHostAuthorizationReady?: boolean | null;
   connectCatalogDiagnostic?: "ready" | "empty" | "missing_app_host_auth" | "untrusted_origin"
     | "invalid_catalog" | "invalid_proxy_descriptor" | "discovery_unavailable";
@@ -908,7 +927,6 @@ export type OpenworkCloudMcpHealth = {
     status: "not_checked" | "missing" | "connected" | "disabled" | "failed" | "needs_auth" | "needs_client_registration" | "unreachable" | "unknown" | string;
     error?: unknown;
   };
-  /** The engine's own view of every MCP server it tracks (older servers omit this). */
   engineInspection?: {
     checked: boolean;
     cloudPresent?: boolean;
@@ -958,7 +976,6 @@ export type OpenworkCloudMcpReconcilePayload = {
   workspaceId: string;
   name: "openwork-cloud";
   config: Record<string, unknown>;
-  /** Desktop-private credential; the local server must never project it into OpenCode. */
   appHostAuthorization?: string;
   tokenMetadata?: Record<string, string | number | boolean | null>;
   org?: Record<string, string | number | boolean | null>;
@@ -1030,7 +1047,6 @@ export type OpenworkResolvedArtifactTarget = {
   size?: number;
   updatedAt?: number;
   contentType?: string;
-  /** Absolute path on the owning server; never implies native/local access. */
   resolvedPath?: string;
   fileScope?: "workspace" | "conversation";
 };
@@ -1133,7 +1149,6 @@ const STORAGE_URL_OVERRIDE = "openwork.server.urlOverride";
 const STORAGE_PORT_OVERRIDE = "openwork.server.port";
 const STORAGE_TOKEN = "openwork.server.token";
 const STORAGE_HOST_AUTH_KEY = "openwork.server.hostToken";
-// Remote access was removed; writes clear the key older builds persisted.
 const LEGACY_STORAGE_REMOTE_ACCESS = "openwork.server.remoteAccessEnabled";
 
 type OpenworkBootstrap = {
@@ -1356,9 +1371,6 @@ export function hydrateOpenworkServerSettingsFromEnv() {
       next.hostToken = envHostToken;
       changed = true;
     } else if (forceEnvSettings && !envHostToken && current.hostToken) {
-      // Headless web does not inject the host token into the Vite bundle.
-      // Drop a leftover value from an earlier desktop/dev session so it
-      // cannot keep authorizing host-token routes from the browser.
       next.hostToken = undefined;
       changed = true;
     }
@@ -1367,7 +1379,6 @@ export function hydrateOpenworkServerSettingsFromEnv() {
       writeOpenworkServerSettings(next);
     }
   } catch {
-    // ignore
   }
 }
 
@@ -1380,7 +1391,6 @@ export function clearOpenworkServerSettings() {
     window.localStorage.removeItem(STORAGE_HOST_AUTH_KEY);
     window.localStorage.removeItem(LEGACY_STORAGE_REMOTE_ACCESS);
   } catch {
-    // ignore
   }
 }
 
@@ -1429,9 +1439,6 @@ function buildAuthHeaders(token?: string, hostToken?: string, extra?: Record<str
   return headers;
 }
 
-// Use Tauri's fetch when running in the desktop app to avoid CORS issues.
-// Stream URLs (SSE) bypass the plugin because its `fetch_read_body` IPC call
-// blocks until the body closes — that freezes the webview for infinite bodies.
 const OPENWORK_STREAM_URL_RE = /\/events(\b|\?)|\/event-stream\b|\/stream\b/;
 
 function isStreamUrl(url: string): boolean {
@@ -1448,78 +1455,71 @@ const resolveFetch = (url?: string) => {
 
 const DEFAULT_OPENWORK_SERVER_TIMEOUT_MS = 10_000;
 const ENGINE_RELOAD_TIMEOUT_MS = 60_000;
-// The upload deadline grows with the file, so a slow connection can finish a
-// large one while a stalled upload still fails.
 const UPLOAD_MIN_BYTES_PER_SECOND = 256 * 1024;
 
 type FetchLike = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 
-async function fetchWithTimeout(
-  fetchImpl: FetchLike,
-  url: string,
-  init: RequestInit,
+async function withRequestTimeout<T>(
+  work: (signal: AbortSignal | null | undefined) => Promise<T>,
+  signal: AbortSignal | null | undefined,
   timeoutMs: number,
 ) {
-  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
-    return fetchImpl(url, init);
-  }
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) return work(signal);
 
-  const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
-  const signal = controller?.signal;
-  const initWithSignal = signal
-    ? { ...init, signal: init.signal ? AbortSignal.any([signal, init.signal]) : signal }
-    : init;
-
-  let timeoutId: ReturnType<typeof setTimeout> | null = null;
-  const timeoutPromise = new Promise<never>((_, reject) => {
+  const controller = new AbortController();
+  const requestSignal = signal ? AbortSignal.any([controller.signal, signal]) : controller.signal;
+  let timeoutId: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
     timeoutId = setTimeout(() => {
-      try {
-        controller?.abort();
-      } catch {
-        // ignore
-      }
       reject(new Error("Request timed out."));
+      controller.abort();
     }, timeoutMs);
   });
-
   try {
-    return await Promise.race([fetchImpl(url, initWithSignal), timeoutPromise]);
+    return await Promise.race([work(requestSignal), timeout]);
   } catch (error) {
-    const name = (error && typeof error === "object" && "name" in error ? (error as any).name : "") as string;
-    if (name === "AbortError") {
+    if (error && typeof error === "object" && "name" in error && error.name === "AbortError") {
       throw new Error("Request timed out.");
     }
     throw error;
   } finally {
-    if (timeoutId) clearTimeout(timeoutId);
+    clearTimeout(timeoutId);
   }
+}
+
+function fetchWithTimeout(fetchImpl: FetchLike, url: string, init: RequestInit, timeoutMs: number) {
+  return withRequestTimeout((signal) => fetchImpl(url, { ...init, signal }), init.signal, timeoutMs);
 }
 
 async function requestJson<T>(
   baseUrl: string,
   path: string,
-  options: { method?: string; token?: string; hostToken?: string; body?: unknown; timeoutMs?: number; signal?: AbortSignal; desktopTransport?: "main" } = {},
+  options: { method?: string; token?: string; hostToken?: string; body?: unknown; timeoutMs?: number; signal?: AbortSignal; desktopTransport?: "main"; errorFieldIsMessage?: boolean; redirect?: "error" } = {},
 ): Promise<T> {
   const url = `${baseUrl}${path}`;
   const fetchImpl = options.desktopTransport === "main" && isDesktopRuntime() ? desktopFetchViaMain : resolveFetch(url);
-  const response = await fetchWithTimeout(
-    fetchImpl,
-    url,
-    {
+  const { response, text } = await withRequestTimeout(async (signal) => {
+    const response = await fetchImpl(url, {
       method: options.method ?? "GET",
-      signal: options.signal,
+      signal,
+      ...(options.redirect ? { redirect: options.redirect } : {}),
       headers: buildHeaders(options.token, options.hostToken),
       body: options.body ? JSON.stringify(options.body) : undefined,
-    },
-    options.timeoutMs ?? DEFAULT_OPENWORK_SERVER_TIMEOUT_MS,
-  );
+    });
+    return { response, text: await response.text() };
+  }, options.signal, options.timeoutMs ?? DEFAULT_OPENWORK_SERVER_TIMEOUT_MS);
 
-  const text = await response.text();
-  const json = text ? JSON.parse(text) : null;
+  let json = null;
+  try {
+    json = text ? JSON.parse(text) : null;
+  } catch (error) {
+    if (response.ok || response.status !== 404) throw error;
+  }
 
   if (!response.ok) {
     const code = typeof json?.code === "string" ? json.code : "request_failed";
-    const message = typeof json?.message === "string" ? json.message : response.statusText;
+    const message = typeof json?.message === "string" ? json.message
+      : options.errorFieldIsMessage && response.status === 400 && typeof json?.error === "string" ? json.error : response.statusText;
     if (code === "insufficient_storage" && typeof window !== "undefined") {
       window.dispatchEvent(new CustomEvent(openworkDiskFullEvent));
     }
@@ -1659,6 +1659,7 @@ export function createOpenworkServerClient(options: { baseUrl: string; token?: s
     status: 6_000,
     diagnostics: AGENT_CONTEXT_DIAGNOSTICS_REQUEST_TIMEOUT_MS,
     config: 10_000,
+    permissionsRead: 8_000,
     cloudMcpHealth: 12_000,
     cloudMcpProbeHealth: 30_000,
     cloudMcpReconcile: 60_000,
@@ -1669,8 +1670,6 @@ export function createOpenworkServerClient(options: { baseUrl: string; token?: s
   return {
     baseUrl,
     claudeAgentIntegration: async (workspaceId: string) => {
-      // Listing initializes the native built-in plugin catalog. An item GET can
-      // return IntegrationNotFoundError on a fresh engine before this read.
       return parseClaudeAgentIntegrationList(await requestJson<unknown>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/opencode2/api/integration`, { token, timeoutMs: timeouts.config }));
     },
     connectClaudeAgent: (workspaceId: string) => requestJson<void>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/opencode2/api/integration/claude-agent/connect/external`, {
@@ -1679,12 +1678,7 @@ export function createOpenworkServerClient(options: { baseUrl: string; token?: s
     removeClaudeAgentConnection: (workspaceId: string, credentialId: string) => requestJson<void>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/opencode2/api/credential/${encodeURIComponent(credentialId)}`, {
       token, method: "DELETE", timeoutMs: timeouts.config,
     }),
-    /** Only the desktop app that started this server holds the host token its sign-in route asks for. */
     canSignInToClaudeCode: Boolean(hostToken),
-    /**
-     * Starts, reads or cancels Claude Code's own sign-in on the server's computer. A Claude Code that is already
-     * signed in answers `signed_in` without opening the browser, unless `force` asks for a fresh sign-in.
-     */
     claudeCodeSignIn: async (action: "start" | "status" | "cancel", options?: { force?: boolean }) => claudeCodeSignInSchema.parse(await requestJson<unknown>(baseUrl, "/claude-code/sign-in", {
       hostToken, method: action === "start" ? "POST" : action === "cancel" ? "DELETE" : "GET", timeoutMs: timeouts.config,
       ...(action === "start" ? { body: { force: options?.force === true } } : {}),
@@ -1711,14 +1705,11 @@ export function createOpenworkServerClient(options: { baseUrl: string; token?: s
       const suffix = query.size ? `?${query.toString()}` : "";
       return requestJson<OpenworkConnectState>(baseUrl, `/experimental/connect/state${suffix}`, { token, hostToken, timeoutMs: timeouts.config });
     },
-    /** "Always allow" on an open file-send approval; answer the approval with "always" right after. */
     rememberFileSend: async (requestId: string) => {
       await requestJson<unknown>(baseUrl, "/experimental/file-send/remember", { token, hostToken, method: "POST", body: { requestId }, timeoutMs: timeouts.config });
     },
-    /** File sends this member always allows on this computer. */
     listFileSendGrants: async () => fileSendGrantsSchema.parse(await requestJson<unknown>(baseUrl, "/experimental/file-send/grants", { token, hostToken, timeoutMs: timeouts.config })),
     removeFileSendGrant: async (id: string) => fileSendGrantsSchema.parse(await requestJson<unknown>(baseUrl, `/experimental/file-send/grants/${encodeURIComponent(id)}`, { token, hostToken, method: "DELETE", timeoutMs: timeouts.config })),
-    /** Has the server read the member's organization policy from Den again, as it does at sign-in. */
     refreshManagedPolicy: async () => {
       await requestJson<unknown>(baseUrl, "/managed-policy", { token, hostToken, timeoutMs: timeouts.config });
     },
@@ -1731,16 +1722,19 @@ export function createOpenworkServerClient(options: { baseUrl: string; token?: s
     deleteDenSession: async () => {
       await requestJson<unknown>(baseUrl, "/den-session", { hostToken, method: "DELETE", timeoutMs: timeouts.config });
     },
+    getComputerSharingAvailability: async (signal?: AbortSignal) => computerSharingStateSchema.pick({ availability: true }).parse(await requestJson<unknown>(baseUrl, "/computers/sharing/availability", { hostToken, signal, redirect: "error", timeoutMs: timeouts.config })),
+    getComputerSharing: async (signal?: AbortSignal) => computerSharingStateSchema.parse(await requestJson<unknown>(baseUrl, "/computers/sharing", { token, hostToken, signal, redirect: "error", timeoutMs: timeouts.config })),
+    putComputerSharing: async (body: ComputerSharingUpdate) => computerSharingStateSchema.parse(await requestJson<unknown>(baseUrl, "/computers/sharing", { token, hostToken, method: "PUT", body, redirect: "error", errorFieldIsMessage: true, timeoutMs: timeouts.config })),
+    putComputerRunner: async (body: { baseUrl: string; token: string }) => {
+      await requestJson<unknown>(baseUrl, "/computers/runner", { hostToken, method: "PUT", body, redirect: "error", timeoutMs: timeouts.config });
+    },
+    deleteComputerRunner: async () => {
+      await requestJson<unknown>(baseUrl, "/computers/runner", { hostToken, method: "DELETE", redirect: "error", timeoutMs: timeouts.config });
+    },
     startGatewayProviderOAuth: (providerId: string, orgId: string, credentialSetId?: string, signal?: AbortSignal) =>
       requestJson<GatewayDesktopOauthStartResponse>(baseUrl, `/cloud-provider-sync/providers/${encodeURIComponent(providerId)}/oauth/start`, {
         hostToken, signal, method: "POST", body: { orgId, ...(credentialSetId !== undefined ? { credentialSetId } : {}) } satisfies GatewayDesktopOauthStartRequest, timeoutMs: timeouts.config,
       }),
-    /**
-     * Device provider sharing: after the person confirms, this server sends
-     * the key it holds for `providerId` to their organization. The key is never
-     * read by or returned to the app. `token` is a freshly verified sign-in, when
-     * Den asked for one.
-     */
     shareDeviceProvider: async (providerId: string, orgId: string, token?: string): Promise<{ inferenceProviderId: string; name: string }> => {
       const payload = await requestJson<unknown>(baseUrl, `/cloud-provider-sync/device-providers/${encodeURIComponent(providerId)}/share`, {
         hostToken, method: "POST", body: { orgId, ...(token ? { token } : {}) }, timeoutMs: timeouts.cloudMcpReconcile,
@@ -1772,7 +1766,6 @@ export function createOpenworkServerClient(options: { baseUrl: string; token?: s
         token,
         timeoutMs: timeouts.config,
       })),
-    /** The host owns idle checks, bounded retries, migration and forced-only revert. */
     setEngineV2ForcePolicy: async (policy: { upgrade: boolean }): Promise<EngineV2PreviewStatus> =>
       parseEngineV2PreviewStatus(await requestJson<unknown>(baseUrl, "/experimental/engine-v2-preview/force", {
         token, hostToken, method: "POST", body: policy, timeoutMs: timeouts.config,
@@ -1822,7 +1815,7 @@ export function createOpenworkServerClient(options: { baseUrl: string; token?: s
         timeoutMs: timeouts.binary,
       }),
     listWorkspaces: () => requestJson<OpenworkWorkspaceList>(baseUrl, "/workspaces", { token, hostToken, timeoutMs: timeouts.listWorkspaces }),
-    createLocalWorkspace: (payload: { folderPath: string; name: string; preset: string }) =>
+    createLocalWorkspace: (payload: { folderPath: string; name: string; preset: string } | { chatHome: true }) =>
       requestJson<WorkspaceList>(baseUrl, "/workspaces/local", {
         token,
         hostToken,
@@ -1931,6 +1924,18 @@ export function createOpenworkServerClient(options: { baseUrl: string; token?: s
       requestJson<WorkspaceRunModeUpdate>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/permissions/mode`, {
         token, hostToken, method: "PUT", body: { mode }, timeoutMs: 60_000,
       }),
+    getSessionComputers: async (workspaceId: string, sessionId?: string | null): Promise<SessionComputerState> => {
+      const query = sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : "";
+      return sessionComputerStateSchema.parse(await requestJson<unknown>(
+        baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/computers${query}`,
+        { token, hostToken, redirect: "error", timeoutMs: timeouts.status },
+      ));
+    },
+    setSessionComputer: async (workspaceId: string, sessionId: string, computerId: string): Promise<SessionComputerSelectResponse> =>
+      sessionComputerSelectResponseSchema.parse(await requestJson<unknown>(
+        baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/session/${encodeURIComponent(sessionId)}/computer`,
+        { token, hostToken, method: "PUT", body: { computerId }, redirect: "error", timeoutMs: timeouts.config },
+      )),
     getEffectivePermissions: (workspaceId: string) =>
       requestJson<OpenworkEffectivePermissionsResponse>(
         baseUrl,
@@ -1941,7 +1946,7 @@ export function createOpenworkServerClient(options: { baseUrl: string; token?: s
       requestJson<OpenworkAuthorizedFoldersResponse>(
         baseUrl,
         `/workspace/${encodeURIComponent(workspaceId)}/authorized-folders`,
-        { token, hostToken, timeoutMs: timeouts.config },
+        { token, hostToken, timeoutMs: timeouts.permissionsRead },
       ),
     setAuthorizedFolders: (workspaceId: string, folders: string[]) =>
       requestJson<OpenworkAuthorizedFoldersUpdateResponse>(
@@ -1959,9 +1964,9 @@ export function createOpenworkServerClient(options: { baseUrl: string; token?: s
       requestJson<OpenworkSandboxSettingsResponse>(
         baseUrl,
         `/workspace/${encodeURIComponent(workspaceId)}/sandbox-settings`,
-        { token, hostToken, timeoutMs: timeouts.config },
+        { token, hostToken, timeoutMs: timeouts.permissionsRead },
       ),
-    setSandboxSettings: (workspaceId: string, allowHostExecution: boolean) =>
+    setSandboxSettings: (workspaceId: string, body: SandboxSettingsUpdate) =>
       requestJson<OpenworkSandboxSettingsResponse>(
         baseUrl,
         `/workspace/${encodeURIComponent(workspaceId)}/sandbox-settings`,
@@ -1969,9 +1974,21 @@ export function createOpenworkServerClient(options: { baseUrl: string; token?: s
           token,
           hostToken,
           method: "PUT",
-          body: { allowHostExecution },
+          body,
           timeoutMs: timeouts.config,
         },
+      ),
+    getSandboxStatus: (workspaceId: string) =>
+      requestJson<OpenworkSandboxStatusResponse>(
+        baseUrl,
+        `/workspace/${encodeURIComponent(workspaceId)}/sandbox-status`,
+        { token, hostToken, timeoutMs: timeouts.permissionsRead },
+      ),
+    prepareSandbox: (workspaceId: string) =>
+      requestJson<OpenworkSandboxStatusResponse>(
+        baseUrl,
+        `/workspace/${encodeURIComponent(workspaceId)}/sandbox-status/prepare`,
+        { token, hostToken, method: "POST", timeoutMs: timeouts.config },
       ),
     getRuntimeDisabledProviders: (workspaceId: string) =>
       requestJson<OpenworkRuntimeDisabledProvidersResult>(
@@ -1997,7 +2014,6 @@ export function createOpenworkServerClient(options: { baseUrl: string; token?: s
         `/workspace/${encodeURIComponent(workspaceId)}/runtime-config`,
         { token, hostToken, timeoutMs: timeouts.config },
       ),
-    /** `mergeProviderModels`: provider IDs whose saved models are kept, with the patch's models added. */
     patchConfig: (workspaceId: string, payload: { opencode?: Record<string, unknown>; openwork?: Record<string, unknown>; mergeProviderModels?: string[] }) =>
       requestJson<{ updatedAt?: number | null }>(baseUrl, `/workspace/${workspaceId}/config`, {
         token,
@@ -2139,7 +2155,6 @@ export function createOpenworkServerClient(options: { baseUrl: string; token?: s
       ),
     getMcpStatus: (workspaceId: string) =>
       requestJson<McpStatusMap>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/opencode/mcp`, { token, hostToken }),
-    /** The connection catalog of the engine that runs chats on a v2 desktop, as that engine reports it. */
     getChatEngineMcpCatalog: (workspaceId: string) =>
       requestJson<unknown>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/opencode2/api/mcp`, { token, hostToken }),
     listMcpApps: (workspaceId: string) =>
@@ -2167,26 +2182,7 @@ export function createOpenworkServerClient(options: { baseUrl: string; token?: s
           signal: options?.signal,
         },
       ),
-    mcpAppSandbox: (app: OpenworkMcpAppResource, hostOrigin: string): OpenworkMcpAppSandbox => {
-      const messageOrigin = normalizeMcpAppHostOrigin(hostOrigin);
-      const url = new URL(`${baseUrl}/mcp-apps/sandbox.html`);
-      if (url.origin === hostOrigin && url.hostname === "localhost") url.hostname = "127.0.0.1";
-      else if (url.origin === hostOrigin && url.hostname === "127.0.0.1") url.hostname = "localhost";
-      // A server with this exact page lets the browser keep it, so later Apps
-      // start without fetching it again. Any other server ignores the version.
-      const version = String(import.meta.env.VITE_OPENWORK_MCP_APP_SANDBOX_VERSION ?? "").trim();
-      if (version) url.searchParams.set("v", version);
-      url.searchParams.set("csp", JSON.stringify(app.csp));
-      url.searchParams.set("hostOrigin", messageOrigin);
-      // Hosted Web serves the trusted proxy on its own origin. Keep that frame
-      // opaque rather than granting it access to the host's DOM and storage.
-      const sameOrigin = url.origin === messageOrigin;
-      return {
-        url: url.toString(),
-        expectedOrigin: sameOrigin ? "null" : url.origin,
-        sandbox: sameOrigin ? "allow-scripts" : "allow-scripts allow-same-origin",
-      };
-    },
+    mcpAppSandbox: (app: OpenworkMcpAppResource, hostOrigin: string) => mcpAppSandbox(baseUrl, app, hostOrigin),
     callMcpAppTool: (
       workspaceId: string,
       payload: {
@@ -2228,8 +2224,6 @@ export function createOpenworkServerClient(options: { baseUrl: string; token?: s
         query.set("provider", providerModel.provider.trim());
         query.set("model", providerModel.model.trim());
       }
-      // probe=1 verifies the Cloud endpoint directly from the OpenWork server
-      // (initialize + tools/list), independent of the engine's own connection.
       if (options?.probe) query.set("probe", "1");
       const suffix = query.size ? `?${query.toString()}` : "";
       return requestJson<OpenworkCloudMcpHealth>(
@@ -2449,7 +2443,6 @@ export function createOpenworkServerClient(options: { baseUrl: string; token?: s
         contentType: "application/octet-stream",
         body: file,
       });
-      // Workers that have not updated yet accept only multipart.
       if (result.status === 400 && result.text.includes("Expected multipart/form-data")) {
         const form = new FormData();
         form.append("file", file);
@@ -2465,7 +2458,6 @@ export function createOpenworkServerClient(options: { baseUrl: string; token?: s
             message = json.message;
           }
         } catch {
-          // ignore
         }
         throw new OpenworkServerError(
           result.status,
@@ -2486,7 +2478,6 @@ export function createOpenworkServerClient(options: { baseUrl: string; token?: s
             } satisfies OpenworkInboxUploadResult;
           }
         } catch {
-          // ignore invalid JSON and fall back
         }
       }
 
@@ -2496,6 +2487,15 @@ export function createOpenworkServerClient(options: { baseUrl: string; token?: s
         bytes: file.size,
       } satisfies OpenworkInboxUploadResult;
     },
+
+    analyzeMedia: (workspaceId: string, body: { path: string; providerId: string; model: string; question: string }) =>
+      requestJson<{ analysis: string }>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/media/analyze`, {
+        token,
+        hostToken,
+        method: "POST",
+        body,
+        timeoutMs: 185_000,
+      }),
 
     listInbox: (workspaceId: string) =>
       requestJson<OpenworkInboxList>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/inbox`, {
@@ -2510,7 +2510,6 @@ export function createOpenworkServerClient(options: { baseUrl: string; token?: s
         { token, hostToken, timeoutMs: timeouts.binary },
       ),
 
-    /** `sessionId` also finds files the conversation wrote after moving into a worktree. */
     readWorkspaceFile: (workspaceId: string, path: string, options?: { sessionId?: string; fileScope?: "workspace" | "conversation" }) =>
       requestJson<OpenworkWorkspaceFileContent>(
         baseUrl,
@@ -2626,7 +2625,6 @@ export function createOpenworkServerClient(options: { baseUrl: string; token?: s
         },
       ),
 
-    /** `sessionId` also finds files the conversation wrote after moving into a worktree. */
     downloadWorkspaceFile: (workspaceId: string, path: string, options?: { sessionId?: string; fileScope?: "workspace" | "conversation" }) =>
       requestBinary(
         baseUrl,
@@ -2645,7 +2643,6 @@ export function createOpenworkServerClient(options: { baseUrl: string; token?: s
         reason?: string;
         fileScope?: "workspace" | "conversation";
       }>,
-      /** `search` also finds a file by name anywhere in the workspace when its path misses. */
       options?: { sessionId?: string; search?: boolean },
     ) =>
       requestJson<{ items: OpenworkResolvedArtifactTarget[] }>(
@@ -2659,8 +2656,6 @@ export function createOpenworkServerClient(options: { baseUrl: string; token?: s
         },
       ),
 
-    // User-level env vars (host-auth only — desktop shell is the sole caller).
-    // See apps/server/src/env-file.ts and apps/app/pr/environment-variables.md.
     listUserEnvKeys: (options?: { desktopTransport?: "main" }) =>
       requestJson<{ keys: string[] }>(
         baseUrl,

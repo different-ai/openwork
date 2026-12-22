@@ -24,11 +24,9 @@ import {
 import { isDesktopRuntime, isElectronRuntime, safeStringify } from "../../app/utils";
 import { useEnterpriseActivationRequired } from "../domains/cloud/enterprise-activation-gate";
 import { useServer } from "../kernel/server-provider";
-import { useBootState } from "./boot-state";
+import { updateAnalytics } from "../../app/lib/analytics";
+import { useBootState, type StartupFailureReason } from "./boot-state";
 
-// Module-scoped latch so React Strict-Mode's "mount-unmount-remount" cycle in
-// dev only triggers the boot sequence once per app launch, and the async work
-// keeps running across the transient unmount.
 let BOOT_STARTED = false;
 
 type BootOpenworkServerInfo = {
@@ -52,51 +50,41 @@ function isOpenworkServerReady(info?: BootOpenworkServerInfo) {
   );
 }
 
-/**
- * On desktop (Tauri) startup:
- *   1) bootstrap the workspace list
- *   2) if a local workspace is selected, restart the embedded OpenWork server
- *   3) start the OpenCode engine pointed at the workspace
- *   4) activate the workspace on the running OpenWork server
- *   5) notify React routes that fresh desktop runtime info is available. Electron
- *      routes read live runtime info directly instead of persisting ephemeral
- *      localhost ports/tokens into OpenWork settings.
- *
- * Safe to call multiple times — gated by a `didBoot` ref so it runs once per mount.
- */
 export function useDesktopRuntimeBoot() {
   const { setPhase, setError, markReady } = useBootState();
   const { setActive } = useServer();
 
   useEffect(() => {
     if (!isDesktopRuntime()) {
-      // Web/headless: nothing to spawn, we're instantly "ready".
       markReady();
       return;
     }
     if (BOOT_STARTED) return;
     BOOT_STARTED = true;
+    void window.__OPENWORK_ELECTRON__?.updater?.getChannel?.()
+      .then((state) => updateAnalytics.launched(state.currentVersion, state))
+      .catch(() => undefined);
 
     void (async () => {
+      let failureReason: StartupFailureReason = "bootstrap_failed";
+      let slowStart: number | undefined;
       try {
         const evalFatalFailure = window.__OPENWORK_ELECTRON__?.meta?.evalFatalBootstrapFailure;
         if (evalFatalFailure) throw new Error(evalFatalFailure);
-        // On Electron specifically: if the previous Tauri install dropped
-        // a migration snapshot, fold it into localStorage before any of
-        // the boot code reads workspace preferences. Idempotent across
-        // launches (the helper only writes keys that are still empty
-        // and acks the file after ingestion).
         if (isElectronRuntime()) {
+          failureReason = "migration_failed";
           const hydrated = await ingestMigrationSnapshotOnElectronBoot();
           if (hydrated > 0) {
             // eslint-disable-next-line no-console -- valuable one-time signal
             console.info(`[migration] hydrated ${hydrated} localStorage keys from Tauri snapshot`);
           }
         }
+        failureReason = "server_settings_failed";
         hydrateOpenworkServerSettingsFromEnv();
 
         const publishOpenworkServerInfo = (serverInfo: BootOpenworkServerInfo | null | undefined) => {
           if (!serverInfo?.baseUrl) return;
+          failureReason = "server_settings_failed";
           writeOpenworkServerSettings({
             urlOverride: serverInfo.baseUrl,
             token:
@@ -109,15 +97,11 @@ export function useDesktopRuntimeBoot() {
           try {
             window.dispatchEvent(new CustomEvent("openwork-server-settings-changed"));
           } catch {
-            /* ignore */
           }
         };
 
         const startServerWithoutDesktopWorkspace = async () => {
-          // A renderer reload lands here whenever the selected workspace only
-          // exists in the server registry (workspaces created from the app are
-          // server-owned). The server is already serving it: restarting would
-          // kill the engine and every in-flight run for nothing.
+          failureReason = "server_start_failed";
           const running = await openworkServerInfo().catch(() => null);
           if (isOpenworkServerInfoLike(running) && isOpenworkServerReady(running)) {
             publishOpenworkServerInfo(running);
@@ -131,7 +115,7 @@ export function useDesktopRuntimeBoot() {
             return null;
           });
           if (!isOpenworkServerInfoLike(serverInfo) || !isOpenworkServerReady(serverInfo)) {
-            setError("OpenWork server did not finish starting. Please restart OpenWork.");
+            setError("OpenWork server did not finish starting. Please restart OpenWork.", "server_start_failed");
             return;
           }
           publishOpenworkServerInfo(serverInfo);
@@ -139,6 +123,7 @@ export function useDesktopRuntimeBoot() {
           markReady();
         };
 
+        failureReason = "workspace_bootstrap_failed";
         setPhase("bootstrapping-workspaces");
         const list = await workspaceBootstrap().catch(() => null) as WorkspaceList | null;
         if (!list) {
@@ -163,6 +148,10 @@ export function useDesktopRuntimeBoot() {
 
         if (isElectronRuntime()) {
           setPhase("starting-engine", "Starting your workspace");
+          failureReason = "runtime_bootstrap_failed";
+          slowStart = window.setTimeout(() => {
+            setPhase("starting-engine", "Still starting your workspace. You can leave this window open.");
+          }, 15_000);
           const boot = (await runtimeBootstrap().catch((error) => ({
             ok: false,
             error: error instanceof Error ? error.message : safeStringify(error),
@@ -170,20 +159,24 @@ export function useDesktopRuntimeBoot() {
             ok?: boolean;
             skipped?: boolean;
             error?: string;
+            failureReason?: "workspace_bootstrap_failed" | "engine_start_failed" | "server_start_failed";
             engine?: { baseUrl?: string | null };
             openworkServer?: BootOpenworkServerInfo;
           };
 
           if (boot.ok === false) {
-            setError(boot.error || "Failed to start OpenWork runtime");
+            const step = boot.failureReason;
+            setError(boot.error || "Failed to start OpenWork runtime",
+              step === "workspace_bootstrap_failed" || step === "engine_start_failed" || step === "server_start_failed" ? step : failureReason);
             return;
           }
 
           if (!boot.skipped && !isOpenworkServerReady(boot.openworkServer)) {
-            setError("OpenWork server did not finish starting. Please restart OpenWork.");
+            setError("OpenWork server did not finish starting. Please restart OpenWork.", "server_start_failed");
             return;
           }
 
+          failureReason = "workspace_activation_failed";
           if (boot.engine?.baseUrl) {
             setActive(boot.engine.baseUrl);
           }
@@ -193,11 +186,6 @@ export function useDesktopRuntimeBoot() {
           return;
         }
 
-        // FAST PATH ─────────────────────────────────────────────────────
-        // Cheap status probe: if engine is already running just publish the
-        // current openwork-server base URL + token and finish in <1s.
-        // This mirrors Solid's bootstrap at context/workspace.ts:3883-3907
-        // ("localAttachExisting"), which never restarts a running stack.
         try {
           const engine = await engineInfo() as EngineInfo | null;
           if (engine?.running && engine.baseUrl) {
@@ -218,19 +206,14 @@ export function useDesktopRuntimeBoot() {
                   new CustomEvent("openwork-server-settings-changed"),
                 );
               } catch {
-                /* ignore */
               }
             }
             markReady();
             return;
           }
         } catch {
-          // engineInfo is best-effort; fall through to the slow path.
         }
 
-        // SLOW PATH ─────────────────────────────────────────────────────
-        // No running engine. Tauri now mirrors Electron: engine_start boots
-        // openwork-server and lets that server manage OpenCode.
         const localPaths = list.workspaces.flatMap((entry: WorkspaceInfo) => {
           const path = entry.path?.trim() ?? "";
           return path ? [path] : [];
@@ -247,6 +230,7 @@ export function useDesktopRuntimeBoot() {
         };
 
         setPhase("starting-engine", "Starting your workspace");
+        failureReason = "engine_start_failed";
         let engineStartResult = await engineStart(workspaceRoot, {
           runtime: "direct",
           workspacePaths: workspacePathsFor(workspaceRoot),
@@ -272,7 +256,7 @@ export function useDesktopRuntimeBoot() {
               workspacePaths: workspacePathsFor(fallbackRoot).filter((path) => path !== workspaceRoot),
                 }).catch((error) => {
               console.warn("[desktop-boot] fallback engineStart failed:", error);
-              setError(error instanceof Error ? error.message : safeStringify(error));
+              setError(error instanceof Error ? error.message : safeStringify(error), "engine_start_failed");
               return null;
             }) as EngineInfo | null;
             if (engineStartResult) {
@@ -280,11 +264,12 @@ export function useDesktopRuntimeBoot() {
               void workspaceSetRuntimeActive(fallback.id).catch(() => undefined);
             }
           } else {
-            setError("Failed to start the selected workspace.");
+            setError("Failed to start the selected workspace.", "engine_start_failed");
           }
         }
 
         if (engineStartResult) {
+          failureReason = "workspace_activation_failed";
           if (engineStartResult.baseUrl) {
             setActive(engineStartResult.baseUrl);
           }
@@ -303,7 +288,6 @@ export function useDesktopRuntimeBoot() {
               try {
                 window.dispatchEvent(new CustomEvent("openwork-server-settings-changed"));
               } catch {
-                /* ignore */
               }
             }
           } catch (error) {
@@ -314,7 +298,9 @@ export function useDesktopRuntimeBoot() {
         markReady();
       } catch (error) {
         console.warn("[desktop-boot] fatal:", error);
-        setError(error instanceof Error ? error.message : safeStringify(error));
+        setError(error instanceof Error ? error.message : safeStringify(error), failureReason);
+      } finally {
+        window.clearTimeout(slowStart);
       }
     })();
   }, [markReady, setActive, setError, setPhase]);
@@ -325,12 +311,6 @@ function ActivatedDesktopRuntimeBoot(): null {
   return null;
 }
 
-/**
- * Component wrapper that must be rendered inside <BootStateProvider>. It runs
- * the boot hook exactly once per app mount so callers don't have to think
- * about React Strict-Mode double-invocation. Enterprise builds stay unbooted
- * until Den activation completes.
- */
 export function DesktopRuntimeBoot() {
   if (useEnterpriseActivationRequired()) return null;
   return createElement(ActivatedDesktopRuntimeBoot);

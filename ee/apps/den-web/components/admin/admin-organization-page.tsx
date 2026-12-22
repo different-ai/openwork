@@ -17,6 +17,7 @@ import { requestAdmin, withStoredBearer, type AdminResult } from "./admin-reques
 import { useAdminSessionCookie } from "./admin-shell";
 import { recordAdminOrganizationVisit } from "./admin-recent-organizations";
 import { AdminOrganizationBilling } from "./admin-organization-billing";
+import { isBillingPlanTier } from "@openwork/types/den/billing-plans";
 import { formatPlanDate, planName } from "../../app/(den)/_lib/plan-display";
 
 const AdminOrganizationInsights = lazy(() => import("./admin-organization-insights").then((module) => ({ default: module.AdminOrganizationInsights })));
@@ -42,16 +43,14 @@ function Coverage({ totals }: { totals: AdminOrganizationUsageTotals }) {
   return <p className="mt-1 text-xs text-gray-500">{totals.unreportedRequests === null ? "Token coverage unknown" : `${requests(totals.unreportedRequests)} without reported tokens`}; {totals.unpricedRequests === null ? "price coverage unknown" : `${requests(totals.unpricedRequests)} without a recorded price`}.</p>;
 }
 
-/** "Enterprise · set by admin", "Team · paid in Stripe" or "Free". */
 function planSummary(organization: Organization) {
   const plan = organization.plan;
-  if (!plan) return planName(organization.planTier === "team" || organization.planTier === "enterprise" ? organization.planTier : "free");
-  if (plan.paidBy !== "none") return `${planName("team")} · paid in Stripe`;
+  if (!plan) return planName(isBillingPlanTier(organization.planTier) ? organization.planTier : "free");
+  if (plan.paidBy !== "none") return `${planName(plan.tier)} · paid in Stripe`;
   if (plan.tier === "free") return "Free";
   return `${planName(plan.tier)} · ${plan.source === "grandfathered" ? "grandfathered" : "set by admin"}`;
 }
 
-/** "7 of 20" or "31 · no limit". */
 function usersSummary(organization: Organization) {
   const plan = organization.plan;
   if (!plan) return `${count(organization.memberCount)} / ${count(organization.seatLimit)}`;
@@ -66,9 +65,6 @@ function sectionPath(organizationId: string, section: Section, search: string, o
   return `${organizationPath(organizationId)}${section === "members" ? "" : `/${section}`}?${query}`;
 }
 
-// Tab snapshots live in memory for this tab only. A revisited tab renders its
-// last snapshot at once and refreshes it; a hovered tab starts its request
-// early. Cached records are never shown before this visit's access check.
 const sectionCache = new Map<string, PageData>();
 const sectionRequests = new Map<string, Promise<AdminResult<PageData>>>();
 
@@ -111,11 +107,6 @@ function useOrganization() {
   return context;
 }
 
-/**
- * Header, tabs and identity stay mounted while the admin switches tabs. Only
- * the identity is required to draw the header; each tab loads its own data
- * in parallel and never blocks the header or the other tabs.
- */
 export function AdminOrganizationLayout({ organizationId, children }: { organizationId: string; children: ReactNode }) {
   const hasSessionCookie = useAdminSessionCookie();
   const pathname = usePathname();
@@ -147,8 +138,6 @@ export function AdminOrganizationLayout({ organizationId, children }: { organiza
       if (controller.signal.aborted) return;
       if (result.access === "error") setErrorMessage(result.message);
       if (result.access === "signed-out" || result.access === "forbidden") sectionCache.clear();
-      // Preserve the organization during a failed refresh. Authentication and
-      // access failures still discard every record and control immediately.
       setState((current) => result.access === "error" && current.access === "ready" ? current : result);
     };
     void requestAdmin<Organization>(`${organizationPath(organizationId)}?limit=1&offset=0`, (payload) => {
@@ -228,7 +217,6 @@ function SectionSkeleton({ label }: { label: string }) {
 type FeaturesView = "usage" | "settings";
 const FEATURES_VIEWS = [{ value: "usage", label: "Usage" }, { value: "settings", label: "Settings" }] as const satisfies readonly { value: FeaturesView; label: string }[];
 
-/** Usage and on/off settings as sub tabs; `?view=settings` keeps the choice across refresh and links. Each view loads when first opened. */
 function OrganizationFeatures({ organizationId, refreshKey, fail }: { organizationId: string; refreshKey: number; fail: (failure: AdminFeatureAccessFailure) => void }) {
   const params = useSearchParams();
   const router = useRouter();
@@ -256,8 +244,6 @@ export function AdminOrganizationPage({ organizationId, section }: { organizatio
   const { organization, verified, refreshKey, refresh, fail, setSectionBusy } = useOrganization();
   const { search, draftSearch, page, offset, setSearch, setPage } = useAdminListLocation();
   const path = sectionPath(organizationId, section, search, offset);
-  // `trusted` is false only for a snapshot read from memory before this
-  // visit's access check finished.
   const [snapshot, setSnapshot] = useState<{ data: PageData; trusted: boolean } | null>(() => {
     const cached = path ? sectionCache.get(path) : undefined;
     return cached ? { data: cached, trusted: false } : null;
@@ -276,7 +262,6 @@ export function AdminOrganizationPage({ organizationId, section }: { organizatio
     if (cached) setSnapshot((current) => current?.data === cached ? current : { data: cached, trusted: false });
     setLoading(true);
     setErrorMessage(null);
-    // Debounce search typing only; tab switches and pages start at once.
     const timeout = window.setTimeout(() => {
       void loadSection(path, section as DataSection).then((result) => {
         if (cancelled) return;

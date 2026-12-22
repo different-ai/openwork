@@ -1,4 +1,4 @@
-import { and, asc, count, eq, inArray, ne } from "@openwork-ee/den-db/drizzle"
+import { and, asc, count, eq, inArray, isNull, ne } from "@openwork-ee/den-db/drizzle"
 import {
   GatewayModelGroupModelTable,
   GatewayModelGroupTable,
@@ -29,8 +29,10 @@ import type { DesktopConfig } from "@openwork/types/den/desktop-policies"
 import { db } from "./db.js"
 import { gatewayManagementUnavailable } from "./gateway-deployment.js"
 import { organizationAllowsManagedModels, readInferenceMetadata } from "./inference.js"
-import { gatewaySummary } from "./llm/gateway-matrix.js"
+import { resolveGatewayMemberDefaultModel } from "./llm/gateway-matrix.js"
 import { gatewayModelConfigurationError } from "./llm/inference-provider-config.js"
+import { listTeamsForMember } from "./member-teams.js"
+import { resolveExperiencePreference } from "./model-preferences/resolve.js"
 import { listAccessibleLlmProviderAccess } from "./routes/org/llm-provider-access.js"
 
 type OrganizationId = DenTypeId<"organization">
@@ -54,7 +56,6 @@ function choiceOf(row: { providerId: string; modelId: string }): DefaultModelCho
   return { providerId: row.providerId, modelId: row.modelId }
 }
 
-/** OpenWork Models, when the organization has them on and its data agreement allows them. */
 async function openWorkModelOptions(organizationId: OrganizationId): Promise<DefaultModelOption[]> {
   const [organization] = await db
     .select({ metadata: OrganizationTable.metadata })
@@ -76,7 +77,6 @@ async function openWorkModelOptions(organizationId: OrganizationId): Promise<Def
   }))
 }
 
-/** Every model the organization's own providers (`lpr_…`) offer, within each provider's allowlist. */
 async function organizationProviderOptions(organizationId: OrganizationId): Promise<DefaultModelOption[]> {
   const providers = await db
     .select({ id: LlmProviderTable.id, source: LlmProviderTable.source, providerId: LlmProviderTable.providerId, name: LlmProviderTable.name, providerConfig: LlmProviderTable.providerConfig })
@@ -107,11 +107,6 @@ async function organizationProviderOptions(organizationId: OrganizationId): Prom
   }))
 }
 
-/**
- * The AI Gateway's models: each active provider's catalog models that sit in
- * at least one active model group. The model id is the catalog id; members
- * reach it through their own alias.
- */
 async function gatewayOptions(organizationId: OrganizationId): Promise<DefaultModelOption[]> {
   if (gatewayManagementUnavailable()) return []
   const providers = await db
@@ -123,7 +118,7 @@ async function gatewayOptions(organizationId: OrganizationId): Promise<DefaultMo
     const groups = await db
       .select({ id: GatewayModelGroupTable.id })
       .from(GatewayModelGroupTable)
-      .where(and(eq(GatewayModelGroupTable.gateway_provider_id, provider.id), eq(GatewayModelGroupTable.status, "active")))
+      .where(and(eq(GatewayModelGroupTable.gateway_provider_id, provider.id), eq(GatewayModelGroupTable.status, "active"), isNull(GatewayModelGroupTable.profile)))
     if (groups.length === 0) continue
     const links = await db
       .select({ modelRowId: GatewayModelGroupModelTable.gateway_provider_model_id })
@@ -152,7 +147,6 @@ async function gatewayOptions(organizationId: OrganizationId): Promise<DefaultMo
 
 const SOURCE_ORDER: readonly DefaultModelSource[] = ["openwork", "gateway", "provider"]
 
-/** Readers per source; injectable so tests can fail one source without a database. */
 export type DefaultModelOptionReaders = Record<DefaultModelSource, (organizationId: OrganizationId) => Promise<DefaultModelOption[]>>
 
 const liveReaders: DefaultModelOptionReaders = {
@@ -161,11 +155,6 @@ const liveReaders: DefaultModelOptionReaders = {
   provider: organizationProviderOptions,
 }
 
-/**
- * Every model the organization can choose as a default, read live from what
- * it has set up. A source that fails is reported, and its models left out,
- * so the others stay choosable.
- */
 export async function listDefaultModelOptions(organizationId: OrganizationId, readers: DefaultModelOptionReaders = liveReaders): Promise<DefaultModelOptions> {
   const results = await Promise.all(SOURCE_ORDER.map(async (source) => {
     try {
@@ -184,16 +173,13 @@ export async function listDefaultModelOptions(organizationId: OrganizationId, re
   }
 }
 
-/** Whether a choice is one of the organization's models: "ok", "unknown_model", or "source_unavailable" when its source could not be read. */
 export function checkDefaultModelChoice(choice: DefaultModelChoice, options: DefaultModelOptions): "ok" | "unknown_model" | "source_unavailable" {
   if (options.options.some((option) => sameDefaultModel(option, choice))) return "ok"
   const source: DefaultModelSource = choice.providerId === OPENWORK_MODELS_PROVIDER_ID ? "openwork" : isGatewayProviderId(choice.providerId) ? "gateway" : "provider"
   return options.unavailableSources.includes(source) ? "source_unavailable" : "unknown_model"
 }
 
-/** The organization default and every team's override, teams by name, with each team's size and conflicts. */
 export async function listDefaultModelSettings(organizationId: OrganizationId): Promise<Omit<DefaultModelSettings, "canEdit">> {
-  // Primary: every save answers with this view of the row it just wrote. Admin-only and rare.
   const [rows, teams] = await Promise.all([
     db.$primary.select().from(OrgDefaultModelTable).where(eq(OrgDefaultModelTable.organizationId, organizationId)),
     db.$primary.select({ id: TeamTable.id, name: TeamTable.name }).from(TeamTable).where(eq(TeamTable.organizationId, organizationId)).orderBy(asc(TeamTable.name)),
@@ -232,17 +218,11 @@ export async function findOrganizationTeamForDefaultModel(organizationId: Organi
   return { ...team, memberCount: Number(members?.total ?? 0) }
 }
 
-/**
- * Sets or clears one scope's model: the organization default (teamId null) or
- * one team's override. Null clears it: no organization default, or the team
- * uses the organization default again.
- */
 export async function saveDefaultModel(input: {
   organizationId: OrganizationId
   teamId: TeamId | null
   model: DefaultModelChoice | null
   updatedByOrgMemberId: MemberId
-  /** Id for the row when this save creates it (config-blob imports reuse the source id); new otherwise. */
   id?: DenTypeId<"orgDefaultModel">
 }): Promise<void> {
   const scopeKey = input.teamId ?? DEFAULT_MODEL_EVERYONE_SCOPE
@@ -275,22 +255,23 @@ export async function saveDefaultModel(input: {
   })
 }
 
-/** Removes a team's override inside the transaction that deletes the team. */
 export async function deleteTeamDefaultModel(database: Database, teamId: TeamId): Promise<void> {
   await database.delete(OrgDefaultModelTable).where(eq(OrgDefaultModelTable.teamId, teamId))
 }
 
-/** Removes every default model of an organization inside the transaction that deletes it. */
 export async function deleteOrganizationDefaultModels(database: Database, organizationId: OrganizationId): Promise<void> {
   await database.delete(OrgDefaultModelTable).where(eq(OrgDefaultModelTable.organizationId, organizationId))
 }
 
-/**
- * The model reference this member's desktop uses for a choice, or null when
- * the member cannot use it: OpenWork Models and organization providers need
- * the member's access; an AI Gateway model becomes the member's own alias.
- */
-async function memberModelReference(input: { organizationId: OrganizationId; memberId: MemberId; teamIds: TeamId[] }, choice: DefaultModelChoice): Promise<{ providerID: string; modelID: string } | null> {
+async function memberModelReference(
+  input: {
+    organizationId: OrganizationId
+    memberId: MemberId
+    teamIds: TeamId[]
+    verifiedActiveMember?: boolean
+  },
+  choice: DefaultModelChoice,
+): Promise<{ providerID: string; modelID: string } | null> {
   if (isGatewayProviderId(choice.providerId)) {
     if (gatewayManagementUnavailable()) return null
     const [provider] = await db
@@ -299,9 +280,13 @@ async function memberModelReference(input: { organizationId: OrganizationId; mem
       .where(and(eq(GatewayProviderTable.id, choice.providerId), eq(GatewayProviderTable.organization_id, input.organizationId)))
       .limit(1)
     if (!provider || provider.status !== "active") return null
-    const summary = await gatewaySummary(provider, input.memberId, "", false)
-    const alias = summary.models.find((model) => model.upstreamModelId === choice.modelId)
-    return alias ? { providerID: provider.id, modelID: alias.id } : null
+    return resolveGatewayMemberDefaultModel({
+      provider,
+      memberId: input.memberId,
+      teamIds: input.teamIds,
+      modelId: choice.modelId,
+      verifiedActiveMember: input.verifiedActiveMember,
+    })
   }
 
   const access = await listAccessibleLlmProviderAccess({ organizationId: input.organizationId, currentMemberId: input.memberId, teamIds: input.teamIds })
@@ -326,20 +311,18 @@ async function memberModelReference(input: { organizationId: OrganizationId; mem
   return model ? { providerID: choice.providerId, modelID: model.id } : null
 }
 
-/**
- * The default model a member's desktop starts new chats with: their teams'
- * override, else the organization default (see resolveDefaultModel). Null
- * when there is none or the member cannot use the resolved model; the desktop
- * then keeps its own behaviour.
- */
-export async function readDefaultModelForMember(input: { organizationId: OrganizationId; memberId: MemberId }): Promise<DesktopDefaultModel | null> {
+export async function readDefaultModelForMember(input: {
+  organizationId: OrganizationId
+  memberId: MemberId
+  teams?: readonly { id: TeamId; name: string }[]
+  verifiedActiveMember?: boolean
+}): Promise<DesktopDefaultModel | null> {
   const rows = await db.select().from(OrgDefaultModelTable).where(eq(OrgDefaultModelTable.organizationId, input.organizationId))
   if (rows.length === 0) return null
-  const teams = await db
-    .select({ id: TeamTable.id, name: TeamTable.name })
-    .from(TeamMemberTable)
-    .innerJoin(TeamTable, eq(TeamMemberTable.teamId, TeamTable.id))
-    .where(and(eq(TeamTable.organizationId, input.organizationId), eq(TeamMemberTable.orgMembershipId, input.memberId)))
+  const teams = input.teams ?? await listTeamsForMember({
+    organizationId: input.organizationId,
+    memberId: input.memberId,
+  })
   const everyone = rows.find((row) => row.scopeKey === DEFAULT_MODEL_EVERYONE_SCOPE)
   const resolved = resolveDefaultModel({
     everyone: everyone ? choiceOf(everyone) : null,
@@ -349,24 +332,38 @@ export async function readDefaultModelForMember(input: { organizationId: Organiz
     }),
   })
   if (!resolved) return null
-  const reference = await memberModelReference({ ...input, teamIds: teams.map((team) => team.id) }, resolved.model)
+  const reference = await memberModelReference({
+    organizationId: input.organizationId,
+    memberId: input.memberId,
+    teamIds: teams.map((team) => team.id),
+    verifiedActiveMember: input.verifiedActiveMember,
+  }, resolved.model)
   if (!reference) return null
   return resolved.from.kind === "team"
     ? { ...reference, source: "team", teamName: resolved.from.teamName }
     : { ...reference, source: "organization" }
 }
 
-/**
- * What `/v1/me/desktop-config` sends as `defaultModel`: nothing while the
- * feature is off (the stored choices are not even read), and nothing when the
- * lookup fails, so desktops keep their own default.
- */
 export async function desktopConfigDefaultModel(
-  input: { organizationId: OrganizationId; memberId: MemberId },
+  input: Parameters<typeof readDefaultModelForMember>[0] & { userId: string },
   read: typeof readDefaultModelForMember = readDefaultModelForMember,
+  resolve: typeof resolveExperiencePreference = resolveExperiencePreference,
 ): Promise<DesktopDefaultModel | null> {
   try {
-    return await read({ organizationId: input.organizationId, memberId: input.memberId })
+    const { userId, ...legacyInput } = input
+    const { organizationId, memberId } = legacyInput
+    const preference = await resolve({ organizationId, memberId, userId }, "desktop")
+    if (preference !== null) {
+      if (gatewayManagementUnavailable()) return null
+      const { model, choice, source, teamName } = preference
+      return {
+        providerID: choice.providerId,
+        modelID: model,
+        source,
+        ...(teamName === undefined ? {} : { teamName }),
+      }
+    }
+    return await read(legacyInput)
   } catch (error) {
     console.warn("[default-model] could not resolve a member's default model", error instanceof Error ? error.message : error)
     return null

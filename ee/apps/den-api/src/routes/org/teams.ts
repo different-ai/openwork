@@ -20,12 +20,17 @@ import { createDenTypeId, normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import type { Hono } from "hono"
 import { describeRoute } from "hono-openapi"
 import { z } from "zod"
+import { removeTeamPersonalAgentAudiences } from "../../personal-agents/share-cleanup.js"
 import { deleteTeamAgentPermissionPolicy } from "../../agent-permissions.js"
+import { deleteComputerTeamGrants } from "../../computer-team-grant-cleanup.js"
+import { deleteTeamOrgSecretsState } from "../../secrets/cleanup.js"
+import { deleteTeamManagedOpencodeConfig } from "../../managed-opencode-configs.js"
 import { deleteTeamDefaultModel } from "../../default-model.js"
 import { deleteTeamWorkbotSettings } from "../../workbot/team-settings.js"
 import { deleteTeamPrompts } from "../../prompts.js"
 import { deleteTeamAutoRouterAccess } from "../../auto-router.js"
 import { db } from "../../db.js"
+import { env } from "../../env.js"
 import { invalidateTeamInferenceOAuth } from "../../llm/inference-provider-lifecycle.js"
 import { isScimManagedTeam } from "../../scim-groups.js"
 import { withOrganizationTeamMutation, withOrganizationMembershipUsageMutation, type TeamMutationTransaction } from "../../organization-team-roles.js"
@@ -89,9 +94,10 @@ const teamResponseSchema = z.object({
     externalKey: z.string().nullable(),
     createdAt: z.string().datetime(),
     updatedAt: z.string().datetime(),
-      memberIds: z.array(denTypeIdSchema("member")),
-      managedByScim: z.boolean(),
-      grantsOrganizationAdmin: z.boolean(),
+    memberIds: z.array(denTypeIdSchema("member")),
+    memberCount: z.number().int().nonnegative(),
+    managedByScim: z.boolean(),
+    grantsOrganizationAdmin: z.boolean(),
   }),
 }).meta({ ref: "TeamResponse" })
 
@@ -122,14 +128,6 @@ async function ensureMembersBelongToOrganization(input: {
 
 type TeamGrantsFailure = PermissionDeniedResponse | (AgentErrorEnvelope & { error: "forbidden" })
 
-/**
- * Safety rule 9.3 (docs/permissions/overview.md) and the Admin-team rule
- * (role-assignment.ts decideAdminTeamChange), decided inside the team's write
- * transaction against the actor and permission sets read there under share
- * locks (team-grants.ts teamGrantDecisionInTransaction). The owner bypasses
- * both. SCIM writes team membership through scim-groups.ts, not these routes,
- * so identity-provider membership is exempt. Null means allowed.
- */
 async function teamGrantsDenial(tx: TeamMutationTransaction, payload: ResourceOrganizationContext, actor: MemberPermissions, input: {
   teamId: TeamId | null
   grantsOrganizationAdmin: boolean
@@ -158,11 +156,6 @@ function teamGrantsFailureHeaders(response: TeamGrantsFailure): Record<string, s
   return "requiredPermission" in response ? { "WWW-Authenticate": INSUFFICIENT_SCOPE_CHALLENGE } : {}
 }
 
-/**
- * The route checked these keys against the request's permissions (with the recent sign-in for
- * sensitive ones); re-check them against the actor resolved inside the write transaction
- * (resolveTeamActorInTransaction), so a revocation committed since is seen before the write.
- */
 function heldInTransaction(actor: MemberPermissions, keys: readonly PermissionKey[]): PermissionDeniedResponse | null {
   const missing = keys.find((key) => !actor.has(key))
   return missing ? permissionDeniedResponse(missing) : null
@@ -171,11 +164,6 @@ function heldInTransaction(actor: MemberPermissions, keys: readonly PermissionKe
 export type CreateTeamInput = z.infer<typeof createTeamSchema>
 export type UpdateTeamInput = z.infer<typeof updateTeamSchema>
 
-/**
- * Exported for config-blob imports (src/config-blobs/areas/members-teams.ts),
- * which call it with an in-process route context. `options.teamId` reuses a
- * known-free id for the new team (config blobs reuse source ids); routes omit it.
- */
 export async function createTeam(c: ResourceActionContext, payload: ResourceOrganizationContext, input: CreateTeamInput, externalKey?: string, options: { teamId?: TeamId } = {}) {
   return withOrganizationTeamMutation(payload.organization.id, async (tx) => {
   if (input.grantsOrganizationAdmin !== undefined) {
@@ -186,7 +174,6 @@ export async function createTeam(c: ResourceActionContext, payload: ResourceOrga
   const notHeld = heldInTransaction(actor, input.grantsOrganizationAdmin !== undefined ? ["teams.manage", "teams.manage_admin"] : ["teams.manage"])
   if (notHeld) return c.json(notHeld, 403, teamGrantsFailureHeaders(notHeld))
   if (input.grantsOrganizationAdmin === true) {
-    // A new team has no team permission set yet, so it grants only the Admin defaults.
     const denied = await teamGrantsDenial(tx, payload, actor, {
       teamId: null,
       grantsOrganizationAdmin: true,
@@ -254,6 +241,7 @@ export async function createTeam(c: ResourceActionContext, payload: ResourceOrga
       createdAt: now,
       updatedAt: now,
       memberIds,
+      memberCount: memberIds.length,
       managedByScim: false,
       grantsOrganizationAdmin: input.grantsOrganizationAdmin ?? false,
     },
@@ -279,8 +267,6 @@ export async function updateTeam(c: ResourceActionContext, payload: ResourceOrga
     return c.json({ error: "team_not_found" }, 404)
   }
 
-  // Locked first: creating a team permission set locks the team row before its set, link and
-  // history, so the grant check below (team-grants.ts lockTeamGrantInputs) cannot interleave with it.
   const teamRows = await tx
     .select()
     .from(TeamTable)
@@ -306,7 +292,6 @@ export async function updateTeam(c: ResourceActionContext, payload: ResourceOrga
   if (notHeld) return c.json(notHeld, 403, teamGrantsFailureHeaders(notHeld))
   const nextGrantsOrganizationAdmin = input.grantsOrganizationAdmin ?? team.grantsOrganizationAdmin
   if (team.grantsOrganizationAdmin && !nextGrantsOrganizationAdmin) {
-    // Turning an Admin team off takes admin status away from its members.
     const denial = decideAdminTeamChange({ actor, unmakesAdminTeam: true })
     if (denial) return c.json({ error: "forbidden" as const, ...requiresAdminError(denial.message) }, 403)
   }
@@ -342,7 +327,6 @@ export async function updateTeam(c: ResourceActionContext, payload: ResourceOrga
       .from(TeamMemberTable)
       .where(eq(TeamMemberTable.teamId, team.id)))
       .map((row) => row.id))
-    // Taking people out of an Admin team takes away their admin status.
     const nextMemberIds = new Set<MemberId | null>(memberIds)
     if (team.grantsOrganizationAdmin && [...currentMemberIds].some((memberId) => !nextMemberIds.has(memberId))) {
       const denial = decideAdminTeamChange({ actor, removesMembersFromAdminTeam: true })
@@ -375,14 +359,12 @@ export async function updateTeam(c: ResourceActionContext, payload: ResourceOrga
     .select({ id: TeamMemberTable.orgMembershipId })
     .from(TeamMemberTable)
     .where(eq(TeamMemberTable.teamId, team.id)))
-    .map((row) => row.id)
+    .flatMap((row) => row.id ? [row.id] : [])
 
     if (memberIds) await invalidateTeamInferenceOAuth(tx, team.id)
     await tx.update(TeamTable).set({ name: nextName, updatedAt, grantsOrganizationAdmin: input.grantsOrganizationAdmin }).where(eq(TeamTable.id, team.id))
 
     if (memberIds) {
-      // Only the memberships that change are written: people who stay keep their row
-      // (and its createdAt), so adding or removing one person touches one row.
       const stored = await tx
         .select({ id: TeamMemberTable.id, memberId: TeamMemberTable.orgMembershipId })
         .from(TeamMemberTable)
@@ -414,6 +396,7 @@ export async function updateTeam(c: ResourceActionContext, payload: ResourceOrga
       name: nextName,
       updatedAt,
       memberIds: responseMemberIds,
+      memberCount: responseMemberIds.length,
       managedByScim,
       grantsOrganizationAdmin: input.grantsOrganizationAdmin ?? team.grantsOrganizationAdmin,
     },
@@ -430,7 +413,6 @@ export async function deleteTeam(c: ResourceActionContext, payload: ResourceOrga
     return c.json({ error: "team_not_found" }, 404)
   }
 
-  // Locked before the actor's permission inputs, in the same order as updateTeam.
   const teamRows = await tx
     .select()
     .from(TeamTable)
@@ -453,7 +435,6 @@ export async function deleteTeam(c: ResourceActionContext, payload: ResourceOrga
   const notHeld = heldInTransaction(actor, team.grantsOrganizationAdmin ? ["teams.manage", "teams.manage_admin"] : ["teams.manage"])
   if (notHeld) return c.json(notHeld, 403, teamGrantsFailureHeaders(notHeld))
   if (team.grantsOrganizationAdmin) {
-    // Deleting an Admin team takes admin status away from its members.
     const denial = decideAdminTeamChange({ actor, deletesAdminTeam: true })
     if (denial) return c.json({ error: "forbidden" as const, ...requiresAdminError(denial.message) }, 403)
   }
@@ -473,6 +454,9 @@ export async function deleteTeam(c: ResourceActionContext, payload: ResourceOrga
 
     await tx.delete(DesktopPolicyMemberTable).where(eq(DesktopPolicyMemberTable.teamId, team.id))
     await deleteTeamAgentPermissionPolicy(tx, team.id)
+    if (env.features.deployment === "cloud") {
+      await removeTeamPersonalAgentAudiences(tx, payload.organization.id, team.id)
+    }
     await deleteTeamDefaultModel(tx, team.id)
     await deleteTeamWorkbotSettings(tx, team.id)
     await deleteTeamPrompts(tx, team.id)
@@ -480,8 +464,6 @@ export async function deleteTeam(c: ResourceActionContext, payload: ResourceOrga
     await tx.delete(AutomationShareTable).where(eq(AutomationShareTable.team_id, team.id))
     await tx.delete(ExternalMcpConnectionAccessGrantTable).where(eq(ExternalMcpConnectionAccessGrantTable.teamId, team.id))
     await tx.delete(LlmProviderAccessTable).where(eq(LlmProviderAccessTable.teamId, team.id))
-    // Usage-limit assignments have no removed_at; unassigning deletes them. This
-    // runs inside the usage entitlement mutation, which re-evaluates the team's members.
     await tx.delete(GatewayUsageAssignmentTable).where(and(
       eq(GatewayUsageAssignmentTable.organizationId, payload.organization.id),
       eq(GatewayUsageAssignmentTable.teamId, team.id),
@@ -511,6 +493,9 @@ export async function deleteTeam(c: ResourceActionContext, payload: ResourceOrga
       at: removedAt,
     })
 
+    await deleteComputerTeamGrants(tx, payload.organization.id, team.id)
+    await deleteTeamOrgSecretsState(tx, payload.organization.id, team.id)
+    await deleteTeamManagedOpencodeConfig(tx, payload.organization.id, team.id)
     await tx.delete(TeamMemberTable).where(eq(TeamMemberTable.teamId, team.id))
     await tx.delete(TeamTable).where(eq(TeamTable.id, team.id))
 
@@ -522,7 +507,7 @@ export function registerOrgTeamRoutes<T extends { Variables: OrgRouteVariables }
 
   app.get(
     "/v1/teams/by-key/:externalKey",
-    describeRoute({ tags: ["Teams"], summary: "Read teams by stable key", description: "Reads the team identified by the stable externalKey assigned through declarative provisioning.", responses: {
+    describeRoute({ "x-mcp": true, tags: ["Teams"], summary: "Read teams by stable key", description: "Reads the team identified by the stable externalKey assigned through declarative provisioning.", responses: {
       200: jsonResponse("Resource configuration.", teamResponseSchema),
       404: jsonResponse("Resource not found.", notFoundSchema),
     } }),
@@ -533,7 +518,8 @@ export function registerOrgTeamRoutes<T extends { Variables: OrgRouteVariables }
       const [row] = await db.select().from(TeamTable).where(and(eq(TeamTable.organizationId, payload.organization.id), eq(TeamTable.externalKey, c.req.valid("param").externalKey))).limit(1)
       if (!row) return c.json({ error: "team_not_found" }, 404)
       const memberRows = await db.select({ id: TeamMemberTable.orgMembershipId }).from(TeamMemberTable).where(eq(TeamMemberTable.teamId, row.id))
-      const value = { ...row, memberIds: memberRows.flatMap((member) => member.id ? [member.id] : []), managedByScim: await isScimManagedTeam({ organizationId: payload.organization.id, teamId: row.id }) }
+      const memberIds = memberRows.flatMap((member) => member.id ? [member.id] : [])
+      const value = { ...row, memberIds, memberCount: memberIds.length, managedByScim: await isScimManagedTeam({ organizationId: payload.organization.id, teamId: row.id }) }
       if (!value) return c.json({ error: "team_not_found" }, 404)
       return c.json({ team: value })
     },
@@ -541,7 +527,7 @@ export function registerOrgTeamRoutes<T extends { Variables: OrgRouteVariables }
 
   app.get(
     "/v1/teams/:teamId",
-    describeRoute({ tags: ["Teams"], summary: "Read teams by id", description: "Reads a single team by id.", responses: {
+    describeRoute({ "x-mcp": true, tags: ["Teams"], summary: "Read teams by id", description: "Reads a single team by id.", responses: {
       200: jsonResponse("Resource configuration.", teamResponseSchema),
       404: jsonResponse("Resource not found.", notFoundSchema),
     } }),
@@ -552,7 +538,8 @@ export function registerOrgTeamRoutes<T extends { Variables: OrgRouteVariables }
       const [row] = await db.select().from(TeamTable).where(and(eq(TeamTable.organizationId, payload.organization.id), eq(TeamTable.id, parseTeamId(c.req.valid("param").teamId)))).limit(1)
       if (!row) return c.json({ error: "team_not_found" }, 404)
       const memberRows = await db.select({ id: TeamMemberTable.orgMembershipId }).from(TeamMemberTable).where(eq(TeamMemberTable.teamId, row.id))
-      const value = { ...row, memberIds: memberRows.flatMap((member) => member.id ? [member.id] : []), managedByScim: await isScimManagedTeam({ organizationId: payload.organization.id, teamId: row.id }) }
+      const memberIds = memberRows.flatMap((member) => member.id ? [member.id] : [])
+      const value = { ...row, memberIds, memberCount: memberIds.length, managedByScim: await isScimManagedTeam({ organizationId: payload.organization.id, teamId: row.id }) }
       if (!value) return c.json({ error: "team_not_found" }, 404)
       return c.json({ team: value })
     },
@@ -561,6 +548,7 @@ export function registerOrgTeamRoutes<T extends { Variables: OrgRouteVariables }
   app.put(
     "/v1/teams/by-key/:externalKey",
     describeRoute({
+      "x-mcp": true,
       tags: ["Teams"],
       summary: "Apply teams by stable key",
       description: "Creates or replaces an organization-scoped resource. Names do not identify resources; existing unkeyed resources are never adopted automatically. Assignments are replaced. Omitted write-only secrets are preserved. Concurrent writes are last-write-wins; conditional headers are not supported on this route.",
@@ -576,7 +564,6 @@ export function registerOrgTeamRoutes<T extends { Variables: OrgRouteVariables }
       }
       const { externalKey } = c.req.valid("param")
       const input = c.req.valid("json")
-      // primary: create-or-update by key must see a team written moments ago (re-applied configuration).
       const [existing] = await db.$primary.select().from(TeamTable).where(and(
         eq(TeamTable.organizationId, payload.organization.id),
         eq(TeamTable.externalKey, externalKey),
@@ -586,8 +573,6 @@ export function registerOrgTeamRoutes<T extends { Variables: OrgRouteVariables }
         return await createTeam(c, payload, input, externalKey)
       } catch (error) {
         if (!isDuplicateEntry(error)) throw error
-        // A concurrent creator can win between lookup and insert. Retry against
-        // its identity instead of creating a second resource.
         const [winner] = await db.$primary.select().from(TeamTable).where(and(
         eq(TeamTable.organizationId, payload.organization.id),
         eq(TeamTable.externalKey, externalKey),
@@ -601,6 +586,7 @@ export function registerOrgTeamRoutes<T extends { Variables: OrgRouteVariables }
   app.delete(
     "/v1/teams/by-key/:externalKey",
     describeRoute({
+      "x-mcp": true,
       tags: ["Teams"],
       summary: "Delete teams by stable key",
       description: "Deletes the team identified by its stable externalKey. Idempotent: deleting a key that does not exist is reported as already removed.",
@@ -611,7 +597,6 @@ export function registerOrgTeamRoutes<T extends { Variables: OrgRouteVariables }
     async (c) => {
       const payload = c.get("organizationContext")
       const { externalKey } = c.req.valid("param")
-      // primary: deleting a team created moments ago must not report it as already removed.
       const [existing] = await db.$primary.select().from(TeamTable).where(and(
         eq(TeamTable.organizationId, payload.organization.id),
         eq(TeamTable.externalKey, externalKey),
@@ -625,6 +610,7 @@ export function registerOrgTeamRoutes<T extends { Variables: OrgRouteVariables }
   app.post(
     "/v1/teams",
     describeRoute({
+      "x-mcp": true,
       tags: ["Teams"],
       summary: "Create team",
       description: "Creates a team inside an organization and can optionally attach existing organization members to it.",
@@ -644,6 +630,7 @@ export function registerOrgTeamRoutes<T extends { Variables: OrgRouteVariables }
   app.patch(
     "/v1/teams/:teamId",
     describeRoute({
+      "x-mcp": true,
       tags: ["Teams"],
       summary: "Update team",
       description: "Updates a team's name and-or membership list within an organization.",
@@ -664,6 +651,7 @@ export function registerOrgTeamRoutes<T extends { Variables: OrgRouteVariables }
   app.delete(
     "/v1/teams/:teamId",
     describeRoute({
+      "x-mcp": true,
       tags: ["Teams"],
       summary: "Delete team",
       description: "Deletes a team and removes its related team-membership records.",

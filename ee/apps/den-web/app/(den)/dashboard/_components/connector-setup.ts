@@ -10,7 +10,7 @@ import { type ConnectorSignInMethod, connectorSignInMethod, oauthClientSecretReq
 import { libraryQueryKeys } from "./library-data";
 import { credentialModeForAuth, personalApiKeyStatus, usesMemberApiKey } from "./member-api-key";
 import { pollMcpAuthorization } from "./mcp-account-authorization-state";
-import { openMcpAuthorizationTab, safeMcpAuthorizationUrl, showMcpAuthorizationFailure } from "./mcp-authorization-url";
+import { navigateMcpAuthorization, openMcpAuthorizationTab, showMcpAuthorizationFailure, watchMcpAuthorization } from "./mcp-authorization-url";
 import {
   apiKeyAuthSchemeInput,
   DEFAULT_API_KEY_AUTH_SCHEME,
@@ -36,25 +36,21 @@ export type ConnectorTarget = {
   name: string;
   url: string;
   description: string;
-  /** The catalog preset's own sign-in requirement, when the target came from the catalog. */
   preset?: Pick<ExternalMcpPreset, "authType" | "requiresOAuthClient" | "defaultOAuthClientId">
     & Partial<Pick<ExternalMcpPreset, "presetId" | "defaultOAuthScopes" | "optionalOAuthScopes" | "oauthCallbackUrl">>
     | null;
-  /** Scopes the admin explicitly chose (guided Slack setup); they win over the preset's and the server's lists. */
   requestedScopes?: readonly string[];
 };
 
 const POLL_INTERVAL_MS = 1500;
 const POLL_TIMEOUT_MS = 90_000;
 
-/** "send_message" reads as "Send message". */
 export function toolTitle(tool: Pick<ExternalMcpTool, "name" | "title" | "annotations">): string {
   const raw = tool.title ?? tool.annotations?.title ?? tool.name.replace(/[_-]+/g, " ");
   const words = raw.trim();
   return words ? `${words.charAt(0).toUpperCase()}${words.slice(1)}` : tool.name;
 }
 
-/** One sentence from a tool description, without markdown or trailing detail. */
 export function toolSummary(tool: Pick<ExternalMcpTool, "description">): string {
   const text = (tool.description ?? "").replace(/[`*_#>]/g, "").replace(/\s+/g, " ").trim();
   if (!text) return "";
@@ -76,30 +72,19 @@ type SignInState =
 
 export type ConnectorSetupMode = "admin" | "member";
 
-/** The fields step two needs from an admin before anyone can sign in. */
 export type OAuthAppInput = { clientId: string; clientSecret: string; manualOAuthEndpoints?: { authorizationEndpoint: string; tokenEndpoint: string } };
 
 function errorMessage(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message : fallback;
 }
 
-/**
- * Runs the four setup checks for one connector: OpenWork finds the server,
- * learns how people sign in, signs the viewer in, and reads what the AI can do.
- * The connection is created for the viewer only: at sign-in, when an admin
- * saves the key or OAuth app step two asks for, or right away when there is
- * nothing to sign in to.
- */
 export function useConnectorSetup({ target, initialConnectionId, onConnectionCreated, mode = "member", route = null, routeRequired = false, liveDiscovery = false }: {
   target: ConnectorTarget | null;
   initialConnectionId: string | null;
   onConnectionCreated?: (connectionId: string) => void;
   mode?: ConnectorSetupMode;
-  /** The sign-in route the admin chose for a custom connector; it overrides detection. */
   route?: ConnectorRoute | null;
-  /** A custom connector waits for its route before any check creates a connection. */
   routeRequired?: boolean;
-  /** Stream real phase results for the opt-in custom connector checklist. */
   liveDiscovery?: boolean;
 }) {
   const queryClient = useQueryClient();
@@ -124,7 +109,7 @@ export function useConnectorSetup({ target, initialConnectionId, onConnectionCre
   const [skipped, setSkipped] = useState(false);
   const [skipping, setSkipping] = useState(false);
   const [skipError, setSkipError] = useState<string | null>(null);
-  const pollTimer = useRef<ReturnType<typeof setInterval> | null>(null);
+  const pollTimer = useRef<(() => void) | null>(null);
   const autoCreated = useRef(false);
   const authorizationAttempt = useRef(0);
   const setupSuspended = useRef(false);
@@ -133,7 +118,6 @@ export function useConnectorSetup({ target, initialConnectionId, onConnectionCre
   const [hasSubmittedConfiguration, setHasSubmittedConfiguration] = useState(false);
 
   const connection: ExternalMcpConnection | null = usable.data?.find((entry) => entry.id === connectionId) ?? null;
-  // A chosen route answers what detection could not, so only an unreachable server fails the first check.
   const findDone = !discoveryPending && discovery !== null && discovery.status !== "unreachable" && (discovery.status !== "unsupported" || route !== null);
   const awaitingRoute = routeRequired && route === null;
   const method: ConnectorSignInMethod | null = !findDone || !discovery || awaitingRoute
@@ -153,8 +137,6 @@ export function useConnectorSetup({ target, initialConnectionId, onConnectionCre
     const controller = new AbortController();
     let current = true;
     const identity = `${orgId}\n${discoveryUrl}`;
-    // Retrying the same server keeps its detected selection and own-app fields mounted.
-    // Different servers/organizations must never inherit the previous discovery.
     if (discoveryIdentity.current !== identity) setDiscovery(null);
     discoveryIdentity.current = identity;
     setDiscoveryPending(true);
@@ -180,7 +162,7 @@ export function useConnectorSetup({ target, initialConnectionId, onConnectionCre
   }, [discoverRequirements, discoveryUrl, orgId, requestHeaders, liveDiscovery, discoveryAttempt]);
 
   const stopPolling = useCallback(() => {
-    if (pollTimer.current) clearInterval(pollTimer.current);
+    if (pollTimer.current) pollTimer.current();
     pollTimer.current = null;
   }, []);
   useEffect(() => () => {
@@ -240,7 +222,6 @@ export function useConnectorSetup({ target, initialConnectionId, onConnectionCre
     });
   }, [method, connectionId, createForMe]);
 
-  /** Step two for a server that takes a key: the admin's key is shared by everyone who gets it. */
   const saveApiKey = useCallback(async (apiKey: string, apiKeyAuthScheme: ExternalMcpApiKeyAuthScheme) => {
     const key = apiKey.trim();
     if (!key) {
@@ -258,7 +239,6 @@ export function useConnectorSetup({ target, initialConnectionId, onConnectionCre
     }
   }, [createForMe]);
 
-  /** Creates one organization connection; every granted member supplies their own key later. */
   const savePerMemberApiKeys = useCallback(async (apiKeyAuthScheme: ExternalMcpApiKeyAuthScheme) => {
     setSaving(true);
     setSaveError(null);
@@ -271,11 +251,6 @@ export function useConnectorSetup({ target, initialConnectionId, onConnectionCre
     }
   }, [createForMe]);
 
-  /**
-   * Step two for a server that only accepts a pre-registered OAuth app; sign-in follows.
-   * Also the way out when automatic sign-in setup fails: the OAuth app is
-   * added to the connection that sign-in already created.
-   */
   const saveOAuthApp = useCallback(async (input: OAuthAppInput) => {
     const clientId = input.clientId.trim();
     const clientSecret = input.clientSecret.trim();
@@ -291,7 +266,6 @@ export function useConnectorSetup({ target, initialConnectionId, onConnectionCre
     setSaveError(null);
     const oauthClient = { clientId, ...(clientSecret ? { clientSecret } : {}) };
     try {
-      // A failed sign-in attempt updates the connection, so read its latest version first.
       const latest = connection ? (await usable.refetch()).data?.find((entry) => entry.id === connection.id) ?? connection : null;
       if (latest && latest.authType === "oauth" && latest.updatedAt) {
         await updateConnection.mutateAsync({
@@ -341,23 +315,21 @@ export function useConnectorSetup({ target, initialConnectionId, onConnectionCre
         ...(reviewed ? { requestHeaders: reviewed.route.requestHeaders, requestedScopes: reviewed.route.requestedScopes } : {}),
         ...(app ? { oauthClient: { clientId: app.clientId.trim(), ...(app.clientSecret.trim() ? { clientSecret: app.clientSecret.trim() } : {}) }, ...(app.manualOAuthEndpoints ? { manualOAuthEndpoints: app.manualOAuthEndpoints } : {}) } : {}),
       }, active);
-      if (!active()) { tab.close(); return; }
+      if (!active()) { tab?.close(); return; }
       const result = await startOAuth.mutateAsync(id);
-      if (!active()) { tab.close(); return; }
+      if (!active()) { tab?.close(); return; }
       if (result.status === "connected") {
-        tab.close();
+        tab?.close();
         await usable.refetch();
         return;
       }
       if (!result.authorizeUrl) throw new Error(`${target.name} did not send a sign-in page.`);
-      tab.location.href = safeMcpAuthorizationUrl(result.authorizeUrl);
+      navigateMcpAuthorization(tab, result.authorizeUrl);
       const openedTab = tab;
       const pollId = id;
       const startedAt = Date.now();
-      let fetching = false;
-      pollTimer.current = setInterval(async () => {
-        if (!active() || fetching) return;
-        fetching = true;
+      pollTimer.current = watchMcpAuthorization(async () => {
+        if (!active()) return;
         const outcome = await pollMcpAuthorization({
           authorizationWindow: openedTab,
           readConnected: async () => {
@@ -367,7 +339,6 @@ export function useConnectorSetup({ target, initialConnectionId, onConnectionCre
           startedAt,
           timeoutMs: POLL_TIMEOUT_MS,
         });
-        fetching = false;
         if (!active() || outcome === "pending") return;
         stopPolling();
         if (outcome === "connected") {
@@ -390,7 +361,6 @@ export function useConnectorSetup({ target, initialConnectionId, onConnectionCre
     }
   }, [connectionId, createForMe, queryClient, startOAuth, stopPolling, target, usable]);
 
-  /** Edit an unpublished setup without leaving an orphan connection or silently losing its draft. */
   const restartSetup = useCallback(async (): Promise<boolean> => {
     setupSuspended.current = true;
     submittedConfiguration.current = null;
@@ -418,7 +388,6 @@ export function useConnectorSetup({ target, initialConnectionId, onConnectionCre
     } finally { setSaving(false); }
   }, [connectionId, createdHere, deleteConnection, queryClient, stopPolling]);
 
-  /** Cancel removes a connection this flow created and never finished. */
   const discard = useCallback(async () => {
     setupSuspended.current = true;
     submittedConfiguration.current = null;
@@ -432,11 +401,6 @@ export function useConnectorSetup({ target, initialConnectionId, onConnectionCre
     }
   }, [connectionId, createdHere, deleteConnection, queryClient, stopPolling]);
 
-  /**
-   * Add it without every check passing, e.g. when the provider refuses
-   * automatic sign-in setup. Creates the connection if no step has yet, so the
-   * admin can finish its settings on the connector's page later.
-   */
   const skipChecks = useCallback(async () => {
     stopPolling();
     setSkipping(true);
@@ -548,7 +512,6 @@ export function useConnectorSetup({ target, initialConnectionId, onConnectionCre
     tools: toolList,
     retryTools: tools.refetch,
     method,
-    /** Step two is waiting on a key or OAuth app from this viewer. */
     needsInput: needsAdminInput && mode === "admin" && !connection,
     discovery,
     discoveryChecks,
@@ -557,9 +520,7 @@ export function useConnectorSetup({ target, initialConnectionId, onConnectionCre
       if (headers) setProbeHeaders(headers);
       setDiscoveryAttempt((attempt) => attempt + 1);
     },
-    /** The first check is still waiting on the server. */
     discovering: discoveryPending,
-    /** OpenWork could not reach the server at all. */
     unreachable: discoveryError !== null || discovery?.status === "unreachable",
     secretRequired: oauthClientSecretRequired(discovery),
     saving,
@@ -571,14 +532,12 @@ export function useConnectorSetup({ target, initialConnectionId, onConnectionCre
     signedIn,
     signingIn: signIn.kind === "waiting",
     signInError: signIn.kind === "failed" ? signIn.message : null,
-    /** Sign-in failed for a server people sign in to; an admin can try their own OAuth app instead. */
     signInFailed: signIn.kind === "failed" && (method === "sign_in" || connection?.authType === "oauth"),
     startSignIn,
     restartSetup,
     canEditSetup: !connectionId || createdHere,
     connectionProblem: signIn.kind === "failed" ? signIn.message : saveError,
     discard,
-    /** A check failed, so an admin may add the connector anyway and finish it from its page. */
     canSkip: mode === "admin" && anyFailed && !skipped,
     skipped,
     skipping,
@@ -587,7 +546,6 @@ export function useConnectorSetup({ target, initialConnectionId, onConnectionCre
   };
 }
 
-/** Signs the viewer in to a connector someone gave them, from a list row or its page. */
 export function useMemberSignIn() {
   const queryClient = useQueryClient();
   const startOAuth = useStartMcpConnectionOAuth();
@@ -595,9 +553,9 @@ export function useMemberSignIn() {
   const [pendingId, setPendingId] = useState<string | null>(null);
   const [failure, setFailure] = useState<{ id: string; message: string } | null>(null);
   const [apiKeyTarget, setApiKeyTarget] = useState<{ id: string; name: string } | null>(null);
-  const timer = useRef<ReturnType<typeof setInterval> | null>(null);
+  const timer = useRef<(() => void) | null>(null);
   useEffect(() => () => {
-    if (timer.current) clearInterval(timer.current);
+    if (timer.current) timer.current();
   }, []);
 
   const refresh = () => Promise.all([
@@ -615,13 +573,13 @@ export function useMemberSignIn() {
     const authType = item.authType ?? connection?.authType;
     const credentialMode = item.credentialMode ?? connection?.credentialMode;
     if (authType === "apikey" && credentialMode === "per_member") {
-      if (timer.current) clearInterval(timer.current);
+      if (timer.current) timer.current();
       setPendingId(null);
       setFailure(null);
       setApiKeyTarget({ id: item.id, name: item.name });
       return;
     }
-    if (timer.current) clearInterval(timer.current);
+    if (timer.current) timer.current();
     setPendingId(item.id);
     setFailure(null);
     let tab: Window | null = null;
@@ -629,21 +587,32 @@ export function useMemberSignIn() {
       tab = openMcpAuthorizationTab({ connectionId: item.id, connectionName: item.name });
       const result = await startOAuth.mutateAsync(item.id);
       if (result.status === "connected" || !result.authorizeUrl) {
-        tab.close();
+        tab?.close();
         setPendingId(null);
         await refresh();
         return;
       }
-      tab.location.href = safeMcpAuthorizationUrl(result.authorizeUrl);
+      navigateMcpAuthorization(tab, result.authorizeUrl);
       const openedTab = tab;
       const startedAt = Date.now();
-      timer.current = setInterval(() => {
-        void refresh();
-        if (openedTab.closed || Date.now() - startedAt > 90_000) {
-          if (timer.current) clearInterval(timer.current);
-          setPendingId(null);
-        }
-      }, 1500);
+      const stop = watchMcpAuthorization(async () => {
+        const outcome = await pollMcpAuthorization({
+          authorizationWindow: openedTab,
+          readConnected: async () => {
+            const status = (await usable.refetch()).data?.find(entry => entry.id === item.id);
+            return Boolean(status && connectorAccountReady(status));
+          },
+          startedAt,
+          timeoutMs: POLL_TIMEOUT_MS,
+        });
+        if (outcome === "pending" || timer.current !== stop) return;
+        stop();
+        timer.current = null;
+        setPendingId(null);
+        if (outcome === "connected") await refresh();
+        else setFailure({ id: item.id, message: "Sign-in did not finish. Try again." });
+      }, POLL_INTERVAL_MS);
+      timer.current = stop;
     } catch (error) {
       const message = errorMessage(error, "Sign-in did not start.");
       showMcpAuthorizationFailure(tab, {

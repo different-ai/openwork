@@ -25,6 +25,7 @@ export function registerOrgSandboxJoinRoutes<T extends { Variables: OrgRouteVari
   app.get(
     "/v1/sandbox-join/preview",
     describeRoute({
+      "x-mcp": false,
       tags: ["Sandbox organizations"],
       security: [],
       summary: "Preview a sandbox join link",
@@ -44,7 +45,6 @@ export function registerOrgSandboxJoinRoutes<T extends { Variables: OrgRouteVari
       if (retryAfter !== null) return c.json({ error: "rate_limited", message: "Too many attempts. Try again in a few minutes." }, 429)
       const preview = await previewSandboxJoin(c.req.valid("query").token)
       if (!preview) return c.json(notFound, 404)
-      // The token proves the organization; the read is attributed there with an unknown actor. The token is never recorded.
       await attributeAuditRequest(c, { organizationId: preview.organizationId, actor: { type: "unknown", id: null }, principalKey: "unknown:sandbox_join_token" })
       c.header("Cache-Control", "no-store")
       return c.json({ organizationName: preview.organizationName, state: preview.state, joinRole: preview.joinRole, expiresAt: preview.expiresAt, connectors: preview.connectors })
@@ -54,6 +54,7 @@ export function registerOrgSandboxJoinRoutes<T extends { Variables: OrgRouteVari
   app.post(
     "/v1/sandbox-join",
     describeRoute({
+      "x-mcp": false,
       tags: ["Sandbox organizations"],
       security: [{ bearerAuth: [] }],
       summary: "Join a sandbox organization",

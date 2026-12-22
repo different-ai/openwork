@@ -1,26 +1,26 @@
-/** RFC 8628 desktop adapter. Private codes/tokens stay in the app-owned flow and transport. */
+import { DenActivationError } from "./enterprise-activation";
+
+const NETWORK_TIMEOUT_MS = 10_000;
 export const DESKTOP_DEVICE_CLIENT_ID = "openwork-desktop-device";
 export const DEVICE_LOGIN_UNSUPPORTED = "This OpenWork server doesn't support device sign-in yet. Use the sign-in link instead.";
 const FAILED = "Device sign-in failed. Try again or use the sign-in link.";
 const MAX_LIFETIME_MS = 15 * 60_000;
 const SERVER_DEVICE_UNAVAILABLE = "Device sign-in is not available on this server. Use the sign-in link instead.";
 
-/** Only anonymous discovery exhaustion may cross the public boundary with this reason. */
 export class DeviceLoginDiscoveryUnavailable extends Error {
   constructor(readonly host: string) { super("Device sign-in discovery is unavailable."); }
 }
 
-/** Status and host only: never carry a server response body into control output. */
 export class DeviceLoginRequestRefused extends Error {
   constructor(readonly host: string, readonly httpStatus: number) { super("Device sign-in request was refused."); }
 }
 
-type Destination = { baseUrl: string; apiBaseUrl: string };
+type Destination = { baseUrl: string; apiBaseUrl: string; approvalToken?: string };
 type Attempt = { activate(): boolean; isCurrent(): boolean; cancel(): void };
 export type DeviceLoginStatus = {
   state: "pending" | "approved" | "denied" | "expired" | "unsupported" | "failed" | "signed_in";
   message?: string;
-  reason?: "den_unreachable" | "den_refused" | "already_signed_in";
+  reason?: "den_unreachable" | "den_refused" | "already_signed_in" | "activation_recovery";
   host?: string;
   httpStatus?: number;
   email?: string;
@@ -30,7 +30,8 @@ export type DeviceLoginStartOptions = { baseUrl?: string; apiBaseUrl?: string; f
 type Dependencies = {
   isSignedIn(): boolean;
   beginEnrollment(): Attempt;
-  prepare(options: DeviceLoginStartOptions, signal: AbortSignal): Promise<Destination | null>;
+  prepare(options: DeviceLoginStartOptions, signal: AbortSignal): Promise<Destination>;
+  discover(destination: Destination, signal: AbortSignal): Promise<boolean>;
   enroll(input: { token: string; destination: Destination; attempt: Attempt; signal: AbortSignal }): Promise<{ email: string; org: { id: string; name: string } }>;
   fetcher?: typeof fetch;
   now?: () => number;
@@ -42,6 +43,7 @@ function record(value: unknown): value is Record<string, unknown> {
 }
 
 function publicRequestFailure(error: unknown): DeviceLoginStatus | undefined {
+  if (error instanceof DenActivationError) return { state: "failed", reason: "activation_recovery", message: error.message };
   if (error instanceof DeviceLoginDiscoveryUnavailable) return { state: "failed", reason: "den_unreachable", host: error.host };
   if (error instanceof DeviceLoginRequestRefused) return { state: "failed", reason: "den_refused", host: error.host, httpStatus: error.httpStatus };
   return undefined;
@@ -62,8 +64,6 @@ export function deviceRetryAfterMs(value: string | null, now: number): number {
   if (!value) return 0;
   const trimmed = value.trim();
   if (/^\d+$/.test(trimmed)) {
-    // Even an overflowing delta-seconds value means wait past this flow's
-    // deadline, not retry immediately.
     return Math.min(MAX_LIFETIME_MS, Number(trimmed) * 1000);
   }
   if (!/^(?:[A-Za-z]{3}, |[A-Za-z]+, \d{2}-|[A-Za-z]{3} [A-Za-z]{3} )/.test(trimmed)) return 0;
@@ -80,14 +80,25 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
-/** No error body, request URL, device code, or credential is ever returned to control callers. */
+async function withinStartupBudget<T>(signal: AbortSignal, run: () => Promise<T>): Promise<T> {
+  signal.throwIfAborted();
+  let abort: () => void = () => {};
+  const aborted = new Promise<never>((_, reject) => {
+    abort = () => reject(signal.reason);
+    signal.addEventListener("abort", abort, { once: true });
+  });
+  try {
+    return await Promise.race([run(), aborted]);
+  } finally {
+    signal.removeEventListener("abort", abort);
+  }
+}
+
 export function createDesktopDeviceLogin(deps: Dependencies) {
   const now = deps.now ?? Date.now;
   const wait = deps.sleep ?? sleep;
   let status: DeviceLoginStatus = { state: "failed", message: "No device sign-in is pending." };
   let current: { attempt: Attempt; controller: AbortController } | null = null;
-  // Public caller correlation only, never sent to Den or used as auth authority.
-  // Retain terminal ownership so an older command cannot inspect a later result.
   let ownerRequestId: string | undefined;
   let admittedAt: number | null = null;
   const superseded = (): DeviceLoginStatus => ({ state: "failed", message: "Device sign-in was superseded by a newer sign-in." });
@@ -122,27 +133,34 @@ export function createDesktopDeviceLogin(deps: Dependencies) {
       flow.controller.abort();
       flow.attempt.cancel();
     };
-    const startDeadline = now() + 10_000;
-    async function request(destination: Destination, path: string, body: unknown, deadline: number) {
+    async function request(destination: Destination, path: string, body: unknown, signal: AbortSignal) {
+      signal.throwIfAborted();
       const response = await (deps.fetcher ?? fetch)(`${destination.apiBaseUrl.replace(/\/+$/, "")}${path}`, {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body), credentials: "omit", redirect: "error",
-        signal: AbortSignal.any([flow.controller.signal, AbortSignal.timeout(Math.max(1, Math.ceil(Math.min(10_000, deadline - now()))))]),
+        signal,
       });
       const payload: unknown = await response.json().catch(() => null);
+      signal.throwIfAborted();
       return { response, payload };
     }
     try {
-      const prepared = await deps.prepare(options, AbortSignal.any([flow.controller.signal, AbortSignal.timeout(10_000)]));
+      const prepareSignal = AbortSignal.any([flow.controller.signal, AbortSignal.timeout(NETWORK_TIMEOUT_MS)]);
+      const destination = await withinStartupBudget(prepareSignal, () => deps.prepare(options, prepareSignal));
       if (!live()) throw new Error("superseded");
-      if (!prepared) {
+      prepareSignal.throwIfAborted();
+      const startupSignal = AbortSignal.any([flow.controller.signal, AbortSignal.timeout(NETWORK_TIMEOUT_MS)]);
+      const supported = await withinStartupBudget(startupSignal, () => deps.discover(destination, startupSignal));
+      if (!live()) throw new Error("superseded");
+      startupSignal.throwIfAborted();
+      if (!supported) {
         finish("unsupported", DEVICE_LOGIN_UNSUPPORTED);
         return { state: "unsupported", message: DEVICE_LOGIN_UNSUPPORTED };
       }
       admittedAt = now();
       if (!flow.attempt.activate()) throw new Error("superseded");
-      const destination = prepared;
-      const started = await request(destination, "/api/auth/device/code", { client_id: DESKTOP_DEVICE_CLIENT_ID }, startDeadline);
+      const started = await withinStartupBudget(startupSignal, () =>
+        request(destination, "/api/auth/device/code", { client_id: DESKTOP_DEVICE_CLIENT_ID }, startupSignal));
       if (!live()) throw new Error("superseded");
       const body = started.payload;
       if (started.response.status === 404 || (record(body) && body.error === "invalid_client") || deviceUnavailable(body)) {
@@ -151,7 +169,6 @@ export function createDesktopDeviceLogin(deps: Dependencies) {
       }
       rejectUnexpectedClientResponse(started.response, destination);
       if (!started.response.ok || !record(body) || typeof body.device_code !== "string" || !body.device_code || typeof body.user_code !== "string" || !body.user_code) throw new Error("invalid response");
-      // Only the public user code may appear in the approval URL. Never echo arbitrary server URLs.
       const verificationUri = `${destination.baseUrl.replace(/\/+$/, "")}/device`;
       const publicAuthorization = {
         userCode: body.user_code,
@@ -173,10 +190,9 @@ export function createDesktopDeviceLogin(deps: Dependencies) {
             try {
               polled = await request(destination, "/api/auth/device/token", {
                 grant_type: "urn:ietf:params:oauth:grant-type:device_code", device_code: deviceCode, client_id: DESKTOP_DEVICE_CLIENT_ID,
-              }, deadline);
+              }, AbortSignal.any([flow.controller.signal, AbortSignal.timeout(Math.max(1, Math.ceil(Math.min(NETWORK_TIMEOUT_MS, deadline - now()))))]));
             } catch {
               if (!live()) break;
-              // RFC 8628: reduce request frequency after connection timeouts.
               intervalMs = Math.min(MAX_LIFETIME_MS, intervalMs * 2);
               delayMs = intervalMs;
               continue;
@@ -192,7 +208,6 @@ export function createDesktopDeviceLogin(deps: Dependencies) {
               status = { state: "approved" };
               const identity = await deps.enroll({ token: payload.access_token, destination, attempt: flow.attempt, signal: AbortSignal.any([flow.controller.signal, AbortSignal.timeout(Math.max(1, Math.ceil(deadline - now())))]) });
               if (!live()) break;
-              // Enrollment already committed synchronously; do not undo it on a subsequent cancel.
               status = { state: "signed_in", email: identity.email, org: identity.org };
               current = null;
               flow.controller.abort();
@@ -235,7 +250,6 @@ export function createDesktopDeviceLogin(deps: Dependencies) {
 
   return {
     start,
-    // Local observation freshness only, not part of the public control projection.
     admittedAt: () => admittedAt,
     status: (requestId?: string): DeviceLoginStatus => {
       if (!isOwner(requestId)) return superseded();

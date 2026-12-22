@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 import {
   connectionBlockerFromToolCalls,
   connectionBlockerMessage,
@@ -25,19 +25,17 @@ import { cloudHostingAvailable } from "../capability-sources/cloud-hosting.js"
 import { CLOUD_INSTANCE_BACKEND } from "../workers/cloud-constants.js"
 import { cloudRuntimeAvailable } from "../workers/cloud-runtime.js"
 import { wakeCloudWorker } from "../workers/cloud-lifecycle.js"
-import { fetchPreviewNoRedirect, previewFetch, type FetchLike } from "../workers/preview-fetch.js"
+import { createPreviewFetch, fetchPreviewNoRedirect, previewFetch, type FetchLike } from "../workers/preview-fetch.js"
 import { resolveAutomationModelAccess } from "./authority.js"
+import { automationRunScope } from "../mcp/workbot-turn-limits.js"
+import { DEN_MCP_HEADLESS_RUN_TOKEN_MAX_TTL_MS } from "../mcp/headless-run-token.js"
+import type { mintHeadlessRunMcpToken, revokeHeadlessRunMcpToken } from "../mcp/headless-run-token-mint.js"
 
 const WORKER_READY_TIMEOUT_MS = 120_000
 const WORKER_READY_POLL_MS = 1_000
 const WORKER_REQUEST_TIMEOUT_MS = 15_000
 const ABORT_SETTLE_TIMEOUT_MS = 15_000
 const RESULT_SUMMARY_LIMIT = 20_000
-// A woken sandbox answers /health as soon as openwork-server binds, before its
-// managed OpenCode engine has spawned. Until then the Cloud MCP health probe
-// reports opencode_unconfigured. Cloud Chat rides this window out because a
-// person takes seconds to type; an Automation sends its first request at once,
-// so it needs an explicit bounded wait instead of a terminal failure.
 const ENGINE_WARMUP_TIMEOUT_MS = 60_000
 const ENGINE_WARMUP_POLL_MS = 2_000
 const ENGINE_WARMUP_FAILURE_CODE = "opencode_unconfigured"
@@ -48,9 +46,10 @@ type OwnerScope = { organizationId: string; ownerMemberId: string }
 type AgentAction = Extract<AutomationAction, { kind: "agent" }>
 type CloudAgentRuntimeUnavailableReason = "missing" | "failed" | "waking" | "unreachable"
 type CloudAgentRuntimeResult =
-  | { ok: true; workerId: string; access: CloudWorkerAccess; baseUrl: string; workspaceId: string }
+  | { ok: true; workerId: string; userId: string; access: CloudWorkerAccess; baseUrl: string; workspaceId: string }
   | { ok: false; reason: CloudAgentRuntimeUnavailableReason; message: string }
 type CloudAgentReceipt = {
+  engineLease?: string
   workerId: string
   workspaceId: string
   nativeThreadId: string
@@ -80,7 +79,6 @@ export type CloudAgentExecution =
       needsAttention?: boolean
       events?: CloudAgentEvent[]
       usage?: AutomationUsage
-      /** What the agent wrote, when it finished but could not do the work. */
       resultSummary?: string
     }
 
@@ -92,8 +90,11 @@ export type CloudAgentExecutorInput = OwnerScope & {
   previousReceipt: Record<string, unknown> | null
   signal: AbortSignal
   onAdmitted: (receipt: Record<string, unknown>) => Promise<void>
-  /** Workspace pinned on the revision; null falls back to the worker's active workspace. */
   workspaceId?: string | null
+  timeZone?: string
+  mcpScopes?: readonly string[]
+  forAgent?: boolean
+  onModelResolved?: (model: AgentAction["model"]) => Promise<void>
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -104,7 +105,9 @@ function parseReceipt(value: unknown): CloudAgentReceipt | null {
   if (!isRecord(value)) return null
   if (typeof value.workerId !== "string" || typeof value.workspaceId !== "string"
     || typeof value.nativeThreadId !== "string" || typeof value.messageId !== "string") return null
+  if (value.engineLease !== undefined && (typeof value.engineLease !== "string" || !value.engineLease)) return null
   return {
+    ...(value.engineLease ? { engineLease: value.engineLease } : {}),
     workerId: value.workerId,
     workspaceId: value.workspaceId,
     nativeThreadId: value.nativeThreadId,
@@ -152,7 +155,7 @@ function abortable<T>(operation: Promise<T>, signal: AbortSignal): Promise<T> {
 async function ownerCloudUserId(scope: OwnerScope) {
   const organizationId = normalizeDenTypeId("organization", scope.organizationId)
   const ownerMemberId = normalizeDenTypeId("member", scope.ownerMemberId)
-  const members = await db.select({ userId: MemberTable.userId }).from(MemberTable).where(and(
+  const members = await db.$primary.select({ userId: MemberTable.userId }).from(MemberTable).where(and(
     eq(MemberTable.id, ownerMemberId),
     eq(MemberTable.organizationId, organizationId),
     isNull(MemberTable.removedAt),
@@ -279,7 +282,7 @@ export async function resolveCloudAgentReadyWorker(
     }
     if (access.status === "ready") {
       const workspace = await deps.resolveWorkspace(access, signal)
-      if (workspace) return { ok: true, workerId: access.workerId, access, ...workspace }
+      if (workspace) return { ok: true, userId, workerId: access.workerId, access, ...workspace }
       pending = { ok: false, reason: "unreachable", message: "The OpenWork Cloud runtime session API is unreachable for this Automation run." }
     } else {
       pending = { ok: false, reason: "waking", message: "OpenWork Cloud is still starting for this Automation run." }
@@ -325,14 +328,79 @@ export type CloudConnectDeps = {
 }
 
 type CloudConnectResult =
-  | { ok: true }
-  | { ok: false; code: "connect_access_unavailable" | "model_access_lost" | "provider_unavailable" | "execution_failed"; message: string }
+  | { ok: true; engine?: { lease: string; release: () => Promise<void> } }
+  | { ok: false; code: "connect_access_unavailable" | "model_access_lost" | "provider_unavailable" | "execution_failed"; message: string; retryable?: boolean }
 
-/**
- * Den leaves a per-member provider off the owner's worker while the owner has
- * no active key for it, so its model cannot run there. Say that, instead of
- * letting the health probe report it as an OpenWork Connect problem.
- */
+const ENGINE_HEADER = "x-openwork-automation-engine"
+const engineFetch = createPreviewFetch({ connectTimeoutMs: 3_000, headersTimeoutMs: 60_000 })
+type RunAccess = Pick<CloudAgentExecutorInput, "automationRunId" | "maximumRuntimeMs" | "mcpScopes"> & {
+  userId: string
+  previous?: string
+}
+type CredentialSource = {
+  mint: typeof mintHeadlessRunMcpToken
+  revoke: typeof revokeHeadlessRunMcpToken
+  url: string
+}
+
+async function runCredentials(): Promise<CredentialSource> {
+  const { mintHeadlessRunMcpToken, revokeHeadlessRunMcpToken } = await import("../mcp/headless-run-token-mint.js")
+  const { DEN_MCP_OAUTH_RESOURCE } = await import("../auth.js")
+  return { mint: mintHeadlessRunMcpToken, revoke: revokeHeadlessRunMcpToken, url: DEN_MCP_OAUTH_RESOURCE }
+}
+
+async function prepareRunEngine(input: {
+  run: RunAccess; organizationId: string; access: CloudWorkerAccess; action: AgentAction; signal: AbortSignal
+}, endpoint: string, fetchImpl: FetchLike, credentials: CredentialSource): Promise<CloudConnectResult> {
+  const { run, signal } = input
+  signal.throwIfAborted()
+  const lease = randomUUID()
+  const headers = workerHeaders(input.access)
+  const issued = await credentials.mint({
+    organizationId: input.organizationId,
+    userId: run.userId,
+    ttlMs: Math.min(run.maximumRuntimeMs + ABORT_SETTLE_TIMEOUT_MS, DEN_MCP_HEADLESS_RUN_TOKEN_MAX_TTL_MS),
+    scopes: [...new Set([automationRunScope(run.automationRunId), ...(run.mcpScopes ?? [])])],
+  })
+  const release = async () => {
+    const results = await Promise.allSettled([
+      credentials.revoke(issued.tokenId),
+      fetchPreviewNoRedirect(fetchImpl, endpoint, {
+        method: "DELETE", headers: { ...headers, [ENGINE_HEADER]: lease }, signal: AbortSignal.timeout(5_000),
+      }).then(response => response.ok),
+    ])
+    if (results.some(result => result.status === "rejected" || result.value === false)) {
+      logger.warn("Automation engine cleanup incomplete", { run_id: run.automationRunId })
+    }
+  }
+  let ready = false
+  try {
+    signal.throwIfAborted()
+    const response = await fetchPreviewNoRedirect(fetchImpl, endpoint, {
+      method: "POST", headers: { ...headers, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        lease, previous: run.previous, expiresAt: issued.expiresAt.getTime(), url: credentials.url, token: issued.token,
+        provider: input.action.model.providerId, model: input.action.model.modelId,
+      }),
+      signal: AbortSignal.any([signal, AbortSignal.timeout(60_000)]),
+    })
+    const result: unknown = await response.json().catch(() => null)
+    signal.throwIfAborted()
+    if (response.ok && isRecord(result) && result.ready === true) {
+      ready = true
+      return { ok: true, engine: { lease, release } }
+    }
+    if (response.status === 409 && isRecord(result) && result.code === "model_access_lost") {
+      return { ok: false, code: "model_access_lost", message: "The selected model cannot use OpenWork Connect. Choose a supported model to resume this Automation." }
+    }
+  } catch {
+    signal.throwIfAborted()
+  } finally {
+    if (!ready) await release()
+  }
+  return { ok: false, code: "connect_access_unavailable", retryable: !run.previous, message: "OpenWork could not prepare this run's connections on the Cloud computer." }
+}
+
 function missingMemberCredentialMessage(providerName: string): string {
   return `${providerName} uses a separate key for each member, and the Automation owner has no active key for it. `
     + `Ask an organization admin to issue your key for ${providerName}, then resume this Automation.`
@@ -343,13 +411,8 @@ function engineWarmingUp(health: Record<string, unknown> | null): boolean {
   return failure?.code === ENGINE_WARMUP_FAILURE_CODE
 }
 
-/**
- * Bring the worker's Cloud MCP to a usable state for this run's model: wait
- * for the managed engine to finish starting, deliver the organization's
- * current provider credentials and catalog, then run the health probe (with
- * one engine refresh) exactly as before.
- */
 export async function connectHealth(input: {
+  run?: RunAccess
   organizationId: string
   workerId: string
   baseUrl: string
@@ -357,7 +420,7 @@ export async function connectHealth(input: {
   access: CloudWorkerAccess
   action: AgentAction
   signal: AbortSignal
-}, options: Partial<CloudConnectDeps> = {}): Promise<CloudConnectResult> {
+}, options: Partial<CloudConnectDeps> & { credentials?: CredentialSource } = {}): Promise<CloudConnectResult> {
   const deps: CloudConnectDeps = {
     fetchImpl: options.fetchImpl ?? previewFetch(),
     materializeProviders: options.materializeProviders ?? materializeCloudWorkerProviders,
@@ -386,18 +449,18 @@ export async function connectHealth(input: {
   }
   const healthPath = `/workspace/${encodedWorkspace}/mcp/openwork-cloud/health?${query}`
 
-  let health = await request("GET", healthPath)
+  const status = input.run ? await request("GET", "/experimental/engine-v2-preview/status") : null
+  const isolated = status?.automationEngine === true && status.chatRouting === true
+  if (input.run && (!status || (input.run.previous && !isolated))) {
+    return { ok: false, code: "execution_failed", retryable: !input.run.previous, message: "The Cloud computer could not confirm the Automation engine." }
+  }
+  let health = isolated ? null : await request("GET", healthPath)
   const warmupDeadline = deps.now() + ENGINE_WARMUP_TIMEOUT_MS
   while (engineWarmingUp(health) && deps.now() < warmupDeadline) {
     await deps.sleep(ENGINE_WARMUP_POLL_MS, input.signal)
     health = await request("GET", healthPath)
   }
 
-  // Cloud Chat materializes providers on every gateway resolve; Automations
-  // are the only other producer of engine turns and must do the same, or a
-  // provider added or rotated after the worker was provisioned never reaches
-  // a worker that only runs Automations. Runs after the engine is up so the
-  // read phase cannot fail on the same warm-up window.
   if (!engineWarmingUp(health)) {
     try {
       const materialized = await deps.materializeProviders({
@@ -421,6 +484,10 @@ export async function connectHealth(input: {
     }
   }
 
+  if (isolated && input.run) {
+    return prepareRunEngine({ ...input, run: input.run }, `${input.baseUrl}/workspace/${encodedWorkspace}/automation-engine`,
+      options.fetchImpl ?? engineFetch, options.credentials ?? await runCredentials())
+  }
   if (health?.usable !== true || health.usableByCurrentModel !== true) {
     const refreshed = await request("POST", `/workspace/${encodedWorkspace}/mcp/openwork-cloud/engine-refresh`, {
       provider: input.action.model.providerId,
@@ -431,6 +498,9 @@ export async function connectHealth(input: {
   }
   if (health?.usable === true && health.usableByCurrentModel === true) return { ok: true }
   const failure = isRecord(health?.firstFailure) ? health.firstFailure : null
+  if (failure?.stage === "transport_auth" || failure?.code === "cloud_mcp_needs_auth") {
+    return { ok: false, code: "connect_access_unavailable", retryable: true, message: "The Cloud computer could not authenticate with OpenWork Connect for this run." }
+  }
   if (failure?.code === "provider_tool_projection_missing") {
     return { ok: false, code: "model_access_lost", message: "The selected model cannot use the current OpenWork Connect capabilities. Choose a supported model to resume this Automation." }
   }
@@ -472,9 +542,6 @@ function transcriptEvents(
   for (const message of transcript.messages.slice(-100)) {
     if (message.role === "user") events.push({ type: "user", payload: { messageId: message.id, text: message.text.slice(0, 20_000) } })
     if (message.role === "assistant") {
-      // Keep the native thread as the source of any provider-visible reasoning
-      // trace. Den receipts need the answer and tool activity, not a second
-      // durable copy of the model's internal working text.
       events.push({ type: "assistant", payload: { messageId: message.id, text: message.text.slice(0, 20_000) } })
       for (const tool of message.toolCalls) {
         events.push({ type: "capability_execution", payload: { messageId: message.id, ...tool } })
@@ -507,15 +574,8 @@ function terminalFailure(input: {
   }
 }
 
-/**
- * The agent finished, but OpenWork Cloud told it a connection must be
- * connected or reconnected first, so the run did not do its work. It fails
- * with the connection named instead of reading as a success. Not retried: a
- * retry hits the same connection until its owner fixes it.
- */
 export function connectionBlockedExecution(input: {
   blocker: ConnectionBlocker
-  /** The agent's own answer, when it wrote one. */
   answer: string
   usage: AutomationUsage
   events: CloudAgentEvent[]
@@ -557,7 +617,6 @@ async function abortAndObserve(
 
 async function currentAgentAuthority(input: OwnerScope & { action: AgentAction }): Promise<CloudAgentExecution | null> {
   if (isAutomationCloudDefaultModel(input.action.model)) {
-    // Only the headless runner can run the cloud default; this organization moved off it.
     return {
       ok: false,
       status: "failed",
@@ -602,6 +661,7 @@ export async function executeCloudAgent(input: CloudAgentExecutorInput): Promise
   const signal = AbortSignal.any([input.signal, deadlineController.signal])
   let client: ReturnType<typeof createHeadlessThreadClient> | null = null
   let nativeThreadId: string | null = null
+  let engine: { lease: string; release: () => Promise<void> } | undefined
   try {
     const initialAuthorityFailure = await currentAgentAuthority(input)
     if (initialAuthorityFailure) return initialAuthorityFailure
@@ -623,10 +683,12 @@ export async function executeCloudAgent(input: CloudAgentExecutorInput): Promise
       return { ok: false, status: "failed", code: "execution_runtime_unavailable", message: "The Cloud worker changed while this Automation run was recovering.", retryable: false, needsAttention: true }
     }
 
-    // Recovery keeps the receipt's workspace (the turn may already be running
-    // there); otherwise the revision pin wins over the worker's active workspace.
     const workspaceId = previousReceipt?.workspaceId ?? input.workspaceId ?? runtime.workspaceId
     const connect = await connectHealth({
+      ...(!previousReceipt || previousReceipt.engineLease ? { run: {
+        userId: runtime.userId, automationRunId: input.automationRunId, maximumRuntimeMs: input.maximumRuntimeMs,
+        mcpScopes: input.mcpScopes, previous: previousReceipt?.engineLease,
+      } } : {}),
       organizationId: input.organizationId,
       workerId: runtime.workerId,
       baseUrl: runtime.baseUrl,
@@ -636,17 +698,25 @@ export async function executeCloudAgent(input: CloudAgentExecutorInput): Promise
       signal,
     })
     if (!connect.ok) {
-      return { ok: false, status: "failed", code: connect.code, message: connect.message, retryable: false, needsAttention: connect.code !== "execution_failed" }
+      return { ok: false, status: "failed", code: connect.code, message: connect.message,
+        retryable: !previousReceipt && connect.retryable === true, needsAttention: connect.retryable === undefined && connect.code !== "execution_failed" }
     }
 
+    engine = connect.engine
+    const lease = engine?.lease
     client = createHeadlessThreadClient({
+      ...(lease ? { engine: "v2" } : {}),
       baseUrl: runtime.baseUrl,
       workspaceId,
       token: runtime.access.clientToken,
       hostToken: runtime.access.hostToken,
       requestTimeoutMs: WORKER_REQUEST_TIMEOUT_MS,
       requireModelAvailability: true,
-      fetch: (url, init = {}) => fetchPreviewNoRedirect(previewFetch(), url, init),
+      fetch: (url, init = {}) => {
+        const headers = new Headers(init.headers)
+        if (lease) headers.set(ENGINE_HEADER, lease)
+        return fetchPreviewNoRedirect(previewFetch(), url, { ...init, headers })
+      },
       defaultModel: {
         providerId: input.action.model.providerId,
         modelId: input.action.model.modelId,
@@ -658,25 +728,17 @@ export async function executeCloudAgent(input: CloudAgentExecutorInput): Promise
     nativeThreadId = previousReceipt?.nativeThreadId ?? null
     const recoveringNativeThread = nativeThreadId !== null
     if (!nativeThreadId) {
-      // Wake-up and Connect repair can take minutes. Re-check live authority at
-      // the native-thread boundary so queued recovery cannot use credentials
-      // materialized before the owner or model grant was revoked.
       const authorityFailure = await currentAgentAuthority(input)
       if (authorityFailure) return authorityFailure
       const thread = await client.createThread({ title: `Automation: ${input.automationName}`, signal })
       nativeThreadId = thread.id
-      // Persist the native session and stable user-message id before any work
-      // is submitted. Recovery can now observe-or-submit the exact same turn.
-      await input.onAdmitted({ workerId: runtime.workerId, workspaceId, nativeThreadId, messageId })
+    }
+    if (!recoveringNativeThread || lease) {
+      await input.onAdmitted({ workerId: runtime.workerId, workspaceId, nativeThreadId, messageId, ...(lease ? { engineLease: lease } : {}) })
     }
 
-    // Thread creation and receipt persistence are also asynchronous. Make the
-    // final authorization decision immediately before submitting the turn.
     const authorityFailure = await currentAgentAuthority(input)
     if (authorityFailure) {
-      // A recovered receipt may refer to a turn admitted by a previous Den
-      // process. Do not terminalize the run until that thread is observably
-      // stopped, or a retry could overlap side effects from the revoked turn.
       if (recoveringNativeThread && !await abortAndObserve(client, nativeThreadId)) {
         return {
           ok: false,
@@ -751,9 +813,6 @@ export async function executeCloudAgent(input: CloudAgentExecutorInput): Promise
   } catch (error) {
     const cancelled = input.signal.aborted
     const timedOut = deadlineController.signal.aborted
-    // Once a native thread exists, any exception may have happened after the
-    // deterministic user turn was accepted (including an individual request
-    // timeout). Do not terminalize until the engine is observably idle.
     if (client && nativeThreadId) {
       const stopped = await abortAndObserve(client, nativeThreadId)
       if (!stopped) {
@@ -776,12 +835,10 @@ export async function executeCloudAgent(input: CloudAgentExecutorInput): Promise
       needsAttention: modelAccess,
       message: cancelled ? "The Automation run was cancelled."
         : timedOut ? "The Automation run exceeded its maximum runtime." : error instanceof Error ? error.message : "Cloud agent execution failed.",
-      // A thrown transport or executor error may happen after OpenCode accepted
-      // the stable user-message id. Never replay agent work automatically when
-      // we cannot prove that no side effects started.
       retryable: false,
     }
   } finally {
     clearTimeout(deadlineTimer)
+    await engine?.release()
   }
 }

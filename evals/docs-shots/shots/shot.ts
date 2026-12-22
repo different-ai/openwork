@@ -14,12 +14,25 @@ export interface Viewport {
 
 export const DEFAULT_VIEWPORT: Viewport = { width: 1440, height: 900, deviceScaleFactor: 2 };
 
+export interface ShotRun {
+  surface: Surface;
+  /** Scrolls the page to the part the shot shows, once it has its final size and content. */
+  frame: () => Promise<void>;
+}
+
 export interface Shot {
   id: string;
   out: string;
   viewport?: Viewport;
-  run: (ctx: Ctx) => Promise<Surface>;
+  clip?: ShotClip;
+  run: (ctx: Ctx) => Promise<ShotRun>;
   gate: Gate;
+}
+
+/** Crop the shot to one element, with `padding` CSS pixels of page around it. */
+export interface ShotClip {
+  selector: string;
+  padding: number;
 }
 
 export type ShotStep<T extends ShotSurface> = (surface: T) => Promise<void>;
@@ -28,11 +41,14 @@ export interface ShotOptions<T extends ShotSurface> {
   use: Provider<T>;
   at: string | ((surface: T) => string);
   steps?: readonly ShotStep<T>[];
+  /** Runs after the viewport is set and the expected text is on the page, for scrolling that depends on both. */
+  frame?: ShotStep<T>;
   expect: readonly string[];
   never?: readonly string[];
   out: string;
   route?: RegExp;
   viewport?: Viewport;
+  clip?: ShotClip;
 }
 
 async function waitForExpectedText(surface: Surface, expect: readonly string[]): Promise<void> {
@@ -52,6 +68,7 @@ export function shot<T extends ShotSurface>(id: string, options: ShotOptions<T>)
     id,
     out: options.out,
     viewport: options.viewport,
+    clip: options.clip,
     gate: gate({ expect: options.expect, never: options.never, route: options.route }),
     run: async (ctx) => {
       const surface = await ctx.use(options.use);
@@ -59,7 +76,8 @@ export function shot<T extends ShotSurface>(id: string, options: ShotOptions<T>)
       await surface.open(path);
       for (const step of options.steps ?? []) await step(surface);
       await waitForExpectedText(surface, options.expect);
-      return surface;
+      const frame = options.frame;
+      return { surface, frame: async () => { if (frame) await frame(surface); } };
     },
   };
 }

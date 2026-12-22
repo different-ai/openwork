@@ -1,4 +1,4 @@
-import { createHeadlessRunnerClient, type RunnerDesktopView, type RunnerLiveEvent } from "@openwork-ee/headless-protocol"
+import type { RunnerDesktopView, RunnerLiveEvent } from "@openwork-ee/headless-protocol"
 import {
   createWorkbot,
   createWorkbotSessionWrites,
@@ -18,23 +18,33 @@ import { bodyLimit } from "hono/body-limit"
 import { streamSSE } from "hono/streaming"
 import { z } from "zod"
 import { browserTeachingPrompt, compileBrowserDemonstration, demonstrationCommandSchema } from "@openwork/types/browser-demonstration"
+import { conversationReferencesPrompt, conversationReferencesSchema } from "@openwork/types/conversation-references"
 import { workbotContextPrompt, workbotViewContextSchema, WORKBOT_MAX_MESSAGE_CHARS, type WorkbotViewContext } from "@openwork/types/workbot-context"
 import { activationEventRequestSchema } from "@openwork/types/den/activation"
 import { mcpAppIdSchema } from "@openwork/types/mcp-app"
 import type { AppEnv, Member } from "./auth.js"
 import type { Config } from "./config.js"
-import { DenAppError, type Den } from "./den.js"
+import { DenAppError, workbotApprovalPath, type Den } from "./den.js"
+import { cloudCodingPushApprovalListSchema, cloudCodingPushApprovalSchema, cloudCodingPushDecisionInputSchema } from "@openwork/types/den/cloud-coding"
+
+const approvalErrorSchema = z.object({ error: z.string(), message: z.string().optional(), feature: z.literal("cloudCoding").optional() })
+
+function approvalResponse(result: { status: number; payload: unknown }, schema: z.ZodType) {
+  const headers = { "Cache-Control": "no-store" }
+  if (result.status === 200) {
+    const parsed = schema.safeParse(result.payload)
+    if (parsed.success) return Response.json(parsed.data, { headers })
+  } else if (result.status === 403 || result.status === 404 || result.status === 409) {
+    const parsed = approvalErrorSchema.safeParse(result.payload)
+    if (parsed.success) return Response.json(parsed.data, { status: result.status, headers })
+  }
+  return Response.json({ error: "approval_unavailable", message: "Workbot couldn’t reach the push approvals. Try again." }, { status: 502, headers })
+}
 import { COMPUTER_ACTION_EVENTS, createComputerReporter } from "./device-reports.js"
 import { observedRunnerFetch, reportError } from "./error-reporting.js"
-
-/**
- * The Workbot API the page talks to (`/v1/workbot/...`). Every route needs a signed-in member, and Den's answer
- * that Workbot is on for their workspace; the conversation itself lives on the headless runner, created with
- * files and a computer.
- */
+import { createWorkbotRunnerClient } from "./runner.js"
 
 const fileIdSchema = z.string().regex(/^fl_[a-f0-9]{32}$/)
-/** The runner's own limit on one message; anything longer goes as a file. */
 const MAX_MESSAGE_CHARS = WORKBOT_MAX_MESSAGE_CHARS
 const sendSchema = z
   .object({
@@ -43,6 +53,7 @@ const sendSchema = z
     timeZone: z.string().max(64).optional(),
     attachments: z.array(fileIdSchema).max(20).optional(),
     context: workbotViewContextSchema.optional(),
+    references: conversationReferencesSchema.optional(),
     teachingId: z.string().uuid().optional(),
     teachingStepId: z.number().int().positive().optional(),
   })
@@ -55,43 +66,32 @@ const editSchema = z
     timeZone: z.string().max(64).optional(),
     attachments: z.array(fileIdSchema).max(20).optional(),
     context: workbotViewContextSchema.optional(),
+    references: conversationReferencesSchema.optional(),
   })
   .strict()
 const messageTooLong = { error: "message_too_long", message: "That's too long for one message. Send it as a file instead." } as const
 const tooLong = (error: z.ZodError) => error.issues.some((issue) => issue.path[0] === "text" && issue.code === "too_big")
 const uploadQuerySchema = z.object({ name: z.string().trim().min(1).max(255), timeZone: z.string().max(64).optional() })
 const threadQuerySchema = z.object({ turns: z.coerce.number().int().min(1).max(200).optional() })
-/** Raster images open inline (thumbnails); everything else always downloads, so no file renders as a page. */
 const INLINE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"])
-/** The stream ends after this and the page reopens it, so a held-open stream notices a revoked membership. */
-const EVENTS_MAX_MS = 170_000
-/** A comment this often keeps idle proxies from closing the page's stream (as the runner's SSE does). */
+const SOCKET_MAX_MS = 170_000
+const HTTP_EVENTS_MAX_MS = 110_000
 const KEEP_ALIVE_MS = 15_000
-/**
- * A live socket from the runner (saved step turns) that couldn't open, or ended within `SOCKET_MIN_MS`, rests the
- * person's sockets for `SOCKET_REST_MS`: their streams use SSE meanwhile. Remembered for at most this many people.
- */
 const SOCKET_MIN_MS = 10_000
 const SOCKET_REST_MS = 60_000
 const SOCKET_REST_MAX = 10_000
-/** How long the page waits before reopening live events the runner couldn't open (its own backoff may wait longer). */
 const EVENTS_RETRY_AFTER_S = 5
-/** At most one log line this often for live events the runner couldn't open, counting each reason since the last. */
 const EVENTS_UNAVAILABLE_LOG_MS = 60_000
-/** Matches the runner's per-file limit; a bigger upload is refused before it is read. */
 const MAX_UPLOAD_BYTES = 100 * 1024 * 1024
-/** Plenty for a person typing; stops a runaway script from spending the organization's model budget. */
 const MESSAGES_PER_WINDOW = 30
 const MESSAGE_WINDOW_MS = 10 * 60_000
 const RUN_TOKEN_TTL_MS = 60 * 60_000
 
-/** Which open view a message may name: the browser tab with browser use, documents and the calendar with the workspace assistant. */
 function sharesContext(den: Pick<Member["den"], "browser" | "workspaceAssistant" | "calendar" | "documents">, context: WorkbotViewContext) {
   if (context.kind === "browser") return den.browser
   return den.workspaceAssistant && (context.kind === "calendar" ? den.calendar === true : den.documents === true)
 }
 
-/** The views of Workbot's computer this person may use: the browser (`browserUse`) and the native apps (`computerUse`). */
 function desktopViewsOf(den: Pick<Member["den"], "browser" | "computer">): RunnerDesktopView[] {
   return [...(den.browser ? ["browser" as const] : []), ...(den.computer ? ["computer" as const] : [])]
 }
@@ -109,16 +109,10 @@ function actorOf(member: Member): WorkbotActor {
   }
 }
 
-/** How long a person's connected app names are reused: connections change rarely, and a new one shows within this. */
 const CONNECTORS_TTL_MS = 5 * 60_000
-/** A failed read is retried this soon, so a passing Den hiccup doesn't leave apps unnamed for long. */
 const CONNECTORS_RETRY_MS = 30_000
 const CONNECTORS_KEPT = 2_000
 
-/**
- * Each person's connected apps by connection id (name, website), read from Den once per CONNECTORS_TTL_MS and shared
- * by every read of their chats in that time. Keyed by organization and member, never shared between people.
- */
 export function createConnectorCache(read: (accessToken: string) => Promise<Array<{ id: string; name: string; site: string | null }>>, now = () => Date.now()) {
   const kept = new Map<string, { at: number; ttl: number; value: Promise<WorkbotConnectors> }>()
   return (key: string, accessToken: string): Promise<WorkbotConnectors> => {
@@ -148,29 +142,24 @@ export function registerWorkbotRoutes(app: Hono<AppEnv>, input: { config: Config
   const sent = new Map<string, number[]>()
   const connectors = createConnectorCache((accessToken) => den.connectors(accessToken))
   const runnerFetch = observedRunnerFetch()
-  /** What this process last wrote to each chat's session, so an unchanged chat isn't written again on every message. */
   const sessionWrites = createWorkbotSessionWrites()
 
-  /**
-   * The runner, told whose conversations these are: on celld that is the person's own cell (all their chats and
-   * shared memory together); the Node runner ignores it. It comes from Den's answer, never from the browser.
-   */
   const runnerFor = (member: Member) => ({ ...config.runner, owner: workbotOwner(member.den.organization.id, member.den.memberId) })
 
-  /**
-   * The runner client for this person: their cell, and turn tokens Den mints for them (with Gateway model access where
-   * `gatewayModels` is on). Turns and live updates (`openEventsSocket`) share it.
-   */
   const runnerClientFor = (member: Member) =>
-    createHeadlessRunnerClient({
+    createWorkbotRunnerClient({
       config: runnerFor(member),
-      fetch: runnerFetch,
-      modelAccessRequired: () => member.den.gatewayModels,
+      fetch: (input, init) => {
+        const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined))
+        headers.set("x-openwork-workbot-org", member.den.organization.id)
+        return runnerFetch(input, { ...init, headers })
+      },
+      gatewayModels: member.den.gatewayModels,
+      modelFromRunToken: member.den.modelFromRunToken,
       mintToken: ({ readOnly, sessionId, messageId, model, modelAccessRequired }) => den.runToken(member.accessToken, { readOnly, sessionId, messageId, model, modelAccessRequired, gatewayModels: member.den.gatewayModels }),
       maxTokenTtlMs: RUN_TOKEN_TTL_MS,
     })
 
-  /** Workbot bound to this person: their runner conversation, and turn tokens Den mints for them. */
   const workbotFor = (member: Member, desktopViews = desktopViewsOf(member.den)) =>
     createWorkbot({
       client: runnerClientFor(member),
@@ -179,29 +168,22 @@ export function registerWorkbotRoutes(app: Hono<AppEnv>, input: { config: Config
       remoteStop: input => den.remoteStop(member.accessToken, input),
       desktopViews,
       canSchedule: async () => member.den.canSchedule,
-      model: async () => member.den.model,
-      // Gateway access is validated for this actor and model by Den when minting each turn, not by the runner catalog.
+      model: async () => member.den.gatewayModels && member.den.modelFromRunToken ? null : member.den.model,
       verifyModel: !member.den.gatewayModels && member.den.verifyModel,
       workspaceAssistant: async () => member.den.workspaceAssistant,
-      // Opening a document on request needs Documents too; Den still checks the member's Drive access on open.
       guidedNavigation: async () => member.den.guidedNavigation && member.den.documents === true,
-      // The same switches the teaching route checks: asked to be taught, Workbot opens the teaching window.
       teachingNavigation: async () => member.den.browser === true && member.den.browserDemonstrations === true,
+      conversationMentions: member.den.conversationMentions === true,
+      officeVisualReview: member.den.officeVisualReview === true,
       connectors: () => connectors(`${member.den.organization.id}:${member.den.memberId}`, member.accessToken),
-      sandboxGateway: member.den.sandboxGateway,
       browserRecovery: member.den.browserRecovery,
-      // Saved steps are GA; older Dens may omit stepTurns, so preserve their continuous-turn protocol.
+      differently: member.den.workbotDifferently,
       stepTurns: member.den.stepTurns,
-      // Per-chat cells are GA; older Dens may omit sessionCells, so preserve their legacy placement.
       sessionCells: member.den.sessionCells,
       sessionWrites,
     })
 
   const enabled = (c: Context<AppEnv>) => c.get("member").den.enabled
-  /**
-   * The chat a request is for: `?chat=<id>` for one of the person's side chats, where side chats are on; none for
-   * their main chat.
-   */
   const chatOf = (c: Context<AppEnv>): { chat: WorkbotChat; refused?: undefined } | { refused: Response } => {
     const raw = c.req.query("chat")
     if (!raw) return { chat: null }
@@ -220,10 +202,6 @@ export function registerWorkbotRoutes(app: Hono<AppEnv>, input: { config: Config
     return null
   }
 
-  /**
-   * The phone app works only where its feature is on. `/me` still answers, so the app can say so instead of failing;
-   * turning the feature off stops every phone on its next request.
-   */
   const phoneAllowed: MiddlewareHandler<AppEnv> = async (c, next) => {
     const member = c.get("member")
     if (member.app && !member.den.mobile && c.req.path !== "/v1/workbot/me") return c.json({ error: "workbot_mobile_not_enabled" }, 403)
@@ -232,6 +210,22 @@ export function registerWorkbotRoutes(app: Hono<AppEnv>, input: { config: Config
 
   app.use("/v1/workbot/*", input.sameOrigin, input.member, phoneAllowed)
   app.use("/v1/workbot", input.sameOrigin, input.member, phoneAllowed)
+
+  app.get(workbotApprovalPath, async c => {
+    const member = c.get("member")
+    return approvalResponse(await den.cloudCodingApprovals(member.accessToken), cloudCodingPushApprovalListSchema)
+  })
+  app.get(`${workbotApprovalPath}/:id`, async c => {
+    const member = c.get("member")
+    return approvalResponse(await den.cloudCodingApproval(member.accessToken, c.req.param("id")), cloudCodingPushApprovalSchema)
+  })
+  app.post(`${workbotApprovalPath}/:id/decision`, bodyLimit({ maxSize: 1024 }), async c => {
+    c.header("Cache-Control", "no-store")
+    const member = c.get("member")
+    const body = cloudCodingPushDecisionInputSchema.safeParse(await c.req.json().catch(() => null))
+    if (!body.success) return c.json({ error: "invalid_request" }, 400)
+    return approvalResponse(await den.decideCloudCodingApproval(member.accessToken, c.req.param("id"), body.data), cloudCodingPushApprovalSchema)
+  })
   const teachingSaves = new Map<string, { markdown: string; name: string; saving: ReturnType<Den["saveBrowserSkill"]> }>()
   app.post("/v1/workbot/teaching", bodyLimit({ maxSize: 8192 }), async c => {
     c.header("Cache-Control", "no-store")
@@ -256,14 +250,11 @@ export function registerWorkbotRoutes(app: Hono<AppEnv>, input: { config: Config
         if (!state.ok || state.value.demonstration?.id !== save.data.demonstrationId) return c.json({ error: "demonstration_unavailable" }, 409)
         const markdown = compileBrowserDemonstration(state.value.demonstration, save.data.name, save.data.purpose)
         if (!await allowed()) return c.json({ error: "feature_disabled" }, 403)
-        // Editing the saved skill names it: each changed draft is one new version of that skill, which Den allows only
-        // to someone who can edit it. Without a skill named, a demonstration is saved as a new skill once.
         const key = JSON.stringify([member.den.organization.id, member.den.memberId, save.data.demonstrationId, ...(save.data.skillId ? [save.data.skillId, markdown] : [])])
         let receipt = teachingSaves.get(key)
         if (receipt && (receipt.markdown !== markdown || receipt.name !== save.data.name)) return c.json({ error: "already_saved", message: "This demonstration already has a save attempt. Check the saved skill before making another version." }, 409)
         if (!receipt) {
           if (teachingSaves.size >= 1000) return c.json({ error: "save_capacity", message: "Skill saving is busy. Keep your draft and try again later." }, 503)
-          // Retain failed/uncertain saves too: never automatically repeat a persistent write.
           receipt = { markdown, name: save.data.name, saving: den.saveBrowserSkill(member.accessToken, save.data.name, markdown, save.data.skillId) }
           teachingSaves.set(key, receipt)
         }
@@ -282,9 +273,8 @@ export function registerWorkbotRoutes(app: Hono<AppEnv>, input: { config: Config
   app.get("/v1/workbot/me", async (c) => {
     const member = c.get("member")
     const { den: who } = member
-    // The page asks for its conversation next: start finding it on the runner now, without holding this answer.
     if (who.enabled) {
-      try { workbotFor(member).warm(actorOf(member)) } catch { /* No runner here: the conversation read reports it. */ }
+      try { workbotFor(member).warm(actorOf(member)) } catch {}
     }
     return c.json({
       userId: who.user.id,
@@ -298,9 +288,7 @@ export function registerWorkbotRoutes(app: Hono<AppEnv>, input: { config: Config
       computer: who.enabled && who.computer,
       browser: who.enabled && who.browser,
       browserDemonstrations: who.enabled && who.browser && who.browserDemonstrations,
-      // Older clients still read this field; the Browser view now always uses the page stream.
       browserLiveView: who.enabled && who.browser,
-      documentEditing: who.enabled && who.documents === true && who.documentEditing,
       nativeDictation: who.enabled,
       workspaceAssistant: who.enabled && who.workspaceAssistant,
       guidedNavigation: who.enabled && who.workspaceAssistant && who.guidedNavigation,
@@ -308,8 +296,6 @@ export function registerWorkbotRoutes(app: Hono<AppEnv>, input: { config: Config
       activationChecklist: who.enabled,
       canSchedule: who.enabled && who.canSchedule,
       sideChats: who.enabled && who.sideChats,
-      // Response-only compatibility for UI bundles loaded before these presentation rollouts became standard.
-      // Signing out and switching workspace don't depend on Workbot being on for this workspace.
       accountMenu: true,
       workingStatus: who.enabled,
       quickReply: who.enabled,
@@ -322,34 +308,34 @@ export function registerWorkbotRoutes(app: Hono<AppEnv>, input: { config: Config
       profileNav: who.enabled,
       quietCalendar: who.enabled && who.calendar === true,
       scrollToBottom: who.enabled,
-      profileComputers: who.enabled && who.profileComputers,
-      deviceActivity: who.enabled && who.deviceActivity,
+      profileComputers: who.enabled,
+      deviceActivity: who.enabled,
       calmChat: who.enabled && who.calmChat,
       devices: who.enabled,
+      conversationMentions: who.enabled && who.conversationMentions,
+      officeVisualReview: who.enabled && who.officeVisualReview === true,
       commandPalette: true,
       mobile: who.enabled && who.mobile,
       denUrl: config.denWebUrl ?? (await den.webUrl().catch(() => null)),
     })
   })
 
-  /**
-   * The runner's desktop codes in the person's words; anything else reads as a reconnectable outage. `rebuilt`: Workbot
-   * already rebuilt the computer, so rebuilding again won't help.
-   */
   const desktopFailure = (c: Context<AppEnv>, operation: string, code: string, rebuilt = false) => {
     console.error("[workbot] desktop unavailable", { operation, code, rebuilt })
+    if (code === "differently_workspace_create_unknown") return c.json({ error: code, message: "Differently may have created this workspace. Ask your workspace admin to check the project before opening again." }, 409)
+    if (code === "differently_workspace_pending") return c.json({ error: code, message: "Your workspace may still be opening. Try again to follow the same operation." }, 409)
+    if (code === "differently_workspace_failed") return c.json({ error: code, message: "Differently couldn't open your workspace. Retry or ask your workspace admin to check placement and the last checkpoint." }, 409)
+    if (code === "differently_image_update_required") return c.json({ error: code, message: "This computer needs a new desktop image. Ask your workspace admin to publish it in Differently and recover your workspace." }, 409)
+    if (code === "differently_capacity") return c.json({ error: code, message: "Differently could not place your computer. Ask your workspace admin to check project quota and eligible pools." }, 409)
+    if (code === "differently_connection") return c.json({ error: code, message: "Ask your workspace admin to check the Differently project key, template and pool capabilities." }, 409)
+    if (code === "differently_disabled") return c.json({ error: code, message: "New Differently computers are turned off. Ask your workspace admin to check the pilot rollout." }, 409)
     if (code === "desktop_outdated") return c.json({ error: code, message: rebuilt ? "Your computer still needs an update after rebuilding. Ask your workspace admin for help." : "Your computer needs an update before it can connect. Rebuild it, or ask your workspace admin if that doesn't help." }, 409)
-    // The runner moves the computer to the new version itself once the work running on it finishes.
     if (code === "desktop_updating") return c.json({ error: code, message: "Your computer is updating. It will be ready when its current work finishes." }, 409)
-    // Its desktop wouldn't start, so the runner is replacing it. The view says so and asks again, which waits for the new one.
     if (code === "desktop_replacing") return c.json({ error: code, message: "Your computer's desktop didn't start, so it is being replaced. This usually takes about a minute." }, 409)
     return c.json({ error: "desktop_unavailable", message: "Your computer is unavailable. Try reconnecting." }, 409)
   }
-  /** One automatic rebuild per computer at a time: the Browser view and the chat's live glimpse can both find it outdated. */
   const autoRebuilds = new Map<string, Promise<{ ok: boolean; error: string }>>()
 
-  // No sandbox ids or preview credentials are accepted from the page: the member and the chat (each side chat has its
-  // own computer) determine the computer.
   app.post("/v1/workbot/computer/:operation", async (c) => {
     const member = c.get("member")
     c.header("Cache-Control", "no-store")
@@ -362,21 +348,15 @@ export function registerWorkbotRoutes(app: Hono<AppEnv>, input: { config: Config
     const viewer = z.object({ view: z.enum(["browser", "computer"]), control: z.boolean().default(false), wake: z.boolean().default(false) }).strict().safeParse(raw)
     const action = z.object({ action: z.enum(["continue", "pause", "resume", "rebuild"]) }).strict().safeParse(raw)
     if (operation === "viewer" ? !viewer.success : !action.success) return c.json({ error: "invalid_request" }, 400)
-    // Den determines which views this deployment and member may use.
     const requestedView = viewer.success ? viewer.data.view : null
     const client = runnerClientFor(member)
-    // Den's devices registry hears what happens to this chat's computer, going by Den's latest
-    // answer for this person. Never awaited: a report that fails or is slow changes nothing here.
     let devices: boolean = member.den.enabled
     const report = createComputerReporter({ enabled: () => devices, send: body => den.reportComputer(member.accessToken, body) })
-    /** The chat's computer, once this request knows which runner session it is. */
     let computer: { sessionId: string; chat: WorkbotChat } | null = null
     const failed = (code: string, rebuilt = false) => {
-      // A computer being replaced hasn't failed: the runner is already bringing up the new one.
       if (computer && code !== "desktop_replacing") report(computer, { event: "failed", code })
       return desktopFailure(c, operation, code, rebuilt)
     }
-    /** The views Den allows right now, or null when this request isn't allowed. The runner is told only these. */
     const allowedViews = async () => {
       const fresh = await den.session(member.accessToken)
       const views = desktopViewsOf(fresh)
@@ -396,12 +376,10 @@ export function registerWorkbotRoutes(app: Hono<AppEnv>, input: { config: Config
         computer = { sessionId, chat: scope.chat }
       } else {
         if (!existing.ok) return failed(existing.error)
-        const updated = await workbot.allowDesktopViews(sessionId, views)
+        const updated = await workbot.allowDesktopViews(sessionId, views, member.den.workbotDifferently ? { differentlyOrganizationId: member.den.organization.id, differentlyUserId: member.den.user.id } : undefined)
         if (!updated.ok) return failed(updated.error)
       }
       const target = computer
-      // An outdated computer never connects or resumes and rebuilding is the only fix, so do it instead of asking. Not
-      // under a running turn, though: rebuilding stops it, so that stays the person's Rebuild.
       const canRebuild = !existing.ok || existing.value.status !== "busy"
       const rebuildOutdated = () => {
         let rebuilding = autoRebuilds.get(sessionId)
@@ -409,7 +387,6 @@ export function registerWorkbotRoutes(app: Hono<AppEnv>, input: { config: Config
           console.error("[workbot] rebuilding an outdated computer", { operation })
           rebuilding = client.desktopAction(sessionId, "rebuild").finally(() => autoRebuilds.delete(sessionId))
           autoRebuilds.set(sessionId, rebuilding)
-          // Reported by the request that started it, once: others waiting on the same rebuild say nothing.
           rebuilding.then(result => { if (result.ok) report(target, { event: "rebuilt" }) }, () => undefined)
         }
         return rebuilding
@@ -421,13 +398,10 @@ export function registerWorkbotRoutes(app: Hono<AppEnv>, input: { config: Config
         if (view.control) await workbot.stop(actorOf(member), scope.chat)
         const open = () => client.desktopViewer(sessionId, { ...view, origin: new URL(config.publicUrl).origin })
         let result = await open()
-        // The runner can drop a request while its process is recycled; asking for a viewer again is harmless.
         if (!result.ok && result.error === "desktop_unavailable") {
           await new Promise(resolve => setTimeout(resolve, 500))
           result = await open()
         }
-        // Opening the full view of a paused computer resumes it: Freestyle restores its memory in about a second, so
-        // asking the person to press Resume only adds a round trip. The chat's live glimpse never wakes it.
         if (wake && result.ok && result.value.state === "paused") {
           let resumed = await client.desktopAction(sessionId, "resume")
           if (resumed.ok) report(target, { event: "resumed" })
@@ -442,7 +416,6 @@ export function registerWorkbotRoutes(app: Hono<AppEnv>, input: { config: Config
           if (!result.ok) return failed(result.error, true)
         }
         if (!result.ok) return failed(result.error)
-        // A cold VM may take longer than the membership cache: verify again before sharing its stream.
         if (!await allowedViews()) return c.json({ error: "feature_disabled" }, 403)
         report(target, result.value.state === "connected" ? { event: "viewer_opened", view: view.view, control: view.control } : { event: "paused" })
         return c.json(result.value)
@@ -450,7 +423,6 @@ export function registerWorkbotRoutes(app: Hono<AppEnv>, input: { config: Config
       const body = action
       if (!body.success) return c.json({ error: "invalid_request" }, 400)
       if (!await allowedViews()) return c.json({ error: "feature_disabled" }, 403)
-      // Rebuilding deletes the VM under any running turn, so stop the turn first, as pausing does.
       if (body.data.action === "pause" || body.data.action === "rebuild") await workbot.stop(actorOf(member), scope.chat)
       let result = await client.desktopAction(sessionId, body.data.action)
       let rebuilt = body.data.action === "rebuild"
@@ -459,7 +431,6 @@ export function registerWorkbotRoutes(app: Hono<AppEnv>, input: { config: Config
         rebuilt = true
       }
       if (!result.ok) return failed(result.error, rebuilt)
-      // A resume that had to rebuild instead is reported as the rebuild it was, by the request that started it.
       if (body.data.action === "rebuild" || !rebuilt) report(target, { event: COMPUTER_ACTION_EVENTS[body.data.action] })
       return c.json({ ok: true })
     } catch (error) {
@@ -475,14 +446,12 @@ export function registerWorkbotRoutes(app: Hono<AppEnv>, input: { config: Config
     return new Response(JSON.stringify(result.payload), { status: result.status, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } })
   })
 
-  /** The Get set up checklist in the header: Den's answer as it is (Den computes the steps and enforces the feature). */
   app.get("/v1/workbot/activation", async (c) => {
     const member = c.get("member")
     if (!member.den.enabled) return c.json({ error: "feature_disabled" }, 404)
     const result = await den.activation(member.accessToken)
     return new Response(JSON.stringify(result.payload), { status: result.status, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } })
   })
-  /** The Devices page: the computers the person can reach, as Den lists them (Den enforces the feature too). */
   app.get("/v1/workbot/devices", async (c) => {
     c.header("Cache-Control", "no-store")
     const member = c.get("member")
@@ -490,7 +459,19 @@ export function registerWorkbotRoutes(app: Hono<AppEnv>, input: { config: Config
     const result = await den.devices(member.accessToken)
     return new Response(JSON.stringify(result.payload), { status: result.status, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } })
   })
-  /** Only the events Workbot itself observes (its first answer) and hiding the checklist; Den validates the body. */
+  app.post("/v1/workbot/office-visual-review/usage", async (c) => {
+    const member = c.get("member")
+    if (!member.den.enabled || member.den.officeVisualReview !== true) return c.json({ error: "feature_disabled" }, 404)
+    const result = await den.reportOfficeVisualReview(member.accessToken).catch(() => null)
+    return result?.status === 204 ? c.body(null, 204) : c.json({ error: "report_unavailable" }, 502)
+  })
+  app.get("/v1/workbot/sessions", async (c) => {
+    c.header("Cache-Control", "no-store")
+    const member = c.get("member")
+    if (!member.den.enabled || !member.den.conversationMentions) return c.json({ error: "feature_disabled" }, 404)
+    const result = await den.sessions(member.accessToken)
+    return new Response(JSON.stringify(result.payload), { status: result.status, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } })
+  })
   app.post("/v1/workbot/activation/events", bodyLimit({ maxSize: 1024 }), async (c) => {
     const member = c.get("member")
     if (!member.den.enabled) return c.json({ error: "feature_disabled" }, 404)
@@ -500,11 +481,6 @@ export function registerWorkbotRoutes(app: Hono<AppEnv>, input: { config: Config
     return new Response(JSON.stringify(result.payload), { status: result.status, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } })
   })
 
-  /**
-   * Workbot's Calendar: the person's Automations, runs and meetings, and Pause / Resume / Run now / schedule edits,
-   * forwarded to Den's allowlist (`/v1/workbot/calendar/*`), which decides what may pass. With a calendar mock
-   * configured (testing), meeting reads go to the mock instead; it serves the same routes and payloads.
-   */
   const calendarRoute = async (c: Context<AppEnv>) => {
     const member = c.get("member")
     if (!member.den.enabled || member.den.calendar !== true) return c.json({ error: "workbot_calendar_not_enabled" }, 403)
@@ -515,30 +491,24 @@ export function registerWorkbotRoutes(app: Hono<AppEnv>, input: { config: Config
       const response = await fetch(`${config.calendarMockUrl}${path}${url.search}`, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(20_000) })
       return new Response(JSON.stringify(await response.json().catch(() => null)), { status: response.status, headers: { "content-type": "application/json" } })
     }
-    // Schedule edits and new Automations carry a body; Pause / Resume / Run now do not. Den checks both.
     const body = method === "PATCH" || (method === "POST" && path === "/v1/cloud-automations") ? await c.req.json().catch(() => null) : method === "POST" ? {} : undefined
     const { status, payload } = await den.calendar(member.accessToken, { method, path: `${path}${url.search}`, body })
     return new Response(JSON.stringify(payload), { status, headers: { "content-type": "application/json" } })
   }
-  app.on(["GET", "POST"], "/v1/workbot/documents/*", bodyLimit({ maxSize: 2 * 1024 * 1024 }), async (c) => {
+  app.get("/v1/workbot/documents/*", async (c) => {
     const member = c.get("member")
     if (!member.den.enabled || member.den.documents !== true) return c.json({ error: "workbot_documents_not_enabled" }, 403)
     const url = new URL(c.req.url)
     const path = url.pathname.slice("/v1/workbot/documents".length)
     const editor = /^\/v1\/documents\/(?:google-drive|microsoft-365)\/files\/[A-Za-z0-9_-]{1,512}\/(editor|content|metadata)$/.exec(path)
     if (editor?.[1] === "metadata" && !member.den.workspaceAssistant) return c.json({ error: "feature_disabled" }, 403)
-    const office = /^\/v1\/documents\/google-drive\/files\/[A-Za-z0-9_-]{1,512}\/office(?:\/[0-9a-f-]{36}(?:\/(save|close))?)?$/.exec(path)
-    const method = c.req.method === "POST" ? "POST" : "GET"
-    if (!(method === "GET" && (path === "/v1/capabilities/google-workspace/drive-files" || path === "/v1/documents/microsoft-365/files")) && !(editor && (method === "GET" || editor[1] === "editor")) && !(office && (method === "GET" ? !office[1] && /\/[0-9a-f-]{36}$/.test(path) : path.endsWith("/office") || !!office[1]))) return c.json({ error: "not_found" }, 404)
-    if (method === "POST" && !path.endsWith("/close") && !member.den.documentEditing) return c.json({ error: "feature_disabled", message: "Document editing is off for this workspace." }, 403)
+    if (path !== "/v1/capabilities/google-workspace/drive-files" && path !== "/v1/documents/microsoft-365/files" && !editor) return c.json({ error: "not_found" }, 404)
     if (editor?.[1] === "content") {
-      // A media player's Range goes to Den and Den's ranged answer comes back as it is, so video starts early and seeks.
       const response = await den.documentContent(member.accessToken, `${path}${url.search}`, c.req.header("range"))
       const ranged = Object.fromEntries(["content-length", "content-range", "accept-ranges"].flatMap(name => { const value = response.headers.get(name); return value ? [[name, value]] : [] }))
       return new Response(response.body, { status: response.status, headers: { "content-type": response.headers.get("content-type") ?? "application/octet-stream", "cache-control": "no-store", "x-content-type-options": "nosniff", "content-security-policy": "default-src 'none'; sandbox", ...ranged } })
     }
-    const body: unknown = method === "POST" ? await c.req.json().catch(() => null) : undefined
-    const { status, payload } = await den.documents(member.accessToken, `${path}${url.search}`, method, body)
+    const { status, payload } = await den.documents(member.accessToken, `${path}${url.search}`)
     return new Response(JSON.stringify(payload), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } })
   })
 
@@ -546,7 +516,6 @@ export function registerWorkbotRoutes(app: Hono<AppEnv>, input: { config: Config
   app.post("/v1/workbot/calendar/*", calendarRoute)
   app.patch("/v1/workbot/calendar/*", calendarRoute)
 
-  /** The person's chats: when the main chat was last used, and their side chats, most recently used first. */
   app.get("/v1/workbot/chats", async (c) => {
     if (!enabled(c)) return c.json({ error: "workbot_not_enabled" }, 409)
     const member = c.get("member")
@@ -559,7 +528,6 @@ export function registerWorkbotRoutes(app: Hono<AppEnv>, input: { config: Config
     }
   })
 
-  /** Removes a side chat with everything in it. */
   app.delete("/v1/workbot/chats/:chatId", async (c) => {
     if (!enabled(c)) return c.json({ error: "workbot_not_enabled" }, 409)
     const member = c.get("member")
@@ -567,8 +535,6 @@ export function registerWorkbotRoutes(app: Hono<AppEnv>, input: { config: Config
     try {
       const chatId = c.req.param("chatId")
       const workbot = workbotFor(member)
-      // Where Devices is on, the chat's computer leaves Den's registry with it. Its runner session is looked up before
-      // the chat goes (the same lookup removing it makes, remembered), and a lookup that fails only skips the report.
       const sessionId = WORKBOT_CHAT_ID.test(chatId) ? await workbot.sessionIdOf(actorOf(member), chatId).catch(() => null) : null
       const result = await workbot.removeChat(actorOf(member), chatId)
       if (!result.ok) return c.json({ error: result.code }, result.code === "busy" ? 409 : 404)
@@ -580,7 +546,6 @@ export function registerWorkbotRoutes(app: Hono<AppEnv>, input: { config: Config
     }
   })
 
-  /** Leaving the welcome screen: Workbot starts the conversation with its own hello. */
   app.post("/v1/workbot/hello", async (c) => {
     if (!enabled(c)) return c.json({ error: "workbot_not_enabled" }, 409)
     const body = z.object({ timeZone: z.string().min(1).max(100).optional() }).safeParse(await c.req.json().catch(() => ({})))
@@ -594,7 +559,6 @@ export function registerWorkbotRoutes(app: Hono<AppEnv>, input: { config: Config
     }
   })
 
-  /** Provider consent starts server-to-server; browser requests keep Workbot's same-origin/CSRF guard. */
   app.post("/v1/workbot/connections/:connectionId/connect/start", bodyLimit({ maxSize: 4096 }), async (c) => {
     if (!enabled(c)) return c.json({ error: "workbot_not_enabled" }, 409)
     const member = c.get("member")
@@ -602,17 +566,12 @@ export function registerWorkbotRoutes(app: Hono<AppEnv>, input: { config: Config
     return new Response(JSON.stringify(payload), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } })
   })
 
-  /**
-   * The everyday apps to connect on the welcome screen and workspace recovery actions; with the profile, every app the
-   * person can use for its Apps list (`apps`, names and status only).
-   */
   app.get("/v1/workbot/connections", async (c) => {
     if (!enabled(c)) return c.json({ error: "workbot_not_enabled" }, 409)
     const member = c.get("member")
     const listed = await den.connections(member.accessToken).catch(() => null)
     if (!listed) return c.json({ error: "connections_unavailable", message: "Couldn't verify your connections. Try again." }, 502)
     const denWeb = config.denWebUrl ?? (await den.webUrl().catch(() => null))
-    // Den's own link, at the Den web origin this Workbot is configured with.
     const linked = <T extends { id: string; connectUrl: string | null }>(connection: T): T => ({
       ...connection,
       connectUrl: !connection.connectUrl || !denWeb ? connection.connectUrl : workbotConnectionUrl(denWeb, member.den.organization.id, connection.id),
@@ -624,13 +583,11 @@ export function registerWorkbotRoutes(app: Hono<AppEnv>, input: { config: Config
       })),
       ...(listed.apps ? { apps: listed.apps.map((app) => ({
         ...linked(app),
-        // Bundled Den assets live on Den, not on the standalone Workbot origin.
         iconCandidates: app.iconCandidates?.map((src) => src.startsWith("/integrations/") || src === "/openwork-mark.svg" ? (denWeb ? new URL(src, denWeb).href : null) : src).filter((src): src is string => src !== null),
       })) } : {}),
     })
   })
 
-  /** Remote jobs proved by this chat's persisted receipts, never ids supplied by the browser. */
   app.get("/v1/workbot/remote-jobs", async (c) => {
     c.header("Cache-Control", "no-store")
     const member = c.get("member")
@@ -674,15 +631,10 @@ export function registerWorkbotRoutes(app: Hono<AppEnv>, input: { config: Config
       return c.json(await workbotFor(member).stopRemoteJob(actorOf(member), { key, messageId: body.data.messageId, chat: scope.chat }))
     } catch (error) {
       if (error instanceof WorkbotRemoteJobError) return c.json({ error: error.code }, error.status)
-      // A dropped stop response is uncertain, never a successful stop or an invitation to replay it automatically.
       return c.json({ error: "remote_stop_unconfirmed" }, 503)
     }
   })
 
-  /**
-   * An App built in OpenWork, for the panel beside the chat: its page and what opening it answered.
-   * Workbot asks the App's own server as the member, so Den decides whether they may use it.
-   */
   app.post("/v1/workbot/apps/:appId/open", bodyLimit({ maxSize: 1024 }), async (c) => {
     c.header("Cache-Control", "no-store")
     const member = c.get("member")
@@ -697,7 +649,6 @@ export function registerWorkbotRoutes(app: Hono<AppEnv>, input: { config: Config
     }
   })
 
-  /** A call the App's page makes to one of the App's own tools, run by Den as the member. */
   app.post("/v1/workbot/apps/:appId/call", bodyLimit({ maxSize: 256 * 1024 }), async (c) => {
     c.header("Cache-Control", "no-store")
     const member = c.get("member")
@@ -713,7 +664,6 @@ export function registerWorkbotRoutes(app: Hono<AppEnv>, input: { config: Config
     }
   })
 
-  /** What Workbot remembers about the person, read-only, for its profile. */
   app.get("/v1/workbot/memory", async (c) => {
     const member = c.get("member")
     if (!enabled(c)) return c.json({ error: "workbot_not_enabled" }, 409)
@@ -735,7 +685,6 @@ export function registerWorkbotRoutes(app: Hono<AppEnv>, input: { config: Config
     try {
       const started = performance.now()
       const thread = await workbotFor(member).readThread(actorOf(member), { turns: query.data.turns, chat: scope.chat })
-      // How long reading the conversation took here, apart from the network, as browsers' developer tools show it.
       c.header("Server-Timing", `thread;dur=${Math.round(performance.now() - started)}`)
       return c.json({ available: true as const, ...thread })
     } catch (error) {
@@ -753,14 +702,14 @@ export function registerWorkbotRoutes(app: Hono<AppEnv>, input: { config: Config
     if (scope.refused) return scope.refused
     const member = c.get("member")
     if (body.data.context && !sharesContext(member.den, body.data.context)) return c.json({ error: "feature_disabled", message: "Contextual chat is off for this workspace." }, 403)
-    if (workbotContextPrompt(body.data.text, body.data.context).length > MAX_MESSAGE_CHARS) return c.json(messageTooLong, 400)
+    const references = member.den.conversationMentions ? body.data.references : undefined
+    if (workbotContextPrompt(conversationReferencesPrompt(body.data.text, references), body.data.context).length > MAX_MESSAGE_CHARS) return c.json(messageTooLong, 400)
     const retryAfter = rateLimited(member.den.memberId)
     if (retryAfter !== null) return c.json({ error: "rate_limited" as const, retryAfter }, 429)
     try {
       let text = body.data.text
       if (body.data.teachingId) {
         const fresh = await den.session(member.accessToken)
-        // Teaching rolls out with browser use, as the teaching route checks: an organization may have no Computer view.
         if (scope.chat !== null || !fresh.enabled || !fresh.browser || !fresh.browserDemonstrations || fresh.user.id !== member.den.user.id || fresh.organization.id !== member.den.organization.id || fresh.memberId !== member.den.memberId) return c.json({ error: "feature_disabled" }, 403)
         const client = runnerClientFor(member)
         const sessionId = await workbotFor(member).sessionIdOf(actorOf(member))
@@ -779,7 +728,7 @@ export function registerWorkbotRoutes(app: Hono<AppEnv>, input: { config: Config
         text = browserTeachingPrompt(text, annotated.value.demonstration.steps, { phase: annotated.value.demonstration.phase, stepId: focused?.id ?? annotated.value.demonstration.steps.at(-1)?.id })
         if (text.length > MAX_MESSAGE_CHARS) return c.json(messageTooLong, 400)
       }
-      const result = await workbotFor(member).send(actorOf(member), { ...body.data, text, chat: scope.chat })
+      const result = await workbotFor(member).send(actorOf(member), { ...body.data, text, references, chat: scope.chat })
       if (!result.ok && result.code === "message_too_long") return c.json(messageTooLong, 400)
       if (!result.ok) return c.json({ error: result.code }, result.code === "unknown_file" ? 400 : 429)
       return c.json({ ok: true as const }, 202)
@@ -789,7 +738,6 @@ export function registerWorkbotRoutes(app: Hono<AppEnv>, input: { config: Config
     }
   })
 
-  /** Answers a message whose answer failed again, in place: the conversation doesn't get a second copy of it. */
   app.post("/v1/workbot/messages/:id/retry", async (c) => {
     const body = z.object({ timeZone: z.string().max(64).optional() }).strict().safeParse(await c.req.json().catch(() => ({})))
     if (!body.success) return c.json({ error: "invalid_request" }, 400)
@@ -822,7 +770,6 @@ export function registerWorkbotRoutes(app: Hono<AppEnv>, input: { config: Config
     }
   })
 
-  /** Deletes one of the person's messages and Workbot's answer to it. */
   app.delete("/v1/workbot/messages/:id", async (c) => {
     if (!enabled(c)) return c.json({ error: "workbot_not_enabled" }, 409)
     const scope = chatOf(c)
@@ -838,7 +785,6 @@ export function registerWorkbotRoutes(app: Hono<AppEnv>, input: { config: Config
     }
   })
 
-  /** Appends a correction with an authoritative reference to the original message; earlier turns stay. */
   app.post("/v1/workbot/messages/:id/edit", async (c) => {
     const body = editSchema.safeParse(await c.req.json().catch(() => null))
     if (!body.success) return c.json(tooLong(body.error) ? messageTooLong : { error: "invalid_request" }, 400)
@@ -848,11 +794,12 @@ export function registerWorkbotRoutes(app: Hono<AppEnv>, input: { config: Config
     if (scope.refused) return scope.refused
     const member = c.get("member")
     if (body.data.context && !sharesContext(member.den, body.data.context)) return c.json({ error: "feature_disabled", message: "Contextual chat is off for this workspace." }, 403)
-    if (workbotContextPrompt(body.data.text, body.data.context).length > MAX_MESSAGE_CHARS) return c.json(messageTooLong, 400)
+    const references = member.den.conversationMentions ? body.data.references : undefined
+    if (workbotContextPrompt(conversationReferencesPrompt(body.data.text, references), body.data.context).length > MAX_MESSAGE_CHARS) return c.json(messageTooLong, 400)
     const retryAfter = rateLimited(member.den.memberId)
     if (retryAfter !== null) return c.json({ error: "rate_limited" as const, retryAfter }, 429)
     try {
-      const result = await workbotFor(member).editMessage(actorOf(member), { id: c.req.param("id"), ...body.data, chat: scope.chat })
+      const result = await workbotFor(member).editMessage(actorOf(member), { id: c.req.param("id"), ...body.data, references, chat: scope.chat })
       if (!result.ok && result.code === "message_too_long") return c.json(messageTooLong, 400)
       if (!result.ok) {
         const status = result.code === "unknown_message" ? 404 : result.code === "unknown_file" ? 400 : 429
@@ -878,7 +825,6 @@ export function registerWorkbotRoutes(app: Hono<AppEnv>, input: { config: Config
     }
   })
 
-  /** When each person's live sockets may be tried again (see SOCKET_REST_MS). */
   const socketRest = new Map<string, number>()
   const rest = (owner: string) => {
     const now = Date.now()
@@ -886,11 +832,6 @@ export function registerWorkbotRoutes(app: Hono<AppEnv>, input: { config: Config
     if (socketRest.size < SOCKET_REST_MAX) socketRest.set(owner, now + SOCKET_REST_MS)
   }
 
-  /**
-   * The runner's live events over a WebSocket, which on celld keeps going while the runner's
-   * code is switched under it. Null (use SSE) when the runner doesn't upgrade, or while this person's socket is resting
-   * after one that couldn't open or ended early, so a runner that can't keep one isn't tried on every stream.
-   */
   const openLiveSocket = async (member: Member, chat: WorkbotChat, signal: AbortSignal) => {
     const owner = workbotOwner(member.den.organization.id, member.den.memberId)
     const now = Date.now()
@@ -903,23 +844,17 @@ export function registerWorkbotRoutes(app: Hono<AppEnv>, input: { config: Config
     return socket ? { owner, events: socket, openedAt: now } : null
   }
 
-  /**
-   * The page still gets SSE, in the same format and the same window. A socket that ends on its own (the runner moved
-   * the person's cell or restarted) ends the page's stream: the page reconnects and re-reads, so nothing is missed.
-   */
   const relayLiveSocket = (c: Context<AppEnv>, socket: { owner: string; events: AsyncIterableIterator<RunnerLiveEvent>; openedAt: number }, upstream: AbortController) => {
     c.header("Cache-Control", "no-cache, no-transform")
     c.header("X-Accel-Buffering", "no")
     return streamSSE(c, async (stream) => {
       stream.onAbort(() => upstream.abort())
-      const deadline = setTimeout(() => upstream.abort(), EVENTS_MAX_MS)
-      // The socket's own keep-alives stay between Workbot and the runner; the page's stream gets the runner SSE's comment.
+      const deadline = setTimeout(() => upstream.abort(), SOCKET_MAX_MS)
       const keepAlive = setInterval(() => void stream.write(": keep-alive\n\n").catch(() => undefined), KEEP_ALIVE_MS)
       try {
         await stream.writeSSE({ event: "ready", data: "{}" })
         for await (const raw of socket.events) {
           if (stream.aborted) break
-          // Only this person's Workbot turns, under the page's own ids (the socket's `ready` is not one).
           const event = toWorkbotPageEvent(raw)
           if (event) await stream.writeSSE({ data: JSON.stringify(event) })
         }
@@ -934,7 +869,6 @@ export function registerWorkbotRoutes(app: Hono<AppEnv>, input: { config: Config
     })
   }
 
-  /** Why live events couldn't open, by reason, since the last log line (no ids: reasons are fixed codes). */
   const eventsUnavailable = new Map<WorkbotEventsUnavailable, number>()
   let eventsUnavailableLoggedAt = 0
   const logEventsUnavailable = (code: WorkbotEventsUnavailable) => {
@@ -958,14 +892,13 @@ export function registerWorkbotRoutes(app: Hono<AppEnv>, input: { config: Config
     const body = opened.ok ? opened.response.body : null
     if (!body) {
       logEventsUnavailable(opened.ok ? "runner_refused" : opened.code)
-      // 409 like every other route the runner can't serve; Retry-After tells the page when to try again.
       return c.json({ error: "workbot_runner_unavailable" }, 409, { "Retry-After": String(EVENTS_RETRY_AFTER_S) })
     }
     c.header("Cache-Control", "no-cache, no-transform")
     c.header("X-Accel-Buffering", "no")
     return streamSSE(c, async (stream) => {
       stream.onAbort(() => upstream.abort())
-      const deadline = setTimeout(() => upstream.abort(), EVENTS_MAX_MS)
+      const deadline = setTimeout(() => upstream.abort(), HTTP_EVENTS_MAX_MS)
       const reader = body.pipeThrough(new TextDecoderStream()).getReader()
       let buffer = ""
       try {
@@ -994,13 +927,11 @@ export function registerWorkbotRoutes(app: Hono<AppEnv>, input: { config: Config
             } catch {
               continue
             }
-            // Only this person's Workbot turns, under the page's own ids.
             const event = toWorkbotPageEvent(parsed)
             if (event) await stream.writeSSE({ data: JSON.stringify(event) })
           }
         }
       } catch (error) {
-        // The page reconnects. Only a break Workbot didn't cause itself (the page leaving, the time limit) is a fault.
         if (!upstream.signal.aborted && !stream.aborted) reportError("events_relay_failed", error)
       } finally {
         clearTimeout(deadline)
@@ -1094,7 +1025,6 @@ export function registerWorkbotRoutes(app: Hono<AppEnv>, input: { config: Config
     try {
       name = decodeURIComponent(encodedName)
     } catch {
-      // keep the fallback
     }
     const inline = c.req.query("inline") === "1" && INLINE_TYPES.has(type)
     const asciiName = name.replace(/[^\x20-\x7e]|["\\]/g, "_")

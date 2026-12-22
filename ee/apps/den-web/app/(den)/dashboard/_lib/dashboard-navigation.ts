@@ -5,17 +5,22 @@ import {
   Gauge,
   Radar,
   Globe,
+  GitPullRequest,
+  House,
+  KeyRound,
   Laptop,
   LibraryBig,
-  LockKeyhole,
   MessageCircle,
   MonitorSmartphone,
   ScrollText,
   Server,
+  Settings,
   Plug,
   SlidersHorizontal,
   Sparkles,
+  User,
   Users,
+  ShieldCheck,
   type LucideIcon,
 } from "lucide-react";
 import {
@@ -28,8 +33,11 @@ import {
   getAuthSecurityRoute,
   getAutomationsRoute,
   getBillingRoute,
+  getCloudCodingRoute,
+  getCapabilitiesRoute,
   getConfigRoute,
   getComputersRoute,
+  getConnectedAppsRoute,
   getDesktopPoliciesRoute,
   getDiagnosticsRoute,
   getDeploymentsRoute,
@@ -37,18 +45,22 @@ import {
   getLibraryRoute,
   getMarketplacesRoute,
   getMcpConnectionsRoute,
+  getMembersRolesRoute,
   getMembersRoute,
+  getMembersTeamsRoute,
   getMyComputersRoute,
   getMyUsageRoute,
+  getOrgDashboardRoute,
   getOrgSettingsRoute,
   getPermissionsRoute,
   getPluginsRoute,
+  getSecretsRoute,
   getToolTesterRoute,
   getWebRoute,
   getWorkbotSettingsRoute,
 } from "../../_lib/den-org";
 import type { DenOrgMode } from "../../_lib/runtime-config";
-import { canOpenAdminRoute } from "./admin-route-access";
+import { agentsAdminRoute, canOpenAdminRoute } from "./admin-route-access";
 import { type WorkbotEntry, workbotEntryHref, workbotNavMarker } from "./workbot-entry";
 
 export type DashboardNavChild = {
@@ -62,14 +74,11 @@ export type DashboardNavItem = {
   label: string;
   icon: LucideIcon;
   badge?: string;
-  /** Quiet dot beside the label when something here is waiting on the viewer. */
   attention?: string;
-  /** Quiet lock beside the label when someone else has to unblock this entry (DESIGN.md P4, C5). */
+  exact?: boolean;
   locked?: string;
   testId?: string;
-  /** Extra pathname prefixes that select this entry. */
   matchHrefs?: string[];
-  /** Grouped entries link to their own href and expand on parent or child pages. */
   children?: DashboardNavChild[];
 };
 
@@ -93,21 +102,20 @@ export type BuildDashboardNavSectionsInput = {
   capabilities: DenOrgCapabilities;
   orgMode: DenOrgMode;
   runtimeConfigLoaded: boolean;
-  /** How many Library items wait on the viewer's sign-in. */
   libraryNeedsSignIn?: number;
-  /** The managedDeployments feature is on for this organization. */
   managedDeployments?: boolean;
+  personalAgents?: boolean;
+  capabilitiesView?: boolean;
   desktopPolicyScreenRemoved?: boolean;
-  /** Workbot's settings are on Members › Teams › Everyone for this viewer, so Manage has no Workbot entry. */
   workbotSettingsInTeams?: boolean;
-  /** Explicit server capability, independent of organization role permissions. */
+  workbotAdminPane?: boolean;
   canManageDeploymentServices?: boolean;
-  /** What clicking Workbot does; an entry without a provider stays visible with a marker, one turned off is hidden. */
   workbotEntry?: WorkbotEntry;
-  /** The workspace on screen, so the Workbot entry opens Workbot for it. */
   organizationId?: string | null;
-  /** The member's own agent is available to them (see myAgentAvailable). */
-  myBot?: boolean;
+  cloudCoding?: boolean;
+  orgSecrets?: boolean;
+  orgSettingsNavigation?: boolean;
+  workbotSettingsPage?: boolean;
 };
 
 export function buildDashboardNavSections({
@@ -117,94 +125,63 @@ export function buildDashboardNavSections({
   runtimeConfigLoaded,
   libraryNeedsSignIn = 0,
   managedDeployments = false,
+  personalAgents = false,
+  capabilitiesView = false,
   desktopPolicyScreenRemoved = false,
   workbotSettingsInTeams = false,
+  workbotAdminPane = false,
   canManageDeploymentServices = false,
   workbotEntry = { kind: "open" },
   organizationId = null,
-  myBot = false,
+  cloudCoding = false,
+  orgSecrets = false,
+  orgSettingsNavigation = false,
+  workbotSettingsPage = false,
 }: BuildDashboardNavSectionsInput): DashboardNavSection[] {
-  const workflowsEnabled = capabilities.workflows;
-  const showWeb = runtimeConfigLoaded && capabilities.openworkWeb;
-  // Workbot turned off for the viewer: no Workbot and no My bot in the menu.
   const workbotOff = workbotEntry.kind === "off";
+  const workbotHref = workbotSettingsPage && orgSlug ? getLibraryMyAgentRoute(orgSlug) : workbotEntryHref(organizationId);
   const workItems: DashboardNavItem[] = [
+    ...(orgSlug
+      ? [{
+          href: getOrgDashboardRoute(orgSlug),
+          label: "Home",
+          icon: House,
+          testId: "dashboard-nav-home",
+          ...(!access.isAdmin && libraryNeedsSignIn > 0
+            ? { attention: `${libraryNeedsSignIn} ${libraryNeedsSignIn === 1 ? "needs" : "need"} your sign-in` }
+            : {}),
+        }]
+      : []),
     ...(capabilities.workbot && !workbotOff
-      ? [{ href: workbotEntryHref(organizationId), label: "Workbot", icon: MessageCircle, testId: "dashboard-nav-workbot", ...workbotNavMarker(workbotEntry) }]
-      : []),
-    ...(myBot && orgSlug && !workbotOff
-      ? [{ href: getLibraryMyAgentRoute(orgSlug), label: "My bot", icon: Radar, testId: "dashboard-nav-my-bot" }]
-      : []),
-    {
-      href: orgSlug ? getLibraryRoute(orgSlug) : "#",
-      label: "My Library",
-      icon: LibraryBig,
-      ...(libraryNeedsSignIn > 0
-        ? { attention: `${libraryNeedsSignIn} ${libraryNeedsSignIn === 1 ? "needs" : "need"} your sign-in` }
-        : {}),
-    },
-    ...(workflowsEnabled && orgSlug
-      ? [{ href: getAutomationsRoute(orgSlug), label: "My Automations", icon: CalendarClock }]
-      : []),
-    // Every member sees their own and shared computers; the team-wide list is Manage › Computers.
-    ...(orgSlug
-      ? [{ href: getMyComputersRoute(orgSlug), label: "My Computers", icon: MonitorSmartphone, testId: "dashboard-nav-my-computers" }]
-      : []),
-    // Every member's own usage; needs no permission.
-    ...(orgSlug
-      ? [{ href: getMyUsageRoute(orgSlug), label: "My Usage", icon: Gauge, testId: "dashboard-nav-my-usage" }]
-      : []),
-    ...(showWeb
-      ? [{ href: orgSlug ? getWebRoute(orgSlug) : "#", label: "OpenWork Web", icon: Globe }]
+      ? [{ href: workbotHref, label: "Workbot", icon: MessageCircle, testId: "dashboard-nav-workbot", ...workbotNavMarker(workbotEntry) }]
       : []),
   ];
 
-  // Admin-area entries appear only where the member holds the page's permission.
   const canOpen = (href: string) => canOpenAdminRoute(href, access, canManageDeploymentServices);
   const manageItems: DashboardNavItem[] = orgSlug
     ? [
         { href: getPluginsRoute(orgSlug), label: "Plugins", icon: Box },
         { href: getMcpConnectionsRoute(orgSlug), label: "Connectors", icon: Plug, badge: "MCPs" },
+        ...(cloudCoding ? [{ href: getCloudCodingRoute(orgSlug), label: "Cloud coding", icon: GitPullRequest }] : []),
         { href: getAiGatewayRoute(orgSlug), label: "AI Gateway", icon: Sparkles },
+        ...(workbotAdminPane ? [{ href: getWorkbotSettingsRoute(orgSlug), label: "Workbot settings", icon: Settings, testId: "dashboard-nav-workbot-settings" }] : []),
         ...(!desktopPolicyScreenRemoved ? [{ href: getDesktopPoliciesRoute(orgSlug), label: "Desktop policies", icon: Laptop }] : []),
         { href: getComputersRoute(orgSlug), label: "Computers", icon: Laptop, testId: "dashboard-nav-computers" },
-        ...(!workbotSettingsInTeams ? [{ href: getWorkbotSettingsRoute(orgSlug), label: "Workbot", icon: MessageCircle, testId: "dashboard-nav-workbot-settings" }] : []),
+        ...(!workbotAdminPane && !workbotSettingsInTeams ? [{ href: getWorkbotSettingsRoute(orgSlug), label: "Workbot", icon: MessageCircle, testId: "dashboard-nav-workbot-settings" }] : []),
         ...(managedDeployments ? [{ href: getDeploymentsRoute(orgSlug), label: "Deployments", icon: Server }] : []),
+        ...(personalAgents ? [{ href: agentsAdminRoute, label: "Agents", icon: Radar }] : []),
       ].filter((item) => canOpen(item.href))
     : [];
   const observabilityItems: DashboardNavItem[] = orgSlug
     ? [
         ...(access.canViewUsageAnalytics ? [{ href: getAnalyticsRoute(orgSlug), label: "Analytics", icon: BarChart3 }] : []),
-        ...(capabilities.auditLogs
-          ? [{
-              href: getAuditLogsRoute(orgSlug),
-              label: "Audit logs",
-              icon: access.canViewAuditLogs ? ScrollText : LockKeyhole,
-              ...(access.canViewAuditLogs ? {} : { badge: "Locked" }),
-            }]
+        ...(capabilities.auditLogs && access.canViewAuditLogs
+          ? [{ href: getAuditLogsRoute(orgSlug), label: "Audit logs", icon: ScrollText }]
           : []),
       ]
     : [];
-  const settingsChildren: DashboardNavChild[] = orgSlug
-    ? [
-        ...[
-          { href: getOrgSettingsRoute(orgSlug), label: "General" },
-          { href: getDiagnosticsRoute(orgSlug), label: "Diagnostics" },
-          { href: getBillingRoute(orgSlug), label: "Billing" },
-          { href: getApiKeysRoute(orgSlug), label: "API Keys" },
-        ].filter((item) => canOpen(item.href)),
-        ...permissionsNavChildren(orgSlug, access, canOpen(getMembersRoute(orgSlug))),
-        ...authSecurityNavChildren(orgSlug, access),
-        ...(canOpen(getMarketplacesRoute(orgSlug))
-          ? [{ href: getMarketplacesRoute(orgSlug), label: "Advanced" }]
-          : []),
-        ...(canOpen(getConfigRoute(orgSlug))
-          ? [{ href: getConfigRoute(orgSlug), label: "Config" }]
-          : []),
-        ...(capabilities.mcpConnections && canOpen(getToolTesterRoute(orgSlug))
-          ? [{ href: getToolTesterRoute(orgSlug), label: "Tool Tester" }]
-          : []),
-      ]
+  const settingsChildren = orgSlug
+    ? buildSettingsNavChildren(orgSlug, access, capabilities, canOpen, orgSettingsNavigation, capabilitiesView)
     : [];
   const settingsGroup: DashboardNavItem | null = settingsChildren.length > 0
     ? {
@@ -216,7 +193,14 @@ export function buildDashboardNavSections({
     : null;
   const teamItems: DashboardNavItem[] = [
     ...(orgSlug && canOpen(getMembersRoute(orgSlug))
-      ? [{ href: getMembersRoute(orgSlug), label: "Members", icon: Users }]
+      ? [
+          { href: getMembersRoute(orgSlug), label: "Members", icon: User, exact: true },
+          { href: getMembersTeamsRoute(orgSlug), label: "Teams", icon: Users },
+          { href: getMembersRolesRoute(orgSlug), label: "Roles", icon: ShieldCheck },
+        ]
+      : []),
+    ...(orgSlug && orgSecrets && canOpen(getSecretsRoute(orgSlug))
+      ? [{ href: getSecretsRoute(orgSlug), label: "Secrets", icon: KeyRound, testId: "dashboard-nav-secrets" }]
       : []),
     ...(settingsGroup ? [settingsGroup] : []),
   ];
@@ -225,21 +209,71 @@ export function buildDashboardNavSections({
     { label: "Work", items: workItems },
     ...(manageItems.length > 0 ? [{ label: "Manage", items: manageItems }] : []),
     ...(observabilityItems.length > 0 ? [{ label: "Observability", items: observabilityItems }] : []),
-    ...(teamItems.length > 0 ? [{ label: "Team", items: teamItems }] : []),
+    ...(teamItems.length > 0 ? [{ label: "Organization", items: teamItems }] : []),
   ];
 }
 
-/** Roles live under Members, with a Settings entry only when Members is unavailable. */
+export function buildPersonalPagesSection({
+  orgSlug,
+  capabilities,
+  runtimeConfigLoaded,
+  workbotEntry = { kind: "open" },
+  myBot = false,
+  connectedApps = false,
+}: Pick<BuildDashboardNavSectionsInput, "orgSlug" | "capabilities" | "runtimeConfigLoaded" | "workbotEntry"> & { myBot?: boolean; connectedApps?: boolean }): DashboardNavSection {
+  if (!orgSlug) return { label: PERSONAL_PAGES_LABEL, items: [] };
+  return {
+    label: PERSONAL_PAGES_LABEL,
+    items: [
+      ...(myBot && workbotEntry.kind !== "off"
+        ? [{ href: getLibraryMyAgentRoute(orgSlug), label: "My bot", icon: Radar }]
+        : []),
+      { href: getLibraryRoute(orgSlug), label: "My Library", icon: LibraryBig },
+      ...(capabilities.workflows ? [{ href: getAutomationsRoute(orgSlug), label: "My Automations", icon: CalendarClock }] : []),
+      { href: getMyComputersRoute(orgSlug), label: "My Computers", icon: MonitorSmartphone },
+      ...(connectedApps ? [{ href: getConnectedAppsRoute(), label: "Connected apps", icon: Plug }] : []),
+      { href: getMyUsageRoute(orgSlug), label: "My Usage", icon: Gauge },
+      ...(runtimeConfigLoaded && capabilities.openworkWeb ? [{ href: getWebRoute(orgSlug), label: "OpenWork Web", icon: Globe }] : []),
+    ],
+  };
+}
+
+const PERSONAL_PAGES_LABEL = "Yours";
+
+function buildSettingsNavChildren(
+  orgSlug: string,
+  access: DenOrgAccessFlags,
+  capabilities: DenOrgCapabilities,
+  canOpen: (href: string) => boolean,
+  orgSettingsNavigation: boolean,
+  capabilitiesView: boolean,
+): DashboardNavChild[] {
+  const gated = (href: string, label: string): DashboardNavChild[] => canOpen(href) ? [{ href, label }] : [];
+  const general = gated(getOrgSettingsRoute(orgSlug), "General");
+  const controlMap = capabilitiesView ? gated(getCapabilitiesRoute(orgSlug), "Control map") : [];
+  const diagnostics = gated(getDiagnosticsRoute(orgSlug), "Diagnostics");
+  const billing = gated(getBillingRoute(orgSlug), "Billing");
+  const apiKeys = gated(getApiKeysRoute(orgSlug), "API Keys");
+  const permissions = permissionsNavChildren(orgSlug, access, canOpen(getMembersRoute(orgSlug)));
+  const authSecurity = authSecurityNavChildren(orgSlug, access);
+  const advanced = gated(getMarketplacesRoute(orgSlug), "Advanced");
+  const config = gated(getConfigRoute(orgSlug), "Config");
+  const toolTester = capabilities.mcpConnections ? gated(getToolTesterRoute(orgSlug), "Tool Tester") : [];
+
+  return (orgSettingsNavigation
+    ? [general, controlMap, billing, permissions, authSecurity, apiKeys, config, toolTester, diagnostics, advanced]
+    : [general, controlMap, diagnostics, billing, apiKeys, permissions, authSecurity, advanced, config, toolTester]
+  ).flat();
+}
+
 function permissionsNavChildren(orgSlug: string, access: DenOrgAccessFlags, membersOpen: boolean): DashboardNavChild[] {
   return access.canViewPermissions && !membersOpen ? [{ href: getPermissionsRoute(orgSlug), label: "Roles" }] : [];
 }
 
-/** SSO and SCIM: one Auth & Security entry, shown when either tab is visible. */
 function authSecurityNavChildren(orgSlug: string, access: DenOrgAccessFlags): DashboardNavChild[] {
   return access.canViewSso || access.canViewScim ? [{ href: getAuthSecurityRoute(orgSlug), label: "Auth & Security" }] : [];
 }
 
-// Alias order is ranking priority in the command palette.
 const PAGE_KEYWORDS: Record<string, string[]> = {
   Advanced: ["marketplace", "collections", "branding", "brand appearance"],
   "AI Gateway": ["llm", "provider", "gateway", "inference", "usage"],
@@ -247,7 +281,8 @@ const PAGE_KEYWORDS: Record<string, string[]> = {
   "Audit logs": ["audit", "history", "operations", "changes", "security"],
   "API Keys": ["token", "secret"],
   "Auth & Security": ["sso", "single sign on", "saml", "oidc", "scim", "provisioning", "directory", "okta", "entra", "identity provider"],
-  Billing: ["plan", "invoice", "payment"],
+  Billing: ["plan", "invoice", "payment", "license", "licence", "seats", "subscription"],
+  "Control map": ["capabilities", "installed", "infrastructure", "member access", "workbot", "automations", "ai gateway", "cloud computers"],
   Config: ["export", "import", "backup", "json", "copy settings", "change requests", "revert"],
   "Bring Your Own Keys (Legacy)": ["llm", "provider", "byok", "api key"],
   Computers: ["devices", "team computers", "desktop", "virtual computers", "inventory", "owners", "remote access", "other devices"],
@@ -256,9 +291,9 @@ const PAGE_KEYWORDS: Record<string, string[]> = {
   Deployments: ["aws", "self-hosted", "byoc", "install", "health", "status"],
   Dashboards: ["boards", "apps"],
   Diagnostics: ["health", "status", "services", "readiness", "debug", "troubleshooting", "desktop startup"],
-  General: ["organization", "workspace"],
-  // Agent permissions live on Members › Teams (Everyone and each team's Agents tab).
-  Members: ["people", "users", "invite", "teams", "roles", "agent permissions", "commands", "websites", "allow list", "block list", "desktop", "prompt suggestions"],
+  General: ["organization", "workspace", "org settings", "organization name", "organization ID", "allowed email domains", "desktop updates", "approved web origins"],
+  Home: ["dashboard", "start", "download", "api keys", "spend"],
+  Members: ["people", "users", "seat assignment", "invite", "teams", "roles", "agent permissions", "commands", "websites", "allow list", "block list", "desktop", "prompt suggestions"],
   Models: ["llm", "provider", "byok", "api key"],
   Permissions: ["access", "roles", "teams", "admin", "rbac"],
   "My Automations": ["schedule", "recurring", "tasks"],
@@ -269,9 +304,11 @@ const PAGE_KEYWORDS: Record<string, string[]> = {
   "OpenWork Models": ["llm", "provider", "managed", "inference"],
   "OpenWork Web": ["cloud", "sessions"],
   Plugins: ["skills", "commands", "plugin directory"],
+  Secrets: ["keys", "ssh", "tokens", "blind use", "headers"],
   Settings: ["organization", "workspace"],
   "Tool Tester": ["tools", "test", "mcp"],
   Workbot: ["model", "default model", "assistant", "slack", "automations"],
+  "Workbot settings": ["model", "default model", "assistant", "slack", "automations", "proactive mode", "team settings"],
 };
 
 function keywordsFor(...labels: string[]): string[] {

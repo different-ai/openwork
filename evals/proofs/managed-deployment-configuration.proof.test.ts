@@ -11,6 +11,9 @@ const test = spec.world(managedDeploymentConfigurationWorld, {
 const WITHIN = 45_000;
 const SECRET_ARN = "arn:aws:secretsmanager:us-east-1:123456789012:secret:openwork/daytona-key-Ab12Cd";
 const SNAPSHOT = "openwork-computer";
+const MAIL = { from: "openwork@example.com", smtpHost: "smtp.example.com", smtpCredentialsSecretArn: "arn:aws:secretsmanager:us-east-1:123456789012:secret:openwork/smtp-Ij56Kl" };
+const EMAIL_LABELS = ["Sender address", "SMTP host", "Port", "Connect with TLS from the start (usually port 465). Leave off for STARTTLS on port 587.", "Credentials secret ARN (optional)"];
+const EMAIL_INPUTS = 7;
 const id = (testId: string) => `[data-testid="${testId}"]`;
 
 test("an owner turns on the gateway runtime and cloud computers for an installed deployment, and it changes only after AWS approval", async ({ world, user, probe, step, evidence }) => {
@@ -68,8 +71,10 @@ test("an owner turns on the gateway runtime and cloud computers for an installed
     const fixed = await texts(`${id("deployment-configuration-fixed")} [data-field]`);
     const fixedControls = (await page.dom(`${id("deployment-configuration-fixed")} input, ${id("deployment-configuration-fixed")} select, ${id("deployment-configuration-fixed")} button`)).elements.length;
     const reviewLocked = (await page.dom(`${id("deployment-configuration-review")}:disabled`)).elements.length;
-    expect(await texts(`${id("deployment-configuration-form")} label > span`)).toEqual(["Name", "First administrator email"]);
-    expect(fields.elements).toHaveLength(2);
+    const labels = await texts(`${id("deployment-configuration-form")} label > span`);
+    expect(labels.slice(0, 2)).toEqual(["Name", "First administrator email"]);
+    expect((await texts(`${id("deployment-configuration-email")} label > span`)).filter(Boolean)).toEqual(EMAIL_LABELS);
+    expect(fields.elements).toHaveLength(EMAIL_INPUTS);
     expect(await texts(id("deployment-configuration-runtime"))).toEqual(["RuntimeCore services onlyAdd gateway runtime"]);
     expect(fixed).toEqual(["Addressopenwork.example.com", `AWS account${world.account}`, "Regionus-east-1", "Hosted zoneZ0123456789ABC", "NetworkDedicated VPC", "SizeSmall"]);
     expect(fixedControls).toBe(0);
@@ -296,6 +301,48 @@ test("an owner turns on the gateway runtime and cloud computers for an installed
     await person.screenshot();
   });
   }
+
+  await step("the owner sets outbound email with a secret's ARN, and it is recorded once AWS approves", async () => {
+    await person.click({ role: "button", label: "Edit configuration" });
+    await person.see({ text: "Outbound email" }, { timeoutMs: WITHIN });
+    await person.type({ label: "Sender address" }, MAIL.from);
+    await person.type({ label: "SMTP host" }, MAIL.smtpHost);
+    await person.type({ label: "Credentials secret ARN (optional)" }, MAIL.smtpCredentialsSecretArn);
+    const passwords = (await page.dom(`${id("deployment-configuration-form")} input[type="password"]`)).elements.length;
+    await person.screenshot();
+    await person.resizeViewport({ width: 390, height: 844, deviceScaleFactor: 1 });
+    await person.screenshot();
+    await person.resizeViewport({ width: 1440, height: 1200, deviceScaleFactor: 1 });
+    await person.screenshot();
+    await person.click({ role: "button", label: "Review changes" });
+    await person.see({ testId: "deployment-configuration-changes" }, { timeoutMs: WITHIN });
+    const cells = (selector: string) => page.dom(`${id("deployment-configuration-change")} ${selector}`).then((found) => found.elements.map((element) => element.text));
+    const [labels, after] = await Promise.all([cells("p"), cells("[data-change-after]")]);
+    const rows = labels.map((label, index) => `${label}: ${after[index]}`);
+    expect(passwords).toBe(0);
+    expect(rows).toEqual([
+      `Email sender address: ${MAIL.from}`, `SMTP host: ${MAIL.smtpHost}`, "SMTP port: 587", "Connect with TLS: Off", `SMTP credentials secret ARN: ${MAIL.smtpCredentialsSecretArn}`,
+    ]);
+    await person.screenshot();
+    await person.click({ testId: "deployment-configuration-consent" });
+    await person.click({ role: "button", label: "Prepare AWS approval" });
+    await page.eventually(() => page.dom(id("managed-deployment-configuration-change-state")), { within: WITHIN, label: "the change awaits approval", until: (found) => found.elements.some((element) => element.text.includes("Nothing has changed yet.")) });
+    await person.click({ testId: "managed-deployment-command-toggle" });
+    const command = (await page.dom(id("managed-deployment-command"))).elements[0]?.text ?? "";
+    const pending = await world.deployment();
+    const sent = (await world.aws.approve(command)).parameters;
+    await page.eventually(() => page.dom(id("managed-deployment-status")), { within: WITHIN, label: "Operational", until: (found) => found.elements.some((element) => element.text.includes("Operational")) });
+    const applied = await world.deployment();
+    if (pending.provider !== "aws" || applied.provider !== "aws") throw new Error("The deployment is not on AWS");
+    expect(pending.target.email).toBeUndefined();
+    expect([sent.EmailFrom, sent.SmtpHost, sent.SmtpPort, sent.SmtpSecure, sent.SmtpCredentialsSecretArn]).toEqual([MAIL.from, MAIL.smtpHost, "587", "false", MAIL.smtpCredentialsSecretArn]);
+    expect(command).not.toMatch(/SmtpUser|SmtpPass/);
+    expect(applied.target.email).toEqual({ ...MAIL, smtpPort: 587, smtpSecure: false });
+    evidence.recordAssertionEvidence("Outbound email reaches the installer as five parameters and a secret reference, and is recorded only after approval",
+      `The form has no password field; the review lists ${rows.join(" | ")}; before approval Den records no outbound email; the command carries EmailFrom ${sent.EmailFrom}, SmtpHost ${sent.SmtpHost}, SmtpPort ${sent.SmtpPort} and the secret's ARN; after approval Den records sender ${applied.target.email?.from}`,
+      passwords === 0 && rows.length === 5 && applied.target.email?.from === MAIL.from);
+    await person.screenshot();
+  });
 
   await step("the guided AWS deployment page also keeps configuration editing available", async () => {
     await world.setGuidedApproval(true);

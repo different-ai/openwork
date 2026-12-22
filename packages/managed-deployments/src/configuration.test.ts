@@ -215,8 +215,9 @@ test("a configure handoff re-runs the installed release with only the changed pa
   assert.deepEqual([now.get("RunId"), now.get("Challenge")], [change.runId, change.challenge])
   assert.equal(now.get("OwnerEmail"), "owner@example.com")
   assert.deepEqual([now.get("HeadlessComputerProvider"), now.get("HeadlessComputerSecretArn"), now.get("HeadlessComputerSnapshot")], ["daytona", computerSecretArn, "computer-snapshot"])
-  assert.deepEqual([...now.keys()], [...was.keys()], "the installed template receives the same parameter names")
-  assert.deepEqual([...now.keys()].filter((key) => now.get(key) !== was.get(key)).sort(), ["Challenge", "HeadlessComputerProvider", "HeadlessComputerSecretArn", "HeadlessComputerSnapshot", "OwnerEmail", "RunId"])
+  assert.deepEqual([...now.keys()], [...was.keys(), "DaytonaApiUrl", "DaytonaTarget"], "only the Daytona endpoint joins the parameters, and only once Daytona is selected")
+  assert.deepEqual([now.get("DaytonaApiUrl"), now.get("DaytonaTarget")], ["https://app.daytona.io/api", "us"])
+  assert.deepEqual([...was.keys()].filter((key) => now.get(key) !== was.get(key)).sort(), ["Challenge", "HeadlessComputerProvider", "HeadlessComputerSecretArn", "HeadlessComputerSnapshot", "OwnerEmail", "RunId"])
 })
 
 test("an email change on a historical legacy record sends no runtime parameters", () => {
@@ -287,6 +288,54 @@ const launch = {
   deploymentId, ...change, target: awsTargetSchema.parse(identity), includeAssistantParameters: false, includeRuntimeProfileParameter: false,
   domainName: "openwork.example.com", ownerEmail: "admin@example.com", size: "small", release,
 }
+
+const smtpSecretArn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:managed/smtp-Ij56Kl"
+const mail = { from: "openwork@example.com", smtpHost: "smtp.example.com", smtpPort: 587, smtpSecure: false, smtpCredentialsSecretArn: smtpSecretArn }
+
+test("outbound email can be set, changed and cleared under either runtime, restarting only the API and web app", () => {
+  for (const current of [legacy, gateway]) {
+    const set = accepted(planDeploymentConfigurationChange(current, request(current, { target: { email: mail } })))
+    assert.deepEqual(set.changes.map((entry) => [entry.field, entry.before, entry.after, entry.effect]), [
+      ["target.email.from", null, "openwork@example.com", "restarts_den"], ["target.email.smtpHost", null, "smtp.example.com", "restarts_den"],
+      ["target.email.smtpPort", null, "587", "restarts_den"], ["target.email.smtpSecure", null, "false", "restarts_den"],
+      ["target.email.smtpCredentialsSecretArn", null, smtpSecretArn, "restarts_den"],
+    ])
+    assert.deepEqual([set.requiresApproval, set.targetChanged, set.changesEmail, set.enablesGateway], [true, true, true, false])
+    assert.deepEqual(set.next.target.email, mail)
+
+    const withMail = { ...current, target: set.next.target }
+    const same = accepted(planDeploymentConfigurationChange(withMail, request(withMail)))
+    assert.deepEqual([same.changes, same.changesEmail, same.targetChanged], [[], false, false])
+    const moved = accepted(planDeploymentConfigurationChange(withMail, request(withMail, { target: { email: { ...mail, smtpPort: 465, smtpSecure: true } } })))
+    assert.deepEqual(moved.changes.map((entry) => [entry.field, entry.before, entry.after]), [["target.email.smtpPort", "587", "465"], ["target.email.smtpSecure", "false", "true"]])
+    const cleared = accepted(planDeploymentConfigurationChange(withMail, request(withMail, { target: { email: undefined } })))
+    assert.deepEqual(cleared.changes.map((entry) => entry.after), [null, null, null, null, null])
+    assert.equal(Object.hasOwn(cleared.next.target, "email"), false, "clearing removes the record instead of storing empty values")
+    assert.equal(cleared.changesEmail, true)
+  }
+  assert.equal(accepted(planDeploymentConfigurationChange(legacy, request(legacy))).changesEmail, false)
+})
+
+test("outbound email is refused when incomplete or when its credential belongs elsewhere", () => {
+  const plan = (email: Record<string, unknown>) => planDeploymentConfigurationChange(gateway, awsManagedDeploymentInputSchema.parse({ ...request(gateway), target: { ...gateway.target, email } }))
+  assert.equal(awsManagedDeploymentInputSchema.safeParse({ ...request(gateway), target: { ...gateway.target, email: { from: "openwork@example.com" } } }).success, false, "a sender needs an SMTP host")
+  assert.equal(awsManagedDeploymentInputSchema.safeParse({ ...request(gateway), target: { ...gateway.target, email: { ...mail, smtpPort: 70000 } } }).success, false)
+  assert.equal(awsManagedDeploymentInputSchema.safeParse({ ...request(gateway), target: { ...gateway.target, email: { ...mail, password: "example" } } }).success, false, "a password is never accepted, only a reference")
+  assert.equal(awsManagedDeploymentInputSchema.safeParse({ ...request(gateway), target: { ...gateway.target, email: { ...mail, smtpCredentialsSecretArn: `${smtpSecretArn}:password::` } } }).success, false)
+  const elsewhere = refused(plan({ ...mail, smtpCredentialsSecretArn: smtpSecretArn.replace("123456789012", "999999999999") }))
+  assert.deepEqual([elsewhere.code, elsewhere.field], ["invalid_configuration", "target.email.smtpCredentialsSecretArn"])
+  const relay = accepted(plan({ from: "openwork@example.com", smtpHost: "Relay.Example.com" }))
+  assert.deepEqual(relay.next.target.email, { from: "openwork@example.com", smtpHost: "relay.example.com", smtpPort: 587, smtpSecure: false }, "a relay without sign-in needs no credential; port and TLS default")
+})
+
+test("mail parameters are sent only for a deployment that has outbound email", () => {
+  const without = parameters(updateStackCommand({ ...launch, includeAssistantParameters: true, includeRuntimeProfileParameter: true }))
+  assert.deepEqual([...without.keys()].filter((key) => /^Email|smtp|daytona/i.test(key)), [], "an installer that predates outbound email receives no parameter it doesn't know")
+  const sent = parameters(updateStackCommand({ ...launch, target: awsTargetSchema.parse({ ...identity, email: mail }) }))
+  assert.deepEqual(["EmailFrom", "SmtpHost", "SmtpPort", "SmtpSecure", "SmtpCredentialsSecretArn"].map((key) => sent.get(key)), ["openwork@example.com", "smtp.example.com", "587", "false", smtpSecretArn])
+  const relay = parameters(updateStackCommand({ ...launch, target: awsTargetSchema.parse({ ...identity, email: { from: "openwork@example.com", smtpHost: "relay.example.com", smtpPort: 25 } }) }))
+  assert.deepEqual([relay.get("SmtpPort"), relay.get("SmtpCredentialsSecretArn")], ["25", ""])
+})
 const NETWORK_PARAMETERS = ["NetworkMode", "VpcId", "ServiceSubnetIds", "LoadBalancerSubnetIds", "EcsClusterArn"]
 
 test("a configuration change's command asks OpenWork before update-stack; retry and update commands are unchanged", () => {

@@ -1,0 +1,110 @@
+name: Check the workerd runner fleet
+
+on:
+  schedule:
+    - cron: "7,22,37,52 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  # To read the previous run's result, so Slack hears of an ongoing problem hourly, not every run.
+  actions: read
+
+concurrency:
+  group: workerd-fleet-health
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Check the runner fleet
+    if: github.repository == 'different-ai/openwork'
+    runs-on: ubuntu-24.04
+    environment: celld-production
+    timeout-minutes: 10
+
+    # Secrets are given only to the steps that use them, never to the checkout or setup actions.
+    env:
+      FLEET: runner
+      JOB_NAME: Check the runner fleet
+      RENDER_SERVICE_ID: ${{ vars.WORKERD_RUNNER_RENDER_SERVICE_ID }}
+
+    steps:
+      - name: Check the fleet check is configured
+        id: configured
+        env:
+          RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
+        run: |
+          if [ -z "$RENDER_API_KEY" ]; then
+            echo "::notice title=Fleet check not configured::set RENDER_API_KEY on the celld-production environment."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout
+        if: steps.configured.outputs.ready == 'true'
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github
+            ee/packages/cell-host
+            ee/apps/headless-runner/scripts
+
+      - name: Setup Node
+        if: steps.configured.outputs.ready == 'true'
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24.24.0
+
+      - name: Read workerd leases
+        id: sample
+        if: steps.configured.outputs.ready == 'true'
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.WORKERD_R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.WORKERD_R2_SECRET_ACCESS_KEY }}
+          AWS_REGION: auto
+          AWS_ENDPOINT_URL: ${{ vars.WORKERD_R2_ENDPOINT }}
+          BUCKET: ${{ vars.WORKERD_RUNNER_BUCKET }}
+        run: |
+          set -euo pipefail
+          bash ee/apps/headless-runner/scripts/workerd-install-linux.sh "$RUNNER_TEMP/bin"
+          export WORKERD_BIN="$RUNNER_TEMP/bin/workerd"
+          node ee/packages/cell-host/bin/cell-host.mjs nodes --bucket "$BUCKET" --json > "$RUNNER_TEMP/fleet-sample.json"
+          echo "file=$RUNNER_TEMP/fleet-sample.json" >> "$GITHUB_OUTPUT"
+
+      # Slack hears of a problem when it starts and then once an hour, not on every failing run. Each fleet is judged
+      # by its own job in the previous run, so one fleet's standing problem does not delay the other's first alert.
+      - name: Decide whether to tell Slack
+        id: notify
+        if: steps.configured.outputs.ready == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          previous_run="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow workerd-fleet-health.yml --status completed --limit 1 --json databaseId --jq '.[0].databaseId // ""' || echo "")"
+          previous=""
+          if [ -n "$previous_run" ]; then
+            previous="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$previous_run/jobs" --jq '.jobs[] | select(.name == env.JOB_NAME) | .conclusion' | head -n 1 || echo "")"
+          fi
+          minute="$(date -u +%-M)"
+          if [ "$previous" != "failure" ] || [ "$minute" -lt 15 ]; then echo "notify=true" >> "$GITHUB_OUTPUT"; else echo "notify=false" >> "$GITHUB_OUTPUT"; fi
+          # Warnings stand for days: once a day is enough (the first run after 09:00 UTC).
+          if [ "$(date -u +%-H)" = "9" ] && [ "$minute" -lt 15 ]; then echo "warnings=true" >> "$GITHUB_OUTPUT"; else echo "warnings=false" >> "$GITHUB_OUTPUT"; fi
+
+      - name: Check each node
+        if: steps.configured.outputs.ready == 'true'
+        env:
+          RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
+          SLACK_WEBHOOK_URL: ${{ secrets.CELLD_ALERT_SLACK_WEBHOOK_URL || secrets.CELLD_DEPLOY_SLACK_WEBHOOK_URL }}
+          FLEET_SAMPLE_FILE: ${{ steps.sample.outputs.file }}
+          NOTIFY: ${{ steps.notify.outputs.notify }}
+          NOTIFY_WARNINGS: ${{ steps.notify.outputs.warnings }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          node .github/scripts/workerd-fleet-health.mjs
+
+      - name: Clean up
+        if: always()
+        run: rm -f "$RUNNER_TEMP/fleet-sample.json"

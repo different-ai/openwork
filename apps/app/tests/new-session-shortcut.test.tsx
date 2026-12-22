@@ -1,10 +1,11 @@
-import { afterAll, afterEach, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 
 const ownsDom = !GlobalRegistrator.isRegistered;
 if (ownsDom) GlobalRegistrator.register({ url: "http://localhost/" });
 const { act, createElement } = await import("react");
 const { createRoot } = await import("react-dom/client");
+const features = await import("../src/react-app/domains/session/status/use-desktop-feature");
 const { PlatformProvider, createDefaultPlatform } = await import("../src/react-app/kernel/platform");
 const { useShellShortcuts } = await import("../src/react-app/shell/use-shell-shortcuts");
 const { isNewSessionShortcut } = await import("../src/react-app/shell/new-session-shortcut");
@@ -42,6 +43,11 @@ test("other modifiers and keys are not the new-session chord", () => {
 
 let root: Root | null = null;
 let created = 0;
+let featureSpy: ReturnType<typeof spyOn> | null = null;
+
+beforeEach(() => {
+  featureSpy = spyOn(features, "useDesktopFeature").mockReturnValue(false);
+});
 
 function Probe() {
   useShellShortcuts({ onCreateNewSession: () => { created += 1; } });
@@ -77,6 +83,8 @@ afterEach(async () => {
   root = null;
   created = 0;
   document.body.innerHTML = "";
+  featureSpy?.mockRestore();
+  featureSpy = null;
 });
 
 test("Cmd+N starts a new session while the composer (contenteditable) has focus", async () => {

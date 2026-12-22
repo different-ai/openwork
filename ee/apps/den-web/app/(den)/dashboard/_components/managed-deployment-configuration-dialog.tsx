@@ -10,8 +10,9 @@ import { DenCheckbox } from "../../_components/ui/checkbox";
 import { DenInput } from "../../_components/ui/input";
 import { ManagedDeploymentAssistants } from "./managed-deployment-assistants";
 import {
-  GATEWAY_RUNTIME_NOT_ENABLED, configurationDraft, configurationEntry, consentSentence, fixedConfigurationRows, gatewayLockReason, hasConfiguration, planConfigurationDraft, planLockReason, runtimeLabel,
-  type DraftPlan, type EditableDeployment,
+  EMPTY_EMAIL, GATEWAY_RUNTIME_NOT_ENABLED, configurationDraft, configurationEntry, consentSentence, emailLockReason, fixedConfigurationRows, gatewayLockReason, hasConfiguration, planConfigurationDraft,
+  planLockReason, runtimeLabel, withEmail,
+  type DraftPlan, type EditableDeployment, type EmailDraft,
 } from "./managed-deployment-configuration-state";
 import {
   ConfigurationChangeList, ConfigurationLockLine, DeploymentConfigurationChangedError, failureMessage, loadDeployment, requestConfigurationChange,
@@ -20,12 +21,15 @@ import {
 
 type AcceptedPlan = Extract<DraftPlan, { ok: true }>["plan"];
 
-/** Current values, what can never change, and the one place a change starts. */
 export function ConfigurationChangeForm({ deployment, draft, onDraft, planned, assistantsAvailable, busy = false, error = null, onReview }: {
   deployment: EditableDeployment; draft: AwsManagedDeploymentInput; onDraft: (draft: AwsManagedDeploymentInput) => void; planned: DraftPlan;
   assistantsAvailable: boolean; busy?: boolean; error?: string | null; onReview: () => void;
 }) {
   const fixedHeading = useId();
+  const emailHeading = useId();
+  const emailLockId = useId();
+  const tlsId = useId();
+  const secretHintId = useId();
   const gatewayLockId = useId();
   const entry = configurationEntry(deployment, { enabled: true, canManage: true });
   const locked = entry.disabled || busy;
@@ -34,9 +38,13 @@ export function ConfigurationChangeForm({ deployment, draft, onDraft, planned, a
   const gatewayLock = recordedGateway ? null : gatewayLockReason(deployment, assistantsAvailable);
   const changed = planned.ok && planned.plan.changes.length > 0;
   const planLock = planned.ok && changed ? planLockReason(deployment, planned.plan, assistantsAvailable) : null;
-  // A value still to enter is why Review changes is locked, not something that went wrong.
   const missing = !error && !planned.ok && planned.incomplete ? planned.message : null;
   const message = error ?? (planned.ok || planned.incomplete ? null : planned.message);
+  const email = draft.target.email ?? EMPTY_EMAIL;
+  const emailLock = emailLockReason(deployment);
+  const emailLocked = locked || emailLock !== null;
+  const setEmail = (change: Partial<EmailDraft>) => onDraft(withEmail(draft, { ...email, ...change }));
+  const emailInvalid = (key: keyof EmailDraft) => (!planned.ok && planned.field === `target.email.${key}` ? true : undefined);
   const setAssistants = (assistants: AwsManagedDeploymentInput["target"]["assistants"]) => onDraft({ ...draft, target: { ...draft.target, assistants } });
   const runtime = (
     <ManagedDeploymentAssistants value={draft.target.assistants} profile="gateway" onChange={setAssistants} enabled={assistantsAvailable} disabled={locked} openByDefault
@@ -71,6 +79,34 @@ export function ConfigurationChangeForm({ deployment, draft, onDraft, planned, a
         </div>
       )}
 
+      <section aria-labelledby={emailHeading} aria-describedby={emailLock ? emailLockId : undefined} className="space-y-3 text-[13px]" data-testid="deployment-configuration-email">
+        <div className="space-y-1">
+          <h3 id={emailHeading} className="font-semibold text-gray-900">Outbound email</h3>
+          <p className="text-gray-500">Sends invitations and sign-in codes through your SMTP server, such as Amazon SES. Leave empty to keep email off.</p>
+        </div>
+        <ConfigurationLockLine id={emailLockId} reason={emailLock} testId="deployment-configuration-email-lock" />
+        <label className="block space-y-1"><span className="text-gray-700">Sender address</span>
+          <DenInput type="email" value={email.from} maxLength={254} placeholder="openwork@example.com" disabled={emailLocked} aria-invalid={emailInvalid("from")} onChange={(event) => setEmail({ from: event.target.value })} /></label>
+        <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_7rem]">
+          <label className="block space-y-1"><span className="text-gray-700">SMTP host</span>
+            <DenInput value={email.smtpHost} maxLength={253} placeholder="email-smtp.us-east-1.amazonaws.com" autoCapitalize="none" spellCheck={false} disabled={emailLocked} aria-invalid={emailInvalid("smtpHost")}
+              onChange={(event) => setEmail({ smtpHost: event.target.value })} /></label>
+          <label className="block space-y-1"><span className="text-gray-700">Port</span>
+            <DenInput inputMode="numeric" value={email.smtpPort ? String(email.smtpPort) : ""} maxLength={5} disabled={emailLocked} aria-invalid={emailInvalid("smtpPort")}
+              onChange={(event) => setEmail({ smtpPort: Number(event.target.value.replace(/\D/g, "")) })} /></label>
+        </div>
+        <label className="flex items-start gap-3 text-gray-700">
+          <DenCheckbox className="mt-0.5" checked={email.smtpSecure} disabled={emailLocked} aria-labelledby={tlsId} onCheckedChange={(checked) => setEmail({ smtpSecure: checked })} />
+          <span id={tlsId} className="min-w-0">Connect with TLS from the start (usually port 465). Leave off for STARTTLS on port 587.</span>
+        </label>
+        <div className="space-y-1">
+          <label className="block space-y-1"><span className="text-gray-700">Credentials secret ARN (optional)</span>
+          <DenInput aria-describedby={secretHintId} value={email.smtpCredentialsSecretArn ?? ""} maxLength={2048} autoCapitalize="none" spellCheck={false} disabled={emailLocked} aria-invalid={emailInvalid("smtpCredentialsSecretArn")}
+            onChange={(event) => setEmail({ smtpCredentialsSecretArn: event.target.value.trim() })} /></label>
+          <p id={secretHintId} className="text-gray-500">A Secrets Manager secret in this AWS account and region whose value is JSON with <code>username</code> and <code>password</code> keys. The value stays in your AWS account.</p>
+        </div>
+      </section>
+
       <section aria-labelledby={fixedHeading} className="space-y-1 text-[13px]" data-testid="deployment-configuration-fixed">
         <h3 id={fixedHeading} className="font-semibold text-gray-900">Fixed at installation</h3>
         <p className="text-gray-500">Set when the deployment was installed. Create a new deployment to use different values.</p>
@@ -78,7 +114,7 @@ export function ConfigurationChangeForm({ deployment, draft, onDraft, planned, a
           {fixedConfigurationRows(deployment).map((row) => (
             <div key={row.field} className="flex min-h-10 items-center justify-between gap-4 border-b border-gray-100 py-2 last:border-b-0" data-field={row.field}>
               <dt className="shrink-0 text-gray-500">{row.label}</dt>
-              <dd className="flex min-w-0 items-center gap-2 text-right text-gray-700 [overflow-wrap:anywhere]">{row.value}<LockKeyhole aria-hidden className="size-4 shrink-0 text-gray-400" /></dd>
+              <dd className="flex min-w-0 items-center gap-2 text-right text-gray-700 [overflow-wrap:anywhere]">{row.value}<LockKeyhole aria-hidden className="size-4 shrink-0 text-[color:var(--dls-text-secondary)]" /></dd>
             </div>
           ))}
         </dl>
@@ -93,7 +129,6 @@ export function ConfigurationChangeForm({ deployment, draft, onDraft, planned, a
   );
 }
 
-/** Before and after, what each change does, and the approval the person gives. */
 export function ConfigurationChangeReview({ deployment, plan, consent, onConsent, busy = false, error = null, onBack, onSubmit }: {
   deployment: EditableDeployment; plan: AcceptedPlan; consent: boolean; onConsent: (consent: boolean) => void;
   busy?: boolean; error?: string | null; onBack: () => void; onSubmit: () => void;
@@ -120,8 +155,6 @@ export function ConfigurationChangeReview({ deployment, plan, consent, onConsent
 function ConfigurationChangeEditor({ deployment, assistantsAvailable, busy, onBusy, controls, onClose }: {
   deployment: EditableDeployment; assistantsAvailable: boolean; busy: boolean; onBusy: (busy: boolean) => void; controls: ConfigurationControls; onClose: () => void;
 }) {
-  // The values the person is editing against. The page keeps polling, but the
-  // draft moves to newer values only when the API says it is out of date.
   const [base, setBase] = useState(deployment);
   const [draft, setDraft] = useState(() => configurationDraft(deployment));
   const [step, setStep] = useState<"form" | "review">("form");
@@ -130,7 +163,6 @@ function ConfigurationChangeEditor({ deployment, assistantsAvailable, busy, onBu
   const container = useRef<HTMLDivElement>(null);
   const planned = planConfigurationDraft(base, draft);
 
-  /** The pressed button leaves with its step, so focus moves to the step that replaced it. */
   function show(next: "form" | "review") {
     if (next === step) return;
     flushSync(() => { setStep(next); setConsent(false); setError(null); });
@@ -168,19 +200,12 @@ function ConfigurationChangeEditor({ deployment, assistantsAvailable, busy, onBu
   );
 }
 
-/**
- * Edit an installed deployment's configuration: the form, then the review. A
- * prepared change is handed back to the Deployments screen, which shows the
- * AWS CloudShell command; nothing in AWS changes until that command is run.
- */
 export function ManagedDeploymentConfigurationDialog({ deployment, open, onOpenChange, assistantsAvailable, controls }: {
   deployment: ManagedDeployment | null; open: boolean; onOpenChange: (open: boolean) => void; assistantsAvailable: boolean; controls: ConfigurationControls;
 }) {
   const [busy, setBusy] = useState(false);
   if (!deployment || !hasConfiguration(deployment)) return null;
   return (
-    // Steps aside for the identity check, which would open underneath, and keeps
-    // the draft mounted meanwhile so the pending request resumes into it.
     <Dialog.Root open={open && !controls.reauthDialogOpen} disablePointerDismissal onOpenChange={(next) => { if (!busy) onOpenChange(next); }}>
       <Dialog.Portal keepMounted={open}>
         <Dialog.Backdrop className="fixed inset-0 z-50 bg-black/30" />

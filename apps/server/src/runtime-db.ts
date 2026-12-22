@@ -21,12 +21,8 @@ export type RuntimeNodeSqliteDatabase = {
 
 export type RuntimeSqliteDatabase = RuntimeBunSqliteDatabase | RuntimeNodeSqliteDatabase;
 
-/**
- * Kept opaque so Bun's loader never eagerly pre-resolves the Node-only
- * builtin (Bun lacks node:sqlite and its speculative resolution can surface
- * as an unhandled rejection even though the guarded branch never runs).
- */
 export const NODE_SQLITE_SPECIFIER = "node:sqlite";
+const RUNTIME_SQLITE_BUSY_TIMEOUT_MS = 250;
 
 export function importNodeSqlite(): Promise<typeof import("node:sqlite")> {
   return import(NODE_SQLITE_SPECIFIER);
@@ -40,7 +36,6 @@ export function runtimeDbPath(config: Pick<ServerConfig, "configPath">): string 
   return join(configDir, "runtime.sqlite");
 }
 
-/** Directory holding runtime state (the SQLite DB and derived files). */
 export function runtimeStorageDir(config: Pick<ServerConfig, "configPath">): string {
   return dirname(runtimeDbPath(config));
 }
@@ -51,6 +46,7 @@ export async function openRuntimeSqliteDatabase(path: string): Promise<RuntimeSq
     const { Database } = await import("bun:sqlite");
     const { drizzle } = await import("drizzle-orm/bun-sqlite");
     const sqlite = new Database(path, { create: true });
+    sqlite.exec(`PRAGMA busy_timeout = ${RUNTIME_SQLITE_BUSY_TIMEOUT_MS}`);
     return {
       kind: "bun",
       sqlite,
@@ -61,6 +57,7 @@ export async function openRuntimeSqliteDatabase(path: string): Promise<RuntimeSq
 
   const { DatabaseSync } = await importNodeSqlite();
   const sqlite = new DatabaseSync(path);
+  sqlite.exec(`PRAGMA busy_timeout = ${RUNTIME_SQLITE_BUSY_TIMEOUT_MS}`);
   return {
     kind: "node",
     sqlite,

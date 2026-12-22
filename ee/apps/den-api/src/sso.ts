@@ -2,18 +2,16 @@ import { and, asc, eq, isNotNull, isNull } from "@openwork-ee/den-db/drizzle"
 import { AuthAccountTable, ExternalIdentityTable, SsoConnectionTable, SsoProviderTable } from "@openwork-ee/den-db/schema"
 import { createDenTypeId, isDenTypeId } from "@openwork-ee/utils/typeid"
 import { z } from "zod"
+import { deploymentSsoTrust } from "./sso-deployment-trust.js"
 import { auth } from "./auth.js"
 import { appendDomainChanges } from "./audit/domain/legacy.js"
 import { ssoConnectionDeletedEvent, ssoConnectionRenamedEvent, type SsoConnectionAuditState } from "./audit/domain/sso.js"
 import type { AuditChangeCapture } from "./audit/request-capture.js"
 import { db } from "./db.js"
-import { isOrganizationSsoReady } from "./sso-readiness.js"
+import { isOrganizationSsoReady, isMicrosoftEntraManagedDomain, SSO_IDENTITY_EXTRA_FIELDS, ORGANIZATION_SAML_WANT_ASSERTIONS_SIGNED } from "@openwork-ee/den-sso"
 import { env } from "./env.js"
-import { isMicrosoftEntraManagedDomain } from "./sso-entra-domain.js"
 import { parseSsoDomains } from "./sso-domains.js"
 import { oidcIssuerFromInput } from "./sso-oidc-discovery.js"
-import { SSO_IDENTITY_EXTRA_FIELDS } from "./sso-jit.js"
-import { ORGANIZATION_SAML_WANT_ASSERTIONS_SIGNED } from "./sso-saml-policy.js"
 import { createSsoConfigRevision } from "./sso-test-lifecycle.js"
 
 type SsoConnection = typeof SsoConnectionTable.$inferSelect
@@ -62,18 +60,23 @@ export function buildOrganizationSsoProviderId(organizationId: OrganizationId) {
   return `openwork-sso-${organizationId}`
 }
 
+const deploymentSsoSlugPattern = /^[a-z0-9][a-z0-9-]{0,62}$/
+
+export function deploymentSsoProviderId(organizationSlug: string): string {
+  if (!deploymentSsoSlugPattern.test(organizationSlug)) {
+    throw new Error("Invalid organization slug for a deployment SSO provider ID.")
+  }
+  return `openwork-sso-${organizationSlug}`
+}
+
+export function isDeploymentSsoProviderId(providerId: string): boolean {
+  return providerId.startsWith("openwork-sso-") && deploymentSsoSlugPattern.test(providerId.slice("openwork-sso-".length))
+}
+
 export function getOrganizationSsoSignInPath(organizationSlug: string) {
   return `/sso/${encodeURIComponent(organizationSlug)}`
 }
 
-function authCallbackBaseUrl() {
-  return env.apiPublicUrl ?? env.betterAuthUrl
-}
-
-// Better Auth builds the SAML SP metadata and AuthnRequest ACS location from
-// its own baseURL (the web origin), not from samlConfig.callbackUrl. The URLs
-// we display and store must match what the SP actually advertises to the IdP,
-// otherwise the IdP posts to the web origin and response validation rejects it.
 export function getSsoAcsUrl(providerId: string) {
   return `${env.betterAuthUrl}/api/auth/sso/saml2/sp/acs/${encodeURIComponent(providerId)}`
 }
@@ -83,7 +86,7 @@ export function getSsoMetadataUrl(providerId: string) {
 }
 
 export function getSsoOidcRedirectUrl(providerId: string) {
-  return `${authCallbackBaseUrl()}/api/auth/sso/callback/${encodeURIComponent(providerId)}`
+  return `${env.betterAuthUrl}/api/auth/sso/callback/${encodeURIComponent(providerId)}`
 }
 
 function isDevLoopbackIssuer(issuer: string) {
@@ -104,11 +107,6 @@ function normalizeIssuer(value: string) {
   return value.replace(/\/$/, "")
 }
 
-/**
- * The OIDC settings an administrator entered cannot be used: discovery
- * failed, or manual endpoints are incomplete. Routes answer 400 with the
- * message, pointing at the issuer field.
- */
 export class OidcConfigurationError extends Error {
   constructor(message: string) {
     super(message)
@@ -161,7 +159,6 @@ async function resolveOidcEndpoints(input: OidcRegistrationInput) {
 }
 
 async function getSsoProviderByProviderId(providerId: string) {
-  // primary: only used to read back providers Better Auth registered moments ago.
   const rows = await db.$primary
     .select()
     .from(SsoProviderTable)
@@ -204,7 +201,7 @@ function disabledConnectionUpdate(input: OrganizationSsoRegistrationInput, provi
   }
 }
 
-async function registerBetterAuthSsoProvider(input: OrganizationSsoRegistrationInput, providerId: string) {
+async function registerBetterAuthSsoProvider(input: OrganizationSsoRegistrationInput, providerId: string, samlCallbackProviderId = providerId) {
   if (input.kind === "saml") {
     const audience = input.audience || env.betterAuthUrl
     return auth.api.registerSSOProvider({
@@ -217,7 +214,7 @@ async function registerBetterAuthSsoProvider(input: OrganizationSsoRegistrationI
           entryPoint: input.entryPoint,
           cert: input.cert,
           audience,
-          callbackUrl: getSsoAcsUrl(providerId),
+          callbackUrl: getSsoAcsUrl(samlCallbackProviderId),
           idpMetadata: {
             entityID: input.issuer,
           },
@@ -225,7 +222,6 @@ async function registerBetterAuthSsoProvider(input: OrganizationSsoRegistrationI
           spMetadata: {
             entityID: audience,
           },
-          // Better Auth always takes the SAML subject from the NameID.
           mapping: {
             email: "email",
             name: "displayName",
@@ -250,7 +246,6 @@ async function registerBetterAuthSsoProvider(input: OrganizationSsoRegistrationI
         ...oidcEndpoints,
         scopes: input.scopes ?? ["openid", "email", "profile"],
         pkce: true,
-        // Better Auth always takes the OIDC subject from `sub`.
         mapping: {
           email: "email",
           emailVerified: "email_verified",
@@ -266,7 +261,6 @@ async function registerBetterAuthSsoProvider(input: OrganizationSsoRegistrationI
 
 type SsoReader = Pick<typeof db.$primary, "select">
 
-/** Every SSO connection of the organization, oldest first. The oldest is the one the single-connection routes manage. */
 export async function listOrganizationSsoConnections(organizationId: OrganizationId, reader: SsoReader = db) {
   return reader
     .select()
@@ -275,7 +269,6 @@ export async function listOrganizationSsoConnections(organizationId: Organizatio
     .orderBy(asc(SsoConnectionTable.createdAt), asc(SsoConnectionTable.id))
 }
 
-/** The organization's oldest SSO connection: the one `/v1/sso` (single-connection) manages. */
 export async function getOrganizationSsoConnection(organizationId: OrganizationId, reader: SsoReader = db) {
   const rows = await reader
     .select()
@@ -350,7 +343,6 @@ async function cleanupLegacySsoProvider(
   await tx.delete(SsoProviderTable).where(eq(SsoProviderTable.providerId, connection.providerId))
 }
 
-/** Connection plus provider verification state for audit snapshots (never provider configuration). */
 export async function getSsoConnectionAuditState(connection: SsoConnection | null, reader: SsoReader = db): Promise<SsoConnectionAuditState | null> {
   if (!connection) return null
   const [provider] = await reader.select({ domainVerified: SsoProviderTable.domainVerified }).from(SsoProviderTable)
@@ -358,16 +350,10 @@ export async function getSsoConnectionAuditState(connection: SsoConnection | nul
   return { connection, provider: provider ?? null }
 }
 
-/** The oldest connection's audit state (single-connection routes). */
 export async function getOrganizationSsoAuditState(organizationId: OrganizationId, reader: SsoReader = db): Promise<SsoConnectionAuditState | null> {
   return getSsoConnectionAuditState(await getOrganizationSsoConnection(organizationId, reader), reader)
 }
 
-/**
- * Deletes one connection (default: the oldest) with its provider and the SSO
- * identities it created. null when there is no such connection; otherwise
- * the sso_connection.deleted event ids (capture active).
- */
 export async function deleteOrganizationSsoConnection(organizationId: OrganizationId, capture: AuditChangeCapture | null = null, target?: SsoConnection) {
   const connection = target ?? await getOrganizationSsoConnection(organizationId)
   if (!connection || connection.organizationId !== organizationId) {
@@ -386,12 +372,6 @@ export async function deleteOrganizationSsoConnection(organizationId: Organizati
   return { auditEventIds }
 }
 
-/**
- * Whether another connection of the organization already proved every one of
- * these domains, so a second identity provider for the same domains needs no
- * second DNS record. Better Auth verifies all of a provider's domains with one
- * record, so a verified provider vouches for each domain it lists.
- */
 async function domainsVerifiedByOtherConnection(input: { organizationId: OrganizationId; domains: readonly string[]; exceptConnectionId: string | null }) {
   const rows = await db.$primary
     .select({ connectionId: SsoConnectionTable.id, domain: SsoProviderTable.domain })
@@ -408,26 +388,92 @@ async function domainsVerifiedByOtherConnection(input: { organizationId: Organiz
   return input.domains.length > 0 && input.domains.every((domain) => verified.has(domain))
 }
 
-/**
- * What to register:
- * - `undefined`: the organization's oldest connection is replaced, or the
- *   first one created (the single-connection routes).
- * - `null`: a new connection is added next to any existing ones.
- * - a connection: that connection's configuration is replaced.
- */
 export type SsoRegistrationTarget = SsoConnection | null | undefined
+
+export class SsoConnectionMustStayActiveError extends Error {
+  constructor() {
+    super("This SSO connection can't be updated while it stays enabled: its identity provider, protocol or domains differ, or it is no longer enabled and verified.")
+    this.name = "SsoConnectionMustStayActiveError"
+  }
+}
+
+export async function replaceActiveDeploymentSsoCredentials(input: OrganizationSsoRegistrationInput & {
+  target?: SsoRegistrationTarget
+  name?: string | null
+}) {
+  if (input.kind === "oidc") input = { ...input, issuer: oidcIssuerFromInput(input.issuer) }
+  const existing = input.target
+  if (!existing) throw new SsoConnectionMustStayActiveError()
+  const sortedDomains = (value: string) => [...parseSsoDomains(value)].sort().join(",")
+  const provider = await getSsoProviderByProviderId(existing.providerId)
+  if (!deploymentSsoTrust() || existing.organizationId !== input.organizationId || provider?.organizationId !== input.organizationId
+    || existing.status !== "enabled" || provider.domainVerified !== true
+    || existing.kind !== input.kind || existing.issuer !== input.issuer || sortedDomains(existing.domain) !== sortedDomains(input.domain)) {
+    throw new SsoConnectionMustStayActiveError()
+  }
+
+  const draftProviderId = `${existing.providerId}-draft-${createDenTypeId("ssoConnection")}`
+  await registerBetterAuthSsoProvider(input, draftProviderId, existing.providerId)
+  const removeDraft = (writer: Pick<typeof db, "delete">) => writer.delete(SsoProviderTable).where(eq(SsoProviderTable.providerId, draftProviderId))
+  try {
+    const draftProvider = await getSsoProviderByProviderId(draftProviderId)
+    if (!draftProvider) throw new Error("Draft SSO provider was not created.")
+    await db.transaction(async (tx) => {
+      const [current] = await tx
+        .select({ status: SsoConnectionTable.status, configRevision: SsoConnectionTable.configRevision, providerId: SsoConnectionTable.providerId })
+        .from(SsoConnectionTable)
+        .where(eq(SsoConnectionTable.id, existing.id))
+        .limit(1)
+        .for("update")
+      const [verified] = await tx
+        .select({ domainVerified: SsoProviderTable.domainVerified })
+        .from(SsoProviderTable)
+        .where(eq(SsoProviderTable.providerId, existing.providerId))
+        .limit(1)
+        .for("update")
+      if (current?.status !== "enabled" || current.configRevision !== existing.configRevision || current.providerId !== existing.providerId || verified?.domainVerified !== true) {
+        throw new SsoConnectionMustStayActiveError()
+      }
+      await tx
+        .update(SsoProviderTable)
+        .set({ issuer: draftProvider.issuer, oidcConfig: draftProvider.oidcConfig, samlConfig: draftProvider.samlConfig })
+        .where(eq(SsoProviderTable.providerId, existing.providerId))
+      await tx
+        .update(SsoConnectionTable)
+        .set({
+          configRevision: getConfigRevision(input, draftProvider),
+          testStatus: "untested",
+          lastTestedAt: null,
+          lastTestedRevision: null,
+          lastError: null,
+          activeTestIntentId: null,
+          activeTestUserId: null,
+          activeTestProviderId: null,
+          activeTestConfigRevision: null,
+          activeTestExpiresAt: null,
+          activeTestStartedAt: null,
+          ...(input.name === undefined ? {} : { name: input.name }),
+        })
+        .where(eq(SsoConnectionTable.id, existing.id))
+      await removeDraft(tx)
+    })
+  } catch (error) {
+    await removeDraft(db)
+    throw error
+  }
+
+  const connection = await getOrganizationSsoConnectionById(input.organizationId, existing.id, db.$primary)
+  if (!connection) throw new Error("SSO connection was updated, but could not be loaded.")
+  return connection
+}
 
 export async function registerOrganizationSsoConnection(input: OrganizationSsoRegistrationInput & {
   target?: SsoRegistrationTarget
-  /** Display name; undefined keeps the current one. */
   name?: string | null
+  primaryProviderId?: string
 }) {
-  // An OIDC issuer pasted as its discovery URL is saved as the issuer itself:
-  // discovery would otherwise request the well-known path twice, and tokens
-  // name the issuer, not the discovery URL.
   if (input.kind === "oidc") input = { ...input, issuer: oidcIssuerFromInput(input.issuer) }
   const domains = parseSsoDomains(input.domain)
-  // primary throughout: each step reads back what Better Auth or the step before just wrote.
   const existing = input.target === undefined
     ? await getOrganizationSsoConnection(input.organizationId, db.$primary)
     : input.target
@@ -437,19 +483,26 @@ export async function registerOrganizationSsoConnection(input: OrganizationSsoRe
       issuer: input.issuer,
       entryPoint: input.kind === "saml" ? input.entryPoint : null,
     })
-    // Domains another connection already verified need no new DNS record.
     || await domainsVerifiedByOtherConnection({
       organizationId: input.organizationId,
       domains,
       exceptConnectionId: existing?.id ?? null,
     })
   const nameUpdate = input.name === undefined ? {} : { name: input.name }
+  const selfHostedSingleOrg = env.orgMode === "single_org" && env.features.deployment === "self_hosted"
+  const deploymentProviderId = selfHostedSingleOrg && deploymentSsoSlugPattern.test(input.organizationSlug)
+    ? deploymentSsoProviderId(input.organizationSlug)
+    : null
 
   if (existing) {
-    // A connection added next to others is its own provider (providerId is its
-    // id); the first connection keeps the organization-derived provider id.
-    const providerId = existing.providerId === existing.id ? existing.id : buildOrganizationSsoProviderId(input.organizationId)
+    const keepsDeploymentId = selfHostedSingleOrg && isDeploymentSsoProviderId(existing.providerId)
+    const providerId = existing.providerId === existing.id || keepsDeploymentId
+      ? existing.providerId
+      : buildOrganizationSsoProviderId(input.organizationId)
     const existingProvider = await getSsoProviderByProviderId(providerId)
+    if (keepsDeploymentId && existingProvider && existingProvider.organizationId !== input.organizationId) {
+      throw new Error("The deployment SSO provider ID is already registered to another organization.")
+    }
     if (!existingProvider) {
       await registerBetterAuthSsoProvider(input, providerId)
       if (domainVerified) {
@@ -479,7 +532,7 @@ export async function registerOrganizationSsoConnection(input: OrganizationSsoRe
     }
 
     const draftProviderId = `${providerId}-draft-${createDenTypeId("ssoConnection")}`
-    await registerBetterAuthSsoProvider(input, draftProviderId)
+    await registerBetterAuthSsoProvider(input, draftProviderId, keepsDeploymentId ? providerId : draftProviderId)
 
     const draftProvider = await getSsoProviderByProviderId(draftProviderId)
     if (!draftProvider) {
@@ -518,12 +571,21 @@ export async function registerOrganizationSsoConnection(input: OrganizationSsoRe
   }
 
   const connectionId = createDenTypeId("ssoConnection")
-  // The organization's first connection keeps the provider id it has always
-  // had; one added next to others uses its own id (short enough for the DNS
-  // verification label, which Better Auth limits to 63 characters).
   const hasOtherConnections = input.target === null
     && (await listOrganizationSsoConnections(input.organizationId, db.$primary)).length > 0
-  const providerId = hasOtherConnections ? connectionId : buildOrganizationSsoProviderId(input.organizationId)
+  let providerId: string = hasOtherConnections ? connectionId : buildOrganizationSsoProviderId(input.organizationId)
+  if (!hasOtherConnections && deploymentProviderId !== null && input.primaryProviderId === deploymentProviderId && deploymentSsoTrust()) {
+    const existingProvider = await getSsoProviderByProviderId(deploymentProviderId)
+    if (existingProvider && existingProvider.organizationId !== input.organizationId) {
+      throw new Error("The deployment SSO provider ID is already registered to another organization.")
+    }
+    const [linkedAccount] = await db.$primary.select({ id: AuthAccountTable.id }).from(AuthAccountTable)
+      .where(eq(AuthAccountTable.providerId, deploymentProviderId)).limit(1)
+    if (linkedAccount) {
+      throw new Error("Sign-in accounts from an earlier SSO connection still use this provider ID. Remove them before creating the connection.")
+    }
+    providerId = deploymentProviderId
+  }
   await registerBetterAuthSsoProvider(input, providerId)
   if (domainVerified) {
     await db
@@ -562,7 +624,6 @@ export async function registerOrganizationSsoConnection(input: OrganizationSsoRe
   return connection
 }
 
-/** Renames a connection without touching its provider, so it stays verified, tested and enabled. */
 export async function renameOrganizationSsoConnection(connection: SsoConnection, name: string | null, capture: AuditChangeCapture | null = null) {
   const auditEventIds = await db.transaction(async (tx) => {
     const [before] = capture ? await tx.select().from(SsoConnectionTable).where(eq(SsoConnectionTable.id, connection.id)).limit(1).for("update") : []

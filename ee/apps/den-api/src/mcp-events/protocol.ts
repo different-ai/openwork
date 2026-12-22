@@ -30,6 +30,22 @@ export const eventListSchema = z.object({
   })).max(500),
   nextCursor: z.string().optional(),
 })
+export const POLL_LEASE_MS = 120_000
+export const POLL_TIMEOUT_MS = 15_000
+export const POLL_IDLE_CHECK_MS = 10_000
+export const MAX_POLL_FAILURES = 5
+const MIN_POLL_INTERVAL_MS = 60_000
+const MAX_POLL_INTERVAL_MS = 5 * 60_000
+export const polledSchema = z.object({
+  events: z.array(z.unknown()).max(1000).default([]),
+  cursor: z.string().max(8192).nullable().optional(),
+  truncated: z.boolean().optional(),
+  nextPollMs: z.number().nonnegative().optional(),
+})
+export function nextPollDelay(nextPollMs: number | undefined, previousMs: number | null = null, empty = false) {
+  const base = Math.min(MAX_POLL_INTERVAL_MS, Math.max(MIN_POLL_INTERVAL_MS, nextPollMs ?? MIN_POLL_INTERVAL_MS))
+  return empty && previousMs ? Math.min(MAX_POLL_INTERVAL_MS, Math.max(base, previousMs * 2)) : base
+}
 export const subscribedSchema = z.object({
   id: z.string().min(1).max(512),
   refreshBefore: z.iso.datetime({ offset: true }).nullable(),
@@ -37,7 +53,6 @@ export const subscribedSchema = z.object({
   truncated: z.boolean(),
 })
 
-/** Standard Webhooks: authenticate the original bytes, never reserialized JSON. */
 export function verifyWebhook(secret: string, headers: Headers, bytes: Uint8Array, now = Date.now()): boolean {
   const id = headers.get("webhook-id")
   const timestamp = headers.get("webhook-timestamp")
@@ -59,7 +74,6 @@ export function canonicalArguments(value: unknown): string {
   return JSON.stringify(value) ?? "null"
 }
 
-/** The runner durably deduplicates a turn by messageId, including after an ambiguous network failure. */
 export const eventMessageId = (subscriptionId: string, eventId: string) => `wb_event_${createHash("sha256").update(JSON.stringify([subscriptionId, eventId])).digest("base64url")}`
 
 export function eventPrompt(instruction: string, source: { connectionId: string | null; name: string }, event: McpEventDelivery): string {

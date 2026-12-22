@@ -55,8 +55,8 @@ const member = await den.newMember(org.owner, org.orgId, "Deployment Member")
 const foreign = await den.createOrg(await den.signUp("Other Owner"), "Other deployment workspace")
 const owner = den.as(org.owner, org.orgId)
 const organizationId = normalizeDenTypeId("organization", org.orgId)
-for (const key of ["managedDeployments", "managedDeploymentAssistants", "managedDeploymentConfigUpdates"]) assert.equal((await den.setFeature(org.orgId, key, true)).status, 200)
-for (const key of ["managedDeployments", "managedDeploymentConfigUpdates"]) assert.equal((await den.setFeature(foreign.orgId, key, true)).status, 200)
+assert.equal((await den.setFeature(org.orgId, "managedDeployments", true)).status, 200)
+assert.equal((await den.setFeature(foreign.orgId, "managedDeployments", true)).status, 200)
 const { db } = await import("../../src/db.js")
 const { dbQueryCounter } = await import("../../src/observability/db-query-count.js")
 
@@ -274,19 +274,33 @@ test("the gateway runtime and Daytona computers are added only from the publishe
   assert.equal(field(await view(behind.id), "configuration", "gatewayAvailable"), false)
   refused(await change(behind.id, gatewayWithDaytona), 409, "gateway_needs_current_installer")
   assert.equal(field(await view(behind.id), "run", "id"), behind.baseRunId)
+})
 
-  const fresh = await installed()
-  assert.equal((await den.setFeature(org.orgId, "managedDeploymentAssistants", false)).status, 200)
-  try {
-    const denied = await change(fresh.id, gatewayWithDaytona)
-    refused(denied, 404, "feature_disabled")
-    assert.equal(field(denied.body, "feature"), "managedDeploymentAssistants")
-    const reopened = await change(current.id, gatewayWithDaytona)
-    refused(reopened, 404, "feature_disabled")
-    handoff(await change(fresh.id, email("first.admin@example.com")))
-  } finally {
-    assert.equal((await den.setFeature(org.orgId, "managedDeploymentAssistants", true)).status, 200)
-  }
+test("outbound email is prepared as a credential reference, recorded once applied, audited, and waits for the published installer", async () => {
+  const smtpCredentialsSecretArn = `arn:aws:secretsmanager:us-east-1:${ACCOUNT}:secret:managed/smtp-Ij56Kl`
+  const mail = { from: "openwork@example.com", smtpHost: "smtp.example.com", smtpPort: 587, smtpSecure: false, smtpCredentialsSecretArn }
+  const { id } = await installed()
+  const untouched = handoff(await change(id, email("mail.admin@example.com")))
+  assert.deepEqual([...untouched.parameters.keys()].filter((key) => /^Email|Smtp|Daytona/.test(key)), [], "a deployment without outbound email or Daytona sends neither")
+  assert.equal(field(await change(id, unchanged), "body", "outcome"), "withdrawn")
+
+  const prepared = handoff(await change(id, target({ email: mail })))
+  assert.deepEqual(["EmailFrom", "SmtpHost", "SmtpPort", "SmtpSecure", "SmtpCredentialsSecretArn"].map((key) => prepared.parameters.get(key)), ["openwork@example.com", "smtp.example.com", "587", "false", smtpCredentialsSecretArn])
+  assert.doesNotMatch(prepared.command, /SmtpUser|SmtpPass|password/i, "only the secret's ARN travels")
+  assert.equal(field(await view(id), "target", "email"), undefined, "nothing is recorded until AWS applies it")
+  const token = await enrolled(prepared.runId)
+  for (let sequence = 1; sequence <= 6; sequence += 1) assert.equal((await report(id, prepared.runId, token, sequence)).status, 200)
+  assert.deepEqual(field(await view(id), "target", "email"), mail)
+
+  refused(await change(id, target({ email: { ...mail, smtpCredentialsSecretArn: smtpCredentialsSecretArn.replace(ACCOUNT, "999999999999") } })), 400, "invalid_configuration")
+  const cleared = handoff(await change(id, (current) => { const { email: _off, ...rest } = current.target; return { ...current, target: rest } }))
+  assert.deepEqual([...cleared.parameters.keys()].filter((key) => /^Email|Smtp/.test(key)), [], "turning email off sends none of its parameters, so the template's empty defaults apply")
+  assert.equal(field(await change(id, unchanged), "body", "outcome"), "withdrawn")
+
+  const behind = await installed({ release: older })
+  refused(await change(behind.id, target({ email: mail })), 409, "email_needs_current_installer")
+  assert.equal(field(await view(behind.id), "run", "id"), behind.baseRunId)
+  assert.equal(handoff(await change(behind.id, email("still.editable@example.com"))).templateUrl, older.templateUrl, "everything else stays editable on an older installer")
 })
 
 test("a request made against an older view of the deployment is refused", async () => {
@@ -412,7 +426,7 @@ test("a new name is saved at once without a run, and beside a pending email chan
   assert.equal(field(await view(id), "name"), "Production EU 2")
 })
 
-test("with the feature off the route and the configuration block are gone and list, create and launch answer as before", async () => {
+test("list and create include configuration blocks and turning managedDeployments off denies configuration changes", async () => {
   const { id, path } = await installed({ release: older })
   const runSelects: string[] = []
   const count = dbQueryCounter.logQuery
@@ -426,36 +440,19 @@ test("with the feature off the route and the configuration block are gone and li
     assert.equal(runSelects.length, 2, "active runs, then each deployment's run history")
     const revision = text(field(await view(id), "configuration", "revision"), "revision")
 
-    assert.equal((await den.setFeature(org.orgId, "managedDeploymentConfigUpdates", false)).status, 200)
-    runSelects.length = 0
-    const off = await owner("GET", "/v1/managed-deployments")
-    assert.equal(off.status, 200, summary(off))
-    assert.equal(runSelects.length, 1, "only the active runs are read")
-    const byId = (left: Record<string, unknown>, right: Record<string, unknown>) => String(left.id).localeCompare(String(right.id))
-    const withoutBlock = list(field(on.body, "deployments")).map(({ configuration: _, ...rest }) => rest).sort(byId)
-    assert.deepEqual(list(field(off.body, "deployments")).sort(byId), withoutBlock, "the list is exactly today's")
-    assert.ok(!off.text.includes("\"configuration\""))
-
-    const created = await owner("POST", "/v1/managed-deployments", createInput)
-    assert.equal(created.status, 200, summary(created))
-    assert.ok(!created.text.includes("\"configuration\""))
-    const launched = await owner("POST", `/v1/managed-deployments/${id}/launch`, { kind: "update" })
-    assert.equal(launched.status, 200, summary(launched))
-    assert.ok(!launched.text.includes("\"configuration\""))
-    assert.deepEqual(Object.keys(isRecord(launched.body) ? launched.body : {}).sort(), ["approvalUrl", "command", "deployment", "expiresAt", "handoff", "kind"])
-
-    const denied = await owner("POST", path, { expectedRevision: revision, configuration: draft(await view(id)) })
+    assert.equal((await den.setFeature(org.orgId, "managedDeployments", false)).status, 200)
+    const denied = await owner("POST", path, { expectedRevision: revision, configuration: draft({ id, name: "Managed deployment", ownerEmail: "admin@example.com", target: { accountId: "123456789012", region: "us-east-1", route53ZoneId: "ZTEST", runtimeProfile: "legacy", network: { mode: "create" } } }) })
     refused(denied, 404, "feature_disabled")
-    assert.equal(field(denied.body, "feature"), "managedDeploymentConfigUpdates")
+    assert.equal(field(denied.body, "feature"), "managedDeployments")
   } finally {
     dbQueryCounter.logQuery = count
-    assert.equal((await den.setFeature(org.orgId, "managedDeploymentConfigUpdates", true)).status, 200)
+    assert.equal((await den.setFeature(org.orgId, "managedDeployments", true)).status, 200)
   }
   const createdWithFlag = await owner("POST", "/v1/managed-deployments", createInput)
   assert.equal(field(createdWithFlag.body, "configuration", "lock"), "not_installed", summary(createdWithFlag))
 })
 
-test("turning the feature off withdraws a prepared change when its installer enrolls, and lets a change that already started finish", async () => {
+test("turning managedDeployments off withdraws a prepared change when its installer enrolls, and lets a change that already started finish", async () => {
   const prepared = await installed()
   const started = await installed()
   const waiting = handoff(await change(prepared.id, email("first.admin@example.com")))
@@ -463,7 +460,7 @@ test("turning the feature off withdraws a prepared change when its installer enr
   const token = await enrolled(running.runId)
   assert.equal((await report(started.id, running.runId, token, 1)).status, 200)
 
-  assert.equal((await den.setFeature(org.orgId, "managedDeploymentConfigUpdates", false)).status, 200)
+  assert.equal((await den.setFeature(org.orgId, "managedDeployments", false)).status, 200)
   try {
     const forged = await den.request(null, "POST", `/v1/managed-deployments/${prepared.id}/runs/${waiting.runId}/enroll`, {
       body: { headers: { ...signedEnrollment(prepared.id, waiting.runId, waiting.parameters.get("Challenge") ?? "").headers, "x-openwork-proof": enrollmentProof(waiting.runId, "0".repeat(64)) } },
@@ -478,13 +475,12 @@ test("turning the feature off withdraws a prepared change when its installer enr
     assert.equal(gone.status, 404, summary(gone))
 
     for (let sequence = 2; sequence <= 6; sequence += 1) assert.equal((await report(started.id, running.runId, token, sequence)).status, 200)
-    const finished = await view(started.id)
-    assert.equal(field(finished, "ownerEmail"), "first.admin@example.com", "the customer approved it and AWS changed, so the record follows")
-    assert.equal(field(finished, "run", "state"), "ready")
-    assert.equal(field(finished, "configuration"), undefined)
   } finally {
-    assert.equal((await den.setFeature(org.orgId, "managedDeploymentConfigUpdates", true)).status, 200)
+    assert.equal((await den.setFeature(org.orgId, "managedDeployments", true)).status, 200)
   }
+  const finished = await view(started.id)
+  assert.equal(field(finished, "ownerEmail"), "first.admin@example.com", "the customer approved it and AWS changed, so the record follows")
+  assert.equal(field(finished, "run", "state"), "ready")
   const restored = await view(prepared.id)
   assert.equal(field(restored, "run", "id"), prepared.baseRunId)
   assert.equal(field(restored, "ownerEmail"), "admin@example.com")
@@ -949,7 +945,7 @@ test("the approval check refuses once the feature is off; a change it already co
   assert.equal((await check(confirmed.id, claimed)).status, 200)
   await db.update(ManagedDeploymentRunTable).set({ expires_at: new Date(Date.now() + 60_000) }).where(eq(ManagedDeploymentRunTable.id, claimed.runId))
 
-  assert.equal((await den.setFeature(org.orgId, "managedDeploymentConfigUpdates", false)).status, 200)
+  assert.equal((await den.setFeature(org.orgId, "managedDeployments", false)).status, 200)
   try {
     const off = await check(waiting.id, unclaimed)
     assert.equal(off.status, 409, summary(off))
@@ -963,7 +959,7 @@ test("the approval check refuses once the feature is off; a change it already co
     const token = text(field(enrollment.body, "token"), "run token")
     for (let sequence = 1; sequence <= 6; sequence += 1) assert.equal((await report(confirmed.id, claimed.runId, token, sequence)).status, 200)
   } finally {
-    assert.equal((await den.setFeature(org.orgId, "managedDeploymentConfigUpdates", true)).status, 200)
+    assert.equal((await den.setFeature(org.orgId, "managedDeployments", true)).status, 200)
   }
   const finished = await view(confirmed.id)
   assert.equal(field(finished, "ownerEmail"), "first.admin@example.com")
@@ -972,17 +968,6 @@ test("the approval check refuses once the feature is off; a change it already co
   const never = await view(waiting.id)
   assert.equal(field(never, "run", "lastSeenAt"), null)
   assert.equal(field(never, "configuration", "change", "state"), "awaiting_approval", "a refused check withdrew nothing either")
-
-  // Adding the gateway is confirmed only while gateway deployments are on.
-  const gateway = await installed()
-  const adding = handoff(await change(gateway.id, gatewayWithDaytona))
-  assert.equal((await den.setFeature(org.orgId, "managedDeploymentAssistants", false)).status, 200)
-  try {
-    assert.equal((await check(gateway.id, adding)).status, 409)
-  } finally {
-    assert.equal((await den.setFeature(org.orgId, "managedDeploymentAssistants", true)).status, 200)
-  }
-  assert.equal((await check(gateway.id, adding)).status, 200)
 })
 
 // ---- The command itself, run by a shell ----
@@ -1057,11 +1042,11 @@ test("the command a shell runs never reaches update-stack unless OpenWork itself
     stopped(await run(second.command, { openwork: truncated.url }), "HTTP 200 followed by a transport failure")
     stopped(await run(second.command, { openwork: "http://127.0.0.1:1" }), "an OpenWork that cannot be reached")
 
-    assert.equal((await den.setFeature(org.orgId, "managedDeploymentConfigUpdates", false)).status, 200)
+    assert.equal((await den.setFeature(org.orgId, "managedDeployments", false)).status, 200)
     try {
       stopped(await run(second.command), "the feature turned off")
     } finally {
-      assert.equal((await den.setFeature(org.orgId, "managedDeploymentConfigUpdates", true)).status, 200)
+      assert.equal((await den.setFeature(org.orgId, "managedDeployments", true)).status, 200)
     }
     assert.equal(field(await view(id), "run", "lastSeenAt"), null, "none of the refused attempts claimed the change")
 

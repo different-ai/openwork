@@ -1,10 +1,11 @@
 "use client";
+import { dashboardLocation, openDashboardAuthorization } from "../../_lib/dashboard-host";
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { z } from "zod";
 import { requestJson, getRequestError } from "../../_lib/den-flow";
-import { getEveryoneRoute, getWorkbotSettingsRoute } from "../../_lib/den-org";
+import { getEveryoneRoute, getWorkbotSettingsRoute, orgFeatureEnabled } from "../../_lib/den-org";
 import { workbotSettingsInTeams } from "../_lib/workbot-settings-rollout";
 import { useOrgDashboard } from "../_providers/org-dashboard-provider";
 import { DenButton } from "../../_components/ui/button";
@@ -42,7 +43,6 @@ const setupSchema = z.object({
 });
 export const slackAssistantQueryKey = (orgId: string | null | undefined, connectionId: string) => ["slack-assistant", orgId, connectionId];
 
-/** The connection's OpenWork in Slack setup: eligibility, runner, install state. */
 export function useSlackAssistantSetupQuery(connectionId: string | null, enabled: boolean) {
   const { orgContext } = useOrgDashboard();
   const orgId = orgContext?.organization.id;
@@ -57,7 +57,6 @@ export function useSlackAssistantSetupQuery(connectionId: string | null, enabled
   });
 }
 
-/** Deep link into this section from Slack connector setup. */
 export const SLACK_ASSISTANT_SECTION_ID = "slack-assistant";
 
 export function SlackAssistantSetup({ connection }: { connection: ExternalMcpConnection }) {
@@ -82,8 +81,7 @@ export function SlackAssistantSetup({ connection }: { connection: ExternalMcpCon
   const query = useSlackAssistantSetupQuery(connection.id, isSlack);
   const loaded = Boolean(query.data);
   useEffect(() => {
-    // Arriving from Slack setup's "Set up @openwork next": bring this section into view once it has loaded.
-    if (!loaded || window.location.hash !== `#${SLACK_ASSISTANT_SECTION_ID}`) return;
+    if (!loaded || dashboardLocation().hash !== `#${SLACK_ASSISTANT_SECTION_ID}`) return;
     document.getElementById(SLACK_ASSISTANT_SECTION_ID)?.scrollIntoView({ block: "start" });
   }, [loaded]);
   async function request(url: string, init: RequestInit) {
@@ -92,6 +90,12 @@ export function SlackAssistantSetup({ connection }: { connection: ExternalMcpCon
     return payload;
   }
   if (!isSlack) return null;
+  const workbotAdminPane = orgFeatureEnabled(orgContext, "workbotAdminPane");
+  const settingsInTeams = !workbotAdminPane && workbotSettingsInTeams(orgContext);
+  const settingsHref = settingsInTeams ? `${getEveryoneRoute(orgSlug)}?tab=workbot` : getWorkbotSettingsRoute(orgSlug);
+  const settingsLinkLabel = workbotAdminPane
+    ? "Change in Manage › Workbot settings"
+    : settingsInTeams ? "Change in Members › Teams › Everyone" : "Change in Manage › Workbot";
   const data = query.data;
   async function save(
     enabled: boolean,
@@ -133,7 +137,7 @@ export function SlackAssistantSetup({ connection }: { connection: ExternalMcpCon
         const result = z
           .object({ url: z.string().url() })
           .parse(await request(`${path}/install`, { method: "POST", headers }));
-        window.location.assign(result.url);
+        openDashboardAuthorization(result.url, query.refetch);
       });
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not start Slack installation.");
@@ -241,14 +245,13 @@ export function SlackAssistantSetup({ connection }: { connection: ExternalMcpCon
           {data.models.length > 0 && data.modelManagedByOrganization ? (
             <p className="text-sm" data-testid="slack-assistant-model">
               Model: {data.models.find((m) => m.id === data.model)?.name ?? data.model ?? `Default${data.defaultModel ? ` (${data.models.find((m) => m.id === data.defaultModel)?.name ?? data.defaultModel})` : ""}`}{" "}
-              <Link href={workbotSettingsInTeams(orgContext) ? `${getEveryoneRoute(orgSlug)}?tab=workbot` : getWorkbotSettingsRoute(orgSlug)} className="text-gray-500 underline-offset-2 hover:text-gray-900 hover:underline">
-                {workbotSettingsInTeams(orgContext) ? "Change in Members › Teams › Everyone" : "Change in Manage › Workbot"}
+              <Link href={settingsHref} className="text-gray-500 underline-offset-2 hover:text-gray-900 hover:underline">
+                {settingsLinkLabel}
               </Link>
             </p>
           ) : data.models.length > 0 ? (
             <label className="block text-sm">
               Model
-              {/* Name the control explicitly; the implicit label would also read out the selected model. */}
               <select
                 aria-label="Model"
                 value={data.model ?? ""}

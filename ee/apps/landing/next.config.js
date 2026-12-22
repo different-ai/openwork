@@ -1,4 +1,5 @@
 const { withBotId } = require("botid/next/config");
+const { denApiUrl } = require("./lib/den-api.ts");
 
 /** @type {import('next').NextConfig} */
 const mintlifyOrigin = "https://differentai.mintlify.dev";
@@ -18,6 +19,7 @@ const ALIAS_HOSTS = [
 
 const nextConfig = {
   reactStrictMode: true,
+  skipTrailingSlashRedirect: true,
   transpilePackages: ["@openwork/ui"],
   // Lets evals build/serve a production instance beside next dev without clobbering .next.
   distDir: process.env.LANDING_DIST_DIR || ".next",
@@ -46,7 +48,20 @@ const nextConfig = {
     ];
   },
   async rewrites() {
+    const apiOrigin = denApiUrl();
     return [
+      {
+        source: "/ow/static/:path*",
+        destination: "https://us-assets.i.posthog.com/static/:path*",
+      },
+      {
+        source: "/ow/array/:path*",
+        destination: "https://us-assets.i.posthog.com/array/:path*",
+      },
+      {
+        source: "/ow/:path*",
+        destination: "https://us.i.posthog.com/:path*",
+      },
       {
         source: "/docs",
         destination: `${mintlifyOrigin}/docs`,
@@ -54,6 +69,14 @@ const nextConfig = {
       {
         source: "/docs/:match*",
         destination: `${mintlifyOrigin}/docs/:match*`,
+      },
+      {
+        source: "/.well-known/poppy.json",
+        destination: `${apiOrigin}/.well-known/poppy.json`,
+      },
+      {
+        source: "/.well-known/oauth-protected-resource",
+        destination: `${apiOrigin}/.well-known/poppy/oauth-protected-resource`,
       },
     ];
   },

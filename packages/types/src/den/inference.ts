@@ -1,9 +1,49 @@
 import { z } from "zod";
 
+export const BUDGET_AUTHORITIES = ["openwork", "provider"] as const;
+export type BudgetAuthority = (typeof BUDGET_AUTHORITIES)[number];
+
+export const GATEWAY_QUOTA_ADAPTER = "openwork_gateway_quota";
+export const PROVIDER_BUDGET_ERROR_CODE = "provider_budget_exceeded";
+export const PROVIDER_BUDGET_ERROR_MESSAGE = "Your organization's model provider spending budget has been reached. Check your usage or switch to another model.";
+export const GATEWAY_EARLY_BUDGET_HEADER = "x-openwork-early-budget";
+export const GATEWAY_EARLY_UPSTREAM_READY = ": openwork upstream ready";
+
+function transportField(value: unknown, key: string): unknown {
+  return value && typeof value === "object" ? Reflect.get(value, key) : undefined;
+}
+
+const URL_FIELDS = ["url", "requestUrl", "responseUrl"];
+const ORIGIN_FIELDS = ["origin", "requestOrigin", "responseOrigin"];
+
+function collectFields(records: readonly unknown[], keys: readonly string[], mappedPrefix: string): string[] {
+  return [...new Set(records.flatMap((record) => {
+    if (!record || typeof record !== "object") return [];
+    const mappedKeys = Object.keys(record).filter((key) => key.startsWith(mappedPrefix));
+    return [...keys, ...mappedKeys].map((key) => transportField(record, key)).filter((value): value is string => typeof value === "string");
+  }))];
+}
+
+export function inferenceErrorTransport(error: unknown) {
+  const cause = transportField(error, "cause");
+  const records = [error, transportField(error, "data"), cause, transportField(cause, "data")].flatMap((record) =>
+    [record, transportField(record, "metadata"), transportField(record, "request"), transportField(record, "response")]);
+  return {
+    urls: collectFields(records, URL_FIELDS, "openworkTransportUrl"),
+    origins: collectFields(records, ORIGIN_FIELDS, "openworkTransportOrigin"),
+  };
+}
+
+export function inferenceErrorTransportMetadata(error: unknown): Record<string, string> {
+  const { urls, origins } = inferenceErrorTransport(error);
+  return {
+    ...Object.fromEntries(urls.map((url, index) => [`openworkTransportUrl${index}`, url])),
+    ...Object.fromEntries(origins.map((origin, index) => [`openworkTransportOrigin${index}`, origin])),
+  };
+}
+
 export const INFERENCE_USAGE_CONVERSION_FACTOR = 100_000_000;
 
-// Den's web app loads this module from source, where a runtime relative import cannot resolve, so it keeps
-// its own copy of managed-models-policy's metadata reader instead of importing it.
 function readOrganizationMetadata(input: unknown): Record<string, unknown> {
   if (input === null || input === undefined) return {};
   const value: unknown = typeof input === "string" ? JSON.parse(input) : input;
@@ -94,8 +134,6 @@ export function hasOpenWorkModelsAllowanceHttpMarker(response: Pick<Response, "s
     && response.headers.get("X-OpenWork-Usage-State") === "blocked";
 }
 
-// For upstreamModel values, please get from models.dev/api.json provider = openrouter.models.id
-
 export const INFERENCE_MODEL_ALIASES = {
   "z-ai/glm-5.2": {
     upstreamModel: "z-ai/glm-5.2",
@@ -151,7 +189,6 @@ export const INFERENCE_MODEL_ALIASES = {
     enabled: true,
     usageFactor: 1,
   },
-  // The model behind free Auto, on the organization's own usage.
   "openai/gpt-6-luna": {
     upstreamModel: "openai/gpt-6-luna",
     displayName: "OpenWork: GPT-6 Luna",
@@ -236,6 +273,7 @@ export type InferenceAccess = {
   remainingUsd: number | null;
   resetsAt: string | null;
   reason: InferenceAccessReason | null;
+  reasonDetail?: "free_sandbox_ended";
   canUpgrade?: boolean;
   catalog?: ManagedModelRecommendation[];
   defaultPinned?: boolean;
@@ -244,6 +282,7 @@ export type InferenceAccess = {
 export type FreeInferenceProviderSummary = {
   state: "available" | "disabled" | "unavailable";
   reason: InferenceAccessReason | null;
+  reasonDetail?: "free_sandbox_ended";
   defaultPinned: boolean;
   modelGroup: { id: "free"; name: "Free" };
   catalog: ManagedModelRecommendation[];
@@ -261,8 +300,10 @@ export type FreeInferenceProviderSummary = {
   };
 };
 
+export const freeAccessReasonDetailSchema = z.literal("free_sandbox_ended").optional().describe("The sandbox trial has ended. A platform admin can reopen it.");
+
 export const freeInferenceProviderSummarySchema = z.object({
-  state: z.enum(["available", "disabled", "unavailable"]), reason: z.union([z.enum(INFERENCE_ACCESS_REASONS), z.null()]),
+  state: z.enum(["available", "disabled", "unavailable"]), reasonDetail: freeAccessReasonDetailSchema, reason: z.union([z.enum(INFERENCE_ACCESS_REASONS), z.null()]),
   defaultPinned: z.boolean(), modelGroup: z.object({ id: z.literal("free"), name: z.literal("Free") }),
   catalog: z.array(z.object({ modelID: z.string(), displayName: z.string(), providerName: z.string(), summary: z.string(), recommended: z.boolean(), rank: z.number(), capabilities: z.array(z.string()) })),
   allowance: z.object({
@@ -320,7 +361,6 @@ export function freeInferenceAccess(input: {
   bucket?: { used_amount: number } | null;
   now?: Date;
 }): InferenceAccess {
-  // Like paid Models: the current limit applies, and the allowance is used up once usage reaches it.
   const limit = input.config.weeklyLimitAmount;
   const used = input.bucket?.used_amount ?? 0;
   const valid = [limit, used].every((amount) => Number.isSafeInteger(amount) && amount >= 0);
@@ -333,8 +373,6 @@ export function freeInferenceAccess(input: {
     remainingUsd: valid ? remaining / INFERENCE_USAGE_CONVERSION_FACTOR : null, resetsAt: freeInferenceWindow(input.now).end.toISOString(),
     reason, canUpgrade: false, catalog: managedModelCatalog() };
 }
-
-// --- Inference gateway (per-org provider destinations) ---
 
 export const INFERENCE_PROVIDER_CREDENTIAL_MODES = ["org", "member"] as const;
 export type InferenceProviderCredentialMode =
@@ -351,6 +389,9 @@ export const INFERENCE_PROVIDER_CREDENTIAL_KINDS = [
   "oauth_google",
   "oauth_azure",
   "aws_sso",
+  "oauth_oidc",
+  "aws_assume_role",
+  "gcp_workload_identity",
 ] as const;
 export type InferenceProviderCredentialKind =
   (typeof INFERENCE_PROVIDER_CREDENTIAL_KINDS)[number];
@@ -363,7 +404,6 @@ export const INFERENCE_PROVIDER_CREDENTIAL_STATUSES = [
 export type InferenceProviderCredentialStatus =
   (typeof INFERENCE_PROVIDER_CREDENTIAL_STATUSES)[number];
 
-// openwork_free: signed-in members' free Auto, served from the dedicated OpenAI key.
 export const INFERENCE_REQUEST_ROUTES = ["openwork_openrouter", "org_provider", "openwork_free"] as const;
 export type InferenceRequestRoute = (typeof INFERENCE_REQUEST_ROUTES)[number];
 
@@ -392,15 +432,76 @@ export type InferenceUsageSource = (typeof INFERENCE_USAGE_SOURCES)[number];
 export const INFERENCE_ROLLUP_GRANULARITIES = ["hour", "day"] as const;
 export type InferenceRollupGranularity = (typeof INFERENCE_ROLLUP_GRANULARITIES)[number];
 
-// Decrypted `secret` payloads for the structured credential kinds. `api_key`
-// is a plain string and has no schema.
-
 export const inferenceApiKeyMapSecretSchema = z
   .record(z.string(), z.string())
   .refine((value) => Object.keys(value).length > 0, {
     message: "api_key_map must contain at least one entry",
   });
 export type InferenceApiKeyMapSecret = z.infer<typeof inferenceApiKeyMapSecretSchema>;
+
+export const bedrockGuardrailIdentifierSchema = z.string().trim().max(2048).regex(/^(?:[a-z0-9]{1,64}|arn:aws(?:-[a-z0-9-]+)?:bedrock:[a-z0-9-]{1,20}:[0-9]{12}:guardrail\/[a-z0-9]{1,64})$/, "Enter a Bedrock guardrail ID or ARN.");
+export const bedrockGuardrailVersionSchema = z.string().trim().regex(/^(?:DRAFT|[1-9][0-9]{0,7})$/, "Enter DRAFT or a positive guardrail version with up to 8 digits.");
+
+export function bedrockGuardrailSettingsPaired(settings: { guardrailIdentifier?: string; guardrailVersion?: string }): boolean {
+  return (settings.guardrailIdentifier === undefined && settings.guardrailVersion === undefined)
+    || (settings.guardrailIdentifier !== undefined && settings.guardrailVersion !== undefined
+      && Boolean(settings.guardrailIdentifier) === Boolean(settings.guardrailVersion));
+}
+
+export const bedrockGuardrailSettingsSchema = z.object({
+  guardrailIdentifier: z.union([bedrockGuardrailIdentifierSchema, z.literal("")]).optional(),
+  guardrailVersion: z.union([bedrockGuardrailVersionSchema, z.literal("")]).optional(),
+}).refine(bedrockGuardrailSettingsPaired, {
+  message: "Enter both the guardrail ID or ARN and its version, or leave both empty.",
+  path: ["guardrailVersion"],
+});
+export type BedrockGuardrailSettings = z.infer<typeof bedrockGuardrailSettingsSchema>;
+
+export const VERTEX_OAUTH_SCOPE = "https://www.googleapis.com/auth/aiplatform";
+export const GOOGLE_CLOUD_PLATFORM_SCOPE = "https://www.googleapis.com/auth/cloud-platform";
+
+/** The Google scope Gateway requests for Vertex: the Vertex AI scope once the organization is limited to it, otherwise Google Cloud. */
+export function vertexOAuthScope(limited: boolean): string {
+  return limited ? VERTEX_OAUTH_SCOPE : GOOGLE_CLOUD_PLATFORM_SCOPE;
+}
+
+/** Whether a stored Google grant fits the scope its organization requests. Only a grant recorded with the Vertex AI scope alone counts as limited. */
+export function vertexGrantMatches(limited: boolean, scopes: string | null | undefined): boolean {
+  const granted = scopes ? scopes.split(/\s+/) : [];
+  return limited === (granted.includes(VERTEX_OAUTH_SCOPE) && !granted.includes(GOOGLE_CLOUD_PLATFORM_SCOPE));
+}
+
+export const vertexScopeSettingSchema = z.enum(["vertex-ai", "cloud-platform"]);
+export type VertexScopeSetting = z.infer<typeof vertexScopeSettingSchema>;
+
+/** A Vertex provider's own scope choice: true for the Vertex AI scope, false for Google Cloud (legacy), undefined when the provider has none and follows its organization. */
+export function vertexScopeSetting(settings: Record<string, unknown>): boolean | undefined {
+  if (settings.googleScope === "vertex-ai") return true;
+  if (settings.googleScope === "cloud-platform") return false;
+  return undefined;
+}
+
+export const gatewayProviderSettingsSchema = z.object({
+  project: z.string().trim().max(255).optional(),
+  location: z.string().trim().max(63).optional(),
+  resourceName: z.string().trim().max(63).optional(),
+  apiVersion: z.string().trim().max(64).optional(),
+  region: z.string().trim().max(63).optional(),
+  upstreamBaseUrl: z.string().trim().max(2048).optional(),
+  googleScope: vertexScopeSettingSchema.optional(),
+  ...bedrockGuardrailSettingsSchema.shape,
+}).strict().refine(bedrockGuardrailSettingsPaired, {
+  message: "Enter both the guardrail ID or ARN and its version, or leave both empty.",
+  path: ["guardrailVersion"],
+});
+export type GatewayProviderSettings = z.infer<typeof gatewayProviderSettingsSchema>;
+
+export function bedrockGuardrailSettingsError(providerId: string, settings: Record<string, unknown>): string | null {
+  if (settings.guardrailIdentifier === undefined && settings.guardrailVersion === undefined) return null;
+  if (providerId !== "amazon-bedrock") return "Guardrails are only supported for Amazon Bedrock providers.";
+  const parsed = bedrockGuardrailSettingsSchema.safeParse(settings);
+  return parsed.success ? null : parsed.error.issues[0]?.message ?? "Invalid Bedrock guardrail settings.";
+}
 
 export const inferenceAwsKeysSecretSchema = z.object({
   accessKeyId: z.string().min(1),
@@ -447,7 +548,6 @@ export function microsoftApiScopeError(value: string): string | null {
   const graph = `That is a Microsoft Graph scope, and LiteLLM cannot validate Microsoft Graph tokens. Use a scope your own app registration exposes, for example ${MICROSOFT_API_SCOPE_EXAMPLE}.`;
   const incomplete = `Enter the application ID URI followed by the scope name, for example ${MICROSOFT_API_SCOPE_EXAMPLE}.`;
   const separator = lower.lastIndexOf("/");
-  // A bare permission name (User.Read) is a Microsoft Graph permission.
   if (separator < 0) return graph;
   if (separator === lower.length - 1) return incomplete;
   const resource = lower.slice(0, separator);
@@ -473,19 +573,51 @@ export const inferenceOauthTokenSecretSchema = z.object({
     clientId: z.string().min(1),
     authorizationRevision: authorizationRevisionSchema.optional(),
   }).optional(),
-  /** Member Entra ID sign-in (Microsoft Foundry, LiteLLM). The tenant and client the refresh token belongs to. */
   microsoftIdentity: z.object({
     tenantId: microsoftTenantIdSchema,
     objectId: z.string().min(1).max(255),
-    /** preferred_username or email from the ID token; display only, never an authorization input. */
     userName: z.string().min(1).max(320).nullable(),
     clientId: z.string().min(1),
     authorizationRevision: authorizationRevisionSchema,
-    /** The API scope the access token was issued for. Absent: Azure Cognitive Services (Microsoft Foundry). */
     scope: z.string().min(1).max(512).optional(),
+  }).optional(),
+  oidcIdentity: z.object({
+    issuer: z.string().min(1).max(2048),
+    subject: z.string().min(1).max(255),
+    userName: z.string().min(1).max(320).nullable(),
+    clientId: z.string().min(1),
+    scope: z.string().min(1).max(1024),
+    authorizationRevision: authorizationRevisionSchema,
   }).optional(),
 });
 export type InferenceOauthTokenSecret = z.infer<typeof inferenceOauthTokenSecretSchema>;
+
+/**
+ * The issuer of a LiteLLM provider with company SSO (OpenID Connect) member
+ * sign-in: an https URL without credentials, query or fragment. The token's
+ * `iss` must equal it exactly, so it is stored without a trailing slash only
+ * when the administrator typed none.
+ */
+export const oidcIssuerSchema = z.string().trim().max(2048).refine((value) => {
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" && !url.username && !url.password && !url.search && !url.hash;
+  } catch { return false; }
+}, { message: "Enter the issuer URL of your identity provider, for example https://example.okta.com/oauth2/default." });
+
+/**
+ * Why a value cannot be the API scopes requested for LiteLLM with company SSO
+ * sign-in, or null when it can. One or more space-separated scopes; OpenWork
+ * adds openid and offline_access itself.
+ */
+export function oidcApiScopeError(value: string): string | null {
+  const scopes = value.trim().split(/\s+/).filter(Boolean);
+  if (scopes.length === 0) return "Enter the scope your identity provider issues for LiteLLM, for example litellm.";
+  if (value.trim().length > 1024 || scopes.some((scope) => !/^[\x21\x23-\x5b\x5d-\x7e]+$/.test(scope))) return "Enter scopes separated by spaces, without quotes or backslashes.";
+  const reserved = scopes.find((scope) => ["openid", "offline_access"].includes(scope.toLowerCase()));
+  if (reserved) return `OpenWork adds ${reserved.toLowerCase()} itself. Enter only the scope LiteLLM needs.`;
+  return null;
+}
 
 /** AWS account IDs are 12 digits. */
 export const awsAccountIdSchema = z.string().regex(/^\d{12}$/);
@@ -511,12 +643,23 @@ const awsRegionSchema = z.string().max(32).regex(/^[a-z]{2}(?:-[a-z]+)+-\d{1,2}$
  */
 export const gatewayAwsSsoSettingsSchema = z.object({
   startUrl: awsSsoStartUrlSchema,
-  /** IAM Identity Center home region, which can differ from the Bedrock region. */
   region: awsRegionSchema,
   accountId: awsAccountIdSchema,
   roleName: awsPermissionSetNameSchema,
 }).strict();
 export type GatewayAwsSsoSettings = z.infer<typeof gatewayAwsSsoSettingsSchema>;
+
+/**
+ * Only HTTPS links on AWS-owned hosts may be shown as the place to approve an
+ * IAM Identity Center device sign-in. Den API checks AWS's answer with this and
+ * the browser connect page checks Den's answer with the same rule.
+ */
+export function isAwsSsoVerificationUrl(value: string): boolean {
+  let url: URL;
+  try { url = new URL(value); } catch { return false; }
+  return url.protocol === "https:" && !url.username && !url.password && !url.port
+    && /(?:^|\.)(?:amazonaws\.com|amazonaws\.com\.cn|awsapps\.com|awsapps\.cn|app\.aws|api\.aws|signin\.aws|aws\.amazon\.com)$/i.test(url.hostname);
+}
 
 /**
  * Member IAM Identity Center sign-in (Amazon Bedrock). The token, the OIDC client
@@ -527,13 +670,10 @@ export const inferenceAwsSsoSecretSchema = z.object({
   refreshToken: z.string().min(1).max(16_384),
   clientId: z.string().min(1).max(4096),
   clientSecret: z.string().min(1).max(16_384),
-  /** Epoch seconds after which the registered OIDC client, and its refresh token, stop working. */
   clientSecretExpiresAt: z.number().int().positive(),
   sso: gatewayAwsSsoSettingsSchema,
   identity: z.object({
-    /** The assumed-role ARN from STS GetCallerIdentity at sign-in. */
     arn: z.string().min(1).max(2048),
-    /** The role session name, normally the person's Identity Center user name. Display only. */
     userName: z.string().min(1).max(320).nullable(),
     authorizationRevision: authorizationRevisionSchema,
   }),
@@ -544,7 +684,7 @@ export type InferenceAwsSsoSecret = z.infer<typeof inferenceAwsSsoSecretSchema>;
 export const MICROSOFT_FOUNDRY_PROVIDER_ID = "microsoft-foundry";
 
 /** How a person signs in to a Gateway provider in a member credential set. */
-export const GATEWAY_MEMBER_SIGN_IN_METHODS = ["google", "aws_sso", "microsoft"] as const;
+export const GATEWAY_MEMBER_SIGN_IN_METHODS = ["google", "aws_sso", "microsoft", "oidc"] as const;
 export type GatewayMemberSignInMethod = (typeof GATEWAY_MEMBER_SIGN_IN_METHODS)[number];
 
 /** The member credential kind each sign-in method stores. */
@@ -552,26 +692,29 @@ export const GATEWAY_MEMBER_SIGN_IN_CREDENTIAL_KINDS = {
   google: "oauth_google",
   aws_sso: "aws_sso",
   microsoft: "oauth_azure",
+  oidc: "oauth_oidc",
 } as const satisfies Record<GatewayMemberSignInMethod, InferenceProviderCredentialKind>;
 
 /**
  * The sign-in a provider supports for member credential sets, or null when
  * members cannot sign in. LiteLLM has its own per-person keys, except in its
  * member Microsoft Entra sign-in mode (`liteLlmEntraSignIn`), where each person
- * signs in with Microsoft and their own access token is sent to the proxy.
+ * signs in with Microsoft and their own access token is sent to the proxy, and
+ * its company SSO mode (`liteLlmOidcSignIn`), where they sign in with the
+ * organization's OpenID Connect identity provider.
  */
-export function gatewayMemberSignInMethod(providerId: string, options: { liteLlmEntraSignIn?: boolean } = {}): GatewayMemberSignInMethod | null {
+export function gatewayMemberSignInMethod(providerId: string, options: { liteLlmEntraSignIn?: boolean; liteLlmOidcSignIn?: boolean } = {}): GatewayMemberSignInMethod | null {
   if (providerId === "google-vertex" || providerId === "google-vertex-anthropic") return "google";
   if (providerId === "amazon-bedrock" || providerId === "amazon-bedrock-mantle") return "aws_sso";
   if (providerId === MICROSOFT_FOUNDRY_PROVIDER_ID) return "microsoft";
   if (providerId === "litellm" && options.liteLlmEntraSignIn === true) return "microsoft";
+  if (providerId === "litellm" && options.liteLlmOidcSignIn === true) return "oidc";
   return null;
 }
 
 export const gatewayMemberConnectionsResponseSchema = z.object({
   connections: z.array(z.object({
     providerId: z.string(),
-    /** Older Den responses omit it; they only offered Google sign-in. */
     signInMethod: z.enum(GATEWAY_MEMBER_SIGN_IN_METHODS).default("google"),
     credentialSetId: z.string(),
     providerName: z.string(),
@@ -586,13 +729,38 @@ export const gatewayMemberConnectionsResponseSchema = z.object({
 });
 export type GatewayMemberConnectionsResponse = z.infer<typeof gatewayMemberConnectionsResponseSchema>;
 
+export const AWS_EXTERNAL_ID_PATTERN = /^owx_[a-z0-9]{32}$/;
+const AWS_EXTERNAL_ID_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
+
+/** A new unguessable external ID for one provider's cross-account role. */
+export function generateAwsExternalId(): string {
+  const bytes = new Uint8Array(32);
+  let id = "";
+  while (id.length < 32) {
+    globalThis.crypto.getRandomValues(bytes);
+    for (const byte of bytes) if (byte < 252 && id.length < 32) id += AWS_EXTERNAL_ID_ALPHABET[byte % 36];
+  }
+  return `owx_${id}`;
+}
+
+export const awsAssumeRoleSchema = z.object({
+  roleArn: z.string().max(2048).regex(/^arn:aws:iam::\d{12}:role\/(?:[\w+=,.@-]+\/)*[\w+=,.@-]+$/),
+  externalId: z.string().regex(AWS_EXTERNAL_ID_PATTERN),
+}).strict();
+export const gcpWorkloadIdentitySchema = z.object({
+  serviceAccountEmail: z.string().max(254).regex(/^[a-z0-9-]+@[a-z0-9-]+\.iam\.gserviceaccount\.com$/),
+}).strict();
+
 export type InferenceProviderSecret =
+  | { kind: "aws_assume_role"; roleArn: string; externalId: string }
+  | { kind: "gcp_workload_identity"; serviceAccountEmail: string }
   | { kind: "api_key"; apiKey: string }
   | { kind: "api_key_map"; apiKeys: InferenceApiKeyMapSecret }
   | { kind: "aws_keys"; awsKeys: InferenceAwsKeysSecret }
   | { kind: "gcp_service_account"; serviceAccount: InferenceGcpServiceAccountSecret }
   | { kind: "oauth_google"; token: InferenceOauthTokenSecret }
   | { kind: "oauth_azure"; token: InferenceOauthTokenSecret }
+  | { kind: "oauth_oidc"; token: InferenceOauthTokenSecret }
   | { kind: "aws_sso"; awsSso: InferenceAwsSsoSecret };
 
 function parseJsonSecret(raw: string): unknown {
@@ -612,6 +780,10 @@ export function parseInferenceProviderSecret(
   raw: string,
 ): InferenceProviderSecret {
   switch (kind) {
+    case "aws_assume_role":
+      return { kind, ...awsAssumeRoleSchema.parse(parseJsonSecret(raw)) };
+    case "gcp_workload_identity":
+      return { kind, ...gcpWorkloadIdentitySchema.parse(parseJsonSecret(raw)) };
     case "api_key":
       return { kind, apiKey: raw.trim() };
     case "api_key_map":
@@ -625,8 +797,70 @@ export function parseInferenceProviderSecret(
       };
     case "oauth_google":
     case "oauth_azure":
+    case "oauth_oidc":
       return { kind, token: inferenceOauthTokenSecretSchema.parse(parseJsonSecret(raw)) };
     case "aws_sso":
       return { kind, awsSso: inferenceAwsSsoSecretSchema.parse(parseJsonSecret(raw)) };
   }
+}
+
+function isGatewayJsonRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** Rejects catalog values that still carry unresolved env/template placeholders. */
+export function hasUnresolvedGatewayTemplate(value: unknown): boolean {
+  if (Array.isArray(value)) return value.some(hasUnresolvedGatewayTemplate);
+  if (isGatewayJsonRecord(value)) return Object.values(value).some(hasUnresolvedGatewayTemplate);
+  if (typeof value !== "string") return false;
+  let decoded = value;
+  for (let pass = 0; pass < 4; pass++) {
+    if (/[{}]|\$\(|\$[A-Za-z_][A-Za-z0-9_]*|<[A-Z_][A-Z0-9_]*>|%[A-Z_][A-Z0-9_]*%|process\.env\./.test(decoded)) return true;
+    try {
+      const next = decodeURIComponent(decoded);
+      if (next === decoded) return false;
+      decoded = next;
+    } catch { return true; }
+  }
+  return /%|[{}]|\$/.test(decoded);
+}
+
+/**
+ * Shared compatibility predicate used by both den-api and den-web: rejects models
+ * that override the provider's SDK package (e.g. third-party models under Vertex)
+ * or require unresolved template variables.
+ */
+export function gatewayModelConfigurationError(config: Record<string, unknown>, models: Record<string, unknown>[]): string | null {
+  const npm = typeof config.npm === "string" && config.npm.trim() ? config.npm : null;
+  for (const model of models) {
+    const provider = isGatewayJsonRecord(model.provider) ? model.provider : {};
+    if ([model.npm, provider.npm].some((override) => override !== undefined && override !== npm)) {
+      return "Selected models override the provider SDK. Use a separate gateway provider with the matching SDK.";
+    }
+    if (hasUnresolvedGatewayTemplate({ provider, options: model.options })) {
+      return "Model configuration contains unresolved environment/template dependencies.";
+    }
+  }
+  return null;
+}
+
+export type GatewayCatalogModel = { id: string; name: string; config: Record<string, unknown> };
+
+function releaseDate(model: GatewayCatalogModel): string {
+  const value = model.config.release_date;
+  return typeof value === "string" && /^\d{4}-\d{2}(-\d{2})?$/.test(value) ? value : "";
+}
+
+export function sortModelsNewestFirst<T extends GatewayCatalogModel>(models: readonly T[]): T[] {
+  return [...models].sort((left, right) => releaseDate(right).localeCompare(releaseDate(left)) || left.name.localeCompare(right.name));
+}
+
+export function canAnswerTestPrompt(model: GatewayCatalogModel): boolean {
+  const type = model.config.type;
+  return model.config.status !== "deprecated" && (type === undefined || type === "chat" || type === "text");
+}
+
+export function pickTestModel(models: readonly GatewayCatalogModel[], picked: readonly string[] | null): string | null {
+  const candidates = picked === null ? models : models.filter((model) => picked.includes(model.id));
+  return (candidates.find(canAnswerTestPrompt) ?? candidates[0])?.id ?? null;
 }

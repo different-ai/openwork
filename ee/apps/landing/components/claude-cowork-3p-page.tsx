@@ -47,7 +47,7 @@ export function ClaudeCowork3pPage({ stars }: Props) {
         />
 
         <div className="mt-8">
-          <LpArrowLink href={CLAUDE_COWORK_ALTERNATIVE_PATH}>Claude Cowork alternative overview</LpArrowLink>
+          <LpArrowLink href={CLAUDE_COWORK_ALTERNATIVE_PATH}>Compare Claude Cowork alternatives</LpArrowLink>
         </div>
 
         <div className="mt-16">

@@ -23,15 +23,10 @@ export type RoadmapProduct = {
   heading: [string, string];
   intro: string;
   items: Record<RoadmapStatus, string[]>;
-  /** The Ready items most people ask about, in order. The rest sit behind "Show more". */
   top?: string[];
-  /** Ready items in preview: the row links to an email asking for access. */
   preview?: string[];
 };
 
-/* One entry per product. The status is the column an item sits in, so a
- * reader never has to decode a badge. Keep this in step with
- * packages/docs/roadmap.mdx. */
 export const ROADMAP_PRODUCTS: RoadmapProduct[] = [
   {
     id: "desktop",
@@ -69,11 +64,11 @@ export const ROADMAP_PRODUCTS: RoadmapProduct[] = [
         "Floating and full-screen browser",
         "History of each computer use session",
         "Focused reading and edits in Google Docs",
-        "Zoom into diagrams"
+        "Zoom into diagrams",
+        "Dictate messages on macOS and Windows"
       ],
       building: [
         "Pick up work on any device",
-        "Dictation",
         "Teach a browser task by showing it once",
         "Suggested next message",
         "Use Claude through your Claude Code login"
@@ -84,23 +79,23 @@ export const ROADMAP_PRODUCTS: RoadmapProduct[] = [
   {
     id: "admin",
     label: "Admin",
-    heading: ["You set the rules.", "Every surface follows."],
+    heading: ["Choose who gets access.", "Set limits for each team."],
     intro: "OpenWork Cloud is where admins manage models, spend, policies, and access for every team.",
     top: [
-      "AI Gateway for every provider",
-      "Usage, spend, and hard limits by team",
-      "SSO, teams, and roles",
-      "Allow, ask first, or block what agents can do",
-      "Audit logs",
+      "Model access by team or person",
+      "Gateway budgets: warn or pause by team or person",
+      "SSO on Team and Enterprise",
+      "Connector access by team or person",
+      "Enterprise audit exports in CSV or NDJSON",
       "Managed install in your own AWS or Google Cloud"
     ],
     items: {
       ready: [
-        "AI Gateway for every provider",
-        "Usage, spend, and hard limits by team",
+        "Model access by team or person",
+        "Gateway budgets: warn or pause by team or person",
         "Desktop policies by team or member",
-        "SSO, teams, and roles",
-        "Audit logs",
+        "SSO on Team and Enterprise",
+        "Enterprise audit exports in CSV or NDJSON",
         "AI Gateway in Cursor, Claude Code, and Codex",
         "Smart Model Router",
         "Custom OpenAI-compatible providers",
@@ -108,10 +103,10 @@ export const ROADMAP_PRODUCTS: RoadmapProduct[] = [
         "Export and import organization config",
         "Admin roles for security and IT",
         "Custom roles for a person or a team",
-        "Allow, ask first, or block what agents can do",
+        "Connector access by team or person",
         "OpenTelemetry-compatible server logs",
         "Deterministic configs",
-        "SCIM provisioning",
+        "SCIM provisioning on Enterprise",
         "Session length and admin re-sign-in rules",
         "Usage limits for each provider",
         "Test a provider before adding it",
@@ -122,7 +117,7 @@ export const ROADMAP_PRODUCTS: RoadmapProduct[] = [
         "Install links and a setup checklist for new members",
         "Managed install in your own AWS or Google Cloud"
       ],
-      building: ["Fully managed desktop", "Share a provider key from your device", "Turn local models on or off"],
+      building: ["Agent permissions: allow, ask first or block (Enterprise rollout on OpenCode v2)", "Fully managed desktop", "Share a provider key from your device", "Turn Ollama and LM Studio on or off"],
       soon: []
     },
     preview: ["Managed install in your own AWS or Google Cloud"],
@@ -200,9 +195,9 @@ export const ROADMAP_PRODUCTS: RoadmapProduct[] = [
     id: "web",
     label: "Web",
     heading: ["The same workspace,", "in your browser."],
-    intro: "Everything from the desktop app, running in the cloud. Nothing to install, and work keeps going when you close the tab.",
+    intro: "OpenWork Web is a paid add-on for OpenWork Cloud. For browser chat on your own infrastructure, deploy Workbot with the self-hosted control plane.",
     items: {
-      ready: ["The full workspace in your browser", "Your team’s skills and connections", "Self-hosted OpenWork Web"],
+      ready: ["The full workspace in your browser on OpenWork Cloud", "Your team’s skills and connections", "Self-hosted browser chat with Workbot"],
       building: [],
       soon: []
     },
@@ -211,12 +206,12 @@ export const ROADMAP_PRODUCTS: RoadmapProduct[] = [
     id: "workbot",
     label: "Workbot",
     heading: ["An assistant", "for every member."],
-    intro: "Workbot works from a chat in your browser. It has its own cloud computer that stays on, your team’s skills, and your connected apps.",
+    intro: "Chat with Workbot in your browser. Looking for a Claude Duet alternative? Where enabled, My bot checks your connected calendar, email and team chat and sends meeting prep or reminders in Slack.",
     top: [
       "Workbot, an assistant for every member",
       "Always-on cloud workspace",
       "Live browser work in the chat",
-      "A background agent for each member",
+      "My bot: proactive Slack briefings where enabled",
       "Workbot reads PDFs and Office files from Drive"
     ],
     items: {
@@ -230,12 +225,14 @@ export const ROADMAP_PRODUCTS: RoadmapProduct[] = [
         "Working status and a list of what it’s doing",
         "Calendar of Workbot’s scheduled work",
         "Side chats",
-        "A background agent for each member",
-        "Workbot settings for each team"
+        "My bot: proactive Slack briefings where enabled",
+        "Open artifacts from replies in your browser",
+        "Manage Workbot settings from the sidebar"
       ],
-      building: ["Your Microsoft 365 and Google Drive documents, right in Workbot", "Workbot on your phone"],
+      building: ["Your Microsoft 365 and Google Drive documents, right in Workbot", "Native Workbot chat for iPhone"],
       soon: ["Full virtual computers"]
     },
+    preview: ["My bot: proactive Slack briefings where enabled"],
   },
   {
     id: "automations",
@@ -283,27 +280,21 @@ export const ROADMAP_PRODUCTS: RoadmapProduct[] = [
   },
   {
     id: "dashboards",
-    label: "Dashboards",
-    heading: ["What matters today,", "at a glance."],
-    intro: "Your people build their own quick views, like today’s meetings or open issues, from the apps they already use. Built on the MCP Apps standard.",
-    top: [
-      "Quick-glance views your people create",
-      "Build Apps from a chat on the desktop",
-      "Open an App as a site, public or signed-in",
-      "Works with MCP Apps"
-    ],
+    label: "Artifacts",
+    heading: ["Build it in chat.", "Open it again tomorrow."],
+    intro: "Ask for a tracker, a calculator or a dashboard. A live artifact can pull current data from the viewer’s connected apps, so the same dashboard can show each teammate their own open issues.",
     items: {
       ready: [
-        "Quick-glance views your people create", "Works with MCP Apps", "Build Apps from a chat on the desktop", "Open an App as a site, public or signed-in",
-        "Public Apps anyone can add, no sign-in",
-        "Fix an App with your agent when a tool changes",
-        "See an App’s progress while it builds",
-        "Built-in libraries for Apps"
+        "Build and edit interactive artifacts in chat",
+        "Live artifacts that refresh from connected tools",
+        "Save rows in forms and trackers on OpenWork Cloud",
+        "Open artifacts from Workbot chat in the browser",
+        "Share with your team or publish eligible artifacts by link",
+        "Open interactive views in compatible MCP Apps clients"
       ],
       building: [
         "A home screen with your live artifacts at a glance",
-        "Your last activity, easy to see",
-        "Open Apps from the Workbot chat"
+        "Your last activity, easy to see"
       ],
       soon: []
     },
@@ -312,16 +303,20 @@ export const ROADMAP_PRODUCTS: RoadmapProduct[] = [
     id: "across-apps",
     label: "Across apps",
     heading: ["One OpenWork,", "wherever you work."],
-    intro: "What reaches across the desktop app, the web, and Workbot: your other computers, the chat tools your team already uses, and your colleagues.",
+    intro: "Start a remote session from Workbot in your phone’s browser. Ask it to turn notes on your connected laptop into a weekly update. For a Claude Tag-style workflow in Slack, mention @openwork in a thread where it’s enabled.",
     items: {
-      ready: ["Use your remote computers", "OpenWork in Slack", "Slack answers arrive as their own reply"],
-      building: ["OpenWork in Microsoft Teams"],
-      soon: ["Share sessions with colleagues", "Phone app, starting with MCP Apps"]
+      ready: [
+        "Remote sessions: start a task on a connected computer from Workbot",
+        "Mention @openwork in Slack channels or send a direct message where enabled",
+        "Follow replies in the Slack thread",
+        "Workbot chat and artifacts in your phone’s browser"
+      ],
+      building: ["OpenWork for iPhone: sign in, read history and chat with Workbot", "OpenWork in Microsoft Teams"],
+      soon: ["Share sessions with colleagues", "Assign desktop tasks from the native phone app"]
     }
   }
 ];
 
-/* Who a product is for. Every product sits under exactly one. */
 const ROADMAP_AUDIENCES: RoadmapAudience[] = [
   {
     id: "work",
@@ -360,7 +355,6 @@ const STATUS: Record<RoadmapStatus, { label: string; className: string; icon: Re
 
 const STATUS_ORDER: RoadmapStatus[] = ["ready", "building", "soon"];
 
-/** `label` replaces the status name where a page words the same state differently. */
 export function RoadmapStatusPill({ status, label }: { status: RoadmapStatus; label?: string }) {
   const details = STATUS[status];
   return (
@@ -419,8 +413,9 @@ function Preview({ id }: { id: string }) {
           <RoadmapSlackPreview />
         </ComingSoonTile>
         <ComingSoonTile
-          title="Phone app"
-          text="Starts with your MCP Apps: the quick views your team already built, like today’s meetings, open issues, and pipeline, in your pocket. Chat and approvals come next."
+          title="OpenWork for iPhone"
+          status="building"
+          text="The first version focuses on one Workbot conversation. Sign in with an existing account, read earlier messages and follow replies as they arrive. For files and artifacts, use Workbot in the browser."
         >
           <div className="flex flex-1 items-center justify-center">
             <RoadmapPhonePreview />
@@ -500,9 +495,13 @@ function StatusColumns({ product }: { product: RoadmapProduct }) {
 
 type ShippedEntry = { date: string; name: string };
 
-/* Newest first. Each date is the release or rollout day in
- * packages/docs/changelog.mdx; entries older than 30 days come off the list. */
 export const ROADMAP_SHIPPED: ShippedEntry[] = [
+  { date: "Dec 10", name: "Manage automations from the CLI" },
+  { date: "Dec 9", name: "Read written results in automation run receipts" },
+  { date: "Dec 9", name: "Run history in the schedule’s time zone" },
+  { date: "Dec 4", name: "Open Workbot settings from the sidebar" },
+  { date: "Nov 23", name: "Import team skills with scripts and templates" },
+  { date: "Nov 19", name: "Release channel updates for alpha builds" },
   { date: "Nov 12", name: "AI Gateway in Cursor, Claude Code, and Codex" },
   { date: "Nov 12", name: "Smart Model Router" },
   { date: "Nov 12", name: "Organization config export and import" },
@@ -518,14 +517,9 @@ export const ROADMAP_SHIPPED: ShippedEntry[] = [
   { date: "Oct 26", name: "Computer use on Windows" },
   { date: "Oct 26", name: "Organization prompts" },
   { date: "Oct 23", name: "OneDrive and SharePoint files" },
-  { date: "Oct 22", name: "OpenCode v2 for everyone" },
-  { date: "Oct 13", name: "Self-hosted OpenWork Web" }
+  { date: "Oct 22", name: "OpenCode v2 for everyone" }
 ];
 
-/** Desktop releases in the same 30 days, v0.18.58 to v0.18.66. */
-const RELEASES_IN_WINDOW = 9;
-
-/** Shown before "Show more": enough to see the pace without a wall of rows. */
 const SHIPPED_SHOWN = 6;
 
 function ShippedList({ entries }: { entries: ShippedEntry[] }) {
@@ -549,24 +543,29 @@ export function RoadmapPage() {
   return (
     <div data-testid="openwork-roadmap" className="text-[var(--lp-ink)]">
       <section className="pb-4 pt-12 md:pt-20">
-        <p className="text-[15px] text-[var(--lp-muted)]">Roadmap, updated November 12</p>
+        <p className="text-[15px] text-[var(--lp-muted)]">Roadmap, updated December 12, 2026</p>
         <h1 className="mt-5 text-[clamp(2.5rem,4vw,3.25rem)] font-medium leading-[1.08] tracking-[-0.045em]">
           <span className="block">A workspace for everyone.</span>
           <span className="block">On any platform.</span>
         </h1>
         <p className="mt-6 max-w-[640px] text-[17px] leading-[1.6] text-[var(--lp-body)] lg:text-lg">
-          Teams of every size get the controls they care about. Everyone else gets AI that is set up for them, on desktop, web, and the agents they already use.
+          Build live artifacts today, get proactive briefings through Workbot where enabled, or follow progress on the native iPhone app.
         </p>
+        <nav aria-label="Roadmap highlights" className="mt-5 flex flex-wrap gap-x-6 gap-y-3 text-sm underline underline-offset-4">
+          <a href="#dashboards">Artifacts and live data</a>
+          <a href="#workbot">Workbot and proactive assistance</a>
+          <a href="#across-apps">iPhone progress</a>
+        </nav>
       </section>
 
       <section aria-labelledby="shipped-heading" data-testid="roadmap-shipped" className="mt-10 md:mt-12">
         <div className="flex flex-col gap-2 border-b border-[var(--lp-ink)] pb-4 sm:flex-row sm:items-end sm:justify-between">
           <div>
             <h2 id="shipped-heading" className="text-[22px] font-medium leading-[28px] tracking-[-0.02em]">
-              Shipped in the last 30 days
+              Release highlights
             </h2>
             <p className="mt-1 text-sm text-[var(--lp-muted)]">
-              {ROADMAP_SHIPPED.length} features in {RELEASES_IN_WINDOW} desktop releases.
+              Selected changes across OpenWork, October–December 2026.
             </p>
           </div>
           <a href="/docs/changelog" className="inline-flex items-center gap-1 text-sm font-medium text-[var(--lp-ink)] underline-offset-4 hover:underline">

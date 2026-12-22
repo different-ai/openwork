@@ -13,7 +13,6 @@ import { DenCombobox } from "../../_components/ui/combobox";
 import { DenNotice } from "../../_components/ui/notice";
 import { DenTable } from "../../_components/ui/table";
 import { getAiGatewayLimitRoute, getAiGatewayLimitsRoute, getAiGatewayPersonRoute, getNewAiGatewayLimitRoute, type DenOrgMember, type DenOrgTeam } from "../../_lib/den-org";
-import { FeatureIntroGate } from "../_features/feature-intros";
 import { RowLane, RowLaneLabel, RowList, RowListHeader, RowTile } from "../_features/computers/computer-rows";
 import { GATEWAY_LANE, GatewayRow } from "./gateway-rows";
 import { useGatewayAccessProviders } from "./gateway-subject-access-data";
@@ -242,17 +241,14 @@ function PersonLookup({ orgId, orgSlug }: { orgId: string; orgSlug: OrgSlug }) {
   );
 }
 
-/** One spend limit: who it applies to, its provider, amounts, what happens at the limit, and Edit. */
 export function GatewayLimitRow({ policy, orgSlug, teams, members, providers, canEdit = true, variant = "item" }: {
   policy: GatewayUsageLimitPolicy;
   orgSlug: OrgSlug;
   providers: { id: string; name: string }[] | undefined;
   canEdit?: boolean;
-  /** "row": a flat Computers row inside `GatewayLimitRows`. "item": an `li` for a `ul` panel. */
   variant?: "item" | "row";
 } & Directory) {
   const who = policyWho(policy, teams, members);
-  // Its provider was deleted: the limit caps nothing until it points at a provider again.
   const providerRemoved = policy.providerStatus === "removed";
   const secondLine = !who ? "Not applied to anyone yet" : who === policy.name ? targetKind(policy) : who;
   const provider = providerRemoved ? <>
@@ -298,7 +294,6 @@ export function GatewayLimitRow({ policy, orgSlug, teams, members, providers, ca
   );
 }
 
-/** Spend limits as flat Computers rows, with column labels. */
 export function GatewayLimitRows({ label, canEdit = true, children }: { label: string; canEdit?: boolean; children: ReactNode }) {
   return (
     <RowList label={label} header={<RowListHeader lead="Limit">
@@ -316,7 +311,6 @@ export function GatewayUsageLimitsSection({ orgId, orgSlug, teams, members }: { 
   const policies = useGatewayPolicies(orgId);
   const searchParams = useSearchParams();
   const deletedId = searchParams?.get("deleted") ?? null;
-  // Default limits first, then each provider's limits together.
   const active = (policies.data?.policies.filter((policy) => !policy.archivedAt) ?? [])
     .map((policy, index) => ({ policy, index }))
     .sort((a, b) => (a.policy.providerId ?? "").localeCompare(b.policy.providerId ?? "") || a.index - b.index)
@@ -329,21 +323,18 @@ export function GatewayUsageLimitsSection({ orgId, orgSlug, teams, members }: { 
       {deleted ? <DeletedLimitNote orgId={orgId} orgSlug={orgSlug} policy={deleted} /> : null}
       <GatewayLimitsQueryFeedback query={policies} label="limits" />
       {!policies.isError && policies.data && active.length === 0 ? (
-        // With feature intros on, the limits intro replaces this empty state (DESIGN.md I1).
-        <FeatureIntroGate introKey="ai-gateway.limits" facts={{ policies: 0 }}>
-          <div className={`${AUTOMATION_CARD_CLASS} flex flex-col items-center gap-4 p-4 py-16 text-center`} data-testid="gateway-limits-empty">
-            <span className="flex h-10 w-10 items-center justify-center rounded-[10px] bg-[var(--dls-hover)] text-[color:var(--dls-text-secondary)]"><Gauge size={18} strokeWidth={1.5} aria-hidden="true" /></span>
-            <span className="flex flex-col gap-1">
-              <h2 id="gateway-usage-limits-heading" className={CARD_TITLE_CLASS}>No spend limits yet</h2>
-              <span className="text-[13px] text-[color:var(--dls-text-secondary)]">Set a daily, weekly or monthly amount for everyone, a team or one person.</span>
-            </span>
-            <Link href={getNewAiGatewayLimitRoute(orgSlug)} className={buttonVariants({ variant: "primary", size: "sm" })} data-testid="gateway-limit-new">New limit</Link>
-            <span className="text-[12px] text-[color:var(--dls-text-secondary)]">OpenWork Models has its own included usage.</span>
-          </div>
-        </FeatureIntroGate>
+        <div className={`${AUTOMATION_CARD_CLASS} flex flex-col items-center gap-4 p-4 py-16 text-center`} data-testid="gateway-limits-empty">
+          <span className="flex h-10 w-10 items-center justify-center rounded-[10px] bg-[var(--dls-hover)] text-[color:var(--dls-text-secondary)]"><Gauge size={18} strokeWidth={1.5} aria-hidden="true" /></span>
+          <span className="flex flex-col gap-1">
+            <h2 id="gateway-usage-limits-heading" className={CARD_TITLE_CLASS}>No spend limits yet</h2>
+            <span className="text-[13px] text-[color:var(--dls-text-secondary)]">Set a daily, weekly or monthly amount for everyone, a team or one person.</span>
+          </span>
+          <Link href={getNewAiGatewayLimitRoute(orgSlug)} className={buttonVariants({ variant: "primary", size: "sm" })} data-testid="gateway-limit-new">New limit</Link>
+          <span className="text-[12px] text-[color:var(--dls-text-secondary)]">OpenWork Models has its own included usage.</span>
+        </div>
       ) : null}
       {!policies.isError && active.length > 0 ? (
-        <FeatureIntroGate introKey="ai-gateway.limits" facts={{ policies: active.length }}>
+        <>
           <div className="flex flex-wrap items-center justify-between gap-3">
             <h2 id="gateway-usage-limits-heading" className={SECTION_TITLE_CLASS}>Limits</h2>
             <Link href={getNewAiGatewayLimitRoute(orgSlug)} className={buttonVariants({ variant: "primary", size: "sm" })} data-testid="gateway-limit-new">New limit</Link>
@@ -354,7 +345,7 @@ export function GatewayUsageLimitsSection({ orgId, orgSlug, teams, members }: { 
             ))}
           </GatewayLimitRows>
           <PersonLookup orgId={orgId} orgSlug={orgSlug} />
-        </FeatureIntroGate>
+        </>
       ) : null}
     </section>
   );

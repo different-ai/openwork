@@ -29,6 +29,10 @@ interface ModelSelectProps {
   openWorkModelsEntitled?: boolean;
   openWorkModelsSyncing?: boolean;
   fallbackOptions?: readonly ModelOption[];
+  cloudCatalog?: boolean;
+  cloudCatalogState?: "loading" | "ready" | "empty" | "error";
+  cloudCatalogMessage?: string | null;
+  onRetryCloudCatalog?: () => void;
   behaviorValue?: string | null;
   behaviorLabel?: string;
   behaviorOptions?: { value: string | null; label: string }[];
@@ -38,7 +42,48 @@ interface ModelSelectProps {
   retainedSelection?: RetainedModelSelection;
 }
 
-export function ModelSelect({ open, value, hideValue = false, onOpenChange, onChange, disabled = false, sessionId,
+export function ModelSelect(props: ModelSelectProps) {
+  return props.cloudCatalog ? <CloudModelSelect {...props} /> : <WorkspaceModelSelect {...props} />;
+}
+
+function ModelSelectTrigger({ label, ariaLabel = "Change model", fast, disabled }: { label: string; ariaLabel?: string; fast?: boolean; disabled?: boolean }) {
+  return (
+    <PopoverTrigger type="button" disabled={disabled} aria-label={ariaLabel} title={fast ? `${label} · Fast` : label}
+      className="inline-flex h-9 min-w-0 items-center gap-1 px-1.5 text-sm text-muted-foreground hover:text-foreground focus-visible:rounded focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50">
+      <span className="max-w-56 truncate">
+        {label}{fast ? <span data-testid="model-fast-indicator" className="text-xs font-medium"> · Fast</span> : null}
+      </span>
+      <ChevronDown className="size-3 shrink-0" />
+    </PopoverTrigger>
+  );
+}
+
+function CloudModelSelect({ open, value, onOpenChange, onChange, disabled, fallbackOptions: options = [], behaviorValue = null,
+  cloudCatalogState = options.length ? "ready" : "loading", cloudCatalogMessage, onRetryCloudCatalog }: ModelSelectProps) {
+  const isMobile = useIsMobile();
+  const popup = React.useRef<HTMLDivElement>(null);
+  const search = React.useRef<HTMLInputElement>(null);
+  const unavailableLabel = cloudCatalogState === "error" ? "Models unavailable" : cloudCatalogState === "empty" ? "No models available" : undefined;
+  const selected = options.find(option => option.providerID === value.providerID && option.modelID === value.modelID);
+  const label = unavailableLabel ?? (selected ? modelTitle(selected) : "Select model");
+  const catalogState: ReturnType<typeof useModelCatalog>["catalogState"] = cloudCatalogState === "error" ? {
+    state: "error", errorMessage: cloudCatalogMessage || "Couldn’t load models. Try again.", onRetry: onRetryCloudCatalog,
+  } : cloudCatalogState === "empty" ? {
+    state: "ready", emptyMessage: cloudCatalogMessage || "No models are available to you for Cloud chats. Ask an admin for model access.", onRetry: onRetryCloudCatalog,
+  } : { state: cloudCatalogState };
+  return <Popover open={open} onOpenChange={onOpenChange}>
+    <ModelSelectTrigger label={label} ariaLabel={unavailableLabel} disabled={disabled || (!unavailableLabel && !options.length)} />
+    <PopoverContent ref={popup} tabIndex={-1} align="start" initialFocus={() => isMobile ? popup.current : search.current} data-testid="composer-model-picker" className="flex max-h-[min(var(--available-height),36rem)] w-90 max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-2xl p-0">
+      <ModelPickerPanel searchInputRef={search} options={unavailableLabel ? [] : options} current={value} behaviorValue={behaviorValue}
+        autoVisible={false} catalogState={catalogState} onSelect={option => {
+          onChange({ providerID: option.providerID, modelID: option.modelID });
+          onOpenChange(false);
+        }} />
+    </PopoverContent>
+  </Popover>;
+}
+
+function WorkspaceModelSelect({ open, value, hideValue = false, onOpenChange, onChange, disabled = false, sessionId,
   openWorkModelsSyncing = false, fallbackOptions = [], behaviorValue = null, behaviorOptions = [], onBehaviorChange, onSetWorkspaceDefault, onReloadWorkspace, retainedSelection: savedSelection }: ModelSelectProps) {
   const [focusAlternative, setFocusAlternative] = React.useState(false);
   const isMobile = useIsMobile();
@@ -54,14 +99,12 @@ export function ModelSelect({ open, value, hideValue = false, onOpenChange, onCh
   const { options, catalogState, retainedSelection, restrictToCloud, autoVisible } = catalog;
   React.useEffect(() => {
     const recover = (event: Event) => {
-      // The New Task composer has no session; its requests carry none either.
       if (!(event instanceof CustomEvent) || (event.detail?.sessionId || undefined) !== (sessionId || undefined)) return;
       setFocusAlternative(event.detail?.focusAlternative !== false); onOpenChange(true);
     };
     window.addEventListener(openComposerModelPickerEvent, recover);
     return () => window.removeEventListener(openComposerModelPickerEvent, recover);
   }, [sessionId, onOpenChange]);
-  // The palette and shortcuts for this conversation switch among exactly these models.
   const catalogOwner = React.useRef(Symbol());
   React.useLayoutEffect(() => {
     if (sessionId) useModelPickerCatalogStore.getState().publish(sessionId, catalogOwner.current, catalog.actionOptions);
@@ -72,28 +115,26 @@ export function ModelSelect({ open, value, hideValue = false, onOpenChange, onCh
   }, [sessionId]);
   const selected = options.find((option) => option.providerID === value.providerID && option.modelID === value.modelID);
   const name = hideValue ? undefined : fixedModelTitle(value) ?? (catalog.currentOption ? modelTitle(catalog.currentOption) : undefined);
-  // Fast shows on its own as a quiet "· Fast" after the model name. Nothing follows "Select model", and a
-  // setting the list does not show is only called out once the list is the engine's answer for a verified sign-in.
   const { summary, fast: fastOn } = modelTriggerSettings({ model: value, named: name !== undefined,
     verified: catalogState.state === "ready" && !catalog.restoring,
     options: selected?.behaviorOptions ?? catalog.currentOption?.behaviorOptions ?? behaviorOptions, value: behaviorValue });
+  const unavailableLabel = catalogState.errorMessage ? "Models unavailable" : catalogState.emptyMessage ? "No models available" : undefined;
+  const label = `${name ?? "Select model"}${summary ? ` · ${summary}` : ""}`;
   const select = (option: ModelOption, behavior?: { variant: string | null }) => choice.choose(option, () => {
     onChange({ providerID: option.providerID, modelID: option.modelID }, behavior?.variant);
-    // Setting the model keeps the variant when the model is unchanged, so apply it directly too.
     if (behavior && !managesOwnBehavior(option)) onBehaviorChange?.(behavior.variant);
     onOpenChange(false);
   });
-  const openProvider = () => { onOpenChange(false); window.dispatchEvent(new Event(openProviderAuthEvent)); };
+  const openProvider = () => {
+    onOpenChange(false);
+    window.dispatchEvent(new CustomEvent(openProviderAuthEvent, { detail: { sessionId } }));
+  };
   const openSettings = () => { onOpenChange(false); openAutoProviderSettings(); };
   return <Popover open={open} onOpenChange={(next) => {
-    // A provider sign-in opened from this picker owns focus until it finishes or is cancelled.
     if (!next && choice.loginOpen) return;
     setFocusAlternative(false); onOpenChange(next);
   }}>
-    <PopoverTrigger type="button" disabled={disabled} aria-label="Change model"
-      className="inline-flex h-9 min-w-0 items-center gap-1.5 px-2.5 text-sm text-muted-foreground hover:text-foreground focus-visible:rounded focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50">
-      <span className="max-w-56 truncate">{name ?? "Select model"}{summary ? ` · ${summary}` : ""}{fastOn ? <span data-testid="model-fast-indicator" className="text-xs font-medium"> · Fast</span> : null}</span><ChevronDown className="size-3" />
-    </PopoverTrigger>
+    <ModelSelectTrigger label={unavailableLabel ?? label} ariaLabel={unavailableLabel} fast={!unavailableLabel && fastOn} disabled={disabled} />
     <PopoverContent ref={popupRef} tabIndex={-1} align="start" initialFocus={() => isMobile || focusAlternative ? popupRef.current : searchInputRef.current} data-testid="composer-model-picker" className="flex max-h-[min(var(--available-height),36rem)] w-90 max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-2xl p-0">
       <ModelPickerPanel searchInputRef={searchInputRef} options={options} current={value} behaviorValue={behaviorValue} fallbackBehaviorOptions={behaviorOptions}
         onSelect={select} onBehaviorChange={onBehaviorChange} focusAlternative={focusAlternative} catalogState={catalogState} retainedSelection={retainedSelection}

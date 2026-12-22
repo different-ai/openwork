@@ -1,9 +1,9 @@
-import { useCallback, useLayoutEffect, useRef, useState, type RefObject, type UIEventHandler } from "react";
+import { createRef, useCallback, useLayoutEffect, useMemo, useRef, useState, type RefObject, type UIEventHandler } from "react";
 
 import { flushSessionScrollState, getSessionScrollState, sessionScrollKey, useSessionScrollStore, type SessionScrollAnchor, type SessionHistoryPagePosition } from "./scroll-store";
 import { mobileTurnSpace } from "./mobile-turn-space";
 
-const EXACT_BOTTOM_GAP_PX = 1;
+const SCROLL_TOLERANCE_PX = 1;
 const SCROLL_GESTURE_WINDOW_MS = 600;
 export const SESSION_SCROLL_NAVIGATION_EVENT = "session-scroll-navigation";
 
@@ -19,6 +19,10 @@ type SessionScrollControllerOptions = {
   pageForAnchor?: (messageId: string) => SessionHistoryPagePosition | undefined;
   historyPages?: {
     version: unknown;
+    firstPageBefore?: string | null;
+    lastPageBefore?: string | null;
+    leadingHeight?: number;
+    trailingHeight?: number;
     hasOlder: boolean;
     hasNewer: boolean;
     loading: boolean;
@@ -27,12 +31,13 @@ type SessionScrollControllerOptions = {
     load: (direction: "older" | "newer" | "latest") => Promise<void>;
   };
   renderedMessages: unknown;
+  providerNoticeVisible?: boolean;
   containerRef: RefObject<HTMLDivElement | null>;
   contentRef: RefObject<HTMLDivElement | null>;
 };
 
 function isExactlyAtBottom(container: HTMLElement) {
-  return container.scrollHeight - (container.scrollTop + container.clientHeight) <= EXACT_BOTTOM_GAP_PX;
+  return container.scrollHeight - (container.scrollTop + container.clientHeight) <= SCROLL_TOLERANCE_PX;
 }
 
 function messageIdForElement(element: HTMLElement) {
@@ -75,7 +80,6 @@ function latestMessageTopClippedId(container: HTMLElement) {
 }
 
 type ScrollController = {
-  sessionId: string | null;
   update: (historyReady: boolean, submittedMessageId: string | null) => void;
   handleScroll: UIEventHandler<HTMLDivElement>;
   markScrollGesture: (target?: EventTarget | null) => void;
@@ -87,15 +91,12 @@ type ScrollController = {
 export function useSessionScrollController(options: SessionScrollControllerOptions) {
   const { selectedSessionId, geometryOwner, viewOwner, containerRef, contentRef } = options;
   const scrollKey = selectedSessionId ? sessionScrollKey(selectedSessionId, geometryOwner) : null;
-  const controllerRef = useRef<ScrollController | null>(null);
+  const visit = useMemo(() => createRef<ScrollController>(), [scrollKey, viewOwner]);
   const [mobileTurnFullyVisible, setMobileTurnFullyVisible] = useState(false);
   const optionsRef = useRef(options);
   optionsRef.current = options;
-  // Consumed (including cancelled) submissions survive session effect recreation.
   const submittedMessagesRef = useRef(new Set<string>());
 
-  // Every observer, frame and DOM reference belongs to this committed session.
-  // Cleanup never saves from the DOM: React may already have replaced its history.
   useLayoutEffect(() => {
     const container = containerRef.current;
     const content = contentRef.current;
@@ -108,10 +109,14 @@ export function useSessionScrollController(options: SessionScrollControllerOptio
     let historyReady = false;
     let pendingRestore = true;
     let pendingReadingAnchor = false;
+    let visitAnchor: SessionScrollAnchor | undefined;
+    const saveManualPosition = (top: number, clipped: string | null, anchor?: SessionScrollAnchor) => {
+      visitAnchor = anchor;
+      store.setManualScroll(scrollKey, top, clipped, anchor);
+    };
     let pendingSubmittedMessageId: string | null = null;
     let mobileTurnId: string | null = null;
     let mobileTurnPinned = false;
-    // User turns already on screen when the latest message was submitted; any other is that message.
     let userTurnIdsAtSubmit = new Set<string>();
     let turnSpace = 0;
     const previousPaddingBottom = content.style.paddingBottom;
@@ -176,6 +181,8 @@ export function useSessionScrollController(options: SessionScrollControllerOptio
     const currentReadingAnchor = () => {
       const anchor = readingAnchor(container, restoredPageAnchorId);
       if (anchor?.messageId !== restoredPageAnchorId) restoredPageAnchorId = undefined;
+      if (anchor && visitAnchor?.messageId === anchor.messageId && !hasScrollGesture()
+        && Math.abs(anchor.offset - visitAnchor.offset) <= SCROLL_TOLERANCE_PX) return visitAnchor;
       return anchor;
     };
     const rememberGeometry = () => {
@@ -212,12 +219,15 @@ export function useSessionScrollController(options: SessionScrollControllerOptio
       const first = nearby[0];
       const last = nearby.at(-1);
       if (!first || !last) return;
+      const pages = optionsRef.current.historyPages;
+      const prefix = page && pages?.firstPageBefore === page.before ? pages.leadingHeight : undefined;
+      const suffix = page && pages?.lastPageBefore === page.before ? pages.trailingHeight : undefined;
       store.setGeometry(scrollKey, {
         owner: geometryOwner,
         scrollHeight: container.scrollHeight,
         viewportWidth: container.clientWidth,
-        before: Math.max(0, container.scrollTop + first.getBoundingClientRect().top - viewport.top),
-        after: Math.max(0, container.scrollHeight - container.scrollTop - last.getBoundingClientRect().bottom + viewport.top),
+        before: prefix ?? Math.max(0, container.scrollTop + first.getBoundingClientRect().top - viewport.top),
+        after: suffix ?? Math.max(0, container.scrollHeight - container.scrollTop - last.getBoundingClientRect().bottom + viewport.top),
         messageIds: nearby.flatMap((message) => { const id = messageIdForElement(message); return id ? [id] : []; }),
         ...(page ? { page } : {}),
       });
@@ -225,15 +235,13 @@ export function useSessionScrollController(options: SessionScrollControllerOptio
     const refreshTopClippedMessage = () => {
       const measurable = active && historyReady && transcriptMeasurable();
       if (measurable) store.setTopClippedMessageId(scrollKey, latestMessageTopClippedId(container));
-      // Manual mode also represents our mobile turn anchor, not just a reader
-      // who scrolled away. Ignore reserved blank space only for that anchor.
       const viewport = container.getBoundingClientRect();
       const turn = mobileTurnId ? messageElementById(container, mobileTurnId) : null;
       setMobileTurnFullyVisible(Boolean(measurable && mobileTurnPinned && turn
         && window.matchMedia("(max-width: 1023px)").matches
         && !optionsRef.current.historyPages?.hasNewer && !hasPendingPlaceholders()
-        && turn.getBoundingClientRect().top >= viewport.top - EXACT_BOTTOM_GAP_PX
-        && content.getBoundingClientRect().bottom - turnSpace <= viewport.bottom + EXACT_BOTTOM_GAP_PX));
+        && turn.getBoundingClientRect().top >= viewport.top - SCROLL_TOLERANCE_PX
+        && content.getBoundingClientRect().bottom - turnSpace <= viewport.bottom + SCROLL_TOLERANCE_PX));
     };
     const scrollToBottom = (behavior: ScrollBehavior = "auto") => {
       if (!active) return;
@@ -299,15 +307,11 @@ export function useSessionScrollController(options: SessionScrollControllerOptio
       const pages = optionsRef.current.historyPages;
       if (!pages || !transcriptMeasurable()) return;
       const viewport = container.getBoundingClientRect();
-      // Native keyboard/focus scrolling need not pass through this container's
-      // input listeners. Missing history on screen still needs data, not another
-      // gesture. Recheck after each page, without claiming navigation or follow.
       for (const direction of ["older", "newer"] as const) {
         if (!(direction === "older" ? pages.hasOlder : pages.hasNewer)) continue;
         const gap = content.querySelector<HTMLElement>(`[data-thread-placeholder="history-${direction === "older" ? "prefix" : "suffix"}"]`);
         const rect = gap?.getBoundingClientRect();
         if (!rect || rect.height <= 0 || rect.bottom <= viewport.top || rect.top >= viewport.bottom) continue;
-        // A successful no-op must not turn reconciliation into an endless read.
         if (visibleGapDemand && visibleGapDemand.version === pages.version && visibleGapDemand.direction === direction) return;
         if (demandHistory(direction)) visibleGapDemand = { version: pages.version, direction };
         return;
@@ -328,8 +332,6 @@ export function useSessionScrollController(options: SessionScrollControllerOptio
       }
       let turn = mobileTurnId ? messageElementById(container, mobileTurnId) : null;
       if (mobile && mobileTurnId && !turn) {
-        // OpenCode v2 gives the sent message its own ID: the submitted ID never renders, or its optimistic row
-        // is replaced. Follow the newest user turn that was not already on screen when it was sent.
         const users = [...container.querySelectorAll<HTMLElement>('[data-message-role="user"][data-message-id]')];
         const latest = users.at(-1);
         const latestId = latest ? messageIdForElement(latest) : null;
@@ -339,9 +341,6 @@ export function useSessionScrollController(options: SessionScrollControllerOptio
           if (pendingSubmittedMessageId) pendingSubmittedMessageId = latestId;
         }
       }
-      // Reserve only the unfilled part of this turn. The same observer that
-      // handles transcript growth also consumes this space and follows keyboard
-      // resize; no second scrolling owner or timeout is needed.
       const nextSpace = mobile && turn
         ? mobileTurnSpace(container.clientHeight, content.getBoundingClientRect().bottom - turnSpace - turn.getBoundingClientRect().top)
         : 0;
@@ -360,7 +359,7 @@ export function useSessionScrollController(options: SessionScrollControllerOptio
         if (!topLoadReady || !optionsRef.current.historyComplete) return;
         container.scrollTo({ top: 0, behavior: "instant" });
         lastKnownScrollTop = container.scrollTop;
-        store.setManualScroll(scrollKey, container.scrollTop, latestMessageTopClippedId(container), readingAnchor(container));
+        saveManualPosition(container.scrollTop, latestMessageTopClippedId(container), readingAnchor(container));
         container.dispatchEvent(new Event("scroll"));
         if (hasPendingPlaceholders()) return;
         const finish = pendingTop;
@@ -376,7 +375,7 @@ export function useSessionScrollController(options: SessionScrollControllerOptio
           if (top !== null) {
             container.scrollTop = top;
             lastKnownScrollTop = container.scrollTop;
-            store.setManualScroll(scrollKey, container.scrollTop, latestMessageTopClippedId(container), pageAnchor);
+            saveManualPosition(container.scrollTop, latestMessageTopClippedId(container), pageAnchor);
             restoredPageAnchorId = pageAnchor.messageId;
             pendingReadingAnchor = false;
           }
@@ -390,9 +389,6 @@ export function useSessionScrollController(options: SessionScrollControllerOptio
       if (pendingSubmittedMessageId) {
         const top = anchorTop({ messageId: pendingSubmittedMessageId, offset: 0 });
         if (top === null) return;
-        // Sending is explicit navigation, even while history loads. Align an
-        // oversized prompt's start; desktop short prompts clamp to the bottom.
-        // Mobile has reserved answer space, so both begin at the same anchor.
         pendingSubmittedMessageId = null;
         restoredPageAnchorId = undefined;
         pendingRestore = false;
@@ -404,9 +400,9 @@ export function useSessionScrollController(options: SessionScrollControllerOptio
         container.scrollTop = top;
         lastKnownScrollTop = container.scrollTop;
         const clipped = latestMessageTopClippedId(container);
-        if (mobile && mobileTurnPinned && mobileTurnId) store.setManualScroll(scrollKey, container.scrollTop, clipped, { messageId: mobileTurnId, offset: 0 });
+        if (mobile && mobileTurnPinned && mobileTurnId) saveManualPosition(container.scrollTop, clipped, { messageId: mobileTurnId, offset: 0 });
         else if (isExactlyAtBottom(container)) store.setStickyBottom(scrollKey, clipped);
-        else store.setManualScroll(scrollKey, container.scrollTop, clipped, readingAnchor(container));
+        else saveManualPosition(container.scrollTop, clipped, readingAnchor(container));
         refreshTopClippedMessage();
         return;
       }
@@ -415,26 +411,28 @@ export function useSessionScrollController(options: SessionScrollControllerOptio
       if (pendingRestore) {
         if (saved.mode === "manual") {
           const top = saved.anchor ? anchorTop(saved.anchor) : null;
-          // A live tail/partial preview is not proof the old anchor is gone.
           const partial = content.querySelector('[data-thread-history-complete="false"]');
           const stableWindow = optionsRef.current.windowReady && !hasPendingPlaceholders();
-          if (partial && !stableWindow && (top === null || top < 0 || top > container.scrollHeight - container.clientHeight + EXACT_BOTTOM_GAP_PX)) return;
+          if (partial && !stableWindow && (top === null || top < 0 || top > container.scrollHeight - container.clientHeight + SCROLL_TOLERANCE_PX)) return;
           pendingRestore = false;
+          visitAnchor = top === null ? undefined : saved.anchor;
           container.scrollTop = top ?? saved.scrollTop;
           lastKnownScrollTop = container.scrollTop;
-          if (stableWindow && (top === null || top !== container.scrollTop)) {
-            store.setManualScroll(scrollKey, container.scrollTop, latestMessageTopClippedId(container), readingAnchor(container));
+          if (stableWindow && (top === null || Math.abs(top - container.scrollTop) > SCROLL_TOLERANCE_PX)) {
+            saveManualPosition(container.scrollTop, latestMessageTopClippedId(container), readingAnchor(container));
           }
         } else {
           scrollToBottom();
         }
       } else if (!cancelledWhileLoading) {
         if (saved.mode === "stickyBottom" && !hasScrollGesture()) {
-          if (!isExactlyAtBottom(container)) scrollToBottom();
-          // The transcript shrank and the browser already clamped the view to its end. That
-          // clamp's scroll event can arrive after a card grew again (a computer step swapping
-          // its picture or prompt), and must not read as the reader leaving the latest message.
-          else lastKnownScrollTop = container.scrollTop;
+          const focusedApp = container.ownerDocument.activeElement?.closest("[data-mcp-app-resource]");
+          if (isExactlyAtBottom(container)) lastKnownScrollTop = container.scrollTop;
+          else if (focusedApp && content.contains(focusedApp)) {
+            cancelFrames();
+            lastKnownScrollTop = container.scrollTop;
+            saveManualPosition(container.scrollTop, latestMessageTopClippedId(container), currentReadingAnchor());
+          } else scrollToBottom();
         }
       }
       refreshTopClippedMessage();
@@ -442,7 +440,7 @@ export function useSessionScrollController(options: SessionScrollControllerOptio
         const anchor = readingAnchor(container);
         if (anchor) {
           pendingReadingAnchor = false;
-          store.setManualScroll(scrollKey, container.scrollTop, latestMessageTopClippedId(container), anchor);
+          saveManualPosition(container.scrollTop, latestMessageTopClippedId(container), anchor);
         }
       }
       rememberGeometry();
@@ -495,8 +493,6 @@ export function useSessionScrollController(options: SessionScrollControllerOptio
       cancelTop();
       setMobileTurnFullyVisible(false);
       container.dispatchEvent(new Event(SESSION_SCROLL_NAVIGATION_EVENT));
-      // Pointer presses may just be clicks. Defer cancelling restoration until
-      // they actually scroll; release without scrolling resumes pending follow.
       if (activePointerId === null) {
         optionsRef.current.historyPages?.cancelRestore?.();
         restoredPageAnchorId = undefined;
@@ -505,7 +501,6 @@ export function useSessionScrollController(options: SessionScrollControllerOptio
         pendingSubmittedMessageId = null;
       }
       cancelFrames();
-      // Stop an in-flight smooth jump too, before the wheel/key moves the view.
       if (smoothJump) container.scrollTo({ top: container.scrollTop, behavior: "instant" });
       smoothJump = false;
       lastGestureAt = Date.now();
@@ -517,12 +512,15 @@ export function useSessionScrollController(options: SessionScrollControllerOptio
     const handleScroll: UIEventHandler<HTMLDivElement> = () => {
       if (!active) return;
       const measurable = transcriptMeasurable();
-      // Layout clamping and our own anchoring also dispatch scroll events. Only
-      // actual input may replace the saved reading position or change its mode.
+      if (measurable && container.scrollHeight <= container.clientHeight && readState().mode === "manual"
+        && content.querySelector('[data-thread-history-complete="false"]') && !optionsRef.current.windowReady) {
+        pendingRestore = true;
+        lastKnownScrollTop = container.scrollTop;
+        return;
+      }
       if (hasScrollGesture() && container.scrollTop !== lastKnownScrollTop) {
         mobileTurnPinned = false;
         setMobileTurnFullyVisible(false);
-        // Trackpad momentum can outlast the original wheel/touch event.
         lastGestureAt = Date.now();
         if (activePointerId !== null) {
           if (!pointerScrolled) {
@@ -548,7 +546,7 @@ export function useSessionScrollController(options: SessionScrollControllerOptio
         } else {
           const anchor = currentReadingAnchor();
           pendingReadingAnchor = !anchor || !restoredPageAnchorId && hasPendingPlaceholders();
-          store.setManualScroll(scrollKey, container.scrollTop, clipped, anchor);
+          saveManualPosition(container.scrollTop, clipped, anchor);
         }
         if (pagePending || pageAnchor) pageAnchor = currentReadingAnchor();
         demandHistory(container.scrollTop > lastKnownScrollTop ? "newer" : "older");
@@ -561,19 +559,13 @@ export function useSessionScrollController(options: SessionScrollControllerOptio
         }
         const saved = readState();
         if (!pendingRestore && historyReady && container.scrollTop !== lastKnownScrollTop) {
-          // Native anchoring can move scrollTop when a diagram/image expands
-          // inside the reading message. Remember that adjustment for the next
-          // visit, but never persist the initial restore's clamp or missing anchor.
           if (saved.mode === "manual") {
             if (saved.anchor && messageElementById(container, saved.anchor.messageId)) {
-              store.setManualScroll(scrollKey, container.scrollTop, latestMessageTopClippedId(container), currentReadingAnchor());
+              saveManualPosition(container.scrollTop, latestMessageTopClippedId(container), currentReadingAnchor());
             }
           } else if (!smoothJump && !isExactlyAtBottom(container)) {
-            // Keyboard focus and other reveals scroll an older message into view
-            // without wheel or key input. The person is reading it now: follow
-            // must not pull the view back on the next click or streamed chunk.
             cancelFrames();
-            store.setManualScroll(scrollKey, container.scrollTop, latestMessageTopClippedId(container), readingAnchor(container));
+            saveManualPosition(container.scrollTop, latestMessageTopClippedId(container), readingAnchor(container));
           }
         }
         refreshTopClippedMessage();
@@ -596,7 +588,7 @@ export function useSessionScrollController(options: SessionScrollControllerOptio
       pendingSubmittedMessageId = null;
       cancelledWhileLoading = false;
       lastGestureAt = -Infinity;
-      store.setManualScroll(scrollKey, top, messageId, anchor);
+      saveManualPosition(top, messageId, anchor);
       smoothJump = behavior === "smooth";
       container.scrollTo({ top, behavior });
       lastKnownScrollTop = container.scrollTop;
@@ -627,8 +619,6 @@ export function useSessionScrollController(options: SessionScrollControllerOptio
       if (document.visibilityState === "hidden") flushSessionScrollState();
     };
 
-    // The browser owns manual reflow, including changes inside a long message.
-    // Message-root offsets are only used when restoring a session.
     const previousOverflowAnchor = container.style.overflowAnchor;
     const updateOverflowAnchor = () => {
       const next = readState().mode === "manual" ? "auto" : "none";
@@ -636,7 +626,22 @@ export function useSessionScrollController(options: SessionScrollControllerOptio
     };
     updateOverflowAnchor();
     const unsubscribeScrollState = useSessionScrollStore.subscribe(updateOverflowAnchor);
-    const observer = new ResizeObserver(reconcile);
+    const observer = new ResizeObserver(() => {
+      if (!active) return;
+      const saved = readState();
+      if (saved.mode === "manual" && visitAnchor && visitAnchor === saved.anchor && historyReady && !pendingRestore && !cancelledWhileLoading
+        && !pendingTop && !pendingSubmittedMessageId && !mobileTurnPinned && !hasScrollGesture()
+        && container.scrollTop === lastKnownScrollTop && transcriptMeasurable()) {
+        const top = anchorTop(saved.anchor);
+        if (top !== null && Math.abs(top - container.scrollTop) > SCROLL_TOLERANCE_PX
+          && top >= 0 && top <= container.scrollHeight - container.clientHeight) {
+          container.scrollTop = top;
+          lastKnownScrollTop = container.scrollTop;
+          saveManualPosition(lastKnownScrollTop, latestMessageTopClippedId(container), saved.anchor);
+        }
+      }
+      reconcile();
+    });
     observer.observe(content);
     observer.observe(container);
     container.addEventListener("keydown", handleKeyDown);
@@ -645,8 +650,7 @@ export function useSessionScrollController(options: SessionScrollControllerOptio
     window.addEventListener("pointercancel", handlePointerUp);
     window.addEventListener("pagehide", flushSessionScrollState);
     document.addEventListener("visibilitychange", handleVisibility);
-    controllerRef.current = {
-      sessionId: scrollKey,
+    visit.current = {
       update: (ready, messageId) => {
         historyReady = ready;
         if (!messageId) pendingSubmittedMessageId = null;
@@ -692,42 +696,39 @@ export function useSessionScrollController(options: SessionScrollControllerOptio
       document.removeEventListener("visibilitychange", handleVisibility);
       container.style.overflowAnchor = previousOverflowAnchor;
       content.style.paddingBottom = previousPaddingBottom;
-      controllerRef.current = null;
+      visit.current = null;
       flushSessionScrollState();
     };
-  }, [selectedSessionId, geometryOwner, viewOwner, scrollKey, containerRef, contentRef]);
+  }, [selectedSessionId, geometryOwner, visit, scrollKey, containerRef, contentRef]);
 
   useLayoutEffect(() => {
-    controllerRef.current?.update(options.historyReady, options.submittedMessageId);
-  }, [scrollKey, viewOwner, containerRef, contentRef, options.historyReady, options.submittedMessageId, options.renderedMessages, options.historyComplete, options.historyPages?.version, options.historyPages?.loading]);
+    visit.current?.update(options.historyReady, options.submittedMessageId);
+  }, [visit, containerRef, contentRef, options.historyReady, options.submittedMessageId, options.renderedMessages, options.providerNoticeVisible, options.historyComplete, options.historyPages?.version, options.historyPages?.loading]);
 
   const handleScroll = useCallback<UIEventHandler<HTMLDivElement>>((event) => {
-    if (controllerRef.current?.sessionId === scrollKey) controllerRef.current.handleScroll(event);
-  }, [scrollKey]);
+    visit.current?.handleScroll(event);
+  }, [visit]);
   const markScrollGesture = useCallback((target?: EventTarget | null) => {
-    if (controllerRef.current?.sessionId === scrollKey) controllerRef.current.markScrollGesture(target);
-  }, [scrollKey]);
+    visit.current?.markScrollGesture(target);
+  }, [visit]);
   const scrollToBottom = useCallback((behavior: ScrollBehavior = "auto") => {
-    if (controllerRef.current?.sessionId === scrollKey) {
+    if (visit.current) {
       containerRef.current?.dispatchEvent(new Event(SESSION_SCROLL_NAVIGATION_EVENT));
-      controllerRef.current.scrollToBottom(behavior);
+      visit.current.scrollToBottom(behavior);
     }
-  }, [scrollKey, containerRef]);
-  const scrollToTop = useCallback(() => controllerRef.current?.sessionId === scrollKey
-    ? controllerRef.current.scrollToTop() : Promise.resolve(false), [scrollKey]);
+  }, [visit, containerRef]);
+  const scrollToTop = useCallback(() => visit.current?.scrollToTop() ?? Promise.resolve(false), [visit]);
   const jumpToLatest = useCallback((behavior: ScrollBehavior = "smooth") => scrollToBottom(behavior), [scrollToBottom]);
   const jumpToStartOfMessage = useCallback((behavior: ScrollBehavior = "smooth") => {
-    if (controllerRef.current?.sessionId === scrollKey) {
+    if (visit.current) {
       containerRef.current?.dispatchEvent(new Event(SESSION_SCROLL_NAVIGATION_EVENT));
-      controllerRef.current.jumpToStartOfMessage(behavior);
+      visit.current.jumpToStartOfMessage(behavior);
     }
-  }, [scrollKey, containerRef]);
+  }, [visit, containerRef]);
 
   const refresh = useCallback(() => {
-    if (controllerRef.current?.sessionId === scrollKey) {
-      controllerRef.current.update(options.historyReady, options.submittedMessageId);
-    }
-  }, [scrollKey, options.historyReady, options.submittedMessageId]);
+    visit.current?.update(options.historyReady, options.submittedMessageId);
+  }, [visit, options.historyReady, options.submittedMessageId]);
 
   return { handleScroll, markScrollGesture, scrollToBottom, scrollToTop, jumpToLatest, jumpToStartOfMessage, refresh, mobileTurnFullyVisible };
 }

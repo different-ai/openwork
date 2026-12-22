@@ -1,26 +1,11 @@
 import { z } from "zod";
 
-/** Desktop feature-policy enforcement is suspended pending redesign. This is
- * not a Cloud authorization switch: schemas, assignments and resource
- * entitlements remain authoritative in Den. Keep all desktop feature-policy
- * entry points on this flag.
- *
- * Two controls are deliberately NOT behind this flag:
- * - Required sign-in is a property of the build (enterprise and cloud always
- *   require it; a public build can opt in through desktop-bootstrap.json).
- * - `allowedDesktopVersions` is an organization setting, not a desktop policy,
- *   so the projection below keeps it and the updater keeps honouring it.
- * - Model access (below) is the AI Gateway's own setting; it only happens to
- *   be stored in the default desktop policy. */
-export const DESKTOP_POLICY_ENFORCEMENT_ENABLED: boolean = false;
-
 /**
  * Model access: the AI Gateway's "Who can use models" setting. "Only models
  * you provide" is stored as `allowCustomProviders: false` in the
  * organization's default desktop policy, and "Admins may still add their own
- * keys" as a policy for the admin role. The desktop and web app enforce this
- * key on its own; every other desktop policy, including `allowZenModel`,
- * stays off with the flag above.
+ * keys" as a policy for the admin role. Only model access keys from the
+ * desktop policy catalog are enforced. Agent permissions are independent.
  * Enforcement never blocks startup, sign-in or chat: callers apply the last
  * known setting and allow when none is known (see #5131).
  */
@@ -51,16 +36,11 @@ export function isModelAccessPolicyKey(key: string): boolean {
   return (MODEL_ACCESS_POLICY_KEYS as readonly string[]).includes(key);
 }
 
-export function desktopPolicyKeyEnforced(key: string): boolean {
-  return DESKTOP_POLICY_ENFORCEMENT_ENABLED || isModelAccessPolicyKey(key);
-}
-
 /** Runtime-only projection; never persist this over the control-plane config. */
 export function desktopCapabilityConfig(config: DesktopConfig): DesktopConfig {
-  if (DESKTOP_POLICY_ENFORCEMENT_ENABLED) return config;
   const { execution: _execution, ...effective } = config;
   for (const key of desktopPolicyKeys) {
-    if (key !== "showWelcomePage" && !desktopPolicyKeyEnforced(key)) delete effective[key];
+    if (key !== "showWelcomePage" && !isModelAccessPolicyKey(key)) delete effective[key];
   }
   return effective;
 }
@@ -73,29 +53,10 @@ type DesktopPolicyDefinitionEntry = {
   userNotice: string;
   defaultValue: boolean;
 } & (
-  // Every restricted capability must have a place in the team editor.
-  // Display preferences remain editable in Restricted mode.
   | { restrictedValue: boolean; group: "ai" | "tools" | "app" }
   | { restrictedValue: null; group: "display" }
 );
 
-// Canonical desktop policy catalog.
-//
-// To add a new desktop policy item:
-// 1. Add a matching entry to `desktopPolicyDefinitions` below.
-// 2. Choose a safe `defaultValue` for orgs with missing/older policy data.
-// 3. Choose its `restrictedValue`: the value the Restricted policy mode locks
-//    the key to, or `null` for a display preference Restricted leaves alone.
-// 4. Wire desktop app behavior to read the key through the desktop config hooks.
-// 5. If the key affects Den web editing copy, update the `name`, `description`,
-//    `teamLabel`, `group`, and `userNotice` here rather than duplicating them elsewhere.
-// 6. Do not manually edit `desktopPolicyValueSchema`; it is generated from the
-//    IDs in this definition list.
-//
-// Policy booleans usually use allow-style names. For every policy item,
-// `false` means the feature is restricted/disabled; `true` or an omitted value
-// means the app should not block the feature locally unless a default/effective
-// policy calculation supplies `false`.
 export const desktopPolicyDefinitions = [
   {
     id: "allowCustomProviders",
@@ -111,9 +72,6 @@ export const desktopPolicyDefinitions = [
   },
   {
     id: "allowLocalModels",
-    // A policy stored before this key existed inherits `allowCustomProviders`
-    // (see normalizeDesktopPolicyValue): "Only models you provide" already
-    // blocked local models, and an admin exception already allowed them.
     teamLabel: "Use local models",
     group: "ai",
     name: "Local models (Ollama, LM Studio)",
@@ -124,8 +82,6 @@ export const desktopPolicyDefinitions = [
   },
   {
     id: "allowZenModel",
-    // Historical key name. OpenCode Zen is retired in every OpenWork app
-    // regardless of this value; it now only controls the free Auto model.
     teamLabel: "Use the free starter model",
     group: "ai",
     name: "Free starter model (Auto)",
@@ -238,8 +194,6 @@ export type OnboardingPromptConfig = {
   onboardingPromptDescriptions?: string[];
 };
 
-// Explicit access limits are applied after legacy grants. Omitted access keeps
-// existing policies' grant semantics unchanged.
 export const teamAccessSchema = z.object({
   mode: z.enum(["custom", "locked"]),
   capabilities: desktopPolicyValueSchema,
@@ -252,8 +206,6 @@ function normalizeTeamAccess(value: unknown): TeamAccess | undefined {
   return parsed.success ? parsed.data : undefined;
 }
 
-// Execution restrictions intersect across matching policies, independently of
-// the legacy union-of-grants booleans.
 export const desktopExecutionPolicySchema = z.object({
   commands: z.enum(["allow", "deny"]).default("allow"),
   blockedCommands: z.array(z.string().trim().min(1).max(500)).max(100).default([]),
@@ -268,9 +220,6 @@ export const desktopExecutionPolicySchema = z.object({
   blockBrowserUploads: z.boolean().default(false),
 }).strict();
 export type DesktopExecutionPolicy = z.infer<typeof desktopExecutionPolicySchema>;
-// A member can belong to several teams, each contributing up to 100 patterns.
-// The effective union must not fail validation merely because it exceeds one
-// document's editing limit.
 const effectiveDesktopExecutionPolicySchema = desktopExecutionPolicySchema.extend({
   blockedCommands: z.array(z.string().min(1).max(500)).default([]),
 });
@@ -343,15 +292,6 @@ export const desktopPolicyUserNotices = Object.fromEntries(
   ]),
 ) as Record<DesktopPolicyKey, string>;
 
-// ---------------------------------------------------------------------------
-// Restricted policy mode: chat and organization-approved skills only.
-//
-// Restricted is an editor mode, not a stored flag. A policy is Restricted when
-// every key with a `restrictedValue` holds that value; display preferences
-// (`restrictedValue: null`) stay editable in both modes. Because the effective
-// policy is a union of grants, Restricted only locks members down when it is
-// applied to the default policy.
-// ---------------------------------------------------------------------------
 export function applyRestrictedDesktopPolicy(
   value: Required<DesktopPolicyValue>,
 ): Required<DesktopPolicyValue> {
@@ -377,9 +317,6 @@ export const restrictedDesktopPolicyValue = applyRestrictedDesktopPolicy(
   desktopPolicyDefaults,
 );
 
-// ---------------------------------------------------------------------------
-// Radix color families that can be used as a brand accent.
-// ---------------------------------------------------------------------------
 export const brandAccentColorValues = [
   "blue",
   "crimson",
@@ -452,8 +389,31 @@ export const desktopBrowserUploadPermissionsSchema = z.object({
   memberId: z.string().min(1).max(255),
 }).meta({ ref: "DenDesktopBrowserUploadPermissions" });
 
+export const desktopManagedOpencodeConfigSchema = z.object({
+  name: z.string().min(1).max(64),
+  hash: z.string().regex(/^[a-f0-9]{64}$/),
+  version: z.number().int().min(1),
+  source: z.string().min(1).max(255),
+  config: z.record(z.string(), z.unknown()),
+  locked: z.boolean().optional(),
+}).meta({ ref: "DenDesktopManagedOpencodeConfig" });
+
+export type DesktopManagedOpencodeConfig = z.infer<typeof desktopManagedOpencodeConfigSchema>;
+
+export const desktopUpdateModeSchema = z.enum(["in_app", "managed"]);
+export type DesktopUpdateMode = z.infer<typeof desktopUpdateModeSchema>;
+
+export const desktopUpdatePolicySchema = z.object({
+  mode: desktopUpdateModeSchema,
+  organizationId: z.string().min(1).max(255),
+  memberId: z.string().min(1).max(255),
+});
+
 export const desktopConfigSchema = desktopPolicyValueSchema
   .extend({
+    desktopUpdatePolicy: desktopUpdatePolicySchema.optional(),
+    computerSharingIdentity: desktopUpdatePolicySchema.pick({ organizationId: true, memberId: true })
+      .extend({ principalId: z.string().trim().min(1).max(255) }).optional(),
     execution: effectiveDesktopExecutionPolicySchema.optional(),
     allowedDesktopVersions: z
       .array(z.string().trim().min(1).max(32))
@@ -463,27 +423,20 @@ export const desktopConfigSchema = desktopPolicyValueSchema
     brandIconUrl: z.string().url().max(2048).optional(),
     brandAccentColor: z.enum(brandAccentColorValues).optional(),
     automationsEnabled: z.boolean().optional(),
-    /** This desktop may run the member's Desktop Automations. Missing means: follow automationsEnabled. */
     desktopAutomationsEnabled: z.boolean().optional(),
-    /** The organization can create Cloud Automations. Missing means: ask the execution target list. */
     cloudAutomationsEnabled: z.boolean().optional(),
     dashboardEnabled: z.boolean().optional(),
     connectEnabled: z.boolean().optional(),
-    /** The opencodeV2Only rollout: OpenCode v2 serves every chat and switching to v1 is off. Missing means off. */
     opencodeV2Only: z.boolean().optional(),
-    /** Compatibility for older clients: true. Current hosts always mirror personal API keys into OpenCode v2. */
     localProviderMirror: z.boolean().optional(),
-    /** Compatibility for older clients: true. Current clients always remove retired OpenCode Zen models. */
     removeOpencodeZen: z.boolean().optional(),
     onboardingPrompts: onboardingPromptsSchema.optional(),
     onboardingPromptDescriptions: onboardingPromptDescriptionsSchema.optional(),
-    /** The member's agent permissions, present when the organization has them on. */
     agentPermissions: desktopAgentPermissionsSchema.optional(),
-    /** Present only for clients supporting browser upload permissions. */
+    privateValueLayers: z.unknown().optional(),
     browserUploadPermissions: desktopBrowserUploadPermissionsSchema.optional(),
-    /** Verified account scope for files sent to connected accounts, as for browser uploads. */
     fileSendPermissions: desktopBrowserUploadPermissionsSchema.optional(),
-    /** The member's default model for new chats, present when the organization has one and the feature is on. */
+    managedOpencodeConfig: desktopManagedOpencodeConfigSchema.optional(),
     defaultModel: desktopConfigDefaultModelSchema.optional(),
   })
   .meta({ ref: "DenDesktopConfig" });
@@ -521,7 +474,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
 
-/** JSON columns arrive as strings on engines like MariaDB (JSON = LONGTEXT alias). */
 function coerceJsonRecord(value: unknown): unknown {
   if (typeof value !== "string") return value;
   try {
@@ -583,8 +535,6 @@ export function normalizeDesktopPolicyValue(
           : [],
       ),
     ) as DesktopPolicyValue;
-    // Written before local models had their own switch: keep what the
-    // provider setting already meant for them.
     if (result.allowLocalModels === undefined && typeof result.allowCustomProviders === "boolean") {
       result.allowLocalModels = result.allowCustomProviders;
     }
@@ -864,6 +814,7 @@ function normalizeBrandAccentColor(value: unknown): BrandAccentColor | undefined
 export function normalizeDesktopConfig(value: unknown): DesktopConfig {
   const policy = normalizeDesktopPolicyValue(value);
   const raw = isRecord(value) ? value : null;
+  const desktopUpdatePolicy = desktopUpdatePolicySchema.safeParse(raw?.desktopUpdatePolicy);
   const allowedDesktopVersions = normalizeAllowedDesktopVersions(
     raw?.allowedDesktopVersions,
   );
@@ -887,10 +838,12 @@ export function normalizeDesktopConfig(value: unknown): DesktopConfig {
   const browserUploadPermissions = desktopBrowserUploadPermissionsSchema.safeParse(raw?.browserUploadPermissions);
   const fileSendPermissions = desktopBrowserUploadPermissionsSchema.safeParse(raw?.fileSendPermissions);
   const defaultModel = desktopConfigDefaultModelSchema.safeParse(raw?.defaultModel);
+  const managedOpencodeConfig = desktopManagedOpencodeConfigSchema.safeParse(raw?.managedOpencodeConfig);
 
   return {
     ...policy,
     ...(execution !== undefined ? { execution } : {}),
+    ...(desktopUpdatePolicy.success ? { desktopUpdatePolicy: desktopUpdatePolicy.data } : {}),
     ...(allowedDesktopVersions !== undefined ? { allowedDesktopVersions } : {}),
     ...(brandAppName !== undefined ? { brandAppName } : {}),
     ...(brandLogoUrl !== undefined ? { brandLogoUrl } : {}),
@@ -906,9 +859,11 @@ export function normalizeDesktopConfig(value: unknown): DesktopConfig {
     ...(typeof raw?.removeOpencodeZen === "boolean" ? { removeOpencodeZen: raw.removeOpencodeZen } : {}),
     ...(onboardingPromptConfig !== undefined ? onboardingPromptConfig : {}),
     ...(agentPermissions.success ? { agentPermissions: agentPermissions.data } : {}),
+    ...(raw && Object.hasOwn(raw, "privateValueLayers") ? { privateValueLayers: raw.privateValueLayers } : {}),
     ...(browserUploadPermissions.success ? { browserUploadPermissions: browserUploadPermissions.data } : {}),
     ...(fileSendPermissions.success ? { fileSendPermissions: fileSendPermissions.data } : {}),
     ...(defaultModel.success ? { defaultModel: defaultModel.data } : {}),
+    ...(managedOpencodeConfig.success ? { managedOpencodeConfig: managedOpencodeConfig.data } : {}),
   };
 }
 

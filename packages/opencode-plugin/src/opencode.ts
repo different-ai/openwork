@@ -18,14 +18,11 @@ export interface Registration {
 
 export type Transform<Editor> = (callback: (editor: Editor) => void) => Promise<Registration>
 
-// ---- Credentials and integrations ----
-
 export interface OAuthCredential {
   readonly type: "oauth"
   readonly methodID: string
   readonly refresh: string
   readonly access: string
-  /** Milliseconds since the epoch. */
   readonly expires: number
   readonly metadata?: Record<string, unknown>
 }
@@ -101,8 +98,6 @@ export interface IntegrationDomain {
   }
 }
 
-// ---- Providers and models ----
-
 export interface ProviderInfo {
   readonly id: string
   readonly name: string
@@ -138,6 +133,7 @@ export interface ModelInfo {
   readonly settings?: Record<string, unknown>
   readonly headers?: Record<string, string>
   readonly body?: Record<string, unknown>
+  readonly compatibility?: Record<string, unknown>
   readonly capabilities: { readonly tools: boolean; readonly input: readonly string[]; readonly output: readonly string[] }
   readonly variants: readonly ModelVariant[]
   readonly time: { readonly released: number }
@@ -158,8 +154,6 @@ export interface ProviderDomain {
   readonly reload: () => Promise<void>
 }
 
-// ---- MCP ----
-
 export interface RemoteMcpConfig {
   readonly type: "remote"
   readonly url: string
@@ -178,8 +172,6 @@ export interface McpDomain {
   readonly reload: () => Promise<void>
 }
 
-// ---- Storage and events ----
-
 export interface StorageDomain {
   readonly get: (key: string) => Promise<Json | undefined>
   readonly set: (key: string, value: Json) => Promise<void>
@@ -189,11 +181,6 @@ export interface StorageDomain {
 export interface EventDomain {
   readonly subscribe: (options?: { signal?: AbortSignal }) => AsyncIterable<unknown>
 }
-
-// ---- Native sessions (verified against the 2.0.26 tag, not the full HTTP client) ----
-// packages/plugin/src/promise/{adapter,session,permission}.ts,
-// packages/client/src/promise/generated/{client,types}.ts and packages/schema/src/session-message.ts.
-// Promise host methods return encoded timestamps (milliseconds), not Effect DateTime objects.
 
 export interface NativeModelRef {
   readonly providerID: string
@@ -272,11 +259,24 @@ export interface NativePermissionRequest {
 
 export interface NativePermissionDomain {
   list(input: { sessionID: string }, options?: NativeRequestOptions): Promise<readonly NativePermissionRequest[]>
-  /** session.permission.reply; the runner sends only "once" or "reject", never "always". */
   reply?(input: { sessionID: string; requestID: string; decision: "once" | "reject" }, options?: NativeRequestOptions): Promise<void>
 }
 
-// ---- Plugin ----
+export interface RpcDefinition {
+  readonly id: string
+  readonly events: Readonly<Record<string, unknown>>
+  readonly methods: Readonly<Record<string, { readonly input: unknown; readonly output: unknown }>>
+}
+
+export interface RpcCallContext {
+  readonly signal?: AbortSignal
+}
+
+export type RpcHandler = (input: unknown, context?: RpcCallContext) => Promise<unknown>
+
+export interface RpcDomain {
+  readonly register: (definition: RpcDefinition, handlers: Readonly<Record<string, RpcHandler>>) => Promise<Registration>
+}
 
 export interface PluginContext {
   readonly app: { readonly version: string }
@@ -287,10 +287,10 @@ export interface PluginContext {
   readonly mcp: McpDomain
   readonly storage: StorageDomain
   readonly event: EventDomain
-  /** Needed only when the member explicitly opts this Location into remote sessions. */
   readonly session?: NativeSessionDomain
   readonly model?: NativeModelDomain
   readonly permission?: NativePermissionDomain
+  readonly rpc?: RpcDomain
 }
 
 export interface NativePluginContext extends PluginContext {

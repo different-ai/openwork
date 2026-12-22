@@ -1,44 +1,4 @@
-/**
- * Config-blob area `settings.auth-security` (Settings › Auth & Security).
- * One area, three kinds of item, told apart by `spec.kind`:
- *
- * - `session` (exactly one; id = organization id): Require SSO, Restrict this
- *   domain to our SSO, session length, maximum session length and fresh admin
- *   sessions. Stored in `organization.metadata`; applied through PATCH
- *   /v1/org's own function (routes/org/core.ts updateOrganizationAction).
- * - `sso-connection` (one per connection; id = `sso_connection.id`): name,
- *   protocol, IdP issuer, email domains, enabled, and the non-secret parts of
- *   the provider's encrypted `oidc_config` / `saml_config`, read field by field
- *   through an allowlist. The OIDC client secret is a `$secret` placeholder.
- *   Applied through the SSO routes' own functions (routes/org/sso.ts
- *   registerConnection / enableConnection / disableConnection /
- *   deleteConnection, sso.ts renameOrganizationSsoConnection).
- * - `scim` (at most one; id = `scim_provider.id`): the group mapping mode.
- *   The SCIM bearer token is never exported and can't be carried: it only
- *   exists as a hash-like encrypted value on the source and the identity
- *   provider holds the plaintext. A target without SCIM gets a warning to
- *   generate a token after the import. The IdP's groups and the teams they
- *   created are exported for reading only (`groups`): the IdP pushes them.
- *
- * Never carried: domain verification (DNS proof belongs to the target; a new
- * connection starts unverified unless the target already verified its
- * domains), connection tests and the enabled state of a new connection
- * (enabling needs a real IdP test), redirect / ACS URLs (per instance; listed
- * in the warnings for the IdP admin), SCIM tokens, SSO identities.
- *
- * Guard rails against locking people out:
- * - Require SSO / Restrict domain can only be turned on when the target
- *   already has a ready SSO connection (enabled + verified domain).
- *   The route's own rule also applies: only a session
- *   signed in through this organization's SSO may turn it on, which an import
- *   never has, so the import reports how to finish it by hand.
- * - The last ready connection can't be disabled, deleted or reconfigured
- *   (which disables it until tested again) while SSO is required.
- *
- * Better Auth registers SSO providers only for a signed-in session, so a
- * configuration write runs under a short-lived session of the applying
- * member, deleted right after (`withActorAuthHeaders`).
- */
+import { createHash, timingSafeEqual } from "node:crypto"
 import { and, eq, inArray } from "@openwork-ee/den-db/drizzle"
 import { OrganizationTable, ScimGroupTable, ScimProviderTable, SsoConnectionTable, SsoProviderTable, TeamTable } from "@openwork-ee/den-db/schema"
 import { isDenTypeId, normalizeDenTypeId } from "@openwork-ee/utils/typeid"
@@ -65,6 +25,8 @@ import {
   SESSION_LENGTH_HOURS,
 } from "../../session-security-settings.js"
 import {
+  deploymentSsoProviderId,
+  SsoConnectionMustStayActiveError,
   getOrganizationSsoConnection,
   getSsoAcsUrl,
   getSsoMetadataUrl,
@@ -74,11 +36,13 @@ import {
   listOrganizationSsoConnections,
   renameOrganizationSsoConnection,
 } from "../../sso.js"
-import { getSsoDomainVerificationDnsName } from "../../sso-domain-verification.js"
+import { isOrganizationSsoReady } from "@openwork-ee/den-sso"
+import { ssoDomainVerificationRecordsFor } from "../../sso-domain-verification.js"
 import { defaultSsoConnectionName, parseSsoDomains } from "../../sso-domains.js"
-import { isOrganizationSsoReady } from "../../sso-readiness.js"
 import { getSsoTestPresentation, ssoConnectionEnableBlocker } from "../../sso-test-lifecycle.js"
 import { ConfigApplyItemError, defineConfigArea, type ConfigApplyOp, type ConfigApplyResult, type ConfigAreaContext, type ConfigItem, type ConfigPreflightInfo, type ConfigPreflightResult } from "../area.js"
+import { configRegistrationActor } from "../../deployment-principal.js"
+import { activateDeploymentSso, checkDeploymentSsoActivation, checkDeploymentSsoRotation, deploymentSsoActivationBlocker, deploymentSsoTrust } from "../deployment-sso.js"
 import { ConfigApplyError, configRouteContext, expectRouteOk, isJsonObject, resolvedSecret, secretPlaceholder, specObject, specSecretSchema, type ConfigRouteContext, type JsonObject } from "./route-support.js"
 
 const AREA = "settings.auth-security"
@@ -88,20 +52,12 @@ const SCIM_ITEM_NAME = "SCIM provisioning"
 type SsoConnection = typeof SsoConnectionTable.$inferSelect
 type SsoProvider = typeof SsoProviderTable.$inferSelect
 
-// ---------------------------------------------------------------------------
-// Spec
-
 const sessionSpecSchema = z.object({
   kind: z.literal("session"),
-  /** Members must sign in with this organization's SSO to open it. */
   requireSso: z.boolean().default(false),
-  /** every email on the verified SSO domain must sign in with this organization's SSO. */
   restrictDomainToSso: z.boolean().default(false),
-  /** Hours a sign-in lasts without activity. */
   sessionLengthHours: z.literal(SESSION_LENGTH_HOURS).default(DEFAULT_SESSION_LENGTH_HOURS),
-  /** Days a sign-in lasts at most. */
   maxSessionLengthDays: z.literal(MAX_SESSION_LENGTH_DAYS).default(DEFAULT_MAX_SESSION_LENGTH_DAYS),
-  /** Minutes since sign-in before sensitive changes ask again; 0 is off. */
   adminReauthMinutes: z.literal(ADMIN_REAUTH_MINUTES).default(DEFAULT_ADMIN_REAUTH_MINUTES),
 }).strict()
 
@@ -109,7 +65,6 @@ const oidcSpecSchema = z.object({
   clientId: z.string().trim().min(1).max(512),
   clientSecret: specSecretSchema,
   scopes: z.array(z.string().trim().min(1).max(200)).max(50).default([]),
-  /** false: endpoints are discovered from the issuer at apply time. */
   skipDiscovery: z.boolean().default(true),
   authorizationEndpoint: z.string().url().max(2048).nullable().default(null),
   tokenEndpoint: z.string().url().max(2048).nullable().default(null),
@@ -120,13 +75,10 @@ const oidcSpecSchema = z.object({
 
 const samlSpecSchema = z.object({
   entryPoint: z.string().url().max(2048),
-  /** The identity provider's public signing certificate (PEM). Never a private key. */
   cert: z.string().trim().min(1).max(20_000).nullable().default(null),
-  /** SP entity id; null uses this instance's default (its web origin). */
   audience: z.string().trim().min(1).max(2048).nullable().default(null),
 }).strict()
 
-/** Per-instance setup state, exported for reading only (never compared or applied). */
 const ssoSetupSchema = z.object({
   domainVerified: z.boolean(),
   testStatus: z.string().max(32),
@@ -138,10 +90,8 @@ const ssoSetupSchema = z.object({
 const ssoConnectionSpecSchema = z.object({
   kind: z.literal("sso-connection"),
   protocol: z.enum(["oidc", "saml"]),
-  /** OIDC issuer URL, or the SAML identity provider's entity id. */
   issuer: z.string().url().max(2048),
   domains: z.array(z.string().trim().toLowerCase().min(1).max(253)).min(1).max(20),
-  /** Applied on an existing connection only; a new one always starts disabled until tested. */
   enabled: z.boolean().default(false),
   oidc: oidcSpecSchema.nullable().default(null),
   saml: samlSpecSchema.nullable().default(null),
@@ -150,18 +100,15 @@ const ssoConnectionSpecSchema = z.object({
 
 const scimGroupInfoSchema = z.object({
   displayName: z.string().max(255),
-  /** The team the IdP group created (create_teams), by name; null when none. */
   team: z.string().max(255).nullable(),
 }).strict()
 
 const scimSpecSchema = z.object({
   kind: z.literal("scim"),
   groupMappingMode: z.enum(["metadata_only", "create_teams"]).default("metadata_only"),
-  /** The identity provider's groups, for reading only: the IdP pushes them on the target. */
   groups: z.array(scimGroupInfoSchema).max(2_000).optional(),
 }).strict()
 
-/** At apply time the placeholder carries a decision (keep / value / unset) instead: read by `resolvedSecret`. */
 const ssoConnectionApplySchema = ssoConnectionSpecSchema.extend({
   oidc: oidcSpecSchema.extend({ clientSecret: z.unknown() }).nullable().default(null),
 })
@@ -172,9 +119,6 @@ type SessionSpec = z.infer<typeof sessionSpecSchema>
 type SsoConnectionSpec = z.infer<typeof ssoConnectionApplySchema>
 type SessionField = Exclude<keyof SessionSpec, "kind">
 const SESSION_FIELDS: readonly SessionField[] = ["requireSso", "restrictDomainToSso", "sessionLengthHours", "maxSessionLengthDays", "adminReauthMinutes"]
-
-// ---------------------------------------------------------------------------
-// Small helpers
 
 function specKind(spec: unknown): string | null {
   return isJsonObject(spec) && typeof spec.kind === "string" ? spec.kind : null
@@ -202,7 +146,6 @@ function stringOrNull(value: unknown): string | null {
   return typeof value === "string" && value.trim() ? value.trim() : null
 }
 
-/** First segment of a change path: "oidc.clientId" → "oidc", "domains[1]" → "domains". */
 function topField(path: string): string {
   const match = /^[^.[\]]+/.exec(path)
   return match ? match[0] : path
@@ -212,7 +155,6 @@ function changedTopFields(changes: readonly ConfigFieldChange[]): Set<string> {
   return new Set(changes.map((change) => topField(change.path)))
 }
 
-/** Parses an item's spec at apply time; a mismatch is an item failure naming the field. */
 function parseSpec<T>(schema: z.ZodType<T>, value: unknown): T {
   const parsed = schema.safeParse(specObject(value))
   if (parsed.success) return parsed.data
@@ -225,7 +167,6 @@ function failure(code: string, message: string, options: { field?: string; step?
   return new ConfigApplyItemError({ code, message, ...options }, stepsDone)
 }
 
-/** Re-throws a route error (ConfigApplyError) as an item failure that names the step and what was already written. */
 async function step<T>(stepsDone: ConfigApplyStep[], current: ConfigApplyStep, field: string | undefined, run: () => Promise<T>): Promise<T> {
   try {
     const result = await run()
@@ -247,21 +188,14 @@ async function heldPermissions(ctx: ConfigAreaContext) {
   })
 }
 
-/** The route's permission marker (orgPermissionRoute), which the in-process call does not run. */
 async function requireActorPermission(ctx: ConfigAreaContext, key: PermissionKey) {
   if (!(await heldPermissions(ctx)).has(key)) throw failure("forbidden", permissionDeniedMessage(key), { status: 403 })
 }
 
-/**
- * Runs `run` with request headers carrying a real session of the applying
- * member. Better Auth's SSO plugin only registers providers for a signed-in
- * session (it reads the user and checks their membership itself); an apply
- * runs from a worker with no browser session. The session is created for
- * this call only and deleted afterwards.
- */
 async function withActorAuthHeaders<T>(ctx: ConfigAreaContext, run: (headers: Headers) => Promise<T>): Promise<T> {
   const authContext = await auth.$context
-  const session = await authContext.internalAdapter.createSession(normalizeDenTypeId("user", ctx.actor.userId), true)
+  const userId = normalizeDenTypeId("user", ctx.actor.userId)
+  const session = await configRegistrationActor.run(userId, () => authContext.internalAdapter.createSession(userId, true))
   try {
     const signature = await makeSignature(session.token, authContext.secret)
     const headers = new Headers({ cookie: `${authContext.authCookies.sessionToken.name}=${encodeURIComponent(`${session.token}.${signature}`)}` })
@@ -270,9 +204,6 @@ async function withActorAuthHeaders<T>(ctx: ConfigAreaContext, run: (headers: He
     await authContext.internalAdapter.deleteSession(session.token).catch(() => undefined)
   }
 }
-
-// ---------------------------------------------------------------------------
-// Reads
 
 type SessionState = { spec: SessionSpec; metadataRequireSso: boolean; metadataRestrictDomain: boolean }
 
@@ -298,14 +229,12 @@ function sessionItem(ctx: ConfigAreaContext, spec: SessionSpec): ConfigItem {
   return { id: ctx.organizationId, key: null, name: SESSION_ITEM_NAME, spec }
 }
 
-/** The audience Den uses when none was entered: this instance's own, so it is never carried. */
 function portableAudience(value: unknown): string | null {
   const audience = stringOrNull(value)
   if (!audience) return null
   return normalizeIssuer(audience) === normalizeIssuer(env.betterAuthUrl) ? null : audience
 }
 
-/** A public certificate only; anything that looks like key material is never exported. */
 function portableCertificate(value: unknown): string | null {
   const cert = stringOrNull(value)
   if (!cert || /PRIVATE KEY/i.test(cert)) return null
@@ -323,8 +252,6 @@ function ssoConnectionItem(connection: SsoConnection, provider: SsoProvider | nu
     issuer: connection.issuer,
     domains: parseSsoDomains(connection.domain).sort(),
     enabled: isOrganizationSsoReady({ connection, provider }),
-    // Allowlist: everything else in the encrypted configuration (secrets,
-    // attribute mapping, PKCE, callback URLs, cached metadata) stays behind.
     oidc: protocol === "oidc" ? {
       clientId: stringOrNull(oidcConfig?.clientId) ?? "",
       clientSecret: secretPlaceholder(AREA, connection.id, "oidc.clientSecret", Boolean(stringOrNull(oidcConfig?.clientSecret))),
@@ -401,10 +328,6 @@ async function readItemsById(ctx: ConfigAreaContext, ids: readonly string[] | nu
   return items
 }
 
-// ---------------------------------------------------------------------------
-// Lock-out guard
-
-/** Whether turning off / replacing / removing this connection would leave an organization that requires SSO with no way in. */
 async function wouldLockOut(ctx: ConfigAreaContext, connection: SsoConnection): Promise<string | null> {
   const state = await readSessionState(ctx)
   if (!state.metadataRequireSso && !state.metadataRestrictDomain) return null
@@ -420,9 +343,6 @@ async function wouldLockOut(ctx: ConfigAreaContext, connection: SsoConnection): 
   if (!thisReady || readyOthers > 0) return null
   return "This is the organization's only working SSO connection and SSO is required: members could no longer sign in. Turn off \"Require SSO\" (and \"Restrict this domain to our SSO\") first, then import again."
 }
-
-// ---------------------------------------------------------------------------
-// Apply: session settings
 
 async function applySession(ctx: ConfigAreaContext, op: Exclude<ConfigApplyOp, { kind: "delete" }>): Promise<ConfigApplyResult> {
   await requireActorPermission(ctx, "organization.update")
@@ -441,7 +361,6 @@ async function applySession(ctx: ConfigAreaContext, op: Exclude<ConfigApplyOp, {
     throw failure("sso_not_ready", "SSO can't be required yet: this organization has no enabled SSO connection with a verified domain. Set up, verify, test and enable a connection, then turn on \"Require SSO\".", { field: enabling[0], step: steps.find((entry) => entry.target === enabling[0]) })
   }
 
-  // Imports carry approval authority, not an SSO-authenticated browser session.
   if (enabling.length > 0) {
     throw failure("sso_session_required", "Requiring SSO must be turned on by an admin signed in through this organization's SSO, so nobody is locked out. Sign in with SSO and turn it on in Settings › Auth & Security; nothing was changed.", { field: enabling[0], status: 409 })
   }
@@ -465,9 +384,6 @@ async function applySession(ctx: ConfigAreaContext, op: Exclude<ConfigApplyOp, {
   }
   return { localId, warnings, steps }
 }
-
-// ---------------------------------------------------------------------------
-// Apply: SSO connections
 
 function registrationBody(spec: SsoConnectionSpec, name: string, clientSecret: string | null): { kind: "oidc" | "saml"; body: JsonObject } {
   const common = { issuer: spec.issuer, domains: spec.domains, name }
@@ -500,7 +416,6 @@ function registrationBody(spec: SsoConnectionSpec, name: string, clientSecret: s
   }
 }
 
-/** The client secret to register with: a new value, or (keep) the one this connection already stores. */
 function clientSecretFor(spec: SsoConnectionSpec, decision: ResolvedConfigSecret | null, stored: SsoProvider | null): string | null {
   if (spec.protocol !== "oidc") return null
   if (decision?.decision === "value") return decision.value
@@ -508,11 +423,11 @@ function clientSecretFor(spec: SsoConnectionSpec, decision: ResolvedConfigSecret
   return stringOrNull(parseConfigJson(stored?.oidcConfig ?? null)?.clientSecret)
 }
 
-function setupWarnings(connection: SsoConnection, provider: SsoProvider | null, wasEnabled: boolean): string[] {
+function setupWarnings(connection: SsoConnection, provider: SsoProvider | null, wasEnabled: boolean, activating = false): string[] {
   const warnings: string[] = []
   const domains = parseSsoDomains(connection.domain)
-  if (!provider?.domainVerified) {
-    const records = domains.map((domain) => getSsoDomainVerificationDnsName(connection.providerId, domain)).join(", ")
+  if (!activating && !provider?.domainVerified) {
+    const records = ssoDomainVerificationRecordsFor(connection).map((record) => record.dnsName).join(", ")
     warnings.push(`Domain verification doesn't carry over: verify ${domains.join(", ")} for this organization (DNS TXT record${domains.length > 1 ? "s" : ""} ${records}) in Settings › Auth & Security.`)
   }
   if (connection.kind === "saml") {
@@ -520,18 +435,22 @@ function setupWarnings(connection: SsoConnection, provider: SsoProvider | null, 
   } else {
     warnings.push(`Ask the identity provider admin to add this redirect URL to the OIDC app: ${getSsoOidcRedirectUrl(connection.providerId)}.`)
   }
-  warnings.push(wasEnabled
-    ? "The connection was enabled in the source but starts disabled here: test it and enable it in Settings › Auth & Security."
-    : "The connection is disabled until it is tested and enabled in Settings › Auth & Security.")
+  if (!activating) {
+    warnings.push(wasEnabled
+      ? "The connection was enabled in the source but starts disabled here: test it and enable it in Settings › Auth & Security."
+      : "The connection is disabled until it is tested and enabled in Settings › Auth & Security.")
+  }
   return warnings
 }
 
-async function register(ctx: ConfigAreaContext, route: ConfigRouteContext, kind: "oidc" | "saml", body: JsonObject, target: SsoConnection | null | undefined): Promise<SsoConnection> {
+async function register(ctx: ConfigAreaContext, route: ConfigRouteContext, kind: "oidc" | "saml", body: JsonObject, target: SsoConnection | null | undefined, primaryProviderId?: string, keepActive = false): Promise<SsoConnection> {
   let outcome: Awaited<ReturnType<typeof registerConnection>>
   try {
-    outcome = await withActorAuthHeaders(ctx, (headers) => registerConnection({ kind, payload: route.payload, headers, capture: auditChangeCapture(route.c), body, target }))
+    outcome = await withActorAuthHeaders(ctx, (headers) => registerConnection({ kind, payload: route.payload, headers, capture: auditChangeCapture(route.c), body, target, ...(primaryProviderId === undefined ? {} : { primaryProviderId }), ...(keepActive ? { keepActive } : {}) }))
   } catch (error) {
-    throw new ConfigApplyError("sso_registration_failed", error instanceof Error ? error.message : "The SSO connection could not be saved.")
+    if (error instanceof SsoConnectionMustStayActiveError) throw new ConfigApplyError("sso_activation_failed", error.message)
+    const unreported = "The SSO connection could not be saved."
+    throw new ConfigApplyError("sso_registration_failed", deploymentSsoTrust() ? `${unreported} Check the identity provider's addresses and certificate.` : error instanceof Error ? error.message : unreported)
   }
   if (outcome.ok) return outcome.connection
   if (outcome.status === 402) throw new ConfigApplyError("plan_required", "SSO requires a Team or Enterprise plan.", 402)
@@ -548,38 +467,81 @@ async function loadConnection(ctx: ConfigAreaContext, id: string): Promise<SsoCo
   return connection
 }
 
+async function activateSsoForDeployment(connection: SsoConnection, route: ConfigRouteContext, steps: ConfigApplyStep[]): Promise<void> {
+  await step(steps, { action: "set", target: "enabled", detail: "true" }, "enabled", async () => {
+    const activation = await activateDeploymentSso(connection, auditChangeCapture(route.c))
+    if (!activation.ok) throw new ConfigApplyError("sso_activation_failed", activation.message)
+  })
+}
+
+async function refuseBlockedDeploymentActivation(): Promise<void> {
+  const blocker = await deploymentSsoActivationBlocker()
+  if (blocker) throw failure("sso_activation_failed", blocker, { field: "enabled" })
+}
+
+const FIRST_DEPLOYMENT_SSO_CONNECTION_ONLY = "The deployment activates only the first SSO connection: this organization already has a connection."
+
 async function createSsoConnection(ctx: ConfigAreaContext, op: Extract<ConfigApplyOp, { kind: "create" }>): Promise<ConfigApplyResult> {
+  const trust = deploymentSsoTrust()
   const spec = parseSpec(ssoConnectionApplySchema, op.item.spec)
   const raw = specObject(op.item.spec)
   const decision = spec.protocol === "oidc" && isJsonObject(raw.oidc) ? resolvedSecret(raw.oidc.clientSecret, "oidc.clientSecret") : null
   if (decision?.decision === "keep") throw failure("needs_input", "A new connection has no stored client secret to keep: enter the OIDC client secret.", { field: "oidc.clientSecret" })
   const { kind, body } = registrationBody(spec, op.item.name, clientSecretFor(spec, decision, null))
   const route = await configRouteContext(ctx)
-  const existing = await listOrganizationSsoConnections(route.payload.organization.id, ctx.db)
+  const existing = await listOrganizationSsoConnections(route.payload.organization.id, trust ? ctx.db.$primary : ctx.db)
+  if (trust && spec.enabled && existing.length > 0) throw failure("sso_activation_failed", FIRST_DEPLOYMENT_SSO_CONNECTION_ONLY, { field: "enabled" })
+  if (trust && spec.enabled) await refuseBlockedDeploymentActivation()
   const createStep: ConfigApplyStep = { action: "create", target: "connection", detail: `${kind.toUpperCase()} ${spec.domains.join(", ")}` }
-  // Same target as the dashboard: the first connection through /v1/sso/<kind>, more through /v1/sso/connections/<kind>.
-  const connection = await step([], createStep, undefined, () => register(ctx, route, kind, body, existing.length === 0 ? undefined : null))
+  const steps: ConfigApplyStep[] = []
+  const primaryProviderId = trust && existing.length === 0 ? deploymentSsoProviderId(route.payload.organization.slug) : undefined
+  const connection = await step(steps, createStep, undefined, () => register(ctx, route, kind, body, existing.length === 0 ? undefined : null, primaryProviderId))
+  if (trust && spec.enabled) {
+    await activateSsoForDeployment(connection, route, steps)
+    return { localId: connection.id, warnings: setupWarnings(connection, null, spec.enabled, true), steps }
+  }
   const provider = await getSsoProviderForConnection(connection, ctx.db.$primary)
-  return { localId: connection.id, warnings: setupWarnings(connection, provider, spec.enabled), steps: [createStep] }
+  return { localId: connection.id, warnings: setupWarnings(connection, provider, spec.enabled), steps }
 }
 
 const CONFIG_FIELDS = new Set(["protocol", "issuer", "domains", "oidc", "saml"])
 
+function replacesSsoConfig(changed: ReadonlySet<string>, secretPaths: readonly string[]): boolean {
+  return [...changed].some((field) => CONFIG_FIELDS.has(field)) || secretPaths.length > 0
+}
+
+const IDENTITY_FIELDS = ["protocol", "issuer", "domains", "enabled"]
+
+function updatesCredentialsOnly(changed: ReadonlySet<string>, secretPaths: readonly string[]): boolean {
+  return replacesSsoConfig(changed, secretPaths) && !IDENTITY_FIELDS.some((field) => changed.has(field))
+}
+
+async function refuseBlockedDeploymentRotation(connection: SsoConnection): Promise<void> {
+  const rotation = await checkDeploymentSsoRotation(connection)
+  if (!rotation.ok) throw failure("sso_activation_failed", rotation.message, { field: "oidc.clientSecret" })
+}
+
 async function updateSsoConnection(ctx: ConfigAreaContext, op: Extract<ConfigApplyOp, { kind: "update" }>): Promise<ConfigApplyResult> {
+  const trust = deploymentSsoTrust()
   if (specKind(op.previous.spec) !== "sso-connection") throw failure("kind_mismatch", "This item is a different kind of setting on the target.", { field: "kind" })
   const spec = parseSpec(ssoConnectionApplySchema, op.item.spec)
   const raw = specObject(op.item.spec)
   const connection = await loadConnection(ctx, op.targetId)
   const route = await configRouteContext(ctx)
   const changed = changedTopFields(op.changes)
-  const replaceConfig = [...changed].some((field) => CONFIG_FIELDS.has(field)) || op.secretPaths.length > 0
+  const replaceConfig = replacesSsoConfig(changed, op.secretPaths)
   const rename = changed.has("name")
   const enabledChange = changed.has("enabled")
   const steps: ConfigApplyStep[] = []
   const warnings: string[] = []
+  let updatedForEnable: SsoConnection | null = null
+
+  const staysActive = Boolean(trust) && spec.enabled && updatesCredentialsOnly(changed, op.secretPaths)
+  if (staysActive) await refuseBlockedDeploymentRotation(connection)
+  else if (trust && spec.enabled && (replaceConfig || enabledChange)) await refuseBlockedDeploymentActivation()
 
   if (replaceConfig) {
-    const lockOut = await wouldLockOut(ctx, connection)
+    const lockOut = staysActive ? null : await wouldLockOut(ctx, connection)
     if (lockOut) throw failure("would_lock_out", lockOut, { field: [...changed].find((field) => CONFIG_FIELDS.has(field)) ?? "oidc.clientSecret", status: 409 })
     const stored = await getSsoProviderForConnection(connection, ctx.db)
     const decision = spec.protocol === "oidc" && isJsonObject(raw.oidc) ? resolvedSecret(raw.oidc.clientSecret, "oidc.clientSecret") : null
@@ -589,10 +551,18 @@ async function updateSsoConnection(ctx: ConfigAreaContext, op: Extract<ConfigApp
     const oldest = await getOrganizationSsoConnection(route.payload.organization.id, ctx.db)
     const isPrimary = oldest?.id === connection.id
     const replaceStep: ConfigApplyStep = { action: "update", target: "connection", detail: `configuration (${[...changed].filter((field) => CONFIG_FIELDS.has(field)).concat(op.secretPaths.length > 0 ? ["client secret"] : []).join(", ")})` }
-    const updated = await step(steps, replaceStep, undefined, () => register(ctx, route, kind, body, isPrimary ? undefined : connection))
-    const provider = await getSsoProviderForConnection(updated, ctx.db.$primary)
-    warnings.push(...setupWarnings(updated, provider, spec.enabled).filter((warning) => !warning.startsWith("The connection was enabled") && !warning.startsWith("The connection is disabled")))
-    warnings.push("The new configuration disables the connection until it is tested again in Settings › Auth & Security.")
+    const updated = await step(steps, replaceStep, undefined, () => register(ctx, route, kind, body, isPrimary && !staysActive ? undefined : connection, undefined, staysActive))
+    if (staysActive) {
+      warnings.push("The connection stayed enabled with its new credentials. They are checked at the next sign-in.")
+    } else if (trust && spec.enabled) {
+      if (enabledChange) updatedForEnable = updated
+      else await activateSsoForDeployment(updated, route, steps)
+      warnings.push(...setupWarnings(updated, null, spec.enabled, true))
+    } else {
+      const provider = await getSsoProviderForConnection(updated, ctx.db.$primary)
+      warnings.push(...setupWarnings(updated, provider, spec.enabled).filter((warning) => !warning.startsWith("The connection was enabled") && !warning.startsWith("The connection is disabled")))
+      warnings.push("The new configuration disables the connection until it is tested again in Settings › Auth & Security.")
+    }
     if (rename) steps.push({ action: "set", target: "name", detail: op.item.name })
   } else if (rename) {
     await step(steps, { action: "set", target: "name", detail: op.item.name }, "name", async () => {
@@ -602,11 +572,11 @@ async function updateSsoConnection(ctx: ConfigAreaContext, op: Extract<ConfigApp
   }
 
   if (enabledChange) {
-    const fresh = await loadConnection(ctx, connection.id)
+    const fresh = updatedForEnable ?? await loadConnection(ctx, connection.id)
     if (spec.enabled) {
-      // Enabling needs a verified domain and a successful test of the current configuration.
       const enabled = await enableConnection(route.payload, fresh, auditChangeCapture(route.c))
       if (enabled.ok) steps.push({ action: "set", target: "enabled", detail: "true" })
+      else if (trust) await activateSsoForDeployment(fresh, route, steps)
       else warnings.push(`The connection was not enabled: ${enabled.message}`)
     } else if (fresh.status === "enabled") {
       const lockOut = await wouldLockOut(ctx, fresh)
@@ -630,10 +600,6 @@ async function deleteSsoConnection(ctx: ConfigAreaContext, op: Extract<ConfigApp
   return { localId: connection.id, steps: [deleteStep] }
 }
 
-// ---------------------------------------------------------------------------
-// Apply: SCIM
-
-/** What an admin does by hand when the target has no SCIM provisioning to write to. */
 function scimSetupGuidance(mode: "create_teams" | "metadata_only"): string[] {
   return [
     "SCIM provisioning isn't set up here and its token can't be carried over: once an SSO connection is enabled, generate a SCIM token in Settings › Auth & Security and give it and the SCIM URL to the identity provider.",
@@ -647,8 +613,6 @@ async function applyScim(ctx: ConfigAreaContext, op: Exclude<ConfigApplyOp, { ki
   const route = await configRouteContext(ctx)
   const [provider] = await ctx.db.select().from(ScimProviderTable).where(eq(ScimProviderTable.organizationId, route.payload.organization.id)).limit(1)
   if (!provider) {
-    // Nothing to write: a SCIM connection only exists once its token is generated (needs an enabled SSO connection).
-    // The plan already skips this (`scimPreflight`); this answers a provider removed since.
     return { localId: op.item.sourceId ?? ctx.organizationId, warnings: scimSetupGuidance(next.groupMappingMode), steps: [] }
   }
   const current = provider.groupMappingMode === "create_teams" ? "create_teams" : "metadata_only"
@@ -662,10 +626,6 @@ async function applyScim(ctx: ConfigAreaContext, op: Exclude<ConfigApplyOp, { ki
   return { localId: provider.id, steps: [modeStep] }
 }
 
-// ---------------------------------------------------------------------------
-// Preflight
-
-/** The SSO switches this op turns on, as the session apply would compute them. */
 function enabledSwitches(op: Exclude<ConfigApplyOp, { kind: "delete" }>): Array<"requireSso" | "restrictDomainToSso"> {
   const next = sessionSpecSchema.safeParse(op.item.spec)
   if (!next.success) return []
@@ -698,22 +658,41 @@ async function ssoConnectionPreflight(ctx: ConfigAreaContext, op: Exclude<Config
     if (op.kind === "create" && decision === "keep") return { block: "A new connection has no stored client secret to keep: enter the OIDC client secret." }
   }
   if (!spec.data.enabled) return null
-  // Said before approval, not only by the run: a file carries neither a verified domain nor a successful test.
+  const trust = deploymentSsoTrust()
+  if (trust) return deploymentSsoPreflight(ctx, op, spec.data)
   if (op.kind === "create") return { warnings: ["The connection is enabled in the source but will start disabled here: test it and enable it in Settings › Auth & Security."] }
   return ssoEnablePreflight(ctx, op)
 }
 
-/**
- * An update that turns the connection on. Enabling needs a verified domain and
- * a successful test of the current configuration, neither of which a file
- * carries: a connection an import created keeps planning "enable" until an
- * admin has done both. When that is the only difference there is nothing to
- * apply; next to other changes the plan says the connection stays disabled.
- */
+async function deploymentSsoPreflight(ctx: ConfigAreaContext, op: Exclude<ConfigApplyOp, { kind: "delete" }>, spec: SsoConnectionSpec): Promise<ConfigPreflightResult | null> {
+  const organizationId = normalizeDenTypeId("organization", ctx.organizationId)
+  let existing: { connection: SsoConnection } | null = null
+  if (op.kind === "create") {
+    if (await getOrganizationSsoConnection(organizationId, ctx.db.$primary)) return { block: FIRST_DEPLOYMENT_SSO_CONNECTION_ONLY }
+  } else {
+    const changed = changedTopFields(op.changes)
+    if (!changed.has("enabled") && !replacesSsoConfig(changed, op.secretPaths)) return null
+    const connection = await loadConnection(ctx, op.targetId)
+    if (updatesCredentialsOnly(changed, op.secretPaths)) {
+      const rotation = await checkDeploymentSsoRotation(connection)
+      return rotation.ok ? null : { block: rotation.message }
+    }
+    existing = { connection }
+  }
+  const [organization] = await ctx.db.$primary.select({ slug: OrganizationTable.slug }).from(OrganizationTable)
+    .where(eq(OrganizationTable.id, organizationId)).limit(1)
+  if (!organization) return { block: "The organization no longer exists." }
+  const check = await checkDeploymentSsoActivation({
+    organizationSlug: organization.slug,
+    spec: { protocol: spec.protocol, domains: spec.domains },
+    existing,
+  })
+  return check.ok ? { warnings: check.warnings } : { block: check.message }
+}
+
 async function ssoEnablePreflight(ctx: ConfigAreaContext, op: Extract<ConfigApplyOp, { kind: "update" }>): Promise<ConfigPreflightResult | null> {
   const changed = changedTopFields(op.changes)
   if (!changed.has("enabled")) return null
-  // A new configuration disables the connection until it is tested again: `ssoIrreversible` says so on the plan.
   if ([...changed].some((field) => CONFIG_FIELDS.has(field)) || op.secretPaths.length > 0) return null
   const connection = await loadConnection(ctx, op.targetId)
   const blocker = ssoConnectionEnableBlocker(connection, await getSsoProviderForConnection(connection, ctx.db))
@@ -722,7 +701,6 @@ async function ssoEnablePreflight(ctx: ConfigAreaContext, op: Extract<ConfigAppl
   return { warnings: [`The connection will stay disabled. ${blocker}`] }
 }
 
-/** SCIM provisioning the target doesn't have can't be written: the plan says what to do instead of an apply that changes nothing. */
 async function scimPreflight(ctx: ConfigAreaContext, op: Exclude<ConfigApplyOp, { kind: "delete" }>): Promise<ConfigPreflightResult | null> {
   const next = scimSpecSchema.safeParse(op.item.spec)
   if (!next.success) return null
@@ -730,9 +708,6 @@ async function scimPreflight(ctx: ConfigAreaContext, op: Exclude<ConfigApplyOp, 
     .where(eq(ScimProviderTable.organizationId, normalizeDenTypeId("organization", ctx.organizationId))).limit(1)
   return provider ? null : { skip: scimSetupGuidance(next.data.groupMappingMode).join(" ") }
 }
-
-// ---------------------------------------------------------------------------
-// Irreversible effects
 
 function sessionIrreversible(op: ConfigApplyOp): string[] {
   if (op.kind === "delete") return []
@@ -770,20 +745,16 @@ function scimIrreversible(op: ConfigApplyOp): string[] {
   ]
 }
 
-// ---------------------------------------------------------------------------
-
 export const settingsAuthSecurityArea = defineConfigArea({
   key: AREA,
   label: "Auth & Security",
   path: ["Settings", "Auth & Security"],
   specVersion: 1,
   specSchema: authSecuritySpecSchema,
-  // No references: SCIM groups and their teams are pushed by the identity provider (see `groups`).
   dependsOn: [],
   deployments: ["cloud", "self_hosted"],
   viewPermission: "sso.view",
   managePermission: "sso.manage",
-  // organization.metadata (requireSso, restrictDomainToSso, session settings) is shared with settings.general's `organization`.
   tables: ["sso_connection", "sso_provider", "scim_provider"],
   naturalKeys: [
     { label: "setting", get: (item) => {
@@ -799,7 +770,6 @@ export const settingsAuthSecurityArea = defineConfigArea({
   secretFields: ["oidc.clientSecret"],
   informationalFields: ["setup", "groups"],
   transactional: false,
-  // OIDC discovery at the issuer; the IdP must be updated with this instance's URLs.
   externalEffects: true,
   protectedFromDelete: (item) => {
     const kind = specKind(item.spec)
@@ -828,6 +798,14 @@ export const settingsAuthSecurityArea = defineConfigArea({
     return readItemsById(ctx, null)
   },
 
+  async secretInPlace(ctx, target, field, value) {
+    if (field !== "oidc.clientSecret" || !isDenTypeId("ssoConnection", target.id)) return false
+    const connection = await loadConnection(ctx, target.id).catch(() => null)
+    const stored = connection ? stringOrNull(parseConfigJson((await getSsoProviderForConnection(connection, ctx.db.$primary))?.oidcConfig ?? null)?.clientSecret) : null
+    if (!stored) return false
+    const digest = (text: string) => new Uint8Array(createHash("sha256").update(text, "utf8").digest())
+    return timingSafeEqual(digest(stored), digest(value))
+  },
   async readItems(ctx, ids) {
     return readItemsById(ctx, ids)
   },

@@ -1,5 +1,5 @@
 import { builtinModules, createRequire } from "node:module";
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -56,6 +56,8 @@ function importedSpecifiers(source) {
 // never in this script's checkout or the build machine's node_modules.
 export function verifyPackagedImportGraph(root, entry = "server/dist/local-sandbox-runtime.js") {
   const packageRoot = realpathSync(root);
+  // Report archive paths with forward slashes on every host.
+  const shown = (file) => relative(packageRoot, file).split(sep).join("/");
   const seen = new Set();
   function visit(file) {
     if (seen.has(file)) return;
@@ -69,11 +71,11 @@ export function verifyPackagedImportGraph(root, entry = "server/dist/local-sandb
       try {
         target = fileURLToPath(import.meta.resolve(specifier, pathToFileURL(file).href));
       } catch (cause) {
-        throw new Error(`Packaged runtime cannot resolve ${specifier} imported by ${relative(packageRoot, file)}`, { cause });
+        throw new Error(`Packaged runtime cannot resolve ${specifier} imported by ${shown(file)}`, { cause });
       }
       const local = relative(packageRoot, target);
       if (isAbsolute(local) || local === ".." || local.startsWith(`..${sep}`) || !existsSync(target)) {
-        throw new Error(`Packaged runtime import escapes or is missing: ${specifier} from ${relative(packageRoot, file)}`);
+        throw new Error(`Packaged runtime import escapes or is missing: ${specifier} from ${shown(file)}`);
       }
       // Server internals have their own packaging boundaries; this check owns
       // the local runtime's external provider graph, including lazy imports.
@@ -81,12 +83,40 @@ export function verifyPackagedImportGraph(root, entry = "server/dist/local-sandb
     }
   }
   visit(resolve(packageRoot, entry));
-  return [...seen].map((file) => relative(packageRoot, file)).sort();
+  return [...seen].map(shown).sort();
+}
+
+export function verifyPackagedServerImports(root) {
+  const packageRoot = realpathSync(root);
+  const seen = new Set();
+  const plugins = `server${sep}dist${sep}opencode-plugins${sep}`;
+  function visit(file) {
+    if (seen.has(file)) return;
+    seen.add(file);
+    const tree = parse(readFileSync(file, "utf8"), { ecmaVersion: "latest", sourceType: "module" });
+    for (const edge of tree.body) {
+      const specifier = edge.source?.value;
+      if (typeof specifier !== "string" || !/^\.\.?\//.test(specifier)) continue;
+      const target = fileURLToPath(new URL(specifier, pathToFileURL(file)));
+      const local = relative(packageRoot, target);
+      const inside = (path) => !isAbsolute(path) && path !== ".." && !path.startsWith(`..${sep}`) && !path.startsWith(plugins);
+      if (!inside(local) || !statSync(target, { throwIfNoEntry: false })?.isFile() || !inside(relative(packageRoot, realpathSync(target)))) {
+        throw new Error(`Packaged server import escapes, targets standalone plugins, or is missing: ${specifier} from ${relative(packageRoot, file).split(sep).join("/")}`);
+      }
+      if (/\.[cm]?js$/.test(target)) visit(realpathSync(target));
+    }
+  }
+  visit(resolve(packageRoot, "server/dist/embedded.js"));
+  return seen.size;
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const root = process.argv[2];
   if (!root) throw new Error("Expected extracted packaged app directory.");
-  const files = verifyPackagedImportGraph(root);
-  process.stdout.write(`${JSON.stringify({ verifiedRuntimeModules: files.length })}\n`);
+  const files = new Set([
+    ...verifyPackagedImportGraph(root),
+    ...verifyPackagedImportGraph(root, "server/dist/computers/incoming-runner.js"),
+  ]);
+  const verifiedServerModules = verifyPackagedServerImports(root);
+  process.stdout.write(`${JSON.stringify({ verifiedRuntimeModules: files.size, verifiedServerModules })}\n`);
 }

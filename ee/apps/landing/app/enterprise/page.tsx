@@ -7,7 +7,7 @@ import { withSocialMetadata } from "../../lib/seo";
 export const metadata = withSocialMetadata({
   title: "OpenWork Enterprise — AI governance, gateway and SSO",
   description:
-    "Give teams an approved AI path with company SSO, SCIM, permissions, AWS Bedrock, and usage visibility. Local-first desktop, cloud management, and deployment options.",
+    "Give teams an approved AI path with company SSO, SCIM, permissions, AWS Bedrock, and usage visibility. Desktop app, cloud management, and deployment options.",
   alternates: {
     canonical: "/enterprise"
   },

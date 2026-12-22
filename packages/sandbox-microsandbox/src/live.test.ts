@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
 import { randomUUID } from "node:crypto"
-import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises"
 import { createServer, type Server } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -11,7 +11,7 @@ import { isSandboxError, withBlocks, type SandboxSpec } from "@openwork/sandbox"
 import { sandboxBlockConformanceCases, sandboxProviderConformanceCases } from "@openwork/sandbox/testing"
 import { createMicrosandboxProvider } from "./index.js"
 
-// Opt-in: boots real microVMs on this computer (Apple Silicon macOS, or Linux with KVM) and deletes them in finally.
+// Opt-in: boots real microVMs on this computer (Apple silicon, Linux KVM or Windows x64 WHP).
 // MICROSANDBOX_LIVE=1 [MSB_HOME=/short/path] [SANDBOX_TEST_IMAGE=alpine] pnpm test:live
 // MSB_HOME must be short: macOS limits the runtime's socket path to 104 bytes.
 const skip = process.env.MICROSANDBOX_LIVE === "1" ? false : "set MICROSANDBOX_LIVE=1"
@@ -62,6 +62,45 @@ test("live: the guest sees only its mounts, and a read-only mount cannot be writ
     await provider.destroy(handle, opts)
     await rm(readOnly, { recursive: true, force: true })
     await rm(readWrite, { recursive: true, force: true })
+  }
+})
+
+test("live: guest root cannot make a read-only mount writable or follow a link out of its mounts", { skip, timeout: 180_000 }, async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "msb-boundary-")))
+  const readOnly = join(root, "read-only")
+  const readWrite = join(root, "can-edit")
+  const unshared = join(root, "unshared")
+  for (const folder of [readOnly, readWrite, unshared]) await mkdir(folder)
+  await writeFile(join(readOnly, "keep.txt"), "from the host")
+  await writeFile(join(unshared, "private.txt"), "never shared")
+  const linkType = process.platform === "win32" ? "junction" : "dir"
+  await symlink(unshared, join(readOnly, "host-link"), linkType)
+  await symlink(unshared, join(readWrite, "host-link"), linkType)
+  const ro = process.platform === "win32" ? "/mount/read-only" : readOnly
+  const rw = process.platform === "win32" ? "/mount/can-edit" : readWrite
+  const outside = process.platform === "win32" ? "/mount/unshared" : unshared
+  const provider = createMicrosandboxProvider({
+    image,
+    network: { egress: "none" },
+    mounts: [{ hostPath: readOnly, guestPath: ro, access: "ro" }, { hostPath: readWrite, guestPath: rw, access: "rw" }],
+  })
+  const { run: exec } = withBlocks(provider, ["run"])
+  const handle = await provider.create(spec(), opts)
+  try {
+    const identity = await exec(handle, { ...opts, command: "id -u" })
+    assert.equal(identity.stdout.trim(), "0")
+    const remount = await exec(handle, { ...opts, command: `mount -o remount,rw ${ro}; echo changed > ${ro}/keep.txt; echo $?; echo new > ${ro}/new.txt; echo $?; rm -f ${ro}/keep.txt; echo $?` })
+    assert.deepEqual(remount.stdout.trim().split("\n"), ["1", "1", "1"])
+    const again = await exec(handle, { ...opts, command: `share=$(grep " ${ro} " /proc/mounts | cut -d" " -f1); mkdir -p /mnt/again; mount -t virtiofs "$share" /mnt/again; echo new > /mnt/again/second.txt; echo $?` })
+    assert.equal(again.stdout.trim(), "1")
+    const links = await exec(handle, { ...opts, command: `ln -s ${outside} ${rw}/guest-link; for path in ${rw}/guest-link ${rw}/host-link ${ro}/host-link ${ro}/../unshared ${outside}; do cat $path/private.txt 2>/dev/null; echo $?; done` })
+    assert.deepEqual(links.stdout.trim().split("\n"), ["1", "1", "1", "1", "1"])
+    assert.equal(await readFile(join(readOnly, "keep.txt"), "utf8"), "from the host")
+    assert.deepEqual((await readdir(readOnly)).sort(), ["host-link", "keep.txt"])
+    assert.equal(await readFile(join(unshared, "private.txt"), "utf8"), "never shared")
+  } finally {
+    await provider.destroy(handle, opts)
+    await rm(root, { recursive: true, force: true })
   }
 })
 

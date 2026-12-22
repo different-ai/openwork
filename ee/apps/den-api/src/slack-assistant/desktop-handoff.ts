@@ -4,6 +4,7 @@ import {
   OAuthAccessTokenTable,
   SlackAssistantDesktopHandoffTable as Handoff,
   SlackAssistantEventTable as Event,
+  SlackAssistantInstallationTable as Installation,
   SlackAssistantRunTokenTable as RunToken,
 } from "@openwork-ee/den-db/schema"
 import { normalizeDenTypeId, type DenTypeId } from "@openwork-ee/utils/typeid"
@@ -16,18 +17,12 @@ import {
   type RemoteSessionCommand,
   type RemoteSessionCommandStore,
 } from "../remote-sessions/commands.js"
-import { desktopHandoffMessage, type DesktopHandoffNotice } from "./desktop-handoff-messages.js"
+import type { DesktopHandoffNotice } from "./desktop-handoff-messages.js"
+import { postDesktopHandoffNotice, type DesktopHandoffRich } from "./desktop-handoff-post.js"
+import { slackComposeDefaults, slackRichEnabled } from "./rich-delivery.js"
 import { SlackApiError, slackClient, type SlackCall } from "./protocol.js"
 import { getInstallation, resolveSlackActor } from "./repository.js"
 import { checkpointSchema } from "./run.js"
-
-/**
- * Work a Slack run hands to the member's desktop reports back to the thread
- * that asked for it. The link is server-side only: Den records which Slack
- * run each headless-run MCP token was minted for, and `remote-session:create`
- * with target "desktop" made with that token copies the thread onto the
- * command. Nothing the model sends chooses the thread.
- */
 
 export type HandoffRow = typeof Handoff.$inferSelect
 type Outcome = NonNullable<HandoffRow["postedOutcome"]>
@@ -35,15 +30,11 @@ type Outcome = NonNullable<HandoffRow["postedOutcome"]>
 const LEASE_MS = 60_000
 const POLL_MS = 5_000
 const MAX_POST_ATTEMPTS = 10
-/** Desktops that never report (older builds) stop being watched with the Slack run data's retention. */
 export const HANDOFF_MAX_AGE_MS = 7 * 86_400_000
-/** A claimed command whose delivery never completed counts as expired after this grace. */
 const CLAIMED_GRACE_MS = 5 * 60_000
 const PERMANENT_SLACK_ERRORS = ["invalid_auth", "token_revoked", "account_inactive", "channel_not_found", "is_archived", "not_in_channel", "missing_scope"]
 
 function eventIdFromMessageId(messageId: string | undefined) {
-  // The Slack worker sends each run's turn as `msg_<event id>`; background tasks it starts (resumed with a fresh
-  // token) are `msg_<event id>.t<n>`, and their reports `.t<n>.r`. All belong to the thread that asked.
   const match = /^msg_([a-f0-9]{64})(?:\.t\d{1,3}(?:\.r)?)?$/.exec(messageId ?? "")
   return match?.[1] ?? null
 }
@@ -56,7 +47,6 @@ function tokenIdOrNull(value: string) {
   }
 }
 
-/** Remembers which Slack run a freshly minted headless-run token belongs to. */
 export async function recordSlackRunToken(input: { tokenId: string; expiresAt: Date; userId: string; messageId?: string }) {
   const eventId = eventIdFromMessageId(input.messageId)
   const tokenId = tokenIdOrNull(input.tokenId)
@@ -74,26 +64,21 @@ export async function recordSlackRunToken(input: { tokenId: string; expiresAt: D
   return true
 }
 
-/**
- * Links a queued desktop command to the Slack thread whose run created it.
- * Returns false (and links nothing) unless the token is a live headless-run
- * token of this member and organization that Den minted for a Slack run.
- */
-export async function linkDesktopCommandToSlack(input: {
-  commandId: string
+export async function slackRunOrigin(input: {
   organizationId: DenTypeId<"organization">
   userId: string
   runTokenId: string
-}) {
+}, database: Pick<typeof db, "select"> = db.$primary) {
   const tokenId = tokenIdOrNull(input.runTokenId)
-  if (!tokenId) return false
+  if (!tokenId) return null
   const userId = normalizeDenTypeId("user", input.userId)
   const now = new Date()
-  // primary: the run token was minted at the start of the turn, often moments ago.
-  const [link] = await db.$primary
-    .select({ eventId: RunToken.eventId, connectionId: RunToken.connectionId })
+  const [link] = await database
+    .select({ event: Event, organizationId: Installation.organizationId })
     .from(RunToken)
     .innerJoin(OAuthAccessTokenTable, eq(OAuthAccessTokenTable.id, RunToken.tokenId))
+    .innerJoin(Event, and(eq(Event.id, RunToken.eventId), eq(Event.connectionId, RunToken.connectionId)))
+    .innerJoin(Installation, eq(Installation.connectionId, RunToken.connectionId))
     .where(
       and(
         eq(RunToken.tokenId, tokenId),
@@ -103,26 +88,35 @@ export async function linkDesktopCommandToSlack(input: {
         eq(OAuthAccessTokenTable.userId, userId),
         eq(OAuthAccessTokenTable.referenceId, input.organizationId),
         gt(OAuthAccessTokenTable.expiresAt, now),
+        isNull(OAuthAccessTokenTable.revoked),
       ),
     )
     .limit(1)
-  if (!link) return false
-  const installation = await getInstallation(link.connectionId)
-  if (!installation || installation.organizationId !== input.organizationId) return false
-  const [event] = await db
-    .select()
-    .from(Event)
-    .where(and(eq(Event.id, link.eventId), eq(Event.connectionId, link.connectionId)))
-    .limit(1)
-  if (!event) return false
-  // The run's reply may live in a DM (private replies); post where the answer went.
-  const output = checkpointSchema.safeParse(event.checkpoint ? JSON.parse(event.checkpoint) : {})
-  const cp = output.success ? output.data : null
+  if (!link || link.organizationId !== input.organizationId) return null
+  const { event } = link
+  try {
+    const output = checkpointSchema.safeParse(event.checkpoint ? JSON.parse(event.checkpoint) : {})
+    return { event, checkpoint: output.success ? output.data : null }
+  } catch {
+    return { event, checkpoint: null }
+  }
+}
+
+export async function linkDesktopCommandToSlack(input: {
+  commandId: string
+  organizationId: DenTypeId<"organization">
+  userId: string
+  runTokenId: string
+}) {
+  const origin = await slackRunOrigin(input)
+  if (!origin) return false
+  const { event, checkpoint: cp } = origin
+  const now = new Date()
   await db.insert(Handoff).values({
     commandId: normalizeDenTypeId("remoteSessionCommand", input.commandId),
-    connectionId: link.connectionId,
+    connectionId: event.connectionId,
     organizationId: input.organizationId,
-    userId,
+    userId: normalizeDenTypeId("user", input.userId),
     eventId: event.id,
     teamId: cp?.recipientTeamId ?? event.teamId,
     channelId: cp?.channel ?? event.channelId,
@@ -140,7 +134,6 @@ export type HandoffStep =
   | { action: "reset_waiting" }
   | { action: "post"; notice: DesktopHandoffNotice; outcome: Outcome | null }
 
-/** What the thread should hear now, given the command's latest state. */
 export function nextHandoffStep(
   command: RemoteSessionCommand | null,
   handoff: Pick<HandoffRow, "waitingPosted" | "createdAt">,
@@ -200,7 +193,6 @@ function owned(handoff: HandoffRow) {
   )
 }
 
-/** Releases the lease with the given changes; false when another instance took over. */
 async function settle(
   handoff: HandoffRow,
   changes: Partial<Pick<HandoffRow, "postedOutcome" | "waitingPosted" | "attempts">>,
@@ -214,7 +206,6 @@ async function settle(
   return automationUpdateChangedRows(result)
 }
 
-/** Extends the lease right before posting so no other instance can post the same outcome meanwhile. */
 async function holdLease(handoff: HandoffRow, now: number) {
   const result = await db
     .update(Handoff)
@@ -227,12 +218,14 @@ export type HandoffSweepDeps = {
   slack: (token: string) => SlackCall
   commandStore: RemoteSessionCommandStore
   now: () => number
+  rich?: DesktopHandoffRich
 }
 
 const defaultSweepDeps: HandoffSweepDeps = {
   slack: slackClient,
   commandStore: databaseRemoteSessionCommandStore,
   now: Date.now,
+  rich: async (handoff) => ((await slackRichEnabled(handoff.organizationId, handoff.userId)) ? slackComposeDefaults() : null),
 }
 
 async function processHandoff(handoff: HandoffRow, deps: HandoffSweepDeps) {
@@ -246,8 +239,6 @@ async function processHandoff(handoff: HandoffRow, deps: HandoffSweepDeps) {
   if (step.action === "close") return settle(handoff, { postedOutcome: step.outcome }, 0, deps.now())
   if (step.action === "reset_waiting") return settle(handoff, { waitingPosted: false }, POLL_MS, deps.now())
 
-  // Proactive posts follow the same gates as a reply: the assistant is still on for this workspace and
-  // organization, the member is still connected and allowed, and it is still the member who handed it off.
   const installation = await getInstallation(handoff.connectionId)
   const actor = installation?.botToken ? await resolveSlackActor(installation, handoff.recipientUserId) : null
   if (!installation?.botToken || !actor || actor.userId !== handoff.userId)
@@ -255,13 +246,7 @@ async function processHandoff(handoff: HandoffRow, deps: HandoffSweepDeps) {
 
   if (!(await holdLease(handoff, deps.now()))) return false
   try {
-    await deps.slack(installation.botToken)("chat.postMessage", {
-      channel: handoff.channelId,
-      thread_ts: handoff.threadTs,
-      ...desktopHandoffMessage(handoff.recipientUserId, step.notice),
-      unfurl_links: false,
-      unfurl_media: false,
-    })
+    await postDesktopHandoffNotice(deps.slack(installation.botToken), handoff, step.notice, deps.rich)
   } catch (error) {
     const code = error instanceof SlackApiError ? error.code : "post_failed"
     appLogger.warn("slack_desktop_handoff_post_failed", { command_id: handoff.commandId, code, attempt: handoff.attempts + 1 })
@@ -279,7 +264,6 @@ async function processHandoff(handoff: HandoffRow, deps: HandoffSweepDeps) {
   )
 }
 
-/** One sweep: claims due handoffs and posts what their threads should hear. Returns how many were claimed. */
 export async function sweepSlackDesktopHandoffs(deps: HandoffSweepDeps = defaultSweepDeps, limit = 20) {
   const handoffs = await claimHandoffs(limit, new Date(deps.now()))
   for (const handoff of handoffs) {

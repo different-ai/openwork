@@ -1,12 +1,11 @@
 # Headless runner
 
-Cheap headless agent sessions for OpenWork. There is no UI and no VM. Each session has:
+The headless runner is the backend for OpenWork agent sessions. It runs without a UI or VM by default.
 
-- a model reached through the **OpenWork AI Gateway**
-- tools from **OpenWork MCP** (`/mcp/agent`)
-- a small **scratch filesystem**
+- **Use the runner without a computer** for connector-only work, such as summarizing your Slack inbox through the Slack connector. For self-hosted chat, see [Set up Workbot on Kubernetes](../../../packages/docs/self-host/workbot-kubernetes.mdx).
+- **Add an optional computer** for work that needs a browser or shell rather than a connector. See [Run sandboxes on your own server](../../../packages/docs/self-host/sandbox-link.mdx).
 
-It is built as the backend for work that doesn't need a cloud computer: Slack replies, scheduled MCP-only automations, and a single-chat assistant.
+The runner uses a model reached through the **OpenWork AI Gateway**, tools from **OpenWork MCP** (`/mcp/agent`), and a small **scratch filesystem**.
 
 ```
 caller (Den / Slack worker / scheduler)
@@ -26,7 +25,7 @@ headless-runner (one Node process, SQLite file)
 | **Cheap** | One process serves many sessions, and an idle session is just rows. Anthropic prompt caching sits on the system prompt, the ends of the two newest earlier turns and the newest message, so each agent step, and each new turn, reuses the previous prefix. In the smoke test, 123k of 167k input tokens were cache reads. Tool output, file sizes and context are capped. A long turn drops its oldest large tool outputs in blocks, so the cached prefix survives most steps. |
 | **Reliable** | Every step is written to SQLite (WAL) before the next one starts. Sends are idempotent on `messageId`. Follow-ups sent while a turn runs are queued per conversation and answered in order, each seeing the earlier answers; the caller never has to retry "busy". After a crash or restart, turns are marked `interrupted`; sending the same `messageId` again resumes them. A tool call whose result was never recorded is **not re-run**: it is recorded as an error so the model can check its effect instead of repeating a possible write. Model calls retry on 408/409/425/429/5xx with backoff. Turns have no time or step limit by default (both are optional settings); every model and tool call has its own timeout, and a step that repeats the previous one (same calls, same results) is treated as waiting: each repeat first waits longer (5, 10, 20, then 30 seconds), so checking back on a desktop, CI, or a job is cheap. When the same failure has come back `maxIdenticalFailures` times, or the same answer has kept coming back for `maxWaitingMs`, the model is told (in the system prompt, not the transcript) to stop and report what it was waiting for; a model that still repeats the step ends as `stuck_repeating`. Each caller sets both limits per session in `repeats` (defaults: 10 minutes, 3 failures). A turn using a caller's MCP token pauses itself between steps every 50 minutes (`interrupted`, `credentials_refresh`) so the caller can resume it with a fresh token; no tool call is cut off. There is a global concurrency limit. Each turn logs one line when it starts and one when it ends (status, error code, steps, tool calls, elapsed time, tokens), never content or credentials. |
 | **Safe** | No shell, no host filesystem, no child processes. Network access goes only to the operator-configured URLs: the model and MCP (https, or http on loopback), and Den for [self-resume](#self-resume). Callers can't redirect it. Model keys and MCP tokens are supplied per turn, held in memory only, and never written to disk or logs (a test checks this); a turn's resume grant is kept only encrypted. File paths are normalized so they can't escape the session. A service bearer token (≥32 chars) guards every `/v1` route. `HEADLESS_MCP_TOOL_ALLOWLIST` can narrow the MCP tools. The default system prompt asks the model to read and draft, and to change data only when explicitly asked. |
-| **Simple** | About 4,600 lines of source and five third-party runtime deps: `hono`, `@hono/node-server`, `@modelcontextprotocol/client` and `zod`, plus `aws4fetch` for S3 files. From the workspace: `@openwork/workbook` for Office files and `@openwork-ee/headless-computer` (loaded only when a computer is configured). SQLite is `node:sqlite`. No agent framework, no model provider SDKs. The build bundles `@openwork/workbook` and `aws4fetch` into `dist/server.js` with esbuild, so it runs on plain Node. |
+| **Simple** | About 4,600 lines of source and five third-party runtime deps: `hono`, `@hono/node-server`, `@modelcontextprotocol/client` and `zod`, plus `aws4fetch` for S3 files. From the workspace: `@openwork/workbook` for Office files and `@openwork-ee/headless-computer` (loaded only when a computer is configured). SQLite is `node:sqlite`. No agent framework, no model provider SDKs. The optional [durable engine](#durable-engine-optional) adds `@earendil-works/pi-durable` with `pi-ai`, `chord` and `pi-schema`; the Node server loads them only when a durable session needs them, and model calls still go through the runner's own adapters. The build bundles `@openwork/workbook` and `aws4fetch` with esbuild, so `dist/server.js` and its adjacent chunks run on plain Node. |
 
 ## API
 
@@ -43,24 +42,25 @@ return credentials or URLs. Public `/health` remains a liveness check. See
 |---|---|---|---|
 | `GET` | `/health` | | `{ ok: true }` |
 | `GET` | `/v1/models` | | `{ defaultModel, models: [{ id, name }] }`: the models the Gateway route serves with the runner's key (cached 5 min), for pickers. Pass one as a turn's `model` |
-| `GET` | `/v1/computers` | | `{ version: 1, generatedAt, sources, sandboxes }`: every conversation computer as its provider reports it now, for Den's admin page. The runner asks the sandbox gateway (`sources[].source: "gateway"`, with each pool's health) and its own provider (`"direct"`) with its keys, and returns each computer's key (the `hc-…` slug), provider id, status and reason, place, size and times; never a conversation id or a credential. A source that does not answer comes back with `status: "unreachable"` and an error code while the other is still listed; a provider that cannot be listed in one read (Daytona) is `unsupported`. At most 2,000 computers per source (`truncated`). Answered by the router on celld, so it wakes no cell; `sources: []` when the runner has no computers |
-| `GET` | `/v1/computers/:source/:id` | | One of them in full, for the admin page's computer view: `{ version: 1, generatedAt, computer, limits, settings, placement, events, eventsError }`. `source` is `gateway` or `direct`; `id` is the provider's id from the list. `computer` is the list's record; `limits` are the provider's own rules for it; `settings` is how this runner treats that source's computers (the image new ones are built from, seconds before it pauses one, days it keeps one). `placement` is the gateway's decision with every pool it weighed. `events` are the gateway's lifecycle events, newest first (at most 40), never commands, file calls or ports; `null` with `eventsError` when the provider keeps none (`unsupported`) or the runner's key may not read them (`http_403`: the gateway needs `audit:read`). Nothing is run on the computer, so reading never wakes a paused one or keeps an idle one awake. `404 unknown_computer` for one the provider does not have or that is not this runner's, `502 provider_unreachable` with a `code`, `400 invalid_computer` |
-| `POST` | `/v1/cells/ids` | `{ names }` (at most 2,000) | celld only. `{ ids: { [name]: id } }`: the cell host's id for each cell name (`session:<session id>`, `owner:<owner>`, `service`); a name that is not a cell's is left out. A node's state report lists the cells it holds in memory by id alone, and this is how Den's admin page says whose each one is. Derived from the name by the router: no cell is woken or touched |
-| `POST` | `/v1/sessions` | `{ title?, instructions?, repeats?: { maxWaitingMs?, maxIdenticalFailures? }, files?, computer?, reactions?, tasks?, owner?, ref?, timeZone?, autoTitle?, memoryOf?, memoryScope?: "owner" }` | session (`hs_…`). `files`, `computer`, `reactions` and `tasks` are off unless set to `true` (see [Isolation](#isolation)). `maxSteps` (0–100000) is the session's own limit on model calls per turn instead of `HEADLESS_MAX_STEPS`: `0` means no limit, and `null` goes back to the runner's. See [Several conversations per person](#several-conversations-per-person) for the rest |
+| `GET` | `/v1/computers` | | `{ version: 1, generatedAt, sources, sandboxes }`: every conversation computer as its provider reports it now, for Den's admin page. The runner asks its own provider (`sources[].source: "direct"`) with its keys, and returns each computer's key (the `hc-…` slug), provider id, status and reason, place, size and times; never a conversation id or a credential. A source that does not answer comes back with `status: "unreachable"` and an error code while the other is still listed; a provider that cannot be listed in one read (Daytona) is `unsupported`. At most 2,000 computers per source (`truncated`). Answered by the router on workerd, so it wakes no cell; `sources: []` when the runner has no computers |
+| `GET` | `/v1/computers/:source/:id` | | One of them in full, for the admin page's computer view: `{ version: 1, generatedAt, computer, limits, settings, placement, events, eventsError }`. `source` is `direct` (`gateway` is still accepted and answers `404`); `id` is the provider's id from the list. `computer` is the list's record; `limits` are the provider's own rules for it; `settings` is how this runner treats that source's computers (the image new ones are built from, seconds before it pauses one, days it keeps one). `placement` is `null` and `events` is `null` with `eventsError: "unsupported"`: the runner's own providers keep neither. Nothing is run on the computer, so reading never wakes a paused one or keeps an idle one awake. `404 unknown_computer` for one the provider does not have or that is not this runner's, `502 provider_unreachable` with a `code`, `400 invalid_computer` |
+| `POST` | `/v1/cells/ids` | `{ names }` (at most 2,000) | workerd only. `{ ids: { [name]: id } }`: the cell host's id for each cell name (`session:<session id>`, `owner:<owner>`, `service`); a name that is not a cell's is left out. A node's state report lists the cells it holds in memory by id alone, and this is how Den's admin page says whose each one is. Derived from the name by the router: no cell is woken or touched |
+| `POST` | `/v1/sessions` | `{ title?, instructions?, repeats?: { maxWaitingMs?, maxIdenticalFailures? }, files?, computer?, reactions?, tasks?, owner?, ref?, timeZone?, autoTitle?, memoryOf?, memoryScope?: "owner", engine?: "pi-durable" }` | session (`hs_…`). `engine` asks for the [durable engine](#durable-engine-optional) and is only accepted for agent chat sessions. `files`, `computer`, `reactions` and `tasks` are off unless set to `true` (see [Isolation](#isolation)). `maxSteps` (0–100000) is the session's own limit on model calls per turn instead of `HEADLESS_MAX_STEPS`: `0` means no limit, and `null` goes back to the runner's. See [Several conversations per person](#several-conversations-per-person) for the rest |
 | `PUT` | `/v1/sessions/:id` | same body as `POST` | `201` session when created, `200` when updated; settings left out keep their value. The caller picks the id (`hs_` + 8–96 of `A-Za-z0-9_-`), so it can keep one durable conversation per person without storing the runner's id. Workbot derives one per member, and one per side chat |
-| `GET` | `/v1/sessions` | `?owner=&limit=` | `{ sessions: [{ id, ref, title, createdAt, updatedAt }] }`: one owner's conversations that have a message, most recently used first (on celld, chats in their own session cells included: [Session cells](./OWNER-CELLS.md#session-cells-each-workbot-chat-in-its-own-cell)) |
-| `POST` | `/v1/owner/split` | owner header (celld) | `{ split: "started" \| "running" \| "done" \| "not_needed" }`: moves the owner's chats into their own cells in the background (celld only; the Node host answers `not_needed`). Idempotent |
+| `GET` | `/v1/sessions` | `?owner=&limit=` | `{ sessions: [{ id, ref, title, createdAt, updatedAt }] }`: one owner's conversations that have a message, most recently used first (on workerd, chats in their own session cells included: [Session cells](./OWNER-CELLS.md#session-cells-each-workbot-chat-in-its-own-cell)) |
+| `POST` | `/v1/owner/split` | owner header (workerd) | `{ split: "started" \| "running" \| "done" \| "not_needed" }`: moves the owner's chats into their own cells in the background (workerd only; the Node host answers `not_needed`). Idempotent |
 | `POST` | `/v1/sessions/:id/turns` | `{ messageId, prompt, model?, attachments?, interrupt?, execution?: "steps", credentials: { modelApiKey?, mcpToken?, readOnly?, resumeGrant?, indexCapability? } }` | `202 { state: accepted \| resumed \| already_present, turn }`. `execution: "steps"` runs the turn one step at a time ([Step mode](#step-mode)); the turn shows `execution: "steps"`. A message sent while another turn runs is accepted and answered next (`turn.status: queued`); only a runaway queue of 20+ returns `429 too_many_queued`. `attachments` are saved-file ids (`fl_…`); `prompt` may be empty when there are attachments, and an unknown id returns `400 unknown_file`. `interrupt: true` makes the answer in progress wrap up at its next safe point, keeping what it wrote (it ends `aborted` with error `superseded`), and answers this message next. `credentials.readOnly: true` leaves out the tools that change anything (writing, editing or deleting files, `save_file`, the computer, reactions, tasks) and runs the turn's tool calls at the same time. In any other turn, a step runs its calls at the same time only when every one of them just reads (the local read tools, and MCP tools whose `annotations.readOnlyHint` is true); otherwise one by one, in order. `credentials.resumeGrant` (`hrg_…`) lets the runner keep the turn going on its own (see [Self-resume](#self-resume)); ignored without it. `credentials.indexCapability` is kept with the session for [Den's session index](#dens-session-index). `404 unknown_session` |
 | `DELETE` | `/v1/sessions/:id/turns/:messageId` | `?after=1` | `{ removed: [messageId] }`: removes the message and what it led to (its answer, tasks and reports); `after=1` also removes every later message, for editing a message. `409 turn_busy` while any of them is queued or running |
 | `GET` | `/v1/sessions/:id` | `?messageId=&limit=&outputs=&turns=&before=` | `{ session, status: idle \| busy, turns, messages, finalAssistantText }`. `outputs=none` returns each tool result's `outputLength` instead of its output, for callers that poll a long turn. Every read is bounded: without `messageId` it returns the newest `turns` turns (default 30, at most 200) before `before` (a turn's messageId, or a message `seq`, which never changes: the turns before the one holding it), their messages and `hasEarlier`, so a long conversation reads as cheaply as a short one, sealed history included ([Sealed history](#sealed-history-and-large-outputs)); `503 history_unavailable` when sealed history or a large output can't be read right now (nothing partial is returned); with `messageId`, that turn's transcript and, in `turns`, the turn with the tasks it started and their reports. `limit` (default 100) caps the messages. `busy` means the conversation is answering; background tasks don't count. A task's turn has `kind: task`, `parent` (the turn that started it) and `title`; its report has `kind: report` and `parent` (the task) |
-| `GET` | `/v1/sessions/:id/events` | | Server-sent events: `ready` first, then messages whose JSON `type` is `changed { messageId, status? }` (re-read the session), `text { messageId, step, delta, reset? }` (model text as it is written) or `tool { messageId, step, tool }` (a tool call started). Nothing is stored or replayed; a reader that misses one re-reads the session. A comment every 15 s keeps proxies from closing it. With `Upgrade: websocket`, celld answers with a hibernatable WebSocket instead (same checks): `{"type":"ready"}`, then each event as one JSON message, exactly the SSE `data:` JSON; it survives a deploy switch and doesn't hold one up, and it answers a `ping` text message with `pong`. The Node host answers without upgrading, so clients fall back to SSE (headless-protocol's `openEventsSocket` returns null) |
+| `GET` | `/v1/sessions/:id/events` | | Server-sent events: `ready` first, then messages whose JSON `type` is `changed { messageId, status? }` (re-read the session), `text { messageId, step, delta, reset? }` (model text as it is written) or `tool { messageId, step, tool }` (a tool call started). Nothing is stored or replayed; a reader that misses one re-reads the session. A comment every 15 s keeps proxies from closing it. With `Upgrade: websocket`, workerd answers with a hibernatable WebSocket instead (same checks): `{"type":"ready"}`, then each event as one JSON message, exactly the SSE `data:` JSON; it survives a deploy switch and doesn't hold one up, and it answers a `ping` text message with `pong`. The Node host answers without upgrading, so clients fall back to SSE (headless-protocol's `openEventsSocket` returns null) |
 | `POST` | `/v1/sessions/:id/abort` | `{ messageId? }` | `{ accepted }`. With a `messageId`, stops only that turn (running or queued); without one, stops the running turn and every follow-up queued behind it (background tasks keep going) |
+| `GET` | `/v1/sessions/:id/trace` | `?expectedOwner=&messageId=&after=&limit=&view=` | `{ version, events, nextAfter, unreadable }`, or `{ version, summary, … }` with `view=summary`: the turn's lifecycle events, never content ([Lifecycle trace](./TRACE.md)). `404 trace_not_enabled` unless `HEADLESS_TRACE=on`; a session with an owner needs that owner in `expectedOwner`, else `404 unknown_session` |
 | `GET` | `/v1/sessions/:id/files` | | `{ files: [{ path, size, updatedAt }] }` |
 | `GET` | `/v1/sessions/:id/files/content` | `?path=` | file text |
 | `DELETE` | `/v1/sessions/:id` | | `204`: its rows go (scrubbed first), then its sealed segments, large bodies and saved files' bytes, and its computer (see [Deleting a conversation](#deleting-a-conversation)). `409 session_busy` while a turn is queued or running |
 | `DELETE` | `/v1/sessions/:id/computer` | | `204`: only its computer goes; the conversation, its files and its memory stay, and its next use makes a new computer. `409 session_busy` while a turn is queued or running, `404 unknown_session` |
 | `GET` | `/v1/sessions/:id/export` | | Every row of the conversation, sealed turns and large outputs inline (lossless; never segment files or step checkpoints), to [move it to Node](#move-conversations-to-node). A conversation on its owner's memory (`memoryScope: "owner"`) also carries that memory (`owner_memory`). `409 session_busy` while a turn is queued or running |
-| `POST` | `/v1/sessions/:id/import` | an export | Node only (celld answers `405`). `201 { id, rows }`, or `409 session_exists`. `owner_memory` is merged into the owner's memory (a file is written unless the owner already has a version at least as new; nothing is deleted); `400` (nothing written) for another conversation's, a cut-off or a newer runner's export |
+| `POST` | `/v1/sessions/:id/import` | an export | Node only (workerd answers `405`). `201 { id, rows }`, or `409 session_exists`. `owner_memory` is merged into the owner's memory (a file is written unless the owner already has a version at least as new; nothing is deleted); `400` (nothing written) for another conversation's, a cut-off or a newer runner's export |
 | `GET` | `/v1/files/status` | | `{ enabled, kind, maxFileBytes, maxSessionBytes }` |
 | `POST` | `/v1/sessions/:id/saved-files` | `?name=`, raw body typed by `Content-Type` | `201` saved file (`fl_…`). Send its id in a turn's `attachments`. `403 files_not_enabled` for a session without `files: true`; `413 file_too_large` or `413 files_full` past the limits |
 | `GET` | `/v1/sessions/:id/saved-files` | | `{ files }`, newest first, `source: user \| agent` |
@@ -159,14 +159,12 @@ first.
 rewrites the same cells) and deletes its rows in one transaction with the Den index's `deleted` update; then it
 deletes its segments, large bodies and saved files (anything that fails stays queued for `segment-orphans`). On Node
 the connection runs with `secure_delete = FAST` (space freed inside a page is zeroed) and the WAL is checkpointed
-(`TRUNCATE`), so the bytes leave the database file; `pnpm session delete --vacuum` also rewrites the file. On celld
-(and Cloudflare) the authorizer denies `VACUUM`, `secure_delete` and every pragma but a short list, and a cell can't
-force a fresh snapshot epoch; see [OWNER-CELLS.md](./OWNER-CELLS.md#deleting-a-conversation-on-celld) for what
-remains in the celld bucket and for how long.
+(`TRUNCATE`), so the bytes leave the database file; `pnpm session delete --vacuum` also rewrites the file. On the cell host
+historical data may remain in storage snapshots. See [backup and restore](./OWNER-CELLS.md#backups-and-restore).
 
 ### Several conversations per person
 
-A caller with more than one conversation per person (Workbot's side chats) sets `owner` (its key for the person) and `ref` (its id for the conversation) on each, and lists them with `GET /v1/sessions?owner=`. `autoTitle: true` names a conversation after its first answer, in a few words from the model (or the person's first words when the model can't), while its title is empty; such a session starts with an empty title. `memoryOf` points at another of the person's conversations: this one reads and writes that one's `memory/`, so they remember together; its other files stay its own. `memoryScope: "owner"` (which needs `owner`, and replaces `memoryOf` for new conversations) shares one `memory/` among all of the owner's conversations instead; on celld it lives in the owner's cell ([Session cells](./OWNER-CELLS.md#session-cells-each-workbot-chat-in-its-own-cell)). The first time an owner's memory is used, the memory their conversations already share with `memoryOf` becomes it.
+A caller with more than one conversation per person (Workbot's side chats) sets `owner` (its key for the person) and `ref` (its id for the conversation) on each, and lists them with `GET /v1/sessions?owner=`. `autoTitle: true` names a conversation after its first answer, in a few words from the model (or the person's first words when the model can't), while its title is empty; such a session starts with an empty title. `memoryOf` points at another of the person's conversations: this one reads and writes that one's `memory/`, so they remember together; its other files stay its own. `memoryScope: "owner"` (which needs `owner`, and replaces `memoryOf` for new conversations) shares one `memory/` among all of the owner's conversations instead; on workerd it lives in the owner's cell ([Session cells](./OWNER-CELLS.md#session-cells-each-workbot-chat-in-its-own-cell)). The first time an owner's memory is used, the memory their conversations already share with `memoryOf` becomes it.
 
 ## Self-resume
 
@@ -185,7 +183,7 @@ Den sends with a **resume grant** (`credentials.resumeGrant`, minted for every n
 - **Resume after a restart.** Turns `interrupted` with `runner_restarted`, `runner_shutdown` or `credentials_refresh`
   that have a grant are resumed the way a caller would: the same `messageId` with a fresh token. A tool call whose
   result was never recorded is still not re-run. On Node this runs right after startup and then every minute; on
-  celld each cell sets a durable alarm whenever a turn is admitted or resumed, so after a crash the cell wakes on
+  workerd each cell sets a durable alarm whenever a turn is admitted or resumed, so after a crash the cell wakes on
   another node, recovers its turns and resumes them with no request.
 - **Failures.** A busy or unreachable Den (429, 5xx, timeout) is retried per turn after 30 s, doubling up to 15
   minutes, with jitter (and never before Den's `retryAfterMs`). A grant Den refuses for good (403: expired, revoked,
@@ -231,9 +229,8 @@ interrupt, the repeat check and `credentials_refresh` work the same way.
   an MCP tool, starting as soon as the model begins writing that call. If that connection fails (three tries),
   the step's MCP calls get an error saying they were not made and the next step connects again; the turn does not
   end `mcp_unavailable`. A restart or a fresh MCP token lists the tools again.
-- **Between steps nothing runs.** On celld, steps run from the cell's durable alarm (the same alarm as self-resume,
-  set for whichever is due first), each to completion, lanes in parallel. Between two alarms the cell is idle, so a
-  runner deploy switches it to the new code there instead of cancelling a step after `CELLD_DEPLOY_MAX_AGE_S`. On
+- **Between steps nothing runs.** On workerd, steps run from the cell's durable alarm (the same alarm as self-resume,
+  set for whichever is due first), each to completion, lanes in parallel. An idle cell can wake on a new deployment. On
   Node, each step runs as soon as it is due, in the process; a restart or `SIGTERM` leaves step-mode turns as they
   are stored, and the next process continues them.
 - **No repeated writes.** Once the model has answered with tool calls, the answer is kept before any call runs, and
@@ -261,6 +258,50 @@ interrupt, the repeat check and `credentials_refresh` work the same way.
 Saved steps are generally available; there is no organization rollout switch. Deploy a runner that accepts
 `execution` and resume grants before GA Den. Existing turns keep their stored execution mode.
 
+## Durable engine (optional)
+
+The runner has a second engine next to the loop described above, built on
+[`@earendil-works/pi-durable`](https://github.com/earendil-works/pi/tree/main/packages/durable) 1.8.0, which its
+authors mark experimental. A session uses it when its creator sends `engine: "pi-durable"` with
+`profile: "agent_chat"`. Every other session uses the default engine. Cloud Den sends the preference for Personal
+Agent standing chats wherever `personalAgents` is enabled, without a separate rollout control. Self-hosted feature
+configuration is unchanged ([feature notes](../../../docs/features/runner-durable-engine/README.md)).
+
+- **Choosing it.** `engine` is a preference for a new session or one with no turns yet. A session that has turns
+  keeps the engine it was created with whatever a later `PUT` says, and a `PUT` without the field keeps the stored
+  value. Asking for the engine without the `agent_chat` profile returns `400 engine_requires_agent_chat` and does
+  not retry. If a runner predates the field, its `400 invalid_request` prompts the client to retry once without it, and so does the
+  `400 engine_unavailable` of a runner from the first release of the engine with its setting off.
+- **When it loads.** Node imports Pi and its storage adapter on first use. A cell bundles the code but does not
+  evaluate it until the cell needs it. Creating or reading a durable session alone does not load Pi. Startup
+  loads it only for recoverable interrupted or queued durable turns, or to finish a pending durable session deletion.
+- **Same API.** Turns, follow-ups, `interrupt`, abort, events, reads and delete behave as described under
+  [API](#api). The engine writes each turn and its messages into the same `turns` and `messages` tables the default
+  engine uses, so reads, `changed` events and Den's session index are the same code.
+- **What it adds.** Pi persists the transcript as it goes. A turn cut off by a restart continues from
+  it once it has credentials again: from the turn's resume grant ([Self-resume](#self-resume)), or when the caller
+  sends the same `messageId` again (`resumed`). A tool call that was running at the restart is not run again; the
+  model gets an error result for it. A long conversation is compacted (older messages are summarized) instead of
+  losing its oldest turns. In a 48-turn fixture with a 24,000-character budget, the default engine cut history four
+  times and lost the first-turn fact from its context. Pi made 14 summaries in 14 extra model calls and kept the fact
+  through the fake summarizer's checkpoint. Real summary quality, latency and spend were not measured.
+- **Compaction usage.** Summary text is not streamed or returned as the reply. Summary token usage stays in Pi's
+  `pi.usage` document and is not included in individual turn usage.
+- **Where it keeps state.** One Pi storage per session, so deleting the session deletes its transcript. On Node it
+  is `pi/<hex of the session id>.sqlite` next to `HEADLESS_DB_PATH`. In a cell it is a set of tables prefixed
+  `pi_<hex of the session id>_` in the cell's own database ([OWNER-CELLS.md](./OWNER-CELLS.md#the-durable-engine-in-a-cell)).
+  The first time a session uses the engine, the runner's database gets two small tables, `pi_projection_heads` and
+  `pi_projection_outcomes`, which record how far each transcript has been written to `turns` and `messages`.
+- **Credentials** stay in memory, as for every turn. The resume grant of such a turn is kept encrypted so a restart
+  can get fresh ones; the default engine keeps no grant for agent chats.
+- **Not covered yet.** Renewing the MCP token in the middle of a long turn (`credentials_refresh`), the repeat check
+  and its waits (`stuck_repeating`), `HEADLESS_MAX_CONCURRENT_TURNS` and `HEADLESS_TURN_TIMEOUT_MS`, asking again
+  after a cut-off reply (the first one ends the turn `output_limit`), removing one message, export and import
+  (each answers `409`), tasks, reactions, shared memory, step mode, sealing and large bodies for Pi's own tables,
+  and the lifecycle trace. The model gets only a text note for PDFs, whether attached or returned by a tool.
+  Pi reads attachments when it accepts the turn. Removing a saved file does not remove what Pi already read.
+  Attached image bytes and PDF bytes from tools stay in Pi storage until the session is deleted.
+
 ## Isolation
 
 The runner is a private service with one caller (Den), which authorizes each person before it reaches a session. Within the runner:
@@ -285,23 +326,23 @@ The runner is a private service with one caller (Den), which authorizes each per
 - **Previews:** slide decks, documents and PDFs get page images (LibreOffice, then `pdftoppm`), served at `GET /v1/sessions/:id/saved-files/:fileId/preview` and `/preview/:page`.
 - **Only for sessions with `computer: true`.** Others never see the tools, and nothing starts a VM for them.
 - **Lifecycle:** one VM per session, found by a slug derived from the session id. Paused `HEADLESS_COMPUTER_PAUSE_SECONDS` (300) after the last turn unless a `background` job runs; deleted after `HEADLESS_COMPUTER_KEEP_DAYS` (14) unused, or with the session.
-- **Listing them:** `GET /v1/computers` lists every conversation's computer at the sandbox gateway and at the direct provider, by the labels the runner puts on each one (`kind: headless-computer`, and the deployment's scope when it has one). Den's `/admin › Computer fleet` page reads it, and `GET /v1/computers/:source/:id` for one computer's own page.
+- **Listing them:** `GET /v1/computers` lists every conversation's computer at the runner's provider, by the labels the runner puts on each one (`kind: headless-computer`, and the deployment's scope when it has one). Den's `/admin › Computer fleet` page reads it, and `GET /v1/computers/:source/:id` for one computer's own page.
 - **Image:** the snapshot is built from the package's install script: `pnpm --filter @openwork-ee/headless-computer snapshot:build`.
 - Every file under `memory/` in the scratch workspace is shown to the model at the start of each turn, so long-term memory survives older turns dropping out of context
 
-## Run on celld (no disk)
+## Run on workerd (no disk)
 
-The same runner also runs on celld, one SQLite cell per Workbot person or per Slack/Automation conversation, kept
+The same runner also runs on workerd, owner and session cells, kept
 in an S3 bucket instead of a disk: [OWNER-CELLS.md](./OWNER-CELLS.md).
 
 ## Move conversations to Node
 
-Every conversation can leave celld for a Node runner with nothing lost: export it, import it with the same id, and point
-Den and Workbot at the new URL. Every celld deploy proves this with its smoke conversation before it goes out.
+Every conversation can leave workerd for a Node runner with nothing lost: export it, import it with the same id, and point
+Den and Workbot at the new URL. Every workerd deploy proves this with its smoke conversation before it goes out.
 
 - **Same token, model and MCP settings** on the Node runner.
 - **Same bucket** (`HEADLESS_FILES=s3`): kept files' bytes stay there; the export carries only their keys.
-- **Same computer settings** (`HEADLESS_COMPUTER`, its key, snapshot, `HEADLESS_COMPUTER_SCOPE`, and any `SANDBOX_GATEWAY_*`): a conversation's computer
+- **Same computer settings** (`HEADLESS_COMPUTER`, its key, snapshot, and `HEADLESS_COMPUTER_SCOPE`): a conversation's computer
   is found by a hash of its id, so it keeps its `/workspace`.
 
 Pause Slack, Automations and Workbot first (export refuses a conversation while a turn runs). Den knows every
@@ -312,7 +353,7 @@ curl -sf -H "authorization: Bearer $FROM" ${OWNER:+-H "x-openwork-headless-owner
   curl -sf -X POST -H "authorization: Bearer $TO" --data-binary @- "$TO_URL/v1/sessions/$ID/import"
 ```
 
-Nothing on celld changes, so pointing the URLs back is the rollback.
+Reconcile all writes made after the export before changing endpoints again.
 
 ## Configuration
 
@@ -350,11 +391,7 @@ Nothing on celld changes, so pointing the URLs back is the rollback.
 | `HEADLESS_COMPUTER` | `off` | `freestyle` or `daytona` makes a computer available to sessions created with `computer: true` |
 | `FREESTYLE_API_KEY` | | For `freestyle`. Use a Freestyle account for this runner alone; the key never enters a VM |
 | `HEADLESS_COMPUTER_SNAPSHOT` | built from the package | Snapshot id or slug new computers boot from |
-| `SANDBOX_GATEWAY` | `off` | `differently` adds a [sandbox gateway](#sandbox-gateway) for sessions created with `sandboxGateway: true`; every other session keeps `HEADLESS_COMPUTER` |
-| `SANDBOX_GATEWAY_URL`, `SANDBOX_GATEWAY_API_KEY` | | For the gateway: its HTTPS API and a project-scoped key. The gateway holds the provider credentials |
-| `SANDBOX_GATEWAY_TEMPLATE` | | For the gateway: its template for the computer image, which it maps to each provider's own image |
 | `HEADLESS_COMPUTER_PAUSE_SECONDS` | `300` | Pause a computer this long after its last turn, unless a `background` job runs |
-| `SANDBOX_GATEWAY_PAUSE_SECONDS` | `HEADLESS_COMPUTER_PAUSE_SECONDS` | The same for gateway computers. Worth raising on private pools: a Fast Sandbox pause writes a full checkpoint for minutes, and the gateway reclaims idle computers itself when its pool fills |
 | `HEADLESS_COMPUTER_KEEP_DAYS` | `14` | Freestyle deletes a computer unused this long |
 | `HEADLESS_SENTRY_DSN` | unset | Optional Sentry error reports (both hosts, posted over `fetch`): failed turns by error code, startup recovery errors and 500s. Codes, ids and counts only, never content or credentials. Unset sends nothing |
 | `HEADLESS_SENTRY_ENVIRONMENT`, `HEADLESS_SENTRY_RELEASE` | unset, `headless-runner@<HEADLESS_RUNNER_VERSION>` | Tags on those reports |
@@ -379,11 +416,11 @@ HEADLESS_API_TOKEN=… HEADLESS_MODEL_PROTOCOL=anthropic HEADLESS_MODEL_BASE_URL
 
 This is the single-node deployment: one `node dist/server.js` process with its SQLite file on a persistent disk. It
 is what Docker (`packaging/docker/Dockerfile.headless-runner`) and the AWS Terraform module run. OpenWork's own
-production runner runs on celld instead (see [Run on celld](#run-on-celld-no-disk)). **A celld deployment must set
+production runner runs on workerd instead (see [Run on workerd](#run-on-workerd-no-disk)). **A workerd deployment must set
 `HEADLESS_FILES=s3` or `off`**: it refuses `disk` (`cells_require_s3_files`); see
 [OWNER-CELLS.md](./OWNER-CELLS.md).
 
-On Render, create a **private service** so it has no public URL; only den-api and Workbot reach it. Use stable Node.js 24.x, version 24.22.1 or newer within that major.
+On Render, create a **private service** so it has no public URL; only den-api and Workbot reach it. Use stable Node.js 24.x, version 24.24.0 or newer within that major.
 
 | Setting | Value |
 |---|---|
@@ -392,7 +429,7 @@ On Render, create a **private service** so it has no public URL; only den-api an
 | Disk | Mount at `/var/data`, then set `HEADLESS_DB_PATH=/var/data/headless.sqlite` |
 | Instances | 1. A service with a disk runs as a single instance, and a deploy restarts in-flight turns, which Den resumes |
 | Env | `HEADLESS_API_TOKEN`, `HEADLESS_MODEL_PROTOCOL`, `HEADLESS_MODEL_BASE_URL`, `HEADLESS_MODEL`, `HEADLESS_MODEL_API_KEY`, `HEADLESS_MCP_URL` |
-| Files (optional) | `HEADLESS_FILES=s3` with celld's bucket settings, so conversations moved from celld keep their files. Keep the disk for SQLite only |
+| Files (optional) | `HEADLESS_FILES=s3` with workerd's bucket settings, so conversations moved from workerd keep their files. Keep the disk for SQLite only |
 
 On den-api, set `DEN_HEADLESS_RUNNER_URL` to the private service address (for example `http://headless-runner:8795`) and `DEN_HEADLESS_RUNNER_TOKEN` to the same value as `HEADLESS_API_TOKEN`. With the runner set, scheduled cloud agent Automations run on it for organizations whose plan includes it (every organization when plan gating is off); there is no flag for it. For Slack, turn on **Slack Assistant** per organization in `/admin` and set up the Slack connector.
 
@@ -435,110 +472,17 @@ from `HEADLESS_COMPUTER_KEEP_DAYS` so paused disks can expire too. Desktop mode
 rejects container snapshots. See [Workbot's Computer tab](../../../docs/computer-use/workbot.md)
 for image preparation, shared applications and the live microVM lifecycle check.
 
-### Sandbox gateway
-
-A sandbox gateway sits in front of several providers and is configured apart
-from `HEADLESS_COMPUTER`. Today that is
-[Differently](https://github.com/different-ai/differently), a self-hostable
-control plane in front of OpenSandbox, Daytona and Freestyle. Set
-`SANDBOX_GATEWAY=differently`, `SANDBOX_GATEWAY_URL`, `SANDBOX_GATEWAY_API_KEY`
-(a project-scoped key) and `SANDBOX_GATEWAY_TEMPLATE`. The gateway holds the
-provider keys and decides by its own policies which provider runs each computer.
-
-Only sessions created or updated with `sandboxGateway: true` use it. Workbot
-sends that for organizations with the `sandboxGateway` feature flag on, so one
-organization can try the gateway while the rest stay on the runner's own
-provider. Sessions without the setting never touch the gateway, even when the
-runner's own provider is down.
-
-A session's computer is placed when one is first needed, and the runner records
-which side made it (the `computer_sides` table):
-
-- **Gateway healthy:** the computer is started through the gateway and stays
-  there. Health is infrastructure only: Differently answers
-  `GET /v1/capabilities` and an enabled pool is healthy. The answer is kept for
-  30 seconds, and each change is logged once.
-- **Gateway unhealthy, or it can't start the computer** (unreachable, a timeout,
-  a 5xx, or a sandbox that failed to start): the computer is made on
-  `HEADLESS_COMPUTER` instead. A failed start marks the gateway unhealthy, so
-  later sessions skip it until the next check.
-- **The gateway refuses** (a quota, no eligible pool, a permission or an
-  unsupported request): the call fails. That is the gateway's policy, and the
-  runner never routes around it.
-- **A computer stays where it was made.** One on the gateway errors while the
-  gateway is down. One made on the runner's own provider is kept until it is
-  gone; the session's next computer goes through the gateway again.
-- **The flag is on but the runner has no gateway:** the session keeps
-  `HEADLESS_COMPUTER`, and the runner logs it once per session.
-- **The flag is switched:** the session's next computer comes from the other
-  side. The one it had pauses and expires where it was, and deleting the session
-  removes both.
-
-Gateway computers share the runner's scope, pause, keep-days, persistence and
-desktop settings, and ask for Daytona's size (2 CPUs, 4 GiB, 8 GiB disk). They
-are paused when idle only where every pool the gateway lets the runner's key
-use can pause or stop (pools that can only stop are stopped, keeping the disk),
-which the adapter reads from Differently as it creates them. Elsewhere (for
-example OpenSandbox on Kubernetes without a snapshot registry) an idle computer
-runs until Differently's TTL removes it. With only a gateway configured,
-sessions without the setting get no computer. The desktop viewer needs a gateway pool that publishes port
-URLs: Freestyle, Daytona, or OpenSandbox behind its ingress gateway, Fast
-Sandbox microVMs included. Differently's
-[OpenWork guide](https://github.com/different-ai/differently/blob/pre-release/docs/guides/openwork.md)
-covers the server side.
-
-#### Fast Sandbox microVMs
-
-OpenSandbox's Fast Sandbox runs each computer as a Firecracker microVM restored
-from a template's memory snapshot. The template is built from
-`Dockerfile.desktop-fast-sandbox`, a layer on the desktop image:
-
-```sh
-docker build -f ee/packages/headless-computer/Dockerfile.desktop -t <registry>/workbot-desktop:<tag> .
-docker build -f ee/packages/headless-computer/Dockerfile.desktop-fast-sandbox \
-  --build-arg DESKTOP_IMAGE=<registry>/workbot-desktop:<tag> -t <registry>/workbot-desktop-fast-sandbox:<tag> ee/packages/headless-computer
-```
-
-Create the template (OpenSandbox `POST /v1/templates`) with 2 CPUs, `4Gi` memory
-and `8Gi` disk, `entrypoint: ["/usr/local/sbin/fast-sandbox-guest-init", "tail",
-"-f", "/dev/null"]`, and a readiness probe that waits for the desktop:
-`cmd://printf '{}' | /usr/local/sbin/openwork-desktop-bridge call /health`. The
-entrypoint starts the desktop as the runner does, so the snapshot captures it
-running, as the Freestyle snapshot does; it also fixes `/run`'s mode and keeps
-the clock with chrony. Point the Differently template's image for that pool at the
-template's id.
-
-The guest kernel must have nftables' `inet` family, `reject` and the owner match
-built in, or the desktop's egress guard cannot load and the desktop refuses to
-start; OpenSandbox 1.2.0's stock kernel has none of them (Differently's
-OpenSandbox pools guide lists the options). Measured on Azure
-(`Standard_D16s_v6`, nested KVM): a computer is running in about 2 s once the
-template is on the node; pause, which writes a full checkpoint of disk and
-memory, takes about three minutes and resume about a second, with processes and
-open windows kept.
-
-Keep the template on the runner's desktop image. When
-`dist/desktop-image.version` changes, rebuild it and update both of the
-Differently template's entries: this pool's template id and the Freestyle
-snapshot the runner deploy built. Until then the template's computers stay on
-the older image, and the deploy warns, in its log and in Slack. A node's template
-cache holds one desktop-sized template by default, and Fast Sandbox doesn't fetch
-an evicted one again (Differently's Azure guide): boot a computer from the new
-template to put it on the node, switch Differently to it right away, then delete
-the old one.
-
-A new guest on the same image needs no rebuild. The runner installs its guest
-into the computers it starts, which adds about 4 s to a new computer's first
-open, and into an idle computer just before pausing it, so one used since the
-deploy opens without that wait. A computer paused before the deploy gets the
-guest on its next open. Guests change most days, and a template takes about
-five minutes to build and a Differently configuration change to adopt, so the
-template follows the image and not the guest.
-
 Opt-in verification, creating and cleaning one real computer:
 
 ```sh
 HEADLESS_COMPUTER=daytona DAYTONA_API_KEY=… HEADLESS_COMPUTER_SNAPSHOT=… pnpm --filter @openwork-ee/headless-computer proof:live
 HEADLESS_COMPUTER=freestyle FREESTYLE_API_KEY=… pnpm --filter @openwork-ee/headless-computer proof:live
-SANDBOX_GATEWAY=differently SANDBOX_GATEWAY_URL=… SANDBOX_GATEWAY_API_KEY=… SANDBOX_GATEWAY_TEMPLATE=… pnpm --filter @openwork-ee/headless-computer proof:live
 ```
+
+## Self-hosted workerd
+
+See [stage, migrate and activate a private fleet](../../../packages/docs/self-host/runner-workerd.mdx). Node remains the default.
+
+Run `pnpm test:self-host` in this package. Set `WORKERD_BIN` and `RUSTFS_BIN`
+to executable paths to include the two-node conversion and restart. The offline
+tests run without external executables. The staged image serves only the offline transfer contract. Use isolated test storage.

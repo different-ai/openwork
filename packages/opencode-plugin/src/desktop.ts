@@ -4,7 +4,7 @@ import { DenAuthError, isAllowedApiBaseUrl, isRecord, normalizeBaseUrl, type Den
 import { joinDesktopSessionPoll } from "./desktop-session-poll.ts"
 import { subscribeSharedInventory } from "./inventory-events.ts"
 import { inventoryRetry } from "./inventory-retry.ts"
-import type { Json, PluginDefinition } from "./opencode.ts"
+import type { PluginDefinition } from "./opencode.ts"
 import { parseInventory, readOptions, snapshotFrom, type Inventory } from "./plugin.ts"
 import { fetchSharedGatewayInventory, inventoryRequestTicket } from "./inventory-fetch.ts"
 import type { ProviderRecord } from "./providers.ts"
@@ -30,9 +30,6 @@ export interface DesktopSession {
   readonly inferenceKey: string
 }
 
-// The shared inventory helpers accept a token-shaped identity key. In desktop
-// mode this is ONLY an opaque hash, never a Den bearer, and the transport below
-// replaces those helper headers with an identity-bound local inventory request.
 function inventorySession(value: DesktopSession): DenSession {
   return { apiBaseUrl: value.apiBaseUrl, token: value.identity, orgId: value.orgId }
 }
@@ -91,7 +88,7 @@ export async function checkDesktopSession(fetcher: Fetch, endpoint: string, capa
 }
 
 /** Provider-only host path: never registers login methods, revokes Den sessions, or touches MCP. */
-export function createDesktopProviderPlugin(deps: { fetch?: Fetch; now?: () => number; capability?: () => string | undefined; sessionIntervalMs?: number; retryMs?: number } = {}): PluginDefinition {
+export function createDesktopProviderPlugin(deps: { fetch?: Fetch; now?: () => number; capability?: () => string | undefined; sessionIntervalMs?: number; sessionTimeoutMs?: number; retryMs?: number } = {}): PluginDefinition {
   const fetcher = deps.fetch ?? fetch
   const now = deps.now ?? Date.now
   return {
@@ -122,7 +119,7 @@ export function createDesktopProviderPlugin(deps: { fetch?: Fetch; now?: () => n
       }
       const lifetime = new AbortController()
       let session: DesktopSession | null = null
-      let key = ""
+      let key: string | null = null
       let epoch = 0
       let stream: AbortController | null = null
       let refreshController = new AbortController()
@@ -131,24 +128,45 @@ export function createDesktopProviderPlugin(deps: { fetch?: Fetch; now?: () => n
       let running: Promise<void> | null = null
       let queued = false
       let inventory: Inventory | null = null
+      let cacheWrites = Promise.resolve()
+      const persistInventory = (next: Inventory, generation: number): Promise<void> => {
+        const write = cacheWrites.then(async () => {
+          if (lifetime.signal.aborted || generation !== epoch) return
+          let written = next
+          await ctx.storage.set(CACHE_KEY, JSON.parse(JSON.stringify(written))).catch(() => {})
+          while (lifetime.signal.aborted || generation !== epoch) {
+            const cached = parseInventory(await ctx.storage.get(CACHE_KEY).catch(() => undefined))
+            if (digest(cached) !== digest(written)) return
+            const replacement = !lifetime.signal.aborted && session && inventory?.connectionKey === key ? inventory : null
+            if (!replacement) {
+              await ctx.storage.remove(CACHE_KEY).catch(() => {})
+              return
+            }
+            written = replacement
+            generation = epoch
+            await ctx.storage.set(CACHE_KEY, JSON.parse(JSON.stringify(written))).catch(() => {})
+          }
+        })
+        cacheWrites = write.catch(() => {})
+        return cacheWrites
+      }
       const retry = inventoryRetry(() => { void refresh() }, deps.retryMs)
 
-      await ctx.provider.transform(editor => {
-        for (const provider of providers) editor.add(provider)
-      })
+      let registered = false
+      let sessionRevision = 0
+      let received = ""
       const publish = async (next: readonly ProviderRecord[]) => {
         providers = next
         const fingerprint = digest(next)
         if (fingerprint === applied) return
+        if (!registered) { applied = fingerprint; return }
         await ctx.provider.reload()
-        if (providers === next) applied = fingerprint // Failed/stale reloads remain retryable.
+        if (providers === next) applied = fingerprint
       }
       const safeHeaders = (headers: Record<string, string> | undefined) => headers ? Object.fromEntries(Object.entries(headers)
         .filter(([name]) => !["authorization", "x-api-key", "api-key", "x-goog-api-key", "cookie", "host"].includes(name.toLowerCase()))) : undefined
       const records = (value: Inventory | null): readonly ProviderRecord[] => {
         if (!session || value?.gateway?.apiKey !== "ow_local_catalog") return []
-        // Cached catalog definitions stay portable/public. Only publication binds
-        // them to this engine's current loopback origin and identity-scoped key.
         const source = session
         return snapshotFrom(value, options, { type: "env", name: "openwork-desktop" }).providers.map(provider => {
           const baseURL = `${source.inferenceOrigin}/api/v1/providers/${provider.info.id}`
@@ -165,7 +183,6 @@ export function createDesktopProviderPlugin(deps: { fetch?: Fetch; now?: () => n
         refreshController = new AbortController()
         inventory = null
         queued = false
-        // Keep the session/stream: membership can return without a new token.
         void ctx.storage.remove(CACHE_KEY).catch(() => {})
         void publish([]).catch(() => {})
       }
@@ -175,8 +192,6 @@ export function createDesktopProviderPlugin(deps: { fetch?: Fetch; now?: () => n
         refreshController.abort()
         stream?.abort()
         stream = null
-        // Keep the rejected identity key so local session checks cannot reopen
-        // it. Only a changed handoff (or engine restart) can authorize it again.
         session = null
         inventory = null
         queued = false
@@ -184,7 +199,7 @@ export function createDesktopProviderPlugin(deps: { fetch?: Fetch; now?: () => n
         void publish([]).catch(() => {})
       }
       const refresh = (): Promise<void> => {
-        if (lifetime.signal.aborted || !session) return Promise.resolve()
+        if (lifetime.signal.aborted || !session || !key) return Promise.resolve()
         if (running) { queued = true; return running }
         retry.cancel()
         const source = session
@@ -194,15 +209,11 @@ export function createDesktopProviderPlugin(deps: { fetch?: Fetch; now?: () => n
         const ticket = inventoryRequestTicket()
         running = (async () => {
           try {
-            // Deliberately no 30s freshness shortcut: every event/reconnect is authoritative.
             const gateway = await fetchSharedGatewayInventory({ fetch: inventoryFetch(source), session: inventorySession(source), scope: "desktop", ticket, signal: refreshController.signal })
             if (!current()) return
             const next: Inventory = { version: 1, connectionKey: accountKey, apiBaseUrl: source.apiBaseUrl, fetchedAt: now(), gateway, mcp: null }
             inventory = next
-            // Public definitions + a dummy credential only. Never persist raw
-            // reusable credentials or engine-specific origin/ephemeral keys.
-            const json: Json = JSON.parse(JSON.stringify(next))
-            await ctx.storage.set(CACHE_KEY, json).catch(() => {})
+            await persistInventory(next, generation)
             if (!current()) return
             await publish(records(next))
             if (current()) retry.reset()
@@ -222,48 +233,16 @@ export function createDesktopProviderPlugin(deps: { fetch?: Fetch; now?: () => n
         })
         return running
       }
-      // A slow or failed local check is not a sign-out. On unknown, keep the
-      // session, providers, cache and stream; the next tick asks again.
-      // Inference stays safe: the local bridge re-checks identity per request.
-      const applySession = async (check: SessionCheck) => {
-        if (lifetime.signal.aborted || check.kind === "unknown") return
-        const next = check.kind === "session" ? check.value : null
-        const nextKey = next ? digest({ apiBaseUrl: next.apiBaseUrl, identity: next.identity, orgId: next.orgId }) : ""
-        if (nextKey === key) {
-          if (session) session = next
-          // A failed reload is independent of the network subscription and remains retryable.
-          await publish(records(inventory)).catch(() => {})
-          return
-        }
-        epoch++
-        retry.reset()
-        refreshController.abort()
-        refreshController = new AbortController()
-        stream?.abort()
-        stream = null
-        session = next
-        key = nextKey
-        inventory = null
-        // Drop stale providers before reading cache or issuing any new-account request.
-        await publish([]).catch(() => {})
-        if (!next) {
-          await ctx.storage.remove(CACHE_KEY).catch(() => {})
-          return
-        }
-        const cached = parseInventory(await ctx.storage.get(CACHE_KEY).catch(() => undefined))
-        if (cached?.connectionKey === key && cached.gateway?.apiKey === "ow_local_catalog" && !lifetime.signal.aborted) {
-          inventory = cached
-          await publish(records(cached)).catch(() => {})
-        }
-        if (lifetime.signal.aborted) return
+      const startSession = () => {
+        if (!registered || lifetime.signal.aborted || !session || stream) return
+        const source = session
         const controller = new AbortController()
         stream = controller
-        // Re-resolve the handoff on reconnect, rather than retaining an expired token.
         void subscribeSharedInventory({
-          identity: inventorySession(next),
+          identity: inventorySession(source),
           unauthorized,
           revoked,
-          fetch: inventoryFetch(next),
+          fetch: inventoryFetch(source),
           signal: AbortSignal.any([lifetime.signal, controller.signal]),
           session: async () => {
             await pollSession()
@@ -273,11 +252,48 @@ export function createDesktopProviderPlugin(deps: { fetch?: Fetch; now?: () => n
         })
         void refresh()
       }
-      // Checks are applied one at a time, in order; a burst collapses to the latest.
+      const applySession = async (check: SessionCheck) => {
+        if (lifetime.signal.aborted || check.kind === "unknown") return
+        const next = check.kind === "session" ? check.value : null
+        const nextKey = next ? digest({ apiBaseUrl: next.apiBaseUrl, identity: next.identity, orgId: next.orgId }) : ""
+        if (nextKey === key) {
+          if (session) session = next
+          await publish(records(inventory)).catch(() => {})
+          if (session && !pending) startSession()
+          return
+        }
+        const revision = sessionRevision
+        const generation = ++epoch
+        const current = () => !lifetime.signal.aborted && generation === epoch && revision === sessionRevision
+        retry.reset()
+        refreshController.abort()
+        refreshController = new AbortController()
+        stream?.abort()
+        stream = null
+        key = null
+        session = null
+        inventory = null
+        providers = []
+        if (!next) {
+          key = nextKey
+          await publish([]).catch(() => {})
+          await ctx.storage.remove(CACHE_KEY).catch(() => {})
+          return
+        }
+        const cached = parseInventory(await ctx.storage.get(CACHE_KEY).catch(() => undefined))
+        if (!current()) return
+        session = next
+        key = nextKey
+        inventory = cached?.connectionKey === nextKey && cached.gateway?.apiKey === "ow_local_catalog" ? cached : null
+        await publish(records(inventory)).catch(() => {})
+        if (current()) startSession()
+      }
       let pending: SessionCheck | null = null
       let applying: Promise<void> | null = null
       const receive = (check: SessionCheck) => {
-        if (lifetime.signal.aborted) return
+        if (lifetime.signal.aborted || check.kind === "unknown") return
+        const fingerprint = digest(check)
+        if (fingerprint !== received) { received = fingerprint; sessionRevision++ }
         pending = check
         applying ??= (async () => {
           while (pending && !lifetime.signal.aborted) {
@@ -290,10 +306,24 @@ export function createDesktopProviderPlugin(deps: { fetch?: Fetch; now?: () => n
           if (pending) receive(pending)
         })
       }
-      // This local-only check detects sign-out/account/org/token changes without
-      // polling Den inventory. One poll per process serves every Location.
       const checkNow = joinDesktopSessionPoll(endpoint, capability, {
-        check: signal => checkDesktopSession(fetcher, endpoint, capability, signal),
+        check: async signal => {
+          const controller = new AbortController()
+          const combined = AbortSignal.any([signal, controller.signal])
+          let timer: ReturnType<typeof setTimeout> | undefined
+          try {
+            return await Promise.race([
+              checkDesktopSession(fetcher, endpoint, capability, combined),
+              new Promise<SessionCheck>(resolve => {
+                combined.addEventListener("abort", () => resolve(UNKNOWN), { once: true })
+                timer = setTimeout(() => controller.abort(), deps.sessionTimeoutMs ?? 1500)
+              }),
+            ])
+          } finally {
+            clearTimeout(timer)
+            controller.abort()
+          }
+        },
         receive,
         intervalMs: deps.sessionIntervalMs ?? 1000,
         signal: lifetime.signal,
@@ -302,13 +332,36 @@ export function createDesktopProviderPlugin(deps: { fetch?: Fetch; now?: () => n
         await checkNow()
         await applying
       }
-      void pollSession()
-      return () => {
+      const cleanup = () => {
         epoch++
         retry.reset()
         lifetime.abort()
         refreshController.abort()
         stream?.abort()
+      }
+      let startupTimer: ReturnType<typeof setTimeout> | undefined
+      try {
+        await Promise.race([
+          pollSession(),
+          new Promise<void>(resolve => { startupTimer = setTimeout(resolve, deps.sessionTimeoutMs ?? 1500) }),
+        ])
+        clearTimeout(startupTimer)
+        if (lifetime.signal.aborted) return cleanup
+        const initialProviders = providers
+        await ctx.provider.transform(editor => {
+          for (const provider of providers) editor.add(provider)
+        })
+        if (lifetime.signal.aborted) return cleanup
+        registered = true
+        applied = digest(initialProviders)
+        await publish(providers)
+        startSession()
+        return cleanup
+      } catch (error) {
+        cleanup()
+        throw error
+      } finally {
+        clearTimeout(startupTimer)
       }
     },
   }

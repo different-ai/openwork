@@ -43,7 +43,7 @@ function countLabel(count: number): string {
   return count === 1 ? "1 origin" : `${count} origins`;
 }
 
-export function OrgWebOriginsSection({ orgId, canManage }: { orgId: string; canManage: boolean }) {
+export function OrgWebOriginsSection({ orgId, canManage, focused = false }: { orgId: string; canManage: boolean; focused?: boolean }) {
   const inputId = useId();
   const errorId = useId();
   const query = useOrgWebOrigins(orgId);
@@ -128,7 +128,7 @@ export function OrgWebOriginsSection({ orgId, canManage }: { orgId: string; canM
               aria-hidden="true"
               className="shrink-0 text-gray-400 transition-transform duration-150 ease-out group-open:rotate-90 motion-reduce:transition-none"
             />
-            <span className="text-[13px] font-medium text-[var(--dls-text-primary)]">Approved web origins</span>
+            <span className="text-[13px] font-medium text-[var(--dls-text-primary)]">{focused ? "Websites allowed to use OpenWork sign-in" : "Approved web origins"}</span>
           </span>
           <span className="shrink-0 text-[13px] text-gray-500" data-testid="web-origins-summary-state">
             {query.isPending ? <span className="sr-only">Loading</span> : null}
@@ -230,7 +230,7 @@ export function OrgWebOriginsSection({ orgId, canManage }: { orgId: string; canM
                 <p className="text-gray-500">
                   {atLimit
                     ? `Remove an origin to approve another. Up to ${limit}.`
-                    : "Members who sign in on an approved origin share their OpenWork session with that site."}
+                    : "Members confirm before signing in on an approved origin. That site can then act for them in this organization only."}
                 </p>
               ) : (
                 <p className="flex items-center gap-2 text-gray-500">

@@ -1,4 +1,7 @@
 {{- include "openwork-ee.gateway.validate" . }}
+{{- if hasKey .Values "installationProfile" }}
+{{- $_ := include "openwork-ee.installationReport" . }}
+{{- end }}
 {{- $gateway := include "openwork-ee.gateway" . | fromYaml }}
 apiVersion: v1
 kind: ConfigMap
@@ -16,6 +19,9 @@ data:
   # prefer rediss:// whenever the provider supports TLS.
   DATABASE_REDIS_ALLOW_INSECURE_INTERNAL: {{ ternary "1" "0" .Values.redis.allowInsecureInternal | quote }}
   DB_MODE: {{ .Values.config.databaseMode | quote }}
+  {{- with (include "openwork-ee.databasePoolConfigData" . | trim) }}
+  {{- . | nindent 2 }}
+  {{- end }}
   # Feature registry: packages/features/src/flags. Keys come from
   # config.features; never add per-feature lines here.
   DEN_DEPLOYMENT: {{ .Values.config.deployment | default "self_hosted" | quote }}
@@ -36,6 +42,10 @@ data:
   DEN_PASSWORD_BREACH_SCREENING_ENABLED: {{ .Values.config.auth.passwordBreachScreeningEnabled | quote }}
   {{- with .Values.config.auth.apiKeyRateLimitMax }}
   DEN_API_KEY_RATE_LIMIT_MAX: {{ toString . | quote }}
+  {{- end }}
+  {{- $scimRateLimitMax := .Values.config.auth.scimRateLimitMax }}
+  {{- if and (not (kindIs "invalid" $scimRateLimitMax)) (ne (toString $scimRateLimitMax) "") }}
+  DEN_SCIM_RATE_LIMIT_MAX: {{ toString $scimRateLimitMax | quote }}
   {{- end }}
   {{- with (.Values.config.email).supportAddress }}
   EMAIL_SUPPORT_ADDRESS: {{ . | quote }}

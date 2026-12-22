@@ -1,6 +1,7 @@
 /** @jsxImportSource react */
 import { useEffect, useMemo, useState } from "react";
 import { ClockIcon, TypeIcon } from "lucide-react";
+import { Button } from "@/components/ui/button";
 
 import {
   Command,
@@ -43,16 +44,12 @@ type ResultGroup = {
 export type SessionSearchDialogProps = {
   open: boolean;
   onClose: () => void;
-  /** Every session across workspaces. */
   sessions: SearchableSession[];
   onOpenSession: (workspaceId: string, sessionId: string) => void;
+  onLoadMore?: () => void;
+  loading?: boolean;
 };
 
-/**
- * Session search across every workspace by title (Cmd/Ctrl+Shift+F), newest
- * message first. With an empty query it lists recent sessions. Sub-agent
- * sessions are left out upstream; they open from their parent's task card.
- */
 export function SessionSearchDialog(props: SessionSearchDialogProps) {
   const [query, setQuery] = useState("");
   const sessions = useMemo(() => dedupeSearchableSessions(props.sessions), [props.sessions]);
@@ -112,7 +109,7 @@ export function SessionSearchDialog(props: SessionSearchDialogProps) {
             <CommandInput className="w-full" placeholder="Search session titles…" />
           </CommandHeader>
           <CommandPanel>
-            <CommandEmpty>{emptyText}</CommandEmpty>
+            <CommandEmpty>{props.loading ? "Loading sessions…" : props.onLoadMore ? "No matches in loaded sessions." : emptyText}</CommandEmpty>
             <CommandList>
               {(group: ResultGroup) => (
                 <CommandGroup key={group.value} items={group.items}>
@@ -143,9 +140,9 @@ export function SessionSearchDialog(props: SessionSearchDialogProps) {
                             {item.session.workspaceTitle}
                           </div>
                         </div>
-                        <CommandShortcut className="ps-3">
+                        {item.session.updatedAt > 0 ? <CommandShortcut className="ps-3">
                           {formatRelativeTime(item.session.updatedAt)}
-                        </CommandShortcut>
+                        </CommandShortcut> : null}
                       </CommandItem>
                     )}
                   </CommandCollection>
@@ -154,7 +151,7 @@ export function SessionSearchDialog(props: SessionSearchDialogProps) {
             </CommandList>
           </CommandPanel>
           <CommandFooter>
-            <span>{statusText}</span>
+            {props.onLoadMore ? <Button type="button" size="xs" variant="ghost" disabled={props.loading} onClick={props.onLoadMore}>Search older chats</Button> : <span>{statusText}</span>}
             <span>↑↓ to navigate · ↵ to open</span>
           </CommandFooter>
         </Command>

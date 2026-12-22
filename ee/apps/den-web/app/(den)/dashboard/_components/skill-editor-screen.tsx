@@ -9,8 +9,10 @@ import { DenInput } from "../../_components/ui/input";
 import { DenTextarea } from "../../_components/ui/textarea";
 import { getPluginRoute, getPluginSkillRoute } from "../../_lib/den-org";
 import { useOrgDashboard } from "../_providers/org-dashboard-provider";
-import { PluginsSetupIntro } from "./plugins-intro-facts";
 import { useCreateSkill, useSkill, useUpdateSkill } from "./skill-data";
+import { SyncedSkillNotice } from "./synced-skill-notice";
+import { ItemHeader, ItemPage } from "./item-header";
+import { skillTitle } from "./skill-preview-model";
 
 const SKILL_NAME_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
@@ -63,7 +65,6 @@ export function SkillEditorScreen({ pluginId, skillId }: { pluginId: string; ski
         : await createSkill.mutateAsync(draft);
       router.push(getPluginSkillRoute(orgSlug, pluginId, saved.id));
     } catch {
-      // React Query exposes the request error in the form below.
     } finally {
       submittingRef.current = false;
     }
@@ -81,11 +82,24 @@ export function SkillEditorScreen({ pluginId, skillId }: { pluginId: string; ski
     );
   }
 
+  const skill = skillQuery.data;
+  if (skillId && skill?.syncedSource) {
+    return (
+      <ItemPage>
+        <ItemHeader
+          compact
+          back={{ href: getPluginSkillRoute(orgSlug, pluginId, skillId), label: "Back to skill" }}
+          title={skillTitle(skill.name)}
+        />
+        <SyncedSkillNotice source={skill.syncedSource} />
+      </ItemPage>
+    );
+  }
+
   const requestError = mutation.error instanceof Error ? mutation.error.message : null;
 
   return (
     <div className="mx-auto max-w-[820px] px-6 py-8 md:px-8">
-      <PluginsSetupIntro introKey="plugins.skill" />
       <Link
         href={isEditing && skillId ? getPluginSkillRoute(orgSlug, pluginId, skillId) : getPluginRoute(orgSlug, pluginId)}
         className="inline-flex items-center gap-1.5 text-[13px] text-gray-500 transition hover:text-gray-900"

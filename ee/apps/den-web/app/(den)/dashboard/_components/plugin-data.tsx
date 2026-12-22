@@ -1,6 +1,6 @@
 "use client";
 
-import { queryOptions, useInfiniteQuery, useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { infiniteQueryOptions, queryOptions, useInfiniteQuery, useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { mcpAppProjectionSchema } from "@openwork/types/mcp-app";
 import { parseSkillMarkdown } from "@openwork-ee/utils";
 import { getErrorMessage, getRequestError, requestJson } from "../../_lib/den-flow";
@@ -10,29 +10,7 @@ import {
   integrationQueryKeys,
 } from "./integration-data";
 import { parsePluginAccessGrants, pluginAccessQueryKeys } from "./plugin-access-data";
-
-/**
- * Plugin primitives — mirror OpenCode / Claude Code's plugin surface:
- *
- *  A plugin is a *bundle* of reusable pieces that extend an agent runtime:
- *   - skills      natural-language playbooks/instructions agents can load on demand
- *   - hooks       lifecycle callbacks (PreToolUse / PostToolUse / SessionStart, etc.)
- *   - mcps        Model Context Protocol servers that expose external tools/resources
- *   - agents      custom sub-agents with their own system prompt and tool set
- *   - commands    slash-commands that shortcut common workflows
- *
- * This file models the frontend shape only. Mock data is served through
- * React Query so we can swap the queryFn for a real API call later without
- * touching any consumers.
- *
- * Gating: the catalog is empty until the user has connected at least one
- * integration (GitHub or Bitbucket) on the Integrations page. The queryFn
- * reads the integrations cache and derives which plugins are visible from
- * the set of connected repositories. Integration mutations invalidate
- * `["plugins"]`, so connections and disconnections propagate automatically.
- */
-
-// ── Primitive types ────────────────────────────────────────────────────────
+import { isSourceManagedSkill } from "./skill-preview-model";
 
 export type PluginCategory =
   | "integrations"
@@ -46,6 +24,7 @@ export type PluginSkill = {
   name: string;
   description: string;
   body?: string;
+  synced?: boolean;
 };
 
 export type PluginHookEvent =
@@ -135,6 +114,7 @@ export type DenPlugin = {
   category: PluginCategory;
   installed: boolean;
   source: PluginSource;
+  sourceRepositoryUrl?: string | null;
   status?: "active" | "archived";
   marketplaces?: PluginMarketplaceRef[];
   skills: PluginSkill[];
@@ -148,18 +128,8 @@ export type DenPlugin = {
   createdAt: string;
   createdByOrgMembershipId: string | null;
   updatedAt: string;
-  /**
-   * Opt-in gating: which connected integration provider exposes this plugin.
-   * - "any"      → visible once ANY integration is connected (e.g. marketplace output styles)
-   * - "github"   → only visible after a GitHub account is connected
-   * - "bitbucket"→ only visible after a Bitbucket account is connected
-   */
   requiresProvider: "any" | "github" | "bitbucket";
-  /** An OpenWork extension every organization gets by default (e.g. OpenWork Browser), not one the team made. */
-  builtIn?: boolean;
 };
-
-// ── Display helpers ────────────────────────────────────────────────────────
 
 export function getPluginCategoryLabel(category: PluginCategory): string {
   switch (category) {
@@ -235,11 +205,6 @@ export function getPluginPartsSummary(plugin: DenPlugin): string {
   }
   return parts.length > 0 ? parts.join(" · ") : "Empty bundle";
 }
-
-// ── Mock data ──────────────────────────────────────────────────────────────
-//
-// These are shaped to mirror real marketplaces (Anthropic's official catalog,
-// internal team bundles, etc.) so the UI exercises realistic content.
 
 const MOCK_PLUGINS: DenPlugin[] = [
   {
@@ -523,11 +488,6 @@ function filterByConnectedProviders(
   });
 }
 
-// ── Query hooks ────────────────────────────────────────────────────────────
-//
-// Keep the surface identical to what a real API-backed version would return,
-// so swapping `queryFn` for `requestJson(...)` later is a one-line change.
-
 export const pluginQueryKeys = {
   all: ["plugins"] as const,
   list: () => [...pluginQueryKeys.all, "list"] as const,
@@ -557,10 +517,6 @@ function pluginMcpTransport(config: Record<string, unknown>): PluginMcpTransport
   return asString(config.url) ? "http" : "stdio";
 }
 
-/**
- * Marketplace syncs used to title an MCP config object after its file, so a
- * `.mcp.json` showed up as ".mcp". Such a title says nothing about the server.
- */
 function isFileDerivedMcpTitle(title: string, currentRelativePath: string | null | undefined) {
   const normalized = title.trim().toLowerCase();
   if (normalized === ".mcp" || normalized === "mcp") return true;
@@ -586,7 +542,6 @@ export function pluginMcpEntries(item: {
     ? entries
     : [[item.title, payload] satisfies [string, Record<string, unknown>]];
   const useTitle = servers.length === 1 && !isFileDerivedMcpTitle(item.title, item.currentRelativePath);
-  // Old syncs stored the second line of the JSON file (`"mcpServers": {`) as the description.
   const description = /^"?(mcpServers|mcp)"?\s*:\s*\{?$/.test(item.description.trim()) ? "" : item.description;
 
   return servers.map(([serverName, config], index) => ({
@@ -631,6 +586,7 @@ function parseMembershipConfigObject(entry: unknown) {
     rawSourceText: latestVersion ? asString(latestVersion.rawSourceText) : null,
     normalizedPayload,
     objectType,
+    synced: isSourceManagedSkill(configObject.sourceMode, configObject.connectorInstanceId),
     title,
   };
 }
@@ -702,7 +658,6 @@ async function fetchResolvedPlugin(id: string): Promise<DenPlugin | null> {
   return pluginItem ? buildDenPlugin(pluginItem, contents) : null;
 }
 
-/** List items and plugin detail share one shape, so either can be combined with `/resolved`. */
 function buildDenPlugin(pluginItem: Record<string, unknown>, contents: unknown): DenPlugin | null {
   const pluginId = asString(pluginItem.id);
   const name = asString(pluginItem.name);
@@ -721,6 +676,7 @@ function buildDenPlugin(pluginItem: Record<string, unknown>, contents: unknown):
       name: item.title,
       description: item.description,
       body: item.rawSourceText ? parseSkillMarkdown(item.rawSourceText).body.trim() : "",
+      synced: item.synced,
     } satisfies PluginSkill));
   const agents = membershipItems
     .filter((item) => item.objectType === "agent")
@@ -741,8 +697,6 @@ function buildDenPlugin(pluginItem: Record<string, unknown>, contents: unknown):
         ? item.normalizedPayload.requiredCapabilities.length
         : 0,
     } satisfies PluginWorkflow));
-  // Standalone URL-imported Apps are retained in storage for a future unit of
-  // value, but intentionally stay out of the current Plugin and Library UI.
   const apps: PluginRemoteMcpApp[] = [];
   const authoredApps = parsePluginAuthoredApps(contents);
   const hooks = membershipItems
@@ -772,7 +726,6 @@ function buildDenPlugin(pluginItem: Record<string, unknown>, contents: unknown):
     apps,
     authoredApps,
     author: "Connected repository",
-    builtIn: isBuiltInExtension(pluginItem),
     category: derivePluginCategory({ agents, apps, authoredApps, commands, hooks, mcps, skills, workflows }),
     commands,
     createdAt: asString(pluginItem.createdAt) ?? new Date().toISOString(),
@@ -791,6 +744,7 @@ function buildDenPlugin(pluginItem: Record<string, unknown>, contents: unknown):
     source: marketplaces[0]
       ? { type: "marketplace", marketplace: marketplaces[0].name }
       : { type: "github", repo: "Connected repository" },
+    sourceRepositoryUrl: asString(pluginItem.sourceRepositoryUrl),
     status: asString(pluginItem.status) === "archived" ? "archived" : "active",
     updatedAt: asString(pluginItem.updatedAt) ?? new Date().toISOString(),
     version: null,
@@ -801,10 +755,6 @@ function listItems(payload: unknown) {
   return (isRecord(payload) && Array.isArray(payload.items) ? payload.items : []).filter(isRecord);
 }
 
-/**
- * Each plugin's `/resolved` body, keyed by id, from one request (at most 100
- * ids). A Den without `/v1/resolved-plugins` gets one request per plugin.
- */
 async function requestPluginsContents(ids: string[]): Promise<Map<string, unknown>> {
   if (ids.length === 0) return new Map();
   const { response, payload } = await requestJson(
@@ -829,7 +779,6 @@ async function requestPluginsContents(ids: string[]): Promise<Map<string, unknow
   }));
 }
 
-/** Every plugin with its contents: one list request plus one `/v1/resolved-plugins` request. */
 export function usePlugins({ enabled = true }: { enabled?: boolean } = {}) {
   return useQuery({
     enabled,
@@ -851,23 +800,10 @@ export function usePlugins({ enabled = true }: { enabled?: boolean } = {}) {
   });
 }
 
-/** What a plugin list row shows, straight from the list response. */
 export type DenPluginSummary = Pick<DenPlugin, "id" | "name" | "slug" | "description" | "status" | "createdByOrgMembershipId"> & {
-  /** False when the server did not include access, so callers load it per plugin. */
   accessIncluded: boolean;
-  /** An OpenWork extension every organization gets by default (e.g. OpenWork Browser), not one the team made. */
-  builtIn: boolean;
   updatedAt?: string;
 };
-
-function isBuiltInExtension(item: Record<string, unknown>): boolean {
-  const extension = item.extension;
-  if (!extension || typeof extension !== "object") return false;
-  const manifest = "manifest" in extension ? extension.manifest : null;
-  if (!manifest || typeof manifest !== "object") return false;
-  const source = "source" in manifest ? manifest.source : null;
-  return Boolean(source && typeof source === "object" && "origin" in source && source.origin === "builtin");
-}
 
 function parsePluginSummary(item: Record<string, unknown>): DenPluginSummary | null {
   const id = asString(item.id);
@@ -875,7 +811,6 @@ function parsePluginSummary(item: Record<string, unknown>): DenPluginSummary | n
   if (!id || !name) return null;
   return {
     accessIncluded: Array.isArray(item.access),
-    builtIn: isBuiltInExtension(item),
     updatedAt: asString(item.updatedAt) ?? undefined,
     createdByOrgMembershipId: asString(item.createdByOrgMembershipId),
     description: asString(item.description) ?? "",
@@ -886,10 +821,6 @@ function parsePluginSummary(item: Record<string, unknown>): DenPluginSummary | n
   };
 }
 
-/**
- * Plugins without their contents, in one request. Access for plugins the
- * caller manages is written to each plugin's access query.
- */
 export function pluginSummariesQueryOptions() {
   return queryOptions({
     queryKey: pluginQueryKeys.summaries(),
@@ -938,13 +869,17 @@ function parseDirectoryCounts(value: unknown): Record<string, number> | undefine
 export function usePluginDirectory(filters: { q: string; teamId: string | null; memberId: string | null; ownerId?: string | null }) {
   const client = useQueryClient();
   const { orgId, orgContext } = useOrgDashboard();
-  return useInfiniteQuery({
-    queryKey: pluginDirectoryQueryKey(orgId, orgContext?.currentMember.id ?? null, filters),
-    enabled: Boolean(orgId && orgContext?.organization.id === orgId),
+  return useInfiniteQuery(pluginDirectoryOptions(client, orgId, orgContext?.currentMember.id ?? null, filters));
+}
+
+export function pluginDirectoryOptions(client: QueryClient, orgId: string | null, viewerId: string | null, filters: Parameters<typeof pluginDirectoryQueryKey>[2]) {
+  return infiniteQueryOptions({
+    queryKey: pluginDirectoryQueryKey(orgId, viewerId, filters),
+    enabled: Boolean(orgId && viewerId),
     initialPageParam: "",
-    queryFn: async ({ pageParam }) => {
+    queryFn: async ({ pageParam, signal }) => {
       const params = pluginDirectoryParams(filters, pageParam);
-      const { response, payload } = await requestJson(`/v1/plugins?${params}`, { method: "GET" }, 20000);
+      const { response, payload } = await requestJson(`/v1/plugins?${params}`, { method: "GET", signal }, 20000);
       if (!response.ok) throw new Error(getErrorMessage(payload, `Failed to load plugins (${response.status}).`));
       const items = listItems(payload).flatMap((item) => {
         const summary = parsePluginSummary(item);

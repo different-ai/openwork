@@ -56,6 +56,8 @@ export type DenLibraryMember = {
 
 export type DenLibraryOrgDirectory = {
   currentMemberId: string | null;
+  canSetUpConnectors?: boolean;
+  ownerName?: string;
   members: DenLibraryMember[];
   teams: DenLibraryTeam[];
 };
@@ -65,7 +67,6 @@ export type DenLibraryPluginFile = {
   objectType: string;
   title: string;
   description: string | null;
-  /** The latest version's source, when Den includes it with the file. */
   rawSourceText: string | null;
 };
 
@@ -175,7 +176,6 @@ export function parseDenLibraryAccessGrants(payload: unknown): DenLibraryAccessG
   });
 }
 
-/** Grants per plugin from `GET /v1/plugins?includeAccess=true`; plugins the caller does not manage are absent. */
 export function parseDenPluginListAccess(payload: unknown): Map<string, DenLibraryAccessGrant[]> {
   const access = new Map<string, DenLibraryAccessGrant[]>();
   if (!isRecord(payload) || !Array.isArray(payload.items)) return access;
@@ -212,7 +212,14 @@ export function parseDenLibraryOrgDirectory(payload: unknown): DenLibraryOrgDire
       return [{ id: team.id, name: team.name, memberIds }];
     })
     : [];
-  return { currentMemberId: readString(currentMember?.id), members, teams };
+  const permissions = currentMember?.permissions;
+  const owner = isRecord(root.organization) && isRecord(root.organization.owner) ? root.organization.owner : null;
+  const ownerName = readString(owner?.name)?.trim();
+  return {
+    currentMemberId: readString(currentMember?.id), members, teams,
+    ...(Array.isArray(permissions) ? { canSetUpConnectors: permissions.includes("connections.manage") && permissions.includes("connections.view") } : {}),
+    ...(ownerName && owner?.memberId !== currentMember?.id ? { ownerName } : {}),
+  };
 }
 
 export function parseDenLibraryPluginFiles(payload: unknown): DenLibraryPluginFile[] {

@@ -2,12 +2,14 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
+import type { BudgetAuthority } from "@openwork/types/den/inference";
 import { AlertDialog } from "@base-ui/react/alert-dialog";
-import { Check, RefreshCw, User } from "lucide-react";
+import { Check, ChevronRight, RefreshCw, User } from "lucide-react";
 import { createAuditOperationContext } from "@openwork/types/den/audit";
 import { DenBrandMark } from "../../_components/ui/brand-mark";
 import { DenButton, buttonVariants } from "../../_components/ui/button";
+import { DenCheckbox } from "../../_components/ui/checkbox";
 import { DenInput } from "../../_components/ui/input";
 import { DenSecretInput } from "../../_components/ui/secret-input";
 import { DenNotice } from "../../_components/ui/notice";
@@ -21,10 +23,11 @@ import type { DenInferenceProviderDetails } from "./inference-provider-request";
 import type { GatewayTrueFoundryStatus } from "@openwork/types/den/gateway";
 import { AccessList, addAudience, removeAudience, type AccessValue, type Audience } from "./litellm-provider-screen";
 import { liteLlmSyncedLabel } from "./litellm-provider-data";
+import { UsageCostsSetting, TrueFoundryBudgetSettings } from "./truefoundry-budget-settings";
 import { GatewayModelScopePicker } from "./gateway-model-scope-picker";
 import {
-  CREATE_MISSING_USERS_DESCRIPTION, CREATE_MISSING_USERS_LABEL, TRACK_USAGE_COSTS_DESCRIPTION, TRACK_USAGE_COSTS_LABEL, TRUEFOUNDRY_DOC_URL, TRUEFOUNDRY_TOO_MANY_TOKENS_DOCS_URL, createTrueFoundryProvider, syncTrueFoundryProvider, trueFoundryAccessGroupId,
-  resetTrueFoundryMemberTokens, trueFoundryAttentionLabel, trueFoundryCreateError, trueFoundryModelAccount, trueFoundryModelPickChanged, trueFoundryPickedModels, trueFoundrySpendLabel, trueFoundryStatusSummary, trueFoundrySyncSummary, updateTrueFoundryProvider,
+  CREATE_MISSING_USERS_DESCRIPTION, CREATE_MISSING_USERS_LABEL, TRUEFOUNDRY_DOC_URL, TRUEFOUNDRY_TOO_MANY_TOKENS_DOCS_URL, createTrueFoundryProvider, syncTrueFoundryProvider, trueFoundryAccessGroupId,
+  readTrueFoundryBudgetPresence, trueFoundryPriceStatus, trueFoundryPriceSource, trueFoundryPriceFreshness, trueFoundryPriceReason, resetTrueFoundryMemberTokens, trueFoundryAttentionLabel, trueFoundryCreateError, trueFoundryModelAccount, trueFoundryModelPickChanged, trueFoundryPickedModels, trueFoundryStatusSummary, trueFoundrySyncSummary, updateTrueFoundryBudgetAuthority, updateTrueFoundryProvider,
 } from "./truefoundry-provider-data";
 
 const CARD = "rounded-[12px] border border-gray-100 bg-white p-4";
@@ -37,8 +40,34 @@ function Mark() {
   return <DenBrandMark name="TrueFoundry" serviceUrl={TRUEFOUNDRY_DOC_URL} className="h-8 w-8 rounded-[8px]" imageClassName="h-4 w-4" />;
 }
 
-/** Which TrueFoundry models people get: all of them, or only the ones the admin picks. Saving syncs. Keyed by the saved pick, so a save or sync starts it again from what is saved. */
-function TrueFoundryModelsCard({ status, busy, saving, onSave }: { status: GatewayTrueFoundryStatus; busy: boolean; saving: boolean; onSave: (modelIds: string[] | null) => void }) {
+export function TrueFoundryPricingRows({ status }: { status: GatewayTrueFoundryStatus }) {
+  const coverage = status.pricingCoverage;
+  if (!coverage?.length) return coverage ? null : <p className="border-t border-gray-100 py-2 text-[12px] text-gray-500">Model prices unavailable. Sync to check prices.</p>;
+  const prices = new Map(coverage.map((entry) => [entry.modelId, entry]));
+  const counts = { priced: 0, unpriced: 0, target_dependent: 0 };
+  for (const entry of coverage) counts[entry.status]++;
+  return <details className="group mt-3 border-y border-gray-100" data-testid="truefoundry-pricing-coverage">
+    <summary className="flex min-h-10 cursor-pointer list-none flex-wrap items-center gap-2 py-2 text-[13px] [&::-webkit-details-marker]:hidden">
+      <ChevronRight className="size-4 transition-transform duration-150 group-open:rotate-90 motion-reduce:transition-none" aria-hidden="true" />
+      <span className="flex-1 font-medium">Model prices</span>
+      <span className="text-gray-500">{[counts.priced ? `${counts.priced} priced` : "", counts.unpriced ? `${counts.unpriced} without a price` : "", counts.target_dependent ? `${counts.target_dependent} ${counts.target_dependent === 1 ? "varies" : "vary"} by route` : ""].filter(Boolean).join(", ")}</span>
+    </summary>
+    <ul className="divide-y divide-gray-100 border-t border-gray-100">
+      {status.availableModels.map((model) => {
+        const pricing = prices.get(model.id);
+        if (!pricing) return null;
+        const detail = [trueFoundryPriceSource[pricing.source], trueFoundryPriceFreshness[pricing.freshness], pricing.reason ? trueFoundryPriceReason[pricing.reason] : ""].filter(Boolean).join(", ");
+        return <li key={model.id} className="grid min-h-10 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 px-2 py-2 text-[13px] sm:grid-cols-[minmax(0,1fr)_8rem_minmax(0,1fr)]">
+          <span className="min-w-0 truncate" title={model.name}>{model.name}</span>
+          <span>{trueFoundryPriceStatus[pricing.status]}</span>
+          {detail ? <span className="col-span-2 text-[12px] text-gray-500 sm:col-span-1">{detail}</span> : null}
+        </li>;
+      })}
+    </ul>
+  </details>;
+}
+
+export function TrueFoundryModelsCard({ status, busy, saving, onSave }: { status: GatewayTrueFoundryStatus; busy: boolean; saving: boolean; onSave: (modelIds: string[] | null) => void }) {
   const [allowAll, setAllowAll] = useState(status.selectedModelIds === null);
   const [modelIds, setModelIds] = useState(() => trueFoundryPickedModels(status));
   const [localError, setLocalError] = useState<string | null>(null);
@@ -55,6 +84,7 @@ function TrueFoundryModelsCard({ status, busy, saving, onSave }: { status: Gatew
     <section className={`${CARD} mt-3`} aria-labelledby="truefoundry-models-heading" data-testid="truefoundry-models">
       <h2 id="truefoundry-models-heading" className={CARD_TITLE}>Models</h2>
       {!status.availableModels.length ? <DenNotice tone="neutral" presentation="inline" className="mt-3" message="No TrueFoundry models synced yet. Sync to load them." /> : null}
+      <TrueFoundryPricingRows status={status} />
       <GatewayModelScopePicker allLabel="All TrueFoundry models" allowAll={allowAll} onAllowAll={() => setAllowAll(true)} onPick={() => setAllowAll(false)}
         models={models} selected={modelIds} onSelectedChange={setModelIds} disabled={busy}
         icon={() => <DenBrandMark name="TrueFoundry" serviceUrl={TRUEFOUNDRY_DOC_URL} className="h-5 w-5 rounded-[5px]" imageClassName="h-3 w-3" />} />
@@ -69,7 +99,6 @@ function TrueFoundryModelsCard({ status, busy, saving, onSave }: { status: Gatew
   );
 }
 
-/** The "Create missing users in TrueFoundry" setting, shared by setup and the saved provider. */
 function MissingUsersSetting({ checked, disabled, onChange }: { checked: boolean; disabled: boolean; onChange: (checked: boolean) => void }) {
   return (
     <div className="mt-3 flex items-start gap-3 border-t border-gray-100 pt-3">
@@ -82,25 +111,8 @@ function MissingUsersSetting({ checked, disabled, onChange }: { checked: boolean
   );
 }
 
-/** The "Track usage costs in OpenWork" setting, shared by setup and the saved provider. */
-function UsageCostsSetting({ checked, disabled, onChange }: { checked: boolean; disabled: boolean; onChange: (checked: boolean) => void }) {
-  return (
-    <div className="mt-3 flex items-start gap-3 border-t border-gray-100 pt-3">
-      <span className="min-w-0 flex-1">
-        <span className="block text-[13px] font-medium text-gray-900" id="truefoundry-track-usage-costs-label">{TRACK_USAGE_COSTS_LABEL}</span>
-        <span className="mt-0.5 block text-[12px] leading-5 text-gray-500">{TRACK_USAGE_COSTS_DESCRIPTION}</span>
-      </span>
-      <DenSwitch checked={checked} disabled={disabled} aria-label={TRACK_USAGE_COSTS_LABEL} testId="truefoundry-track-usage-costs" onChange={onChange} />
-    </div>
-  );
-}
-
 type AttentionEntry = GatewayTrueFoundryStatus["attention"][number];
 
-/**
- * Confirms "Reset tokens" for a person at TrueFoundry's token limit. TrueFoundry can't list or
- * delete only the tokens OpenWork made, so the reset revokes every token the person holds.
- */
 function ResetTokensDialog({ entry, busy, onCancel, onConfirm }: { entry: AttentionEntry | null; busy: boolean; onCancel: () => void; onConfirm: (entry: AttentionEntry) => void }) {
   const cancelRef = useRef<HTMLButtonElement | null>(null);
   const who = entry?.name ?? entry?.email ?? "this person";
@@ -127,7 +139,6 @@ function ResetTokensDialog({ entry, busy, onCancel, onConfirm }: { entry: Attent
   );
 }
 
-/** Setup for a new TrueFoundry provider: address, admin key, missing users, and who gets a key. */
 export function TrueFoundrySetupScreen({ embedded = false }: { embedded?: boolean }) {
   const Heading = embedded ? "h2" : "h1";
   const router = useRouter();
@@ -136,14 +147,16 @@ export function TrueFoundrySetupScreen({ embedded = false }: { embedded?: boolea
   const [apiKey, setApiKey] = useState("");
   const [createMissingUsers, setCreateMissingUsers] = useState(false);
   const [trackUsageCosts, setTrackUsageCosts] = useState(false);
+  const [acknowledgeOpenWorkBypass, setAcknowledgeOpenWorkBypass] = useState(false);
   const [access, setAccess] = useState<AccessValue>({ allMembers: true, memberIds: [], teamIds: [] });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   async function connect() {
-    const input = { name: "TrueFoundry", controlPlaneUrl, apiKey, createMissingUsers, trackUsageCosts, access };
+    const input = { name: "TrueFoundry", controlPlaneUrl, apiKey, createMissingUsers, trackUsageCosts, acknowledgeOpenWorkBypass, access };
     const invalid = trueFoundryCreateError(input);
     if (invalid) return setError(invalid);
+    if (!trackUsageCosts && !acknowledgeOpenWorkBypass) return setError("Confirm that OpenWork spending limits will not block this connection, or turn on cost tracking.");
     setError(null);
     setSaving(true);
     try {
@@ -161,8 +174,8 @@ export function TrueFoundrySetupScreen({ embedded = false }: { embedded?: boolea
     <div className={embedded ? "pb-28" : "mx-auto max-w-[860px] px-6 py-6 pb-28"}>
       <nav className="text-[12px] text-gray-500" aria-label="Breadcrumb">
         <Link href={getAiGatewayProvidersRoute(orgSlug)} className="hover:text-gray-900">AI Providers</Link>
-        <span className="mx-1.5 text-gray-300">/</span><Link href={getNewAiGatewayProviderRoute(orgSlug)} className="hover:text-gray-900">Add a provider</Link>
-        <span className="mx-1.5 text-gray-300">/</span><span className="text-gray-900">TrueFoundry</span>
+        <span className="mx-1.5 text-gray-500">/</span><Link href={getNewAiGatewayProviderRoute(orgSlug)} className="hover:text-gray-900">Add a provider</Link>
+        <span className="mx-1.5 text-gray-500">/</span><span className="text-gray-900">TrueFoundry</span>
       </nav>
       <div className="mt-3 flex items-center gap-3">
         <Mark />
@@ -180,9 +193,12 @@ export function TrueFoundrySetupScreen({ embedded = false }: { embedded?: boolea
           <DenSecretInput className="mt-1.5 font-mono text-[12px]" value={apiKey} onChange={setApiKey} placeholder="tfy_va_…" data-testid="truefoundry-api-key" autoComplete="new-password" />
         </label>
         <p className="mt-1.5 text-[12px] leading-5 text-gray-500">A virtual account token with the tenant admin role, from TrueFoundry › Access › Virtual Accounts. OpenWork checks it before saving and never shows it again.</p>
-        <p className="mt-2 text-[12px] text-gray-500" data-testid="truefoundry-spend-tracking">Spend tracking: {trueFoundrySpendLabel(trackUsageCosts)}</p>
         <MissingUsersSetting checked={createMissingUsers} disabled={saving} onChange={setCreateMissingUsers} />
-        <UsageCostsSetting checked={trackUsageCosts} disabled={saving} onChange={setTrackUsageCosts} />
+        <UsageCostsSetting checked={trackUsageCosts} disabled={saving} onChange={(checked) => { setTrackUsageCosts(checked); setAcknowledgeOpenWorkBypass(false); }} />
+        {!trackUsageCosts ? <label className="mt-3 flex items-start gap-2 text-[13px] text-gray-700">
+          <DenCheckbox checked={acknowledgeOpenWorkBypass} disabled={saving} onCheckedChange={(checked) => setAcknowledgeOpenWorkBypass(checked === true)} aria-label="Connect without OpenWork limits" />
+          Connect without OpenWork limits
+        </label> : null}
       </section>
 
       <AccessList idPrefix="truefoundry" title={ACCESS_TITLE} value={access} busy={saving}
@@ -190,20 +206,20 @@ export function TrueFoundrySetupScreen({ embedded = false }: { embedded?: boolea
         onAdd={(audience) => setAccess((current) => addAudience({ ...current, allMembers: false }, audience))}
         onRemove={(audience) => setAccess((current) => removeAudience(current, audience))} />
 
-      <DenStickyActionBar summary={<span>One admin key · {access.allMembers ? "everyone" : `${access.teamIds.length + access.memberIds.length} teams or people`}</span>}>
+      <DenStickyActionBar summary={<span>One admin key, {access.allMembers ? "everyone" : `${access.teamIds.length + access.memberIds.length} teams or people`}</span>}>
         <Link href={getAiGatewayProvidersRoute(orgSlug)} className={buttonVariants({ variant: "secondary" })}>Cancel</Link>
-        <DenButton data-testid="truefoundry-connect" loading={saving} onClick={() => void connect()}>Connect TrueFoundry</DenButton>
+        <DenButton data-testid="truefoundry-connect" loading={saving} disabled={!trackUsageCosts && !acknowledgeOpenWorkBypass} onClick={() => void connect()}>Connect TrueFoundry</DenButton>
       </DenStickyActionBar>
     </div>
   );
 }
 
-/** A saved TrueFoundry provider: sync state, admin key, missing users, people needing attention and access. */
 export function TrueFoundryProviderScreen({ provider, reload, embedded = false }: { provider: DenInferenceProviderDetails; reload: () => Promise<void>; embedded?: boolean }) {
   const Heading = embedded ? "h2" : "h1";
   const router = useRouter();
   const { orgId, orgSlug, runReauthableAction, reauthDialogOpen } = useOrgDashboard();
   const status = provider.truefoundry;
+  const checkBudgets = useCallback((signal: AbortSignal) => readTrueFoundryBudgetPresence(provider.id, signal), [provider.id]);
   const [busy, setBusy] = useState<"sync" | "key" | "access" | "missing" | "costs" | "models" | "reset" | "remove" | null>(null);
   const [resetting, setResetting] = useState<AttentionEntry | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -253,8 +269,16 @@ export function TrueFoundryProviderScreen({ provider, reload, embedded = false }
   };
   const setMissingUsers = (createMissingUsers: boolean) => run("missing", "update-truefoundry-missing-users", async () =>
     `${createMissingUsers ? "OpenWork now adds missing people to TrueFoundry." : "OpenWork no longer adds missing people to TrueFoundry."} ${trueFoundrySyncSummary((await updateTrueFoundryProvider(provider.id, { createMissingUsers }, createAuditOperationContext())).sync)}`);
-  const setUsageCosts = (trackUsageCosts: boolean) => run("costs", "update-truefoundry-usage-costs", async () =>
-    `${trackUsageCosts ? "OpenWork now tracks usage costs for TrueFoundry models with public pricing." : "OpenWork no longer tracks TrueFoundry usage costs."} ${trueFoundrySyncSummary((await updateTrueFoundryProvider(provider.id, { trackUsageCosts }, createAuditOperationContext())).sync)}`);
+  const setUsageCosts = (trackUsageCosts: boolean, acknowledged: boolean) => run("costs", "update-truefoundry-usage-costs", async () => {
+    await updateTrueFoundryProvider(provider.id, { trackUsageCosts, ...(acknowledged ? { acknowledgeOpenWorkBypass: true } : {}) }, createAuditOperationContext());
+    return trackUsageCosts ? "OpenWork now tracks known TrueFoundry request costs." : "OpenWork no longer tracks TrueFoundry usage costs.";
+  });
+  const saveBudgetAuthority = (budgetAuthority: BudgetAuthority) => {
+    return run("costs", "update-truefoundry-budget-authority", async () => {
+      await updateTrueFoundryBudgetAuthority(provider.id, budgetAuthority, createAuditOperationContext());
+      return budgetAuthority === "provider" ? "Saved. OpenWork limits no longer apply to this connection." : "This connection now uses OpenWork limits when cost tracking is on.";
+    });
+  };
   const resetTokens = (entry: AttentionEntry) => run("reset", "reset-truefoundry-tokens", async () => {
     const result = await resetTrueFoundryMemberTokens(provider.id, entry.memberId, createAuditOperationContext());
     setResetting(null);
@@ -271,14 +295,12 @@ export function TrueFoundryProviderScreen({ provider, reload, embedded = false }
     const context = createAuditOperationContext();
     await saveGatewayResource(provider.id, null, { resource: "access-grants", body: { audience, modelGroupId: accessGroupId, credentialSetId: set.id } }, context);
     if (audience.type === "organization") for (const grant of grants) if (grant.audience.type !== "organization") await deleteGatewayResource(provider.id, "access-grants", grant.id, context);
-    // Create the new people's keys now rather than at the next sync.
     return `Access saved. ${trueFoundrySyncSummary((await syncTrueFoundryProvider(provider.id, context)).sync)}`;
   });
   const removeGrant = (audience: Audience) => run("access", "remove-truefoundry-access", async () => {
     const grant = grants.find((entry) => JSON.stringify(entry.audience) === JSON.stringify(audience));
     const context = createAuditOperationContext();
     if (grant) await deleteGatewayResource(provider.id, "access-grants", grant.id, context);
-    // They stop being served at once; the sync deletes their keys in TrueFoundry.
     return `Access removed. ${trueFoundrySyncSummary((await syncTrueFoundryProvider(provider.id, context)).sync)}`;
   });
 
@@ -302,7 +324,7 @@ export function TrueFoundryProviderScreen({ provider, reload, embedded = false }
     <div className={embedded ? "pb-28" : "mx-auto max-w-[860px] px-6 py-6 pb-28"}>
       <nav className="text-[12px] text-gray-500" aria-label="Breadcrumb">
         <Link href={getAiGatewayProvidersRoute(orgSlug)} className="hover:text-gray-900">AI Providers</Link>
-        <span className="mx-1.5 text-gray-300">/</span><span className="text-gray-900">{provider.name}</span>
+        <span className="mx-1.5 text-gray-500">/</span><span className="text-gray-900">{provider.name}</span>
       </nav>
       <div className="mt-3 flex items-center gap-3">
         <Mark />
@@ -311,7 +333,8 @@ export function TrueFoundryProviderScreen({ provider, reload, embedded = false }
       </div>
       {error ? <DenNotice tone="error" message={error} className="mt-4" /> : null}
       {!error && status?.lastSyncError ? <DenNotice tone="error" message={`Last sync failed: ${status.lastSyncError} Fix the key or address, then sync again.`} className="mt-4" /> : null}
-      {notice ? <DenNotice tone="info" message={notice} className="mt-4" /> : null}
+
+      {notice ? <p role="status" className="mt-4 text-[13px] leading-5 text-gray-600">{notice}</p> : null}
 
       {status ? (
         <section className={`${CARD} mt-5`} aria-labelledby="truefoundry-status-heading">
@@ -320,7 +343,6 @@ export function TrueFoundryProviderScreen({ provider, reload, embedded = false }
             <div className={ROW}><dt className="w-40 shrink-0 text-gray-500">TrueFoundry</dt><dd className="min-w-0 flex-1 truncate font-mono text-[12px] text-gray-900">{status.controlPlaneUrl ?? "Not set"}</dd></div>
             <div className={ROW}><dt className="w-40 shrink-0 text-gray-500">Gateway</dt><dd className="min-w-0 flex-1 truncate font-mono text-[12px] text-gray-900">{status.gatewayBaseUrl ?? "Not set"}</dd></div>
             <div className={ROW}><dt className="w-40 shrink-0 text-gray-500">Keys</dt><dd className="flex-1 text-gray-900">OpenWork creates an API key for each person</dd></div>
-            <div className={ROW}><dt className="w-40 shrink-0 text-gray-500">Spend tracking</dt><dd className="flex-1 text-gray-900" data-testid="truefoundry-spend-tracking">{trueFoundrySpendLabel(status.trackUsageCosts)}</dd></div>
             <div className={ROW}><dt className="w-40 shrink-0 text-gray-500">Models</dt><dd className="flex-1 text-gray-900">{status.modelCount}</dd></div>
             <div className={ROW}><dt className="w-40 shrink-0 text-gray-500">People with keys</dt><dd className="flex-1 text-gray-900" data-testid="truefoundry-active-count">{status.activeMemberCount}</dd></div>
             {status.createdUserCount ? <div className={ROW}><dt className="w-40 shrink-0 text-gray-500">Added to TrueFoundry</dt><dd className="flex-1 text-gray-900">{status.createdUserCount}</dd></div> : null}
@@ -344,7 +366,8 @@ export function TrueFoundryProviderScreen({ provider, reload, embedded = false }
             </div>
           </dl>
           <MissingUsersSetting checked={status.createMissingUsers} disabled={busy !== null} onChange={(checked) => void setMissingUsers(checked)} />
-          <UsageCostsSetting checked={status.trackUsageCosts} disabled={busy !== null} onChange={(checked) => void setUsageCosts(checked)} />
+          <TrueFoundryBudgetSettings status={status} disabled={busy !== null} onTrackCosts={(checked, acknowledged) => void setUsageCosts(checked, acknowledged)}
+            checkBudgets={checkBudgets} onSetAuthority={(authority) => void saveBudgetAuthority(authority)} />
         </section>
       ) : <DenNotice tone="error" className="mt-5" message="This TrueFoundry provider has no sync state. Sync to repair it." />}
 
@@ -393,7 +416,7 @@ export function TrueFoundryProviderScreen({ provider, reload, embedded = false }
         </ul>
       </section>
 
-      <DenStickyActionBar sticky={false} summary={<span>{status ? `${trueFoundryStatusSummary(status)} · ${liteLlmSyncedLabel(status.lastSyncedAt).toLowerCase()}` : provider.name}</span>}>
+      <DenStickyActionBar sticky={false} summary={<span>{status ? `${trueFoundryStatusSummary(status)}, ${liteLlmSyncedLabel(status.lastSyncedAt).toLowerCase()}` : provider.name}</span>}>
         <AlertDialog.Root open={confirmDelete && !reauthDialogOpen} onOpenChange={(open) => { if (busy === "remove") return; setConfirmDelete(open); if (!open) removalLimits.reset(); }}>
           <AlertDialog.Trigger disabled={busy !== null} className={buttonVariants({ variant: "secondary" })} data-testid="gateway-provider-remove">Remove</AlertDialog.Trigger>
           <AlertDialog.Portal>

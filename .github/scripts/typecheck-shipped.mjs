@@ -50,6 +50,26 @@ export function workspacePackages(root = ROOT) {
   return packages;
 }
 
+/**
+ * Packages whose production build (`next build`) typechecks every file in
+ * tsconfig.json, including colocated tests. Leaving test files out here would
+ * let a type error pass Quick check and then fail Docker and Vercel builds.
+ */
+export function buildTypechecksTests(pkg) {
+  return typeof pkg?.scripts?.build === "string" && /\bnext\s+build\b/.test(pkg.scripts.build);
+}
+
+/**
+ * Packages that build TypeScript but have no typecheck script, so a type error
+ * in them is found only when their image or bundle is built after merge.
+ */
+export function packagesWithoutTypecheck(packages = workspacePackages(), root = ROOT) {
+  return [...packages.values()]
+    .filter((pkg) => !SKIP.has(pkg.name) && pkg.scripts.build && !pkg.scripts.typecheck)
+    .filter((pkg) => readdirSync(join(root, pkg.dir)).some((file) => /^tsconfig[^/]*\.json$/.test(file)))
+    .map((pkg) => pkg.name);
+}
+
 /** Packages to typecheck for a list of changed paths; null means unknown, so all. */
 export function selectPackages(files, packages = workspacePackages()) {
   const all = new Set(packages.keys());
@@ -92,14 +112,18 @@ export function typecheckPlan(script) {
   return { prerequisites, projects };
 }
 
-function shippedConfig(ts, project) {
+function projectFiles(ts, project) {
   const read = ts.readConfigFile(project, ts.sys.readFile);
   if (read.error) throw new Error(ts.flattenDiagnosticMessageText(read.error.messageText, "\n"));
-  const parsed = ts.parseJsonConfigFileContent(read.config, ts.sys, dirname(project), undefined, project);
-  const files = parsed.fileNames.filter((file) => !isTestFile(relative(ROOT, file)));
+  return ts.parseJsonConfigFileContent(read.config, ts.sys, dirname(project), undefined, project).fileNames;
+}
+
+function shippedConfig(ts, project) {
+  const allFiles = projectFiles(ts, project);
+  const files = allFiles.filter((file) => !isTestFile(relative(ROOT, file)));
   const path = join(dirname(project), ".tsconfig.shipped.json");
   writeFileSync(path, `${JSON.stringify({ extends: `./${relative(dirname(project), project)}`, files, include: [] }, null, 2)}\n`);
-  return { path, files: files.length, excluded: parsed.fileNames.length - files.length };
+  return { path, files: files.length, excluded: allFiles.length - files.length };
 }
 
 function run(command, args, cwd) {
@@ -129,7 +153,8 @@ async function main(argv) {
     const pkg = packages.get(name);
     if (SKIP.has(name)) continue;
     const plan = typecheckPlan(pkg.scripts.typecheck);
-    for (const project of plan.projects) jobs.push({ name, dir: pkg.dir, project: join(ROOT, pkg.dir, project), prerequisites: plan.prerequisites });
+    const includeTests = buildTypechecksTests(pkg);
+    for (const project of plan.projects) jobs.push({ name, dir: pkg.dir, project: join(ROOT, pkg.dir, project), prerequisites: plan.prerequisites, includeTests });
   }
   const electron = selected.has(ELECTRON);
   console.log(`Typechecking shipped code of ${jobs.length} project(s)${electron ? " and Electron main" : ""}.`);
@@ -142,12 +167,15 @@ async function main(argv) {
   const written = [];
   try {
     for (const job of jobs) {
-      const config = shippedConfig(ts, job.project);
-      written.push(config.path);
+      const config = job.includeTests ? null : shippedConfig(ts, job.project);
+      if (config) written.push(config.path);
+      const projectPath = config ? config.path : job.project;
+      const fileCount = config ? config.files : projectFiles(ts, job.project).length;
       const tsc = createRequire(pathToFileURL(join(ROOT, job.dir, "package.json"))).resolve("typescript/bin/tsc");
       // Prerequisites (e.g. building a dependency's declarations) run first, in the package.
-      const steps = [...job.prerequisites.map((command) => ["sh", ["-c", command]]), [process.execPath, [tsc, "-p", config.path, "--noEmit", "--pretty", "false"]]];
-      tasks.push({ weight: config.files + job.prerequisites.length * 1000, label: `${job.name} (${relative(join(ROOT, job.dir), job.project)}, ${config.excluded} test file(s) left out)`, steps, cwd: join(ROOT, job.dir) });
+      const steps = [...job.prerequisites.map((command) => ["sh", ["-c", command]]), [process.execPath, [tsc, "-p", projectPath, "--noEmit", "--pretty", "false"]]];
+      const detail = config ? `${config.excluded} test file(s) left out` : "includes tests (next build checks them)";
+      tasks.push({ weight: fileCount + job.prerequisites.length * 1000, label: `${job.name} (${relative(join(ROOT, job.dir), job.project)}, ${detail})`, steps, cwd: join(ROOT, job.dir) });
     }
     if (electron) tasks.push({ weight: Infinity, label: "Electron main against the IPC contract", steps: [["pnpm", ["--filter", ELECTRON, "typecheck:electron"]]], cwd: ROOT });
     // tsc is single-threaded: run the longest projects first, one per core.
