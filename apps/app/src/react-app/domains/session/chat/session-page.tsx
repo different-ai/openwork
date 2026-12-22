@@ -1688,6 +1688,8 @@ export function SessionPage(props: SessionPageProps) {
     (canRenderSplitSurface && !props.primarySlot && !hasMainContentTakeover ? visibleSidePanes : [])
       .map(pane => [workbenchSessionKey(pane), pane]),
   ) : undefined, [canRenderSplitSurface, hasMainContentTakeover, parentSideChatsEnabled, props.primarySlot, visibleSidePanes]);
+  const focusedSideChatPane = activeWorkbenchPane === "secondary" && splitSession
+    ? openSideChatPanes?.get(workbenchSessionKey(splitSession)) : undefined;
   const openSidebarSideChat = (workspaceId: string, parentId: string, chat: { id: string; title?: string }) => {
     const workspaceTitle = workspaceTitleForId(props.sidebar.workspaceSessionGroups, workspaceId);
     const owner = { workspaceId, sessionId: parentId, workspaceTitle,
@@ -2054,6 +2056,7 @@ export function SessionPage(props: SessionPageProps) {
           parentSideChatIndex={props.parentSideChatIndex}
           hiddenSessionIds={hiddenSidebarSessionIds}
           openSideChatPanes={openSideChatPanes}
+          focusedSideChatPane={focusedSideChatPane}
           sideChatStatusById={props.sideChatStatusById}
           onOpenSideChat={openSidebarSideChat}
           onOpenSideChatAsMain={expandSideChat}

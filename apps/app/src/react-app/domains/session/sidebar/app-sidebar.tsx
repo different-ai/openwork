@@ -599,6 +599,7 @@ export type AppSidebarProps = {
   parentSideChatIndex?: ParentSideChatIndex;
   hiddenSessionIds?: ReadonlySet<string>;
   openSideChatPanes?: ReadonlyMap<string, WorkbenchSessionTab>;
+  focusedSideChatPane?: WorkbenchSessionTab;
   sideChatStatusById?: SidebarContextValue["sideChatStatusById"];
   onOpenSideChat?: NonNullable<SidebarContextValue["sideChatDisclosure"]>["onOpen"];
   onOpenSideChatAsMain?: NonNullable<SidebarContextValue["sideChatDisclosure"]>["onOpenAsMain"];
@@ -744,6 +745,7 @@ export function AppSidebar(props: AppSidebarProps) {
       setSideChatExpansion((current) => new Map(current).set(key, !(current.get(key) ?? expandedByDefault)));
     },
     openPanes: openSideChatPanes,
+    focusedPane: props.focusedSideChatPane,
     onOpen: onOpenSideChat,
     onOpenAsMain: onOpenSideChatAsMain,
   } : undefined;
@@ -2544,7 +2546,7 @@ function SideChatSubRow({ session, workspaceId, parentId, workspaceName }: {
   };
   const canArchive = Boolean(ctx.onArchiveSession) && !ctx.archiveDisabledReason;
   const isSelectedFullScreen = ctx.selectedWorkspaceId === workspaceId && ctx.selectedSessionId === session.id;
-  const isActive = Boolean(pane || isSelectedFullScreen);
+  const isActive = isSelectedFullScreen || isSameWorkbenchSession(disclosure.focusedPane, identity);
   const actions = buildOwnedSideChatMenuActions({
     ...chatGroupMenu(ctx.chatGroups, [identity]),
     onCloseSidePane: pane && ctx.onCloseSidePane ? () => ctx.onCloseSidePane?.(pane) : undefined,
@@ -2752,6 +2754,8 @@ export function SessionMenuItem({
   const children = disclosure?.childrenOf(workspaceId, session.id) ?? [];
   const hasSideChats = children.length > 0;
   const sideChatsExpanded = hasSideChats && Boolean(disclosure?.isExpanded(workspaceId, session.id));
+  const sideChatFocused = sideChatsExpanded
+    && children.some((child) => isSameWorkbenchSession(disclosure?.focusedPane, { workspaceId, sessionId: child.id }));
   const disclosureStyle: (React.CSSProperties & { "--session-metadata-width": string }) | undefined = hasSideChats ? {
     "--session-metadata-width": ctx.sessionNumberShortcutOs === "macos" ? "2rem" : "2.75rem",
   } : undefined;
@@ -2822,7 +2826,7 @@ export function SessionMenuItem({
         <div className="relative min-w-0 flex-1 [anchor-scope:--side-chat]" style={disclosureStyle}>
           <SidebarMenuSubButton
             render={<button type="button" />}
-            isActive={isSelected}
+            isActive={isSelected && !sideChatFocused}
             data-session-tab-id={session.id}
             data-testid={`sidebar-session-${session.id}`}
             data-session-tab-active={isSelected ? "true" : undefined}

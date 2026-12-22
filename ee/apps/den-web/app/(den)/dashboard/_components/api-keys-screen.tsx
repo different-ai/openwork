@@ -366,7 +366,7 @@ export function ApiKeysScreen() {
 
                     <DenCard className="mb-6">
                         {createdKey && access.canManageApiKeys ? (
-                            <div className="rounded-[24px] bg-[#0f172a] p-6 text-white">
+                            <div className="rounded-[24px] bg-[#0f172a] p-6 text-[#ffffff]">
                                 <div className="flex flex-wrap items-start justify-between gap-4">
                                     <div>
                                         <p className="text-[16px] font-semibold tracking-[-0.03em]">
@@ -381,7 +381,7 @@ export function ApiKeysScreen() {
                                 </div>
 
                                 <div className="mt-5 rounded-[20px] border border-white/10 bg-white/5 p-4">
-                                    <code className="block break-all text-[13px] leading-6 text-emerald-200">
+                                    <code className="block break-all text-[13px] leading-6 text-[#a7f3d0]">
                                         {createdKey}
                                     </code>
                                 </div>

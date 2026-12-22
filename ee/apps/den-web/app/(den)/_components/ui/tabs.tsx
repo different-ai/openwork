@@ -118,7 +118,7 @@ export function UnderlineTabs<T extends string>({
               onClick={() => onChange(value)}
               className={`inline-flex shrink-0 items-center gap-2 whitespace-nowrap border-b-2 pb-3 text-[14px] font-medium transition-colors ${
                 selected
-                  ? "border-[#0f172a] text-[#0f172a]"
+                  ? "border-[var(--den-ink)] text-[var(--den-ink)]"
                   : "border-transparent text-gray-500 hover:text-gray-700"
               }`}
             >

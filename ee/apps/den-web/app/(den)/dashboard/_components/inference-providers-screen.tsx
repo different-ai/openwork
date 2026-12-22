@@ -93,9 +93,12 @@ export function ProviderRow({ provider, orgSlug, orgContext }: {
       : nobody
         ? { label: "Give access", tone: "warning" }
         : { label: "Ready", tone: "success" };
+  const href = getAiGatewayProviderRoute(orgSlug, provider.id) + (focused && ready && !customProvider && !litellm && !truefoundry ? "#gateway-access-heading" : "");
   return (
     <GatewayRow
       rowTestId="gateway-provider-row"
+      href={href}
+      stretch
       lead={<DenBrandMark
         name={customProvider ? provider.name : provider.providerId}
         simpleIconSlug={customProvider ? undefined : getProviderIconSlug(provider.providerId)}
@@ -111,7 +114,7 @@ export function ProviderRow({ provider, orgSlug, orgContext }: {
         audienceTestId="gateway-provider-audience"
         status={status}
         open={<Link
-          href={getAiGatewayProviderRoute(orgSlug, provider.id) + (focused && ready && !customProvider && !litellm && !truefoundry ? "#gateway-access-heading" : "")}
+          href={href}
           data-testid="gateway-provider-open"
           aria-label={focused && ready ? `Manage access to ${provider.name}` : `Manage ${provider.name}`}
           className={buttonVariants({ variant: "secondary", size: "sm" })}
@@ -133,9 +136,12 @@ function SmartRouterRow({ router, routing, orgSlug }: { router: AutoRouter; rout
     : nobody
       ? { label: "Give access", tone: "warning" }
       : { label: "Ready", tone: "success" };
+  const href = getAiGatewaySmartRouterRoute(orgSlug, router.id, nobody ? "access" : undefined);
   return (
     <GatewayRow
       rowTestId="auto-router-row"
+      href={href}
+      stretch
       rowData={{ "data-router-id": router.id }}
       lead={<RowTile icon={Sparkles} />}
       name={name}
@@ -147,7 +153,7 @@ function SmartRouterRow({ router, routing, orgSlug }: { router: AutoRouter; rout
         audienceTestId="auto-router-audience"
         status={status}
         open={<Link
-          href={getAiGatewaySmartRouterRoute(orgSlug, router.id, nobody ? "access" : undefined)}
+          href={href}
           data-testid="auto-router-open"
           aria-label={`Manage ${name}`}
           className={buttonVariants({ variant: "secondary", size: "sm" })}

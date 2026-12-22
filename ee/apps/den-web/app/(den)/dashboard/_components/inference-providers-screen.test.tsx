@@ -33,6 +33,17 @@ test("a team-only provider with no ready shared key still needs setup", () => {
   assert.match(html, />Set up<\/a>/);
 });
 
+test("the provider name opens the same page as the row's action", () => {
+  for (const status of ["ready", "org_credential_missing"] as const) {
+    const links = [...renderTeamProvider(status).matchAll(/<a [^>]*>/g)].map(([tag]) => tag);
+    const hrefs = links.map((tag) => tag.match(/href="([^"]+)"/)?.[1]);
+    assert.equal(links.length, 2);
+    assert.match(links[0], /data-row-link/);
+    assert.ok(hrefs[0]?.endsWith("/provider-1"));
+    assert.equal(hrefs[0], hrefs[1]);
+  }
+});
+
 function renderVertexSignInProvider(configured: boolean) {
   // The viewer has not signed in with Google, so the provider and its set read member_auth_required for them.
   const provider = asInferenceProvider({

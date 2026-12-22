@@ -549,7 +549,7 @@ export function ScimScreen() {
             </div>
 
             {visibleToken ? (
-              <div className="mt-5 rounded-[24px] bg-[#0f172a] p-6 text-white">
+              <div className="mt-5 rounded-[24px] bg-[#0f172a] p-6 text-[#ffffff]">
                 <div className="flex flex-wrap items-start justify-between gap-4">
                   <div>
                     <p className="text-[16px] font-semibold tracking-[-0.03em]">
