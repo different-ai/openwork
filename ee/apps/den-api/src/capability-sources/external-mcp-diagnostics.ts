@@ -727,6 +727,9 @@ function providerToolContentEvidence(result: unknown): ProviderToolContentEviden
   }
 }
 
+const POSTHOG_WHOLE_PROPERTIES_QUERY_ERROR = /^(?:Error: )?\[execute-sql\]: Tool failed: MaxToolRetryableError: Query validation failed: Can't filter, sort or calculate on the whole properties column\./
+const POSTHOG_WHOLE_PROPERTIES_QUERY_CODE = "MCP_POSTHOG_WHOLE_PROPERTIES_QUERY"
+
 function isProviderInputValidationExcerpt(value: string | undefined): boolean {
   if (!value) return false
   return /^Input validation error:\s*Invalid arguments for tool\b/i.test(value)
@@ -903,6 +906,9 @@ function safeMessageFor(input: {
   }
   if (input.code === "MCP_OAUTH_REDIRECT_URI_NOT_ALLOWED") {
     return "The provider's sign-in server has not approved OpenWork's redirect address, so it refused to register OpenWork as an OAuth client. Retrying will not help until the provider allowlists it."
+  }
+  if (input.code === POSTHOG_WHOLE_PROPERTIES_QUERY_CODE) {
+    return "Use a specific property, such as properties.$current_url, instead of the whole properties column."
   }
   const baseMessage = safeBaseMessageFor(input)
   const message = input.providerDetail
@@ -1863,8 +1869,17 @@ export class ExternalMcpDiagnosticTracker {
             actionOwner: "provider_admin",
             operatorAction: "Inspect the provider operation result and provider logs using the diagnostic reference.",
           }
+    const posthogWholePropertiesQuery = classificationBase.code === "MCP_PROVIDER_TOOL_ERROR"
+      && (providerStatus === undefined || providerStatus === 400 || providerStatus === 422)
+      && evidence.excerpt !== undefined
+      && POSTHOG_WHOLE_PROPERTIES_QUERY_ERROR.test(evidence.excerpt)
     const classification: Classification = {
       ...classificationBase,
+      ...(posthogWholePropertiesQuery ? {
+        code: POSTHOG_WHOLE_PROPERTIES_QUERY_CODE,
+        actionOwner: "openwork",
+        operatorAction: "The query can select the whole column, but it needs individual properties for filters, sorting and calculations. Retry only with a corrected query.",
+      } : {}),
       ...(providerStatus === undefined ? {} : { providerStatus }),
       ...(providerCode ? { providerCode } : {}),
       payloadBytes: evidence.payloadBytes,
