@@ -1010,3 +1010,31 @@ test("agents connectors tools lists tools and sets chosen tools only, per-tool b
   assert.equal(await cli.run("agents", "connectors", "tools", "Accounting Bot", "NetSuite", "--allow", "does_not_exist", "--json"), 1)
   assert.equal(cli.lastError().error, "unknown_tool")
 })
+
+test("agents slack posting changes only the selected agent, workspace and channel", async () => {
+  const cli = setUp((call) => {
+    if (call.path.endsWith("/tools")) return { body: { connections: [
+      { connectionId: "openwork", name: "OpenWork", blocked: false, tools: [
+        { name: "slack_send_as_bot", write: true, access: "allow" },
+      ] },
+    ] } }
+    if (call.path === "/v1/personal-agents/agent_1" && call.method === "GET") {
+      return { body: { ...MINE, revision: { toolPolicy: {
+        connections: { openwork: "allow" }, tools: { openwork: { slack_send_as_bot: "allow", other: "block" } },
+      } } } }
+    }
+    return agents()(call)
+  })
+  const post = (channel: string, access: string) => cli.run("agents", "slack", "posting", "agent_1", access, "--team", "T0123ABCD", "--channel", channel)
+  assert.equal(await post("D0123ABCD", "allow"), 1)
+  assert.equal(await post("#general", "allow"), 1)
+  assert.equal(cli.sent("PATCH", "/v1/personal-agents/agent_1").length, 0)
+  for (const access of ["allow", "ask", "block"]) {
+    assert.equal(await post("C0123ABCD", access), 0)
+    assert.deepEqual(cli.sent("PATCH", "/v1/personal-agents/agent_1").at(-1)?.body, { toolPolicy: {
+      connections: { openwork: "allow" }, tools: { openwork: {
+        slack_send_as_bot: "allow", other: "block", "slack_post:agent_1:T0123ABCD:C0123ABCD": access,
+      } },
+    } })
+  }
+})

@@ -203,6 +203,27 @@ function sendDeps(overrides: Partial<SlackSendAsBotDeps> = {}) {
 const call = (body: unknown, richEnabled: boolean, deps: SlackSendAsBotDeps) =>
   executeSlackSendAsBot({ organizationId: "org_01k8z5wq0s0000000000000000", userId: "user_1", memberId: "om_01k8z5wq0s0000000000000000", hasWriteScope: true, richEnabled, body }, deps)
 
+test("approved posts require the linked workspace and return one receipt for the approved channel", async () => {
+  const channelId = "C0123ABCD"
+  const teamId = "T0123ABCD"
+  const { deps, direct, channel } = sendDeps({ resolveMember: async () => ({ ...member, teamId }) })
+  const send = (workspace: string, target: string) => executeSlackSendAsBot({
+    organizationId: "org_01k8z5wq0s0000000000000000", userId: "user_1", memberId: "om_01k8z5wq0s0000000000000000",
+    hasWriteScope: true, richEnabled: true, approvedChannel: { teamId: workspace, channelId },
+    body: { target: "channel", channelId: target, text: "Weekly signups rose.", components: COMPONENTS },
+  }, deps)
+  assert.equal((await send("T09999999", channelId)).structuredContent.error, "policy_blocked")
+  assert.equal((await send(teamId, "C09999999")).structuredContent.error, "policy_blocked")
+  assert.equal(channel.length, 0)
+  const receipt = (await send(teamId, channelId)).structuredContent
+  assert.equal(receipt.channelId, channelId)
+  assert.equal(receipt.messageTs, "1.2")
+  assert.equal((await send(teamId, channelId)).structuredContent.error, "duplicate_message")
+  assert.equal(channel.length, 1)
+  assert.ok(channel[0].rich?.[0].blocks.some((block) => block.type === "table"))
+  assert.equal(direct.length, 0)
+})
+
 test("slack_send_as_bot offers and accepts components only with the feature on", async () => {
   const offSchema = JSON.stringify(searchSlackSendAsBotCapability("slack_send_as_bot")[0]?.argumentsSchema)
   const onSchema = JSON.stringify(searchSlackSendAsBotCapability("slack_send_as_bot", { rich: true })[0]?.argumentsSchema)
