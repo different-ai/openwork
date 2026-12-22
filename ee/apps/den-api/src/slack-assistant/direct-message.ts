@@ -206,13 +206,15 @@ export async function sendWorkbotDirectMessageTo(
     const place = { channel: opened.data.channel.id, ...(message.threadTs ? { thread_ts: message.threadTs } : {}) }
     const onRejected = (code: string) => logSlackBlocksRejected("direct_message", code)
     const [lead, ...rest] = message.rich ?? []
+    let incomplete = false
+    const onPartial = () => { incomplete = true }
     const posted = z.object({ ts: z.string() }).safeParse(
       lead
-        ? await postSlackMessage(slack, place, lead, { onRejected })
+        ? await postSlackMessage(slack, place, lead, { onRejected, onPartial })
         : await slack("chat.postMessage", { ...place, text: message.text, unfurl_links: false, unfurl_media: false }),
     )
     if (!posted.success) return { ok: false, reason: "slack_error", code: "post_unconfirmed" }
-    const complete = await postSlackFollowUps(slack, place, rest, onRejected)
+    const complete = !incomplete && await postSlackFollowUps(slack, place, rest, onRejected)
     const sent: WorkbotDirectMessageResult = { ok: true, channelId: opened.data.channel.id, messageTs: posted.data.ts, ...(complete ? {} : { partial: true }) }
     if (!message.permalink) return sent
     const permalink = await slack("chat.getPermalink", { channel: opened.data.channel.id, message_ts: posted.data.ts }).then(slackPermalink, () => null)
