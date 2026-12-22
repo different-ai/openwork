@@ -51,7 +51,7 @@ export const SLACK_SEND_AS_BOT_ARGUMENTS_SCHEMA = {
 const { $schema: _draft, ...COMPONENTS_JSON_SCHEMA } = z.toJSONSchema(slackComponentsSchema, { io: "input" })
 
 export const SLACK_SEND_AS_BOT_COMPONENTS_DESCRIPTION =
-  "Optional parts shown under the text, in order. Add them only when they make the message faster to read: a table for three or more items with the same facts, fields for a few facts about one thing, a context line for the source and time, a link button for the one place to go next, choices when their answer should start work in Slack. A short note, one fact or a reminder needs only text. Never put raw Block Kit here."
+  "Optional parts shown under the text, in order. Add them only when they make the message faster to read: a table for three or more items with the same facts, a chart for a trend over time, a share of a whole or a comparison of a few categories, fields for a few facts about one thing, a context line for the source and time, a link button for the one place to go next, choices when their answer should start work in Slack. A short note, one fact or a reminder needs only text. Never put raw Block Kit here."
 
 export const SLACK_SEND_AS_BOT_RICH_ARGUMENTS_SCHEMA = {
   type: "object",
@@ -206,7 +206,7 @@ function sendFailure(failure: { reason: WorkbotChannelPostFailure; code?: string
 type Destination = { target: "me"; threadTs?: string } | { target: "channel"; channelId: string; threadTs?: string }
 
 export const AGENT_SLACK_DM_ONLY_MESSAGE =
-  "Not sent: an agent can only send a Slack DM to the person it runs for. Use target \"me\"; agents can't post in channels."
+  "Not sent: an agent can only send a Slack DM to the person it runs for. Use target \"me\"; for a channel post, ask the owner to approve this workspace and channel for the agent."
 
 const OTHER_TARGET_MESSAGE =
   "Not sent: slack_send_as_bot only messages you (target \"me\") or posts in a channel (target \"channel\" with channelId). It can't DM other people; to message someone as yourself, use slack_send_message."
@@ -288,6 +288,7 @@ export type SlackSendAsBotInput = {
   memberId: DenTypeId<"member"> | null
   hasWriteScope: boolean
   richEnabled?: boolean
+  approvedChannel?: { teamId: string; channelId: string }
   body: unknown
 }
 
@@ -321,6 +322,11 @@ export async function executeSlackSendAsBot(
 
   const member = await deps.resolveMember({ organizationId: input.organizationId, userId: input.userId })
   if (!member.ok) return sendFailure(member)
+
+  if (input.approvedChannel && (destination.target !== "channel"
+    || destination.channelId !== input.approvedChannel.channelId || member.teamId !== input.approvedChannel.teamId)) {
+    return refusal("policy_blocked", "The linked Slack workspace or channel does not match this agent’s approval. Check the workspace and channel IDs.")
+  }
 
   const components = parsed.data.components
   let rich: SlackOutgoingMessage[] | undefined

@@ -19,6 +19,7 @@ export type ToolPermissionDispatchInput = {
   scopes: ReadonlySet<string>
   connection: { id: string; name: string; organizationId: string }
   tool: { name: string; title?: string; annotations?: { title?: string; readOnlyHint?: boolean; destructiveHint?: boolean } }
+  parentToolName?: string
   actingMemberId?: string
   teamIds?: readonly string[]
   browserApprovalUserId?: string
@@ -92,6 +93,18 @@ async function agentToolPermissionRefusal(input: ToolPermissionDispatchInput, ex
   const wildcard = rules.find(({ kind, toolName }) => kind === "agent" && toolName === "*")?.rule
   const state = personalAgentConnectorState(context, { connections: wildcard ? { [connection.id]: wildcard } : {} }, connection.id)
   const explicitRules = rules.filter(({ kind, toolName }) => kind !== "agent" || toolName !== "*").map(({ rule }) => rule)
+  if (input.parentToolName) {
+    if (!rules.some((row) => row.kind === "agent" && row.toolName === tool.name && row.rule !== "block")) {
+      return personalAgentPolicyRefusal("The agent no longer has permission to post to this channel.")
+    }
+    const parent = await loadApplicableToolPermissionRules({ mode: "agent", organizationId, agentId: context.agentId,
+      memberId: teamAndMember ? memberId : undefined, teamIds, connectionId: connection.id, toolName: input.parentToolName })
+    const parentRules = parent.filter((row) => row.kind !== "agent" || row.toolName !== "*")
+    if (state === "off" && !parentRules.some((row) => row.kind === "agent" && row.toolName === input.parentToolName)) {
+      return personalAgentPolicyRefusal("Enable Slack messaging on the agent’s OpenWork connection first.")
+    }
+    explicitRules.push(evaluateToolPermission(parentRules.map(({ rule }) => rule), { kind: "agent", readOnly: false }))
+  }
   const access = evaluateToolPermission(explicitRules, {
     kind: "agent", readOnly: personalAgentToolIsReadOnly(tool.annotations),
   })

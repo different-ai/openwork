@@ -1,3 +1,4 @@
+import { agentSlackPostingTools } from "./slack-posting.js"
 import {
   CLOUD_CODING_AGENT_CONNECTION_ID,
   CLOUD_CODING_AGENT_CONNECTION_NAME,
@@ -158,6 +159,7 @@ export async function personalAgentToolCatalog(caller: PersonalAgentCaller & { t
     ...(conversationMentions ? REMOTE_SESSION_AGENT_TOOLS.map(({ name, title }) => ({ name, title, write: false })) : []),
     ...(harnessFeedbackOffered ? HARNESS_FEEDBACK_AGENT_TOOLS.map(({ name, title, annotations }) => ({ name, title, write: !annotations.readOnlyHint })) : []),
     ...(supportTriageOffered ? [...SUPPORT_TRIAGE_AGENT_TOOLS, ...TOOL_OUTCOME_AGENT_TOOLS].map(({ name, title }) => ({ name, title, write: false })) : []),
+    ...(slackDmOffered ? agentSlackPostingTools(agent.agentId, policy.tools[OPENWORK_CONNECTION_ID] ?? {}) : []),
     ...(slackDmOffered ? SLACK_DM_AGENT_TOOLS.map(({ name, title }) => ({ name, title, write: true })) : []),
   ]
   const catalog: PersonalAgentToolCatalog["connections"] = [

@@ -1,7 +1,3 @@
-/**
- * A Cloud agent run may DM the person it runs for through slack_send_as_bot, under the agent's
- * own tool permissions. Channel posts stay refused.
- */
 import assert from "node:assert/strict"
 import { after, test } from "node:test"
 import { automationRunReceiptSchema } from "@openwork/types/automations"
@@ -98,7 +94,7 @@ test("the Cloud Slack DM tool is listed under OpenWork and asks first by default
   await finish()
 })
 
-test("allowed, the agent reaches Slack delivery for its owner, never a channel", async () => {
+test("a DM grant alone reaches Slack delivery for its owner and refuses channels", async () => {
   await setPolicy("allow")
   const { token, finish } = await runToken()
   const sent = await send(token, { target: "me", text: "Release notes are ready." })
@@ -108,6 +104,36 @@ test("allowed, the agent reaches Slack delivery for its owner, never a channel",
   assert.equal(field(channel.body, "error"), "policy_blocked", channel.raw)
   assert.match(text(field(channel.body, "message"), "message"), /only send a Slack DM to the person it runs for/)
   await finish()
+})
+
+test("only the approved destination reaches Slack and revocation applies during a run", async () => {
+  const agent = personalAgentDetailSchema.parse(created.body).agent
+  const grant = `slack_post:${agent.id}:T0FIXTURE1:C0FIXTURE1`
+  const change = async (base: "allow" | "block", channel: "allow" | "block") => {
+    const changed = await asDana("PATCH", path, {
+      toolPolicy: { connections: { [OPENWORK]: "allow" }, tools: { [OPENWORK]: { [SLACK_TOOL]: base, [grant]: channel } } },
+    })
+    assert.equal(changed.status, 200, summary(changed))
+  }
+  await change("allow", "allow")
+  const catalog = personalAgentToolCatalogSchema.parse((await asDana("GET", `${path}/tools`)).body)
+  assert.equal(catalog.connections.find((item) => item.connectionId === OPENWORK)?.tools.find((tool) => tool.name === grant)?.access, "allow")
+  const { token, finish } = await runToken()
+  const post = async (channelId: string, expected: string) => {
+    const result = await send(token, { target: "channel", channelId, text: "Release notes are ready." })
+    assert.equal(field(result.body, "error"), expected, result.raw)
+  }
+  try {
+    await post("C0FIXTURE1", "slack_app_not_installed")
+    await post("C0FIXTURE2", "policy_blocked")
+    await post("D0FIXTURE1", "policy_blocked")
+    await change("allow", "block")
+    await post("C0FIXTURE1", "policy_blocked")
+    await change("block", "allow")
+    await post("C0FIXTURE1", "policy_blocked")
+  } finally {
+    await finish()
+  }
 })
 
 test("blocked, the tool is hidden from the run and refused", async () => {

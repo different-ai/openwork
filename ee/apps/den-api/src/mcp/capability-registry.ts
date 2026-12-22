@@ -1,3 +1,5 @@
+import { agentSlackPostingTools, approvedSlackChannel } from "../personal-agents/slack-posting.js"
+import { readSubjectToolPolicy } from "../tool-permissions/rules.js"
 import type { CloudCodingTaskOrigin } from "../cloud-coding/tasks.js"
 import { Tool, toolError } from "@openwork/codemode"
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js"
@@ -15,9 +17,10 @@ import { cloudCodingSource } from "../cloud-coding/mcp/capabilities.js"
 import { isPlatformAdminUserId } from "../middleware/admin.js"
 import { mcpPrincipalCredentialId, type McpPrincipal } from "./auth.js"
 import { catalogOperationAvailableToCapabilities, filterGmailThreadRead, filterOrgSecrets, filterPersonalAgents, filterTeamsMessaging } from "./catalog-availability.js"
+import { slackDeliveryHint } from "./slack-delivery.js"
 import { decidedBySecretGrant, OPENWORK_CONNECTION_ID, OPENWORK_CONNECTION_NAME, personalAgentOperationAlwaysRefused, personalAgentRemoteSessionToolForExecution } from "../personal-agents/builtin-connection.js"
 import { personalAgentConnectionToolFilter, personalAgentConnectorAccess, SLACK_DM_AGENT_TOOLS } from "../personal-agents/connector-access.js"
-import { PERSONAL_AGENT_UNAPPROVABLE_WRITE, personalAgentPolicyRefusal, personalAgentRunDispatchRefusal } from "../personal-agents/permissions-dispatch.js"
+import { PERSONAL_AGENT_UNAPPROVABLE_WRITE, personalAgentExecutionContext, personalAgentPolicyRefusal, personalAgentRunDispatchRefusal } from "../personal-agents/permissions-dispatch.js"
 import { toolPermissionRefusal } from "../tool-permissions/dispatch.js"
 import { isLimitedAgentRun, LIMITED_AGENT_RUN_MESSAGE, personalAgentExecution } from "./workbot-turn-limits.js"
 import type { InternalApp, McpToolOperation } from "./catalog.js"
@@ -934,21 +937,39 @@ const slackSendAsBotSource: CapabilitySource = {
   enumerate: () => Promise.resolve([]),
   execute: async (ctx, parsed, input) => {
     if (!parsedForKind(parsed, "slackSendAsBot")) return unknownCapabilityResult(input.name)
+    let approvedChannel: { teamId: string; channelId: string } | undefined
     if (ctx.agentExecution) {
       if (!slackSendAsBotAvailable(ctx) || !ctx.member) return unknownCapabilityResult(input.name)
-      if (slackSendAsBotTarget(input.body) !== "me") {
-        return capabilityErrorResult({ error: "policy_blocked", message: AGENT_SLACK_DM_ONLY_MESSAGE })
-      }
-      const refusal = await toolPermissionRefusal({
+      const permission = {
         scopes: ctx.principal.scopes,
         connection: { id: OPENWORK_CONNECTION_ID, name: OPENWORK_CONNECTION_NAME, organizationId: ctx.organizationId },
-        tool: SLACK_DM_AGENT_TOOL,
         actingMemberId: ctx.member.orgMembershipId,
         teamIds: ctx.member.teamIds,
+      }
+      let channelTool
+      if (slackSendAsBotTarget(input.body) !== "me") {
+        const body = normalizeToolRecord(input.body)
+        const channelId = body?.target === "channel" && typeof body.channelId === "string" ? body.channelId.trim() : ""
+        const execution = personalAgentExecution(ctx.principal.scopes)
+        const actor = execution && await personalAgentExecutionContext(execution, ctx.organizationId, ctx.member.orgMembershipId, ctx.principal.userId)
+        if (!actor || actor.paused || !channelId) return capabilityErrorResult({ error: "policy_blocked", message: AGENT_SLACK_DM_ONLY_MESSAGE })
+        const policy = await readSubjectToolPolicy({ organizationId: ctx.organizationId, kind: "agent", id: actor.agentId })
+        const rules = policy.tools[OPENWORK_CONNECTION_ID] ?? {}
+        const approvals = agentSlackPostingTools(actor.agentId, rules).filter(({ name }) => name.endsWith(`:${channelId}`) && rules[name] !== "block")
+        const teamId = approvals.length === 1 ? approvals[0].name.split(":")[2] : ""
+        channelTool = approvedSlackChannel(actor.agentId, teamId, channelId, rules)
+        if (!channelTool) return capabilityErrorResult({ error: "policy_blocked", message: AGENT_SLACK_DM_ONLY_MESSAGE })
+        approvedChannel = { teamId, channelId }
+      }
+      const refusal = await toolPermissionRefusal({
+        ...permission,
+        tool: channelTool ? { ...channelTool, annotations: { readOnlyHint: false } } : SLACK_DM_AGENT_TOOL,
+        ...(channelTool ? { parentToolName: SLACK_DM_AGENT_TOOL.name } : {}),
       })
       if (refusal) return capabilityErrorResult(refusal)
     }
     const run = () => executeSlackSendAsBot({
+      approvedChannel,
       organizationId: ctx.organizationId,
       userId: ctx.principal.userId,
       memberId: ctx.member?.orgMembershipId ?? null,
@@ -1068,8 +1089,12 @@ export function createCapabilityRegistry(sources: Record<CapabilitySourceKind, C
       )))).flat()
         .sort(compareCapabilityMatches)
         .slice(0, input.limit)
+      const toolNames = matches.map(({ name }) => parseExternalCapabilityName(name)?.toolName ?? name)
       return {
-        matches,
+        matches: matches.map((match, index) => {
+          const hint = slackDeliveryHint(toolNames[index], toolNames)
+          return hint ? { ...match, hint: [match.hint, hint].filter(Boolean).join(" ") } : match
+        }),
         ...(externalCoverageHint ? { externalCoverageHint } : {}),
       }
     },
