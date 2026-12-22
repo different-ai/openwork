@@ -118,6 +118,7 @@ const COMMANDS: Record<string, Record<string, Command>> = {
     archive: { usage: "agents archive <id-or-name> [--force]", summary: "Archive an agent and its routines", run: agents.archive },
     channel: { usage: "agents channel <id-or-name> <#channel-or-id> [--as <name>]", summary: "Put an agent in a Slack channel by #name or id, optionally posting under a custom name", run: agents.channel },
     "slack list": { usage: "agents slack list <id-or-name>", summary: "List the Slack channels an agent is in", run: agents.slackList },
+    "slack posting": { usage: "agents slack posting <id-or-name> allow|ask|block --team <workspace-id> --channel <channel-id>", summary: "Set one agent's permission to post as OpenWork in a specific Slack channel", run: agents.slackPosting },
     "slack add": { usage: "agents slack add <id-or-name> --channel <#channel-or-id> [--as <name>]", summary: "Put an agent in a Slack channel (invite the bot there first: /invite @openwork)", run: agents.slackAdd },
     "slack remove": { usage: "agents slack remove <id-or-name> --channel <#channel-or-id> [--force]", summary: "Take an agent out of a Slack channel", run: agents.slackRemove },
   },

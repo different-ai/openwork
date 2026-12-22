@@ -206,7 +206,7 @@ function sendFailure(failure: { reason: WorkbotChannelPostFailure; code?: string
 type Destination = { target: "me"; threadTs?: string } | { target: "channel"; channelId: string; threadTs?: string }
 
 export const AGENT_SLACK_DM_ONLY_MESSAGE =
-  "Not sent: an agent can only send a Slack DM to the person it runs for. Use target \"me\"; agents can't post in channels."
+  "Not sent: an agent can only send a Slack DM to the person it runs for. Use target \"me\"; for a channel post, ask the owner to approve this workspace and channel for the agent."
 
 const OTHER_TARGET_MESSAGE =
   "Not sent: slack_send_as_bot only messages you (target \"me\") or posts in a channel (target \"channel\" with channelId). It can't DM other people; to message someone as yourself, use slack_send_message."
@@ -288,6 +288,7 @@ export type SlackSendAsBotInput = {
   memberId: DenTypeId<"member"> | null
   hasWriteScope: boolean
   richEnabled?: boolean
+  approvedChannel?: { teamId: string; channelId: string }
   body: unknown
 }
 
@@ -321,6 +322,11 @@ export async function executeSlackSendAsBot(
 
   const member = await deps.resolveMember({ organizationId: input.organizationId, userId: input.userId })
   if (!member.ok) return sendFailure(member)
+
+  if (input.approvedChannel && (destination.target !== "channel"
+    || destination.channelId !== input.approvedChannel.channelId || member.teamId !== input.approvedChannel.teamId)) {
+    return refusal("policy_blocked", "The linked Slack workspace or channel does not match this agent’s approval. Check the workspace and channel IDs.")
+  }
 
   const components = parsed.data.components
   let rich: SlackOutgoingMessage[] | undefined

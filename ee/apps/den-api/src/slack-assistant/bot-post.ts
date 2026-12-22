@@ -68,7 +68,7 @@ export async function postWorkbotChannelMessage(
   message: { channelId: string; text: string; threadTs?: string; rich?: readonly SlackOutgoingMessage[] },
   deps: Pick<WorkbotChannelPostDeps, "botToken" | "slack" | "sandboxApiBase" | "memberCanReadChannel"> = defaultWorkbotChannelPostDeps,
 ): Promise<WorkbotChannelPostResult> {
-  const token = await deps.botToken(member.connectionId)
+  const token = await deps.botToken(member.connectionId, member.teamId)
   if (!token) return { ok: false, reason: "slack_app_not_installed" }
   const access = await deps.memberCanReadChannel({ connectionId: member.connectionId, slackUserId: member.slackUserId, channelId: message.channelId })
   if (access === false) return { ok: false, reason: "channel_access_denied" }

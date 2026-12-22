@@ -630,6 +630,37 @@ export async function slackList(context: Context): Promise<void> {
     : `${agent.name} is in no Slack channel. Add one with \`openwork agents channel ${JSON.stringify(agent.name)} "#accounting-help"\`. ${INVITE_FIRST}`)
 }
 
+export async function slackPosting(context: Context): Promise<void> {
+  const [wanted, access] = twoArgs(context, "agent id or name", "allow, ask or block")
+  const team = context.flags.team?.trim() ?? ""
+  const channel = context.flags.channel?.trim() ?? ""
+  if (!/^T[A-Z0-9]{8,}$/.test(team) || !/^C[A-Z0-9]{8,}$/.test(channel) || !["allow", "ask", "block"].includes(access)) {
+    throw new CliError("usage", "Choose allow, ask or block and pass a Slack workspace ID (--team T0123ABCD) and channel ID (--channel C0123ABCD).")
+  }
+  const session = await openSession(context)
+  const agent = await myAgent(context, session, wanted)
+  const name = `slack_post:${agent.id}:${team}:${channel}`
+  if (name.length > 128) throw new CliError("usage", "Check the Slack workspace and channel IDs.")
+  if (access !== "block") {
+    const connector = (await agentConnectors(context, session, agent)).find((entry) => entry.id === "openwork")
+    const bot = connector?.tools.find((tool) => tool.name === "slack_send_as_bot")
+    if (!bot || bot.access === "block" || bot.lockedByOrganization || connector?.locked) {
+      throw new CliError("permission_denied", "Enable the OpenWork Slack messaging tool for this agent and check organization restrictions first.")
+    }
+  }
+  const path = minePath(agent)
+  const detail = await api(context.io, session, "GET", path)
+  const policy = parseAgentToolPolicy(detail)
+  const body = { toolPolicy: { ...policy, tools: { ...policy.tools, openwork: { ...policy.tools.openwork, [name]: access } } } }
+  if (dryRun(context, "PATCH", path, body)) return
+  const answer = await withRecentSignIn(context, session, (current) => api(context.io, current, "PATCH", path, body))
+  const request = field(answer, "request")
+  const destination = `${agent.name} posting as OpenWork to ${channel} in Slack workspace ${team}`
+  emit(context.io, context.json, { agent: agent.id, sender: "OpenWork", team, channel, access, waitingForOwner: isRecord(request) },
+    isRecord(request) ? `Requested ${access} for ${destination}. Waiting for owner approval.`
+      : `Set ${access} for ${destination}.${access === "block" ? "" : " The Slack messaging tool must also allow the send. Invite @openwork to the channel before scheduling."}`)
+}
+
 export async function slackAdd(context: Context): Promise<void> {
   const wanted = oneArg(context, "agent id or name")
   await addAgentToSlackChannel(context, wanted, slackChannelFromFlags(context))
