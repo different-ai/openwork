@@ -121,7 +121,7 @@ test("deployment scope gates retain repository, environment and authentication c
   assert.match(runner, /name: Check the live runner and this one can serve each other/);
   assert.match(runner, /name: Preflight on a throwaway prefix/);
   assert.match(runner, /name: Wait for every node to adopt it/);
-  assert.match(storage, /concurrency:\n      group: workerd-artifact-deploy\n      cancel-in-progress: false/);
+  assert.match(storage, /concurrency:\n      group: workerd-runner-deploy\n      cancel-in-progress: false/);
   assert.match(storage, /environment: celld-production/);
   assert.match(runner, /workerd-install-linux\.sh/);
   assert.doesNotMatch(runner, /denoland\/celld|celld deploy|CELL_MOVE_PULL|RUNNER_TRANSFER_TOKEN/);
@@ -235,5 +235,17 @@ test("every native deployment includes its dependency configuration and classifi
     for (const path of ["package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", ".npmrc", "patches/example.patch", ".github/scripts/build-inputs.mjs"]) {
       assert.equal(isBuildAffected(target, [path]), true, `${target}: ${path}`);
     }
+  }
+});
+
+test("all publishers queue behind the same runner roll without dropping pending workers", () => {
+  const chat = readFileSync(new URL("../workflows/cloud-chat-fleet.yml", import.meta.url), "utf8");
+  for (const workflow of [workflows.get("headless-runner"), workflows.get("artifact-storage-cell"), chat]) {
+    assert.match(workflow, /group: workerd-runner-deploy\n +cancel-in-progress: false\n +queue: max/);
+  }
+  for (const workflow of [workflows.get("artifact-storage-cell"), chat]) {
+    assert.ok(workflow.includes("vars.WORKERD_SHARED_FLEET"));
+    assert.ok(workflow.includes("vars.WORKERD_RUNNER_BUCKET"));
+    assert.ok(workflow.includes("--shared"));
   }
 });

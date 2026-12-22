@@ -43,12 +43,16 @@ const NOT_CONFIGURED = {
   retryable: false,
 } satisfies { error: "cloud_not_available"; message: string; retryable: boolean }
 
+export function hostedChatAddress(url: URL | null) {
+  return process.env.RENDER === "true" && url?.protocol === "http:" && url.port === "10000"
+    && /^(?:chat|headless)-workerd(?:-[a-z0-9]{4,12})?$/.test(url.hostname) && url.href === `${url.origin}/`
+}
+
 function cellConfig(): CellConfig | null {
   const url = URL.parse(process.env.OPENWORK_CHAT_CELL_URL?.trim() ?? "")
   const token = process.env.OPENWORK_CHAT_CELL_TOKEN?.trim()
   const modelId = process.env.OPENWORK_CHAT_MODEL_ID?.trim()
-  const privateFleet = process.env.RENDER === "true" && url?.port === "10000" && /^chat-workerd(?:-[a-z0-9]{4,12})?$/.test(url.hostname)
-  if (!url || url.protocol !== "http:" || !(privateFleet || ["127.0.0.1", "[::1]"].includes(url.hostname))
+  if (!url || url.protocol !== "http:" || !(hostedChatAddress(url) || ["127.0.0.1", "[::1]"].includes(url.hostname))
     || url.username || url.password || url.href !== `${url.origin}/`
     || !token || !/^[!-~]+$/.test(token) || !modelId) return null
   return { origin: url.origin, token, modelId }

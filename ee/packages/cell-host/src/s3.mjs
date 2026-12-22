@@ -31,7 +31,7 @@ export function createBucketClient({ bucket, endpoint, region, env = process.env
   const secret = env.AWS_SECRET_ACCESS_KEY
   if (!access || !secret) throw new Error("set AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY for the bucket inspector")
 
-  async function send(method, key, params = {}) {
+  async function send(method, key, params = {}, body) {
     const url = new URL(base)
     const path = [name, ...(key ? key.split("/") : [])].map(encode).join("/")
     url.pathname = base.pathname.replace(/\/$/, "") + "/" + path
@@ -39,8 +39,9 @@ export function createBucketClient({ bucket, endpoint, region, env = process.env
     url.search = query
     const time = new Date().toISOString().replace(/[:-]|\.\d{3}/g, "")
     const day = time.slice(0, 8)
-    const digest = sha("")
+    const digest = sha(body ?? "")
     const headers = { host: url.host, "x-amz-content-sha256": digest, "x-amz-date": time }
+    if (body !== undefined) headers["if-none-match"] = "*"
     if (env.AWS_SESSION_TOKEN) headers["x-amz-security-token"] = env.AWS_SESSION_TOKEN
     const names = Object.keys(headers).sort()
     const signed = names.join(";")
@@ -49,7 +50,7 @@ export function createBucketClient({ bucket, endpoint, region, env = process.env
     const keyBytes = [day, region, "s3", "aws4_request"].reduce(hmac, `AWS4${secret}`)
     const signature = hmac(keyBytes, `AWS4-HMAC-SHA256\n${time}\n${scope}\n${sha(canonical)}`).toString("hex")
     headers.authorization = `AWS4-HMAC-SHA256 Credential=${access}/${scope}, SignedHeaders=${signed}, Signature=${signature}`
-    const response = await request(url, { method, headers, redirect: "error", signal: AbortSignal.timeout(10_000) })
+    const response = await request(url, { method, headers, body, redirect: "error", signal: AbortSignal.timeout(10_000) })
     if (!response.ok) {
       await response.body?.cancel()
       throw Object.assign(new Error(`S3 ${method} failed (HTTP ${response.status})`), { status: response.status })
@@ -57,10 +58,11 @@ export function createBucketClient({ bucket, endpoint, region, env = process.env
     return response
   }
 
-  async function list(directory, folders) {
+  async function list(directory, folders, recursive = false) {
     const root = prefix + directory
     const results = []
-    const params = { "list-type": "2", prefix: root, delimiter: "/", "encoding-type": "url" }
+    const params = { "list-type": "2", prefix: root, "encoding-type": "url" }
+    if (!recursive) params.delimiter = "/"
     do {
       const xml = await (await send("GET", "", params)).text()
       if (!/<ListBucketResult[ >]/.test(xml)) throw new Error("invalid S3 list response")
@@ -81,6 +83,12 @@ export function createBucketClient({ bucket, endpoint, region, env = process.env
   const getJson = async key => (await send("GET", prefix + key)).json()
   return {
     getJson,
+    keys: async directory => (await list(directory, false, true)).map(key => directory + key),
+    bytes: async key => Buffer.from(await (await send("GET", prefix + key)).arrayBuffer()),
+    create: async (key, body) => {
+      if (!Buffer.isBuffer(body) || !/^v1\/do\/[A-Za-z0-9_-]{22}\/[a-f0-9]{64}\/[a-z0-9_/-]+(?:\.json)?$/.test(key)) throw new Error("invalid object import")
+      await (await send("PUT", prefix + key, {}, body)).body?.cancel()
+    },
     createBucket: async () => (await send("PUT", "")).body?.cancel(),
     async cells(namespaceKey) {
       const folders = await list(`v1/do/${namespaceHash(namespaceKey)}/`, true)

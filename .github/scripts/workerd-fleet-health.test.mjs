@@ -79,3 +79,9 @@ test("the artifact storage fleet is reported under its own name", () => {
   // The runner's wording is unchanged when no fleet is named.
   assert.match(assessFleet({ instances, memoryLimitBytes: LIMIT, settings: healthySettings }).findings[0].text, /the conversations it serves/)
 })
+
+test("a failing worker alerts even with two live peer leases", () => {
+  const result = assessFleet({ instances: [node("a", 200), node("b", 200)], logs: { workerFailures: 1 } })
+  assert.deepEqual(codes(result), ["worker_unhealthy"])
+  assert.equal(result.level, "alert")
+})

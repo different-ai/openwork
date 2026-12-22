@@ -38,10 +38,14 @@ jobs:
     timeout-minutes: 30
     environment: celld-production
     concurrency:
-      group: workerd-artifact-deploy
+      group: workerd-runner-deploy
       cancel-in-progress: false
+      queue: max
     env:
       CELL_HOST_BUCKET: ${{ vars.WORKERD_ARTIFACT_BUCKET }}
+      SHARED_FLEET: ${{ vars.WORKERD_SHARED_FLEET }}
+      RUNNER_BUCKET: ${{ vars.WORKERD_RUNNER_BUCKET }}
+      RUNNER_SERVICE: ${{ vars.WORKERD_RUNNER_RENDER_SERVICE_ID }}
       AWS_ENDPOINT_URL: ${{ vars.WORKERD_R2_ENDPOINT }}
       AWS_REGION: auto
       SERVICE_ID: ${{ vars.WORKERD_ARTIFACT_RENDER_SERVICE_ID }}
@@ -63,6 +67,15 @@ jobs:
         run: |
           set -euo pipefail
           : "${CELL_HOST_BUCKET:?}" "${AWS_ENDPOINT_URL:?}"
+          case "$SHARED_FLEET" in
+            ""|dedicated) ;;
+            artifacts|all)
+              [[ "$CELL_HOST_BUCKET" == s3://*/artifact-storage && "$RUNNER_BUCKET" == "${CELL_HOST_BUCKET%/*}/headless-runner" && "$RUNNER_SERVICE" == srv-* ]]
+              echo "CELL_HOST_BUCKET=$RUNNER_BUCKET" >> "$GITHUB_ENV"
+              echo "SERVICE_ID=$RUNNER_SERVICE" >> "$GITHUB_ENV"
+              ;;
+            *) exit 1 ;;
+          esac
           if [[ "$PUBLISH_ONLY" != true ]]; then : "${SERVICE_ID:?}"; fi
           bash ee/apps/artifact-storage-cell/scripts/workerd-install-linux.sh "$RUNNER_TEMP/bin"
           echo "WORKERD_BIN=$RUNNER_TEMP/bin/workerd" >> "$GITHUB_ENV"
@@ -75,7 +88,7 @@ jobs:
           set -euo pipefail
           : "${AWS_ACCESS_KEY_ID:?}" "${AWS_SECRET_ACCESS_KEY:?}"
           prefix="${CELL_HOST_BUCKET%/*}/ci/run-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          [[ "$prefix" == s3://*/ci/run-* && "$CELL_HOST_BUCKET" == s3://*/artifact-storage ]]
+          [[ "$prefix" == s3://*/ci/run-* && ( "$CELL_HOST_BUCKET" == s3://*/artifact-storage || "$CELL_HOST_BUCKET" == s3://*/headless-runner ) ]]
           trap 'aws s3 rm "$prefix/" --recursive --only-show-errors --endpoint-url "$AWS_ENDPOINT_URL"' EXIT
           CELL_HOST_BUCKET="$prefix" pnpm --filter @openwork-ee/artifact-storage-cell preflight:workerd
       - name: Publish the artifact Worker
@@ -87,7 +100,9 @@ jobs:
         run: |
           set -euo pipefail
           : "${ARTIFACT_STORAGE_TOKEN:?}" "${CELL_TRANSFER_TOKEN:?}"
-          pnpm --filter @openwork-ee/artifact-storage-cell deploy:workerd
+          args=()
+          if [[ "$CELL_HOST_BUCKET" == */headless-runner ]]; then args+=(--shared); fi
+          pnpm --filter @openwork-ee/artifact-storage-cell deploy:workerd "${args[@]}"
       - name: Roll Render to the published source and wait for it to go live
         if: inputs.publish_only != true
         env:
