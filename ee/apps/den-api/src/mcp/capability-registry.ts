@@ -15,6 +15,7 @@ import { cloudCodingSource } from "../cloud-coding/mcp/capabilities.js"
 import { isPlatformAdminUserId } from "../middleware/admin.js"
 import { mcpPrincipalCredentialId, type McpPrincipal } from "./auth.js"
 import { catalogOperationAvailableToCapabilities, filterGmailThreadRead, filterOrgSecrets, filterPersonalAgents, filterTeamsMessaging } from "./catalog-availability.js"
+import { slackDeliveryHint } from "./slack-delivery.js"
 import { decidedBySecretGrant, OPENWORK_CONNECTION_ID, OPENWORK_CONNECTION_NAME, personalAgentOperationAlwaysRefused, personalAgentRemoteSessionToolForExecution } from "../personal-agents/builtin-connection.js"
 import { personalAgentConnectionToolFilter, personalAgentConnectorAccess, SLACK_DM_AGENT_TOOLS } from "../personal-agents/connector-access.js"
 import { PERSONAL_AGENT_UNAPPROVABLE_WRITE, personalAgentPolicyRefusal, personalAgentRunDispatchRefusal } from "../personal-agents/permissions-dispatch.js"
@@ -1068,8 +1069,12 @@ export function createCapabilityRegistry(sources: Record<CapabilitySourceKind, C
       )))).flat()
         .sort(compareCapabilityMatches)
         .slice(0, input.limit)
+      const toolNames = matches.map(({ name }) => parseExternalCapabilityName(name)?.toolName ?? name)
       return {
-        matches,
+        matches: matches.map((match, index) => {
+          const hint = slackDeliveryHint(toolNames[index], toolNames)
+          return hint ? { ...match, hint: [match.hint, hint].filter(Boolean).join(" ") } : match
+        }),
         ...(externalCoverageHint ? { externalCoverageHint } : {}),
       }
     },
