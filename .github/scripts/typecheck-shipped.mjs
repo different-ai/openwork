@@ -126,6 +126,11 @@ function shippedConfig(ts, project) {
   return { path, files: files.length, excluded: allFiles.length - files.length };
 }
 
+export function typecheckArgs(name, tsc, projectPath) {
+  const heap = name === "@openwork-ee/den-api" ? ["--max-old-space-size=6144"] : [];
+  return [...heap, tsc, "-p", projectPath, "--noEmit", "--pretty", "false"];
+}
+
 function run(command, args, cwd) {
   return new Promise((done) => {
     const started = performance.now();
@@ -173,7 +178,7 @@ async function main(argv) {
       const fileCount = config ? config.files : projectFiles(ts, job.project).length;
       const tsc = createRequire(pathToFileURL(join(ROOT, job.dir, "package.json"))).resolve("typescript/bin/tsc");
       // Prerequisites (e.g. building a dependency's declarations) run first, in the package.
-      const steps = [...job.prerequisites.map((command) => ["sh", ["-c", command]]), [process.execPath, [tsc, "-p", projectPath, "--noEmit", "--pretty", "false"]]];
+      const steps = [...job.prerequisites.map((command) => ["sh", ["-c", command]]), [process.execPath, typecheckArgs(job.name, tsc, projectPath)]];
       const detail = config ? `${config.excluded} test file(s) left out` : "includes tests (next build checks them)";
       tasks.push({ weight: fileCount + job.prerequisites.length * 1000, label: `${job.name} (${relative(join(ROOT, job.dir), job.project)}, ${detail})`, steps, cwd: join(ROOT, job.dir) });
     }

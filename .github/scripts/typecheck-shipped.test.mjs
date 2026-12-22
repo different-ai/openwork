@@ -1,9 +1,15 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { buildTypechecksTests, isTestFile, packagesWithoutTypecheck, selectPackages, typecheckPlan, workspacePackages } from "./typecheck-shipped.mjs";
+import { buildTypechecksTests, isTestFile, packagesWithoutTypecheck, selectPackages, typecheckArgs, typecheckPlan, workspacePackages } from "./typecheck-shipped.mjs";
 
 const packages = workspacePackages();
+
+test("only the Den API compiler gets the larger Node heap", () => {
+  const args = ["tsc", "-p", "project.json", "--noEmit", "--pretty", "false"];
+  assert.deepEqual(typecheckArgs("@openwork-ee/den-api", "tsc", "project.json"), ["--max-old-space-size=6144", ...args]);
+  assert.deepEqual(typecheckArgs("@openwork-ee/den-web", "tsc", "project.json"), args);
+});
 
 test("every package that builds TypeScript has a typecheck script", () => {
   assert.deepEqual(packagesWithoutTypecheck(packages), [], "Add a `typecheck` script (tsc --noEmit -p <tsconfig>) so `pnpm check` and Quick check cover it.");
