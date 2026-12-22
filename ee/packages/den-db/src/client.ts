@@ -493,10 +493,9 @@ async function acquireProbeConnection(pool: ProbePool, signal?: AbortSignal) {
   }
 }
 
-/** Read-only startup probe. Timed-out attempts share a queued acquisition and cancel only a leased connection. */
-export async function probeSupplementaryTextStorage(client: Client | ProbePool, signal?: AbortSignal) {
-  if (client instanceof Client) return []
-  const connection = await acquireProbeConnection(client, signal)
+/** Timed-out probes share a queued acquisition and cancel only a leased connection. */
+export async function withMySqlProbeConnection<T>(pool: ProbePool, signal: AbortSignal | undefined, run: (executor: Executor) => Promise<T>): Promise<T> {
+  const connection = await acquireProbeConnection(pool, signal)
   if (signal?.aborted) {
     connection.release()
     signal.throwIfAborted()
@@ -516,15 +515,23 @@ export async function probeSupplementaryTextStorage(client: Client | ProbePool, 
         return rows
       },
     }
-    if (await supplementaryTextRepairPending(executor)) {
-      throw Object.assign(new Error("A supplementary text repair is unfinished; rerun the database migration job before starting Den."), {
-        code: "SUPPLEMENTARY_TEXT_REPAIR_INCOMPLETE",
-      })
-    }
-    return await supplementaryTextColumnsWithoutUtf8mb4(executor)
+    return await run(executor)
   } finally {
     signal?.removeEventListener("abort", cancel)
     if (!signal?.aborted) connection.release()
     else cancel()
   }
+}
+
+/** Read-only startup probe. */
+export async function probeSupplementaryTextStorage(client: Client | ProbePool, signal?: AbortSignal) {
+  if (client instanceof Client) return []
+  return withMySqlProbeConnection(client, signal, async (executor) => {
+    if (await supplementaryTextRepairPending(executor)) {
+      throw Object.assign(new Error("A supplementary text repair is unfinished; rerun the database migration job before starting Den."), {
+        code: "SUPPLEMENTARY_TEXT_REPAIR_INCOMPLETE",
+      })
+    }
+    return supplementaryTextColumnsWithoutUtf8mb4(executor)
+  })
 }

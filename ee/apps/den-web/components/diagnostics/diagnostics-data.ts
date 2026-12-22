@@ -17,7 +17,14 @@ const MAX_RETRY_AFTER_SECONDS = 3_600;
 
 export function parseOrgDiagnostics(payload: unknown): OrgDiagnostics | null {
   const parsed = orgDiagnosticsSchema.safeParse(payload);
-  return parsed.success ? parsed.data : null;
+  if (!parsed.success) return null;
+  const report = parsed.data;
+  const database = report.installation.access === "operator" ? report.installation.databaseCompatibility : undefined;
+  if (database?.sessionTimeZone === null) {
+    database.isUtc = null;
+    if (database.status === "ok") database.status = "unknown";
+  }
+  return report;
 }
 
 export function retryAfterSeconds(value: string | null): number | undefined {
