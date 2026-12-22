@@ -18,6 +18,7 @@
     "./computer-x11-driver": "./computer-x11-driver.mjs",
     "./computer-windows-driver": "./computer-windows-driver.mjs",
     "./browser-task": "./browser-task.mjs",
+    "./browser-downloads": "./browser-downloads.mjs",
     "./browser-navigation": "./browser-navigation.mjs",
     "./browser-secrets": "./browser-secrets.mjs",
     "./value-command": "./value-command.mjs",
