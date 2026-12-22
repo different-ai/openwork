@@ -4,7 +4,7 @@ import { randomBytes } from "node:crypto"
 import { and, desc, eq, gt, inArray, isNull } from "@openwork-ee/den-db/drizzle"
 import { AuthSessionTable, GatewayCredentialSetTable, GatewayModelGroupModelTable, GatewayModelGroupTable, GatewayProviderAccessTable, GatewayProviderCredentialTable, GatewayProviderModelTable, GatewayProviderOauthStateTable, GatewayProviderTable, LlmProviderAccessTable, LlmProviderMemberCredentialTable, LlmProviderModelTable, LlmProviderTable, MemberTable } from "@openwork-ee/den-db/schema"
 import { createDenTypeId, normalizeDenTypeId } from "@openwork-ee/utils/typeid"
-import { gatewayTrueFoundryOpenWorkLimitsSchema, gatewayTrueFoundryModelPricingSchema, trueFoundryBudgetPresenceSchema, GATEWAY_LITELLM_SIGN_IN_OUTCOMES, GATEWAY_LITELLM_SIGN_IN_STEPS, gatewayLiteLlmSignInFailure, type GatewayLiteLlmSignInOutcome, type GatewayLiteLlmSignInStep, GATEWAY_PROVIDER_CREDENTIAL_KINDS, GATEWAY_PROVIDER_CREDENTIAL_MODES, GATEWAY_PROVIDER_CREDENTIAL_STATUSES, GATEWAY_PROVIDER_STATUSES, type GatewayAccessGrantWrite, type GatewayProviderConnectResponse, type GatewayProviderSummary } from "@openwork/types/den/gateway"
+import { gatewayModelProfileSchema, gatewayTrueFoundryOpenWorkLimitsSchema, gatewayTrueFoundryModelPricingSchema, trueFoundryBudgetPresenceSchema, GATEWAY_LITELLM_SIGN_IN_OUTCOMES, GATEWAY_LITELLM_SIGN_IN_STEPS, gatewayLiteLlmSignInFailure, type GatewayLiteLlmSignInOutcome, type GatewayLiteLlmSignInStep, GATEWAY_PROVIDER_CREDENTIAL_KINDS, GATEWAY_PROVIDER_CREDENTIAL_MODES, GATEWAY_PROVIDER_CREDENTIAL_STATUSES, GATEWAY_PROVIDER_STATUSES, type GatewayAccessGrantWrite, type GatewayProviderConnectResponse, type GatewayProviderSummary } from "@openwork/types/den/gateway"
 import { BUDGET_AUTHORITIES, vertexOAuthScope, GATEWAY_MEMBER_SIGN_IN_METHODS, gatewayAwsSsoSettingsSchema, gatewayMemberConnectionsResponseSchema, microsoftApiScopeError, microsoftTenantIdSchema, oidcApiScopeError, oidcIssuerSchema } from "@openwork/types/den/inference"
 import type { Context, Hono, MiddlewareHandler } from "hono"
 import { attributeAuditRequest, auditSessionUserAttribution } from "../../audit/request-capture.js"
@@ -83,19 +83,22 @@ const oauthFields = {
 }
 const groupWriteFields = {
   name: nameSchema,
+  profile: gatewayModelProfileSchema.optional(),
   description: z.string().max(10000).nullable().optional(),
   status: z.enum(GATEWAY_PROVIDER_STATUSES).optional(),
 }
 const groupMembershipWriteFields = { modelIds: modelIdsSchema.optional(), allModels: z.literal(true).optional() }
-function exclusiveGroupMembership(input: { modelIds?: string[]; allModels?: true }, ctx: z.RefinementCtx) {
-  if (input.modelIds !== undefined && input.allModels === true) {
+function exclusiveGroupMembership(input: { modelIds?: string[]; allModels?: true; profile?: unknown }, ctx: z.RefinementCtx) {
+  if (input.profile && (input.modelIds !== undefined || input.allModels)) {
+    ctx.addIssue({ code: "custom", message: "A profile defines its own membership. Omit modelIds and allModels." })
+  } else if (input.modelIds !== undefined && input.allModels === true) {
     ctx.addIssue({ code: "custom", message: "Specify either modelIds or allModels, not both." })
   }
 }
 const groupCreateWrite = z.object({ ...groupWriteFields, ...groupMembershipWriteFields }).strict().superRefine((input, ctx) => {
   exclusiveGroupMembership(input, ctx)
-  if (input.modelIds === undefined && input.allModels !== true) {
-    ctx.addIssue({ code: "custom", message: "Specify modelIds or allModels: true." })
+  if (input.modelIds === undefined && input.allModels !== true && !input.profile) {
+    ctx.addIssue({ code: "custom", message: "Specify modelIds, allModels: true, or a model profile." })
   }
 })
 const groupPatchWrite = z.object({ ...groupWriteFields, name: nameSchema.optional(), ...groupMembershipWriteFields }).strict().superRefine(exclusiveGroupMembership)
@@ -105,7 +108,7 @@ const audienceSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("team"), teamId: denTypeIdSchema("team") }).strict(),
   z.object({ type: z.literal("member"), memberId: denTypeIdSchema("member") }).strict(),
 ])
-const grantWrite = z.object({ modelGroupId: denTypeIdSchema("gatewayModelGroup"), credentialSetId: denTypeIdSchema("gatewayCredentialSet"), audience: audienceSchema }).strict()
+const grantWrite = z.object({ modelGroupId: denTypeIdSchema("gatewayModelGroup"), credentialSetId: denTypeIdSchema("gatewayCredentialSet"), audience: audienceSchema, profile: z.literal(true).optional() }).strict()
 const settingsSchema = gatewayProviderSettingsSchema
 const legacyFields = { credentialMode: z.enum(GATEWAY_PROVIDER_CREDENTIAL_MODES).optional(), credential: credentialSchema.optional(), apiKeys: apiKeysSchema.optional(), ...oauthFields, allMembers: z.boolean().optional(), memberIds: z.array(denTypeIdSchema("member")).max(500).optional(), teamIds: z.array(denTypeIdSchema("team")).max(500).optional() }
 const universeSchema = modelIdsSchema.describe("Provider universe policy: [] follows all supported catalog models; nonempty restricts to these IDs. Does not grant group membership.")
@@ -132,11 +135,11 @@ function singleCredential(input: { credential?: unknown; apiKeys?: unknown; reus
   }
 }
 
-const groupSchema = z.object({ name: nameSchema, description: z.string().nullable(), modelIds: modelIdsSchema, status: z.enum(GATEWAY_PROVIDER_STATUSES), id: denTypeIdSchema("gatewayModelGroup") }).strict()
+const groupSchema = z.object({ name: nameSchema, description: z.string().nullable(), modelIds: modelIdsSchema, status: z.enum(GATEWAY_PROVIDER_STATUSES), id: denTypeIdSchema("gatewayModelGroup"), profile: gatewayModelProfileSchema.optional() }).strict()
 const credentialStatus = z.enum(["ready", "member_auth_required", "org_credential_missing"])
 const setSchema = z.object({ id: denTypeIdSchema("gatewayCredentialSet"), name: z.string(), createdAt: z.string().datetime().optional(), createdBy: z.object({ id: denTypeIdSchema("member"), name: z.string().nullable(), email: z.string().nullable() }).nullable().optional().describe("Who created the set. Omitted unless the caller holds Manage Gateway providers."), credentialMode: z.enum(GATEWAY_PROVIDER_CREDENTIAL_MODES), status: z.enum(GATEWAY_PROVIDER_STATUSES), configured: z.boolean(), credentialStatus, oauthClientId: z.string().nullable().optional(), hasOauthClientSecret: z.boolean().optional(), oauthTenantId: z.string().nullable().optional(), awsSso: gatewayAwsSsoSettingsSchema.nullable().optional() })
 const grantSchema = grantWrite.extend({ id: denTypeIdSchema("inferenceProviderAccess") })
-const modelSchema = z.object({ id: z.string(), name: z.string(), config: z.object({ id: z.string() }).catchall(z.unknown()), upstreamModelId: z.string(), modelGroupId: denTypeIdSchema("gatewayModelGroup"), modelGroupName: z.string(), credentialSetId: denTypeIdSchema("gatewayCredentialSet"), credentialSetName: z.string() })
+const modelSchema = z.object({ id: z.string(), name: z.string(), modelProfile: z.literal(true).optional(), config: z.object({ id: z.string() }).catchall(z.unknown()), upstreamModelId: z.string(), modelGroupId: denTypeIdSchema("gatewayModelGroup"), modelGroupName: z.string(), credentialSetId: denTypeIdSchema("gatewayCredentialSet"), credentialSetName: z.string() })
 const summarySchema = z.object({
   modelIds: universeSchema, pinnedModelIds: z.array(z.string()).describe("Ordered catalog model IDs in management responses; only caller-usable gwm aliases in public list/connect responses. Pins never grant access."), catalogWarning: z.string().optional(),
   id: denTypeIdSchema("inferenceProvider"), providerId: z.string(), name: z.string(), source: z.literal("openwork_gateway"), credentialMode: z.enum(GATEWAY_PROVIDER_CREDENTIAL_MODES), credentialStatus, authUrl: z.string().nullable(), status: z.enum(GATEWAY_PROVIDER_STATUSES), createdAt: z.string().datetime().optional(), updatedAt: z.string().datetime(), providerConfig: z.record(z.string(), z.unknown()),
@@ -527,7 +530,7 @@ export function registerOrgInferenceProviderRoutes<T extends { Variables: OrgRou
         const models = await db.select().from(GatewayProviderModelTable).where(eq(GatewayProviderModelTable.gateway_provider_id, provider.id))
         const links = groups.length ? await db.select().from(GatewayModelGroupModelTable).where(inArray(GatewayModelGroupModelTable.model_group_id, groups.map((group) => group.id))) : []
         inferenceProviders.push({ id: provider.id, name: provider.name, providerId: provider.provider_id, status: provider.status, modelIds: provider.model_ids,
-          modelGroups: groups.map((group) => ({ id: group.id, name: group.name, status: group.status,
+          modelGroups: groups.filter((group) => !group.profile).map((group) => ({ id: group.id, name: group.name, status: group.status,
             modelIds: links.filter((link) => link.model_group_id === group.id).flatMap((link) => models.find((model) => model.id === link.gateway_provider_model_id)?.model_id ?? []) })) })
       }
       return c.json({ inferenceProviders })
@@ -718,7 +721,16 @@ export function registerOrgInferenceProviderRoutes<T extends { Variables: OrgRou
       }
       const before = await getProvider(db, actor, c.req.valid("param").inferenceProviderId)
       const trusted = await trustedProviderCatalog(before)
-      const provider = await providerTransaction(c, (tx, existing) => patchGatewayProvider(tx, existing, trusted, input))
+      const provider = await providerTransaction(c, async (tx, existing) => {
+        if (input.modelIds?.length && existing.provider_id === "openai") {
+          const groups = await tx.select({ profile: GatewayModelGroupTable.profile }).from(GatewayModelGroupTable)
+            .where(eq(GatewayModelGroupTable.gateway_provider_id, existing.id))
+          if (groups.some(({ profile }) => profile && !input.modelIds?.includes(profile.model))) {
+            throw new GatewayWriteError(409, "model_profile_in_use", "Remove profiles that depend on this model before excluding it from the provider.")
+          }
+        }
+        return patchGatewayProvider(tx, existing, trusted, input)
+      })
       if (input.settings?.guardrailIdentifier !== undefined || input.settings?.guardrailVersion !== undefined) markFeaturesUsed({ organizationId: actor.organization.id, memberId: actor.currentMember.id, keys: ["bedrockGuardrails"] })
       return c.json({ inferenceProvider: await gatewaySummary(provider, actor.currentMember.id, publicBase(c.req.raw), true, { managerDetails: await hasPermission(c, MANAGE), primary: true }) })
     } catch (error) { return respond(c, error) }
@@ -759,6 +771,7 @@ export function registerOrgInferenceProviderRoutes<T extends { Variables: OrgRou
       const details = await gatewaySummary(result.provider, actor.currentMember.id, publicBase(c.req.raw), true, { managerDetails: await hasPermission(c, MANAGE), primary: true })
       const modelGroup = details.modelGroups.find((group) => group.id === result.id)
       if (!modelGroup) throw new GatewayWriteError(404, "model_group_not_found")
+      if (modelGroup.profile) markFeaturesUsed({ organizationId: actor.organization.id, memberId: actor.currentMember.id, keys: ["gatewayModelProfiles"] })
       return c.json({ modelGroup }, 201)
     } catch (error) { return respond(c, error) }
   })
@@ -849,8 +862,10 @@ export function registerOrgInferenceProviderRoutes<T extends { Variables: OrgRou
   app.get("/v1/inference-providers/:inferenceProviderId/access-grants", route("List gateway access grants", "Returns all provider grants linking a model group and credential set to an organization, team or member audience. Requires the View Gateway providers permission and enabled Gateway management.", z.object({ accessGrants: z.array(grantSchema) }), 200, false, { "x-mcp": true }), orgMemberRoute(), managementRead, paramValidator(paramsSchema), async (c) => {
     try {
       const provider = await getProvider(db, c.get("organizationContext"), c.req.valid("param").inferenceProviderId)
-      const rows = await db.select().from(GatewayProviderAccessTable).where(eq(GatewayProviderAccessTable.gateway_provider_id, provider.id))
-      return c.json({ accessGrants: rows.map(gatewayGrantSummary) })
+      const rows = await db.select({ grant: GatewayProviderAccessTable, profile: GatewayModelGroupTable.profile }).from(GatewayProviderAccessTable)
+        .leftJoin(GatewayModelGroupTable, and(eq(GatewayModelGroupTable.id, GatewayProviderAccessTable.model_group_id), eq(GatewayModelGroupTable.gateway_provider_id, provider.id)))
+        .where(eq(GatewayProviderAccessTable.gateway_provider_id, provider.id))
+      return c.json({ accessGrants: rows.map(({ grant, profile }) => gatewayGrantSummary(grant, Boolean(profile))) })
     } catch (error) { return respond(c, error) }
   })
   app.post("/v1/inference-providers/:inferenceProviderId/access-grants", route("Create gateway access grant", "Links a model group and credential set from this provider to an organization, team or member audience and returns the grant. An identical existing grant returns access_grant_exists. Requires the Manage Gateway providers permission and enabled Gateway management; session callers must recently reauthenticate.", z.object({ accessGrant: grantSchema }), 201, false, { "x-mcp": true }), orgMemberRoute(), managementWrite, paramValidator(paramsSchema), jsonValidator(grantWrite), async (c) => {
@@ -871,9 +886,12 @@ export function registerOrgInferenceProviderRoutes<T extends { Variables: OrgRou
       const params = c.req.valid("param")
       const accessGrant = await providerTransaction(c, async (tx, provider) => {
         const id = normalizeDenTypeId("inferenceProviderAccess", params.grantId)
-        const [existing] = await tx.select().from(GatewayProviderAccessTable).where(and(eq(GatewayProviderAccessTable.id, id), eq(GatewayProviderAccessTable.gateway_provider_id, provider.id)))
+        const [existing] = await tx.select({ grant: GatewayProviderAccessTable, profile: GatewayModelGroupTable.profile }).from(GatewayProviderAccessTable)
+          .leftJoin(GatewayModelGroupTable, and(eq(GatewayModelGroupTable.id, GatewayProviderAccessTable.model_group_id), eq(GatewayModelGroupTable.gateway_provider_id, provider.id)))
+          .where(and(eq(GatewayProviderAccessTable.id, id), eq(GatewayProviderAccessTable.gateway_provider_id, provider.id)))
         if (!existing) throw new GatewayWriteError(404, "access_grant_not_found")
-        const merged = { ...gatewayGrantSummary(existing), ...input }
+        const sameTarget = input.modelGroupId === undefined || input.modelGroupId === existing.grant.model_group_id
+        const merged = { ...gatewayGrantSummary(existing.grant, sameTarget && Boolean(existing.profile)), ...input }
         await writeGatewayGrant(tx, provider, merged, id)
         await pruneLiteLlmAssignments(tx, provider)
         if (isLiteLlmProviderId(provider.provider_id)) await pruneLiteLlmIssuedKeys(tx, provider)

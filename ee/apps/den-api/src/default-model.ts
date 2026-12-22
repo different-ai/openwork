@@ -1,4 +1,4 @@
-import { and, asc, count, eq, inArray, ne } from "@openwork-ee/den-db/drizzle"
+import { and, asc, count, eq, inArray, isNull, ne } from "@openwork-ee/den-db/drizzle"
 import {
   GatewayModelGroupModelTable,
   GatewayModelGroupTable,
@@ -118,7 +118,7 @@ async function gatewayOptions(organizationId: OrganizationId): Promise<DefaultMo
     const groups = await db
       .select({ id: GatewayModelGroupTable.id })
       .from(GatewayModelGroupTable)
-      .where(and(eq(GatewayModelGroupTable.gateway_provider_id, provider.id), eq(GatewayModelGroupTable.status, "active")))
+      .where(and(eq(GatewayModelGroupTable.gateway_provider_id, provider.id), eq(GatewayModelGroupTable.status, "active"), isNull(GatewayModelGroupTable.profile)))
     if (groups.length === 0) continue
     const links = await db
       .select({ modelRowId: GatewayModelGroupModelTable.gateway_provider_model_id })

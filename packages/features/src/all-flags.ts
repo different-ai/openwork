@@ -31,6 +31,7 @@ export { default as experienceModelPreferences } from "@openwork/features/flags/
 export { default as featureRecapEmails } from "@openwork/features/flags/feature-recap-emails"
 export { default as gatewayCloudFederation } from "@openwork/features/flags/gateway-cloud-federation"
 export { default as gatewayIpNotifications } from "@openwork/features/flags/gateway-ip-notifications"
+export { default as gatewayModelProfiles } from "@openwork/features/flags/gateway-model-profiles"
 export { default as gmailThreadRead } from "@openwork/features/flags/gmail-thread-read"
 export { default as managedDeployments } from "@openwork/features/flags/managed-deployments"
 export { default as managedOpencodeConfig } from "@openwork/features/flags/managed-opencode-config"

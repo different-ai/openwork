@@ -63,7 +63,7 @@ async function readModelAccess(providerIds: string[]): Promise<Map<string, AutoR
   if (providerIds.length === 0) return access
   const rows = await db.select({ grant: GatewayProviderAccessTable, modelId: GatewayProviderModelTable.model_id })
     .from(GatewayProviderAccessTable)
-    .innerJoin(GatewayModelGroupTable, and(eq(GatewayModelGroupTable.id, GatewayProviderAccessTable.model_group_id), eq(GatewayModelGroupTable.status, "active")))
+    .innerJoin(GatewayModelGroupTable, and(eq(GatewayModelGroupTable.id, GatewayProviderAccessTable.model_group_id), eq(GatewayModelGroupTable.status, "active"), isNull(GatewayModelGroupTable.profile)))
     .innerJoin(GatewayCredentialSetTable, and(eq(GatewayCredentialSetTable.id, GatewayProviderAccessTable.credential_set_id), eq(GatewayCredentialSetTable.status, "active")))
     .innerJoin(GatewayModelGroupModelTable, eq(GatewayModelGroupModelTable.model_group_id, GatewayModelGroupTable.id))
     .innerJoin(GatewayProviderModelTable, eq(GatewayProviderModelTable.id, GatewayModelGroupModelTable.gateway_provider_model_id))
@@ -91,7 +91,7 @@ export async function listAutoRouterOptions(organizationId: OrganizationId): Pro
   const providerIds = providers.map((provider) => provider.id)
   const [groups, models, access] = await Promise.all([
     db.select({ id: GatewayModelGroupTable.id }).from(GatewayModelGroupTable)
-      .where(and(inArray(GatewayModelGroupTable.gateway_provider_id, providerIds), eq(GatewayModelGroupTable.status, "active"))),
+      .where(and(inArray(GatewayModelGroupTable.gateway_provider_id, providerIds), eq(GatewayModelGroupTable.status, "active"), isNull(GatewayModelGroupTable.profile))),
     db.select().from(GatewayProviderModelTable).where(inArray(GatewayProviderModelTable.gateway_provider_id, providerIds)),
     readModelAccess(providerIds),
   ])
@@ -376,7 +376,7 @@ export async function memberAutoRouters(organizationId: OrganizationId, memberId
   const rows = await db.select({ grant: GatewayProviderAccessTable, modelId: GatewayProviderModelTable.model_id })
     .from(GatewayProviderAccessTable)
     .innerJoin(GatewayProviderTable, and(eq(GatewayProviderTable.id, GatewayProviderAccessTable.gateway_provider_id), eq(GatewayProviderTable.organization_id, organizationId), eq(GatewayProviderTable.status, "active")))
-    .innerJoin(GatewayModelGroupTable, and(eq(GatewayModelGroupTable.id, GatewayProviderAccessTable.model_group_id), eq(GatewayModelGroupTable.status, "active")))
+    .innerJoin(GatewayModelGroupTable, and(eq(GatewayModelGroupTable.id, GatewayProviderAccessTable.model_group_id), eq(GatewayModelGroupTable.status, "active"), isNull(GatewayModelGroupTable.profile)))
     .innerJoin(GatewayCredentialSetTable, and(eq(GatewayCredentialSetTable.id, GatewayProviderAccessTable.credential_set_id), eq(GatewayCredentialSetTable.status, "active")))
     .innerJoin(GatewayModelGroupModelTable, eq(GatewayModelGroupModelTable.model_group_id, GatewayModelGroupTable.id))
     .innerJoin(GatewayProviderModelTable, eq(GatewayProviderModelTable.id, GatewayModelGroupModelTable.gateway_provider_model_id))

@@ -18,6 +18,8 @@ export class CloudAgentGatewayAccessError extends Error {
 }
 type GatewayModel<Protocol extends CloudChatGatewayProtocol> = {
   id: string
+  modelProfile?: true
+  profileConfig?: Record<string, unknown>
   name: string
   upstreamModelId: string
   provider: string
@@ -52,7 +54,7 @@ function projectGatewayModels<Protocol extends CloudChatGatewayProtocol>(summari
     const baseUrl = gatewayProviderUrl(gatewayBaseUrl, summary.id)
     for (const model of summary.models) {
       if (!parseGatewayModelAlias(model.id)) continue
-      models.set(model.id, { id: model.id, name: model.name, upstreamModelId: model.upstreamModelId, provider: summary.providerId, gatewayProviderId: summary.id, baseUrl, protocol })
+      models.set(model.id, { id: model.id, name: model.name, ...(model.modelProfile ? { modelProfile: true, profileConfig: model.config } : {}), upstreamModelId: model.upstreamModelId, provider: summary.providerId, gatewayProviderId: summary.id, baseUrl, protocol })
     }
   }
   return [...models.values()].sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id))
@@ -63,7 +65,7 @@ export function projectCloudAgentGatewayModels(summaries: CloudAgentGatewaySumma
 }
 
 export function cloudAgentGatewayCatalogProjection(models: CloudAgentGatewayModel[]): HeadlessModelCatalog {
-  const luna = models.filter((model) => model.upstreamModelId === "gpt-6-luna")
+  const luna = models.filter((model) => !model.modelProfile && model.upstreamModelId === "gpt-6-luna")
   return {
     defaultModel: luna.length === 1 ? luna[0]?.id ?? WORKBOT_DEFAULT_MODEL_ID : WORKBOT_DEFAULT_MODEL_ID,
     models: models.map(({ id, name, provider }) => ({ id, name, provider })),
@@ -225,11 +227,11 @@ export async function readGatewayPreferenceProviders(
     const rows = reads.providers.get(provider.id)
     if (!rows) throw new Error("gateway_summary_reads_mismatch")
     const signInDisabled = reads.signInDisabled.has(provider.id)
-    const activeGroups = new Set(rows.groups.filter((group) => group.status === "active").map((group) => group.id))
+    const activeGroups = new Set(rows.groups.filter((group) => !group.profile && group.status === "active").map((group) => group.id))
     const activeSets = new Map(rows.sets.filter((set) => set.status === "active").map((set) => [set.id, set]))
     const grants = effectiveGatewayGrants(rows.access.filter((grant) => activeGroups.has(grant.model_group_id) && activeSets.has(grant.credential_set_id)), memberId, reads.teamIds)
     const signInMethod = providerMemberSignInMethod(provider)
-    const ready = new Set(summary.models.filter(({ id }) => parseGatewayModelAlias(id)).map(({ upstreamModelId }) => upstreamModelId))
+    const ready = new Set(summary.models.filter(({ id, modelProfile }) => !modelProfile && parseGatewayModelAlias(id)).map(({ upstreamModelId }) => upstreamModelId))
     const requested = new Set(choices.filter((choice) => choice.providerId === provider.id).map(({ modelId }) => modelId))
     const unavailable = new Map<string, GatewayPreferenceModelBlock>()
     for (const model of rows.catalogModels) {

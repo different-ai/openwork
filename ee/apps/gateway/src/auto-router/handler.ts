@@ -113,7 +113,7 @@ export function autoCandidates(config: AutoRouterConfig, rows: GatewayMemberAcce
   const candidates: RoutedCandidate[] = []
   config.models.forEach((route, modelIndex) => {
     const matches = rows
-      .filter((row) => row.provider.id === route.providerId && row.model?.model_id === route.modelId && row.model.gateway_provider_id === row.provider.id)
+      .filter((row) => row.group.profile == null && row.provider.id === route.providerId && row.model?.model_id === route.modelId && row.model.gateway_provider_id === row.provider.id)
       .sort((a, b) => accessPriority(b) - accessPriority(a) || a.grant.id.localeCompare(b.grant.id))
     const row = matches[0]
     if (!row) return
