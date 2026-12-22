@@ -1,4 +1,4 @@
-import { createReadStream, createWriteStream } from "node:fs";
+import { createReadStream, createWriteStream, type Stats } from "node:fs";
 import { readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -397,6 +397,21 @@ export async function findWorkspaceFileBySuffix(
   return null;
 }
 
+const ARTIFACT_STAT_RETRYABLE_ERROR_CODES = new Set(["EINVAL", "EBUSY"]);
+
+async function statArtifactTargetOrNullWhenUnreadable(absPath: string): Promise<Stats | null> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await stat(absPath);
+    } catch (error) {
+      const code = error instanceof Error && "code" in error && typeof error.code === "string" ? error.code : undefined;
+      if (attempt === 0 && code && ARTIFACT_STAT_RETRYABLE_ERROR_CODES.has(code)) continue;
+      if (isSkippableCatalogFsError(error)) return null;
+      throw error;
+    }
+  }
+}
+
 export async function resolveWorkspaceArtifactTargets(
   workspaceRoot: string,
   input: unknown,
@@ -484,8 +499,8 @@ export async function resolveWorkspaceArtifactTargets(
     let size: number | undefined;
     let updatedAt: number | undefined;
     let kindValue: "file" | "dir" | "other" | undefined;
-    if (await exists(absPath)) {
-      const info = await stat(absPath);
+    const info = await statArtifactTargetOrNullWhenUnreadable(absPath);
+    if (info) {
       kindValue = info.isFile() ? "file" : info.isDirectory() ? "dir" : "other";
       existsFile = info.isFile();
       size = info.size;
