@@ -19,7 +19,7 @@
     "@openwork/test-artifacts": "workspace:*",
     "@openwork/hosts": "workspace:*",
     "@openwork/labs": "workspace:*",
-    "mysql2": "^3.11.3",
+    "mysql2": "~3.25.0",
     "vitest": "^4.1.12"
   }
 }
