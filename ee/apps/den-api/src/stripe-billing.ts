@@ -1,6 +1,7 @@
 import { recordFreeAutoPurchase } from "./free-auto-purchases.js"
 import { FREE_AUTO_CONVERSION_WINDOW_DAYS } from "@openwork-ee/den-db"
 import Stripe from "stripe"
+import { alertEnterprisePaymentFailure } from "./enterprise-payment-alert.js"
 import { contractInput, prepareContract, issueContract } from "./contract-checkout.js"
 import { adoptionQuote, contractDigest, contractPlan } from "./enterprise-contract.js"
 import { readOrganizationMetadata } from "@openwork/types/den/managed-models-policy"
@@ -1915,6 +1916,14 @@ async function syncPaymentStateFromInvoiceEvent(input: {
   const subscriptionType = subscriptionTypeFromStripeSubscription(subscription, firstSubscriptionItem(subscription))
   if (subscriptionType !== WEB_SUBSCRIPTION_TYPE) {
     const row = await syncCurrentStripeSubscription(subscription.id, input.eventId)
+    if (input.eventType === "invoice.payment_failed" && env.features.deployment === "cloud" && env.stripe.enterpriseAlertWebhook
+      && subscriptionType === ENTERPRISE_SUBSCRIPTION_TYPE && row?.type === ENTERPRISE_SUBSCRIPTION_TYPE
+      && row.stripe_subscription_id === subscription.id && stripeResourceId(subscription.latest_invoice) === input.invoice.id) {
+      await alertEnterprisePaymentFailure({
+        webhook: env.stripe.enterpriseAlertWebhook, invoice: await stripe().invoices.retrieve(input.invoice.id),
+        latestInvoiceId: stripeResourceId(subscription.latest_invoice), cache: cache.billingAlerts, send: fetch,
+      })
+    }
     if (input.eventType === "invoice.paid") {
       await recordPaidInvoiceConversion(subscription, row, input.invoice.id)
     }
