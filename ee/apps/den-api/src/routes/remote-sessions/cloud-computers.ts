@@ -20,7 +20,7 @@ import { appLogger } from "../../observability/logger.js"
 import { binaryResponse, invalidRequestSchema, jsonResponse, unauthorizedSchema } from "../../openapi.js"
 import { getOpenWorkWebRuntimeAccess, openWorkWebAccessRequiredPayload } from "../../openwork-web-runtime-access.js"
 import type { OrganizationContext } from "../../orgs.js"
-import { chatCellRequest } from "../../remote-sessions/chat-cell.js"
+import { chatCellRequest, hostedChatAddress } from "../../remote-sessions/chat-cell.js"
 import { resolveCloudActor } from "../../remote-sessions/cloud-actor.js"
 import { skillFileMimeType } from "../../skill-files.js"
 
@@ -56,8 +56,7 @@ const clientClosed = () => new Response(null, { status: 499, statusText: "Client
 
 function hostedComputerDirectory() {
   const url = URL.parse(process.env.OPENWORK_CHAT_CELL_URL?.trim() ?? "")
-  return process.env.RENDER === "true" && url?.protocol === "http:" && url.port === "10000"
-    && /^chat-workerd(?:-[a-z0-9]{4,12})?$/.test(url.hostname) && url.href === `${url.origin}/`
+  return hostedChatAddress(url)
 }
 
 async function listComputers(context: OrganizationContext | undefined, signal: AbortSignal) {

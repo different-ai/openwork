@@ -52,7 +52,12 @@ function wasmModules(bundle) {
   })
 }
 
-function worker(bundle, service, indexPath) {
+function worker(bundle, service, indexPath, shared) {
+  const networks = new Map([
+    ["openwork-artifact-storage", "artifact-network"],
+    ["openwork-cloud-chats", "chat-relay"],
+  ])
+  if (shared && !networks.has(service)) throw new Error("unexpected shared deployment")
   fields(bundle, "wrangler.json", ["$schema", "name", "main", "compatibility_date", "compatibility_flags", "durable_objects", "migrations", "vars", "wasm_modules"])
   serviceName(bundle.name)
   if (bundle.main !== "index.js") throw new Error("bundle main must be index.js")
@@ -93,7 +98,7 @@ function worker(bundle, service, indexPath) {
     `export { ${["default", ...classes.keys()].join(", ")} } from './index.js';`].join(" ")
   const wasmParts = [...new Set(wasm.map(([, file]) => file))].map(file =>
     `, (name = ${quote(file)}, wasm = embed ${quote(join(dirname(indexPath), file))})`).join("")
-  return `(name = ${quote(service)}, worker = (
+  return `(name = ${quote(service)}, worker = (${shared ? `globalOutbound = ${quote(networks.get(service))},` : ""}
       modules = [(name = "entry.mjs", esModule = ${quote(entry)}),
                  (name = "require.mjs", esModule = ${quote(bootstrap)}),
                  (name = "index.js", esModule = embed ${quote(indexPath)})${wasmParts}],
@@ -105,18 +110,32 @@ function worker(bundle, service, indexPath) {
 }
 
 /** Render a config without reading files. indexPath is relative to the output file. */
-export function renderConfig({ kind, bundle, service = bundle?.name, outbound, indexPath = "index.js" }) {
+export function renderConfig({ kind, bundle, service = bundle?.name, outbound, indexPath = "index.js", artifacts = false, chat = false, shared = false }) {
   if (!["deployment", "node", "standalone"].includes(kind)) throw new Error("kind must be deployment, node or standalone")
   serviceName(service)
-  const workerService = bundle && worker(bundle, service, indexPath)
+  if (shared && kind !== "deployment") throw new Error("--shared requires a deployment")
+  if (chat && !artifacts) throw new Error("chat requires the artifact listener")
+  if (artifacts && (kind !== "node" || service !== "openwork-headless-runner" || outbound !== undefined)) {
+    throw new Error("shared listeners require the runner node without an outbound override")
+  }
+  const workerService = bundle && worker(bundle, service, indexPath, shared)
   if (kind !== "node" && !workerService) throw new Error("expected a parsed worker bundle")
   const services = kind === "node" ? [] : [workerService]
   const settings = []
   if (kind !== "deployment") {
-    const allow = (outbound ?? (kind === "standalone" ? "public,private,local" : "public")).split(",").map(s => s.trim())
+    const allow = (outbound ?? (artifacts ? "public,private" : kind === "standalone" ? "public,private,local" : "public")).split(",").map(s => s.trim())
     if (!allow.every(validNetwork)) throw new Error("--outbound expects public, private, local or IPv4/IPv6 CIDR ranges")
-    services.push('(name = "do-storage", disk = (writable = true))', `(name = "internet", network = (allow = [${allow.map(quote).join(", ")}], tlsOptions = (trustBrowserCas = true)))`)
-    settings.push(`sockets = [(name = "http", http = (), service = ${quote(service)})]`)
+    services.push('(name = "do-storage", disk = (writable = true))', `(name = "internet", network = (allow = [${allow.map(quote).join(", ")}],${artifacts ? ' deny = ["local"],' : ""} tlsOptions = (trustBrowserCas = true)))`)
+    const sockets = [`(name = "http", http = (), service = ${quote(service)})`]
+    if (artifacts) {
+      sockets.push('(name = "artifacts", http = (), service = "openwork-artifact-storage")')
+      services.push('(name = "artifact-network", network = (allow = ["public"], tlsOptions = (trustBrowserCas = true)))')
+    }
+    if (chat) {
+      sockets.push('(name = "chat", http = (), service = "openwork-cloud-chats")')
+      services.push('(name = "chat-relay", external = (address = "127.0.0.1:8789", http = ()))')
+    }
+    settings.push(`sockets = [${sockets.join(", ")}]`)
     if (kind === "node") settings.push("cluster = ()")
   } else if (outbound !== undefined) {
     throw new Error("set --outbound on the node, not the deployment")

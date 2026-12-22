@@ -351,7 +351,9 @@ test("the private chat address is valid only inside Render on the chat service p
   configure(t, { RENDER: "true", OPENWORK_CHAT_CELL_URL: "http://chat-workerd-test:10000" })
   const deps = chatCellDeps(legacy)
   assert.equal(deps.cloudAvailable(), true)
-  for (const url of ["http://other-service:10000", "http://chat-workerd-test:7000", "http://chat-workerd-test.example.org:10000", "http://chat-workerd-test:10000/path"]) {
+  process.env.OPENWORK_CHAT_CELL_URL = "http://headless-workerd-test:10000"
+  assert.equal(deps.cloudAvailable(), true)
+  for (const url of ["http://headless-workerd-test:8080", "http://headless-workerd-test:8081", "http://headless-workerd-test.example.org:10000", "http://other-service:10000", "http://chat-workerd-test:7000", "http://chat-workerd-test.example.org:10000", "http://chat-workerd-test:10000/path"]) {
     process.env.OPENWORK_CHAT_CELL_URL = url
     assert.equal(deps.cloudAvailable(), false)
   }

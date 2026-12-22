@@ -76,3 +76,19 @@ test("bundle loading needs index.js; replacing a world-readable config resets it
   await writeConfig(out, deployment())
   assert.equal((await stat(out)).mode & 0o777, 0o600)
 })
+
+test("shared nodes preserve separate listeners and restrict worker networking", () => {
+  const service = "openwork-headless-runner"
+  const node = renderConfig({ kind: "node", service, artifacts: true, chat: true })
+  assert.match(node, /name = "artifacts", http = \(\), service = "openwork-artifact-storage"/)
+  assert.match(node, /name = "chat", http = \(\), service = "openwork-cloud-chats"/)
+  assert.match(node, /name = "internet", network = \(allow = \["public", "private"\], deny = \["local"\]/)
+  assert.match(node, /name = "chat-relay", external = \(address = "127.0.0.1:8789"/)
+  const shared = name => renderConfig({ kind: "deployment", bundle: { ...bundle, name }, shared: true })
+  assert.match(shared("openwork-cloud-chats"), /globalOutbound = "chat-relay"/)
+  assert.match(shared("openwork-artifact-storage"), /globalOutbound = "artifact-network"/)
+  assert.throws(() => shared("unexpected"), /shared/)
+  assert.throws(() => renderConfig({ kind: "node", service, chat: true }), /artifact/)
+  assert.throws(() => renderConfig({ kind: "node", service, artifacts: true, outbound: "local" }), /outbound/)
+  assert.doesNotMatch(renderConfig({ kind: "node", service, artifacts: true }), /chat-relay|openwork-cloud-chats/)
+})
