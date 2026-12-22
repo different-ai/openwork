@@ -4,6 +4,8 @@ import { readFile, writeFile } from "node:fs/promises"
 import { createServer } from "node:http"
 import { join } from "node:path"
 import test from "node:test"
+import { copyNamespace } from "../../src/shared-copy.mjs"
+import { createBucketClient } from "../../src/s3.mjs"
 import { address, bucket, eventually, fleet, needs, response, rows, text, url, write } from "./fixture/harness.mjs"
 
 const names = ["openwork-headless-runner", "openwork-artifact-storage", "openwork-cloud-chats"]
@@ -18,9 +20,25 @@ test("one catalog serves three isolated namespaces through failover and a fresh 
   const path = join(f.bundle, "wrangler.json")
   const config = JSON.parse(await readFile(path))
   const js = join(f.bundle, "index.js")
-  await writeFile(js, (await readFile(js, "utf8")).replace("18914", "8789"))
-  for (const name of names) {
-    await writeFile(path, JSON.stringify({ ...config, name, vars: { VERSION: name } }))
+  const code = (await readFile(js, "utf8")).replace("18914", "8789")
+  for (const [i, name] of names.entries()) {
+    const className = ["HeadlessCell", "ArtifactDatabase", "ChatCell"][i]
+    await writeFile(js, code.replaceAll("Ledger", className))
+    await writeFile(path, JSON.stringify({ ...config, name, vars: { VERSION: name } }).replaceAll("Ledger", className))
+    if (i) {
+      const source = bucket + "-" + i
+      await f.command("deploy", f.bundle, "--bucket", source)
+      const peer = address(18961)
+      const old = f.startHost("node", "--service", name, "--bucket", source, "--listen", address(18960),
+        "--cluster-addr", peer, "--data-dir", join(f.root, name))
+      await old.checkReady(() => f.command("ready", "--cluster-addr", peer, "--url", url(18960)))
+      await write(18960, name, "before")
+      const move = () => copyNamespace(name.slice("openwork-".length), createBucketClient({ bucket: source, env: f.env }), f.client, true)
+      await assert.rejects(move(), /stop the source/)
+      await old.stop()
+      const result = await move()
+      assert.ok(result.verified > 0 && result.verified === result.copied)
+    }
     await f.deploy(...(name === names[0] ? [] : ["--shared"]))
   }
   async function boot(base) {
@@ -37,7 +55,10 @@ test("one catalog serves three isolated namespaces through failover and a fresh 
   assert.equal(await text(18932, "/outbound"), "relay")
   const saved = await Promise.all(names.map((name, i) => write(18930 + i, name)))
   const verify = async base => {
-    for (const [i, row] of saved.entries()) assert.deepEqual(await rows(base + i), [row])
+    for (const [i, row] of saved.entries()) {
+      assert.deepEqual(await rows(base + i), [row])
+      if (i) assert.deepEqual(await rows(base + i, "before"), [{ seq: 1, value: names[i] }])
+    }
   }
   const next = await boot(18940)
   await verify(18940)

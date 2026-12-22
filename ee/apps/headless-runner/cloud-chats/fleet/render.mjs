@@ -12,12 +12,17 @@ const privateChat = /^chat-workerd(?:-[a-z0-9]{4,12})?:10000$/
 const startCommand = "exec node ee/apps/headless-runner/cloud-chats/fleet/node.mjs"
 const buildCommand = "bash ee/apps/artifact-storage-cell/scripts/workerd-install-linux.sh .render-bin"
 
-export function assertFleet(service, den) {
+export function assertFleet(service, den, runnerId) {
+  const shared = runnerId !== undefined
+  const expectedName = shared ? "headless-workerd" : serviceName
+  const expectedStart = shared ? "exec node ee/apps/headless-runner/scripts/workerd-render.mjs" : startCommand
+  const expectedBuild = shared ? "bash ee/apps/headless-runner/scripts/workerd-install-linux.sh .render-bin" : buildCommand
+  const expectedAddress = shared ? /^headless-workerd(?:-[a-z0-9]{4,12})?:10000$/ : privateChat
   const d = service?.serviceDetails
-  if (!service?.id?.startsWith("srv-") || service.name !== serviceName || service.ownerId !== RENDER_OWNER_ID || service.type !== "private_service" ||
+  if (!service?.id?.startsWith("srv-") || service.name !== expectedName || (shared && service.id !== runnerId) || service.ownerId !== RENDER_OWNER_ID || service.type !== "private_service" ||
     !den.environmentId || service.environmentId !== den.environmentId || service.repo !== REPOSITORY || service.branch !== "dev" ||
-    service.suspended !== "not_suspended" || service.autoDeploy === "yes" || d?.region !== "virginia" || d.plan !== "1c-2g" || d.numInstances !== 2 ||
-    d.envSpecificDetails?.startCommand !== startCommand || d.envSpecificDetails?.buildCommand !== buildCommand || !privateChat.test(d.url)) {
+    service.suspended !== "not_suspended" || service.autoDeploy === "yes" || d?.region !== "virginia" || d.plan !== (shared ? "2c-4g" : "1c-2g") || d.numInstances !== 2 ||
+    d.envSpecificDetails?.startCommand !== expectedStart || d.envSpecificDetails?.buildCommand !== expectedBuild || !expectedAddress.test(d.url)) {
     throw new Error("This isn't the expected two-node chat fleet. Check its Render settings before proceeding.")
   }
   return service
@@ -101,20 +106,34 @@ async function main(mode) {
   if (!process.env.RENDER_API_KEY || process.env.GITHUB_REPOSITORY !== "different-ai/openwork" || process.env.GITHUB_REF !== "refs/heads/dev" || !/^[a-f0-9]{40}$/.test(sha ?? "")) throw new Error("Only a protected dev deployment can run this job")
   const den = await render(`services/${apiId}`)
   const gateway = await render(`services/${gatewayId}`)
-  const spec = provisionSpec(den, process.env, gateway)
-  const listed = await render(`services?ownerId=${RENDER_OWNER_ID}&name=${serviceName}&includePreviews=false&limit=100`)
-  const matches = listed.map(row => row.service ?? row).filter(s => s.name === serviceName)
-  if (matches.length > 1) throw new Error("Ambiguous chat services")
-  let target = matches[0]
-  if (!target) {
-    if (mode !== "provision") throw new Error("Provision the private chat fleet first")
-    const result = await render("services", "POST", spec)
-    if (!result.service?.id?.startsWith("srv-")) throw new Error("Check the Render service creation result before retrying")
-    console.log(`Created private service ${result.service.id}`)
-    await awaitLive(result.service.id, result.deployId)
-    target = await render(`services/${result.service.id}`)
+  const shared = process.env.SHARED_FLEET === "all"
+  let service
+  if (shared) {
+    assertRenderService(den, "api-private")
+    assertRenderService(gateway, "inference-private")
+    const id = process.env.RUNNER_SERVICE
+    if (mode === "provision" || !/^srv-[a-z0-9]+$/.test(id ?? "") || !process.env.CELL_HOST_BUCKET?.endsWith("/headless-runner") ||
+      gateway.environmentId !== den.environmentId) throw new Error("Expected an existing shared runner fleet")
+    gatewayOrigin(gateway.serviceDetails.url)
+    service = assertFleet(await render(`services/${id}`), den, id)
+    const setting = await render(`services/${id}/env-vars/WORKERD_SHARED_FLEET`)
+    if (setting.value !== "all") throw new Error("Enable the shared chat listener before rolling or connecting")
+  } else {
+    const spec = provisionSpec(den, process.env, gateway)
+    const listed = await render(`services?ownerId=${RENDER_OWNER_ID}&name=${serviceName}&includePreviews=false&limit=100`)
+    const matches = listed.map(row => row.service ?? row).filter(s => s.name === serviceName)
+    if (matches.length > 1) throw new Error("Ambiguous chat services")
+    let target = matches[0]
+    if (!target) {
+      if (mode !== "provision") throw new Error("Provision the private chat fleet first")
+      const result = await render("services", "POST", spec)
+      if (!result.service?.id?.startsWith("srv-")) throw new Error("Check the Render service creation result before retrying")
+      console.log(`Created private service ${result.service.id}`)
+      await awaitLive(result.service.id, result.deployId)
+      target = await render(`services/${result.service.id}`)
+    }
+    service = assertFleet(target, den)
   }
-  const service = assertFleet(target, den)
   if (mode === "roll") {
     if ((await deployments(service.id)).some(d => RENDER_ACTIVE.has(d.status))) throw new Error("A fleet deployment is already in progress")
     await render(`services/${service.id}/env-vars/CHAT_GATEWAY_ADDRESS`, "PUT", { value: gateway.serviceDetails.url })

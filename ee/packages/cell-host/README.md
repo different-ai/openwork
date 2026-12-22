@@ -69,3 +69,19 @@ Workerd references for this release: [cluster config, deployment rules, network 
 
 
 See [src/transfer/README.md](src/transfer/README.md): the transfer protocol the apps serve, the `cell-transfer` command, and the runbooks for a host move, a backup and a restore.
+
+## Shared runner pair
+
+The runner can also serve artifacts and Cloud chats. Each worker keeps its original script, class, SQLite identity and token. The node listens privately on 8080 for the runner, 8081 for artifacts and 10000 for chat. Port 7000 stays private for peers. The runner can reach public and private networks, excluding loopback. Artifacts can reach public addresses. The only chat destination is the callback relay on 127.0.0.1:8789.
+
+Use the same `WORKERD_SHARED_FLEET` value in the repository variables and the runner service, advancing from `dedicated` (default) to `artifacts` to `all`. The artifact and chat publishers use `cell-host deploy --shared` against the runner catalog. The runner stays at its original prefix and needs no data copy. The publishers queue rolls together. A roll reloads every bundle. Monitor each node for `Shared workers ready` and the scheduled health check for failed probes.
+
+For each move, first verify that Den supports the new address and that a recent backup exists. Wait for pending deployments to finish. Keep Den pointed at the dedicated service while staging.
+
+1. Set the repository variable for this stage. Run the artifact workflow with `publish_only=true` or the Cloud chat workflow with `action=publish_only`. For chat, supply the dedicated service's `CHAT_DEN_ADDRESS`, `CHAT_GATEWAY_ADDRESS`, `OPENWORK_CHAT_ORG_ID` and `OPENWORK_CHAT_DEN_TOKEN` to the runner through the secret store. Keep the runner's existing cluster key.
+2. Set the runner service mode and roll the pair. Confirm two fresh leases and health on every listener. Keep the new listener free of application traffic until the copy is verified.
+3. With the runner bucket URL and AWS environment described above, run `node ee/packages/cell-host/src/shared-copy.mjs artifact-storage` or substitute `cloud-chats`. The source must be the sibling prefix of that name. Confirm the inventory, an empty destination namespace and no pending alarms. Drain active operations and suspend the source for the final copy. Wait for its leases to expire.
+4. Repeat with `--apply`. The command only creates missing keys, compares each destination object to the frozen source and checks both inventories. It refuses pending alarms, live source nodes and conflicting data. Never import into a serving namespace. Keep the dedicated prefix intact.
+5. After all objects verify, change only Den's `DEN_ARTIFACT_STORAGE_WORKERD_URL` or `OPENWORK_CHAT_CELL_URL` to the corresponding private runner listener and roll Den. Verify existing reads and a synthetic write. Keep the old service suspended.
+
+Before the first destination write, rollback can reconnect the unchanged source. Once the destination accepts writes or alarms, keep it authoritative and roll back code in place. Switching to the old prefix would discard new writes.

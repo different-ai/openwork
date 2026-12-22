@@ -33,6 +33,7 @@ export function assessFleet({ instances, memoryLimitBytes, leases = null, logs =
   }
   if (leases && servingPeers(leases) < 2) add("alert", "peer_shortfall", "Fewer than two distinct workerd peers hold serving leases.")
   if (logs.capacityRefusals > 0) add("alert", "capacity_refusals", `${logs.capacityRefusals}${logs.capacityRefusalsCapped ? "+" : ""} requests were refused for capacity in the last ${logs.windowMinutes} minutes.`)
+  if (logs.workerFailures > 0) add("alert", "worker_unhealthy", "A shared worker failed its local health check. Inspect the runner service logs.")
   if (logs.fences > 0) add("warn", "node_fenced", `${logs.fences} node stop${logs.fences === 1 ? "" : "s"} for a lost lease in the last ${logs.windowMinutes} minutes.`)
 
   if (instances.length > 0 && instances.length < 2) add("alert", "single_node", "Only one node is running: there is no failover.")
@@ -124,13 +125,14 @@ async function main() {
   const refusedByRouter = await count("capacity_exhausted")
   const capacityRefusals = refusedByHost + refusedByRouter
   const fences = await count("SELF-FENCE")
+  const workerFailures = await count("Shared worker health failed")
   const leases = FLEET_SAMPLE_FILE ? JSON.parse(readFileSync(FLEET_SAMPLE_FILE, "utf8")) : null
   const input = {
     fleet,
     instances,
     memoryLimitBytes,
     leases,
-    logs: { capacityRefusals, capacityRefusalsCapped: refusedByHost >= 100 || refusedByRouter >= 100, fences, windowMinutes },
+    logs: { capacityRefusals, capacityRefusalsCapped: refusedByHost >= 100 || refusedByRouter >= 100, fences, workerFailures, windowMinutes },
     settings: {
       shutdownGraceSeconds: details.serviceDetails?.maxShutdownDelaySeconds ?? 0,
     },

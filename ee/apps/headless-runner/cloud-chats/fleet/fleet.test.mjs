@@ -316,3 +316,16 @@ test("relay transparently forwards /gateway/api/v1/providers/* requests with sho
   assert.equal(calls[1].headers["x-goog-api-key"], token)
   assert.equal(calls[1].body, '{"contents":[]}')
 })
+
+test("shared chat operations pin the existing private runner and the chat port", () => {
+  const service = { ...provisionSpec(den, env, gateway), id: "srv-runner", name: "headless-workerd", suspended: "not_suspended" }
+  Object.assign(service.serviceDetails, { plan: "2c-4g", url: "headless-workerd-test:10000", envSpecificDetails: {
+    startCommand: "exec node ee/apps/headless-runner/scripts/workerd-render.mjs",
+    buildCommand: "bash ee/apps/headless-runner/scripts/workerd-install-linux.sh .render-bin",
+  } })
+  assert.equal(assertFleet(service, den, service.id), service)
+  assert.throws(() => assertFleet(service, den))
+  assert.throws(() => assertFleet(service, den, "srv-wrong"))
+  service.serviceDetails.url = "headless-workerd-test:8080"
+  assert.throws(() => assertFleet(service, den, service.id))
+})
