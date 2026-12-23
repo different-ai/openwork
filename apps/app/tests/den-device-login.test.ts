@@ -5,6 +5,8 @@ import * as den from "../src/app/lib/den";
 import { denDeviceLogin, isConfiguredDenDeviceDestination, readDeviceLoginDeployment } from "../src/app/lib/den-device-login";
 import { beginDenEnrollment, commitDenEnrollment, exchangeHandoffAndSignIn } from "../src/app/lib/den-handoff";
 import { denSettingsChangedEvent } from "../src/app/lib/den-session-events";
+import { createDesktopBootstrapSetter } from "../../desktop/electron/desktop-bootstrap-ipc.mjs";
+import { desktopActivationRequired } from "../../desktop/electron/desktop-distribution.mjs";
 import { readOrgSelectionPending } from "../src/app/lib/den-sign-in-intent";
 
 const baseUrl = "https://den.example.test";
@@ -59,6 +61,52 @@ async function terminal() {
   }
   throw new Error("Device test did not settle.");
 }
+
+describe("prior Enterprise trust", () => {
+  const api = "https://api.example.test";
+  const other = "https://another.example.test";
+  const activation = { activatedAt: "2026-12-01T00:00:00.000Z", denBaseUrl: baseUrl };
+  const message = "OpenWork Enterprise needs to trust this server before remote sign-in. Open OpenWork on that computer, confirm the server addresses, then run `openwork login` again.";
+
+  test.each([
+    ["fresh seat", baseUrl, undefined],
+    ["server switch", other, { ...activation, denApiBaseUrl: api }],
+    ["API change", baseUrl, { ...activation, denApiBaseUrl: other }],
+    ["legacy backfill", baseUrl, activation],
+  ] as const)("%s stops before deployment discovery or code issuance, even with force", async (_scenario, web, enterpriseActivation) => {
+    const distribution = { flavor: "enterprise", requireActivation: true };
+    const calls: string[] = [];
+    const runtimeRequests: string[] = [];
+    const previous = { baseUrl, enterpriseActivation };
+    const set = createDesktopBootstrapSetter({
+      distribution, desktopActivationRequired, isDevMode: false, now: () => new Date(),
+      store: { readDesktopBootstrapConfigSync: () => previous, setDesktopBootstrapConfig: () => { throw new Error("Unexpected write"); } },
+      fetcher: async (url: string) => { runtimeRequests.push(url); return Response.json({ denApiUrl: api }); },
+      confirmActivation: async () => { calls.push("modal"); return { status: "approved" }; },
+      onActivated: () => { throw new Error("Unexpected activation"); },
+    });
+    Reflect.set(window, "__OPENWORK_ELECTRON__", {
+      meta: { distribution },
+      async invokeDesktop(command: string, input: { baseUrl: string; allowPrompt?: boolean }) {
+        calls.push(command);
+        if (command === "resolveEnterpriseActivationTarget") return set.resolveEnterpriseActivationTarget(input);
+        throw new Error(`Unexpected command ${command}`);
+      },
+    });
+    try {
+      expect(await denDeviceLogin.start({ baseUrl: web })).toEqual({ state: "failed", reason: "already_signed_in" });
+      expect(calls).toEqual([]);
+      const result = { state: "failed", reason: "activation_recovery", message };
+      expect(await denDeviceLogin.start({ baseUrl: web, apiBaseUrl: other, force: true })).toEqual(result);
+      expect(denDeviceLogin.status()).toEqual(result);
+      expect(calls).toEqual(["resolveEnterpriseActivationTarget"]);
+      expect(runtimeRequests).toEqual([`${web}/api/runtime-config`]);
+      expect(readDenSettings().authToken).toBe("previous-session");
+    } finally {
+      Reflect.deleteProperty(window, "__OPENWORK_ELECTRON__");
+    }
+  });
+});
 
 describe("anonymous device deployment discovery", () => {
   test.each([401, 403, 404, 422])("signed-out discovery HTTP %i reports refusal without a force conflict or response body", async (httpStatus) => {
@@ -132,7 +180,7 @@ describe("anonymous device deployment discovery", () => {
     } finally { fetch.mockRestore(); }
   });
 
-  test("each stalled anonymous read has a finite deadline inside the prepare budget", async () => {
+  test("each stalled anonymous read has a finite deadline inside the startup network budget", async () => {
     const fetch = spyOn(globalThis, "fetch").mockImplementation((_url, init) => new Promise((_resolve, reject) => {
       const signal = init?.signal;
       if (!signal) throw new Error("Discovery must carry an abort signal");

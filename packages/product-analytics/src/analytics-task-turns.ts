@@ -1,3 +1,4 @@
+import type { ToolCallOutcome } from "./analytics-feature-tools.js";
 import type { createRunQualityTracker } from "./analytics-run-quality.js";
 
 const OPEN_TURNS_KEY = "openwork.analytics.openTaskTurns.v1";
@@ -5,6 +6,7 @@ export const taskTurnOrigins = ["composer", "queue", "edit_resend", "steer"] as 
 export type TaskTurnOrigin = typeof taskTurnOrigins[number];
 export type TaskTurnModel = { providerId: string; modelId: string };
 export type TaskTurnProperties = Record<string, string | number | boolean | null>;
+export type TaskSendFailureStage = "preparation" | "explicit_rejection" | "confirmed_non_admission" | "timeout" | "unknown";
 type Outcome = "send_failed" | "completed" | "errored" | "stopped" | "superseded" | "abandoned";
 type Intent = "stopped" | "superseded";
 type StorageAccess = Pick<Storage, "getItem" | "setItem" | "removeItem">;
@@ -28,7 +30,25 @@ type Turn = {
   executionOwner?: string;
   intent?: { outcome: Intent };
   earlyFailure?: TaskTurnProperties;
+  admissionTimedOut?: boolean;
 };
+
+function sendFailure(stage: TaskSendFailureStage, details: TaskTurnProperties = {}): TaskTurnProperties {
+  return {
+    error_kind: "generic", responsible: "unknown", http_status: null, error_code: null,
+    provider_error_type: null, gateway_request_id: null,
+    ...details,
+    failure_stage: stage,
+    reason: details.reason && details.reason !== "unknown" ? details.reason : {
+      preparation: "preparation_failed", explicit_rejection: "request_rejected",
+      confirmed_non_admission: "not_admitted", timeout: "send_timeout", unknown: "unknown",
+    }[stage],
+    reason_source: details.reason_source && details.reason_source !== "none" ? details.reason_source : {
+      preparation: "preparation", explicit_rejection: "submission_response",
+      confirmed_non_admission: "admission_check", timeout: "deadline", unknown: "none",
+    }[stage],
+  };
+}
 
 function analyticsModelId(value: unknown) {
   return typeof value === "string" && /^@?[a-z0-9_.-][a-z0-9_.:/+-]{0,239}$/i.test(value)
@@ -126,8 +146,13 @@ export function createTaskTurnTracker(input: {
     delete turn.intent;
     if (outcome === "completed") accept(turn);
     remove(turn);
+    const failures = input.quality.toolFailures(turn.marker.turn_id);
     const quality = input.quality.finish(turn.marker.turn_id, outcome === "completed");
     const duration = Math.max(0, now() - turn.marker.startedAt);
+    for (const failure of failures) {
+      input.capture("tool_call_failed", { ...failure, turn_id: turn.marker.turn_id, origin: turn.marker.origin,
+        provider_id: turn.marker.provider_id, model_id: turn.marker.model_id, turn_outcome: outcome });
+    }
     input.capture(outcome === "send_failed" ? "task_send_failed" : `task_run_${outcome}`, {
       ...quality, ...properties(turn.marker), duration_ms: duration,
       ...(outcome === "completed" ? { has_text_output: turn.hasText } : {}),
@@ -159,9 +184,16 @@ export function createTaskTurnTracker(input: {
       return turnId;
     },
     accept(turnId: string) { const turn = turns.get(turnId); if (turn) accept(turn); },
-    reject(turnId: string, details: TaskTurnProperties) {
+    reject(turnId: string, stage: TaskSendFailureStage, details: TaskTurnProperties) {
       const turn = turns.get(turnId);
-      if (turn && !turn.accepted) finish(turn, "send_failed", details);
+      if (!turn || turn.accepted) return;
+      const early = turn.earlyFailure;
+      finish(turn, "send_failed", sendFailure(stage,
+        (!details.reason || details.reason === "unknown") && early?.reason && early.reason !== "unknown" ? early : details));
+    },
+    admissionUnknown(turnId: string, timedOut: boolean) {
+      const turn = turns.get(turnId);
+      if (turn && timedOut) turn.admissionTimedOut = true;
     },
     cancelPending(turnId: string) {
       const turn = turns.get(turnId);
@@ -178,9 +210,10 @@ export function createTaskTurnTracker(input: {
     notAdmitted(scope: string, messageId: string) {
       const turn = signal(scope, messageId);
       if (!turn || turn.accepted) return;
-      finish(turn, "send_failed", turn.earlyFailure ?? {
-        error_kind: "generic", reason: "unknown", responsible: "unknown", http_status: null, error_code: null, gateway_request_id: null,
-      });
+      finish(turn, "send_failed", sendFailure(
+        turn.admissionTimedOut ? "timeout" : "confirmed_non_admission",
+        { ...turn.earlyFailure, admission_verified_absent: true },
+      ));
     },
     running(scope: string, model?: TaskTurnModel, messageId?: string) {
       const turn = signal(scope, messageId) ?? (!messageId ? all(scope)[0] : undefined);
@@ -209,6 +242,10 @@ export function createTaskTurnTracker(input: {
     tool(scope: string, assistantId: string, toolId: string) {
       const turn = all(scope).find((candidate) => candidate.assistantIds.has(assistantId));
       if (turn) for (const participant of execution(turn)) input.quality.tool(participant.marker.turn_id, toolId);
+    },
+    toolResult(scope: string, assistantId: string, outcome: ToolCallOutcome) {
+      const turn = all(scope).find((candidate) => candidate.assistantIds.has(assistantId));
+      if (turn) input.quality.toolResult(turn.marker.turn_id, outcome);
     },
     permission(scope: string, permissionId: string) {
       const turn = current(scope);

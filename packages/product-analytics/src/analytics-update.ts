@@ -75,6 +75,12 @@ export function createUpdateAnalytics(storage: () => UpdateStorage | undefined, 
       send("update_failed", {
         ...attemptProps(current, context, target), attempt_id: uuid(detail.attemptId) ?? context.id,
         reason: `${action}_failed`, stage, failure_reason: reason, responsible,
+        ...(typeof detail.statusCode === "number" && Number.isInteger(detail.statusCode) && detail.statusCode >= 400 && detail.statusCode <= 599
+          ? { http_status: detail.statusCode } : {}),
+        ...(typeof detail.retryIndex === "number" && Number.isInteger(detail.retryIndex) && detail.retryIndex >= 0 && detail.retryIndex <= 100
+          ? { retry_index: detail.retryIndex } : {}),
+        ...(typeof detail.transferred === "number" && Number.isSafeInteger(detail.transferred) && detail.transferred >= 0
+          ? { bytes_transferred: detail.transferred } : {}),
       });
     }
     return key;

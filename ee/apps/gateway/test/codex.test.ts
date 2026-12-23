@@ -2,6 +2,7 @@
 // points at /api/v1/codex, and every model answers as the Responses API under a name a person can set.
 import assert from "node:assert/strict"
 import { test } from "node:test"
+import { assertRewrittenHeaders, opaqueResponse, representationHeaders } from "./fixtures/encoding-http.js"
 import { Hono } from "hono"
 import { createDenTypeId } from "@openwork-ee/utils/typeid"
 import { codexBaseUrl, cursorModelName } from "@openwork/types/den/gateway-cursor"
@@ -67,7 +68,7 @@ const RESPONSES_STREAM = [
   { type: "response.completed", response: { id: "resp_up", object: "response", status: "completed", output: [{ type: "reasoning", id: "rs_1", summary: [], encrypted_content: "enc" }, { type: "message", id: "msg_1", role: "assistant", content: [{ type: "output_text", text: "From GPT" }] }], usage: { input_tokens: 3, output_tokens: 2, total_tokens: 5 } } },
 ].map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join("")
 
-function app(rows: GatewayMemberAccessRow[]) {
+function app(rows: GatewayMemberAccessRow[], respond?: () => Response) {
   const sent: Request[] = []
   const api = new Hono<{ Variables: InferenceAuthVariables & OrganizationVariables }>()
   api.use("*", async (c, next) => {
@@ -80,6 +81,7 @@ function app(rows: GatewayMemberAccessRow[]) {
     fetch: async (input, init) => {
       const request = new Request(input, init)
       sent.push(request)
+      if (respond) return respond()
       const body: unknown = await request.clone().json()
       const stream = typeof body === "object" && body !== null && Reflect.get(body, "stream") === true
       if (request.url.includes("api.openai.com")) return new Response(RESPONSES_STREAM, { headers: { "content-type": "text/event-stream" } })
@@ -266,6 +268,30 @@ test("a streamed answer from another provider comes back as Responses events, cu
   assert.match(text, /"type":"custom_tool_call","id":"[^"]+","call_id":"call_1","name":"apply_patch","input":"\*\*\* Begin Patch\\n\*\*\* End Patch"/)
   assert.match(text, /"type":"function_call","id":"[^"]+","call_id":"call_2","name":"exec_command","arguments":"\{\\"cmd\\":\\"ls\\"\}"/)
   assert.match(text, /"output_tokens":5/)
+})
+
+test("Codex rewrites plaintext SSE, rejects opaque translated SSE and preserves native wire bytes", async () => {
+  const translated = accessRow(deepseekId, { modelId: "deepseek-v4", name: "DeepSeek V4" })
+  const native = accessRow(openaiId, { modelId: "gpt-5-mini", name: "GPT-5 Mini" })
+  const payload = { model: name(translated), stream: true, input: "hi" }
+  const plaintext = await app([translated], () => new Response(CHAT_STREAM, { headers: { ...representationHeaders, "content-type": "text/event-stream" } })).responses(payload)
+  assert.equal(plaintext.status, 200)
+  assertRewrittenHeaders(plaintext)
+  assert.match(await plaintext.text(), /event: response.completed/)
+
+  const opaque = opaqueResponse("text/event-stream")
+  const failure = await app([translated], () => opaque.response).responses(payload)
+  assert.equal(failure.status, 502)
+  assertRewrittenHeaders(failure)
+  assert.equal((await failure.json()).error.code, "upstream_error")
+  assert.equal(opaque.cancelled(), true)
+
+  const raw = await app([native], () => new Response(opaque.bytes, { headers: { "content-type": "text/event-stream", "content-encoding": "x-custom", etag: '"opaque"' } }))
+    .responses({ ...payload, model: name(native) })
+  assert.equal(raw.status, 200)
+  assert.equal(raw.headers.get("content-encoding"), "x-custom")
+  assert.equal(raw.headers.get("etag"), '"opaque"')
+  assert.deepEqual(new Uint8Array(await raw.arrayBuffer()), opaque.bytes)
 })
 
 test("Codex's conversation becomes the same chat conversation", () => {

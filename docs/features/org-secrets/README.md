@@ -15,7 +15,7 @@ the admin.
 | --- | --- | --- | --- |
 | **An API key, in requests to a service** | OpenWork Cloud adds the key to requests for one host and removes it from the answer. | No. The key never reaches a person, an agent or a computer. | Works: `openwork secrets request` |
 | **A program's key, on their computer** | OpenWork gives the key to one program, in an environment variable. | Yes, with effort. It is on their computer while the program runs. | Works: `openwork secrets run` |
-| **A website login** | A username and password for one website. | Depends on how it is filled; see [Not built](#not-built). | Stored and shared only. Nothing fills it yet. |
+| **A website login** | An agent's cloud browser fills it on one website. | No. The password reaches only that browser's own process, encrypted on the way. | Works in Workbot and agents' cloud browsers; see [Website logins](#website-logins). Not in the desktop app yet. |
 
 ![Adding an API key that stays in OpenWork Cloud](./secrets-add-api-key.png)
 
@@ -133,8 +133,58 @@ Which secrets it may use depends on what the agent is:
 - Storing, replacing, sharing, changing a rule and releasing a value to a
   computer are not reachable by agents at all.
 
-Not yet for agents: website logins (nothing fills them) and keys given to a
-program.
+Not yet for agents: keys given to a program.
+
+## Website logins
+
+```sh
+openwork secrets set crm-login --login crm.example.com --username marketing@example.com
+openwork agents secrets add "Sales coach" crm-login
+```
+
+When that agent's cloud browser is on `https://crm.example.com`, the page's
+observation offers the login by name. The agent types the username and fills
+the password with `fill_secret`. It never has the password.
+
+How the password travels:
+
+1. The runner, outside the agent's computer, sees the page address in a
+   browser result and asks OpenWork Cloud which logins the caller has
+   (`POST /v1/headless/site-logins/list`, names only).
+2. For a login on that exact site, it asks the browser on the agent's computer
+   for a public key, and asks OpenWork Cloud to release the login sealed to
+   that key (`POST /v1/headless/site-logins/release`). OpenWork Cloud checks
+   the same grants and rules as for an API key and records the use.
+3. The runner passes the sealed blob to the browser. Only the browser's own
+   process, which the agent's shell cannot read, can open it.
+4. The browser enrolls it for that one conversation and that one site. When
+   the agent fills it, the page gets a placeholder, and the real password is
+   swapped in as the request leaves, only towards that site.
+
+What follows from that:
+
+- The model, the page's scripts, the runner, its logs and the command line on
+  the agent's computer never hold the password. The command line is why it is
+  sealed: it is the only way to reach that browser.
+- The MCP token of the turn says who is asking. An agent's own run uses the
+  logins given to that agent; a person's own Workbot uses the logins shared
+  with that person, and only when the rule is always or Allow. There is no
+  approval card in cloud yet, so under Ask the agent is told the login is
+  waiting for the person.
+- The browser forgets a login about 90 seconds after the runner last used the
+  computer, and gets it again the next time the agent is on that site. Each
+  time is one line in the activity.
+- Taking a login away or replacing its password reaches a running browser
+  within about a minute of its next use.
+- A read-only turn gets no logins.
+
+[`site-login-transcript.txt`](./site-login-transcript.txt) is this flow run
+with the real CLI, a real den-api, the real runner relay and a real Chromium
+against a local test site: the site receives the password, and nothing the
+model saw, nothing sent to the computer and no file on it contains it.
+
+Proven with those real parts joined in one process. Not yet run: a deployed
+runner with a provider's computer, and a real model choosing the actions.
 
 ## What protects the value
 
@@ -175,14 +225,12 @@ program.
 
 ## Not built
 
-- **Filling a website login.** No app fills `web_login` secrets yet, and the
-  form says so:
-
-  ![Adding a website login, with the notice that it cannot be filled yet](./secrets-add-login.png)
-
-  The release route for it exists and is tested (it only releases for a page on
-  the exact https host). The next step is the OpenWork desktop browser asking
-  the person on its approval card and filling the page.
+- **Website logins in the desktop app and in OpenWork Web chats.** Only
+  Workbot's and agents' cloud browsers fill them, and the form says so.
+- **An approval card in cloud**, so a login or key under Ask can be approved
+  from the chat instead of being refused.
+- **Sign-in codes.** A site that asks for a code or a captcha still needs a
+  person.
 - **A proxy for cloud computers**, so programs and browsers on a computer the
   person controls can use an API key or a login without ever holding it.
 - **An approval card in OpenWork desktop**, so an agent can ask and the person

@@ -38,6 +38,13 @@ async function startOpenAiCompatibleUpstream(stack: AsyncDisposableStack) {
     try {
       const path = request.url?.split("?")[0];
       const authenticated = request.headers.authorization === `Bearer ${key}`;
+      if (request.method === "GET" && path === "/catalog/models") {
+        if (!authenticated) { response.writeHead(401).end(); return; }
+        const ids = newModelListed ? [MATCHED_MODEL, NEW_MODEL] : [MATCHED_MODEL];
+        const items = ids.map((id) => ({ identity: { key: id }, name: id, context_length: 128_000 }));
+        response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ catalog: { items } }));
+        return;
+      }
       if (request.method === "GET" && path === "/v1/models") {
         modelListRequests.push({ authenticated });
         // A real provider takes a moment; long enough for the "Fetching models" line to be seen.

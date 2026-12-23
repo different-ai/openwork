@@ -55,7 +55,7 @@ export function OAuthAppFields({ secretRequired, saving, error, onSave, url, dis
   secretRequired: boolean;
   saving: boolean;
   error: string | null;
-  onSave: (input: OAuthAppInput) => void;
+  onSave: (input: OAuthAppInput, assign: boolean) => void;
   draft?: OAuthAppDraft;
   onDraftChange?: (draft: OAuthAppDraft) => void;
   setupValidation?: boolean;
@@ -104,7 +104,8 @@ export function OAuthAppFields({ secretRequired, saving, error, onSave, url, dis
           return;
         }
         setValidationError(null);
-        onSave(result.input);
+        const submission = event.nativeEvent;
+        onSave(result.input, submission instanceof SubmitEvent && submission.submitter?.getAttribute("value") === "assign");
       }}
     >
       {callbackUrl ? <div className="flex min-h-10 items-center gap-3 border-b border-gray-100 py-1.5" data-testid="oauth-app-callback">

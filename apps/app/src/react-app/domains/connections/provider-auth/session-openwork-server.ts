@@ -29,8 +29,8 @@ export function createSessionOpenworkServer(
   let clientCacheKey = "";
   let clientCacheValue: OpenworkServerClient | null = null;
 
-  const hostAwareClient = (endpoint: SessionServerEndpoint, hostToken: string): OpenworkServerClient => {
-    if (!hostToken) return endpoint.client;
+  const hostAwareClient = (endpoint: SessionServerEndpoint, client: OpenworkServerClient, hostToken: string): OpenworkServerClient => {
+    if (!hostToken) return client;
     const key = `${endpoint.baseUrl}\u001f${endpoint.token}\u001f${hostToken}`;
     if (key !== clientCacheKey || !clientCacheValue) {
       clientCacheKey = key;
@@ -46,7 +46,8 @@ export function createSessionOpenworkServer(
   return {
     getSnapshot: (): SessionOpenworkServerSnapshot => {
       const endpoint = input.endpoint();
-      if (!endpoint) {
+      const client = endpoint?.client;
+      if (!endpoint || !client) {
         return {
           openworkServerStatus: "disconnected",
           openworkServerClient: null,
@@ -56,14 +57,14 @@ export function createSessionOpenworkServer(
       if (!isLoopbackOpenworkServerUrl(endpoint.baseUrl)) {
         return {
           openworkServerStatus: "connected",
-          openworkServerClient: endpoint.client,
+          openworkServerClient: client,
           openworkServerCapabilities: { config: { read: true, write: true } },
         };
       }
       const hostToken = resolveHostToken(endpoint, input.hostToken?.().trim() ?? "");
       return {
         openworkServerStatus: "connected",
-        openworkServerClient: hostAwareClient(endpoint, hostToken),
+        openworkServerClient: hostAwareClient(endpoint, client, hostToken),
         openworkServerHostInfo: { generation: input.generation?.() ?? null },
         openworkServerAuth: {
           token: endpoint.token || undefined,

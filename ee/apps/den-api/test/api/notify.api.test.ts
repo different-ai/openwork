@@ -9,7 +9,7 @@ import { after, test } from "node:test"
 import { notificationListSchema, sendNotificationResponseSchema } from "@openwork/types/den/notifications"
 import { bootDen, field, summary } from "./harness.js"
 
-const den = await bootDen({ env: { DEN_DEPLOYMENT: "cloud" } })
+const den = await bootDen({ env: { DEN_DEPLOYMENT: "self_hosted" } })
 after(() => den.close())
 const { db } = await import("../../src/db.js")
 const { AutomationRunnerTable } = await import("@openwork-ee/den-db/schema")

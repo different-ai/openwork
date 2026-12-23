@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { PLUGIN_AGENT_INDEX } from "@openwork/types/plugin-agents";
 import { z } from "zod";
 
 import {
@@ -194,6 +195,14 @@ async function readWorkingCloudIndex(
     return { cloud: candidate.cloud, index };
   }
   return null;
+}
+
+export async function readOpenWorkConnectAgents(config: ServerConfig, fetcher: McpFetch = externalFetch): Promise<unknown> {
+  const cloud = await readGlobalRuntimeMcpConfig(config, OPENWORK_CLOUD_MCP_NAME) ?? await readConnectCloudMcp(config);
+  if (!cloud) return { agents: [] };
+  const reader = await sessionReader(cloud, fetcher);
+  const text = await reader?.read(PLUGIN_AGENT_INDEX);
+  return text ? JSON.parse(text) : { agents: [] };
 }
 
 export async function readOpenWorkConnectSkillIndex(

@@ -156,7 +156,8 @@ const PROVIDER = {
   credentialSets: [{ id: "set_1", name: "Company key", status: "active", configured: true }],
   accessGrants: [{ id: "grant_1", modelGroupId: "group_1", credentialSetId: "set_1", audience: { type: "team", teamId: "team_1" } }],
 }
-const CATALOG = [{ id: "claude-opus-5-5", name: "Claude Opus 5.5" }, { id: "claude-sonnet-5-5", name: "Claude Sonnet 5.5" }, { id: "claude-haiku-5-5", name: "Claude Haiku 5.5" }]
+const RETIRED = { id: "retired-v1", name: "Retired", config: { status: "deprecated" } }
+const CATALOG = [{ id: "claude-opus-5-5", name: "Claude Opus 5.5" }, { id: "claude-sonnet-5-5", name: "Claude Sonnet 5.5" }, { id: "claude-haiku-5-5", name: "Claude Haiku 5.5" }, RETIRED]
 
 function models(provider: Record<string, unknown> = PROVIDER, grant: (call: Call) => Reply = (call) => ({ status: 201, body: { accessGrant: { id: "grant_9", ...(call.body as object) } } })): Route {
   return (call) => {
@@ -168,6 +169,82 @@ function models(provider: Record<string, unknown> = PROVIDER, grant: (call: Call
     return undefined
   }
 }
+
+test("models check uses the caller's inventory, keeps distinct routes and omits private configuration", async () => {
+  const model = { ...RETIRED, id: "alias1", upstreamModelId: RETIRED.id, modelGroupName: "Research", credentialSetName: "Team" }
+  const provider = {
+    ...PROVIDER, modelAssignmentsComplete: false, credentialStatus: "ready",
+    providerConfig: { private: "do-not-print" }, models: [model, { ...model, id: "other", upstreamModelId: "other", name: "Other" }],
+    authorizationRequests: [{ authUrl: "do-not-print", models: [{ ...model, id: "alias2", credentialSetName: "SSO" }] }],
+  }
+  const cli = setUp(({ path }) => path === "/v1/inference-providers" ? { body: { inferenceProviders: [provider] } } : undefined)
+  assert.equal(await cli.run("models", "check", "RETIRED", "--provider", "anthropic"), 0)
+  assert.deepEqual(cli.sent("GET", "/v1/inference-providers").map((call) => call.query), ["?scope=usable"])
+  const result = cli.lastJson().providers[0]
+  assert.equal(result.complete, false)
+  assert.deepEqual(result.models.map((row: { alias: string; deprecated: boolean; signInRequired: boolean }) =>
+    [row.alias, row.deprecated, row.signInRequired]), [["alias1", true, false], ["alias2", true, true]])
+  assert.doesNotMatch(cli.out.join(""), /do-not-print/)
+  assert.ok(cli.calls.every((call) => call.method === "GET" && !call.path.endsWith("/connect")))
+})
+
+test("models check does not mistake a malformed inventory for no access", async () => {
+  const cli = setUp(() => ({ body: { inferenceProviders: [{ id: "broken", private: "do-not-print" }] } }))
+  assert.equal(await cli.run("models", "check"), 1)
+  assert.equal(cli.lastError().error, "unexpected_response")
+  assert.doesNotMatch(cli.err.join(""), /do-not-print/)
+})
+
+test("strict grants reject deprecated models before writes and accept normal models", async () => {
+  const cli = setUp(models())
+  for (const flags of [[], ["--dry-run"]]) {
+    assert.equal(await cli.run("models", "allow", RETIRED.id, "--everyone", "--strict", ...flags), 1)
+    assert.equal(cli.lastError().error, "model_deprecated")
+  }
+  assert.ok(cli.calls.every((call) => call.method === "GET"))
+  assert.equal(await cli.run("models", "allow", "opus", "--everyone", "--strict"), 0)
+  assert.equal(cli.lastJson().grants.length, 1)
+  assert.equal(cli.lastJson().warnings, undefined)
+})
+
+test("legacy grants warn during preview and apply without changing their request shape", async () => {
+  const cli = setUp(models())
+  assert.equal(await cli.run("models", "allow", RETIRED.id, "--everyone", "--dry-run"), 0)
+  const preview = cli.lastJson()
+  assert.match(preview.warnings[0], /deprecated.*picker/)
+  assert.ok(cli.calls.every((call) => call.method === "GET"))
+  assert.equal(await cli.run("models", "allow", RETIRED.id, "--everyone"), 0)
+  assert.deepEqual(cli.lastJson().warnings, preview.warnings)
+  assert.equal(cli.lastJson().grants.length, 1)
+  assert.deepEqual(cli.sent("POST", "/v1/inference-providers/provider_1/model-groups")[0]?.body, { name: RETIRED.name, modelIds: [RETIRED.id] })
+})
+
+test("only an explicit profile selection can use a profile's grant target", async () => {
+  const model = "gpt-6.3-astra"
+  const group = { id: "group_profile", name: "Fast", profile: { model, options: { service_tier: "priority" } }, status: "active", modelIds: [model] }
+  const provider = { ...PROVIDER, providerId: "openai", name: "OpenAI", modelGroups: [group], accessGrants: [] }
+  const cli = setUp((call) => call.path.endsWith("/models") ? { body: { models: [{ id: model, name: "Astra" }] } } : models(provider)(call))
+  assert.equal(await cli.run("models", "allow", model, "--everyone"), 0)
+  assert.equal(await cli.run("models", "allow", "--model-profile", "Fast", "--members", "sam@acme.test"), 0)
+  assert.deepEqual(cli.sent("POST", "/v1/inference-providers/provider_1/access-grants").map(({ body }) => body), [
+    { modelGroupId: "group_9", credentialSetId: "set_1", audience: { type: "organization" } },
+    { modelGroupId: "group_profile", credentialSetId: "set_1", audience: { type: "member", memberId: "member_2" }, profile: true },
+  ])
+  assert.equal(await cli.run("models", "allow", model, "--model-profile", "Fast", "--everyone"), 1)
+  assert.equal(cli.sent("POST", "/v1/inference-providers/provider_1/access-grants").length, 2)
+})
+
+test("profile files reject arbitrary fields and credentials before any network request or dry-run output", async () => {
+  const cli = setUp(() => undefined)
+  const file = join(cli.configDir, "profile.json")
+  for (const options of [{}, { headers: { Authorization: "do-not-echo" } }, { reasoning: { effort: "high", extra: true } }, { max_output_tokens: -1 }]) {
+    writeFileSync(file, JSON.stringify({ name: "Unsafe", model: "gpt-6.3-astra", provider: "OpenAI", options }))
+    assert.equal(await cli.run("models", "profiles", "create", "--file", file, "--dry-run"), 1)
+    assert.equal(cli.lastError().error, "invalid_profile")
+  }
+  assert.equal(cli.calls.length, 0)
+  assert.doesNotMatch([...cli.out, ...cli.err].join("\n"), /do-not-echo/)
+})
 
 test("models allow makes a group for one model and grants it to everyone", async () => {
   const cli = setUp(models())
@@ -292,6 +369,7 @@ test("limits usage shows that a member was stopped at their limit", async () => 
 test("connectors tools, read-only and read-write manage per-member and per-team tool subsets", async () => {
   const storedRules: { subject: { kind: string; id: string; name: string }; connectionId: string; toolName: string; rule: string }[] = []
   const route: Route = (call) => {
+    if (call.path === "/v1/org") return { body: { ...ORGANIZATION, deploymentCapabilities: { deployment: "cloud" } } }
     const base = connectors()(call)
     if (base) return base
     if (call.path === "/v1/org/tool-permissions" && call.method === "GET") return { body: { rules: storedRules, writtenRules: "" } }

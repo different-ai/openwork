@@ -5,6 +5,7 @@ import { z } from "zod";
 import { queryOptions, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { DenRequestCanceledError, DenRequestTimeoutError, getRequestError, isReauthRequiredError, requestJson, requestResponse } from "../../_lib/den-flow";
 import { useOrgDashboard } from "../_providers/org-dashboard-provider";
+import { useSensitiveMcpAction } from "./use-sensitive-mcp-action";
 import { memberApiKeyFailureMessage } from "./member-api-key";
 import {
   type ExternalMcpDiagnostic,
@@ -728,6 +729,7 @@ export type CreateMcpConnectionInput = {
   manualOAuthEndpoints?: { authorizationEndpoint: string; tokenEndpoint: string } | null;
   authorizationServerIssuer?: string | null;
   requestedScopes?: string[];
+  requestSelectedScopesOnly?: boolean;
   access: McpConnectionAccessInput;
 };
 
@@ -797,7 +799,8 @@ export function useResolveMcpConnection() {
 
 export function useDiscoverMcpConnectionRequirements() {
   const { orgId } = useOrgDashboard();
-  return useMutation({
+  return useSensitiveMcpAction(orgId, {
+    replacePending: true,
     mutationFn: async (input: string | {
       url: string;
       requestHeaders?: McpRequestHeaderInput[];
@@ -857,7 +860,7 @@ export function useCreateMcpConnection() {
   const queryClient = useQueryClient();
   const { orgId, runReauthableAction } = useOrgDashboard();
 
-  return useMutation({
+  return useSensitiveMcpAction(orgId, {
     mutationFn: async (input: CreateMcpConnectionInput): Promise<CreatedMcpConnection> => {
       let created: CreatedMcpConnection | null = null;
       await runReauthableAction("create-mcp-connection", async () => {
@@ -884,7 +887,7 @@ export function useCreateNativeProviderConnection() {
   const queryClient = useQueryClient();
   const { orgId, runReauthableAction } = useOrgDashboard();
 
-  return useMutation({
+  return useSensitiveMcpAction(orgId, {
     mutationFn: async (input: CreateNativeProviderConnectionInput): Promise<CreatedMcpConnection> => {
       let created: CreatedMcpConnection | null = null;
       await runReauthableAction("create-mcp-connection", async () => {
@@ -915,7 +918,7 @@ export function useUpdateMcpConnection() {
   const queryClient = useQueryClient();
   const { orgId, runReauthableAction } = useOrgDashboard();
 
-  return useMutation({
+  return useSensitiveMcpAction(orgId, {
     mutationFn: async (input: UpdateMcpConnectionInput): Promise<UpdatedMcpConnection> => {
       let updated: UpdatedMcpConnection | null = null;
       await runReauthableAction("update-mcp-connection", async () => {
@@ -1013,7 +1016,8 @@ export function useReplaceMcpConnectionAccess() {
 export function useStartMcpConnectionOAuth() {
   const { orgId } = useOrgDashboard();
 
-  return useMutation({
+  return useSensitiveMcpAction(orgId, {
+    authorizationId: (connectionId) => connectionId,
     mutationFn: async (connectionId: string): Promise<{ status: "connected" | "needs_auth"; authorizeUrl: string | null }> => {
       let response: Response;
       let payload: unknown;
@@ -1049,8 +1053,7 @@ export function useSaveMyMcpCredential() {
   const queryClient = useQueryClient();
   const { orgId } = useOrgDashboard();
 
-  return useMutation({
-    gcTime: 0,
+  return useSensitiveMcpAction(orgId, {
     mutationFn: async (input: { connectionId: string; apiKey: string }): Promise<void> => {
       const response = await requestJson(
         `/v1/mcp-connections/${encodeURIComponent(input.connectionId)}/my-credential`,
@@ -1187,7 +1190,7 @@ export function useSaveNativeProviderClient() {
   const queryClient = useQueryClient();
   const { orgId, runReauthableAction } = useOrgDashboard();
 
-  return useMutation({
+  return useSensitiveMcpAction(orgId, {
     mutationFn: async (input: SaveNativeProviderClientInput): Promise<void> => {
       await runReauthableAction("save-native-oauth-client", async () => {
         const clientId = input.clientId?.trim();

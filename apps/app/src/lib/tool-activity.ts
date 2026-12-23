@@ -17,6 +17,7 @@ import {
   isWriteToolPart,
 } from "./build-in-tools"
 import { parseFilename, truncateText } from "../components/tools/path"
+import { getCapabilityCallSentence, isOpenWorkAgentTool } from "./capability-call"
 
 type AnyToolPart = ToolUIPart | DynamicToolUIPart
 
@@ -95,6 +96,10 @@ export function getToolActivityLabel(part: AnyToolPart): string {
       : "Running an agent"
   }
   if (part.type === "dynamic-tool") {
+    if (isOpenWorkAgentTool(part.toolName)) {
+      const { present, past, failure } = getCapabilityCallSentence(part)
+      return isToolPartInFlight(part) ? present : part.state === "output-error" || part.state === "output-denied" ? failure ?? `${past} failed` : past
+    }
     return `Running ${part.toolName.replace(/[_-]+/g, " ")}`
   }
   return "Working"

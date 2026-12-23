@@ -284,7 +284,7 @@ export function ExtensionDetailModal({
           <>
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="min-w-0 break-words text-xl font-semibold tracking-tight text-foreground">{name}</h2>
-              <span className="text-[13px] font-normal text-muted-foreground" data-library-detail-state>{connected ? savedKeyOnly ? t("extensions.detail_key_saved") : t("extensions.detail_ready") : oauth ? "Sign in" : "Set up"}</span>
+              <span className="text-[13px] font-normal text-muted-foreground" data-library-detail-state>{connected ? savedKeyOnly ? t("extensions.detail_key_saved") : t("extensions.detail_ready") : taxonomy === "agent" && disconnectedLabel ? disconnectedLabel : oauth ? "Sign in" : "Set up"}</span>
             </div>
           </>
         ) : (

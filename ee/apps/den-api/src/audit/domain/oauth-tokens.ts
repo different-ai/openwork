@@ -1,6 +1,15 @@
 import type { AuditChangeEventInput } from "../request-capture.js"
 import { auditResourceId } from "../request-capture.js"
-import { auditChangeEvent, auditText, organizationParent, relatedResource, targetResource } from "./snapshot.js"
+import { auditChangeEvent, auditChanges, auditText, organizationParent, relatedResource, targetResource } from "./snapshot.js"
+import { recordAuditForUserMemberships } from "../fanout.js"
+
+export async function recordAppDisconnected(input: { userId: string; organizationId: string | null; consentId: string; clientId: string; scopes: string[] }) {
+  await recordAuditForUserMemberships({
+    userId: input.userId, organizationId: input.organizationId, action: "oauth_consent.disconnected", kind: "oauth.consent", category: "change", actor: "member",
+    resources: membership => [targetResource("oauth_consent", input.consentId), organizationParent(membership.organizationId)],
+    changes: auditChanges({ clientId: auditText(input.clientId), scopes: input.scopes }, null), idempotencyDiscriminator: input.consentId,
+  })
+}
 
 export type OAuthTokenAuditFacts = Readonly<{
   organizationId: string

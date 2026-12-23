@@ -28,6 +28,7 @@ export const LEGACY_ACTION_BRIDGE: Readonly<Record<LegacyOrganizationAuditAction
   "organization.sso.connection_deleted": "sso_connection.deleted",
   "organization.openwork_web.complimentary_access_granted": "organization.complimentary_access.granted",
   "organization.openwork_web.complimentary_access_revoked": "organization.complimentary_access.revoked",
+  "organization.hipaa_mode.updated": "organization.hipaa_mode.updated",
   "organization.dpa_signed.updated": "organization.dpa_signed.updated",
   "organization.web_origin.approved": "web_origin.approved",
   "organization.web_origin.removed": "web_origin.removed",

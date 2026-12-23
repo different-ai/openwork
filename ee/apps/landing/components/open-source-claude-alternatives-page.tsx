@@ -29,7 +29,6 @@ import { SiteNav } from "./site-nav";
 
 type Props = {
   stars: string;
-  emailDownloadLink: boolean;
 };
 
 const jumpLinks = [
@@ -115,7 +114,7 @@ function Note({ text, link }: { text: string; link: { label: string; href: strin
   );
 }
 
-export function OpenSourceClaudeAlternativesPage({ stars, emailDownloadLink }: Props) {
+export function OpenSourceClaudeAlternativesPage({ stars }: Props) {
   const download = <DownloadLink className="lp-pill-primary">Download OpenWork free</DownloadLink>;
 
   return (
@@ -133,7 +132,7 @@ export function OpenSourceClaudeAlternativesPage({ stars, emailDownloadLink }: P
             </>
           }
         >
-          {emailDownloadLink ? <DownloadLinkEmailForm align="center" fallback={download} /> : download}
+          <DownloadLinkEmailForm align="center" fallback={download} />
         </CompareHero>
 
         <nav aria-label="On this page" className="flex flex-wrap justify-center gap-x-6 gap-y-2 pb-6 text-[14px]">

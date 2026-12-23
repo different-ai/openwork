@@ -18,6 +18,7 @@ export type MintGcpAccessToken = (input: {
   credentialId: string
   serviceAccount: GatewayGcpServiceAccountSecret
   now: Date
+  scope?: string
 }) => Promise<MintGcpAccessTokenResult>
 
 function base64Url(value: string) {
@@ -58,7 +59,7 @@ export function createGcpServiceAccountTokenMinter(deps: { tokenFetch?: typeof f
     const started = performance.now()
     let assertion: string
     try {
-      assertion = buildServiceAccountJwt(input.serviceAccount, input.now, deps.scope)
+      assertion = buildServiceAccountJwt(input.serviceAccount, input.now, input.scope ?? deps.scope)
     } catch {
       return { kind: "error", message: "service account private_key could not sign" }
     }
@@ -94,7 +95,7 @@ export function createGcpServiceAccountTokenMinter(deps: { tokenFetch?: typeof f
   return async (input) => {
     if (input.serviceAccount.token_uri !== GOOGLE_TOKEN_URL) return { kind: "error", message: "service account token_uri is not permitted" }
     const revision = createHash("sha256").update(JSON.stringify(input.serviceAccount)).digest("hex")
-    const key = `${input.credentialId}:${revision}`
+    const key = `${input.credentialId}:${revision}:${input.scope ?? deps.scope ?? GCP_CLOUD_PLATFORM_SCOPE}`
     for (const [id, entry] of cache) {
       if (entry.expiresAt - EXPIRY_MARGIN_MS <= input.now.getTime()) cache.delete(id)
     }

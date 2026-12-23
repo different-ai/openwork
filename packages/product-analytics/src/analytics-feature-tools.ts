@@ -85,3 +85,59 @@ export function createFeatureToolObserver(analytics: FeatureAnalytics) {
     }
   };
 }
+
+export type ToolCallOutcome = { id: string; tool: string; failed: boolean; errorCode: string | null };
+
+const BUILTIN_TOOLS = new Set(["bash", "shell", "read", "write", "edit", "multiedit", "patch", "apply_patch", "glob", "grep", "list", "webfetch",
+  "websearch", "todowrite", "todoread", "task", "subagent", "skill", "question", "invalid", "execute", "openwork_execute", "openwork_query",
+  "openwork_context", "use_private_values", "ask_without_waiting", "generate_image", "look"]);
+const OPENWORK_CAPABILITY_FAMILIES = new Set(["remote-session", "cloud-coding", "harness-feedback", "support-triage", "admin", "computers", "workflow"]);
+const ERROR_CODE = /^[a-z][a-z0-9_.-]{1,63}$/;
+
+export function analyticsToolName(tool: string, input?: unknown): string {
+  const name = tool.replace(/^functions\./, "");
+  if (BUILTIN_TOOLS.has(name) || /^(?:browser|computer|webmcp|sandbox|drive|openwork)_[a-z_]{1,60}$/.test(name)) return name;
+  const cloud = /^openwork-cloud[_.]([a-z_]{1,60})$/.exec(name);
+  if (!cloud?.[1]) return "mcp";
+  if (cloud[1] !== "execute_capability") return `openwork-cloud.${cloud[1]}`;
+  const capability = record(input)?.name;
+  if (typeof capability !== "string") return "openwork-cloud.execute_capability";
+  const [family, action] = capability.split(":");
+  if (family && action && OPENWORK_CAPABILITY_FAMILIES.has(family) && /^[a-z0-9_-]{1,60}$/.test(action)) return `${family}:${action}`;
+  if (family === "skill") return "execute_capability:skill";
+  return "execute_capability:connector";
+}
+
+function errorCodeOf(output: unknown): string | null {
+  const parsed = result(output);
+  const nested = Array.isArray(parsed?.content) ? parsed.content.map((item) => {
+    const text = record(item)?.text;
+    return typeof text === "string" ? record(text) : null;
+  }) : [];
+  for (const candidate of [parsed, ...nested]) {
+    for (const value of [candidate?.code, candidate?.error, record(candidate?.error)?.code]) {
+      if (typeof value === "string" && ERROR_CODE.test(value)) return value;
+    }
+  }
+  return null;
+}
+
+function outcome(id: string, tool: string, status: string, input: unknown, output: unknown): ToolCallOutcome | null {
+  if (status === "error") return { id, tool: analyticsToolName(tool, input), failed: true, errorCode: null };
+  if (status !== "completed") return null;
+  const failed = !succeeded(output);
+  return { id, tool: analyticsToolName(tool, input), failed, errorCode: failed ? errorCodeOf(output) : null };
+}
+
+export function toolCallOutcomes(part: ToolUpdate): ToolCallOutcome[] {
+  const metadata = record(part.state.metadata);
+  const own = outcome(part.id, part.tool, part.state.status, part.state.input,
+    metadata?.openworkMcpResult ?? metadata?.openworkMcpApp ?? part.state.output);
+  const nested = part.tool === "execute" && Array.isArray(metadata?.openworkToolDetails) ? metadata.openworkToolDetails.flatMap((value) => {
+    const detail = record(value);
+    if (!detail || typeof detail.invocationId !== "string" || typeof detail.tool !== "string" || typeof detail.status !== "string") return [];
+    const entry = outcome(`${part.id}:${detail.invocationId}`, detail.tool, detail.status, detail.input, detail.output);
+    return entry ? [entry] : [];
+  }) : [];
+  return own ? [own, ...nested] : nested;
+}

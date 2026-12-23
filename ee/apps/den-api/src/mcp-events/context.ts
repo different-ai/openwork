@@ -5,11 +5,10 @@ import { workbotOwner } from "@openwork-ee/headless-protocol/workbot-routing"
 import { db } from "../db.js"
 import { createHeadlessRunnerClient, defaultHeadlessRunnerDeps } from "../headless-runner/client.js"
 import { headlessRunTokenId } from "../mcp/headless-run-token.js"
-import { resolveMcpMemberIdentity } from "../mcp/external-capabilities.js"
-import { connectionsWithheld, workbotTurnLimitScopes } from "../mcp/workbot-turn-limits.js"
-import { listUsableExternalMcpConnections, readyExternalMcpConnectionsForMember } from "../capability-sources/external-mcp-connections.js"
+import { workbotTurnLimitScopes } from "../mcp/workbot-turn-limits.js"
 import { resolveMemberAgentPolicy, resolveMemberWorkbotSettings } from "../workbot/team-settings.js"
 import type { McpPrincipal } from "../mcp/auth.js"
+import { memberEventConnections } from "./connections.js"
 
 export type EventThread = typeof McpEventTurnTable.$inferSelect
 export class EventAccessError extends Error {}
@@ -54,11 +53,9 @@ export async function eventAccess(actor: Actor, originalScopes: readonly string[
   if (!settings.enabled) throw new EventAccessError("Workbot is turned off for this member.")
   const policy = await resolveMemberAgentPolicy({ ...actor, workbot: settings })
   const scopes = [...new Set([...originalScopes, ...(policy ? workbotTurnLimitScopes(policy.settings.sources) : [])])]
-  const identity = await resolveMcpMemberIdentity(actor)
-  if (!identity) throw new EventAccessError("Your membership is no longer active.")
-  const usable = await listUsableExternalMcpConnections({ organizationId: actor.organizationId, ...identity, withheldConnectionIds: connectionsWithheld(new Set(scopes)) })
-  const connections = await readyExternalMcpConnectionsForMember(usable.filter((connection) => connection.kind === "external_mcp"), actor.memberId)
-  return { connections, scopes }
+  const access = await memberEventConnections(actor, scopes)
+  if (!access) throw new EventAccessError("Your membership is no longer active.")
+  return { connections: access.connections, scopes }
 }
 
 export function eventRunner(actor: Actor, scopes: readonly string[]) {

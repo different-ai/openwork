@@ -20,6 +20,7 @@ export type SessionLinkKind = (typeof SESSION_LINK_KINDS)[number]
 export type SessionLink = {
   kind: SessionLinkKind
   parentID: string
+  owned?: true
 }
 
 /** How many levels a session can sit below a top-level session. */
@@ -54,10 +55,10 @@ export function readSessionLink(value: unknown): SessionLink | null {
   const kind: unknown = Reflect.get(value, "kind")
   const parentID: unknown = Reflect.get(value, "parentID")
   if (!isSessionLinkKind(kind) || typeof parentID !== "string" || !parentID.trim()) return null
-  return { kind, parentID: parentID.trim() }
+  return { kind, parentID: parentID.trim(), ...(kind === "side" && Reflect.get(value, "owned") === true ? { owned: true } : {}) }
 }
 
 /** The metadata entry that records a link, for a session create request. */
 export function sessionLinkMetadata(link: SessionLink): Record<string, SessionLink> {
-  return { [SESSION_LINK_METADATA_KEY]: { kind: link.kind, parentID: link.parentID } }
+  return { [SESSION_LINK_METADATA_KEY]: { kind: link.kind, parentID: link.parentID, ...(link.kind === "side" && link.owned === true ? { owned: true } : {}) } }
 }

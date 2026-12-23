@@ -2,17 +2,11 @@ import assert from "node:assert/strict"
 import { after, test } from "node:test"
 import { bootDen, field, list, summary, text, type Json } from "./harness.js"
 
-/**
- * A self-hosted install that was never given artifact storage: no storage
- * fleet and none of the DEN_ARTIFACT_STORAGE_* settings, with an operator who
- * sets the feature's environment switch anyway. Den has to start, and
- * artifacts have to build, open and delete exactly as they did before the
- * feature existed.
- */
+// Artifact storage is Cloud-only; an ordinary self-hosted install still
+// starts and builds, opens, and deletes artifacts that do not save data.
 const den = await bootDen({ env: {
   DEN_DEPLOYMENT: "self_hosted",
   OPENWORK_DEV_MODE: "0",
-  DEN_FEATURE_ARTIFACT_STORAGE: "true",
   DEN_ARTIFACT_STORAGE_BACKEND: "",
   DEN_ARTIFACT_STORAGE_LOCAL_DIR: "",
   DEN_ARTIFACT_STORAGE_CELLD_URL: "",
@@ -49,12 +43,10 @@ test("Den starts with no storage settings and has no storage backend", async () 
   assert.equal(health.status, 200, summary(health))
 })
 
-test("the feature cannot be turned on, by the operator's switch or for one organization", async () => {
-  const change = await den.setFeature(orgId, "artifactStorage", true)
-  assert.equal(change.status, 400, summary(change))
+test("organization metadata identifies the deployment for admin storage controls", async () => {
   const org = await admin("GET", "/v1/org")
   assert.equal(org.status, 200, summary(org))
-  assert.equal(field(org.body, "features", "artifactStorage"), false)
+  assert.equal(field(org.body, "deploymentCapabilities", "deployment"), "self_hosted")
 })
 
 test("artifacts build, open and delete as before, with no data tools anywhere", async () => {
@@ -78,9 +70,11 @@ test("artifacts build, open and delete as before, with no data tools anywhere", 
   assert.ok(own.includes("open_app"), `the artifact opens: ${own.join(", ")}`)
   assert.ok(!own.includes("read_app_data") && !own.includes("write_app_data"), "the artifact has no data tools")
 
-  const saved = await admin("GET", `/v1/mcp-apps/${appId}/storage`)
-  assert.equal(saved.status, 404, summary(saved))
-  assert.equal(field(saved.body, "error"), "feature_disabled")
+  for (const suffix of ["", "/export?format=sqlite"]) {
+    const saved = await admin("GET", `/v1/mcp-apps/${appId}/storage${suffix}`)
+    assert.equal(saved.status, 404, summary(saved))
+    assert.equal(field(saved.body, "error"), "artifact_storage_not_supported")
+  }
 
   const deleted = await admin("POST", `/v1/config-objects/${appId}/delete`)
   assert.equal(deleted.status, 200, summary(deleted))

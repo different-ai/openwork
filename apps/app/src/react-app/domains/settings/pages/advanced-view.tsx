@@ -206,6 +206,7 @@ export function AdvancedView(props: AdvancedViewProps) {
         />
 
         <AdvancedDiagnosticsSection
+          controlPlaneUrl={denSettings.baseUrl}
           appVersion={props.appVersion}
           signedIn={Boolean(denSettings.authToken)}
           orgSelected={Boolean(denSettings.activeOrgId)}

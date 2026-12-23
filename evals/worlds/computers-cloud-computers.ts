@@ -10,7 +10,7 @@ import { computerInventoryDetailResponseSchema } from "@openwork/types/den/compu
 import { computerListResponseSchema } from "@openwork/types/den/computers";
 import { remoteDeviceListResponseSchema, remoteDeviceResponseSchema } from "@openwork/types/den/remote-devices";
 import { configureProvider } from "./chat.ts";
-import { enableOrganizationCapabilities } from "./organization-capabilities.ts";
+import { seededOrganizationId } from "./organization-capabilities.ts";
 
 export const travelName = "Travel MacBook";
 export const cloudFolder = "/tmp/ow-proof";
@@ -44,7 +44,7 @@ async function provision(kind: LiveProvider, stack: AsyncDisposableStack) {
       if (!apiKey) throw new Error("DAYTONA_API_KEY is required.");
       return createDaytonaProvider({
         apiKey, apiUrl: process.env.DAYTONA_API_URL ?? "https://app.daytona.io/api", target: process.env.DAYTONA_TARGET,
-        snapshot: snapshot ?? "openwork-0.18.55", image: "node:24.22.1-bookworm",
+        snapshot: snapshot ?? "openwork-0.18.55", image: "node:24.24.0-bookworm",
         resources: { cpu: 1, memoryGb: 1, diskGb: 4 }, pollIntervalMs: 100, helperCreateTimeoutMs: 60_000,
         platform: { os: "linux", isolation: "container" },
       });
@@ -123,12 +123,13 @@ export async function computersCloudComputers(seed: Seed, { place }: { place: Pl
   const stack = new AsyncDisposableStack();
   let phase = "starting Den";
   try {
-    const den = await seed.den({ web: true, org: {
+    const den = await seed.den({ web: true, env: { DEN_DEPLOYMENT: "cloud" }, org: {
       name: "Northwind Studio", admin: { name: "Platform operator" }, members: { maya: { name: "Maya Okafor" } },
     } });
     const { maya } = den.members;
     if (!maya) throw new Error("The proof needs its invented member account.");
-    const orgId = await enableOrganizationCapabilities(seed, den.admin, { computers: true });
+    const orgId = await seededOrganizationId(seed, den.admin);
+    if (!orgId) throw new Error("The world has no organization.");
     const request = (path: string, method = "GET", body?: unknown) => denFetch(maya, path, {
       method, headers: { authorization: `Bearer ${maya.token}`, "x-openwork-org-id": orgId },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),

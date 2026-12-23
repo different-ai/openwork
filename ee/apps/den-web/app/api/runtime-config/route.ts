@@ -38,7 +38,7 @@ function readBooleanProperty(value: object, key: string) {
   return Object.getOwnPropertyDescriptor(value, key)?.value === true;
 }
 
-async function readSingleOrgSsoConfigured(orgMode: string) {
+async function readSingleOrgSignIn(orgMode: string) {
   if (orgMode !== "single_org") {
     return false;
   }
@@ -60,7 +60,11 @@ async function readSingleOrgSsoConfigured(orgMode: string) {
     }
 
     const payload: unknown = await response.json();
-    return typeof payload === "object" && payload !== null && readBooleanProperty(payload, "configured");
+    if (typeof payload !== "object" || payload === null) return false;
+    return {
+      singleOrgSsoConfigured: readBooleanProperty(payload, "configured"),
+      contactAdminForPasswordReset: readBooleanProperty(payload, "contactAdminForPasswordReset"),
+    };
   } catch {
     return false;
   } finally {
@@ -70,7 +74,7 @@ async function readSingleOrgSsoConfigured(orgMode: string) {
 
 export async function GET() {
   const orgMode = readOrgMode();
-  const singleOrgSsoConfigured = await readSingleOrgSsoConfigured(orgMode);
+  const signIn = await readSingleOrgSignIn(orgMode);
 
   return NextResponse.json(
     {
@@ -81,7 +85,7 @@ export async function GET() {
       singleOrgName: readPublicRuntimeEnv("DEN_SINGLE_ORG_NAME") || "OpenWork",
       singleOrgSlug: readPublicRuntimeEnv("DEN_SINGLE_ORG_SLUG") || "default",
       singleOrgAllowPublicSignup: readBooleanEnv("DEN_SINGLE_ORG_ALLOW_PUBLIC_SIGNUP", orgMode === "multi_org"),
-      singleOrgSsoConfigured
+      ...(signIn || { singleOrgSsoConfigured: false }),
     },
     {
       headers: {

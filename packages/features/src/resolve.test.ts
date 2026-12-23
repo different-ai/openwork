@@ -8,6 +8,9 @@ import {
   featuresByCategory,
   featureDocsUrl,
   featureAvailableOn,
+  featureConfigurableOn,
+  featureGraduatedOn,
+  rolloutCatalogKeys,
   featureKeySchema,
   featureLockEnvName,
   mapFeatures,
@@ -27,10 +30,53 @@ test("without stored state, every feature follows its deployment availability an
     for (const key of FEATURE_KEYS) {
       const resolved = resolveFeature(key, { ...base, deployment })
       const available = featureAvailableOn(key, deployment)
-      assert.equal(resolved.enabled, available && FEATURES[key].default, `${deployment}: ${key}`)
+      const graduated = featureGraduatedOn(key, deployment)
+      if (graduated) assert.ok(available, `${deployment}: ${key} must be supported before graduation`)
+      assert.equal(resolved.enabled, graduated || (available && FEATURES[key].default), `${deployment}: ${key}`)
       assert.equal(resolved.source, available ? "everyone" : "unavailable", `${deployment}: ${key}`)
-      assert.equal(resolved.overrideApplies, available, `${deployment}: ${key}`)
+      assert.equal(resolved.overrideApplies, available && !graduated, `${deployment}: ${key}`)
     }
+  }
+})
+
+test("Cloud graduation ignores stale controls while self-hosted keeps its rollout", () => {
+  const graduated = [
+    "artifactWindows", "artifactsCli", "automationHourRuntime", "automationSimpleReview",
+    "bedrockGuardrails", "computers", "conversationMentions", "dictationPushToTalk",
+    "endedSandboxNotice", "eventListeners", "gmailThreadRead", "mediaUnderstanding",
+    "notify", "officeVisualReview", "onboardingImprovement", "orgSettingsNavigation",
+    "pluginAgents", "privateValues", "providerAudience", "remoteDesktopDeviceLogin",
+    "remoteSessionLiveSync", "runnerDurableEngine", "slackFileUploads", "slackRichMessages",
+    "ssoModelSignIn", "toolInputSearch", "workbotAdminPane", "workbotLitellmMemberModel",
+    "workbotSettingsPage",
+  ] as const
+  assert.deepEqual(FEATURE_KEYS.filter((key) => featureGraduatedOn(key, "cloud")), graduated)
+  const optIn = new Set<string>([
+    "artifactWindows", "artifactsCli", "automationSimpleReview", "conversationMentions",
+    "dictationPushToTalk", "eventListeners", "mediaUnderstanding", "notify",
+    "officeVisualReview", "onboardingImprovement", "orgSettingsNavigation", "pluginAgents",
+    "privateValues", "providerAudience", "runnerDurableEngine", "toolInputSearch",
+    "workbotAdminPane", "workbotSettingsPage",
+  ])
+  for (const key of graduated) {
+    const lock = { [featureLockEnvName(key)]: "false" }
+    assert.equal(parseFeatureEnvironment({ ...lock, DEN_DEPLOYMENT: "cloud" }).locks[key], undefined)
+    assert.equal(parseFeatureEnvironment({ ...lock, DEN_DEPLOYMENT: "self_hosted" }).locks[key], false)
+    assert.equal(featureConfigurableOn(key, "cloud"), false)
+    assert.equal(rolloutCatalogKeys("cloud").includes(key), false)
+    assert.deepEqual(resolveFeature(key, { ...base, locks: { [key]: false }, overrides: { [key]: false },
+      memberOverrides: { [key]: false }, rollouts: { [key]: { enabled: false, killed: true } } }), {
+      key, enabled: true, everyone: true, killed: false, override: null, lock: null, source: "everyone", overrideApplies: false,
+    })
+    const local = { ...base, deployment: "self_hosted" } as const
+    assert.ok(rolloutCatalogKeys(local.deployment).includes(key))
+    assert.equal(resolveFeature(key, local).enabled, !optIn.has(key), key)
+    assert.equal(resolveFeature(key, { ...local, rollouts: { [key]: { enabled: false, killed: false } } }).enabled, false, key)
+    assert.equal(resolveFeature(key, { ...local, overrides: { [key]: false } }).enabled, false, key)
+    assert.equal(resolveFeature(key, { ...local, memberOverrides: { [key]: false } }).enabled, false, key)
+    assert.equal(resolveFeature(key, { ...local, locks: { [key]: false }, overrides: { [key]: true } }).enabled, false, key)
+    assert.equal(resolveFeature(key, { ...local, memberOverrides: { [key]: true } }).enabled, true)
+    assert.equal(resolveFeature(key, { ...local, locks: { [key]: true }, rollouts: { [key]: { enabled: true, killed: true } } }).enabled, false)
   }
 })
 
@@ -137,7 +183,7 @@ test("environment: self_hosted by default, strict values, unknown keys warn", ()
     DEN_FEATURE_NOT_A_THING: "true",
   })
   assert.equal(parsed.deployment, "cloud")
-  assert.deepEqual(parsed.locks, { endedSandboxNotice: true, browserDemonstrations: false })
+  assert.deepEqual(parsed.locks, { browserDemonstrations: false })
   assert.deepEqual(parsed.problems.map((problem) => [problem.variable, problem.fatal]), [["DEN_FEATURE_WORKBOT", false], ["DEN_FEATURE_PERMISSIONS", false], ["DEN_FEATURE_NOT_A_THING", false]])
 
   const fatal = parseFeatureEnvironment({ DEN_DEPLOYMENT: "prod", DEN_FEATURE_BROWSER_DEMONSTRATIONS: "yes" })

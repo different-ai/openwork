@@ -2,8 +2,10 @@
 import { useId, useRef, useState } from "react"
 import { Folder, Lock, Plus, X } from "lucide-react"
 import type { ComputerSharingSettings } from "@openwork/types/computer-sharing"
-import type { ComputerSourceRef } from "@openwork/types/den/computers"
+import { CLOUD_CHAT_SOURCE_ID, type ComputerSourceRef } from "@openwork/types/den/computers"
 import type { RemoteDevice } from "@openwork/types/den/remote-devices"
+import { readDenSettings } from "@/app/lib/den"
+import { getVerifiedDenIdentity } from "@/react-app/kernel/den-auth-context"
 import { pickDirectory } from "@/app/lib/desktop"
 import { OpenworkServerError } from "@/app/lib/openwork-server"
 import { formatRelativeTime } from "@/app/utils"
@@ -19,11 +21,13 @@ type SharingSource = ComputerSharingSettings["sources"][number]
 type SharingFolder = ComputerSharingSettings["folders"][number]
 const sourceKey = (source: ComputerSourceRef) => source.kind === "computer" ? `computer:${source.id}` : source.kind
 const workbot: SharingSource = { kind: "workbot" }
+const cloudChats: SharingSource = { kind: "computer", id: CLOUD_CHAT_SOURCE_ID }
+const cloudChatsKey = sourceKey(cloudChats)
 const rowClass = "flex min-h-12 items-center justify-between gap-3 py-1.5"
 const lockIcon = <Lock aria-hidden className="size-4 shrink-0" strokeWidth={1.5} />
 
-export function ComputerSharingSection({ scope, devices, organizationId, thisDeviceId }: {
-  scope: readonly unknown[]; devices: RemoteDevice[] | undefined; organizationId: string | null; thisDeviceId: string | null;
+export function ComputerSharingSection({ scope, devices, organizationId, thisDeviceId, cloudChatsEnabled }: {
+  scope: readonly unknown[]; devices: RemoteDevice[] | undefined; organizationId: string | null; thisDeviceId: string | null; cloudChatsEnabled: boolean;
 }) {
   const { query, desktop, settings, update, busy, error, resetError } = useComputerSharing(scope)
   const statusId = useId()
@@ -31,34 +35,41 @@ export function ComputerSharingSection({ scope, devices, organizationId, thisDev
   const [picking, setPicking] = useState(false)
   const [folderError, setFolderError] = useState("")
   const state = query.data
+  const identity = getVerifiedDenIdentity()
+  const grant = state?.cloudChatScope
+  const scopeKey = grant && identity && identity.organizationId === organizationId && grant.organizationId === organizationId
+    && grant.principalId === identity.principalId && grant.baseUrl === readDenSettings().apiBaseUrl ? grant.key : undefined
   const locked = state?.organizationAllows === false
   const available = state?.availability.state === "available"
   const editable = available && !locked && !busy
   const on = settings?.enabled === true && !locked
   const candidates = devices?.filter(device => device.kind === "desktop" && device.access === "mine" && device.disconnectedAt === null
-    && !isThisComputer(device, organizationId, thisDeviceId))
+    && device.id !== CLOUD_CHAT_SOURCE_ID && !isThisComputer(device, organizationId, thisDeviceId))
   const revoked = new Set(state?.revokedSources.map(({ source }) => sourceKey(source)))
   const allowed = new Set(settings?.sources.map(sourceKey))
-  const allowedCount = [...allowed].filter(key => !revoked.has(key) && (!candidates || key === "workbot"
-    || candidates.some(device => `computer:${device.id}` === key))).length
+  const allowedCount = [...allowed].filter(key => !revoked.has(key) && (key === cloudChatsKey ? cloudChatsEnabled
+    : !candidates || key === "workbot" || candidates.some(device => `computer:${device.id}` === key))).length
   const folders = settings?.folders ?? []
+  const folderScope = cloudChatsEnabled && allowed.has(cloudChatsKey) ? scopeKey : undefined
+  const cloudOnly = cloudChatsEnabled && Boolean(scopeKey) && allowed.has(cloudChatsKey) && !revoked.has(cloudChatsKey) && !folders.length
   const note = locked ? t("settings.devices.sharing_locked")
     : state?.sync !== "synced" || state.organizationAllows === null ? t("settings.devices.sharing_waiting")
     : !on ? t("settings.devices.sharing_off")
+    : cloudOnly ? "Cloud chats · Sandbox only"
     : folders.length === 0 || allowedCount === 0 ? t("settings.devices.sharing_empty")
     : t("settings.devices.sharing_summary", {
       folders: t("settings.devices.sharing_folder_count", { count: folders.length }),
       sources: t("settings.devices.sharing_source_count", { count: allowedCount }),
     })
-  const change = (next: Parameters<typeof update>[0]) => {
+  const change = (next: Parameters<typeof update>[0], cloudChatScope?: string) => {
     setFolderError("")
-    update(next)
+    update(next, cloudChatScope)
   }
-  const chooseSource = (source: SharingSource, checked: boolean) => change(current => {
+  const chooseSource = (source: SharingSource, checked: boolean, cloudChatScope?: string) => change(current => {
     const key = sourceKey(source)
     const next = current.sources.filter(entry => sourceKey(entry) !== key)
     return { ...current, sources: checked ? [...next, source] : next }
-  })
+  }, cloudChatScope)
   async function addFolder() {
     if (!editable || picking) return
     setFolderError("")
@@ -71,7 +82,7 @@ export function ComputerSharingSection({ scope, devices, organizationId, thisDev
       update(current => {
         if (!current.enabled || current.folders.some(folder => folder.path === path)) return null
         return { ...current, folders: [...current.folders, { path, access: "read" }] }
-      })
+      }, folderScope)
     } catch {
       setFolderError(t("settings.devices.sharing_picker_failed"))
     } finally {
@@ -80,7 +91,7 @@ export function ComputerSharingSection({ scope, devices, organizationId, thisDev
   }
   const changeFolder = (path: string, access: SharingFolder["access"] | null) => change(current => ({
     ...current, folders: current.folders.flatMap(folder => folder.path !== path ? [folder] : access ? [{ path, access }] : []),
-  }))
+  }), folderScope)
   const errorText = folderError || (error instanceof OpenworkServerError && error.status === 400 ? error.message : "")
     || (error ? t("settings.devices.sharing_save_failed") : "")
   const inlineError = errorText ? <p role="alert" className="text-sm text-destructive">{errorText}</p> : null
@@ -106,7 +117,7 @@ export function ComputerSharingSection({ scope, devices, organizationId, thisDev
           <h4 className="text-sm font-medium">{t("settings.devices.sharing_folders")}</h4>
           {folders.length ? <ul className="divide-y divide-border border-y border-border">
             {folders.map(folder => <FolderRow key={folder.path} folder={folder} editable={editable} onChange={access => changeFolder(folder.path, access)} />)}
-          </ul> : <p className="text-sm text-muted-foreground">{t("settings.devices.sharing_no_folders")}</p>}
+          </ul> : <p className="text-sm text-muted-foreground">{cloudChatsEnabled ? "No folders shared. Cloud chats can use the sandbox without access to your files." : t("settings.devices.sharing_no_folders")}</p>}
           {inlineError}
           <Button className="w-fit" size="sm" variant="outline" disabled={!editable || picking} onClick={() => void addFolder()}><Plus aria-hidden className="size-4" strokeWidth={1.5} />{t("settings.devices.sharing_add_folder")}</Button>
         </div>
@@ -119,7 +130,14 @@ export function ComputerSharingSection({ scope, devices, organizationId, thisDev
               return <SourceRow key={device.id} label={device.label} status={desktopStatus(device)} allowed={allowed.has(sourceKey(source))} revoked={revoked.has(sourceKey(source))} editable={editable} onChange={checked => chooseSource(source, checked)} />
             })}
             <SourceRow label={t("settings.devices.sharing_workbot")} allowed={allowed.has("workbot")} revoked={revoked.has("workbot")} editable={editable} onChange={checked => chooseSource(workbot, checked)} />
-            {candidates && settings?.sources.map(source => source.kind === "computer" && !candidates.some(device => device.id === source.id) ? <li key={sourceKey(source)} className={rowClass}>
+            {cloudChatsEnabled ? <SourceRow label="Cloud chats" status={!scopeKey
+              ? grant ? "The connected computer and signed-in account don’t match. Reconnect this device to the same organization."
+                : state?.sync === "pending" ? "Verifying this computer…" : "Couldn’t verify this computer. Reconnect it to your organization and try again."
+              : undefined}
+              allowed={Boolean(scopeKey) && allowed.has(cloudChatsKey)} revoked={revoked.has(cloudChatsKey)} editable={editable && Boolean(scopeKey)} onChange={checked => {
+              if (scopeKey) chooseSource(cloudChats, checked, scopeKey)
+            }} /> : null}
+            {candidates && settings?.sources.map(source => source.kind === "computer" && source.id !== CLOUD_CHAT_SOURCE_ID && !candidates.some(device => device.id === source.id) ? <li key={sourceKey(source)} className={rowClass}>
               <span className="text-sm text-muted-foreground">{t("settings.devices.sharing_removed_computer")}</span>
               <Button size="sm" variant="ghost" disabled={!editable} onClick={() => chooseSource(source, false)}>{t("settings.devices.sharing_remove")}</Button>
             </li> : null)}

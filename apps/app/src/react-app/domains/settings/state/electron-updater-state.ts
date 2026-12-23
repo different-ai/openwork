@@ -191,6 +191,8 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
     setError,
   } = options;
   const [updateStatus, setUpdateStatus] = useState<SettingsUpdateStatus>(null);
+  const [restartPending, setRestartPending] = useState(false);
+  const restartInFlight = useRef(false);
   const [envState, dispatchEnvState] = useReducer(electronUpdaterEnvReducer, {
     appVersion: null,
     updateEnv: isElectronRuntime()
@@ -231,6 +233,23 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
     dispatchEnvState({ type: "policy-blocked", pending: policy?.pending === true || policy?.reason === "policy-pending", policySource: policy?.policySource });
   }, []);
 
+  const blockStagedUpdate = useCallback(async (version: string) => {
+    stagedUpdateRevisionRef.current += 1;
+    checkRequestRef.current += 1;
+    readyCheckInFlightRef.current = null;
+    downloadedReleaseChannelRef.current = null;
+    availableReleaseChannelRef.current = null;
+    const blocked: SettingsUpdateStatus = {
+      state: "blocked",
+      lastCheckedAt: Date.now(),
+      version,
+      message: t("settings.update_blocked_policy", undefined, { version }),
+    };
+    updateStatusRef.current = blocked;
+    setUpdateStatus(blocked);
+    await electronUpdaterBridge()?.discardStaged?.(version);
+  }, []);
+
   const resolvePolicyReleaseChannel = useCallback(
     async (channel: ReleaseChannel) => {
       if (
@@ -256,6 +275,15 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
     if (policyReleaseChannel !== releaseChannel) {
       onReleaseChannelChange(policyReleaseChannel);
     }
+    if (!restartPending && allowedVersionsKnown && updateStatus?.state === "ready" && updateStatus.version) {
+      const allowed = downloadedReleaseChannelRef.current === "alpha"
+        ? isAlphaUpdateAllowed(updateStatus.version, desktopConfig)
+        : isUpdateAllowedByDesktopConfig(updateStatus.version, desktopConfig);
+      if (!allowed) {
+        void blockStagedUpdate(updateStatus.version).catch((error) => setError(describeError(error)));
+        return;
+      }
+    }
     if (isAlphaChannelAllowedByDesktopConfig(desktopConfig)) return;
     if (
       availableReleaseChannelRef.current === "alpha" ||
@@ -266,10 +294,15 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
       setUpdateStatus(null);
     }
   }, [
+    allowedVersionsKnown,
+    blockStagedUpdate,
     desktopConfig,
     onReleaseChannelChange,
     policyReleaseChannel,
     releaseChannel,
+    restartPending,
+    setError,
+    updateStatus,
   ]);
 
   useEffect(() => {
@@ -1004,8 +1037,7 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
     void checkForUpdates();
   }, [checkForUpdates, updateCheckRequestedAt, updateEnv?.managed, updateEnv?.pending, updateEnv?.supported, allowedVersionsKnown]);
 
-  const installUpdateAndRestart = useCallback(async () => {
-    if (updatesManagedRef.current) return;
+  const installStagedUpdate = useCallback(async () => {
     if (!(await refreshStagedUpdate("install", "install_preflight"))) return;
     const attempt = updateAnalytics.attempt("manual");
     const downloadedVersion = updateStatusRef.current?.version;
@@ -1046,16 +1078,7 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
         if (!isCurrentReleaseChannel()) return;
         if (!stillAllowed) {
           updateAnalytics.failed(appVersion, "install", attempt, undefined, { target: downloadedVersion, reason: "policy_blocked", responsible: "user_account" });
-          downloadedReleaseChannelRef.current = null;
-          availableReleaseChannelRef.current = null;
-          setUpdateStatus({
-            state: "blocked",
-            lastCheckedAt: Date.now(),
-            version: downloadedVersion,
-            message: t("settings.update_blocked_policy", undefined, {
-              version: downloadedVersion,
-            }),
-          });
+          await blockStagedUpdate(downloadedVersion);
           return;
         }
       }
@@ -1081,6 +1104,7 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
           failedAction: "install",
         });
       }
+      return result?.ok;
     } catch (error) {
       if (!isCurrentReleaseChannel()) return;
       const message = describeError(error);
@@ -1092,7 +1116,22 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
       });
       setError(message);
     }
-  }, [appVersion, applyManagedUpdates, onReleaseChannelChange, refreshDesktopConfig, refreshStagedUpdate, resolvePolicyReleaseChannel, runCheckForUpdates, setError]);
+  }, [appVersion, applyManagedUpdates, blockStagedUpdate, onReleaseChannelChange, refreshDesktopConfig, refreshStagedUpdate, resolvePolicyReleaseChannel, runCheckForUpdates, setError]);
+
+  const installUpdateAndRestart = useCallback(async () => {
+    if (restartInFlight.current || updatesManagedRef.current || updateStatusRef.current?.state !== "ready") return;
+    restartInFlight.current = true;
+    setRestartPending(true);
+    let quitting = false;
+    try {
+      quitting = (await installStagedUpdate()) === true;
+    } finally {
+      if (!quitting) {
+        restartInFlight.current = false;
+        setRestartPending(false);
+      }
+    }
+  }, [installStagedUpdate]);
 
   const setReleaseChannel = useCallback(
     async (next: ReleaseChannel) => {
@@ -1135,6 +1174,7 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
     appVersion,
     updateEnv,
     updateStatus,
+    restartPending,
     checkForUpdates,
     downloadUpdate,
     installUpdateAndRestart,

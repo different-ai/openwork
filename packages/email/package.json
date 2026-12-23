@@ -13,11 +13,11 @@
     },
     "./transport": {
       "types": {
-        "openwork-build": "./dist/types/src/transport.d.ts",
-        "default": "./src/transport.ts"
+        "openwork-build": "./dist/types/src/delivery.d.ts",
+        "default": "./src/delivery.ts"
       },
-      "development": "./src/transport.ts",
-      "default": "./dist/transport.js"
+      "development": "./src/delivery.ts",
+      "default": "./dist/delivery.js"
     },
     "./templates": {
       "types": {
@@ -36,9 +36,11 @@
   "scripts": {
     "build": "tsup && tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "node --conditions=development --import tsx --test test/*.test.ts",
     "dev": "email dev --dir emails"
   },
   "dependencies": {
+    "@aws-sdk/client-sesv2": "3.1168.0",
     "@react-email/components": "^1.0.12",
     "@react-email/render": "^2.1.0",
     "nodemailer": "^10.1.4",
@@ -52,6 +54,7 @@
     "@types/nodemailer": "^8.0.0",
     "@types/react": "^19.2.14",
     "tsup": "^8.5.0",
+    "tsx": "^4.23.1",
     "typescript": "^5.6.3"
   }
 }

@@ -1,11 +1,14 @@
 import { spawn, spawnSync, type ChildProcess, type SpawnOptions } from "node:child_process";
 import { existsSync } from "node:fs";
 import { randomBytes } from "node:crypto";
-import { chmod, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { openworkServerDataDir } from "@openwork/paths";
+import { renameWithRetry } from "./rename-with-retry.js";
 import { startupPhase, startupPhaseSync } from "./startup-phase.js";
+
+export { renameWithRetry };
 
 export const OPENCODE_GITHUB_REPO = "anomalyco/opencode";
 const NPM_PACKAGE = "openwork-server";
@@ -150,39 +153,6 @@ export async function extractArchive(
   });
 }
 
-const RENAME_RETRY_CODES = new Set(["EBUSY", "EPERM", "EACCES"]);
-
-function errorCode(error: unknown): string | undefined {
-  if (typeof error !== "object" || error === null || !("code" in error)) return undefined;
-  return typeof error.code === "string" ? error.code : undefined;
-}
-
-export async function renameWithRetry(
-  from: string,
-  to: string,
-  options: {
-    platform?: NodeJS.Platform;
-    renameImpl?: (from: string, to: string) => Promise<void>;
-    delaysMs?: readonly number[];
-  } = {},
-): Promise<void> {
-  const renameImpl = options.renameImpl ?? rename;
-  const delays = (options.platform ?? process.platform) === "win32"
-    ? options.delaysMs ?? [100, 250, 500, 1_000, 2_000, 4_000, 8_000]
-    : [];
-  for (let attempt = 0; ; attempt += 1) {
-    try {
-      await renameImpl(from, to);
-      return;
-    } catch (error) {
-      const code = errorCode(error);
-      const delay = delays[attempt];
-      if (delay === undefined || !code || !RENAME_RETRY_CODES.has(code)) throw error;
-      await new Promise((resolve) => setTimeout(resolve, delay));
-    }
-  }
-}
-
 export async function ensureManagedEngine(input: {
   env: NodeJS.ProcessEnv;
   expectedVersion: string;
@@ -257,6 +227,10 @@ export function opencodePluginDepsArchive(packageRoot: string, opencodeVersion: 
 
 const OPENCODE_INSTALL_STATE = ["node_modules", "package.json", "package-lock.json"] as const;
 
+function hasOpencodeInstallState(configDir: string): boolean {
+  return OPENCODE_INSTALL_STATE.some(name => existsSync(join(configDir, name)));
+}
+
 export type PluginDepsSeedResult =
   | { seeded: true; durationMs: number }
   | { seeded: false; reason: "no-archive" | "already-set-up" | "failed"; error?: string };
@@ -277,9 +251,7 @@ async function seedOpencodePluginDepsInner(input: {
   const now = input.now ?? Date.now;
   const startedAt = now();
   if (!await isFile(input.archive)) return { seeded: false, reason: "no-archive" };
-  for (const name of OPENCODE_INSTALL_STATE) {
-    if (existsSync(join(input.configDir, name))) return { seeded: false, reason: "already-set-up" };
-  }
+  if (hasOpencodeInstallState(input.configDir)) return { seeded: false, reason: "already-set-up" };
   let staging: string | null = null;
   try {
     await mkdir(input.configDir, { recursive: true });
@@ -298,6 +270,8 @@ async function seedOpencodePluginDepsInner(input: {
 }
 
 export async function seedManagedOpencodePluginDeps(input: {
+  bin: string;
+  expectedVersion: string;
   archive: string;
   cwd: string;
   workspaceDirs?: readonly string[];
@@ -315,8 +289,11 @@ export async function seedManagedOpencodePluginDeps(input: {
     const configDir = resolve(input.cwd, directory, ".opencode");
     if (await isDirectory(configDir)) configDirs.add(configDir);
   }
+  const pending = [...configDirs].filter(dir => !hasOpencodeInstallState(dir));
+  if (!pending.length || readBinaryVersion(input.bin) !== input.expectedVersion) return [];
+
   const results: Array<{ configDir: string; result: PluginDepsSeedResult }> = [];
-  for (const configDir of configDirs) {
+  for (const configDir of pending) {
     results.push({ configDir, result: await seedOpencodePluginDeps({ archive: input.archive, configDir }) });
   }
   return results;

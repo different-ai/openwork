@@ -1,6 +1,8 @@
-export * from "./transport.js"
+export * from "./delivery.js"
 export { renderEmailHtml } from "./render-email.js"
 export {
+  emailSubjects,
+  emailReplyTo,
   renderEmailTemplate,
   type ClaimReminderEmailProps,
   type DownloadLinkEmailProps,

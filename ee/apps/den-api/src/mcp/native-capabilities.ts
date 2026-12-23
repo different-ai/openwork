@@ -218,6 +218,7 @@ export async function executeNativeCapability(input: {
     organizationId: input.organizationId,
     orgMembershipId: input.member?.orgMembershipId,
     connectionId: parsed.connectionId,
+    toolName: parsed.toolName,
     source: input.usageSource,
   }, "native", () => executeNativeConnector(input, parsed))
 }

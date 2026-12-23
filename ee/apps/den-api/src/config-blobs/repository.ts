@@ -270,6 +270,53 @@ export async function claimNextApply(options: { leaseMs?: number } = {}): Promis
   })
 }
 
+const HELD_ANALYSIS_STATUSES: readonly ConfigChangeRequestStatus[] = ["uploaded", "stale"]
+const HELD_APPLY_STATUSES: readonly ConfigChangeRequestStatus[] = ["queued"]
+
+export async function claimHeldChangeRequest(
+  organizationId: OrganizationId,
+  id: ConfigChangeRequestId,
+  phase: "analysis" | "apply",
+): Promise<ClaimedChangeRequest | null> {
+  return db.transaction(async (tx) => {
+    const now = new Date()
+    const [row] = await tx
+      .select()
+      .from(ConfigChangeRequestTable)
+      .where(and(
+        eq(ConfigChangeRequestTable.organizationId, organizationId),
+        eq(ConfigChangeRequestTable.id, id),
+        inArray(ConfigChangeRequestTable.status, [...(phase === "analysis" ? HELD_ANALYSIS_STATUSES : HELD_APPLY_STATUSES)]),
+        or(isNull(ConfigChangeRequestTable.leaseUntil), lte(ConfigChangeRequestTable.leaseUntil, now)),
+      ))
+      .for("update")
+    if (!row) return null
+    if (phase === "apply") {
+      await tx.select({ id: OrganizationTable.id }).from(OrganizationTable).where(eq(OrganizationTable.id, organizationId)).for("update")
+      const [busy] = await tx
+        .select({ id: ConfigChangeRequestTable.id })
+        .from(ConfigChangeRequestTable)
+        .where(and(
+          eq(ConfigChangeRequestTable.organizationId, organizationId),
+          eq(ConfigChangeRequestTable.status, "applying"),
+          ne(ConfigChangeRequestTable.id, id),
+          gt(ConfigChangeRequestTable.leaseUntil, now),
+        ))
+        .limit(1)
+        .for("update")
+      if (busy) return null
+    }
+    const claim = {
+      leaseOwner: randomUUID(),
+      leaseUntil: new Date(now.getTime() + (phase === "analysis" ? ANALYSIS_LEASE_MS : APPLY_LEASE_MS)),
+      status: phase === "analysis" ? "analyzing" as const : "applying" as const,
+      attempts: row.attempts + 1,
+    }
+    await tx.update(ConfigChangeRequestTable).set(claim).where(eq(ConfigChangeRequestTable.id, row.id))
+    return { ...row, ...claim }
+  })
+}
+
 export async function markOtherOpenRequestsStale(
   organizationId: OrganizationId,
   exceptId: ConfigChangeRequestId,

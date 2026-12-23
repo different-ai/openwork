@@ -46,7 +46,7 @@ const inferenceProviderMissingSchema = z.object({
 }).meta({ ref: "InferenceProviderMissingError" })
 
 const managedModelsPolicyErrorSchema = z.object({
-  error: z.enum(["managed_models_disabled_for_dpa", "managed_models_policy_unavailable"]),
+  error: z.enum(["managed_models_disabled_for_dpa", "managed_models_disabled_for_hipaa", "managed_models_policy_unavailable"]),
   message: z.string(),
 })
 

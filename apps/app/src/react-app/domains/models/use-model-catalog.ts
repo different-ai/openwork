@@ -1,5 +1,5 @@
 import { freeAutoSwitchedOff } from "@/app/lib/inference-access";
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import { useCallback, useContext, useEffect, useMemo, useRef } from "react";
 import type { CloudImportedProvider } from "@/app/cloud/import-state";
 import type { Client, ModelOption, ModelRef } from "@/app/types";
 import { newProvidersEvent } from "@/app/lib/provider-events";
@@ -11,6 +11,8 @@ import { useProviderListQuery } from "@/react-app/infra/provider-list-query";
 import { modelRefKey, useModelCollectionsStore } from "../session/models/model-collections-store";
 import { buildModelCatalog, resolveRetainedSelection, restoringModelOption, runtimeModelOptions, withAutoActionState, withoutBlockedSelection } from "./catalog";
 import { isAutoModel, type ModelCatalogOption, type ModelPickerCatalogState, type RetainedModelSelection } from "./model-catalog";
+import { canRetryCloudCatalog, CloudEngineCatalogContext } from "@/react-app/kernel/cloud-catalog-state";
+import type { ModelPickerListCatalogState } from "./model-picker-list";
 
 export type UseModelCatalogInput = {
   client: Client | null;
@@ -35,7 +37,7 @@ export type ModelCatalogView = {
   options: ModelCatalogOption[];
   knownOptions: ModelCatalogOption[];
   actionOptions: ModelCatalogOption[];
-  catalogState: ModelPickerCatalogState;
+  catalogState: ModelPickerListCatalogState;
   retainedSelection?: RetainedModelSelection;
   currentOption?: ModelOption;
   restoring: boolean;
@@ -62,15 +64,18 @@ export function useModelCatalog(input: UseModelCatalogInput): ModelCatalogView {
   const checkRestriction = useCheckDesktopRestriction();
   const providers = useProviderListQuery({ client: input.client, baseUrl: input.baseUrl, directory: input.directory || undefined, enabled: input.enabled && Boolean(input.client), showSavedWhileLoading: true });
   const refetch = providers.refetch;
+  const cloudEngineCatalog = useContext(CloudEngineCatalogContext);
+  const refreshOnOpen = input.refreshWhen && input.client && !cloudEngineCatalog;
   useEffect(() => {
-    if (input.refreshWhen && input.client) void refetch();
-  }, [input.refreshWhen, input.client, refetch]);
+    if (refreshOnOpen) void refetch();
+  }, [refreshOnOpen, refetch]);
+  const refreshOnProviderChange = Boolean(input.client) && (!cloudEngineCatalog || canRetryCloudCatalog(providers.error));
   useEffect(() => {
-    if (!input.client) return;
+    if (!refreshOnProviderChange) return;
     const refresh = () => { void refetch(); };
     window.addEventListener(newProvidersEvent, refresh);
     return () => window.removeEventListener(newProvidersEvent, refresh);
-  }, [input.client, refetch]);
+  }, [refreshOnProviderChange, refetch]);
 
   const runtime = useMemo(() => providers.data?.all ? runtimeModelOptions(providers.data, input.isNewProvider) : null, [providers.data, input.isNewProvider]);
   const restrictToCloud = checkRestriction({ restriction: "allowCustomProviders" });
@@ -85,11 +90,15 @@ export function useModelCatalog(input: UseModelCatalogInput): ModelCatalogView {
   }), [runtime, input.fallbackOptions, input.pendingOptions, input.importedProviders, signedIn, restrictToCloud, checkRestriction,
     input.disabledProviders, input.gatewayProviderIds, autoStatus, autoPending]);
 
-  const catalogState: ModelPickerCatalogState = {
-    state: providerListLoadState({ ...providers, active: Boolean(input.client) && input.enabled }),
-    lastVerifiedAt: providers.dataUpdatedAt || undefined,
+  const cloudState = cloudEngineCatalog?.cloudCatalogState;
+  const cloudUnavailable = cloudState === "error" || cloudState === "empty";
+  const cloudMessage = cloudEngineCatalog?.cloudCatalogMessage ?? undefined;
+  const catalogState: ModelPickerListCatalogState = {
+    state: cloudState === "empty" ? "ready" : cloudState ?? providerListLoadState({ ...providers, active: Boolean(input.client) && input.enabled }),
+    lastVerifiedAt: cloudUnavailable ? undefined : providers.dataUpdatedAt || undefined,
     refreshing: providers.isFetching,
-    onRetry: input.client ? () => refetch() : undefined,
+    onRetry: cloudEngineCatalog ? cloudEngineCatalog.onRetryCloudCatalog : input.client ? () => refetch() : undefined,
+    ...(cloudState === "error" ? { errorMessage: cloudMessage } : cloudState === "empty" ? { emptyMessage: cloudMessage } : {}),
   };
 
   const identityScope = JSON.stringify([input.baseUrl, auth.status, auth.verifiedIdentity]);
@@ -98,12 +107,12 @@ export function useModelCatalog(input: UseModelCatalogInput): ModelCatalogView {
   const selectable = current ? catalog.options.find((option) => modelRefKey(option) === modelRefKey(current) && !option.disabled) : undefined;
   useEffect(() => { if (selectable) remembered.current = { scope: identityScope, option: selectable }; }, [selectable, identityScope]);
   const rememberedOption = remembered.current?.scope === identityScope ? remembered.current.option : undefined;
-  const retainedSelection = current ? resolveRetainedSelection({
+  const retainedSelection = current && !cloudUnavailable ? resolveRetainedSelection({
     current, catalog, remembered: rememberedOption, saved: input.savedSelection, signedIn,
     restrictToCloud, checkRestriction, sessionScoped: input.sessionScoped ?? false,
     catalogState: autoPending && isAutoModel(current) ? "loading" : catalogState.state,
   }) : undefined;
-  const options = useMemo(() => withoutBlockedSelection(catalog.options, retainedSelection), [catalog.options, retainedSelection?.model.providerID, retainedSelection?.model.modelID, retainedSelection?.reason]);
+  const options = useMemo(() => cloudUnavailable ? [] : withoutBlockedSelection(catalog.options, retainedSelection), [cloudUnavailable, catalog.options, retainedSelection?.model.providerID, retainedSelection?.model.modelID, retainedSelection?.reason]);
   const auto = options.find(isAutoModel);
   const autoBlocked = Boolean(input.openWorkModelsSyncing);
   const actionOptions = useMemo(() => withAutoActionState(options, { blocked: autoBlocked }), [options, autoBlocked]);
@@ -115,7 +124,7 @@ export function useModelCatalog(input: UseModelCatalogInput): ModelCatalogView {
     options, knownOptions: catalog.known, actionOptions, catalogState, retainedSelection, restrictToCloud,
     currentOption: selectable ?? (current ? catalog.known.find((option) => modelRefKey(option) === modelRefKey(current)) ?? (rememberedOption && modelRefKey(rememberedOption) === modelRefKey(current) ? rememberedOption : undefined) : undefined) ?? restoringOption,
     restoring,
-    autoVisible: !freeAutoSwitchedOff(autoStatus) && !hiddenByChoice && (Boolean(auto) || Boolean(current && isAutoModel(current))),
+    autoVisible: !cloudUnavailable && !freeAutoSwitchedOff(autoStatus) && !hiddenByChoice && (Boolean(auto) || Boolean(current && isAutoModel(current))),
     error: providers.error,
     refetch,
   };

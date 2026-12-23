@@ -1,4 +1,6 @@
-# Secret handles for the built-in browser
+# Secret handles for the built-in browser (historical)
+
+> The browser toolbar no longer includes the Secrets key or the "Secrets for this chat" dialog. The setup steps and screenshots below describe the former UI. For current in-chat requests, see [Private values](../private-values.md).
 
 A person saves a password, one-time code, or API key or token for one
 conversation, and lists the sites it may go to. When the agent signs in on one

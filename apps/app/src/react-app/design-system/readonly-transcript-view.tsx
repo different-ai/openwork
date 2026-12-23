@@ -5,7 +5,7 @@ import { UntrustedMarkdown } from "@/components/markdown/untrusted-markdown"
 import { MessageList } from "@/components/chat/message-list"
 import { MessageListProvider } from "@/components/chat/message-list-provider"
 import type { ChatToolReconnectResult } from "@/components/tools/error-attribution"
-import { OpenTargetProvider } from "@/lib/target-provider"
+import { ClientlessFileActionProvider } from "./clientless-file-action-provider"
 
 export function RemoteTranscriptView({
   threadKey,
@@ -53,14 +53,14 @@ export function RemoteTranscriptView({
       onMcpReopenAuthorization={reopen}
     >
       <UntrustedMarkdown>
-        <OpenTargetProvider>
+        <ClientlessFileActionProvider alwaysIsolate>
           <MessageList
             messages={messages}
             status={running || waiting ? "streaming" : "ready"}
             activityStatus={waiting ? "waiting" : running ? "thinking" : "idle"}
             fallbackRunStartedAt={runStartedAt}
           />
-        </OpenTargetProvider>
+        </ClientlessFileActionProvider>
       </UntrustedMarkdown>
     </MessageListProvider>
   )

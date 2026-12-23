@@ -10,7 +10,7 @@ import {
 import { isSandboxSlackToken, SlackApiError, slackClient, type SlackCall } from "./protocol.js"
 import { logSlackBlocksRejected } from "./rich-delivery.js"
 import { postSlackFollowUps, postSlackMessage, type SlackOutgoingMessage } from "./rich-message.js"
-import { withoutSlackBroadcasts } from "./slack-text.js"
+import { slackSafeText, withoutSlackBroadcasts } from "./slack-text.js"
 
 export type WorkbotChannelPostFailure = WorkbotDirectMessageFailure | "bot_not_in_channel" | "channel_access_denied"
 
@@ -55,8 +55,20 @@ async function memberCanReadChannel(
 
 export const defaultWorkbotChannelPostDeps: WorkbotChannelPostDeps = { ...defaultWorkbotDirectMessageDeps, memberCanReadChannel }
 
-export function workbotAttributionLine(slackUserId: string) {
-  return `<@${slackUserId}>'s agent`
+const channelPostLabels = {
+  manual: "Manual · Requested by",
+  scheduled: "Scheduled · On behalf of",
+  event: "Event-triggered · On behalf of",
+  recovery: "Recovery · On behalf of",
+  test: "Manual test · Requested by",
+  unknown: "Automation · On behalf of",
+}
+
+export type SlackPostAttribution = { agentName?: string; trigger: keyof typeof channelPostLabels }
+
+export function workbotAttributionLine(slackUserId: string, attribution?: SlackPostAttribution) {
+  const name = attribution?.agentName?.replace(/\s+/g, " ").trim() || "Workbot"
+  return `${slackSafeText(name)} · ${channelPostLabels[attribution?.trigger ?? "manual"]} <@${slackUserId}>`
 }
 
 export { withoutSlackBroadcasts }
@@ -65,10 +77,10 @@ export const WORKBOT_ATTRIBUTION_BLOCKS = 1
 
 export async function postWorkbotChannelMessage(
   member: WorkbotSlackMember,
-  message: { channelId: string; text: string; threadTs?: string; rich?: readonly SlackOutgoingMessage[] },
+  message: { channelId: string; attribution?: SlackPostAttribution; text: string; threadTs?: string; rich?: readonly SlackOutgoingMessage[] },
   deps: Pick<WorkbotChannelPostDeps, "botToken" | "slack" | "sandboxApiBase" | "memberCanReadChannel"> = defaultWorkbotChannelPostDeps,
 ): Promise<WorkbotChannelPostResult> {
-  const token = await deps.botToken(member.connectionId)
+  const token = await deps.botToken(member.connectionId, member.teamId)
   if (!token) return { ok: false, reason: "slack_app_not_installed" }
   const access = await deps.memberCanReadChannel({ connectionId: member.connectionId, slackUserId: member.slackUserId, channelId: message.channelId })
   if (access === false) return { ok: false, reason: "channel_access_denied" }
@@ -76,17 +88,19 @@ export async function postWorkbotChannelMessage(
   const slack = await workbotSlackCall(member.connectionId, token, deps)
   if (!slack) return { ok: false, reason: "slack_error", code: "sandbox_slack_unavailable" }
   try {
-    const attribution = workbotAttributionLine(member.slackUserId)
+    const attribution = workbotAttributionLine(member.slackUserId, message.attribution)
     const place = { channel: message.channelId, ...(message.threadTs ? { thread_ts: message.threadTs } : {}) }
     const onRejected = (code: string) => logSlackBlocksRejected("channel_post", code)
     const [lead, ...rest] = message.rich ?? []
+    let incomplete = false
+    const onPartial = () => { incomplete = true }
     const posted = z.object({ channel: z.string().optional(), ts: z.string() }).safeParse(
       lead
-        ? await postSlackMessage(slack, place, lead, { before: [{ type: "section", text: { type: "mrkdwn", text: attribution } }], textPrefix: `${attribution}\n`, onRejected })
+        ? await postSlackMessage(slack, place, lead, { onPartial, before: [{ type: "section", text: { type: "mrkdwn", text: attribution } }], textPrefix: `${attribution}\n`, onRejected })
         : await slack("chat.postMessage", { ...place, text: `${attribution}\n${withoutSlackBroadcasts(message.text)}`, unfurl_links: false, unfurl_media: false }),
     )
     if (!posted.success) return { ok: false, reason: "slack_error", code: "post_unconfirmed" }
-    const complete = await postSlackFollowUps(slack, place, rest, onRejected)
+    const complete = !incomplete && await postSlackFollowUps(slack, place, rest, onRejected)
     const channelId = posted.data.channel ?? message.channelId
     const permalink = await messagePermalink(slack, channelId, posted.data.ts)
     return { ok: true, channelId, messageTs: posted.data.ts, ...(permalink ? { permalink } : {}), ...(complete ? {} : { partial: true }) }

@@ -1261,7 +1261,7 @@ export async function evaluateOrgSecretAccess(input: {
         and(eq(PersonalAgentTable.organization_id, input.organizationId), eq(PersonalAgentTable.id, effectiveAgentId)),
       )
       .limit(1)
-    if (!agent || agent.state !== "active" || !agent.memberId) {
+    if (!agent || agent.state !== "active" || !agent.memberId || (actingMember.sponsorMemberId !== null && actingMember.id !== agent.memberId)) {
       return { ok: false, denial: "not_allowed", failure: { status: 403, error: "forbidden", message: "This secret is not shared with that agent." } }
     }
     agentMemberId = agent.memberId
@@ -1289,35 +1289,26 @@ export async function evaluateOrgSecretAccess(input: {
     callerTeams.some((teamId) => teamSet.has(teamId))
   const runsAsAgent = Boolean(input.agentVerified && effectiveAgentId && agentMemberId && actingMember.id !== agentMemberId)
 
-  if (runsAsAgent) {
-    if (!orgWide && !(agentMemberId && memberSet.has(agentMemberId))) {
-      return {
-        ok: false,
-        denial: "not_allowed",
-        failure: { status: 403, error: "forbidden", message: "This secret was not given to this agent. An admin can give it: openwork agents secrets add <agent> <secret>." },
-      }
+  const agentIsKnown = runsAsAgent || actingMember.sponsorMemberId !== null
+  const agentHasGrant = agentMemberId !== null && memberSet.has(agentMemberId)
+  if (!runsAsAgent && !actingAllowed) {
+    return {
+      ok: false,
+      denial: "not_allowed",
+      failure: { status: 403, error: "forbidden", message: "This secret is not shared with you." },
     }
-  } else {
-    if (!actingAllowed) {
-      return {
-        ok: false,
-        denial: "not_allowed",
-        failure: { status: 403, error: "forbidden", message: "This secret is not shared with you." },
-      }
-    }
-    if (effectiveAgentId && agentMemberId && actingMember.id !== agentMemberId) {
-      const agentAllowed = orgWide || memberSet.has(agentMemberId)
-      if (!agentAllowed) {
-        return {
-          ok: false,
-          denial: "not_allowed",
-          failure: {
-            status: 403,
-            error: "forbidden",
-            message: "This secret is not shared with that agent. Both the person and the agent must be allowed.",
-          },
-        }
-      }
+  }
+  if (effectiveAgentId && !agentHasGrant) {
+    return {
+      ok: false,
+      denial: "not_allowed",
+      failure: {
+        status: 403,
+        error: "forbidden",
+        message: agentIsKnown
+          ? "This secret was not given to this agent. An admin can give it: openwork agents secrets add <agent> <secret>."
+          : "This secret is not shared with that agent. Both the person and the agent must be allowed.",
+      },
     }
   }
 
@@ -1332,7 +1323,6 @@ export async function evaluateOrgSecretAccess(input: {
       and(eq(OrgSecretRuleTable.organization_id, input.organizationId), eq(OrgSecretRuleTable.secret_id, input.secretId)),
     )
 
-  const agentIsKnown = runsAsAgent || actingMember.sponsorMemberId !== null
   const matchingRules = ruleRows.filter((row) => {
     if (row.subjectKind === "organization") return true
     if (row.subjectKind === "agent") {
@@ -1347,8 +1337,7 @@ export async function evaluateOrgSecretAccess(input: {
     (row) => (row.subjectKind === "organization" || row.subjectKind === "team") && row.rule === "ask",
   )
 
-  const givenToThisAgent = runsAsAgent && agentMemberId !== null && memberSet.has(agentMemberId)
-  const effectiveRule = givenToThisAgent && matchingRules.length === 0 ? "allow" : strongestSecretRule(matchingRules.map((row) => row.rule))
+  const effectiveRule = runsAsAgent && matchingRules.length === 0 ? "allow" : strongestSecretRule(matchingRules.map((row) => row.rule))
   if (effectiveRule === "block") {
     return {
       ok: false,

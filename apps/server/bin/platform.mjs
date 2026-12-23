@@ -18,11 +18,11 @@ export function serverBinaryName(platform, arch) {
 
 // Security baseline: only patched releases on the supported Node 24 line.
 // New majors must be reviewed explicitly, not accepted by a lower-bound check.
-export const MIN_NODE_VERSION = "24.22.1";
+export const MIN_NODE_VERSION = "24.24.0";
 
 export function nodeVersionSupported(version) {
   const match = /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.exec(version);
   if (!match) return false;
-  const [, major, minor, patch] = match.map(Number);
-  return major === 24 && (minor > 22 || (minor === 22 && patch >= 1));
+  const [, major, minor] = match.map(Number);
+  return major === 24 && minor >= 24;
 }

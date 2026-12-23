@@ -1,6 +1,6 @@
 import { registerAdminMcpRegistrationRoutes } from "./mcp-registration.js"
-import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, sql } from "@openwork-ee/den-db/drizzle"
-import { expireUsageRequestsForMembers } from "@openwork-ee/den-db/gateway-usage-limits"
+import { and, asc, desc, eq, gt, gte, inArray, isNotNull, isNull, sql } from "@openwork-ee/den-db/drizzle"
+import { expireUsageRequestsForMembers, removeMemberUsageAssignments } from "@openwork-ee/den-db/gateway-usage-limits"
 import { revokeUpstreamCredentials, revokeInferenceCredentialsForMembers } from "../../llm/inference-provider-lifecycle.js"
 import type { SQL } from "@openwork-ee/den-db/drizzle"
 import {
@@ -12,6 +12,7 @@ import {
   FreeAutoPurchaseTable,
   ConnectedAccountTable,
   DesktopHandoffGrantTable,
+  GatewayUsageBucketTable,
   HeadlessResumeGrantTable,
   HeadlessResumeRevocationTable,
   ExternalIdentityTable,
@@ -42,7 +43,10 @@ import { describeRoute } from "hono-openapi"
 import { z } from "zod"
 import { cache } from "../../cache.js"
 import { db } from "../../db.js"
-import { parseOrganizationPlan } from "../../entitlements.js"
+import { isSandboxGrantedEnterprisePlan, parseOrganizationPlan } from "../../entitlements.js"
+import { adoptionInput } from "../../enterprise-contract.js"
+import { contractInput } from "../../contract-checkout.js"
+import { adoptEnterpriseContract, createEnterpriseContract } from "../../stripe-billing.js"
 import { adminOrganizationPlanInputSchema, setOrganizationPlanByAdmin } from "../../admin-organization-plan.js"
 import { getOrganizationPlanStates } from "../../organization-plan-state.js"
 import { organizationPlanStateSchema, type PlanPaidBy } from "@openwork/types/den/billing-plans"
@@ -82,7 +86,8 @@ import {
   FEATURE_CATEGORIES,
   FEATURE_CATEGORY_KEYS,
   FEATURE_KEYS,
-  featureAvailableOn,
+  rolloutCatalogKeys,
+  featureConfigurableOn,
   featureDefinition,
   featureDocsUrl,
   featureKeySchema,
@@ -102,12 +107,13 @@ import { ORGANIZATION_AUDIT_ACTIONS } from "../../audit-events.js"
 import { appendDomainChangesAfterCommit, finishLegacyAuditAction, logLegacyOrChanges, writeLegacyOrChangesInTx } from "../../audit/domain/legacy.js"
 import { memberRemovedEvent, type MemberAuditRow } from "../../audit/domain/members.js"
 import { sessionRevokedEvent, type DirectlyDeletedSession } from "../../audit/domain/sessions.js"
-import { complimentaryAccessEvent, dpaSignedUpdatedEvent } from "../../audit/domain/organization-settings.js"
+import { readHipaaMode } from "@openwork/types/den/managed-models-policy"
+import { dpaSignedUpdatedEvent, hipaaModeUpdatedEvent } from "../../audit/domain/organization-settings.js"
 import { auditChangeCapture, logAuditOutcomeLost } from "../../audit/request-capture.js"
 import { platformAdminChangeCapture } from "../../audit/service-capture.js"
-import { hasOpenWorkWebComplimentaryAccess, setOpenWorkWebComplimentaryAccess } from "../../openwork-web-access.js"
+import { setAdminWebAccess, webAccessInput } from "../../admin-web-access.js"
 import { readAdminOpenWorkWebAccess } from "./openwork-web-access-state.js"
-import { isOngoingOpenWorkWebSubscriptionStatus, organizationHasOngoingOpenWorkWebSubscription, refreshOrgSubscriptionFromStripe, syncOrganizationBillingQuantities } from "../../stripe-billing.js"
+import { refreshOrgSubscriptionFromStripe, syncOrganizationBillingQuantities } from "../../stripe-billing.js"
 import { FREE_ORG_SEAT_COUNT } from "../../billing-quantities.js"
 import { getBillingQuantitiesForOrganizations, getOrganizationBillingQuantities } from "../../billing-users.js"
 import { unlessResumeTableMissing } from "../../headless-runner/resume-grant-revocation.js"
@@ -152,11 +158,6 @@ const adminOrganizationPageQuerySchema = adminPageQuerySchema.extend({
 
 const updateOrganizationFreeSeatsSchema = z.object({
   totalFreeSeats: z.number().int().min(DEFAULT_ORGANIZATION_FREE_SEAT_COUNT).max(100000),
-})
-
-const updateOrganizationOpenWorkWebAccessSchema = z.object({
-  enabled: z.boolean(),
-  reason: z.string().trim().min(3).max(500),
 })
 
 const updateOrganizationDpaSchema = z.object({
@@ -418,7 +419,7 @@ function readAdminFeature(key: FeatureKey, rollouts: FeatureRollouts, changes: P
     docsUrl: featureDocsUrl(key),
     deployments: [...definition.deployments],
     default: definition.default,
-    available: featureAvailableOn(key, env.features.deployment),
+    available: featureConfigurableOn(key, env.features.deployment),
     enabled,
     killed,
     lock: env.features.locks[key] ?? null,
@@ -459,6 +460,17 @@ async function recordAdminSessionsRevoked(member: { id: string; organizationId: 
   }
   const requestId = capture?.context.requestId ?? null
   await appendDomainChangesAfterCommit(capture, "session.revoked", async () => live.map((session) => sessionRevokedEvent({ organizationId: member.organizationId, memberId: member.id, session, reasonCode: "admin_user_deleted", requestId })))
+}
+
+function hipaaEligible(metadata: Parameters<typeof parseOrganizationPlan>[0]) {
+  return parseOrganizationPlan(metadata).tier === "enterprise" && !isSandboxGrantedEnterprisePlan(metadata)
+}
+
+function restrictedDeploymentFor(organizationId: string) {
+  const origin = process.env.OPENWORK_RESTRICTED_GATEWAY_ORIGIN
+  if (!origin || !env.gatewayEnabled || process.env.OPENWORK_RESTRICTED_ORGANIZATION_ID !== organizationId) return false
+  if (origin !== env.gatewayPublicBaseUrl || !origin.startsWith("https://")) return false
+  return !["https://inference.openworklabs.com", "https://api.app.openworklabs.com", "https://api.openworklabs.com"].includes(origin)
 }
 
 function isOrganizationId(value: string): value is OrganizationId {
@@ -1748,12 +1760,42 @@ export function registerAdminRoutes<T extends { Variables: AuthContextVariables 
         .select({ id: AuthSessionTable.id, token: AuthSessionTable.token, userId: AuthSessionTable.userId, expiresAt: AuthSessionTable.expiresAt, activeOrganizationId: AuthSessionTable.activeOrganizationId })
         .from(AuthSessionTable)
         .where(eq(AuthSessionTable.userId, userId))
+      const preLockedOrgIds = [...new Set(membershipRows.map((member) => member.organizationId))].sort()
       const { oauthConsentRows, gatewayCredentials } = await db.transaction(async (tx) => {
-        const members = await tx.select({ id: MemberTable.id }).from(MemberTable)
-          .where(eq(MemberTable.userId, userId)).orderBy(MemberTable.id).for("update")
-        await expireUsageRequestsForMembers(tx, members.map((member) => member.id))
-        const credentials = await revokeInferenceCredentialsForMembers(tx, members.map((member) => member.id))
         const removedAt = new Date()
+        if (preLockedOrgIds.length > 0) {
+          await tx
+            .select({ id: OrganizationTable.id })
+            .from(OrganizationTable)
+            .where(inArray(OrganizationTable.id, preLockedOrgIds))
+            .orderBy(asc(OrganizationTable.id))
+            .for("update")
+        }
+        const members = await tx.select({ id: MemberTable.id, organizationId: MemberTable.organizationId }).from(MemberTable)
+          .where(eq(MemberTable.userId, userId)).orderBy(MemberTable.id).for("update")
+        const memberIdsByOrg = new Map<typeof OrganizationTable.$inferSelect.id, Array<typeof MemberTable.$inferSelect.id>>()
+        for (const member of members) {
+          const list = memberIdsByOrg.get(member.organizationId) ?? []
+          list.push(member.id)
+          memberIdsByOrg.set(member.organizationId, list)
+        }
+        for (const [organizationId, orgMemberIds] of [...memberIdsByOrg.entries()].sort(([a], [b]) => a.localeCompare(b))) {
+          await removeMemberUsageAssignments(tx, {
+            organizationId,
+            memberIds: orgMemberIds,
+            actorId: null,
+            now: removedAt,
+          })
+        }
+        const memberIds = members.map((member) => member.id)
+        await expireUsageRequestsForMembers(tx, memberIds)
+        if (memberIds.length > 0) {
+          await tx
+            .update(GatewayUsageBucketTable)
+            .set({ extensionMicroUsd: 0 })
+            .where(and(inArray(GatewayUsageBucketTable.memberId, memberIds), gt(GatewayUsageBucketTable.resetAt, removedAt)))
+        }
+        const credentials = await revokeInferenceCredentialsForMembers(tx, memberIds)
         const consentRows = await tx
           .select({ id: OAuthConsentTable.id })
           .from(OAuthConsentTable)
@@ -1812,6 +1854,47 @@ export function registerAdminRoutes<T extends { Variables: AuthContextVariables 
       }
 
       return c.json({ ok: true, user: { id: targetUser.id, email: targetUser.email } })
+    },
+  )
+
+  app.post(
+    "/v1/admin/organizations/:organizationId/enterprise-contract",
+    describeRoute({
+      "x-mcp": false, tags: ["Admin"], summary: "Preview or issue an Enterprise payment link or invoice",
+      description: "Preview customerId, priceId, portalId, minimum, end, interval and collection. Repeat with the matching confirm value to issue the agreement.",
+      responses: {
+        200: jsonResponse("Preview or issued agreement.", z.object({ issued: z.boolean(), confirmation: z.string(), quote: z.object({}).passthrough(), url: z.string().optional(), subscriptionId: z.string().optional() })),
+        400: jsonResponse("Invalid request.", adminRequestErrorSchema),
+        409: jsonResponse("Agreement conflict.", adminConflictErrorSchema), ...adminRouteErrors,
+      },
+    }), adminRoute(), async (c) => {
+      const id = c.req.param("organizationId")
+      const input = contractInput.safeParse(await c.req.json().catch(() => null))
+      if (!isOrganizationId(id) || !input.success) return c.json({ error: "invalid_request", message: "Check the IDs, minimum and future end date." }, 400)
+      const result = await createEnterpriseContract(id, input.data)
+      if (!result) return c.json({ error: "contract_conflict", message: "Check the customer, price, open payments and recent agreement requests in Stripe before retrying." }, 409)
+      c.header("Cache-Control", "no-store")
+      return c.json(result)
+    },
+  )
+
+  app.post(
+    "/v1/admin/organizations/:organizationId/enterprise-adoption",
+    describeRoute({
+      "x-mcp": false, tags: ["Admin"], summary: "Preview or confirm an existing Enterprise subscription",
+      description: "Send subscriptionId for a preview. Repeat with confirm set to the returned confirmation to link the unchanged agreement. Never writes to Stripe.",
+      responses: {
+        200: jsonResponse("Preview or applied contract.", z.object({ applied: z.boolean(), confirmation: z.string(), quote: z.object({}).passthrough() })),
+        400: jsonResponse("Invalid request.", adminRequestErrorSchema),
+        409: jsonResponse("Agreement is not eligible or changed.", adminConflictErrorSchema), ...adminRouteErrors,
+      },
+    }), adminRoute(), async (c) => {
+      const id = c.req.param("organizationId")
+      const input = adoptionInput.safeParse(await c.req.json().catch(() => null))
+      if (!isOrganizationId(id) || !input.success) return c.json({ error: "invalid_request", message: "Enter a valid subscription ID." }, 400)
+      const result = await adoptEnterpriseContract(id, input.data)
+      if (!result) return c.json({ error: "contract_conflict", message: "Verify the existing paid agreement and preview it again." }, 409)
+      return c.json(result)
     },
   )
 
@@ -1917,6 +2000,57 @@ export function registerAdminRoutes<T extends { Variables: AuthContextVariables 
   )
 
   app.patch(
+    "/v1/admin/organizations/:organizationId/hipaa",
+    describeRoute({
+      "x-mcp": false,
+      tags: ["Admin"],
+      summary: "Change restricted processing for one organization",
+      description: "Enables or disables HIPAA mode for the selected organization after checking deployment eligibility and policy conflicts.",
+      responses: {
+        200: jsonResponse("Policy saved.", z.object({ hipaaMode: z.boolean() })),
+        400: jsonResponse("Invalid decision.", invalidRequestSchema),
+        401: jsonResponse("Sign in required.", unauthorizedSchema),
+        403: jsonResponse("Admin required.", forbiddenSchema),
+        404: jsonResponse("Not found.", z.object({ error: z.string() })),
+        409: jsonResponse("Policy conflict.", z.object({ error: z.string(), message: z.string() })),
+      },
+    }),
+    adminRoute(),
+    jsonValidator(z.object({ hipaaMode: z.boolean(), expected: z.boolean() }).strict()),
+    async (c) => {
+      const organizationId = c.req.param("organizationId")
+      if (!isOrganizationId(organizationId)) return c.json({ error: "not_found" }, 404)
+      const actorUserId = c.get("user")?.id
+      if (!actorUserId) return c.json({ error: "unauthorized" }, 401)
+      const { hipaaMode, expected } = c.req.valid("json")
+      if (!restrictedDeploymentFor(organizationId)) {
+        return c.json({ error: "restricted_deployment_required", message: "Use the dedicated deployment for this organization." }, 409)
+      }
+      const capture = auditChangeCapture(c)
+      const result = await db.transaction(async (tx) => {
+        const [org] = await tx.select({ metadata: OrganizationTable.metadata }).from(OrganizationTable)
+          .where(eq(OrganizationTable.id, organizationId)).limit(1).for("update")
+        if (!org) return "missing"
+        const metadata = readOrganizationMetadata(org.metadata)
+        if (!hipaaEligible(metadata)) return "ineligible"
+        const previous = readHipaaMode(metadata)
+        if (previous !== expected || previous === hipaaMode) return "conflict"
+        await tx.update(OrganizationTable).set({ metadata: { ...metadata, hipaaMode } }).where(eq(OrganizationTable.id, organizationId))
+        const audit = await writeLegacyOrChangesInTx(tx, capture, {
+          organizationId, actorUserId, action: ORGANIZATION_AUDIT_ACTIONS.hipaaModeUpdated,
+          payload: { previousHipaaMode: previous, hipaaMode },
+        }, [hipaaModeUpdatedEvent(organizationId, previous, hipaaMode)])
+        return { audit }
+      })
+      if (result === "missing") return c.json({ error: "not_found" }, 404)
+      if (result === "ineligible") return c.json({ error: "forbidden", reason: "enterprise_plan_required", message: "HIPAA mode requires an Enterprise plan." }, 403)
+      if (result === "conflict") return c.json({ error: "policy_changed", message: "Refresh the organization to see the current policy." }, 409)
+      logLegacyOrChanges(capture, result.audit)
+      return c.json({ hipaaMode })
+    },
+  )
+
+  app.patch(
     "/v1/admin/organizations/:organizationId/dpa",
     describeRoute({
       "x-mcp": false,
@@ -2011,7 +2145,7 @@ export function registerAdminRoutes<T extends { Variables: AuthContextVariables 
     }),
     adminRoute(),
     async (c) => {
-      const body = updateOrganizationOpenWorkWebAccessSchema.safeParse(await c.req.json().catch(() => null))
+      const body = webAccessInput.safeParse(await c.req.json().catch(() => null))
       if (!body.success) {
         return c.json({ error: "invalid_request", message: body.error.issues[0]?.message ?? "Invalid OpenWork Web access request." }, 400)
       }
@@ -2021,67 +2155,7 @@ export function registerAdminRoutes<T extends { Variables: AuthContextVariables 
         return c.json({ error: "invalid_request", message: "Invalid organization id." }, 400)
       }
 
-      if (body.data.enabled && await organizationHasOngoingOpenWorkWebSubscription(organizationId)) {
-        return c.json({
-          error: "openwork_web_subscription_exists",
-          message: "Cancel or finish the existing paid OpenWork Web subscription before granting complimentary access.",
-        }, 409)
-      }
-
-      const actorUserId = c.get("user").id
-      const capture = auditChangeCapture(c)
-      const result = await db.transaction(async (tx) => {
-        const organizations = await tx
-          .select({ id: OrganizationTable.id, metadata: OrganizationTable.metadata })
-          .from(OrganizationTable)
-          .where(eq(OrganizationTable.id, organizationId))
-          .limit(1)
-          .for("update")
-        const organization = organizations[0]
-        if (!organization) {
-          return "not_found"
-        }
-
-        const webSubscriptions = await tx
-          .select({
-            status: OrgSubscriptionTable.status,
-            stripe_price_id: OrgSubscriptionTable.stripe_price_id,
-            payment_failed: OrgSubscriptionTable.payment_failed,
-          })
-          .from(OrgSubscriptionTable)
-          .where(and(
-            eq(OrgSubscriptionTable.organization_id, organizationId),
-            eq(OrgSubscriptionTable.type, "web"),
-          ))
-          .limit(1)
-          .for("update")
-        const webSubscription = webSubscriptions[0] ?? null
-        if (body.data.enabled && webSubscription && isOngoingOpenWorkWebSubscriptionStatus(webSubscription.status)) {
-          return "subscription_exists"
-        }
-
-        const metadata = setOpenWorkWebComplimentaryAccess(organization.metadata, body.data.enabled)
-        const previousAccess = hasOpenWorkWebComplimentaryAccess(readOrganizationMetadata(organization.metadata))
-
-        await tx
-          .update(OrganizationTable)
-          .set({ metadata })
-          .where(eq(OrganizationTable.id, organizationId))
-        const audit = await writeLegacyOrChangesInTx(tx, capture, {
-          organizationId,
-          actorUserId,
-          action: body.data.enabled
-            ? ORGANIZATION_AUDIT_ACTIONS.openWorkWebComplimentaryAccessGranted
-            : ORGANIZATION_AUDIT_ACTIONS.openWorkWebComplimentaryAccessRevoked,
-          payload: {
-            reason: body.data.reason,
-            complimentaryAccess: body.data.enabled,
-          },
-        }, [complimentaryAccessEvent(organizationId, previousAccess, body.data.enabled, body.data.reason.trim().length > 0)])
-
-        return { metadata, webSubscription, audit }
-      })
-
+      const result = await setAdminWebAccess(organizationId, body.data, c.get("user").id, auditChangeCapture(c))
       if (result === "not_found") {
         return c.json({ error: "not_found", message: "Organization not found." }, 404)
       }
@@ -2092,14 +2166,7 @@ export function registerAdminRoutes<T extends { Variables: AuthContextVariables 
         }, 409)
       }
 
-      logLegacyOrChanges(capture, result.audit)
-      return c.json({
-        ok: true,
-        organization: {
-          id: organizationId,
-          openworkWebAccess: readAdminOpenWorkWebAccess(result.metadata, result.webSubscription),
-        },
-      })
+      return c.json({ ok: true, organization: { id: organizationId, openworkWebAccess: result } })
     },
   )
 
@@ -2111,7 +2178,7 @@ export function registerAdminRoutes<T extends { Variables: AuthContextVariables 
       summary: "Get an organization's capability overrides",
       description: "Returns the effective value of every registry feature (capabilities) and, per feature, its source and whether /admin can change it (featureStates). The deprecated gatewayDashboard compatibility field is always true, not a mutable organization flag; deployment configuration and authorization still apply.",
       responses: {
-        200: jsonResponse("Capability overrides returned.", z.object({ capabilities: adminOrganizationCapabilitiesSchema, featureStates: adminFeatureStatesSchema })),
+        200: jsonResponse("Capability overrides returned.", z.object({ hipaaEligible: z.boolean(), hipaaMode: z.boolean(), restrictedDeployment: z.boolean(), capabilities: adminOrganizationCapabilitiesSchema, featureStates: adminFeatureStatesSchema })),
         400: jsonResponse("The organization id was invalid.", adminRequestErrorSchema),
         ...adminRouteErrors,
         404: jsonResponse("The organization does not exist.", notFoundSchema),
@@ -2124,7 +2191,7 @@ export function registerAdminRoutes<T extends { Variables: AuthContextVariables 
         return c.json({ error: "invalid_request", message: "Invalid organization id." }, 400)
       }
 
-      const rows = await db
+      const rows = await db.$primary
         .select({ id: OrganizationTable.id, metadata: OrganizationTable.metadata })
         .from(OrganizationTable)
         .where(eq(OrganizationTable.id, organizationId))
@@ -2141,7 +2208,12 @@ export function registerAdminRoutes<T extends { Variables: AuthContextVariables 
         readLatestFeatureChanges(db, { organizationId: organization.id }),
       ])
       const described = describeOrganization(rollouts, overrides)
-      return c.json({ capabilities: readAdminVisibleOrganizationCapabilities(described), featureStates: readAdminFeatureStates(described, changes) })
+      return c.json({
+        hipaaEligible: hipaaEligible(organization.metadata),
+        hipaaMode: readHipaaMode(organization.metadata),
+        restrictedDeployment: restrictedDeploymentFor(organizationId),
+        capabilities: readAdminVisibleOrganizationCapabilities(described), featureStates: readAdminFeatureStates(described, changes),
+      })
     },
   )
 
@@ -2186,8 +2258,8 @@ export function registerAdminRoutes<T extends { Variables: AuthContextVariables 
       for (const key of FEATURE_KEYS) {
         const value = body.data.capabilities[key]
         if (value === undefined) continue
-        if (!featureAvailableOn(key, env.features.deployment)) {
-          return c.json({ error: "invalid_request", message: `${key} is not part of this deployment.` }, 400)
+        if (!featureConfigurableOn(key, env.features.deployment)) {
+          return c.json({ error: "invalid_request", message: `${key} rollout is not part of this deployment.` }, 400)
         }
         changes[key] = value
       }
@@ -2220,7 +2292,7 @@ export function registerAdminRoutes<T extends { Variables: AuthContextVariables 
     adminRoute(),
     async (c) => {
       const [rollouts, changes] = await Promise.all([readFeatureRollouts(db), readLatestFeatureChanges(db)])
-      return c.json({ deployment: env.features.deployment, features: FEATURE_KEYS.map((key) => readAdminFeature(key, rollouts, changes)) })
+      return c.json({ deployment: env.features.deployment, features: rolloutCatalogKeys(env.features.deployment).map((key) => readAdminFeature(key, rollouts, changes)) })
     },
   )
 
@@ -2245,8 +2317,8 @@ export function registerAdminRoutes<T extends { Variables: AuthContextVariables 
       if (!body.success) {
         return c.json({ error: "invalid_request", message: body.error.issues[0]?.message ?? "Invalid feature request." }, 400)
       }
-      if (!featureAvailableOn(key.data, env.features.deployment)) {
-        return c.json({ error: "invalid_request", message: `${key.data} is not part of this deployment.` }, 400)
+      if (!featureConfigurableOn(key.data, env.features.deployment)) {
+        return c.json({ error: "invalid_request", message: `${key.data} rollout is not part of this deployment.` }, 400)
       }
       const rollouts = await updateFeatureRollout({
         key: key.data,

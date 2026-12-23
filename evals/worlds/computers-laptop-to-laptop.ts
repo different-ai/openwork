@@ -9,7 +9,7 @@ import { computerListResponseSchema } from "@openwork/types/den/computers";
 import { remoteDeviceListResponseSchema, remoteDeviceResponseSchema } from "@openwork/types/den/remote-devices";
 import { z } from "zod";
 import { configureProvider } from "./chat.ts";
-import { enableOrganizationCapabilities } from "./organization-capabilities.ts";
+import { seededOrganizationId } from "./organization-capabilities.ts";
 
 export const travelName = "Travel MacBook";
 export const studioName = "Studio Mac";
@@ -20,7 +20,7 @@ export async function computersLaptopToLaptop(seed: Seed, { place }: { place: Pl
   if (surfaces !== "/private/tmp/ow-c2a-surfaces") throw new Error("Set OPENWORK_EVAL_SURFACES_DIR=/private/tmp/ow-c2a-surfaces to keep personal paths out of the proof.");
   const stack = new AsyncDisposableStack();
   try {
-    const den = await seed.den({ web: true, org: {
+    const den = await seed.den({ web: true, env: { DEN_DEPLOYMENT: "self_hosted" }, org: {
       name: "Northwind Studio", admin: { name: "Platform operator" },
       members: { maya: { name: "Maya Okafor" }, priya: { name: "Priya Nair" } },
     } });
@@ -28,7 +28,8 @@ export async function computersLaptopToLaptop(seed: Seed, { place }: { place: Pl
     if (!maya || !priya) throw new Error("The proof needs its two invented member accounts.");
     const database = den.database?.url;
     if (!database || !new URL(database).pathname.startsWith("/openwork_eval_")) throw new Error("The proof needs a disposable Den database.");
-    const orgId = await enableOrganizationCapabilities(seed, den.admin, { computers: true });
+    const orgId = await seededOrganizationId(seed, den.admin);
+    if (!orgId) throw new Error("The world has no organization.");
     const request = (member: typeof maya, path: string, method = "GET", body?: unknown) => denFetch(member, path, {
       method, headers: { authorization: `Bearer ${member.token}`, "x-openwork-org-id": orgId },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),

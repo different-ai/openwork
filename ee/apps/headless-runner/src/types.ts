@@ -1,6 +1,9 @@
 import { z } from "zod"
+import type { DesktopRunPolicy } from "@openwork-ee/headless-computer"
 import { headlessModelAccessSchema } from "@openwork-ee/headless-protocol"
 export { headlessModelAccessSchema, type HeadlessModelAccess } from "@openwork-ee/headless-protocol"
+
+export const SESSION_ID = /^hs_[A-Za-z0-9_-]{8,96}$/
 
 export const attachmentSchema = z.object({ id: z.string(), name: z.string(), mediaType: z.string(), size: z.number() })
 export type Attachment = z.infer<typeof attachmentSchema>
@@ -97,7 +100,7 @@ export type SessionComputer = {
   toolNames: ReadonlySet<string>
   image: string
   desktopTools?: ToolSpec[]
-  desktopRun?(sessionId: string, input: Record<string, unknown>, signal?: AbortSignal, policy?: { browserRecovery: boolean }): Promise<ToolResult>
+  desktopRun?(sessionId: string, input: Record<string, unknown>, signal?: AbortSignal, policy?: DesktopRunPolicy): Promise<ToolResult>
   desktopViewer?(sessionId: string, input: { view: "browser" | "computer"; control: boolean; origin: string }): Promise<{ state: "paused" } | { state: "connected"; url: string; expiresAt: number; paused: boolean }>
   browserDemonstration?(sessionId: string, command: import("@openwork/types/browser-demonstration").DemonstrationCommand): Promise<import("@openwork/types/browser-demonstration").DemonstrationReply>
   desktopAction?(sessionId: string, action: "continue" | "pause" | "resume" | "rebuild"): Promise<{ ok: boolean }>

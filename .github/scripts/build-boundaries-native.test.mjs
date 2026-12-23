@@ -7,8 +7,8 @@ import { buildInputPatterns, isBuildAffected } from "./build-inputs.mjs";
 
 const workflows = new Map([
   ["desktop", "alpha-macos-aarch64.yml"],
-  ["headless-runner", "celld-runner-deploy.yml"],
-  ["artifact-storage-cell", "celld-artifact-storage-deploy.yml"],
+  ["headless-runner", "workerd-runner-deploy.yml"],
+  ["artifact-storage-cell", "workerd-artifact-deploy.yml"],
   ["review", "review-app-deploy.yml"],
 ].map(([target, name]) => [target, readFileSync(new URL(`../workflows/${name}`, import.meta.url), "utf8")]));
 
@@ -31,10 +31,10 @@ for (const [target, workflow] of workflows) {
     assert.doesNotMatch(workflow.split("\njobs:\n")[0], /^concurrency:/m);
 
     const changes = job(workflow, "changes");
-    assert.match(changes, /runs-on: ubuntu-latest/);
+    assert.match(changes, /runs-on: ubuntu-(?:latest|24\.04)/);
     assert.match(changes, /affected: \$\{\{ steps\.classify\.outputs\.affected \}\}/);
     assert.match(changes, /persist-credentials: false/);
-    assert.match(changes, /node-version: 24\.22\.1/);
+    assert.match(changes, /node-version: 24\.24\.0/);
     assert.match(changes, /BUILD_BASE: \$\{\{ github\.event\.before \}\}/);
     assert.match(changes, /BUILD_HEAD: \$\{\{ github\.sha \}\}/);
     assert.ok(changes.includes(`node .github/scripts/build-inputs.mjs --target ${target} --base "\${BUILD_BASE:-${"0".repeat(40)}}" --head "$BUILD_HEAD"`));
@@ -109,31 +109,35 @@ test("the packaged desktop builds and boots before every alpha release", () => {
 test("deployment scope gates retain repository, environment and authentication checks", () => {
   const runner = job(workflows.get("headless-runner"), "deploy");
   const review = job(workflows.get("review"), "deploy");
-  const storage = job(workflows.get("artifact-storage-cell"), "deploy");
+  const storage = job(workflows.get("artifact-storage-cell"), "publish");
   for (const deploy of [runner, review, storage]) {
     assert.match(deploy, /needs: changes/);
     assert.match(deploy, /github\.repository == 'different-ai\/openwork'/);
     assert.match(deploy, /needs\.changes\.outputs\.affected == 'true'/);
   }
-  assert.match(runner, /concurrency:\n      group: celld-runner-deploy\n      cancel-in-progress: false/);
+  assert.match(runner, /concurrency:\n      group: workerd-runner-deploy\n      cancel-in-progress: false/);
   assert.match(review, /concurrency:\n      group: review-app-deploy\n      cancel-in-progress: false/);
   assert.match(runner, /environment: celld-production/);
   assert.match(runner, /name: Check the live runner and this one can serve each other/);
   assert.match(runner, /name: Preflight on a throwaway prefix/);
   assert.match(runner, /name: Wait for every node to adopt it/);
-  assert.match(storage, /concurrency:\n      group: celld-artifact-storage-deploy\n      cancel-in-progress: false/);
+  assert.match(storage, /concurrency:\n      group: workerd-runner-deploy\n      cancel-in-progress: false/);
   assert.match(storage, /environment: celld-production/);
-  assert.match(storage, /name: Read the storage token/);
-  assert.match(storage, /name: Preflight on a throwaway prefix/);
-  assert.match(storage, /name: Wait for every node to adopt it/);
-  // The fleet health check reads the runner workflow's pin as the release every fleet's nodes should run.
-  const pin = /^      CELLD_VERSION: (v[0-9.]+)$/m;
-  assert.ok(runner.match(pin)?.[1]);
-  assert.equal(storage.match(pin)?.[1], runner.match(pin)[1]);
-  // The fleet is written only by a bundle that differs from the live one and passed its preflight.
-  for (const step of ["Preflight on a throwaway prefix", "Deploy to the fleet", "Wait for every node to adopt it"]) {
-    assert.ok(storage.includes(`      - name: ${step}\n        id: `), step);
-    assert.match(storage.split(`      - name: ${step}\n`)[1].split("\n      - name: ")[0], /^        if: steps\.bundle\.outputs\.unchanged != 'true'$/m, step);
+  assert.match(runner, /workerd-install-linux\.sh/);
+  assert.doesNotMatch(runner, /denoland\/celld|celld deploy|CELL_MOVE_PULL|RUNNER_TRANSFER_TOKEN/);
+  assert.match(runner, /unique \| length >= 2/);
+  assert.doesNotMatch(runner, /install\.sh \| sh/);
+  const steps = [
+    "Verify writes survive an empty-disk restart on R2",
+    "Publish the artifact Worker",
+    "Roll Render to the published source and wait for it to go live",
+    "Confirm the bucket sees two serving peers",
+  ];
+  let previous = -1;
+  for (const step of steps) {
+    const index = storage.indexOf(`- name: ${step}`);
+    assert.ok(index > previous, step);
+    previous = index;
   }
   assert.match(review, /name: review-app/);
   assert.match(review, /vars\.OPENWORK_REVIEW_URL != ''/);
@@ -204,9 +208,9 @@ test("review follows all evidence dependencies and its external shared-color imp
   }
 });
 
-test("celld includes the runner's transitive dependencies and desktop-image cross-file edge", () => {
+test("workerd includes the runner's transitive dependencies and desktop-image cross-file edge", () => {
   for (const path of [
-    "ee/apps/headless-runner/scripts/celld-bundle.ts",
+    "ee/apps/headless-runner/scripts/worker-bundle.ts",
     "ee/packages/headless-protocol/src/index.ts",
     "ee/packages/headless-computer/scripts/desktop-identity.mjs",
     "packages/workbook/src/index.ts",
@@ -217,7 +221,7 @@ test("celld includes the runner's transitive dependencies and desktop-image cros
     "packages/codemode/src/index.ts",
     "packages/types/src/browser-demonstration.ts",
     "ee/apps/den-worker-runtime/scripts/cloud-desktop.sh",
-    ".github/workflows/celld-runner-deploy.yml",
+    ".github/workflows/workerd-runner-deploy.yml",
   ]) {
     assert.equal(isBuildAffected("headless-runner", [path]), true, path);
   }
@@ -231,5 +235,17 @@ test("every native deployment includes its dependency configuration and classifi
     for (const path of ["package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", ".npmrc", "patches/example.patch", ".github/scripts/build-inputs.mjs"]) {
       assert.equal(isBuildAffected(target, [path]), true, `${target}: ${path}`);
     }
+  }
+});
+
+test("all publishers queue behind the same runner roll without dropping pending workers", () => {
+  const chat = readFileSync(new URL("../workflows/cloud-chat-fleet.yml", import.meta.url), "utf8");
+  for (const workflow of [workflows.get("headless-runner"), workflows.get("artifact-storage-cell"), chat]) {
+    assert.match(workflow, /group: workerd-runner-deploy\n +cancel-in-progress: false\n +queue: max/);
+  }
+  for (const workflow of [workflows.get("artifact-storage-cell"), chat]) {
+    assert.ok(workflow.includes("vars.WORKERD_SHARED_FLEET"));
+    assert.ok(workflow.includes("vars.WORKERD_RUNNER_BUCKET"));
+    assert.ok(workflow.includes("--shared"));
   }
 });

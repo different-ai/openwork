@@ -1,5 +1,6 @@
 "use client";
 
+import { isAppDashboard, openDashboardAuthorization } from "../../../_lib/dashboard-host";
 import { useSearchParams } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { markFeatureUsed } from "../../../_lib/feature-usage";
@@ -23,7 +24,7 @@ export function CloudCodingLinkScreen({ orgId }: { orgId: string }) {
   const { refetch } = overview;
 
   useEffect(() => {
-    if (github !== "linked" || handledCallback.current) return;
+    if (github !== "linked" || handledCallback.current || isAppDashboard()) return;
     handledCallback.current = true;
     toast({ title: "GitHub linked" });
     void refetch();
@@ -35,14 +36,14 @@ export function CloudCodingLinkScreen({ orgId }: { orgId: string }) {
         loadError={overview.isError ? "Couldn't load your GitHub account. Try again." : undefined}
         actionError={actionError}
         callbackError={github === "error" ? githubCallbackError(params.get("reason")) : undefined}
-        linked={github === "linked" && !dismissSuccess}
+        linked={!isAppDashboard() && github === "linked" && !dismissSuccess}
         pending={link.isPending || unlink.isPending}
         onRetry={() => { void refetch(); }}
         onLink={() => {
           setActionError(undefined);
           markFeatureUsed("cloudCoding");
           link.mutate(undefined, {
-            onSuccess: ({ redirectUrl }) => window.location.assign(redirectUrl),
+            onSuccess: ({ redirectUrl }) => openDashboardAuthorization(redirectUrl, refetch),
             onError: () => setActionError("Couldn't open GitHub. Try again."),
           });
         }}

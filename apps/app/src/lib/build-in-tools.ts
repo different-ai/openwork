@@ -357,7 +357,7 @@ export type SkillToolPart = BuiltInDynamicToolPart<"skill", SkillInput>;
 export function skillDisplayName(input: Partial<SkillInput> | undefined): string {
   const raw = (input?.id ?? input?.name ?? "").trim();
   if (!raw.startsWith("openwork-cloud-")) return raw;
-  return raw.slice("openwork-cloud-".length).replace(/-(?=[a-z0-9]*\d)[a-z0-9]{8}$/, "");
+  return raw.slice("openwork-cloud-".length).replace(/(?:-[0-9a-hjkmnp-tv-z]{8})+$/, "");
 }
 
 export function isSkillToolPart(part: ToolUIPart | DynamicToolUIPart): part is SkillToolPart {

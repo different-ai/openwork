@@ -6,6 +6,46 @@ import { isRecord } from "./workspace-kv-store.js";
 
 const databases = new Map<string, Promise<RuntimeSqliteDatabase>>();
 
+type PendingLookup = {
+  controller: AbortController;
+  result: Promise<unknown>;
+  readers: number;
+};
+const pendingLookups = new WeakMap<ServerConfig, Map<string, PendingLookup>>();
+
+export async function readPendingSession(
+  config: ServerConfig,
+  key: string,
+  signal: AbortSignal,
+  read: (signal: AbortSignal) => Promise<unknown>,
+): Promise<unknown> {
+  signal.throwIfAborted();
+  const lookups = pendingLookups.get(config) ?? new Map<string, PendingLookup>();
+  pendingLookups.set(config, lookups);
+  let pending = lookups.get(key);
+  if (!pending) {
+    const controller = new AbortController();
+    const result = read(controller.signal).finally(() => {
+      if (lookups.get(key)?.controller === controller) lookups.delete(key);
+    });
+    pending = { controller, result, readers: 0 };
+    lookups.set(key, pending);
+  }
+  pending.readers++;
+  const cancelled = Promise.withResolvers<never>();
+  const cancel = () => cancelled.reject(signal.reason);
+  signal.addEventListener("abort", cancel, { once: true });
+  try {
+    return await Promise.race([pending.result, cancelled.promise]);
+  } finally {
+    signal.removeEventListener("abort", cancel);
+    if (--pending.readers === 0 && lookups.get(key) === pending) {
+      lookups.delete(key);
+      pending.controller.abort();
+    }
+  }
+}
+
 async function database(config: ServerConfig) {
   const path = runtimeDbPath(config);
   let pending = databases.get(path);

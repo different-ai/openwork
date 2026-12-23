@@ -68,7 +68,9 @@ function definitiveFailure(error, creating) {
  * that was started on this computer may be attached at all. It never runs a
  * scheduled Automation and answers a permission or question only with the
  * answer its owner gave on another device.
- * @returns {import("@openwork/remote-sessions").HarnessAdapter}
+ * @returns {import("@openwork/remote-sessions").HarnessAdapter & {
+ *   readTail(receipt: import("@openwork/remote-sessions").Receipt, input: { limit: number }, signal: AbortSignal): Promise<import("@openwork/remote-sessions").ReadResult>
+ * }}
  */
 export function createDesktopSessionAdapter(options) {
   const fetchImpl = options.fetchImpl ?? fetch
@@ -285,6 +287,17 @@ export function createDesktopSessionAdapter(options) {
       } catch (error) {
         throw definitiveFailure(error, false)
       }
+    },
+    async readTail(receipt, { limit }, signal) {
+      const operationSignal = bounded(signal)
+      const native = await snapshotFor(receipt, operationSignal, 50)
+      const { pending, items: pendingItems } = await openRequestsFor(native, receipt, operationSignal)
+      return parseReadResult({
+        ...remoteSessionTranscriptPage(native.snapshot, { from: "end", cursor: null, limit }, pending?.kind ?? null),
+        historyScope: "context",
+        ...(pending === undefined ? {} : { pending }),
+        ...(pendingItems === undefined ? {} : { pendingItems }),
+      })
     },
     async read(receipt, input, signal) {
       const operationSignal = bounded(signal)

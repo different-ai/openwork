@@ -1,6 +1,6 @@
 /** @jsxImportSource react */
 import { useRef, useState } from "react";
-import { ArrowUpRight, Check, Info, Loader2, LockKeyhole, Search, Server } from "lucide-react";
+import { ArrowRight, ArrowUpRight, Check, Info, Loader2, LockKeyhole, Search, Server } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import type { SecretFieldHandle } from "@/components/secret-field";
@@ -14,6 +14,11 @@ import { IconImage } from "../../../design-system/icon-image";
 import { SecretTextInput } from "../../../design-system/secret-text-input";
 import { librarySecretFieldClass } from "./add-library-item-page";
 import { LibraryPage } from "./library-page";
+import { connectorNeedsOrganizationApp, groupConnectorPresets, matchesConnector, needsAccessRequest, type ConnectorAccess, type ConnectorGroup } from "../connector-catalog";
+import { ConnectorAccessRequest, RequestStatus, type AccessRequestContext } from "./connector-access-request";
+
+type DiscoveryAccess = ConnectorAccess & { request: AccessRequestContext };
+export { connectorNeedsOrganizationApp } from "../connector-catalog";
 
 export function connectorSummary(preset: Pick<DenExternalMcpPreset, "description">) {
   const first = preset.description.split(/\.\s/)[0]?.trim() ?? "";
@@ -24,10 +29,17 @@ export type LibraryConnectorSetupInput = {
   apiKey?: string;
 };
 
-export function connectorNeedsOrganizationApp(
-  preset: Pick<DenExternalMcpPreset, "authType" | "requiresOAuthClient" | "defaultOAuthClientId">,
-) {
-  return preset.authType === "oauth" && preset.requiresOAuthClient === true && !preset.defaultOAuthClientId;
+const bundledIcons = new Set(["google-workspace", "microsoft-365", "slack", "github", "hubspot", "linear", "notion", "stripe", "sentry", "context7"]);
+
+function groupHeading(kind: ConnectorGroup) {
+  switch (kind) {
+    case "signin": return t("extensions.connector_ready_signin");
+    case "setup": return t("extensions.state_needs_admin_setup");
+    case "request": return t("extensions.available_by_request");
+    case "key": return t("extensions.connector_requires_key");
+    case "instant": return t("extensions.connector_ready_none");
+    case "added": return t("extensions.connector_already_added");
+  }
 }
 
 type CatalogConnection = Pick<
@@ -42,8 +54,9 @@ export function catalogConnectionNeedsSignIn(connection: CatalogConnection) {
     && !isOrgMcpConnectionReady(connection);
 }
 
-function ConnectorIcon(props: { preset: DenExternalMcpPreset; size?: "sm" | "md" }) {
-  const src = resolveExtensionIconUrl({ iconSlug: props.preset.presetId, serviceUrl: props.preset.url });
+function ConnectorIcon(props: { preset: DenExternalMcpPreset; size?: "sm" | "md"; guided?: boolean }) {
+  const { presetId, url } = props.preset;
+  const src = resolveExtensionIconUrl({ iconSrc: props.guided && bundledIcons.has(presetId) ? `/ext-${presetId}.svg` : undefined, iconSlug: presetId, serviceUrl: url });
   const box = props.size === "md" ? "size-10 rounded-xl" : "size-8 rounded-lg";
   return (
     <span aria-hidden="true" className={`flex ${box} shrink-0 items-center justify-center border border-dls-border bg-white`}>
@@ -53,6 +66,7 @@ function ConnectorIcon(props: { preset: DenExternalMcpPreset; size?: "sm" | "md"
 }
 
 export type LibraryConnectorCatalogSignIn = {
+  needsAdmin?: boolean;
   onSignIn: () => void;
   busy: boolean;
   problem?: { reason: string; settings: ProviderSettingsLink | null };
@@ -64,7 +78,69 @@ export type LibraryConnectorCatalogState =
   | { kind: "error"; onRetry: () => void }
   | { kind: "ready" };
 
+function CatalogRow({ preset, added, signIn, onPick, guided, access }: {
+  access?: DiscoveryAccess;
+  preset: DenExternalMcpPreset;
+  added: boolean;
+  signIn?: LibraryConnectorCatalogSignIn;
+  onPick: (preset: DenExternalMcpPreset) => void;
+  guided?: boolean;
+}) {
+  const needsSetup = guided && !added && connectorNeedsOrganizationApp(preset, true);
+  const connect = guided && !needsSetup && preset.authType === "oauth";
+  const settings = signIn?.problem?.settings;
+  const hint = needsSetup && !access ? t("extensions.connector_admin_first", { name: preset.displayName }) : connectorSummary(preset);
+  return (
+    <div data-connector={preset.displayName} data-state={needsSetup ? "needs-setup" : undefined} className="flex items-center gap-3 border-b border-dls-border/60 py-2.5 last:border-b-0">
+      <ConnectorIcon preset={preset} guided={guided} />
+      <div className="min-w-0 flex-1">
+        <p className="text-[13px] font-medium text-dls-text">{preset.displayName}</p>
+        {signIn?.problem ? (
+          <p role="status" data-testid="library-connector-problem" className="text-xs text-red-11">{signIn.problem.reason}</p>
+        ) : <p className={needsSetup ? "text-xs text-dls-secondary" : "truncate text-xs text-dls-secondary"}>{hint}</p>}
+      </div>
+      {signIn?.needsAdmin && access && !access.canSetUp ? (
+        <ConnectorAccessRequest context={access.request} name={preset.displayName} presetId={preset.presetId} />
+      ) : signIn?.needsAdmin ? (
+        <Button variant="outline" size="sm" onClick={signIn.onSignIn} aria-label={t("extensions.connector_see_setup_named", { name: preset.displayName })}>{t("extensions.connector_see_setup")}</Button>
+      ) : settings && signIn?.onOpenSettings ? (
+        <Button variant="outline" size="sm" onClick={() => signIn.onOpenSettings?.(settings.url)}>
+          {settings.label}<ArrowUpRight size={13} aria-hidden="true" />
+        </Button>
+      ) : signIn ? (
+        <Button size="sm" disabled={signIn.busy} onClick={signIn.onSignIn}>
+          {signIn.busy ? <Loader2 size={13} className="animate-spin" aria-hidden="true" /> : null}
+          {t("extensions.connector_sign_in_with", { name: preset.displayName })}
+        </Button>
+      ) : added ? (
+        <span className="flex items-center gap-1 text-xs text-dls-secondary"><Check size={12} />{t("extensions.connector_added")}</span>
+      ) : access && needsAccessRequest(preset, access) ? (
+        <ConnectorAccessRequest context={access.request} name={preset.displayName} presetId={preset.presetId} />
+      ) : (
+        <Button variant={needsSetup ? "outline" : connect ? "default" : "secondary"} size="sm"
+          aria-label={needsSetup ? t("extensions.connector_see_setup_named", { name: preset.displayName }) : connect ? t("extensions.connector_connect_named", { name: preset.displayName }) : t("extensions.connector_add_named", { name: preset.displayName })}
+          onClick={() => onPick(preset)}>
+          {needsSetup ? t("extensions.connector_see_setup") : connect ? t("connect.row_action_connect") : t("extensions.connector_add")}
+        </Button>
+      )}
+    </div>
+  );
+}
+
+function CatalogFrame({ embedded, onBack, children }: { embedded?: boolean; onBack: () => void; children: React.ReactNode }) {
+  if (embedded) return <div data-testid="library-connector-catalog" className="flex flex-col gap-5">{children}</div>;
+  return <LibraryPage title={t("extensions.connector_catalog_title")} crumbs={[{ label: t("extensions.connector_catalog_title") }]} testId="library-connector-catalog" onBack={onBack}>
+    {children}
+  </LibraryPage>;
+}
+
 export function LibraryConnectorCatalogPage(props: {
+  guided?: boolean;
+  embedded?: boolean;
+  access?: DiscoveryAccess;
+  preview?: boolean;
+  onBrowse?: () => void;
+  search?: { query: string; setQuery: (value: string) => void };
   presets: DenExternalMcpPreset[];
   loadState: LibraryConnectorCatalogState;
   addedUrls: Set<string>;
@@ -73,83 +149,65 @@ export function LibraryConnectorCatalogPage(props: {
   onPick: (preset: DenExternalMcpPreset) => void;
   onSomethingElse: () => void;
 }) {
-  const [query, setQuery] = useState("");
+  const [localQuery, setLocalQuery] = useState("");
+  const [expanded, setExpanded] = useState(false);
+  const query = props.search?.query ?? localQuery;
+  const setQuery = props.search?.setQuery ?? setLocalQuery;
+  const row = (preset: DenExternalMcpPreset) => {
+    const added = Boolean(preset.url) && props.addedUrls.has(preset.url);
+    return <CatalogRow key={preset.presetId} preset={preset} added={added} guided={props.guided} access={props.access} onPick={props.onPick} signIn={added ? props.signInsByUrl?.get(preset.url) : undefined} />;
+  };
   const needle = query.trim().toLowerCase();
-  const visible = props.presets.filter((preset) =>
-    !needle || `${preset.displayName} ${preset.description}`.toLowerCase().includes(needle));
+  const visible = props.presets.filter(preset => props.guided ? matchesConnector(preset, needle)
+    : !needle || `${preset.displayName} ${preset.description}`.toLowerCase().includes(needle));
   const { loadState } = props;
+  const requestCustom = props.access && !props.access.canAddPersonal && !props.access.canSetUp;
+  const customRequests = props.preview ? [] : props.access?.request.requests?.items.filter(item =>
+    item.presetId === "custom" && item.name.toLowerCase().includes(needle)) ?? [];
+  const showCustom = !props.preview && (!props.embedded || requestCustom || !visible.length) && (!needle || !visible.length || !props.guided);
   const emptyMessage = props.presets.length === 0
     ? t("extensions.connector_catalog_no_connectors")
     : t("extensions.connector_catalog_no_matches");
   return (
-    <LibraryPage
-      title={t("extensions.connector_catalog_title")}
-      crumbs={[{ label: t("extensions.connector_catalog_title") }]}
-      testId="library-connector-catalog"
-      onBack={props.onBack}
-    >
-      <label className="relative block">
-        <Search size={14} className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-dls-secondary" />
-        <input
-          type="search"
-          value={query}
-          aria-label={t("extensions.connector_catalog_filter")}
-          placeholder={t("extensions.connector_catalog_filter")}
-          className="h-9 w-full rounded-lg border border-dls-border bg-background pr-3 pl-8 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
-          onChange={(event) => setQuery(event.currentTarget.value)}
-        />
-      </label>
+    <CatalogFrame embedded={props.embedded} onBack={props.onBack}>
+      {props.embedded ? !props.preview && !needle && (
+        <div>
+          <h2 className="text-base font-medium text-dls-text">{t("extensions.discover_connectors")}</h2>
+          <p className="mt-1 text-[13px] text-dls-secondary">{t(props.access?.canSetUp ? "extensions.discover_intro" : "extensions.discover_member")}</p>
+        </div>
+      ) : (
+        <label className="relative block">
+          <Search size={14} className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-dls-secondary" />
+          <input type="search" value={query} aria-label={t("extensions.connector_catalog_filter")} placeholder={t("extensions.connector_catalog_filter")}
+            className="h-9 w-full rounded-lg border border-dls-border bg-background pr-3 pl-8 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+            onChange={event => setQuery(event.currentTarget.value)} />
+        </label>
+      )}
       <div className="flex flex-col">
-        {visible.map((preset) => {
-          const added = props.addedUrls.has(preset.url);
-          const signIn = added ? props.signInsByUrl?.get(preset.url) : undefined;
+        {customRequests.length > 0 && <section aria-label={t("extensions.request_heading")}>
+          <h3 className="border-b border-dls-border/60 pb-2 text-[13px] font-medium">{t("extensions.request_heading")}</h3>
+          {customRequests.map(item => <div key={item.id} className="flex items-center justify-between gap-3 border-b border-dls-border/60 py-3 text-sm">
+            <span className="truncate">{item.name}</span><RequestStatus status={item.status} />
+          </div>)}
+        </section>}
+        {props.guided ? groupConnectorPresets(visible, props.addedUrls, props.signInsByUrl, props.access).map(({ kind, items }) => {
+          const showMore = kind === "signin" && !needle && items.length > 4;
           return (
-            <div key={preset.presetId} data-connector={preset.displayName} className="flex items-center gap-3 border-b border-dls-border/60 py-2.5 last:border-b-0">
-              <ConnectorIcon preset={preset} />
-              <div className="min-w-0 flex-1">
-                <p className="text-[13px] font-medium text-dls-text">{preset.displayName}</p>
-                {signIn?.problem ? (
-                  <p role="status" data-testid="library-connector-problem" className="text-xs text-red-11">{signIn.problem.reason}</p>
-                ) : (
-                  <p className="truncate text-xs text-dls-secondary">{connectorSummary(preset)}</p>
-                )}
+            <section key={kind} aria-label={groupHeading(kind)} data-catalog-section={kind} className="mt-6 first:mt-0">
+              <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-dls-border/60 pb-2">
+                <h3 className="flex items-center gap-1.5 text-[13px] font-medium text-dls-text">
+                  {kind === "setup" && <LockKeyhole size={14} strokeWidth={1.5} className="text-dls-secondary" aria-hidden="true" />}
+                  {groupHeading(kind)}
+                </h3>
+                {kind === "setup" && <span className="text-xs text-dls-secondary">{t("extensions.connector_setup_brief")}</span>}
               </div>
-              {signIn?.problem?.settings && signIn.onOpenSettings ? (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => {
-                    const url = signIn.problem?.settings?.url;
-                    if (url) signIn.onOpenSettings?.(url);
-                  }}
-                >
-                  {signIn.problem.settings.label}
-                  <ArrowUpRight size={13} aria-hidden="true" />
-                </Button>
-              ) : signIn ? (
-                <Button
-                  size="sm"
-                  disabled={signIn.busy}
-                  onClick={signIn.onSignIn}
-                >
-                  {signIn.busy ? <Loader2 size={13} className="animate-spin" aria-hidden="true" /> : null}
-                  {t("extensions.connector_sign_in_with", { name: preset.displayName })}
-                </Button>
-              ) : added ? (
-                <span className="flex items-center gap-1 text-xs text-dls-secondary"><Check size={12} />{t("extensions.connector_added")}</span>
-              ) : (
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  aria-label={t("extensions.connector_add_named", { name: preset.displayName })}
-                  onClick={() => props.onPick(preset)}
-                >
-                  {t("extensions.connector_add")}
-                </Button>
-              )}
-            </div>
+              <div>{(showMore && !expanded ? items.slice(0, 4) : items).map(row)}</div>
+              {showMore && <Button variant="ghost" size="sm" className="-ml-2 text-xs text-dls-secondary" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+                {expanded ? t("extensions.connector_less") : t("extensions.connector_more", { count: items.length - 4 })}
+              </Button>}
+            </section>
           );
-        })}
+        }) : visible.map(row)}
         {loadState.kind === "loading" ? (
           <p role="status" className="flex items-center justify-center gap-2 py-6 text-sm text-dls-secondary">
             <Loader2 aria-hidden="true" size={14} className="animate-spin motion-reduce:animate-none" />
@@ -160,25 +218,29 @@ export function LibraryConnectorCatalogPage(props: {
             <p role="alert" className="text-sm text-dls-text">{t("extensions.connector_catalog_error")}</p>
             <Button variant="outline" size="sm" onClick={loadState.onRetry}>{t("common.retry")}</Button>
           </div>
-        ) : visible.length === 0 ? (
+        ) : !visible.length && !props.preview && !customRequests.length ? (
           <p role="status" className="py-6 text-center text-sm text-dls-secondary">{emptyMessage}</p>
         ) : null}
+        {props.preview && <Button variant="ghost" size="sm" className="group -ml-2 w-fit text-dls-secondary" onClick={props.onBrowse}>{t("extensions.discover_more")}<ArrowRight className="transition-transform duration-150 ease-out motion-safe:group-hover:translate-x-0.5 motion-reduce:transition-none" /></Button>}
       </div>
-      <div className="flex items-center gap-3 rounded-xl border border-dashed border-dls-border px-3 py-3">
+      {showCustom && <div className="flex items-center gap-3 rounded-xl border border-dashed border-dls-border px-3 py-3">
         <span aria-hidden="true" className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-dls-border text-dls-secondary">
           <Server size={15} />
         </span>
         <div className="min-w-0 flex-1">
           <p className="text-[13px] font-medium text-dls-text">{t("extensions.connector_something_else_title")}</p>
-          <p className="text-xs text-dls-secondary">{t("extensions.connector_something_else_hint")}</p>
+          <p className="text-xs text-dls-secondary">{t(requestCustom ? "extensions.request_custom_hint" : "extensions.connector_something_else_hint")}</p>
         </div>
-        <Button variant="secondary" size="sm" onClick={props.onSomethingElse}>{t("extensions.connector_add_mcp")}</Button>
-      </div>
-    </LibraryPage>
+        {requestCustom && props.access
+          ? <ConnectorAccessRequest context={props.access.request} />
+          : <Button variant="secondary" size="sm" onClick={props.onSomethingElse}>{t("extensions.connector_add_mcp")}</Button>}
+      </div>}
+    </CatalogFrame>
   );
 }
 
 export function LibraryConnectorSetupPage(props: {
+  guided?: boolean;
   preset: DenExternalMcpPreset;
   canSetUpOrganizationApp: boolean;
   onSetUpInCloud?: () => void;
@@ -191,7 +253,7 @@ export function LibraryConnectorSetupPage(props: {
   const [hasApiKey, setHasApiKey] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const needsOrganizationApp = connectorNeedsOrganizationApp(preset);
+  const needsOrganizationApp = connectorNeedsOrganizationApp(preset, props.guided);
   const lockedForMember = needsOrganizationApp && !props.canSetUpOrganizationApp;
   const signsIn = preset.authType === "oauth";
 
@@ -257,7 +319,7 @@ export function LibraryConnectorSetupPage(props: {
     <LibraryPage
       title={t("extensions.connector_setup_title", { name: preset.displayName })}
       subtitle={connectorSummary(preset)}
-      icon={<ConnectorIcon preset={preset} size="md" />}
+      icon={<ConnectorIcon preset={preset} size="md" guided={props.guided} />}
       crumbs={[{ label: t("extensions.connector_catalog_title"), onClick: props.onCatalog }, { label: preset.displayName }]}
       testId="library-connector-setup"
       backDisabled={busy}
@@ -265,18 +327,29 @@ export function LibraryConnectorSetupPage(props: {
       footerNote={needsOrganizationApp ? undefined : t("extensions.add_page_just_me_note")}
       actions={(
         <>
-          <Button variant="outline" disabled={busy} onClick={props.onBack}>{t("common.cancel")}</Button>
+          <Button variant="outline" disabled={busy} onClick={props.guided ? props.onCatalog : props.onBack}>{props.guided ? t("extensions.connector_go_back") : t("common.cancel")}</Button>
           {primaryAction}
         </>
       )}
     >
-      <section aria-labelledby="library-connector-can-do">
-        <h2 id="library-connector-can-do" className="mb-2 text-sm font-medium text-dls-text">{t("extensions.connector_can_do")}</h2>
-        <ul className="flex flex-col gap-1.5 text-[13px] text-dls-secondary">
-          <li className="flex items-center gap-2"><Check size={13} className="shrink-0" />{t("extensions.connector_can_read", { summary: connectorSummary(preset).toLowerCase() })}</li>
-          <li className="flex items-center gap-2"><Check size={13} className="shrink-0" />{t("extensions.connector_can_act")}</li>
-        </ul>
-      </section>
+      {props.guided && signsIn ? (
+        <section aria-labelledby="library-connector-before">
+          <h2 id="library-connector-before" className="mb-2 text-sm font-medium text-dls-text">{t("extensions.connector_before_setup")}</h2>
+          <p className="text-[13px] text-dls-secondary">{needsOrganizationApp
+            ? preset.presetId === "slack" ? t("extensions.connector_slack_scope")
+              : preset.presetId === "google-workspace" ? t("extensions.connector_google_scope")
+              : preset.presetId === "microsoft-365" ? t("extensions.connector_microsoft_scope") : t("extensions.connector_admin_scope")
+            : t("extensions.connector_review_scope", { name: preset.displayName })}</p>
+        </section>
+      ) : !props.guided ? (
+        <section aria-labelledby="library-connector-can-do">
+          <h2 id="library-connector-can-do" className="mb-2 text-sm font-medium text-dls-text">{t("extensions.connector_can_do")}</h2>
+          <ul className="flex flex-col gap-1.5 text-[13px] text-dls-secondary">
+            <li className="flex items-center gap-2"><Check size={13} className="shrink-0" />{t("extensions.connector_can_read", { summary: connectorSummary(preset).toLowerCase() })}</li>
+            <li className="flex items-center gap-2"><Check size={13} className="shrink-0" />{t("extensions.connector_can_act")}</li>
+          </ul>
+        </section>
+      ) : null}
       <div
         data-testid="library-connector-note"
         data-state={needsOrganizationApp ? (lockedForMember ? "locked" : "needs-setup") : undefined}
@@ -290,6 +363,7 @@ export function LibraryConnectorSetupPage(props: {
             <div className="flex min-w-0 flex-col gap-0.5">
               <p className="font-medium text-dls-text">{t("extensions.connector_org_app_state")}</p>
               <p className="text-dls-secondary">{note}</p>
+              {props.guided && <p className="mt-1 text-dls-secondary">{t("extensions.connector_setup_time")}</p>}
             </div>
           </div>
         ) : (

@@ -72,7 +72,7 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version: 24.22.1
+          node-version: 24.24.0
       - name: Choose the commit and mode
         id: target
         env:
@@ -139,7 +139,7 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version: 24.22.1
+          node-version: 24.24.0
       - name: Deploy and wait until live
         env:
           RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
@@ -178,7 +178,7 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version: 24.22.1
+          node-version: 24.24.0
       - name: Deploy and wait until live
         env:
           RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}

@@ -4,7 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { createDenClient, isDenOrgAdminRole, readDenSettings } from "@/app/lib/den";
-import { denDashboardUrl } from "@/app/lib/den-dashboard-links";
+import { useOpenOrganizationPage } from "@/react-app/infra/organization-navigation";
 import { denSettingsChangedEvent } from "@/app/lib/den-session-events";
 import { openAlternativeModelPicker } from "@/app/lib/inference-access";
 import { usePlatform } from "@/react-app/kernel/platform";
@@ -99,11 +99,12 @@ export function UsageLimitActions({ actions, onAction }: { actions: UsageLimitAc
 
 export function useUsageLimitNavigation(sessionId: string, viewer: { signedIn: boolean; denBaseUrl: string }) {
   const platform = usePlatform();
+  const manage = useOpenOrganizationPage(platform.openLink);
   return (id: UsageLimitActionId, signIn?: () => void) => {
     if (id === "sign_in") signIn?.();
     else if (id === "get_models") platform.openLink(getOpenWorkModelsActionUrl(viewer.signedIn));
-    else if (id === "add_team_provider") platform.openLink(denDashboardUrl(viewer.denBaseUrl, "gatewayProviders"));
-    else if (id === "upgrade_plan") platform.openLink(denDashboardUrl(viewer.denBaseUrl, "billing"));
+    else if (id === "add_team_provider") manage(viewer.denBaseUrl, "gatewayProviders");
+    else if (id === "upgrade_plan") manage(viewer.denBaseUrl, "billing");
     else if (id === "use_another_model") openAlternativeModelPicker(sessionId);
   };
 }

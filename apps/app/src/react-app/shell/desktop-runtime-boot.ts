@@ -67,6 +67,7 @@ export function useDesktopRuntimeBoot() {
 
     void (async () => {
       let failureReason: StartupFailureReason = "bootstrap_failed";
+      let slowStart: number | undefined;
       try {
         const evalFatalFailure = window.__OPENWORK_ELECTRON__?.meta?.evalFatalBootstrapFailure;
         if (evalFatalFailure) throw new Error(evalFatalFailure);
@@ -148,6 +149,9 @@ export function useDesktopRuntimeBoot() {
         if (isElectronRuntime()) {
           setPhase("starting-engine", "Starting your workspace");
           failureReason = "runtime_bootstrap_failed";
+          slowStart = window.setTimeout(() => {
+            setPhase("starting-engine", "Still starting your workspace. You can leave this window open.");
+          }, 15_000);
           const boot = (await runtimeBootstrap().catch((error) => ({
             ok: false,
             error: error instanceof Error ? error.message : safeStringify(error),
@@ -295,6 +299,8 @@ export function useDesktopRuntimeBoot() {
       } catch (error) {
         console.warn("[desktop-boot] fatal:", error);
         setError(error instanceof Error ? error.message : safeStringify(error), failureReason);
+      } finally {
+        window.clearTimeout(slowStart);
       }
     })();
   }, [markReady, setActive, setError, setPhase]);

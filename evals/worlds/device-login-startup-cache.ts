@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { denFetch } from "@openwork/behaviors";
 import { defaultDaytonaExec, execInSandbox } from "@openwork/hosts";
-import type { Seed } from "@openwork/env";
+import type { Den, Seed } from "@openwork/env";
 import { record } from "./org-invite.ts";
 
 // Runs on the desktop VM, not the runner. Natural trials spawn GUI and CLI in
@@ -113,20 +112,15 @@ export async function deviceLoginStartupCache(seed: Seed) {
   const sandbox = process.env.OPENWORK_EVAL_DAYTONA_DESKTOP_SANDBOX?.trim();
   if (!binary?.startsWith("/") || !binary.endsWith("/openwork") || !sandbox) throw new Error("Startup reproduction needs an owned prepared Daytona VM and a packaged Linux openwork executable.");
   const desktopSandbox = sandbox;
-  const den = await seed.den({ org: { name: "Startup cache diagnostic", admin: { name: "Startup Approver" }, members: {} } });
-  async function setEnabled(enabled: boolean) {
-    const result = await denFetch(den.admin, "/v1/admin/features/remoteDesktopDeviceLogin", { method: "PUT", headers: { authorization: `Bearer ${den.admin.token}` }, body: JSON.stringify({ enabled, killed: false }), signal: AbortSignal.timeout(10_000) });
-    if (!result.response.ok) throw new Error(`Set isolated deployment flag: HTTP ${result.response.status}`);
-  }
-  async function confirmFeatures(expectedEnabled: boolean) {
+  const den = await seed.den({ org: { name: "Startup cache diagnostic", admin: { name: "Startup Approver" }, members: {} }, env: { DEN_DEPLOYMENT: "cloud" } });
+  async function confirmFeatures(den: Den, expectedEnabled: boolean) {
     const response = await fetch(`${den.ref.apiUrl}/v1/features`, { signal: AbortSignal.timeout(10_000) });
     const body = record(await response.json());
     if (!response.ok || record(body.features).remoteDesktopDeviceLogin !== expectedEnabled) throw new Error(`The real isolated Den must report device sign-in enabled=${expectedEnabled} before GUI launch.`);
     return { status: response.status, enabled: expectedEnabled };
   }
-  await setEnabled(true);
-  await confirmFeatures(true);
-  async function requestMetadata() {
+  await confirmFeatures(den, true);
+  async function requestMetadata(den: Den) {
     return (await den.apiLog()).split("\n").flatMap(line => {
       try {
         const value = record(JSON.parse(line));
@@ -146,9 +140,9 @@ export async function deviceLoginStartupCache(seed: Seed) {
     const result = await execInSandbox(defaultDaytonaExec, desktopSandbox, `node -e "eval(Buffer.from(\\\"${encoded}\\\",\\\"base64\\\").toString())"`, { timeoutMs: 75_000, context: "isolated packaged startup observation" });
     return record(JSON.parse(result.stdout));
   }
-  async function trial(mode: "default" | "same-url", bridgeReady = false, expectedEnabled = true) {
-    const featureConfirmation = await confirmFeatures(expectedEnabled);
-    const beforeRequests = await requestMetadata();
+  async function runTrial(den: Den, mode: "default" | "same-url", bridgeReady: boolean, expectedEnabled: boolean) {
+    const featureConfirmation = await confirmFeatures(den, expectedEnabled);
+    const beforeRequests = await requestMetadata(den);
     const profile = `/tmp/openwork-startup-cache-${randomUUID()}`; profiles.add(profile);
     const base = { binary, profile, mode, webUrl: den.ref.webUrl, apiUrl: den.ref.apiUrl };
     try {
@@ -158,7 +152,7 @@ export async function deviceLoginStartupCache(seed: Seed) {
         await remote({ ...base, operation: "launch" });
         result = await remote({ ...base, operation: "command", waitForControl: true });
       }
-      const requests = (await requestMetadata()).slice(beforeRequests.length);
+      const requests = (await requestMetadata(den)).slice(beforeRequests.length);
       return {
         mode, kind: !expectedEnabled ? "flag-off-action-registered" : bridgeReady ? "bridge-registered-startup-comparison" : "natural-immediate",
         featureConfirmation, result, requests,
@@ -170,11 +164,17 @@ export async function deviceLoginStartupCache(seed: Seed) {
     }
   }
   return {
-    den, trial, featureRequestMetadata: requestMetadata,
+    den,
+    trial: (mode: "default" | "same-url", bridgeReady = false) => runTrial(den, mode, bridgeReady, true),
+    featureRequestMetadata: () => requestMetadata(den),
     async flagOffTrial() {
-      await setEnabled(false);
-      try { return await trial("default", true, false); }
-      finally { await setEnabled(true); }
+      // Self-hosted defaults on now. Exercise the operator's explicit opt-out
+      // rather than relying on the deployment default or changing Cloud state.
+      const optedOutDen = await seed.den({
+        org: { name: "Self-hosted startup cache diagnostic", admin: { name: "Startup Approver" }, members: {} },
+        env: { DEN_DEPLOYMENT: "self_hosted", DEN_FEATURE_REMOTE_DESKTOP_DEVICE_LOGIN: "false" },
+      });
+      return runTrial(optedOutDen, "default", true, false);
     },
     async [Symbol.asyncDispose]() { for (const profile of profiles) await remote({ operation: "cleanup", profile }); },
   };

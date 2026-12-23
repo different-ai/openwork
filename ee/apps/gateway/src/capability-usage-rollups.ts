@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto"
 import {
+  CapabilityToolOutcomeDailyTable,
   CapabilityUsageEventTable,
   CapabilityUsageRollupLockTable,
   CapabilityUsageRollupTable,
@@ -7,7 +8,7 @@ import {
   type CapabilityUsageSource,
   type CapabilityUsageSourceCounts,
 } from "@openwork-ee/den-db"
-import { and, gte, inArray, lt, sql } from "@openwork-ee/den-db/drizzle"
+import { and, gte, inArray, isNotNull, lt, sql } from "@openwork-ee/den-db/drizzle"
 import { createDenTypeId } from "@openwork-ee/utils/typeid"
 
 export type CapabilityUsageRollupRow = typeof CapabilityUsageRollupTable.$inferInsert
@@ -25,9 +26,15 @@ export type CapabilityUsageAggregate = CapabilityUsageRollupDimensions & {
   last_used_at: Date
 }
 
+export type ToolOutcomeAggregate = Pick<typeof CapabilityToolOutcomeDailyTable.$inferSelect, "kind" | "tool_name" | "failure_reason" | "call_count" | "error_count">
+export type ToolOutcomeDailyRow = typeof CapabilityToolOutcomeDailyTable.$inferInsert
+type RawEventId = typeof CapabilityUsageEventTable.$inferSelect.id
+
 export type CapabilityUsageRollupStore = {
-  aggregateRawDay(dayStart: Date, limit: number): Promise<{ ids: (typeof CapabilityUsageEventTable.$inferSelect.id)[]; groups: CapabilityUsageAggregate[] }>
+  aggregateRawDay(dayStart: Date, limit: number): Promise<{ ids: RawEventId[]; groups: CapabilityUsageAggregate[] }>
+  aggregateToolOutcomes(ids: RawEventId[]): Promise<ToolOutcomeAggregate[]>
   upsertRollups(rows: CapabilityUsageRollupRow[]): Promise<void>
+  upsertToolOutcomes(rows: ToolOutcomeDailyRow[]): Promise<void>
   deleteRawIds(ids: (typeof CapabilityUsageEventTable.$inferSelect.id)[]): Promise<number>
 }
 
@@ -112,6 +119,27 @@ export function buildCapabilityUsageRollupRows(bucketStart: Date, groups: readon
   return [...rows.values()]
 }
 
+export function buildToolOutcomeDailyRows(bucketStart: Date, groups: readonly ToolOutcomeAggregate[]): ToolOutcomeDailyRow[] {
+  const rows = new Map<string, ToolOutcomeDailyRow & { call_count: number; error_count: number }>()
+  for (const group of groups) {
+    for (const value of [group.call_count, group.error_count]) {
+      if (!Number.isSafeInteger(value) || value < 0) throw new Error("Tool outcome rollup count is out of range")
+    }
+    if (group.call_count === 0) continue
+    const dimensionKey = createHash("sha256").update(JSON.stringify([
+      "openwork-tool-outcome-daily-v1", group.kind, group.tool_name, group.failure_reason,
+    ])).digest("hex")
+    const row = rows.get(dimensionKey) ?? {
+      id: createDenTypeId("capabilityUsageRollup"), bucket_start: bucketStart, dimension_key: dimensionKey,
+      kind: group.kind, tool_name: group.tool_name, failure_reason: group.failure_reason, call_count: 0, error_count: 0,
+    }
+    row.call_count += group.call_count
+    row.error_count += group.error_count
+    rows.set(dimensionKey, row)
+  }
+  return [...rows.values()]
+}
+
 export function affectedRows(result: unknown): number {
   if (Array.isArray(result)) return affectedRows(result[0])
   if (typeof result !== "object" || result === null) return 0
@@ -126,6 +154,7 @@ function isCapabilityUsageSource(value: string): value is CapabilityUsageSource 
 
 const raw = CapabilityUsageEventTable
 const rollup = CapabilityUsageRollupTable
+const toolDaily = CapabilityToolOutcomeDailyTable
 
 const mergeSourceCounts = sql`json_set(coalesce(${rollup.source_counts}, json_object()), ${sql.join(capabilityUsageSourceValues.map((source) =>
   sql`${`$.${source}`}, coalesce(json_extract(${rollup.source_counts}, ${`$.${source}`}), 0) + coalesce(json_extract(values(${sql.identifier("source_counts")}), ${`$.${source}`}), 0)`), sql`, `)})`
@@ -160,6 +189,26 @@ function createDbCapabilityUsageRollupStore(executor: DbTransaction): Capability
         .groupBy(raw.organization_id, raw.org_membership_id, raw.kind, raw.plugin_id, raw.config_object_id, raw.connection_id, raw.source)
       const groups = rows.map((row) => ({ ...row, source: isCapabilityUsageSource(row.source) ? row.source : "agent" as const }))
       return { ids, groups }
+    },
+    async aggregateToolOutcomes(ids) {
+      if (!ids.length) return []
+      return executor.select({
+        kind: raw.kind,
+        tool_name: sql<string>`${raw.tool_name}`,
+        failure_reason: raw.failure_reason,
+        call_count: sql<number>`count(*)`.mapWith(Number),
+        error_count: sql<number>`coalesce(sum(case when ${raw.outcome} = 'error' then 1 else 0 end), 0)`.mapWith(Number),
+      }).from(raw).where(and(inArray(raw.id, ids), isNotNull(raw.tool_name)))
+        .groupBy(raw.kind, raw.tool_name, raw.failure_reason)
+    },
+    async upsertToolOutcomes(rows) {
+      if (rows.length === 0) return
+      await executor.insert(toolDaily).values(rows).onDuplicateKeyUpdate({
+        set: {
+          call_count: sql`${toolDaily.call_count} + values(${sql.identifier("call_count")})`,
+          error_count: sql`${toolDaily.error_count} + values(${sql.identifier("error_count")})`,
+        },
+      })
     },
     async upsertRollups(rows) {
       if (rows.length === 0) return
@@ -224,6 +273,7 @@ export async function runCapabilityUsageRollups(input: RunCapabilityUsageRollups
       const { claimed, deleted } = await repository.transaction(async (store) => {
         const { ids, groups } = await store.aggregateRawDay(dayStart, maxSourceRowsPerBucket)
         await store.upsertRollups(buildCapabilityUsageRollupRows(dayStart, groups))
+        await store.upsertToolOutcomes(buildToolOutcomeDailyRows(dayStart, await store.aggregateToolOutcomes(ids)))
         return { claimed: ids.length, deleted: await store.deleteRawIds(ids) }
       })
       summary.batches += 1

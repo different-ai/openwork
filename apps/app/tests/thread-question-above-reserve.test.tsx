@@ -1,4 +1,4 @@
-import { afterAll, afterEach, expect, test } from "bun:test"
+import { afterAll, afterEach, expect, spyOn, test } from "bun:test"
 import { GlobalRegistrator } from "@happy-dom/global-registrator"
 import { act, createElement } from "react"
 import { createRoot, type Root } from "react-dom/client"
@@ -29,19 +29,12 @@ afterAll(() => {
 })
 
 const messages: UIMessage[] = [
-  { id: "user_ask", role: "user", parts: [{ type: "text", text: "Check Bedrock on the Mac Studio." }], metadata: { opencode: { created: 900 } } },
-  { id: "reply", role: "assistant", parts: [{ type: "text", text: "Open the sign-in link below and approve code HMXP-JFRM." }], metadata: { opencode: { created: 1000 } } },
+  { id: "user_ask", role: "user", parts: [{ type: "text", text: "Export the report." }], metadata: { opencode: { created: 900 } } },
+  { id: "reply", role: "assistant", parts: [{ type: "text", text: "The report is ready to export." }], metadata: { opencode: { created: 1000 } } },
 ]
 
-// A question that stops the turn keeps it running, and a running turn holds
-// the room its folded steps gave up at the end of the list. The card has to
-// come before that room, or it lands below a screen of blank space.
-test("a question card in the conversation sits above the room a running turn holds", async () => {
-  const container = document.createElement("div")
-  document.body.append(container)
-  const root = createRoot(container)
-  mounted = { root, container }
-  await act(async () => root.render(createElement(QueryClientProvider, { client: queryClient,
+function liveTurnView(question: boolean) {
+  return createElement(QueryClientProvider, { client: queryClient,
     children: createElement(DenAuthProvider, { children: createElement(PlatformProvider, {
     value: createDefaultPlatform(),
     children: createElement(MessageListProvider, {
@@ -51,16 +44,65 @@ test("a question card in the conversation sits above the room a running turn hol
       onForkAtMessage: () => {}, onEditUserMessage: () => {},
       onMcpReconnect: async () => {}, onMcpReopenAuthorization: async () => {},
       children: createElement(MessageList, {
-        messages, status: "streaming", activityStatus: "responding" as never,
-        trailing: createElement("div", { "data-question-variant": "thread" }, "Needs your input"),
+        messages, status: "streaming", activityStatus: question ? "waiting" : "responding",
+        trailing: question ? createElement("div", { "data-composer-interaction": "question" }, "Choose a file format") : null,
+        trailingWaitsForPerson: question,
       }),
     }),
-  }) }) })))
+  }) }) })
+}
 
-  const card = container.querySelector('[data-question-variant="thread"]')
-  const reserve = container.querySelector("[data-live-turn-reserve]")
-  expect(card).not.toBeNull()
-  expect(reserve).not.toBeNull()
-  expect(card?.parentElement).toBe(reserve?.parentElement ?? null)
-  expect(card?.nextElementSibling).toBe(reserve)
+test("a pending question replaces the live reserve and streaming resumes with a fresh measurement", async () => {
+  const container = document.createElement("div")
+  container.setAttribute("data-thread-scroll", "")
+  Object.defineProperty(container, "clientHeight", { value: 1000 })
+  document.body.append(container)
+  const root = createRoot(container)
+  mounted = { root, container }
+  const render = (question: boolean) => act(async () => root.render(liveTurnView(question)))
+  const reserveSelector = "[data-live-turn-reserve]"
+  const reserve = () => container.querySelector<HTMLElement>(reserveSelector)
+  const observers = new Set<{ targets: Set<Element>; notify: () => void }>()
+  const previousObserver = globalThis.ResizeObserver
+  Reflect.set(globalThis, "ResizeObserver", class {
+    targets = new Set<Element>()
+    constructor(private callback: ResizeObserverCallback) { observers.add(this) }
+    observe(target: Element) { this.targets.add(target) }
+    unobserve(target: Element) { this.targets.delete(target) }
+    disconnect() { this.targets.clear() }
+    notify() { this.callback([], this as unknown as ResizeObserver) }
+  })
+  let turnHeight = 600
+  const geometry = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+    if (this.matches(reserveSelector)) return new DOMRect(0, turnHeight, 600, Number.parseFloat(this.style.height) || 0)
+    return new DOMRect(0, 0, 600, 0)
+  })
+
+  try {
+    await render(false)
+    const list = reserve()?.parentElement
+    expect(list).toBeDefined()
+    const resize = (height: number) => act(async () => {
+      turnHeight = height
+      for (const observer of observers) if (list && observer.targets.has(list)) observer.notify()
+    })
+    await resize(200)
+    expect(reserve()?.style.height).toBe("400px")
+
+    await render(true)
+    const card = container.querySelector('[data-composer-interaction="question"]')
+    expect(card).not.toBeNull()
+    expect(list?.lastElementChild).toBe(card)
+    expect(card?.previousElementSibling?.getAttribute("data-thread-group")).toBe("reply")
+    expect(reserve()).toBeNull()
+    await resize(120)
+
+    await render(false)
+    expect(reserve()?.style.height).toBe("")
+    await resize(70)
+    expect(reserve()?.style.height).toBe("50px")
+  } finally {
+    geometry.mockRestore()
+    Reflect.set(globalThis, "ResizeObserver", previousObserver)
+  }
 })

@@ -1,6 +1,7 @@
 /** @jsxImportSource react */
 import { useEffect, useMemo, useState } from "react";
 import { ClockIcon, TypeIcon } from "lucide-react";
+import { Button } from "@/components/ui/button";
 
 import {
   Command,
@@ -45,6 +46,8 @@ export type SessionSearchDialogProps = {
   onClose: () => void;
   sessions: SearchableSession[];
   onOpenSession: (workspaceId: string, sessionId: string) => void;
+  onLoadMore?: () => void;
+  loading?: boolean;
 };
 
 export function SessionSearchDialog(props: SessionSearchDialogProps) {
@@ -106,7 +109,7 @@ export function SessionSearchDialog(props: SessionSearchDialogProps) {
             <CommandInput className="w-full" placeholder="Search session titles…" />
           </CommandHeader>
           <CommandPanel>
-            <CommandEmpty>{emptyText}</CommandEmpty>
+            <CommandEmpty>{props.loading ? "Loading sessions…" : props.onLoadMore ? "No matches in loaded sessions." : emptyText}</CommandEmpty>
             <CommandList>
               {(group: ResultGroup) => (
                 <CommandGroup key={group.value} items={group.items}>
@@ -137,9 +140,9 @@ export function SessionSearchDialog(props: SessionSearchDialogProps) {
                             {item.session.workspaceTitle}
                           </div>
                         </div>
-                        <CommandShortcut className="ps-3">
+                        {item.session.updatedAt > 0 ? <CommandShortcut className="ps-3">
                           {formatRelativeTime(item.session.updatedAt)}
-                        </CommandShortcut>
+                        </CommandShortcut> : null}
                       </CommandItem>
                     )}
                   </CommandCollection>
@@ -148,7 +151,7 @@ export function SessionSearchDialog(props: SessionSearchDialogProps) {
             </CommandList>
           </CommandPanel>
           <CommandFooter>
-            <span>{statusText}</span>
+            {props.onLoadMore ? <Button type="button" size="xs" variant="ghost" disabled={props.loading} onClick={props.onLoadMore}>Search older chats</Button> : <span>{statusText}</span>}
             <span>↑↓ to navigate · ↵ to open</span>
           </CommandFooter>
         </Command>

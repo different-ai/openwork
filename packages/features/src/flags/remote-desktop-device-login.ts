@@ -9,5 +9,6 @@ export default defineFeature({
   author: "yomgui",
   docs: "docs/features/remote-desktop-device-login/README.md",
   deployments: everywhere,
-  default: false,
+  graduatedOn: ["cloud"],
+  default: true,
 })

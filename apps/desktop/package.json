@@ -23,9 +23,10 @@
     "electron": "pnpm run rebuild:electron-native && pnpm exec electron ./electron/entry.mjs",
     "check:electron": "node ./scripts/check-electron-bridge.mjs",
     "typecheck:electron": "pnpm --filter @openwork/computer-use build && pnpm --filter @openwork/remote-sessions build && pnpm --dir ../server exec tsc -p ../desktop/tsconfig.electron.json --noEmit",
-    "test:session-runner": "node --test ./test/remote-session-transcript.test.mjs",
+    "test:session-runner": "pnpm --filter @openwork/headless-threads build && pnpm --filter @openwork/remote-sessions build && node --test ./test/remote-session-*.test.mjs",
     "test:generated-download": "electron ./test/fixtures/browser-generated-download.mjs",
     "test:native-navigation": "node --test ./test/browser-navigation-native.test.mjs",
+    "test:browser-concurrency": "node --test ./test/browser-concurrency.test.mjs",
     "test:browser-secret-swap": "node --test ./test/browser-secret-swap.test.mjs",
     "test:browser-secret-pages": "node --test ./test/browser-secret-pages.test.mjs",
     "test:login-entry": "node --test ./test/login-entry.test.mjs",
@@ -54,7 +55,7 @@
     "electron-updater": "^6.3.9",
     "htmlparser2": "8.0.2",
     "jsonc-parser": "^3.2.1",
-    "minimatch": "^11.0.8",
+    "minimatch": "^11.0.13",
     "node-pty": "npm:@lydell/node-pty@1.2.0-beta.12",
     "undici": "6.29.1",
     "yaml": "^2.9.0",
@@ -64,7 +65,7 @@
   "devDependencies": {
     "@electron/asar": "^3.4.1",
     "@electron/rebuild": "^4.2.0",
-    "electron": "^45.5.0",
+    "electron": "^45.8.2",
     "electron-builder": "^26.18.0"
   },
   "packageManager": "pnpm@10.27.0"

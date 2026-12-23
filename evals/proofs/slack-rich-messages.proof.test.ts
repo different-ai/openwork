@@ -16,7 +16,6 @@ const ISSUES = [
   ["ACME-230 Slow search on large workspaces", "Sam", "Medium", "4"],
   ["ACME-233 Dark mode contrast", "Riley", "Low", "2"],
 ];
-const TYPED_TABLE = ["Issue | Owner | Priority | Days open", ...ISSUES.map((row) => row.join(" | ").replace(/\[([^\]]+)\]\([^)]+\)/, "$1"))].join("\n");
 
 const statusReport: Body = {
   target: "me",
@@ -85,25 +84,13 @@ test("a member's agent sends a status table, a meeting follow-up and an Automati
     await alex.see({ role: "heading", label: "Workbot" }, { timeoutMs: 30_000 });
   });
 
-  await step("before: with the feature off the agent can only send text, so a table arrives as typed characters", async () => {
+  await step("then the agent is offered Slack components without admin setup", async () => {
     const offered = await world.offeredArguments("alex");
-    const refused = await send(statusReport);
-    const sent = await send({ target: "me", text: `Open issues this week: 4 open, 2 need you before Friday.\n\`\`\`\n${TYPED_TABLE}\n\`\`\`` });
-    await shown("Issue | Owner | Priority | Days open");
-    const ok = !offered.includes("components") && refused.error === "invalid_capability_arguments" && sent.sent === true && (await dom(".bk-table")) === 0;
-    evidence.recordAssertionEvidence("With the feature off, components are neither offered nor accepted", `arguments offered: ${offered.join(", ")}; components -> ${String(refused.error)}; text sent=${String(sent.sent)}; tables on the page=${await dom(".bk-table")}`, ok);
-    expect(ok).toBe(true);
-    await alex.screenshot();
-  });
-
-  await step("when the platform admin turns on Slack components for the organization", async () => {
-    await world.turnOnRichMessages();
-    const offered = await probe.eventually(() => world.offeredArguments("alex"), { within: 60_000, label: "the agent is offered components", until: (value) => value.includes("components") });
-    evidence.recordAssertionEvidence("The agent's tool now lists components", `arguments offered: ${offered.join(", ")}`, offered.includes("components"));
+    evidence.recordAssertionEvidence("The agent's tool lists components by default on Cloud", `arguments offered: ${offered.join(", ")}`, offered.includes("components"));
     expect(offered).toContain("components");
   });
 
-  await step("after: with the feature on the same status report arrives with a header, a real table, a source line and a button", async () => {
+  await step("then with the feature on the same status report arrives with a header, a real table, a source line and a button", async () => {
     const sent = await send(statusReport);
     await shown("From Linear, read Nov 27 at 9:02 AM");
     const counts = { header: await dom(".bk-header"), table: await dom(".bk-table"), rows: await dom(".bk-table tbody tr"), links: await dom('.bk-table a[href^="https://linear.app/"]'), button: await dom('a.bk-button[href="https://linear.app/acme/team/ACME/active"]') };
@@ -113,7 +100,7 @@ test("a member's agent sends a status table, a meeting follow-up and an Automati
     await alex.screenshot();
   });
 
-  await step("after: a meeting follow-up shows the facts in two columns and the action items with owners", async () => {
+  await step("then a meeting follow-up shows the facts in two columns and the action items with owners", async () => {
     const sent = await send(meetingFollowUp);
     await shown("From the meeting notes and the calendar invite");
     const counts = { fields: await dom(".bk-fields > div"), tables: await dom(".bk-table"), dividers: await dom(".bk-divider") };
@@ -123,7 +110,7 @@ test("a member's agent sends a status table, a meeting follow-up and an Automati
     await alex.screenshot();
   });
 
-  await step("after: an Automation result ends with one button that opens Automations in OpenWork", async () => {
+  await step("then an Automation result ends with one button that opens Automations in OpenWork", async () => {
     const sent = await send(automationResult);
     await shown("Weekly signups digest, ran Mon Nov 23 at 9:00 AM");
     const target = new URL("/dashboard/automations", world.den.ref.webUrl).toString();
@@ -134,7 +121,7 @@ test("a member's agent sends a status table, a meeting follow-up and an Automati
     await alex.screenshot();
   });
 
-  await step("after: a run blocked on a connection says what failed and links to the fix", async () => {
+  await step("then a run blocked on a connection says what failed and links to the fix", async () => {
     const sent = await send(needsConnection);
     await shown("Pipeline report, stopped Mon Nov 23 at 9:00 AM");
     const target = new URL("/dashboard/your-connections", world.den.ref.webUrl).toString();
