@@ -225,12 +225,11 @@ function Browser({ scope, orgId }: { scope: string; orgId: string }) {
         description: "The current version will be permanently removed.", action: confirm.source ? "Replace file" : "Delete",
       }} onClose={() => setConfirm(null)} onConfirm={async () => {
         if (!confirm || !drive) return;
-        if (confirm.source) await api.upload(folder, confirm.source, drive, confirm.item.id);
-        else await api.remove(confirm.item.id);
-        setConfirm(null);
-        setError("");
-        setNotice("");
-        await query.refetch();
+        const { source, item } = confirm;
+        await run(
+          () => source ? api.upload(folder, source, drive, item.id) : api.remove(item.id),
+          source ? "Replaced " + item.title : "",
+        );
       }} />
     </div>
   );
@@ -267,7 +266,7 @@ function SavedFiles({ scope, orgId, folder, close }: { scope: string; orgId: str
       <Icon size={16} /><span className="truncate">{folder.title}</span>
     </nav>
     {workspace && picking ? <WorkspacePicker folderId={folder.id} scope={scope} api={api}
-      close={() => { setPicking(false); void query.refetch(); }} /> : <>
+      close={() => setPicking(false)} onSaved={async () => { await query.refetch(); setPicking(false); }} /> : <>
     <DenPageHeader size="compact" className="max-sm:flex-col max-sm:gap-3 max-sm:[&>div]:ml-0" title="Saved files" action={
       <div className="flex items-center gap-2">
         <DenButton size="sm" variant="ghost" aria-label="Refresh files" icon={RefreshCw} disabled={query.isFetching} onClick={() => void query.refetch()} />
@@ -295,7 +294,6 @@ function SavedFiles({ scope, orgId, folder, close }: { scope: string; orgId: str
     }} onClose={() => setRemoving(null)} onConfirm={async () => {
       if (!removing) return;
       await api.removeCopy(folder.id, removing.id);
-      setRemoving(null);
       await query.refetch();
     }} />
     </>}

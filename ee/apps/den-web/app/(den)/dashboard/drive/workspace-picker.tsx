@@ -10,8 +10,8 @@ import { DenPageHeader } from "../../_components/ui/page-header";
 import { ConfirmDialog, ItemPanel, ItemRow, ItemRowsSkeleton } from "../_components/item-list";
 import { formatBytes, type driveClient, type WorkspaceFile } from "./files";
 
-export function WorkspacePicker({ api, folderId, scope, close }: {
-  api: ReturnType<typeof driveClient>; folderId: string; scope: string; close: () => void;
+export function WorkspacePicker({ api, folderId, scope, close, onSaved }: {
+  api: ReturnType<typeof driveClient>; folderId: string; scope: string; close: () => void; onSaved: () => Promise<void>;
 }) {
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState("");
@@ -35,7 +35,7 @@ export function WorkspacePicker({ api, folderId, scope, close }: {
     setError("");
     try {
       await api.saveCopy(folderId, first.workspaceId, item);
-      close();
+      await onSaved();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Couldn’t save the file. Refresh and try again.");
     } finally {
