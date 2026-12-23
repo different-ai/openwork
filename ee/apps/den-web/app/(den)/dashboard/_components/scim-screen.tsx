@@ -1,8 +1,7 @@
 "use client";
 
-import { Copy, RefreshCw, Shield, Trash2 } from "lucide-react";
+import { Copy, RefreshCw, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
-import { DashboardPageTemplate } from "../../_components/ui/dashboard-page-template";
 import { DenButton } from "../../_components/ui/button";
 import { DenNotice } from "../../_components/ui/notice";
 import { getRequestError, isReauthRequiredError, requestJson } from "../../_lib/den-flow";
@@ -14,6 +13,8 @@ import {
   permissionLockReason,
 } from "../../_lib/den-org";
 import { useOrgDashboard } from "../_providers/org-dashboard-provider";
+import { EnterprisePlanNotice } from "./enterprise-plan-notice";
+import { ScimTeamLinks } from "./scim-team-links";
 
 function formatDateTime(value: string | null) {
   if (!value) {
@@ -46,6 +47,7 @@ export function ScimScreen() {
   const [rotating, setRotating] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [reconciling, setReconciling] = useState(false);
+  const [selectedLinks, setSelectedLinks] = useState<Record<string, string>>({});
   const [updatingGroupMapping, setUpdatingGroupMapping] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copiedValue, setCopiedValue] = useState<"base-url" | "token" | null>(null);
@@ -96,6 +98,7 @@ export function ScimScreen() {
         setBaseUrl(parsed.baseUrl);
         setSsoReady(parsed.ssoReady);
         setConnection(parsed.connection);
+        setSelectedLinks({});
         setHealth(parsed.health);
       }
     } catch (nextError) {
@@ -252,21 +255,31 @@ export function ScimScreen() {
       : "create_teams";
     setError(null);
     setUpdatingGroupMapping(true);
+    const teamLinks = groupMappingMode === "create_teams"
+      ? connection.linkableTeams
+          .filter(link => selectedLinks[link.groupId] === link.teamId)
+          .map(({ groupId, teamId }) => ({ groupId, teamId }))
+      : [];
     try {
-      const { response, payload } = await requestJson(
-        "/v1/scim",
-        { method: "PATCH", body: JSON.stringify({ groupMappingMode }) },
-        12000,
-      );
-      if (!response.ok) {
-        throw getRequestError(payload, response, `Failed to update SCIM group mapping (${response.status}).`);
-      }
-      const parsed = parseOrgScimPayload(payload);
-      if (!parsed.connection) {
-        throw new Error("SCIM settings were updated, but the response was incomplete.");
-      }
-      setConnection(parsed.connection);
-      setHealth(parsed.health);
+      await runReauthableAction("update-scim-group-mapping", async () => {
+        const { response, payload } = await requestJson(
+          "/v1/scim",
+          { method: "PATCH", body: JSON.stringify({ groupMappingMode, ...(teamLinks.length ? { teamLinks } : {}) }) },
+          12000,
+        );
+        if (!response.ok) {
+          if (response.status === 409) await loadScimConfig();
+          throw getRequestError(payload, response, `Failed to update SCIM group mapping (${response.status}).`);
+        }
+        const parsed = parseOrgScimPayload(payload);
+        if (!parsed.connection) {
+          throw new Error("SCIM settings were updated, but the response was incomplete.");
+        }
+        setSelectedLinks({});
+        setConnection(parsed.connection);
+        setHealth(parsed.health);
+        if (groupMappingMode === "metadata_only") await loadScimConfig();
+      });
     } catch (nextError) {
       setError(nextError instanceof Error ? nextError.message : "Failed to update SCIM group mapping.");
     } finally {
@@ -321,30 +334,25 @@ export function ScimScreen() {
 
   if (!orgContext) {
     return (
-      <DashboardPageTemplate
-        icon={Shield}
-        title="SCIM"
-        description="Provision organization members from your identity provider with an org-scoped SCIM connector."
-      >
+      <div data-testid="scim-tab-content">
         <div className="rounded-[28px] border border-gray-200 bg-white px-6 py-10 text-[15px] text-gray-500">
           Loading organization details...
         </div>
-      </DashboardPageTemplate>
+      </div>
     );
   }
 
   return (
-    <DashboardPageTemplate
-      icon={Shield}
-      title="SCIM"
-      description="Create one SCIM connector per workspace, then give your identity provider the base URL and bearer token shown here."
-    >
+    <div data-testid="scim-tab-content">
       {!access.canViewScim ? (
         <div className="rounded-[28px] border border-[var(--dls-border)] bg-[var(--dls-hover)] px-6 py-5 text-[14px] text-[var(--dls-text-primary)]">
           {permissionLockReason("scim.view")}
         </div>
       ) : (
         <>
+          {!orgContext.entitlements.scim ? (
+            <EnterprisePlanNotice feature="SCIM provisioning" />
+          ) : null}
           {!access.canManageScim ? (
             <div className="mb-6 rounded-[24px] border border-[var(--dls-border)] bg-[var(--dls-hover)] px-5 py-4 text-[14px] text-[var(--dls-text-primary)]">
               {`Read only. ${permissionLockReason("scim.manage")}`}
@@ -438,14 +446,36 @@ export function ScimScreen() {
                   </span>
                 </div>
                 <p className="mt-1 text-[14px] leading-6 text-gray-500">
-                  Create matching OpenWork teams and keep their memberships synchronized from your identity provider. Manually managed teams remain unchanged.
+                  {connection?.groupMappingMode === "create_teams"
+                    ? "Team memberships are synchronized from your identity provider."
+                    : "Push groups from your identity provider before enabling sync to link them to existing empty teams. Other groups get new teams."}
                 </p>
+                {connection?.groupMappingMode === "metadata_only" && access.canManageScim && access.canManageTeams && (
+                  <>
+                    <ScimTeamLinks
+                      candidates={connection.linkableTeams}
+                      selected={selectedLinks}
+                      disabled={updatingGroupMapping || busy}
+                      onSelect={(groupId, teamId) => setSelectedLinks(previous => ({ ...previous, [groupId]: teamId }))}
+                    />
+                    <DenButton
+                      variant="secondary"
+                      icon={RefreshCw}
+                      disabled={updatingGroupMapping || busy}
+                      onClick={() => void runReauthableAction("load-scim-settings", () => loadScimConfig()).catch(nextError => {
+                        setError(nextError instanceof Error ? nextError.message : "Failed to refresh groups.");
+                      })}
+                    >
+                      Refresh groups
+                    </DenButton>
+                  </>
+                )}
               </div>
               <DenButton
                 variant={connection?.groupMappingMode === "create_teams" ? "secondary" : "primary"}
                 onClick={() => void handleGroupMappingChange()}
                 loading={updatingGroupMapping}
-                disabled={!access.canManageScim || !connection}
+                disabled={!access.canManageScim || !connection || busy}
               >
                 {connection?.groupMappingMode === "create_teams" ? "Disable" : "Enable team sync"}
               </DenButton>
@@ -519,7 +549,7 @@ export function ScimScreen() {
             </div>
 
             {visibleToken ? (
-              <div className="mt-5 rounded-[24px] bg-[#0f172a] p-6 text-white">
+              <div className="mt-5 rounded-[24px] bg-[#0f172a] p-6 text-[#ffffff]">
                 <div className="flex flex-wrap items-start justify-between gap-4">
                   <div>
                     <p className="text-[16px] font-semibold tracking-[-0.03em]">
@@ -548,6 +578,6 @@ export function ScimScreen() {
           </div>
         </>
       )}
-    </DashboardPageTemplate>
+    </div>
   );
 }

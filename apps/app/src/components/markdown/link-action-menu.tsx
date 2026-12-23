@@ -1,22 +1,100 @@
 /** @jsxImportSource react */
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Copy, ExternalLink, Eye, FolderOpen, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
+import { buildFileActions } from "@/components/ui/file-actions/build-file-actions";
+import { canPreviewInPanel } from "@/components/ui/file-actions/can-preview-in-panel";
+import { FileActionMenu } from "@/components/ui/file-actions/file-action-menu";
+import type { FileActionController, FileActionTarget } from "@/components/ui/file-actions/types";
+import { t } from "@/i18n";
 import { Popover, PopoverContent } from "@/components/ui/popover";
 
 import type { DesktopApplication } from "@/app/lib/desktop";
-import { getDesktopApplicationsForFile, openDesktopWithApp } from "@/app/lib/desktop";
+import { getCachedDesktopHomeDir, getDesktopApplicationsForFile } from "@/app/lib/desktop";
 import type { OpenTarget } from "@/react-app/domains/session/artifacts/open-target";
 import { usePlatform } from "@/react-app/kernel/platform";
-import { useOpenTargets, type OpenTargetOptions } from "@/lib/target-provider";
-import { localArtifactPath, nativeFileAction } from "@/react-app/domains/session/artifacts/resolve-open-target";
+import { useOfficeVisualReview, useOpenTargets, type OpenTargetFileActionController, type OpenTargetOptions } from "@/lib/target-provider";
+import { filePathForCopy, nativeFileAction, resolveCollectibleOpenTarget } from "@/react-app/domains/session/artifacts/resolve-open-target";
 
-const SUPPORTED_PANEL_PREVIEWS = new Set(["markdown", "code", "sheet", "slides", "image", "pdf", "html", "text"]);
+const noEditorState = () => undefined;
+const noEditorSubscription = () => () => {};
+const copyText = (value: string) => navigator.clipboard.writeText(value);
+const clientlessController: FileActionController = {
+  runtime: { runtimeKey: "clientless-markdown", origin: "unknown", desktop: false, workspaceAvailable: false },
+  loadCompatibleApps: async () => [],
+  copyText,
+  async execute(target, intent) {
+    try {
+      if (target.kind === "reference" && intent.kind === "copy-path") {
+        await copyText(target.reference);
+        return true;
+      }
+    } catch {
+      toast.error(t("file_actions.action_failed"));
+    }
+    return false;
+  },
+};
+
+export function markdownFileActionTarget(controller: OpenTargetFileActionController | undefined, target: OpenTarget, reference?: string): FileActionTarget {
+  if (controller) return controller.normalizeTarget(target, reference);
+  return { kind: "reference", reference: reference ?? target.value, name: target.name, preview: target.preview, verification: "unverified" };
+}
+
+export type MarkdownFileMenuState = {
+  target: FileActionTarget;
+  anchor: { getBoundingClientRect: () => DOMRect };
+  restoreFocus: () => HTMLElement | false;
+  resolution?: Promise<FileActionTarget>;
+  owner: string;
+};
+
+export function UnifiedLinkActionMenu({ menu, controller, onClose }: {
+  menu: MarkdownFileMenuState;
+  controller?: OpenTargetFileActionController;
+  onClose: () => void;
+}) {
+  const [open, setOpen] = useState(true);
+  const restoreFocus = useRef(true);
+  const { target } = menu;
+  const editorState = useSyncExternalStore(controller?.subscribeEditorState ?? noEditorSubscription,
+    () => controller?.getEditorState(target), noEditorState);
+  const boundController = controller ?? clientlessController;
+  const actions = buildFileActions({ target, runtime: boundController.runtime, surface: "markdown", editorState });
+  const menuController: FileActionController = {
+    ...boundController,
+    execute: async (current, intent) => {
+      const requiresResolution = intent.kind === "preview" || intent.kind === "save-or-download";
+      const resolved = requiresResolution && menu.resolution ? await menu.resolution : current;
+      return boundController.execute(resolved, intent);
+    },
+  };
+
+  return <FileActionMenu
+    open={open}
+    modal={false}
+    target={target}
+    controller={menuController}
+    actions={actions}
+    contentProps={{ anchor: menu.anchor, finalFocus: false }}
+    onOpenChange={(next, details) => {
+      restoreFocus.current = details.reason !== "outside-press" && details.reason !== "focus-out";
+      setOpen(next);
+    }}
+    onOpenChangeComplete={(next) => {
+      if (next) return;
+      if (restoreFocus.current) {
+        const element = menu.restoreFocus();
+        if (element) element.focus({ preventScroll: true });
+      }
+      onClose();
+    }}
+  />;
+}
 
 type LinkActionMenuProps = {
   target: OpenTarget;
-  /** The link or chevron the menu was opened from. */
   anchor: HTMLElement;
   onOpenTarget: (target: OpenTarget, options?: OpenTargetOptions) => void;
   onClose: () => void;
@@ -26,17 +104,34 @@ export function LinkActionMenu({ target, anchor, onOpenTarget, onClose }: LinkAc
   const platform = usePlatform();
   const [apps, setApps] = useState<DesktopApplication[] | null>(null);
   const [appsLoading, setAppsLoading] = useState(false);
-  const canOpenInPanel = target.kind === "file" && SUPPORTED_PANEL_PREVIEWS.has(target.preview);
-  const { workspaceRoot, isLocalWorkspace } = useOpenTargets();
-  const native = isLocalWorkspace && platform.capabilities.revealInFileManager && target.kind === "file"
-    ? nativeFileAction(workspaceRoot, target.value) : null;
+  const { workspaceRoot, isLocalWorkspace, client, workspaceId, sessionId } = useOpenTargets();
+  const [homeDir, setHomeDir] = useState<string | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    if (isLocalWorkspace) {
+      void getCachedDesktopHomeDir().then((home) => { if (!cancelled) setHomeDir(home); });
+    }
+    return () => { cancelled = true; };
+  }, [isLocalWorkspace]);
+  const [resolvedTarget, setResolvedTarget] = useState<OpenTarget | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    setResolvedTarget(target.exists === true ? target : null);
+    if (target.kind !== "file" || target.exists === true || !client || !workspaceId) return;
+    void resolveCollectibleOpenTarget(client, workspaceId, target, sessionId, { search: true })
+      .then((found) => { if (!cancelled) setResolvedTarget(found); })
+      .catch(() => { if (!cancelled) setResolvedTarget(null); });
+    return () => { cancelled = true; };
+  }, [target, client, workspaceId, sessionId]);
+  const effectiveTarget = resolvedTarget ?? target;
+  const officeVisualReview = useOfficeVisualReview();
+  const canOpenInPanel = effectiveTarget.kind === "file" && canPreviewInPanel({ preview: effectiveTarget.preview, path: effectiveTarget.value }, officeVisualReview);
+  const native = isLocalWorkspace && platform.capabilities.revealInFileManager && effectiveTarget.kind === "file"
+    ? nativeFileAction(workspaceRoot, effectiveTarget.resolvedPath ?? effectiveTarget.value, { homeDir }) : null;
   const canOpenExternally = native !== null;
-  const canLaunch = native?.action === "open";
+  const canLaunch = native?.action === "open" && effectiveTarget.exists === true;
   const nativePath = native?.path;
-  const copyPath = localArtifactPath(workspaceRoot, target.value) ?? target.value;
 
-  // Follow the link while the chat scrolls; a streamed re-render can replace
-  // the link element, so keep its last position instead of jumping to 0,0.
   const [openedRect] = useState(() => anchor.getBoundingClientRect());
   const positionAnchor = useMemo(() => ({
     contextElement: anchor,
@@ -63,37 +158,48 @@ export function LinkActionMenu({ target, anchor, onOpenTarget, onClose }: LinkAc
   }, [canLaunch, nativePath]);
 
   const handleOpenDefault = () => {
-    onOpenTarget(target, { external: true });
+    onOpenTarget(effectiveTarget, { external: true });
     onClose();
   };
 
   const handleOpenInPanel = () => {
-    onOpenTarget(target);
+    onOpenTarget(effectiveTarget, { intent: "preview" });
     onClose();
   };
 
   const handleReveal = () => {
-    onOpenTarget(target, { external: true, reveal: true });
+    onOpenTarget(effectiveTarget, { external: true, reveal: true });
     onClose();
   };
 
   const handleCopyPath = async () => {
+    let current = effectiveTarget;
+    if (current.exists !== true && client && workspaceId) {
+      try {
+        const found = await resolveCollectibleOpenTarget(client, workspaceId, target, sessionId, { search: true });
+        if (found) {
+          current = found;
+          setResolvedTarget(found);
+        }
+      } catch {
+      }
+    }
     try {
-      await navigator.clipboard.writeText(copyPath);
+      await navigator.clipboard.writeText(filePathForCopy(current, {
+        origin: isLocalWorkspace ? "local" : "remote",
+        workspaceRoot,
+        homeDir,
+      }));
       onClose();
     } catch {
       toast.error("Could not copy the path. Try again.");
     }
   };
 
-  const handleOpenWithApp = async (app: DesktopApplication) => {
-    if (!canLaunch || !nativePath || !workspaceRoot) return;
-    try {
-      await openDesktopWithApp(nativePath, app.appPath, workspaceRoot);
-      onClose();
-    } catch {
-      toast.error("Could not open this file. Try another app or reveal it in the file manager.");
-    }
+  const handleOpenWithApp = (app: DesktopApplication) => {
+    if (!canLaunch || !nativePath) return;
+    onOpenTarget(effectiveTarget, { external: true, appPath: app.appPath, appName: app.name, nativePath });
+    onClose();
   };
 
   return (

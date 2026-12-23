@@ -32,9 +32,12 @@ export interface MockAgentToolStep {
   /** Emit an unadvertised tool call to exercise the engine's rejection boundary. */
   allowUnadvertisedTool?: boolean;
   /** Derive the handoff from the actual model input instead of fixture arguments. */
-  argumentsFrom?: "computer-mention" | "skill-catalog" | "capability-search" | "skill-list";
+  /** browser-page replaces __TAB__, __OBSERVATION__, action names and a website tool's toolName with what the browser tools returned. */
+  argumentsFrom?: "computer-mention" | "skill-catalog" | "capability-search" | "skill-list" | "browser-page";
   tool: string;
   arguments: Record<string, unknown>;
+  /** Text the agent writes before this tool call, in the same reply. Streams in finalReplyChunkSize pieces. */
+  say?: string;
 }
 
 export interface MockAgentWorkload {
@@ -147,6 +150,8 @@ export interface MockMcpTool {
   validateRequiredArguments?: boolean;
   /** Hold the response while the real engine exposes its running tool state. */
   delayMs?: number;
+  /** Serve this variant only when the call's arguments contain these values (deep subset); list a tool name once per variant. */
+  whenArguments?: Record<string, unknown>;
   /** Served verbatim as the tools/call result, so structured content and result metadata reach the host unchanged. */
   result: { content: { type: "text"; text: string }[]; isError?: boolean; structuredContent?: Record<string, unknown>; _meta?: Record<string, unknown> };
 }
@@ -179,6 +184,8 @@ export interface StartMockMcpOptions {
   agentWorkloads?: MockAgentWorkload[];
   /** Verify native provider requests retain this private model header. */
   agentRequiredHeader?: { name: string; value: string };
+  /** What the scripted agent answers when no tools are offered (titles, suggested follow-ups). "NONE" suggests nothing. */
+  agentUtilityReply?: string;
   /** Spawn the mock with executable-discovery variables only, excluding inherited credentials. */
   isolatedProcessEnv?: boolean;
 }
@@ -354,14 +361,14 @@ async function startEnterpriseProfileMock(options: StartMockMcpOptions): Promise
   const profileId = options.profileId;
   const port = options.port ?? 3979;
   const url = `http://127.0.0.1:${port}`;
-  const runner = join(REPO_ROOT, "packages", "enterprise-mcp-mock-server", "src", "cli.ts");
+  const runner = join(REPO_ROOT, "packages", "mcp-enterprise-mock-server", "src", "cli.ts");
   let child: ChildProcess | null = null;
   let output = "";
   let redirectUris: readonly string[] = [];
   let mcpUrl = `${url}/mcp`;
   const boot = async (): Promise<void> => {
     output = "";
-    const active = spawn("pnpm", ["--filter", "@openwork/enterprise-mcp-mock-server", "exec", "tsx", runner], {
+    const active = spawn("pnpm", ["--filter", "@openwork/mcp-enterprise-mock-server", "exec", "tsx", runner], {
       cwd: REPO_ROOT,
       detached: true,
       env: {
@@ -488,7 +495,7 @@ export async function startMockMcp(options: StartMockMcpOptions = {}): Promise<M
     const response = await fetch(`${url}/admin/agent-workloads`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ workloads: options.agentWorkloads, requiredHeader: options.agentRequiredHeader }),
+      body: JSON.stringify({ workloads: options.agentWorkloads, requiredHeader: options.agentRequiredHeader, utilityReply: options.agentUtilityReply }),
       signal: AbortSignal.timeout(15_000),
     });
     if (!response.ok) {

@@ -6,7 +6,7 @@ import type { Hono } from "hono"
 import type { Context } from "hono"
 import { describeRoute } from "hono-openapi"
 import { z } from "zod"
-import { auth, DEN_MCP_OAUTH_RESOURCE, normalizeMcpOAuthResource } from "../../auth.js"
+import { auth, DEN_MCP_LIBRARY_RESOURCE, DEN_MCP_OAUTH_RESOURCE, normalizeMcpOAuthResource } from "../../auth.js"
 import { buildLoginOptionsSessionCookieClearHeaders, normalizeLoginEmail, resolveLoginOptionKind } from "../../auth-login-options.js"
 import { verifyBotProtection } from "../../bot-protection.js"
 import {
@@ -19,8 +19,10 @@ import {
   recordEmailSignInResult,
 } from "../../auth-protection.js"
 import { db } from "../../db.js"
+import { withDesktopDeviceClaimRequest } from "../../desktop-device-login.js"
 import { env } from "../../env.js"
-import { findEnterpriseAuthRequirementForEmailDomain } from "../../enterprise-auth-requirement.js"
+import { findDomainSsoRequirement, listOrganizationSsoSignInOptions, ssoSignInUrl } from "../../organization-sso-access.js"
+import { resolveLoginSsoRouting } from "@openwork-ee/den-sso"
 import {
   authorizeInitialAdminBootstrapSignup,
   completeInitialAdminBootstrapSignup,
@@ -30,10 +32,19 @@ import {
   verifyInitialAdminBootstrap,
 } from "../../initial-admin-bootstrap.js"
 import { getInvalidMcpOAuthRedirectUris, isAllowedMcpOAuthRedirectUri, MCP_OAUTH_REDIRECT_URI_ERROR_DESCRIPTION } from "../../mcp/oauth-client-policy.js"
-import { normalizeMcpOAuthClientScope } from "../../mcp/scopes.js"
-import { publicRoute, queryValidator, tokenRoute } from "../../middleware/index.js"
-import { checkOAuthTokenRateLimit, recordOAuthTokenFailure } from "../../oauth-token-rate-limit.js"
-import { getOAuthTokenRateLimitLogFields, readBasicAuthClientId } from "../../oauth-token-rate-limit-observability.js"
+import { DEN_MCP_LIBRARY_SCOPE, hasUnsupportedLibraryOAuthScope, normalizeMcpOAuthClientScope } from "../../mcp/scopes.js"
+import { isPoppyClientId } from "../../poppy/client-profile.js"
+import { isPoppySignInGrant, normalizeRefreshGrantError } from "../../poppy/sign-in-policy.js"
+import { withPoppyProtectedResources } from "../../poppy/discovery.js"
+import { publishedPoppyConfig } from "../../poppy/index.js"
+import { ORGANIZATION_BOUND_SESSION_MESSAGE, publicRoute, queryValidator, tokenRoute } from "../../middleware/index.js"
+import { checkOAuthTokenRateLimit, recordOAuthTokenFailure, type OAuthTokenFailureBudgets } from "../../oauth-token-rate-limit.js"
+import {
+  getOAuthTokenFailureLogFields,
+  getOAuthTokenRateLimitLogFields,
+  readBasicAuthClientId,
+  type OAuthTokenLimitAttribution,
+} from "../../oauth-token-rate-limit-observability.js"
 import { emptyObjectSchema, emptyResponse, jsonResponse } from "../../openapi.js"
 import { getSingletonSsoStatus } from "../../orgs.js"
 import { cache } from "../../cache.js"
@@ -42,15 +53,31 @@ import { timeScimDiagnosticStage } from "../../observability/scim-diagnostics.js
 import { getAuthRequestEmail, getSingleOrgEmailSignupPolicyViolation, type SingleOrgEmailSignupPolicyViolation } from "../../single-org-signup-policy.js"
 import { samlResponsePolicyMiddleware } from "../../sso-saml-response-middleware.js"
 import { authorizeOrganizationSsoCallback, failOrganizationSsoTestIntent } from "../../sso-test-lifecycle.js"
-import { getRequestSession, readSignedSessionCookieToken, revokeBearerSession, type AuthContextVariables } from "../../session.js"
+import { getRequestSession, readSignedSessionCookieToken, requestHasOrganizationBoundSession, revokeBearerSession, type AuthContextVariables } from "../../session.js"
+import { resolveEmailTransport } from "@openwork/email"
+import { emailConfig } from "../../utils/email/send-email.js"
+import { withoutRecoveryEmail } from "../../member-password-recovery.js"
 import { checkRateLimit } from "../../utils/rate-limit.js"
+import { AUTH_RATE_LIMIT_POLICIES, authRateLimitedResponse, checkAuthRateLimit } from "../../auth-rate-limits.js"
+import { betterAuthRequest, requestClientIpKey, resolveRequestClientIp } from "../../request-client-ip.js"
 import { registerDesktopAuthRoutes } from "./desktop-handoff.js"
 import { exchangePreclaimAssertion, JWT_BEARER_GRANT_TYPE } from "../../workspace-preclaim.js"
 import { withAgentAuthMetadata } from "../../agent-auth-metadata.js"
+import { registerConsentProfileRoute } from "./consent-profile.js"
 import { registerDeviceAuthRoutes } from "./device.js"
 import { normalizeOAuthAuthorizeRedirect } from "./oauth-redirect.js"
 import { registerRawRoleRefusalRoutes } from "./raw-role-refusals.js"
+import {
+  getBetterAuthProxyPath,
+  isBetterAuthEmailOtpSignInRequest,
+  isBetterAuthEmailPasswordRequest,
+  isBetterAuthEmailSignupRequest,
+  isBetterAuthOrganizationCreationRequest,
+  isBetterAuthSetActiveOrganizationRequest,
+  isBetterAuthSignOutRequest,
+} from "./request-matchers.js"
 import { registerScimAuthRoutes } from "./scim.js"
+import { authAttemptEndpoint, observeAuthAttempt } from "./attempt-outcome.js"
 
 const logger = appLogger.child({ component: "auth" })
 
@@ -90,7 +117,7 @@ function readOAuthScopeList(scope: string | null) {
 }
 
 function hasMcpOAuthScope(scopes: readonly string[]) {
-  return scopes.some((scope) => scope === "mcp:read" || scope === "mcp:write")
+  return scopes.some((scope) => scope === "mcp:read" || scope === "mcp:write" || scope === DEN_MCP_LIBRARY_SCOPE)
 }
 
 function readStoredOAuthClientScopes(scopes: string | null) {
@@ -101,19 +128,22 @@ function readStoredOAuthClientScopes(scopes: string | null) {
       return parsed.filter((entry): entry is string => typeof entry === "string")
     }
   } catch {
-    // Better Auth has used both JSON arrays and space-delimited strings for scopes.
   }
   return readOAuthScopeList(scopes)
 }
 
-async function registeredClientHasMcpScope(clientId: string) {
-  const [client] = await db
+async function registeredClientScopes(clientId: string) {
+  const [client] = await db.$primary
     .select({ scopes: OAuthClientTable.scopes })
     .from(OAuthClientTable)
     .where(eq(OAuthClientTable.clientId, clientId))
     .limit(1)
 
-  return client ? hasMcpOAuthScope(readStoredOAuthClientScopes(client.scopes)) : false
+  return readStoredOAuthClientScopes(client?.scopes ?? null)
+}
+
+async function registeredClientHasMcpScope(clientId: string) {
+  return hasMcpOAuthScope(await registeredClientScopes(clientId))
 }
 
 function normalizeMcpOAuthResourceParams(searchParams: URLSearchParams, tokenEndpoint: boolean, resourceRequired: boolean): McpOAuthResourceNormalization {
@@ -152,23 +182,51 @@ function normalizeMcpOAuthResourceParams(searchParams: URLSearchParams, tokenEnd
   return { ok: true, changed: true }
 }
 
+function replaceOAuthForm(request: Request, body: URLSearchParams) {
+  const headers = new Headers(request.headers)
+  headers.delete("content-length")
+  return new Request(request.url, { method: request.method, headers, body })
+}
+
 async function normalizeMcpOAuthUrl(request: Request) {
   const url = new URL(request.url)
-  const clientId = url.searchParams.get("client_id")
-  const requestHasMcpScope = hasMcpOAuthScope(readOAuthScopeList(url.searchParams.get("scope")))
-  const registeredClientHasMcp = clientId ? await registeredClientHasMcpScope(clientId) : false
-  if (!requestHasMcpScope && !registeredClientHasMcp) {
-    return request
+  const post = request.method === "POST"
+  if (post && !request.headers.get("content-type")?.toLowerCase().includes("application/x-www-form-urlencoded")) return request
+  const params = post ? new URLSearchParams(await request.clone().text()) : url.searchParams
+  const clientId = params.get("client_id")
+  const personalAgent = isPoppyClientId(clientId)
+  if (params.getAll("client_id").length > 1 && params.getAll("client_id").some(isPoppyClientId)) {
+    return oauthRegistrationError(400, "invalid_request", "client_id must not be repeated.")
   }
 
-  const redirectUri = url.searchParams.get("redirect_uri")
+  const scopeOmitted = !params.has("scope")
+  const libraryResource = params.getAll("resource").some((resource) => resource.replace(/\/+$/, "") === DEN_MCP_LIBRARY_RESOURCE)
+  const scopes = params.getAll("scope").flatMap(readOAuthScopeList)
+  if (libraryResource && scopeOmitted) scopes.push(DEN_MCP_LIBRARY_SCOPE)
+  if (libraryResource && hasUnsupportedLibraryOAuthScope(scopes)) {
+    return oauthRegistrationError(400, "invalid_scope", "The OpenWork Library resource does not support one or more requested scopes.")
+  }
+  if (env.features.deployment !== "cloud" && (libraryResource || scopes.includes(DEN_MCP_LIBRARY_SCOPE))) {
+    return oauthRegistrationError(400, "invalid_scope", "OpenWork Library access is not available.")
+  }
+
+  const requestHasMcpScope = hasMcpOAuthScope(scopes)
+  const clientScopes = clientId && !requestHasMcpScope ? await registeredClientScopes(clientId) : []
+  const legacyDefault = scopeOmitted && clientScopes.includes(DEN_MCP_LIBRARY_SCOPE)
+  if (libraryResource && scopeOmitted) params.set("scope", DEN_MCP_LIBRARY_SCOPE)
+  if (legacyDefault) params.set("scope", clientScopes.filter((scope) => scope !== DEN_MCP_LIBRARY_SCOPE).join(" "))
+  const scopeChanged = scopeOmitted && params.has("scope")
+  if (!personalAgent && !libraryResource && !requestHasMcpScope && !hasMcpOAuthScope(clientScopes)) return request
+
+  const redirectUri = params.get("redirect_uri")
   if (redirectUri && !isAllowedMcpOAuthRedirectUri(redirectUri)) {
     return oauthRegistrationError(400, "invalid_redirect_uri", MCP_OAUTH_REDIRECT_URI_ERROR_DESCRIPTION)
   }
 
-  const result = normalizeMcpOAuthResourceParams(url.searchParams, false, true)
+  const result = normalizeMcpOAuthResourceParams(params, false, !personalAgent)
   if (!result.ok) return result.response
-  return result.changed ? new Request(url, request) : request
+  if (!result.changed && !scopeChanged) return request
+  return post ? replaceOAuthForm(request, params) : new Request(url, request)
 }
 
 export async function normalizeMcpOAuthRequest(request: Request) {
@@ -195,14 +253,11 @@ export async function normalizeMcpOAuthRequest(request: Request) {
 
   const clientId = body.get("client_id") ?? readBasicAuthClientId(headers)
   const resourceRequired = clientId ? await registeredClientHasMcpScope(clientId) : false
-  const inferredRefreshResource = resourceRequired
-    && body.get("grant_type") === "refresh_token"
-    && !body.has("resource")
+  const inferredResource = !body.has("resource") && (
+    (resourceRequired && body.get("grant_type") === "refresh_token") || isPoppySignInGrant(body)
+  )
 
-  if (inferredRefreshResource) {
-    // MCP clients should send resource on every token request, but some clients
-    // omit it while refreshing. Public MCP has exactly one valid audience, so
-    // defaulting only this grant preserves audience binding without widening it.
+  if (inferredResource) {
     body.set("resource", DEN_MCP_OAUTH_RESOURCE)
   }
 
@@ -210,16 +265,8 @@ export async function normalizeMcpOAuthRequest(request: Request) {
   if (!result.ok) {
     return result.response
   }
-  if (!inferredRefreshResource && !result.changed) {
-    return request
-  }
-
-  headers.delete("content-length")
-  return new Request(request.url, {
-    method: request.method,
-    headers,
-    body,
-  })
+  if (!inferredResource && !result.changed) return request
+  return replaceOAuthForm(request, body)
 }
 
 function singleOrgModeResponse() {
@@ -250,41 +297,6 @@ async function getInitialAdminBootstrapGrantFromRequest(request: Request) {
   } catch {
     return null
   }
-}
-
-export function getBetterAuthProxyPath(pathname: string) {
-  const prefix = "/api/auth"
-  if (!pathname.startsWith(prefix)) {
-    return pathname
-  }
-
-  return pathname.slice(prefix.length) || "/"
-}
-
-export function isBetterAuthOrganizationCreationRequest(request: Request) {
-  const url = new URL(request.url)
-  return request.method.toUpperCase() === "POST" && getBetterAuthProxyPath(url.pathname) === "/organization/create"
-}
-
-export function isBetterAuthSetActiveOrganizationRequest(request: Request) {
-  const url = new URL(request.url)
-  return request.method.toUpperCase() === "POST" && getBetterAuthProxyPath(url.pathname) === "/organization/set-active"
-}
-
-export function isBetterAuthEmailPasswordRequest(request: Request) {
-  const url = new URL(request.url)
-  const path = getBetterAuthProxyPath(url.pathname)
-  return request.method.toUpperCase() === "POST" && (path === "/sign-in/email" || path === "/sign-up/email")
-}
-
-export function isBetterAuthEmailSignupRequest(request: Request) {
-  const url = new URL(request.url)
-  return request.method.toUpperCase() === "POST" && getBetterAuthProxyPath(url.pathname) === "/sign-up/email"
-}
-
-export function isBetterAuthSignOutRequest(request: Request) {
-  const url = new URL(request.url)
-  return request.method.toUpperCase() === "POST" && getBetterAuthProxyPath(url.pathname) === "/sign-out"
 }
 
 export function canSetActiveOrganizationInSingleOrgMode(input: {
@@ -345,7 +357,7 @@ async function getSingleOrgAuthGuardResponse(request: Request, context: Context,
     }
   }
 
-  if (isBetterAuthEmailPasswordRequest(request)) {
+  if (isBetterAuthEmailPasswordRequest(request) || isBetterAuthEmailOtpSignInRequest(request)) {
     const status = await getSingletonSsoStatus()
     if (status.configured) {
       return singleOrgSsoRequiredResponse(status.signInPath)
@@ -376,6 +388,19 @@ function oauthRegistrationError(status: number, error: string, errorDescription:
   return new Response(JSON.stringify({ error, error_description: errorDescription }), {
     status,
     headers: { "content-type": "application/json" },
+  })
+}
+
+function hasLoopbackRedirectUri(redirectUris: unknown): boolean {
+  if (!Array.isArray(redirectUris)) return false
+  return redirectUris.some((uri) => {
+    if (typeof uri !== "string") return false
+    try {
+      const { hostname } = new URL(uri)
+      return hostname === "localhost" || hostname === "127.0.0.1" || hostname === "[::1]"
+    } catch {
+      return false
+    }
   })
 }
 
@@ -415,7 +440,13 @@ async function rewriteMcpClientRegistrationRequest(request: Request, path: strin
 
   const normalizedScope = normalizeMcpOAuthClientScope(body.scope)
   if (normalizedScope) {
-    body.scope = normalizedScope
+    const registrationScope = readOAuthScopeList(normalizedScope).filter((scope) => scope !== DEN_MCP_LIBRARY_SCOPE).join(" ")
+    if (registrationScope) body.scope = registrationScope
+    else delete body.scope
+  }
+
+  if (body.application_type === undefined && hasLoopbackRedirectUri(body.redirect_uris)) {
+    body.application_type = "native"
   }
 
   headers.set("content-type", "application/json")
@@ -430,38 +461,21 @@ async function rewriteMcpClientRegistrationRequest(request: Request, path: strin
 
 async function handleMcpClientRegistrationRequest(request: Request, path: string) {
   const rewritten = await rewriteMcpClientRegistrationRequest(request, path)
-  return rewritten instanceof Response ? rewritten : auth.handler(rewritten)
-}
-
-// Better Auth includes RFC 9207 `iss` on successful code responses but not on
-// every compatibility path. Keep clients tolerant of an absent value; clients
-// still validate it against `issuer` whenever the callback does include it.
-async function makeAuthorizationResponseIssuerOptional(response: Response) {
-  const metadata: unknown = await response.clone().json()
-  if (!isRecord(metadata)) {
-    return response
-  }
-
-  const headers = new Headers(response.headers)
-  headers.delete("content-length")
-  metadata.authorization_response_iss_parameter_supported = false
-  return new Response(JSON.stringify(metadata), {
-    status: response.status,
-    headers,
-  })
+  return rewritten instanceof Response ? rewritten : auth.handler(betterAuthRequest(rewritten))
 }
 
 async function getOAuthAuthorizationServerMetadata(request: Request) {
-  const response = await makeAuthorizationResponseIssuerOptional(await oauthProviderAuthServerMetadata(auth)(request))
+  const response = await oauthProviderAuthServerMetadata(auth)(request)
   const metadata: unknown = await response.clone().json().catch(() => null)
   if (!isRecord(metadata)) return response
   const headers = new Headers(response.headers)
   headers.delete("content-length")
-  return new Response(JSON.stringify(withAgentAuthMetadata(metadata, env.apiPublicUrl ?? env.betterAuthUrl)), { status: response.status, headers })
+  const agentMetadata = withAgentAuthMetadata(metadata, env.apiPublicUrl ?? env.betterAuthUrl)
+  return new Response(JSON.stringify(withPoppyProtectedResources(agentMetadata, await publishedPoppyConfig())), { status: response.status, headers })
 }
 
-async function getOAuthOpenIdConfiguration(request: Request) {
-  return makeAuthorizationResponseIssuerOptional(await oauthProviderOpenIdConfigMetadata(auth)(request))
+function getOAuthOpenIdConfiguration(request: Request) {
+  return oauthProviderOpenIdConfigMetadata(auth)(request)
 }
 
 const authLoginLockedSchema = z.object({
@@ -487,15 +501,38 @@ const loginOptionKindSchema = z.union([
   z.literal("new_account"),
 ])
 
+const ssoSignInOptionSchema = z.object({
+  providerId: z.string(),
+  name: z.string(),
+  kind: z.enum(["oidc", "saml"]),
+}).meta({ ref: "AuthSsoSignInOption" })
+
 const loginOptionsResponseSchema = z.object({
   email: z.string().email(),
   nextStep: loginOptionKindSchema,
   allowPublicSignup: z.boolean().optional(),
   allowInvitationSignup: z.boolean().optional(),
+  offerGoogleOnPassword: z.boolean().optional(),
   organizationSlug: z.string().optional(),
   signInPath: z.string().optional(),
   signInUrl: z.string().url().optional(),
+  organizationName: z.string().optional(),
+  ssoRequired: z.boolean().optional(),
+  alternativeStep: z.union([z.literal("google"), z.literal("github"), z.literal("password"), z.literal("new_account")]).optional(),
+  ssoProviders: z.array(ssoSignInOptionSchema).optional(),
 }).meta({ ref: "AuthLoginOptionsResponse" })
+
+const ssoOptionsQuerySchema = z.object({
+  organizationSlug: z.string().trim().min(1).max(255),
+})
+
+const ssoOptionsResponseSchema = z.object({
+  organizationName: z.string(),
+  providers: z.array(ssoSignInOptionSchema),
+}).meta({ ref: "AuthSsoOptionsResponse" })
+
+const SSO_OPTIONS_RATE_LIMIT_MAX = 120
+const SSO_OPTIONS_RATE_LIMIT_WINDOW_MS = 60_000
 
 const loginOptionsBotVerificationFailedSchema = z.object({
   error: z.literal("bot_verification_failed"),
@@ -509,24 +546,11 @@ const loginOptionsRateLimitedSchema = z.object({
 
 const LOGIN_OPTIONS_IDENTITY_RATE_LIMIT_MAX = 20
 const LOGIN_OPTIONS_RATE_LIMIT_WINDOW_MS = 60_000
-// Domain buckets deliberately use a LONG window instead of a bigger per-minute
-// count. Coworkers need burst tolerance (a whole team signing in at once);
-// enumeration is bounded by SUSTAINED throughput. Against the previous flat
-// 20/min domain bucket both sustained rates are strictly lower: 120 per 10 min
-// = 12/min overall, and 30 misses per 10 min = 3/min for the account-discovery
-// path that actually leaks which addresses exist.
 const LOGIN_OPTIONS_DOMAIN_RATE_LIMIT_WINDOW_MS = 600_000
 const LOGIN_OPTIONS_DOMAIN_RATE_LIMIT_MAX = 120
 const LOGIN_OPTIONS_DOMAIN_MISS_RATE_LIMIT_MAX = 30
 const INITIAL_ADMIN_BOOTSTRAP_VERIFY_RATE_LIMIT_MAX = 5
 const INITIAL_ADMIN_BOOTSTRAP_VERIFY_RATE_LIMIT_WINDOW_MS = 300_000
-// A generous domain bucket bounds distributed enumeration without recreating coworker lockouts;
-// only unresolved addresses pay the tighter miss bucket.
-
-function readRequestAddress(headers: Headers) {
-  const forwarded = headers.get("x-forwarded-for")?.split(",")[0]?.trim()
-  return forwarded || headers.get("x-real-ip")?.trim() || "unknown"
-}
 
 function sha256Hex(value: string) {
   return createHash("sha256").update(value).digest("hex")
@@ -535,7 +559,7 @@ function sha256Hex(value: string) {
 export function loginOptionsRateLimitKeys(headers: Headers, email: string) {
   const domainHash = sha256Hex(email.slice(email.lastIndexOf("@") + 1).trim().toLowerCase())
   return {
-    ip: `auth-login-options:ip:${sha256Hex(readRequestAddress(headers))}`,
+    ip: `auth-login-options:ip:${sha256Hex(requestClientIpKey(headers))}`,
     email: `auth-login-options:email:${sha256Hex(email)}`,
     domain: `auth-login-options:domain:${domainHash}`,
     domainMiss: `auth-login-options:domain-miss:${domainHash}`,
@@ -579,23 +603,27 @@ async function getLoginOptionAccounts(email: string) {
   }))
 }
 
-async function hasPendingInvitationForEmail(invitationIdOrToken: string | undefined, email: string) {
-  if (!invitationIdOrToken) {
-    return false
+async function hasPendingInvitationForEmail(inviteToken: string | undefined, email: string) {
+  return (await findPendingInvitationOrganizationForEmail(inviteToken, email)) !== null
+}
+
+async function findPendingInvitationOrganizationForEmail(inviteToken: string | undefined, email: string) {
+  if (!inviteToken) {
+    return null
   }
 
   const [invitation] = await db
-    .select({ inviteToken: InvitationTable.inviteToken })
+    .select({ organizationId: InvitationTable.organizationId })
     .from(InvitationTable)
     .where(and(
-      sql`(${InvitationTable.id} = ${invitationIdOrToken} or ${InvitationTable.inviteToken} = ${invitationIdOrToken})`,
+      eq(InvitationTable.inviteToken, inviteToken),
       eq(InvitationTable.status, "pending"),
       gt(InvitationTable.expiresAt, new Date()),
       sql`lower(${InvitationTable.email}) = ${email}`,
     ))
     .limit(1)
 
-  return Boolean(invitation)
+  return invitation?.organizationId ?? null
 }
 
 async function isInvitationSignupAllowed(request: Request) {
@@ -641,11 +669,6 @@ async function getOrganizationSsoCallbackRequest(request: Request) {
   }
 }
 
-/**
- * RFC 7523 JWT-bearer grant for pre-claim workspace assertions. Better Auth's
- * token endpoint does not know this grant, so Den answers it before handing
- * the request over. Returns null for every other grant type.
- */
 async function handleJwtBearerGrant(request: Request): Promise<Response | null> {
   if (!(request.headers.get("content-type") ?? "").includes("application/x-www-form-urlencoded")) return null
   const form = new URLSearchParams(await request.text())
@@ -659,38 +682,116 @@ async function handleJwtBearerGrant(request: Request): Promise<Response | null> 
   return Response.json(result.body, { status: result.ok ? 200 : result.status, headers })
 }
 
+function logAuthRateLimited(request: Request, bucket: string, retryAfter: number | string | null) {
+  const clientIp = resolveRequestClientIp(request.headers)
+  logger.warn("auth request rate limited", {
+    http_path: getBetterAuthProxyPath(normalizedPath(request)),
+    bucket,
+    retry_after: retryAfter === null ? undefined : String(retryAfter),
+    client_ip_source: clientIp.source,
+    client_ip_header: clientIp.header ?? undefined,
+  })
+}
+
+async function logOAuthTokenRateLimited(request: Request, response: Response, attribution: Omit<OAuthTokenLimitAttribution, "clientIpSource">) {
+  const fields = await getOAuthTokenRateLimitLogFields(request, response, {
+    ...attribution,
+    clientIpSource: resolveRequestClientIp(request.headers).source,
+  })
+  if (fields) {
+    logger.warn("oauth token request rate limited", fields)
+  }
+}
+
+async function recordOAuthTokenFailureWithLog(failure: OAuthTokenFailureBudgets, request: Request, response: Response) {
+  const filled = await recordOAuthTokenFailure(failure, response)
+  if (!filled.length) return
+  const clientIpSource = resolveRequestClientIp(request.headers).source
+  for (const exhausted of filled) {
+    const fields = await getOAuthTokenFailureLogFields(request, response, exhausted, clientIpSource)
+    if (fields) {
+      logger.warn("oauth token failure budget exhausted", fields)
+    }
+  }
+}
+
+async function checkEmailAuthRateLimit(request: Request, invitationSignupAllowed: boolean) {
+  if (env.devMode || request.method !== "POST") {
+    return null
+  }
+  const path = getBetterAuthProxyPath(normalizedPath(request))
+  if (!AUTH_RATE_LIMIT_POLICIES[path]) {
+    return null
+  }
+  const email = await getAuthRequestEmail(request)
+  const invitation = invitationSignupAllowed
+    ? new URL(request.url).searchParams.get("invite")?.trim() || null
+    : null
+  const result = await checkAuthRateLimit({
+    path,
+    email: email ? normalizeLoginEmail(email) : null,
+    clientIpKey: requestClientIpKey(request.headers),
+    invitation,
+    keySecret: env.betterAuthSecret,
+  }, checkRateLimit)
+  if (!result) {
+    return null
+  }
+  logAuthRateLimited(request, result.bucket, result.retryAfterSeconds)
+  return authRateLimitedResponse(result)
+}
+
+function organizationBoundSessionMayCall(request: Request) {
+  const path = getBetterAuthProxyPath(new URL(request.url).pathname)
+  const method = request.method.toUpperCase()
+  return (method === "GET" && path === "/get-session") || (method === "POST" && path === "/sign-out")
+}
+
+function verificationEmailUnavailable() {
+  const config = emailConfig()
+  const transport = resolveEmailTransport(config)
+  return transport.status !== "dev" && (transport.status !== "ready" || !config.from)
+}
+
+function verificationEmailUnavailableResponse() {
+  return Response.json({
+    code: "VERIFICATION_EMAIL_UNAVAILABLE",
+    message: "Email verification is required, but this installation cannot send verification codes. Ask your administrator to configure outgoing email, then try again.",
+  }, { status: 503, headers: { "cache-control": "no-store" } })
+}
+
 async function handleAuthRequest(c: Context) {
   const request = c.req.raw
+  if (requestHasOrganizationBoundSession(c) && !organizationBoundSessionMayCall(request)) {
+    return Response.json({ error: "forbidden", message: ORGANIZATION_BOUND_SESSION_MESSAGE }, { status: 403 })
+  }
   const observabilityRequest = request.method === "POST"
     && getBetterAuthProxyPath(new URL(request.url).pathname) === "/oauth2/token"
     ? request.clone()
     : null
   const oauthTokenRateLimit = observabilityRequest
-    ? await checkOAuthTokenRateLimit(request, checkRateLimit)
+    ? await checkOAuthTokenRateLimit(request)
     : null
   if (observabilityRequest && oauthTokenRateLimit?.response) {
-    const rateLimitFields = await getOAuthTokenRateLimitLogFields(observabilityRequest, oauthTokenRateLimit.response)
-    if (rateLimitFields) {
-      logger.warn("oauth token request rate limited", rateLimitFields)
-    }
+    await logOAuthTokenRateLimited(observabilityRequest, oauthTokenRateLimit.response, {
+      layer: "den_admission",
+      blocked: oauthTokenRateLimit.blocked,
+    })
     return oauthTokenRateLimit.response
   }
   if (observabilityRequest) {
     const jwtBearerResponse = await handleJwtBearerGrant(observabilityRequest.clone())
     if (jwtBearerResponse) {
       if (oauthTokenRateLimit && !jwtBearerResponse.ok) {
-        await recordOAuthTokenFailure(oauthTokenRateLimit.failureKey, jwtBearerResponse, checkRateLimit)
+        await recordOAuthTokenFailureWithLog(oauthTokenRateLimit.failure, observabilityRequest, jwtBearerResponse)
       }
       return jwtBearerResponse
     }
   }
   const authRequest = await normalizeMcpOAuthRequest(request)
   if (authRequest instanceof Response) {
-    if (oauthTokenRateLimit) {
-      // Malformed token requests rejected before auth.handler must still
-      // consume the failure budget, or repeated invalid-resource submissions
-      // would only ever pay the looser attempt buckets.
-      await recordOAuthTokenFailure(oauthTokenRateLimit.failureKey, authRequest, checkRateLimit)
+    if (observabilityRequest && oauthTokenRateLimit) {
+      await recordOAuthTokenFailureWithLog(oauthTokenRateLimit.failure, observabilityRequest, authRequest)
     }
     return authRequest
   }
@@ -706,6 +807,11 @@ async function handleAuthRequest(c: Context) {
   }
   const invitationSignupAllowed = await isInvitationSignupAllowed(authRequest)
   const initialAdminBootstrapGrant = await getInitialAdminBootstrapGrantFromRequest(authRequest)
+
+  const authRateLimit = await checkEmailAuthRateLimit(authRequest, invitationSignupAllowed)
+  if (authRateLimit) {
+    return authRateLimit
+  }
 
   const emailSignInAttempt = await readEmailSignInAttempt(authRequest)
   if (emailSignInAttempt) {
@@ -747,11 +853,22 @@ async function handleAuthRequest(c: Context) {
     return initialAdminBootstrapSignupRejectedResponse()
   }
 
-  // Desktop sessions use an Authorization bearer and intentionally send no
-  // cookies. Better Auth's sign-out endpoint only deletes the cookie-backed
-  // session, so explicitly revoke the bearer row first; auth.handler still
-  // runs to preserve its normal idempotent response and cookie cleanup for
-  // browser callers.
+  if (authRequest.method === "POST" && normalizedPath(authRequest) === "/api/auth/request-password-reset" && withoutRecoveryEmail()) {
+    return Response.json({
+      code: "PASSWORD_RESET_EMAIL_UNAVAILABLE",
+      message: "This installation doesn't send email. Contact your workspace administrator for help resetting your password.",
+    }, { status: 409 })
+  }
+
+  const cannotSendVerification = env.requireEmailVerification && verificationEmailUnavailable()
+  if (cannotSendVerification && !initialAdminBootstrapAuthorization && isBetterAuthEmailSignupRequest(authRequest)) {
+    return verificationEmailUnavailableResponse()
+  }
+  if (cannotSendVerification && authRequest.method === "POST" && normalizedPath(authRequest) === "/api/auth/email-otp/send-verification-otp") {
+    const body: unknown = await authRequest.clone().json().catch(() => null)
+    if (isRecord(body) && body.type === "email-verification") return verificationEmailUnavailableResponse()
+  }
+
   if (isBetterAuthSignOutRequest(authRequest)) {
     const cookieToken = await readSignedSessionCookieToken(c)
     if (cookieToken) {
@@ -762,19 +879,21 @@ async function handleAuthRequest(c: Context) {
 
   let response: Response
   try {
-    response = await timeScimDiagnosticStage("better_auth_ms", () => auth.handler(authRequest))
+    response = await timeScimDiagnosticStage("better_auth_ms", () => withDesktopDeviceClaimRequest(() => auth.handler(betterAuthRequest(authRequest))))
   } catch (error) {
     if (ssoCallbackAuthorization?.ok && ssoCallbackAuthorization.mode === "test") {
       await failOrganizationSsoTestIntent(ssoCallbackAuthorization.intentId, "authentication")
     }
-    const requestId = c.get("requestId")
-    logger.error("better auth handler failed", {
-      auth_session_source: "better_auth_handler",
-      http_method: authRequest.method,
-      http_path: new URL(authRequest.url).pathname,
-      request_id: typeof requestId === "string" ? requestId : undefined,
-      error,
-    })
+    if (!authAttemptEndpoint(authRequest.method, normalizedPath(authRequest))) {
+      const requestId = c.get("requestId")
+      logger.error("better auth handler failed", {
+        auth_session_source: "better_auth_handler",
+        http_method: authRequest.method,
+        http_path: new URL(authRequest.url).pathname,
+        request_id: typeof requestId === "string" ? requestId : undefined,
+        error,
+      })
+    }
     throw error
   }
   if (ssoCallbackAuthorization?.ok && ssoCallbackAuthorization.mode === "test") {
@@ -792,31 +911,34 @@ async function handleAuthRequest(c: Context) {
   }
   if (emailSignInAttempt) {
     await recordEmailSignInResult(emailSignInAttempt, response)
+    if (cannotSendVerification && response.status === 403) {
+      const body: unknown = await response.clone().json().catch(() => null)
+      if (isRecord(body) && body.code === "EMAIL_NOT_VERIFIED") return verificationEmailUnavailableResponse()
+    }
   }
-  if (oauthTokenRateLimit) {
-    await recordOAuthTokenFailure(oauthTokenRateLimit.failureKey, response, checkRateLimit)
+  if (observabilityRequest) response = await normalizeRefreshGrantError(observabilityRequest, response)
+  if (observabilityRequest && oauthTokenRateLimit) {
+    await recordOAuthTokenFailureWithLog(oauthTokenRateLimit.failure, observabilityRequest, response)
+  }
+  if (response.status === 429 && !observabilityRequest) {
+    logAuthRateLimited(authRequest, "better_auth_ip", response.headers.get("x-retry-after"))
   }
   if (observabilityRequest) {
-    const rateLimitFields = await getOAuthTokenRateLimitLogFields(observabilityRequest, response)
-    if (rateLimitFields) {
-      logger.warn("oauth token request rate limited", rateLimitFields)
-    }
+    await logOAuthTokenRateLimited(observabilityRequest, response, { layer: "auth_handler" })
   }
   return response
 }
 
 export function registerAuthRoutes<T extends { Variables: AuthContextVariables }>(app: Hono<T>) {
+  app.use("/api/auth/*", observeAuthAttempt)
+  app.use("/v1/auth/login-options", observeAuthAttempt)
+  app.use("/v1/orgs/sso/resolve", observeAuthAttempt)
   registerScimAuthRoutes(app)
   registerRawRoleRefusalRoutes(app)
   app.use("/api/auth/sso/saml2/callback/*", samlResponsePolicyMiddleware)
   app.use("/api/auth/sso/saml2/sp/acs/*", samlResponsePolicyMiddleware)
-  // Better Auth uses this configured base URL for the callback `iss` value.
-  // Keep discovery on that same canonical issuer even when these routes are
-  // reached through a separate API or reverse-proxy origin.
-  // OAuth 2.0 / OIDC discovery documents (RFC 8414, OpenID Connect Discovery
-  // 1.0) are served at every path an MCP client may probe. Their bodies follow
-  // the RFCs verbatim, so they are documented as opaque objects.
   const oauthAuthorizationServerMetadataRoute = describeRoute({
+    "x-mcp": false,
     tags: ["OAuth"],
     security: [],
     summary: "Get OAuth authorization server metadata",
@@ -824,6 +946,7 @@ export function registerAuthRoutes<T extends { Variables: AuthContextVariables }
     responses: { 200: jsonResponse("Authorization server metadata (RFC 8414).", emptyObjectSchema) },
   })
   const openIdConfigurationRoute = describeRoute({
+    "x-mcp": false,
     tags: ["OAuth"],
     security: [],
     summary: "Get OpenID Connect discovery document",
@@ -831,6 +954,7 @@ export function registerAuthRoutes<T extends { Variables: AuthContextVariables }
     responses: { 200: jsonResponse("OpenID Connect discovery document.", emptyObjectSchema) },
   })
   const dynamicClientRegistrationRoute = describeRoute({
+    "x-mcp": false,
     tags: ["OAuth"],
     security: [],
     summary: "Register an OAuth client dynamically",
@@ -852,6 +976,7 @@ export function registerAuthRoutes<T extends { Variables: AuthContextVariables }
   app.get(
     "/api/auth/oauth2/authorize",
     describeRoute({
+      "x-mcp": false,
       tags: ["OAuth"],
       security: [],
       summary: "Start an OAuth authorization request",
@@ -867,7 +992,7 @@ export function registerAuthRoutes<T extends { Variables: AuthContextVariables }
       if (authRequest instanceof Response) {
         return authRequest
       }
-      const response = await auth.handler(authRequest)
+      const response = await auth.handler(betterAuthRequest(authRequest))
       return normalizeOAuthAuthorizeRedirect(response)
     },
   )
@@ -875,6 +1000,7 @@ export function registerAuthRoutes<T extends { Variables: AuthContextVariables }
   app.get(
     "/v1/auth/bootstrap/status",
     describeRoute({
+      "x-mcp": false,
       tags: ["Authentication"],
       security: [],
       summary: "Check initial administrator bootstrap availability",
@@ -893,6 +1019,7 @@ export function registerAuthRoutes<T extends { Variables: AuthContextVariables }
   app.post(
     "/v1/auth/bootstrap/verify",
     describeRoute({
+      "x-mcp": false,
       tags: ["Authentication"],
       security: [],
       summary: "Verify an initial administrator setup code",
@@ -931,12 +1058,48 @@ export function registerAuthRoutes<T extends { Variables: AuthContextVariables }
   )
 
   app.get(
+    "/v1/auth/sso-options",
+    describeRoute({
+      "x-mcp": false,
+      tags: ["Authentication"],
+      security: [],
+      summary: "List an organization's SSO sign-in options",
+      description: "Returns the identity providers people can sign in with on the organization's SSO page (/sso/<slug>): its enabled SSO connections on a verified domain, oldest first. Start sign-in with one by passing its providerId to Better Auth's /sign-in/sso.",
+      responses: {
+        200: jsonResponse("SSO sign-in options returned successfully.", ssoOptionsResponseSchema),
+        400: jsonResponse("The query parameters were invalid.", z.object({ error: z.literal("invalid_request") })),
+        404: jsonResponse("No organization has this slug.", z.object({ error: z.literal("organization_not_found") })),
+        429: jsonResponse("Too many attempts.", loginOptionsRateLimitedSchema),
+      },
+    }),
+    publicRoute,
+    queryValidator(ssoOptionsQuerySchema),
+    async (c) => {
+      const { organizationSlug } = c.req.valid("query")
+      const retryAfter = await checkRateLimit(
+        `auth-sso-options:ip:${sha256Hex(requestClientIpKey(c.req.raw.headers))}`,
+        SSO_OPTIONS_RATE_LIMIT_MAX,
+        SSO_OPTIONS_RATE_LIMIT_WINDOW_MS,
+        Date.now(),
+      )
+      if (retryAfter !== null) {
+        c.header("Retry-After", String(retryAfter))
+        return c.json({ error: "rate_limited", message: "Too many sign-in attempts. Try again later." }, 429)
+      }
+      const result = await listOrganizationSsoSignInOptions({ organizationSlug })
+      if (!result) return c.json({ error: "organization_not_found" }, 404)
+      return c.json({ organizationName: result.organizationName, providers: result.options })
+    },
+  )
+
+  app.get(
     "/v1/auth/login-options",
     describeRoute({
+      "x-mcp": false,
       tags: ["Authentication"],
       security: [],
       summary: "Resolve deterministic login option",
-      description: "Returns the deterministic next authentication step for an email address. SSO is preferred before Google, password, GitHub compatibility, and new account creation.",
+      description: "Returns the deterministic next authentication step for an email address. SSO is preferred before Google, password, GitHub compatibility, and new account creation. When the SSO organization does not restrict its domain, the SSO step also carries alternativeStep (the usual method), ssoRequired and organizationName, and a valid pending invitation to another organization skips the domain's SSO.",
       responses: {
         200: jsonResponse("Login option resolved successfully.", loginOptionsResponseSchema),
         400: jsonResponse("The login option query parameters were invalid.", z.object({ error: z.literal("invalid_request") })),
@@ -976,9 +1139,20 @@ export function registerAuthRoutes<T extends { Variables: AuthContextVariables }
             signInPath: singletonSsoStatus.signInPath,
           }
         : null
-      const requirement = singletonSsoRequirement ?? await findEnterpriseAuthRequirementForEmailDomain(email)
-      const accounts = requirement ? [] : await getLoginOptionAccounts(email)
-      if (!requirement && accounts.length === 0) {
+      const domainRequirement = singletonSsoRequirement ? null : await findDomainSsoRequirement(email)
+      const legacySsoOnly = Boolean(singletonSsoRequirement)
+        || Boolean(domainRequirement && (!domainRequirement.perOrganization || domainRequirement.policy.restrictDomainToSso))
+      const invitationOrganizationId = legacySsoOnly ? null : await findPendingInvitationOrganizationForEmail(invite, email)
+      const routing = resolveLoginSsoRouting({
+        singletonSso: Boolean(singletonSsoRequirement),
+        requirement: domainRequirement,
+        invitationOrganizationId,
+      })
+      const ssoTarget = singletonSsoRequirement ?? (domainRequirement && routing.kind !== "none"
+        ? { organizationSlug: domainRequirement.organizationSlug, signInPath: domainRequirement.signInPath }
+        : null)
+      const accounts = routing.kind === "sso_only" ? [] : await getLoginOptionAccounts(email)
+      if (routing.kind !== "sso_only" && accounts.length === 0) {
         const missRetryAfter = await checkLoginOptionsMissRateLimit(rateLimitKeys.domainMiss)
         if (missRetryAfter !== null) {
           c.header("Retry-After", String(missRetryAfter))
@@ -989,22 +1163,42 @@ export function registerAuthRoutes<T extends { Variables: AuthContextVariables }
         }
       }
       const allowPublicSignup = env.orgMode !== "single_org" || env.singleOrg.allowPublicSignup
-      const allowInvitationSignup = !requirement && await hasPendingInvitationForEmail(invite, email)
-      const nextStep = resolveLoginOptionKind({ requireSso: Boolean(requirement), accounts, allowNewAccount: allowPublicSignup || allowInvitationSignup })
+      const allowInvitationSignup = routing.kind !== "sso_only" && invitationOrganizationId !== null
+      const otherStep = resolveLoginOptionKind({ requireSso: false, accounts, allowNewAccount: allowPublicSignup || allowInvitationSignup })
+      const nextStep = resolveLoginOptionKind({ requireSso: routing.kind !== "none", accounts, allowNewAccount: allowPublicSignup || allowInvitationSignup })
 
-      if (nextStep === "sso" && requirement) {
-        return c.json({
+      if (nextStep === "sso" && ssoTarget) {
+        const signInOptions = await listOrganizationSsoSignInOptions({
+          organizationSlug: ssoTarget.organizationSlug,
+          emailDomain: email.slice(email.lastIndexOf("@") + 1),
+        })
+        const ssoStep = {
           email,
           nextStep,
           allowPublicSignup,
           allowInvitationSignup,
-          organizationSlug: requirement.organizationSlug,
-          signInPath: requirement.signInPath,
-          signInUrl: new URL(requirement.signInPath, env.betterAuthTrustedOrigins[0] ?? env.betterAuthUrl).toString(),
-        })
+          organizationSlug: ssoTarget.organizationSlug,
+          signInPath: ssoTarget.signInPath,
+          signInUrl: ssoSignInUrl(ssoTarget.signInPath),
+          ...(signInOptions && signInOptions.options.length > 0 ? { ssoProviders: signInOptions.options } : {}),
+        }
+        if (routing.kind === "sso_preferred" && domainRequirement && otherStep !== "sso") {
+          return c.json({
+            ...ssoStep,
+            organizationName: domainRequirement.organizationName,
+            ssoRequired: routing.ssoRequired,
+            alternativeStep: otherStep,
+          })
+        }
+        return c.json(ssoStep)
       }
 
-      return c.json({ email, nextStep, allowPublicSignup, allowInvitationSignup })
+      const offerGoogleOnPassword = nextStep === "password"
+        && Boolean(env.google.clientId && env.google.clientSecret)
+      return c.json({
+        email, nextStep, allowPublicSignup, allowInvitationSignup,
+        ...(offerGoogleOnPassword ? { offerGoogleOnPassword: true } : {}),
+      })
     },
   )
 
@@ -1031,4 +1225,5 @@ export function registerAuthRoutes<T extends { Variables: AuthContextVariables }
   )
   registerDesktopAuthRoutes(app)
   registerDeviceAuthRoutes(app)
+  registerConsentProfileRoute(app)
 }

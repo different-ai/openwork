@@ -19,6 +19,7 @@ import {
 import { isWebDeployment } from "../../app/lib/openwork-deployment";
 import { normalizeOpenworkServerUrl } from "../../app/lib/openwork-server";
 import { isDesktopRuntime } from "../../app/utils";
+import { useHostedWebRuntime } from "./hosted-web-runtime";
 import { initialServerState, serverReducer } from "./server-provider-state";
 
 export function normalizeServerUrl(input: string): string | undefined {
@@ -102,6 +103,7 @@ type ServerProviderProps = {
 export function ServerProvider({ children, defaultUrl }: ServerProviderProps) {
   const [{ list, active, healthy }, dispatchServer] = useReducer(serverReducer, initialServerState);
   const readyRef = useRef(false);
+  const workspaceRuntime = useHostedWebRuntime() === "workspace";
 
   useEffect(() => {
     if (readyRef.current) return;
@@ -110,8 +112,6 @@ export function ServerProvider({ children, defaultUrl }: ServerProviderProps) {
     const gatewayOrigin = getOpenworkGatewayOrigin();
     const fallback = normalizeServerUrl(gatewayOrigin ? `${gatewayOrigin}/opencode` : defaultUrl) ?? "";
 
-    // Hosted web deployments served by OpenWork must reuse the OpenCode proxy
-    // rather than any persisted localhost target.
     const forceProxy =
       Boolean(gatewayOrigin) ||
       (!isDesktopRuntime() &&
@@ -143,17 +143,12 @@ export function ServerProvider({ children, defaultUrl }: ServerProviderProps) {
       window.localStorage.setItem("openwork.server.list", JSON.stringify(list));
       window.localStorage.setItem("openwork.server.active", active);
     } catch {
-      // ignore
     }
   }, [active, list]);
 
   useEffect(() => {
     if (!active) return;
-    if (isDesktopRuntime() && !active.includes("/opencode")) {
-      // Desktop React routes now talk to OpenWork server workspace-mounted
-      // `/opencode` URLs directly. Ignore old persisted raw OpenCode daemon
-      // URLs here; their ephemeral ports go stale across restarts and otherwise
-      // produce noisy `/global/health` connection-refused polling forever.
+    if (!workspaceRuntime || (isDesktopRuntime() && !active.includes("/opencode"))) {
       dispatchServer({ type: "healthy", healthy: undefined });
       return;
     }
@@ -182,7 +177,7 @@ export function ServerProvider({ children, defaultUrl }: ServerProviderProps) {
       cancelled = true;
       window.clearInterval(interval);
     };
-  }, [active]);
+  }, [active, workspaceRuntime]);
 
   const setActive = useCallback((input: string) => {
     const next = normalizeServerUrl(input);

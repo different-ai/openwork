@@ -1,0 +1,65 @@
+---
+title: "Organization map"
+sidebarTitle: "Organization map"
+description: "See your organization's teams, people, agents, connectors, models, computers and limits as a map in the OpenCode terminal."
+keywords: ["CLI", "organization map", "graph", "/graph", "OpenCode"]
+---
+
+<Warning>
+**Alpha.** The organization map is in alpha and is available to customers on request. It is off until OpenWork turns it on for your organization. Expect commands, flags and output to change or be removed without notice. To try it, ask your OpenWork contact.
+</Warning>
+
+The organization map draws your organization in the terminal: the organization in the middle, then teams, people, pending invitations, agents, connectors, model providers, computers and spending limits, with a line wherever two of them are connected.
+
+It runs inside OpenCode, not the `openwork` command. Type `/graph` in a session:
+
+```text
+/graph
+```
+
+You can also pick **Organization map** from OpenCode's command list.
+
+![The organization map in the OpenCode terminal, showing an organization linked to its teams, people, agents and connectors](/images/cli/organization-map.png)
+
+## Requirements
+
+- OpenCode 2 with the [OpenWork plugin](/model-context-protocol/opencode-plugin) installed.
+- A sign-in to OpenWork: `opencode auth login openwork`.
+- The organization map turned on for your organization.
+
+`/graph` appears within five minutes of the feature being turned on, or the next time OpenCode starts. While you are signed out, or the feature is off, the command is hidden.
+
+## Read the map
+
+Select a node to dim the rest and open a card listing what it is linked to. An agent is linked to its owner, to the people and teams it is shared with, and to the connectors it may use. A connector, a model provider or a limit is linked to whoever it applies to.
+
+![A team selected on the organization map, with a card listing what it is linked to](/images/cli/organization-map-selected.png)
+
+| Key | Action |
+| --- | --- |
+| Hover or click a node | Show its links and its card |
+| `tab`, `shift+tab`, arrow keys | Move from node to node |
+| Scroll, `+`, `-` | Zoom |
+| Drag the background | Move the map |
+| Drag a node | Pull it somewhere else |
+| `1` to `8`, or click a name in the legend | Hide or show one kind |
+| `f` | Fit everything on screen |
+| `r` | Shuffle the layout |
+| `esc` | Clear the selection, then close |
+
+The map refreshes while it is open. The top right says **Live**, or names the part that could not be loaded.
+
+## What you see
+
+The map shows only what OpenWork already lets you see with your own sign-in. It adds no permission.
+
+| Part | Who sees it |
+| --- | --- |
+| Teams, people, invitations | Every member |
+| Agents | Your own and those shared with you. Admins see all. |
+| Connectors | The ones you can use, or all of them if you can view connections |
+| Model providers | People who can view providers |
+| Spending limits | People who can view limits |
+| Computers | People who can view computers |
+
+A part you may not see is left out without a message. The map shows names, states and who something applies to. It never reads an agent's instructions, a key, or a message, and it stores nothing.

@@ -8,7 +8,10 @@
   "source": "./src/index.ts",
   "exports": {
     ".": {
-      "types": "./src/index.ts",
+      "types": {
+        "openwork-build": "./dist/index.d.ts",
+        "default": "./src/index.ts"
+      },
       "development": "./src/index.ts",
       "default": "./dist/index.js"
     }
@@ -16,7 +19,6 @@
   "scripts": {
     "build": "tsup",
     "typecheck": "tsc -p tsconfig.json --noEmit --pretty false",
-    "test": "tsx --test src/unit.test.ts",
     "test:live": "tsx --test --test-concurrency=1 src/live.test.ts"
   },
   "dependencies": {

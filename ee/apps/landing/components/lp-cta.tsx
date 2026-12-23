@@ -3,6 +3,7 @@ import { DownloadLink } from "./download-link";
 type CtaLink = {
   label: string;
   href: string;
+  external?: boolean;
 };
 
 type LpCtaProps = {
@@ -21,7 +22,7 @@ export function LpCta({
   trust
 }: LpCtaProps) {
   return (
-    <section className="flex flex-col justify-between gap-10 rounded-[24px] bg-[var(--lp-tonal)] px-7 py-12 md:flex-row md:items-center md:px-14 md:py-[72px]">
+    <section className="flex flex-col justify-between gap-10 rounded-[24px] bg-[var(--lp-tonal)] px-7 py-12 md:px-14 md:py-[72px] lg:flex-row lg:items-center">
       <div className="max-w-[640px]">
         <h2 className="[text-wrap:balance] text-[34px] font-light leading-[41px] tracking-[-0.015em] text-[var(--lp-ink)] md:text-[40px] md:leading-[48px]">
           {heading}
@@ -37,9 +38,17 @@ export function LpCta({
           ) : (
             <a href={primary.href} className="lp-pill-primary">{primary.label}</a>
           )}
-          <a href={secondary.href} className="lp-pill-secondary">
-            {secondary.label}
-          </a>
+          {secondary.href === "/download" ? (
+            <DownloadLink className="lp-pill-secondary">{secondary.label}</DownloadLink>
+          ) : (
+            <a
+              href={secondary.href}
+              className="lp-pill-secondary"
+              {...(secondary.external ? { target: "_blank", rel: "noreferrer" } : {})}
+            >
+              {secondary.label}
+            </a>
+          )}
         </div>
         <div className="text-[12.5px] text-[var(--lp-muted)]">{trust}</div>
       </div>

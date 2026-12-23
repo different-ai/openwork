@@ -2,6 +2,8 @@
 
 import { useEffect } from "react"
 
+import { TRUST_CENTER_URL } from "../lib/trust-center"
+
 type ModelContext = {
   provideContext: (context: { tools: Tool[] }) => void | Promise<void>
 }
@@ -15,12 +17,15 @@ type Tool = {
 
 const destinations: Record<string, string> = {
   home: "/",
-  download: "https://app.openworklabs.com?mode=sign-up",
+  download: "/download",
+  workbot: "https://chat.openworklabs.com/",
+  connect: "/connect#setup",
+  "ai-gateway": "/ai-gateway",
   pricing: "/pricing",
   enterprise: "/enterprise",
   cloud: "https://app.openworklabs.com",
   docs: "/docs",
-  trust: "/trust",
+  trust: TRUST_CENTER_URL,
   feedback: "/feedback",
 }
 
@@ -42,9 +47,9 @@ const pricingSummary = {
       id: "team",
       name: "Team",
       price: "$10",
-      cadence: "per seat / month",
+      cadence: "per user / month",
       highlights: [
-        "First 5 seats free on OpenWork Cloud",
+        "Unlimited users (the Free plan is limited to 5)",
         "API access",
         "SSO / SAML",
         "Extension Marketplace",
@@ -55,8 +60,8 @@ const pricingSummary = {
     {
       id: "enterprise",
       name: "Enterprise",
-      price: "custom",
-      cadence: "contact us",
+      price: "$25",
+      cadence: "per user / month",
       highlights: [
         "Everything in Team, including SSO",
         "SCIM provisioning",
@@ -66,26 +71,27 @@ const pricingSummary = {
         "Custom skill development and MCP consulting",
         "Enterprise rollout support and custom commercial terms",
       ],
-      cta: { label: "Talk to us", href: "/enterprise#book" },
+      cta: { label: "Start Enterprise plan", href: "https://app.openworklabs.com/dashboard/billing?plan=enterprise" },
+      contractCta: { label: "Talk to us about an annual contract", href: "/enterprise#book" },
     },
   ],
   notes: "Prices exclude taxes.",
 }
 
 const downloadLinks = {
-  page: "https://app.openworklabs.com?mode=sign-up",
+  page: "https://openworklabs.com/download",
   platforms: {
     macos: {
-      page: "https://app.openworklabs.com?mode=sign-up",
-      note: "Sign up for OpenWork Cloud first, then use the guided desktop app access flow.",
+      page: "https://openworklabs.com/download",
+      note: "Choose the installer for your operating system. No OpenWork account is required for local file work.",
     },
     windows: {
-      page: "https://app.openworklabs.com?mode=sign-up",
-      note: "Sign up for OpenWork Cloud first, then use the guided desktop app access flow.",
+      page: "https://openworklabs.com/download",
+      note: "Choose the installer for your operating system. No OpenWork account is required for local file work.",
     },
     linux: {
-      page: "https://app.openworklabs.com?mode=sign-up",
-      note: "Sign up for OpenWork Cloud first, then use the guided desktop app access flow.",
+      page: "https://openworklabs.com/download",
+      note: "Choose the installer for your operating system. No OpenWork account is required for local file work.",
     },
   },
 }
@@ -94,7 +100,7 @@ const tools: Tool[] = [
   {
     name: "navigate_to",
     description:
-      "Navigate the current tab to a key section of openworklabs.com. Use this when the user expresses intent to view pricing, download, enterprise, cloud, docs, trust, or feedback.",
+      "Navigate the current tab to a key section of openworklabs.com. Use this when the user expresses intent to view pricing, download, Workbot, Connect, AI Gateway, enterprise, cloud, docs, trust, or feedback.",
     inputSchema: {
       type: "object",
       properties: {
@@ -149,7 +155,7 @@ const tools: Tool[] = [
   {
     name: "get_download_links",
     description:
-      "Return the canonical cloud signup URL users should visit before getting desktop app access. Read-only; does not navigate.",
+      "Return the official desktop download page and supported platforms. Read-only; does not navigate.",
     inputSchema: {
       type: "object",
       properties: {},
@@ -171,7 +177,6 @@ export function WebMcpProvider() {
         ;(result as Promise<unknown>).catch(() => {})
       }
     } catch {
-      // Silently ignore: WebMCP is best-effort.
     }
   }, [])
 

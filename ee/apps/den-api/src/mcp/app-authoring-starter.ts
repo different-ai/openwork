@@ -1,29 +1,23 @@
 import { randomUUID } from "node:crypto"
 import type { McpServer } from "@modelcontextprotocol/server"
-import type { McpAppToolBinding, McpAppToolDeclaration, PrepareMcpAppInput, PrepareMcpAppOutput } from "@openwork/types/mcp-app"
+import { MCP_APP_STORAGE_META, MCP_APP_STORAGE_READ_TOOL_NAME, MCP_APP_STORAGE_WRITE_TOOL_NAME } from "@openwork/types/mcp-app"
+import type { McpAppStorage, McpAppStorageCollection, McpAppToolBinding, McpAppToolDeclaration, PrepareMcpAppInput, PrepareMcpAppOutput } from "@openwork/types/mcp-app"
+import { generatedAppLibrariesNextStep } from "../generated-app-libraries.js"
+import { runsWithoutClick } from "./app-tool-access.js"
 
-/**
- * OpenWork's opinionated App starters. prepare_app returns the one that fits
- * the verified tools, already calling them with inputs built from their
- * schemas; the same three are readable as resources. Each covers the host
- * rules (theme, reads that load on open, one click per change, approval,
- * blocked) and every state, so
- * the author only replaces the presentation.
- */
-export type AppStarterPattern = "lookup" | "action" | "standalone"
+export type AppStarterPattern = "lookup" | "action" | "standalone" | "records"
 
 export const APP_STARTER_RESOURCE_ROOT = "openwork://apps/starters"
 export const appStarterResourceUri = (pattern: AppStarterPattern) => `${APP_STARTER_RESOURCE_ROOT}/${pattern}.json`
 
-/** A preparation never runs a tool or saves an App. */
 export function appAuthoringStarter(input: PrepareMcpAppInput, tools: McpAppToolBinding[]): PrepareMcpAppOutput {
-  const starter = appStarter(tools)
+  const starter = appStarter(tools, input.storage)
   return {
     preparationId: randomUUID(),
     title: input.title,
     tools,
     starter: { reactSource: starter.reactSource, cssSource: starter.cssSource },
-    nextSteps: starter.nextSteps,
+    nextSteps: [...starter.nextSteps, generatedAppLibrariesNextStep()],
   }
 }
 
@@ -43,13 +37,26 @@ type StarterTool = { name: string; label: string; fields: StarterField[]; live: 
 const MAX_FIELDS = 6
 const MAX_OPTIONS = 20
 
-/** The pattern a set of verified tools calls for. */
 export function appStarterPattern(tools: McpAppToolBinding[]): AppStarterPattern {
   if (tools.length === 0) return "standalone"
-  return tools.some((tool) => !tool.readOnly) ? "action" : "lookup"
+  return tools.some((tool) => !runsWithoutClick(tool)) ? "action" : "lookup"
 }
 
-export function appStarter(tools: McpAppToolBinding[]) {
+export function appStarter(tools: McpAppToolBinding[], storage?: McpAppStorage) {
+  const collection = storage?.collections[0]
+  if (collection) {
+    return {
+      pattern: "records" as const,
+      reactSource: [STARTER_HEADER, collectionLiteral(collection), sharedSource(true), RECORDS_SOURCE].join("\n"),
+      cssSource: STARTER_CSS + RECORDS_CSS,
+      nextSteps: [
+        "Starter: records. It shows the latest rows in the first collection and adds, edits a choice, or deletes a row from its own button.",
+        "Rename the row and button labels to the person’s words. Choose the fields that matter most in each row. The list starts at 8 rows and can expand to 200; add filters or paging if the person needs older rows.",
+        ...(tools.length ? [`Also declared but not wired yet: ${tools.map((tool) => tool.name).join(", ")}. Give each write its own button.`] : []),
+        "Keep useTheme, the load on open, and the saved-data blocked state. Then call create_app with this preparationId and the same storage declaration.",
+      ],
+    }
+  }
   const pattern = appStarterPattern(tools)
   if (pattern === "standalone") {
     return {
@@ -58,14 +65,14 @@ export function appStarter(tools: McpAppToolBinding[]) {
       cssSource: STARTER_CSS,
       nextSteps: [
         "Starter: standalone. It has no tools: compute() turns the inputs in FIELDS (prefilled from the launch input) into the figures it shows, the first one largest.",
-        "Replace FIELDS and compute() with this App's inputs and logic, and the empty notice with what to enter first. Keep useTheme and the shared components.",
+        "Replace FIELDS and compute() with this artifact’s inputs and logic, and the empty notice with what to enter first. Keep useTheme and the shared components.",
         "Then call create_app with this preparationId.",
       ],
     }
   }
-  const change = pattern === "action" ? tools.find((tool) => !tool.readOnly) : undefined
+  const change = pattern === "action" ? tools.find((tool) => !runsWithoutClick(tool)) : undefined
   const load = change
-    ? tools.find((tool) => tool.readOnly && !starterTool(tool).fields.some((field) => field.required))
+    ? tools.find((tool) => runsWithoutClick(tool) && !starterTool(tool).fields.some((field) => field.required))
     : tools[0]
   const wired = [change, load].flatMap((tool) => tool ? [tool.name] : [])
   const unwired = tools.filter((tool) => !wired.includes(tool.name)).map((tool) => tool.name)
@@ -75,8 +82,8 @@ export function appStarter(tools: McpAppToolBinding[]) {
   ].filter(Boolean).join("\n")
   const body = change ? ACTION_SOURCE : LOOKUP_SOURCE
   const describe = change
-    ? `Starter: action. ${change.name} runs once per click of its button, from inputs built from its schema${load ? `; ${load.name} loads when the App opens and again from its own button` : ""}. It covers approval, failure, and blocked states.`
-    : `Starter: lookup. ${load?.name} loads when the App opens, with inputs built from its schema and filled from the launch input: the last result for them shows at once while it refreshes, and Enter or its button loads it again. It covers loading, empty, stale, approval, failure, and blocked states.`
+    ? `Starter: action. ${change.name} runs once per click of its button, from inputs built from its schema${load ? `; ${load.name} loads when the artifact opens and again from its own button` : ""}. It covers approval, failure, and blocked states.`
+    : `Starter: lookup. ${load?.name} loads when the artifact opens, with inputs built from its schema and filled from the launch input: the last result for them shows at once while it refreshes, and Enter or its button loads it again. It covers loading, empty, stale, approval, failure, and blocked states.`
   return {
     pattern,
     reactSource: [STARTER_HEADER, constants, SHARED_SOURCE, body].join("\n"),
@@ -108,7 +115,6 @@ function starterTool(tool: McpAppToolBinding): StarterTool {
   }
 }
 
-/** Labeled inputs for an object schema's simple top-level properties. */
 function schemaFields(schema: Record<string, unknown>, placement?: "path" | "query"): StarterField[] {
   const required = Array.isArray(schema.required) ? schema.required.filter((key) => typeof key === "string") : []
   return Object.entries(record(schema.properties)).flatMap(([name, value]): StarterField[] => {
@@ -132,10 +138,9 @@ function schemaFields(schema: Record<string, unknown>, placement?: "path" | "que
   })
 }
 
-/** "create_invoice" → "Create invoice"; a read with no verb gets "Find" or "Refresh". */
 function actionLabel(tool: McpAppToolBinding): string {
   const label = humanize(tool.name)
-  if (!tool.readOnly) return label
+  if (!runsWithoutClick(tool)) return label
   if (/^(?:find|search|get|list|look|load|show|read|check|fetch|query|lookup)\b/iu.test(label)) {
     return label.replace(/^(?:get|list|load|fetch|query|read|lookup)\b/iu, "Show")
   }
@@ -179,9 +184,6 @@ function jsPrimitive(value: Primitive): string {
   return typeof value === "string" ? jsString(value) : String(value)
 }
 
-// The App compiler reads source text before parsing it, so schema text such as
-// an "import" key or a "<" in a title must never form what it refuses. Risky
-// words are split across a join, which no compiler step folds back together.
 const RISKY_TEXT = /import|require|export|eval|Function|setTimeout|setInterval|dangerouslySetInnerHTML|__openworkSafeReact|@jsx/gu
 
 function jsString(text: string): string {
@@ -200,7 +202,31 @@ function jsString(text: string): string {
 const STARTER_HEADER = `// OpenWork App starter. Keep useTheme, useToolCall and the state components:
 // they follow the host's rules. Make the App component the view the person asked for.`
 
-const SHARED_SOURCE = `
+function collectionLiteral(collection: McpAppStorageCollection): string {
+  const label = humanize(collection.name).toLowerCase()
+  const singular = label.replace(/ies$/u, "y").replace(/(ch|sh|x|ss|zz)es$/u, "$1").replace(/(?<![su])s$/u, "")
+  const plural = singular === label ? label + (/(?:ch|sh|x|ss|zz|us)$/u.test(label) ? "es" : "s") : label
+  const fields = collection.fields.map((field) => `    { ${[
+    `name: ${jsString(field.name)}`,
+    `label: ${jsString(humanize(field.name))}`,
+    `type: ${jsString(field.type)}`,
+    `kind: ${jsString(field.options ? "select" : field.type === "boolean" ? "checkbox" : field.type)}`,
+    `required: ${field.required ?? false}`,
+    ...(field.options ? [`options: [${field.options.map(jsString).join(", ")}]`] : []),
+  ].join(", ")} },`)
+  return [
+    "const COLLECTION = {",
+    `  name: ${jsString(collection.name)},`,
+    `  singular: ${jsString(singular)},`,
+    `  plural: ${jsString(plural)},`,
+    `  scope: ${jsString(collection.scope ?? "shared")},`,
+    `  edit: ${jsString(collection.edit ?? "anyone")},`,
+    "  fields: [", ...fields, "  ],", "};",
+  ].join("\n")
+}
+
+function sharedSource(records = false) {
+  return `
 const MAX_ROWS = 8;
 const MAX_COLUMNS = 4;
 const numberFormat = new Intl.NumberFormat();
@@ -225,11 +251,17 @@ function textOf(response) {
   return (response?.content ?? []).filter((item) => item?.type === "text").map((item) => item.text).join("\\n").trim();
 }
 
+// A saved Workflow answers with its run receipt ({ kind: "workflow", status,
+// value, ... }); the data the App asked for is its value.
+function unwrapWorkflow(value) {
+  return isRecord(value) && value.kind === "workflow" && "value" in value ? value.value : value;
+}
+
 function valueOf(response) {
-  if (response?.structuredContent !== undefined) return response.structuredContent;
+  if (response?.structuredContent !== undefined) return unwrapWorkflow(response.structuredContent);
   const text = textOf(response);
   try {
-    return JSON.parse(text);
+    return unwrapWorkflow(JSON.parse(text));
   } catch {
     return text;
   }
@@ -248,6 +280,28 @@ function messageOf(response) {
 function dateOf(value) {
   const date = new Date(value);
   return value && !Number.isNaN(date.getTime()) ? date : null;
+}
+
+// OpenWork's App server runs read-only tools that need no input as the App
+// opens and sends what they returned with the launch, under
+// "openwork/initialResults". One made with exactly these arguments is shown
+// instead of calling again; anything else is called as usual.
+function initialResultFor(result, name, args) {
+  const entries = result?._meta?.["openwork/initialResults"];
+  if (!Array.isArray(entries)) return null;
+  const asked = JSON.stringify(args);
+  return entries.find((entry) => entry?.name === name && JSON.stringify(entry.arguments ?? {}) === asked) ?? null;
+}
+
+// Shows the launch's result for these arguments, or calls the tool for one.
+// A checked matching snapshot seeds the view too. Older launch producers can
+// supply an earlier load time, in which case refresh behind the visible data.
+function loadWith(call, result, name, args) {
+  const loaded = initialResultFor(result, name, args);
+  if (!loaded) return call.call(args);
+  call.seed(args, loaded);
+  const loadedAt = dateOf(loaded.loadedAt);
+  if (loaded.kept && (!loadedAt || Date.now() - loadedAt.getTime() > 60000)) call.call(args);
 }
 
 // One declared tool, with every state the person can see. Only the latest
@@ -289,28 +343,38 @@ function useToolCall(app, name) {
       ? { status: previous.status === "loading" ? "loading" : "ready", value: valueOf(response), updatedAt: dateOf(meta["openwork/cachedAt"]) ?? new Date(), cached: true }
       : previous);
   }, [app, name, available, cacheable]);
-  const call = React.useCallback(async (args) => {
+  const call = React.useCallback(async (${records ? "args, onSuccess" : "args"}) => {
     if (!available) return false;
     latestArgs.current = JSON.stringify(args);
     const id = ++latest.current;
     setState((previous) => ({ ...previous, status: "loading" }));
     let response;
     try {
-      response = await app.callServerTool({ name, arguments: args, _meta: { "openwork/cache": "store" } });
+      response = await app.callServerTool({ name, arguments: args${records ? "" : ', _meta: { "openwork/cache": "store" }'} });
     } catch (reason) {
       response = { isError: true, content: [{ type: "text", text: reason instanceof Error ? reason.message : String(reason) }] };
     }
     if (id !== latest.current) return false;
     if (response?.isError) {
-      const message = messageOf(response);
-      setState((previous) => ({ ...previous, status: /approv/i.test(message) ? "approval" : "error", message }));
+      ${records ? `const failure = valueOf(response);
+      const error = isRecord(failure) ? failure.error : undefined;
+      const message = isRecord(failure) && typeof failure.message === "string" ? failure.message : messageOf(response);` : "const message = messageOf(response);"}
+      setState((previous) => ({ ...previous, status: /approv/i.test(message) ? "approval" : "error", message${records ? ", error" : ""} }));
       return false;
     }
     // An answer OpenWork already loaded for this open carries the time it loaded.
-    setState({ status: "ready", value: valueOf(response), updatedAt: dateOf(response?._meta?.["openwork/cachedAt"]) ?? new Date() });
-    return true;
+    ${records ? "const value = valueOf(response);\n    " : ""}setState({ status: "ready", value${records ? "" : ": valueOf(response)"}, updatedAt: dateOf(response?._meta?.["openwork/cachedAt"]) ?? new Date() });
+    ${records ? "onSuccess?.(value);\n    " : ""}return true;
   }, [app, name, available]);
-  return { ...state, available, call, peek };
+  // A result that came with the launch answers like a call that just
+  // finished, and wins over any earlier peek or call still running.
+  const seed = React.useCallback((args, loaded) => {
+    latestArgs.current = JSON.stringify(args);
+    ++latest.current;
+    ++latestPeek.current;
+    setState({ status: "ready", value: valueOf(loaded.result), updatedAt: dateOf(loaded.loadedAt) ?? new Date() });
+  }, []);
+  ${records ? 'const clearUnavailable = () => setState((previous) => previous.error === "storage_unavailable" ? { status: "idle" } : previous);\n  ' : ""}return { ...state, available, call, peek, seed${records ? ", clearUnavailable" : ""} };
 }
 
 function humanize(key) {
@@ -362,7 +426,7 @@ function initialValues(fields, launchInput) {
   const values = {};
   for (const field of fields) {
     const source = field.placement ? launchInput?.[field.placement] : launchInput;
-    const launched = isRecord(source) ? source[field.name] : undefined;
+    const launched = isRecord(source)${records ? " && Object.hasOwn(source, field.name)" : ""} ? source[field.name] : undefined;
     // A required choice starts on its first option, as the select shows it.
     const value = launched ?? field.defaultValue ?? (field.kind === "select" && field.required ? field.options[0] : undefined);
     values[field.name] = field.kind === "checkbox" ? value === true : value === undefined || value === null ? "" : String(value);
@@ -417,12 +481,12 @@ function Field({ field, value, onChange, onEnter }) {
       <span>{field.label}</span>
       {field.kind === "select" ? (
         <select value={value} required={field.required} onChange={(event) => onChange(event.target.value)}>
-          {field.required ? null : <option value="">Any</option>}
+          {field.required ? null : <option value="">${records ? "None" : "Any"}</option>}
           {field.options.map((option) => <option key={String(option)} value={String(option)}>{optionLabel(option)}</option>)}
         </select>
       ) : (
         <input
-          type={field.kind === "text" ? "text" : "number"}
+          type={${records ? "field.kind" : 'field.kind === "text" ? "text" : "number"'}}
           step={field.kind === "integer" ? 1 : "any"}
           value={value}
           required={field.required}
@@ -448,7 +512,7 @@ function Fields({ fields, values, onChange, onEnter }) {
 
 // Blocked, approval and failure states, each with its next step.
 function ToolNotice({ call, retryLabel, onRetry, showBlocked = true }) {
-  if (!call.available) return showBlocked ? <p className="notice">Open this App in OpenWork to use its live data.</p> : null;
+  if (!call.available) return showBlocked ? <p className="notice">Open this artifact in OpenWork to use its live data.</p> : null;
   if (call.status === "approval") {
     return <p className="notice">This needs your approval first. <button type="button" onClick={onRetry}>{retryLabel}</button></p>;
   }
@@ -510,6 +574,10 @@ function ResultView({ value, emptyText }) {
 }
 `
 
+}
+
+const SHARED_SOURCE = sharedSource()
+
 const LOOKUP_SOURCE = `
 export default function App({ app, input, result, hostContext }) {
   const theme = useTheme(hostContext);
@@ -523,8 +591,16 @@ export default function App({ app, input, result, hostContext }) {
   React.useEffect(() => {
     const next = initialValues(LOAD.fields, input);
     setValues(next);
-    if (delivered && isReady(LOAD.fields, next)) load.call(argumentsFor(LOAD, next));
+    if (delivered && isReady(LOAD.fields, next)) loadWith(load, result, LOAD.name, argumentsFor(LOAD, next));
   }, [launch, delivered]);
+  // A later launch result is the host refreshing the open App, as a dashboard
+  // does: load the same inputs again while the data stays on screen.
+  const refreshed = React.useRef(result);
+  React.useEffect(() => {
+    const previous = refreshed.current;
+    refreshed.current = result;
+    if (previous !== undefined && previous !== result && isReady(LOAD.fields, values)) loadWith(load, result, LOAD.name, argumentsFor(LOAD, values));
+  }, [result]);
   // The last result for these inputs shows at once, from OpenWork's storage.
   const query = JSON.stringify(values);
   React.useEffect(() => {
@@ -569,15 +645,23 @@ export default function App({ app, input, result, hostContext }) {
   React.useEffect(() => {
     setValues(initialValues(CHANGE.fields, input));
   }, [launch]);
-  // The read loads when the App opens, showing its last result at once while
+  // The read loads when the artifact opens, showing its last result at once while
   // it refreshes, and again from its button. Only the change waits for a click.
   const delivered = result !== undefined;
   React.useEffect(() => {
     if (LOAD) load.peek(argumentsFor(LOAD, {}));
   }, []);
   React.useEffect(() => {
-    if (LOAD && delivered) load.call(argumentsFor(LOAD, {}));
+    if (LOAD && delivered) loadWith(load, result, LOAD.name, argumentsFor(LOAD, {}));
   }, [delivered]);
+  // A later launch result is the host refreshing the open App, as a dashboard
+  // does: load again while the data stays on screen.
+  const refreshed = React.useRef(result);
+  React.useEffect(() => {
+    const previous = refreshed.current;
+    refreshed.current = result;
+    if (LOAD && previous !== undefined && previous !== result) loadWith(load, result, LOAD.name, argumentsFor(LOAD, {}));
+  }, [result]);
   const reload = () => {
     if (LOAD) load.call(argumentsFor(LOAD, {}));
   };
@@ -673,8 +757,200 @@ export default function App({ input, hostContext }) {
 }
 `
 
-const STARTER_CSS = `body { margin: 0; }
-.app { box-sizing: border-box; container-type: inline-size; display: grid; gap: 12px; min-width: 0; padding: 12px 14px; color: var(--color-text-primary, CanvasText); font: 13px/1.5 var(--font-sans, system-ui, sans-serif); }
+const RECORDS_SOURCE = `
+const READ = ${jsString(MCP_APP_STORAGE_READ_TOOL_NAME)};
+const WRITE = ${jsString(MCP_APP_STORAGE_WRITE_TOOL_NAME)};
+const READ_ARGS = { collection: COLLECTION.name };
+const EXPANDED_LIMIT = 200;
+const choice = COLLECTION.fields.find((field) => field.options);
+const leadField = COLLECTION.fields.find((field) => field !== choice && field.type === "text") ?? COLLECTION.fields[0];
+
+function recordTitle(row) {
+  const value = row.values[leadField.name];
+  return value === null || value === undefined || value === "" ? "Untitled " + COLLECTION.singular
+    : leadField.options ? optionLabel(value) : formatValue(value);
+}
+
+function RecordRow({ row, pending, setPending, disabled, save }) {
+  const canChange = row.mine || (COLLECTION.scope === "shared" && COLLECTION.edit === "anyone");
+  const active = pending?.id === row.id ? pending : null;
+  const title = recordTitle(row);
+  const author = row.mine ? "You" : row.createdBy || "A member";
+  return (
+    <li className="record-row">
+      <div className="record-text">
+        <span className="record-title" title={title}>{title}</span>
+        <span className="meta">{author}, {formatValue(row.createdAt)}</span>
+      </div>
+      {canChange ? (
+        <div className="record-actions">
+          {active?.kind === "delete" ? (
+            <>
+              <button type="button" className="quiet" data-tone="danger" disabled={disabled} onClick={() => save({ action: "delete", id: row.id })}>Delete?</button>
+              <button type="button" className="quiet" disabled={disabled} onClick={() => setPending(null)}>Cancel</button>
+            </>
+          ) : active?.kind === "edit" ? (
+            <>
+              <select aria-label={choice.label} value={active.value} disabled={disabled} onChange={(event) => setPending({ ...active, value: event.target.value })}>
+                <option value="" disabled={choice.required}>{choice.required ? "Choose" : "None"}</option>
+                {choice.options.map((option) => <option key={option} value={option}>{optionLabel(option)}</option>)}
+              </select>
+              <button type="button" className="quiet" disabled={disabled || (choice.required && !active.value) || active.value === (row.values[choice.name] ?? "")} onClick={() => save({ action: "update", id: row.id, values: { [choice.name]: active.value || null } })}>Save {choice.label.toLowerCase()}</button>
+              <button type="button" className="quiet" disabled={disabled} onClick={() => setPending(null)}>Cancel</button>
+            </>
+          ) : (
+            <>
+              {choice ? (
+                <button type="button" className="quiet record-choice" aria-label={"Change " + choice.label.toLowerCase() + " for " + title} disabled={disabled} onClick={() => setPending({ kind: "edit", id: row.id, value: row.values[choice.name] ?? "" })}>
+                  {row.values[choice.name] ? optionLabel(row.values[choice.name]) : "Set " + choice.label.toLowerCase()}
+                </button>
+              ) : null}
+              <button type="button" className="quiet" aria-label={"Delete " + title} disabled={disabled} onClick={() => setPending({ kind: "delete", id: row.id })}>Delete</button>
+            </>
+          )}
+        </div>
+      ) : choice && row.values[choice.name] ? <span className="meta">{optionLabel(row.values[choice.name])}</span> : null}
+    </li>
+  );
+}
+
+export default function App({ app, input, result, hostContext }) {
+  const theme = useTheme(hostContext);
+  const load = useToolCall(app, READ);
+  const write = useToolCall(app, WRITE);
+  const [values, setValues] = React.useState(() => initialValues(COLLECTION.fields, input));
+  const [data, setData] = React.useState(null);
+  const [pending, setPending] = React.useState(null);
+  const loadedLaunch = React.useRef(null);
+  const wanted = React.useRef(MAX_ROWS);
+  const writing = React.useRef(false);
+  const writeBusy = write.status === "loading";
+  const availability = result?._meta?.[${jsString(MCP_APP_STORAGE_META)}];
+  const unavailable = availability?.available === false;
+
+  function readRows() {
+    return load.call({ ...READ_ARGS, limit: wanted.current }, (page) => {
+      const loadedAt = new Date();
+      setData({ ...page, loadedAt, updatedAt: loadedAt });
+      write.clearUnavailable();
+    });
+  }
+
+  function showAll() {
+    wanted.current = EXPANDED_LIMIT;
+    readRows();
+  }
+
+  // Wait for the launch and for the host to support tools. A later launch
+  // refreshes behind the visible rows; let any in-flight change finish first.
+  React.useEffect(() => {
+    if (result === undefined || !load.available || unavailable || writing.current || loadedLaunch.current === result) return;
+    loadedLaunch.current = result;
+    readRows();
+  }, [result, load.available, unavailable, writeBusy]);
+
+  const busy = load.status === "loading" || writeBusy;
+  const entries = argumentsFor(COLLECTION, values);
+  const ready = isReady(COLLECTION.fields, values) && COLLECTION.fields.every((field) => !field.required || Object.hasOwn(entries, field.name));
+  async function save(changes) {
+    if (busy || writing.current || !data || unavailable || !write.available) return;
+    writing.current = true;
+    try {
+      await write.call({ collection: COLLECTION.name, ...changes }, (answer) => {
+        const rows = answer.action === "delete" ? data.rows.filter((row) => row.id !== answer.id)
+          : answer.action === "insert" ? [answer.row, ...data.rows].slice(0, data.limit)
+          : data.rows.map((row) => row.id === answer.id ? answer.row : row);
+        const total = data.total + (answer.action === "insert" ? 1 : answer.action === "delete" ? -1 : 0);
+        setData({ ...data, rows, total, updatedAt: new Date() });
+        if (answer.action === "insert") setValues(initialValues(COLLECTION.fields, {}));
+        if (answer.action === "delete" && rows.length < Math.min(total, wanted.current)) readRows();
+        setPending(null);
+      });
+    } finally {
+      writing.current = false;
+    }
+  }
+
+  if (unavailable || load.error === "storage_unavailable" || write.error === "storage_unavailable") {
+    return <main className="app" style={theme}><p className="notice storage-blocked" role="status"><span className="storage-lock" aria-hidden="true" /><span>Saved data is unavailable. Try again later.</span></p></main>;
+  }
+  if (!load.available) {
+    return <main className="app" style={theme}><ToolNotice call={load} /></main>;
+  }
+
+  const shown = data?.rows ?? [];
+  const readFailed = load.status === "error" || load.status === "approval";
+  const refreshing = load.status === "loading";
+  const showSkeleton = (!data && load.status === "idle") || (refreshing && shown.length === 0 && data?.total !== 0);
+  return (
+    <main className="app" style={theme}>
+      <fieldset className="controls record-fields" aria-label={"Add " + COLLECTION.singular} disabled={writeBusy}>
+        <Fields fields={COLLECTION.fields} values={values} onChange={setValues} />
+        <button type="button" className="primary" disabled={!data || !ready || busy} onClick={() => { if (ready) save({ action: "insert", values: entries }); }}>Add {COLLECTION.singular}</button>
+      </fieldset>
+      {write.status === "error" || write.status === "approval" ? <p className="notice" role="alert" data-tone="danger">{write.message}</p> : null}
+      <section className="result" aria-label={humanize(COLLECTION.plural)} aria-busy={showSkeleton || refreshing}>
+        {readFailed ? (
+          <div className="notice records-recovery" role="alert" data-tone="danger">
+            <span>{load.message}</span>
+            {shown.length > 0 ? <span className="meta">Couldn't refresh. Showing what loaded at {timeOf(data.loadedAt)}.</span> : null}
+            <button type="button" className="quiet" disabled={busy} onClick={readRows}>Try again</button>
+          </div>
+        ) : null}
+        {showSkeleton ? <div className="records-loading"><Skeleton /></div> : null}
+        {data && (shown.length > 0 || (data.total === 0 && !readFailed)) ? (
+          <p className="meta" role="status">{formatValue(data.total)} {data.total === 1 ? COLLECTION.singular : COLLECTION.plural} · updated {timeOf(data.updatedAt)}</p>
+        ) : null}
+        {data?.total === 0 && !readFailed ? <p className="notice">Nothing saved yet. Add your first {COLLECTION.singular} above.</p> : null}
+        {shown.length > 0 ? (
+          <>
+            <ul className="records">
+              {shown.map((row) => <RecordRow key={row.id} row={row} pending={pending} setPending={setPending} disabled={busy} save={save} />)}
+            </ul>
+            {data.total > shown.length ? (
+              <div className="records-more">
+                <span className="meta">{shown.length < data.limit ? "Showing " : "Showing the latest "}{shown.length}</span>
+                {data.limit < EXPANDED_LIMIT && !readFailed ? <button type="button" className="quiet" disabled={busy} onClick={showAll}>Show all {formatValue(data.total)}</button> : null}
+              </div>
+            ) : null}
+          </>
+        ) : null}
+      </section>
+    </main>
+  );
+}
+`
+
+const RECORDS_CSS = `
+.record-fields { margin: 0; padding: 0; min-inline-size: 0; border: 0; }
+.records-more, .records-recovery { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.records-recovery .meta { flex-basis: 100%; }
+.records-recovery button { margin-left: 0; }
+.records { list-style: none; margin: 0; padding: 0; }
+.record-row { min-height: 44px; display: flex; align-items: center; justify-content: space-between; gap: 8px; border-top: 1px solid var(--color-border-primary, GrayText); }
+.record-text { min-width: 0; display: grid; }
+.record-text > *, .record-choice { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.record-title { font-weight: 500; }
+.record-actions { display: flex; gap: 4px; align-items: center; max-inline-size: 65%; min-width: 0; }
+.record-actions select { min-width: 0; width: auto; flex: 1 1 auto; }
+button.quiet { border-color: transparent; background: transparent; padding: 4px; }
+button.quiet[data-tone="danger"] { color: var(--color-text-danger, CanvasText); }
+.records-loading .skeleton { gap: 0; }
+.records-loading .skeleton-row { height: 44px; border-radius: 0; background: none; border-top: 1px solid var(--color-border-primary, GrayText); display: grid; align-content: center; gap: 4px; }
+.records-loading .skeleton-row::before, .records-loading .skeleton-row::after { content: ""; height: 9px; width: 36%; border-radius: 4px; background: var(--color-background-tertiary, GrayText); }
+.records-loading .skeleton-row::after { width: 24%; }
+.storage-blocked { display: flex; align-items: baseline; gap: 8px; }
+.storage-lock { position: relative; flex: none; width: 10px; height: 8px; border: 1px solid currentColor; border-radius: 2px; }
+.storage-lock::before { content: ""; position: absolute; inset: -6px 1px auto; height: 5px; border: 1px solid currentColor; border-bottom: 0; border-radius: 4px 4px 0 0; }
+@container (max-width: 380px) {
+  .record-row:has(select) { flex-wrap: wrap; padding-block: 4px; }
+  .record-row:has(select) .record-actions { width: 100%; max-inline-size: none; }
+}
+`
+
+const STARTER_CSS = `:root { color-scheme: light dark; }
+body { margin: 0; }
+.app { box-sizing: border-box; container-type: inline-size; display: grid; gap: 12px; min-width: 0; padding: 12px 14px; color: var(--color-text-primary, CanvasText); background: var(--color-background-primary, Canvas); font: 13px/1.5 var(--font-sans, system-ui, sans-serif); }
 .app *, .app *::before, .app *::after { box-sizing: border-box; }
 .controls { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; }
 .field { display: grid; flex: 1 1 140px; gap: 4px; min-width: 0; }
@@ -725,7 +1001,7 @@ type StarterSample = {
 const STARTER_SAMPLES: StarterSample[] = [
   {
     pattern: "lookup",
-    title: "Lookup App starter",
+    title: "Lookup artifact starter",
     useWhen: "Every bound tool only reads: a dashboard, list, status board, or search. Loads its data when it opens.",
     tools: [{
       name: "find_orders",
@@ -740,7 +1016,7 @@ const STARTER_SAMPLES: StarterSample[] = [
   },
   {
     pattern: "action",
-    title: "Action App starter",
+    title: "Action artifact starter",
     useWhen: "At least one bound tool changes data: a form that creates, updates, or sends something, with a read that shows the result.",
     tools: [
       {
@@ -766,7 +1042,7 @@ const STARTER_SAMPLES: StarterSample[] = [
   },
   {
     pattern: "standalone",
-    title: "Standalone App starter",
+    title: "Standalone artifact starter",
     useWhen: "No tools: calculators, converters, checklists, and planners that work from their inputs and the launch input alone.",
     tools: [],
     textFallback: "Splits an amount by a percentage and shows both parts.",
@@ -777,16 +1053,34 @@ function sampleDeclaration(tool: McpAppToolBinding): McpAppToolDeclaration {
   return { name: tool.name, description: tool.description, capability: tool.capability, ...(tool.mode === "live" ? { mode: "live" as const } : {}) }
 }
 
-/** The three starters as read-only resources any MCP client can read before building. */
-export function registerAppStarterResources(server: McpServer) {
-  for (const sample of STARTER_SAMPLES) {
+const RECORDS_SAMPLE = {
+  pattern: "records",
+  title: "Records artifact starter",
+  useWhen: "An intake, tracker, approval queue, or checklist whose rows live in the artifact.",
+  tools: [],
+  textFallback: "Adds requests and shows the latest saved requests.",
+} satisfies StarterSample
+
+const SAMPLE_STORAGE: McpAppStorage = {
+  collections: [{
+    name: "requests",
+    fields: [
+      { name: "title", type: "text", required: true },
+      { name: "status", type: "text", options: ["open", "in_review", "done"], required: true },
+    ],
+  }],
+}
+
+export function registerAppStarterResources(server: McpServer, options?: { storage?: boolean }) {
+  for (const sample of options?.storage ? [...STARTER_SAMPLES, RECORDS_SAMPLE] : STARTER_SAMPLES) {
     const uri = appStarterResourceUri(sample.pattern)
     server.registerResource(`app-starter-${sample.pattern}`, uri, {
       title: sample.title,
       description: sample.useWhen,
       mimeType: "application/json",
     }, async () => {
-      const starter = appStarter(sample.tools)
+      const storage = sample.pattern === "records" ? SAMPLE_STORAGE : undefined
+      const starter = appStarter(sample.tools, storage)
       return {
         contents: [{
           uri,
@@ -798,7 +1092,10 @@ export function registerAppStarterResources(server: McpServer) {
             reactSource: starter.reactSource,
             cssSource: starter.cssSource,
             textFallback: sample.textFallback,
-            note: "prepare_app returns this starter already wired to your verified tools; this copy uses sample tools.",
+            ...(storage ? { storage } : {}),
+            note: storage
+              ? "prepare_app returns this starter wired to your first collection; this copy uses a sample collection."
+              : "prepare_app returns this starter already wired to your verified tools; this copy uses sample tools.",
           }),
         }],
       }

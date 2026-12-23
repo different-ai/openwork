@@ -23,7 +23,8 @@ import { AdvancedPageTemplate } from "./advanced-page-template";
 export function MarketplacesScreen() {
   const { orgContext, orgSlug } = useOrgDashboard();
   const router = useRouter();
-  const { data: marketplaces = [], isLoading, error } = useMarketplaces();
+  const { data: marketplacesData, isLoading, error } = useMarketplaces();
+  const marketplaces = marketplacesData ?? [];
   const { hasAny: hasAnyIntegration, isLoading: integrationsLoading } = useHasAnyIntegration();
   const [query, setQuery] = useState("");
   const [createOpen, setCreateOpen] = useState(false);
@@ -41,13 +42,21 @@ export function MarketplacesScreen() {
         )
       : marketplaces;
 
-    // The API returns newest first, which buries a stocked catalogue under an
-    // empty one somebody just created. Lead with the marketplaces that have
-    // something in them.
     return [...matches].sort(
       (a, b) => b.pluginCount - a.pluginCount || a.name.localeCompare(b.name),
     );
   }, [marketplaces, normalizedQuery]);
+
+  const createDialog = access.canManageMarketplaces ? (
+    <CreateMarketplaceDialog
+      open={createOpen}
+      onClose={() => setCreateOpen(false)}
+      onCreated={(marketplace) => {
+        setCreateOpen(false);
+        router.push(getMarketplaceRoute(orgSlug, marketplace.id));
+      }}
+    />
+  ) : null;
 
   return (
     <AdvancedPageTemplate tab="collections">
@@ -124,16 +133,7 @@ export function MarketplacesScreen() {
           ))}
         </DenCatalogList>
       )}
-      {access.canManageMarketplaces ? (
-        <CreateMarketplaceDialog
-          open={createOpen}
-          onClose={() => setCreateOpen(false)}
-          onCreated={(marketplace) => {
-            setCreateOpen(false);
-            router.push(getMarketplaceRoute(orgSlug, marketplace.id));
-          }}
-        />
-      ) : null}
+      {createDialog}
     </AdvancedPageTemplate>
   );
 }
@@ -165,7 +165,6 @@ function CreateMarketplaceDialog({
       setDescription("");
       onCreated(created);
     } catch {
-      // The mutation error is rendered in the dialog.
     }
   }
 

@@ -1,8 +1,12 @@
-import { redirect } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
+import { workbotBaseUrl, workbotDestination } from "./destination";
+import { configuredWorkbotEntryEnabled } from "./entry-feature";
 
 export const dynamic = "force-dynamic";
 
-/** Workbot is its own app; Den is where people sign in to it. The dashboard's Workbot entry and old links land here. */
-export default function WorkbotPage() {
-  redirect(process.env.DEN_WORKBOT_URL?.trim() || "https://chat.openworklabs.com");
+export default async function WorkbotPage({ searchParams }: { searchParams: Promise<{ organizationId?: string | string[] }> }) {
+  const { organizationId } = await searchParams;
+  const base = workbotBaseUrl(process.env, await configuredWorkbotEntryEnabled());
+  if (!base) notFound();
+  redirect(workbotDestination(base, organizationId));
 }

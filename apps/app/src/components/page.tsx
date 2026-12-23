@@ -1,7 +1,6 @@
 import type { ComponentProps } from "react";
 import { Loader2 } from "lucide-react";
 
-import { DitherBackdrop } from "@/components/dither-backdrop";
 import { cn } from "@/lib/utils";
 
 function Page({ className, ...props }: ComponentProps<"div">) {
@@ -10,22 +9,6 @@ function Page({ className, ...props }: ComponentProps<"div">) {
       className={cn("relative h-dvh bg-background text-foreground", className)}
       {...props}
     />
-  );
-}
-
-/**
- * Paper first-load spec: subtle pixel-dither mosaic over the page ground.
- * `dark:invert` flips the black pixels to white so the texture survives
- * dark mode.
- */
-function PageBackground({ className, ...props }: ComponentProps<"div">) {
-  return (
-    <div
-      className={cn("pointer-events-none fixed inset-0 z-0 overflow-hidden opacity-[0.1] dark:invert", className)}
-      {...props}
-    >
-      <DitherBackdrop />
-    </div>
   );
 }
 
@@ -38,11 +21,6 @@ function PageTitlebarRegion({ className, ...props }: ComponentProps<"div">) {
   );
 }
 
-/**
- * Centers page content inside a bounded card (same treatment as the
- * sign-in/welcome card) so onboarding stages stay readable over the
- * dithered background. The outer region scrolls when content is tall.
- */
 function PageContainer({ className, children, ...props }: ComponentProps<"div">) {
   return (
     <div
@@ -132,7 +110,6 @@ function PageDescription({ className, ...props }: ComponentProps<"p">) {
 
 export {
   Page,
-  PageBackground,
   PageContainer,
   PageContent,
   PageDescription,

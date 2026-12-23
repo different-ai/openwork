@@ -14,10 +14,11 @@ function isLocalRendererOrigin(origin) {
   }
 }
 
-function shouldAllowMainWindowPermission(input) {
+export function shouldAllowMainWindowPermission(input) {
   const { webContents, permission, origin, details, mainWindow } = input;
   if (!mainWindow || !webContents || webContents.id !== mainWindow.webContents.id) return false;
   if (!isLocalRendererOrigin(origin)) return false;
+  if (permission === "display-capture") return false;
   if (permission !== "media" && permission !== "audioCapture") return true;
   const mediaType = typeof details.mediaType === "string" ? details.mediaType : "";
   if (mediaType && mediaType !== "audio") return false;
@@ -43,5 +44,14 @@ export function installMediaPermissionHandlers(session, getMainWindow) {
       details: details ?? {},
       mainWindow: getMainWindow(),
     })
+  ));
+}
+
+export function installBrowserPartitionPermissionHandlers(browserSession) {
+  browserSession.setPermissionRequestHandler((_webContents, permission, callback) => {
+    callback(permission !== "display-capture");
+  });
+  browserSession.setPermissionCheckHandler((_webContents, permission) => (
+    permission !== "display-capture"
   ));
 }

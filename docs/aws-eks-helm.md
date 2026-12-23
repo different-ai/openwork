@@ -10,6 +10,11 @@ simplest customer deployment, use EKS Auto Mode and Kubernetes
 the chart. Use an Ingress/ALB path later when you need one shared ALB, advanced
 HTTP routing, WAF rules, or an existing ingress platform.
 
+The chart also supports opt-in `gateway.networking.k8s.io/v1` `HTTPRoute`
+resources for clusters with a Gateway API controller. See
+[How to expose OpenWork EE with Envoy Gateway](kubernetes-gateway-api-envoy.md)
+for a separate HTTPS routing option and a staging checklist.
+
 ## What this deploys
 
 - Den API on port `8788`
@@ -234,7 +239,23 @@ Use the first value for `secret.values.betterAuthSecret` and the second for
 `secret.values.denDbEncryptionKey`. Do not reuse either value across
 environments.
 
-To send transactional email, configure SMTP in the same values file:
+To send transactional email through Amazon SES with an IAM role and no mail
+password, set the transport and the sender:
+
+```yaml
+secret:
+  values:
+    emailFrom: "OpenWork <no-reply@example.com>"
+    emailUrl: "ses://us-east-1"
+```
+
+Associate an IAM role with the namespace's `default` service account (EKS Pod
+Identity or IRSA) that allows `ses:SendEmail` and `ses:SendRawEmail` on the
+sender's SES identity, and `ses:GetAccount` and `ses:GetEmailIdentity` for the
+Services page check. The chart README's "Transactional Email" section has the
+policy and the other `emailUrl` forms.
+
+Or configure SMTP in the same values file:
 
 ```yaml
 secret:
@@ -496,7 +517,8 @@ Configure the IdP application with these callback URLs:
 https://openwork.example.com/api/auth/sso/callback/openwork-sso-<org-id>
 ```
 
-In OpenWork, sign in as the owner, open the organization SSO settings, and enter
+In OpenWork, sign in as the owner, open **Settings → Auth & Security → Single sign-on (SSO)**
+(older versions: **Settings → SSO**), and enter
 the IdP issuer/client details. After saving, the organization sign-in path is:
 
 ```text

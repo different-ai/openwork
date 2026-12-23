@@ -1,0 +1,177 @@
+import { FAST_DEFAULT_VARIANT, fastVariantId } from "@openwork/types/cloud-model-fast";
+import type { ModelOption } from "@/app/types";
+import { nameWords, normalizeSearchText as normalize, wordScore } from "@/react-app/kernel/fuzzy-words";
+import { isAutoModel, modelTitle } from "./model-catalog";
+
+export { nameWords, wordScore };
+
+export type ModelSearchIntent = { fast?: true; effort?: string };
+
+export type ModelSearchMatch = { option: ModelOption; score: number; complete: boolean; preferredProvider: boolean };
+
+export type ModelSearchResult = {
+  matches: ModelSearchMatch[];
+  intent: ModelSearchIntent;
+  provider?: { label: string; found: boolean };
+  modelWords: string[];
+  providerQuery?: string;
+};
+
+const EFFORTS: Record<string, string> = {
+  none: "none", minimal: "minimal", min: "minimal", low: "low", medium: "medium", med: "medium",
+  high: "high", xhigh: "xhigh", "x-high": "xhigh", max: "max", maximum: "max",
+};
+const FAST_WORDS = new Set(["fast", "faster", "priority"]);
+
+const KNOWN_PROVIDERS: Record<string, string> = {
+  anthropic: "Anthropic", openai: "OpenAI", google: "Google", openrouter: "OpenRouter", openwork: "OpenWork",
+  ollama: "Ollama", mistral: "Mistral", xai: "xAI", groq: "Groq", deepseek: "DeepSeek", bedrock: "Amazon Bedrock",
+  azure: "Azure", vertex: "Google Vertex", together: "Together AI", fireworks: "Fireworks", cerebras: "Cerebras",
+  perplexity: "Perplexity", lmstudio: "LM Studio", zen: "OpenCode Zen",
+};
+const ALIASES: Record<string, string> = { ow: "openwork", oai: "openai", or: "openrouter", aws: "bedrock", gcp: "vertex" };
+const FAMILIES: Record<string, readonly string[]> = {
+  anthropic: ["claude"], openai: ["gpt", "o1", "o3", "o4", "codex"], google: ["gemini", "gemma"],
+  mistral: ["mistral", "codestral", "devstral"], xai: ["grok"], deepseek: ["deepseek"],
+};
+
+function bestScore(query: string, words: Iterable<string>) {
+  let best = 0;
+  for (const word of words) best = Math.max(best, wordScore(query, word));
+  return best;
+}
+
+type ProviderHint = { key: string; label: string; ids: Set<string>; words: Set<string> };
+
+function providerIndex(options: readonly ModelOption[]): ProviderHint[] {
+  const hints = new Map<string, ProviderHint>();
+  const add = (key: string, label: string, words: readonly string[], id?: string) => {
+    const hint = hints.get(key) ?? { key, label, ids: new Set<string>(), words: new Set<string>() };
+    for (const word of words) hint.words.add(word);
+    if (id) hint.ids.add(id);
+    hints.set(key, hint);
+  };
+  for (const [key, label] of Object.entries(KNOWN_PROVIDERS)) add(key, label, [key, ...nameWords(label)]);
+  for (const option of options) {
+    const label = option.description?.trim() || option.providerID;
+    const words = [...nameWords(option.providerID), ...nameWords(label)];
+    const known = Object.keys(KNOWN_PROVIDERS).filter((key) => words.includes(key)
+      || normalize(KNOWN_PROVIDERS[key]) === normalize(label)
+      || (key === "openwork" && isAutoModel(option)));
+    if (known.length) {
+      for (const key of known) add(key, KNOWN_PROVIDERS[key], [], option.providerID);
+      continue;
+    }
+    const key = isAutoModel(option) || option.providerID === "openwork" ? "openwork"
+      : Object.keys(KNOWN_PROVIDERS).find((known) => words.includes(known) || normalize(KNOWN_PROVIDERS[known]) === normalize(label)) ?? normalize(label);
+    add(key, KNOWN_PROVIDERS[key] ?? label, words, option.providerID);
+  }
+  return [...hints.values()];
+}
+
+function matchProvider(word: string, hints: readonly ProviderHint[]): ProviderHint | undefined {
+  const query = ALIASES[word] ?? word;
+  let best: { hint: ProviderHint; score: number } | undefined;
+  for (const hint of hints) {
+    let score = hint.words.has(query) ? 100 : query.length >= 4 ? bestScore(query, hint.words) : 0;
+    if (score < 50) continue;
+    if (hint.ids.size) score += 1;
+    if (!best || score > best.score) best = { hint, score };
+  }
+  return best?.hint;
+}
+
+export function searchModels(options: readonly ModelOption[], query: string): ModelSearchResult {
+  const typed = normalize(query).split(/[\s,]+/).map((word) => word.replace(/^[^a-z0-9]+|[^a-z0-9.]+$/g, "")).filter(Boolean);
+  const indexed = options.filter((option) => !option.disabled).map((option) => {
+    const title = modelTitle(option);
+    return { option, title, words: new Set([...nameWords(title), ...nameWords(option.modelID)]) };
+  });
+  const allWords = new Set(indexed.flatMap((entry) => [...entry.words]));
+  const hints = providerIndex(indexed.map((entry) => entry.option));
+  const intent: ModelSearchIntent = {};
+  const modelWords: string[] = [];
+  const optionalWords: string[] = [];
+  const providers: ProviderHint[] = [];
+  const providerWords: string[] = [];
+  for (const word of typed) {
+    if (FAST_WORDS.has(word) || EFFORTS[word]) {
+      if (FAST_WORDS.has(word)) intent.fast = true;
+      else intent.effort = EFFORTS[word];
+      if (bestScore(word, allWords) >= 80) optionalWords.push(word);
+      continue;
+    }
+    const hint = matchProvider(word, hints);
+    const exact = hint?.words.has(ALIASES[word] ?? word) ?? false;
+    if (hint && (exact || bestScore(word, allWords) < 80)) {
+      if (!providers.includes(hint)) providers.push(hint);
+      providerWords.push(word);
+      continue;
+    }
+    modelWords.push(word);
+  }
+
+  const servedBy = (hint: ProviderHint, entry: (typeof indexed)[number]) =>
+    hint.ids.has(entry.option.providerID) || entry.words.has(hint.key)
+    || (FAMILIES[hint.key] ?? []).some((family) => entry.words.has(family));
+  const matches: ModelSearchMatch[] = [];
+  for (const entry of indexed) {
+    let score = 0;
+    let matched = 0;
+    for (const word of modelWords) {
+      const value = bestScore(word, entry.words);
+      if (value > 0) matched++;
+      score += value;
+    }
+    if (matched !== modelWords.length) continue;
+    for (const word of optionalWords) if (bestScore(word, entry.words) >= 80) score += 15;
+    const providerHits = providers.filter((hint) => servedBy(hint, entry)).length;
+    if (providerHits !== providers.length) continue;
+    const complete = matched === modelWords.length;
+    const honoured = intent.fast || intent.effort ? resolveSearchIntent(entry.option, intent).applied.length : 0;
+    score += (complete ? 1_000 : matched * 100) + providerHits * 300 + honoured * 150 - entry.title.length / 100;
+    matches.push({ option: entry.option, score, complete, preferredProvider: providers.length > 0 && providerHits === providers.length });
+  }
+  matches.sort((a, b) => b.score - a.score);
+  return {
+    matches, intent, modelWords,
+    ...(providerWords.length ? { providerQuery: providerWords.join(" ") } : {}),
+    ...(providers.length ? { provider: {
+      label: providers.map((hint) => hint.label).join(" "),
+      found: matches.some((match) => match.complete && match.preferredProvider),
+    } } : {}),
+  };
+}
+
+const capitalize = (value: string) => `${value[0]?.toUpperCase() ?? ""}${value.slice(1)}`;
+
+export function resolveSearchIntent(option: Pick<ModelOption, "behaviorOptions">, intent: ModelSearchIntent): { variant?: string | null; applied: string[]; missing: string[] } {
+  const values = new Set((option.behaviorOptions ?? []).map((behavior) => behavior.value));
+  const applied: string[] = [];
+  const missing: string[] = [];
+  let effort: string | null = null;
+  if (intent.effort) {
+    if (values.has(intent.effort)) { effort = intent.effort; applied.push(`${capitalize(intent.effort)} effort`); }
+    else missing.push(`${capitalize(intent.effort)} effort`);
+  }
+  if (intent.fast) {
+    if (values.has(FAST_DEFAULT_VARIANT) && values.has(fastVariantId(effort))) {
+      applied.unshift("Fast mode");
+      return { variant: fastVariantId(effort), applied, missing };
+    }
+    missing.push("Fast mode");
+  }
+  return { ...(effort ? { variant: effort } : {}), applied, missing };
+}
+
+export function searchIntentTag(option: Pick<ModelOption, "behaviorOptions">, intent: ModelSearchIntent): string | null {
+  if (!intent.fast && !intent.effort) return null;
+  const { applied } = resolveSearchIntent(option, intent);
+  const tags = applied.map((label) => label === "Fast mode" ? "Fast" : label.replace(/ effort$/, ""));
+  return tags.length ? tags.join(" · ") : null;
+}
+
+export function searchIntentSummary(intent: ModelSearchIntent): string | null {
+  const parts = [intent.fast ? "Fast mode" : null, intent.effort ? `${capitalize(intent.effort)} effort` : null].filter(Boolean);
+  return parts.length ? `${parts.join(" and ")} where the model offers it.` : null;
+}

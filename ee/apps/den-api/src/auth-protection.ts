@@ -5,20 +5,22 @@ import { createDenTypeId } from "@openwork-ee/utils/typeid"
 import { ZxcvbnFactory } from "@zxcvbn-ts/core"
 import { adjacencyGraphs, dictionary as commonPasswordDictionary } from "@zxcvbn-ts/language-common"
 import { dictionary as englishPasswordDictionary, translations as englishPasswordTranslations } from "@zxcvbn-ts/language-en"
+import { firstFailedPasswordRule } from "@openwork/types/den/password-policy"
 import { db } from "./db.js"
 import { env } from "./env.js"
+import { appLogger } from "./observability/logger.js"
 
 export const EMAIL_PASSWORD_SIGN_IN_PATH = "/api/auth/sign-in/email"
 export const EMAIL_PASSWORD_SIGN_UP_PATH = "/api/auth/sign-up/email"
 export const CHANGE_PASSWORD_PATH = "/api/auth/change-password"
 export const RESET_PASSWORD_PATH = "/api/auth/reset-password"
-export const MIN_PASSWORD_LENGTH = 8
-export const MAX_PASSWORD_LENGTH = 32
 export const MIN_PASSWORD_STRENGTH_SCORE = 3
 export const LOGIN_LOCKOUT_FAILURE_THRESHOLD = 5
 export const LOGIN_LOCKOUT_FAILURE_WINDOW_MS = 60 * 60 * 1000
 export const LOGIN_LOCKOUT_BASE_MS = 5 * 60 * 1000
 export const LOGIN_LOCKOUT_MAX_MS = 60 * 60 * 1000
+const PASSWORD_SCREENING_TIMEOUT_MS = 5_000
+const PASSWORD_SCREENING_MAX_ATTEMPTS = 2
 
 type LoginAttempt = {
   email: string
@@ -91,12 +93,6 @@ function lockoutKey(email: string) {
   return `auth:email-password-lockout:${digest}`
 }
 
-/**
- * SHA-1 is the Have I Been Pwned k-anonymity protocol, not credential
- * storage: only the first five hex characters ever leave this process, the
- * digest is compared against the returned range, and the value is never
- * persisted. Password-at-rest hashing is handled by better-auth.
- */
 function hashPasswordForRangeLookup(password: string) {
   return createHash("sha1").update(password).digest("hex").toUpperCase()
 }
@@ -138,7 +134,7 @@ export async function readEmailSignInAttempt(request: Request): Promise<LoginAtt
 }
 
 async function readLoginFailureState(email: string): Promise<LoginFailureState | null> {
-  const [row] = await db
+  const [row] = await db.$primary
     .select({
       count: RateLimitTable.count,
       lastRequest: RateLimitTable.lastRequest,
@@ -166,7 +162,7 @@ export async function getEmailPasswordLockoutResponse(attempt: LoginAttempt, now
 
 export async function recordEmailSignInFailure(attempt: LoginAttempt, now = Date.now()) {
   const key = lockoutKey(attempt.email)
-  const [row] = await db
+  const [row] = await db.$primary
     .select({
       id: RateLimitTable.id,
       count: RateLimitTable.count,
@@ -254,73 +250,56 @@ function getPasswordStrengthMessage(feedback: { warning: string | null; suggesti
 }
 
 function getPasswordPolicyViolation(password: string): PasswordPolicyViolation | null {
-  if (password.length < MIN_PASSWORD_LENGTH) {
-    return {
-      error: "password_too_short",
-      message: `Password must be at least ${MIN_PASSWORD_LENGTH} characters.`,
-    }
-  }
-
-  if (password.length > MAX_PASSWORD_LENGTH) {
-    return {
-      error: "password_too_long",
-      message: `Password must be at most ${MAX_PASSWORD_LENGTH} characters.`,
-    }
-  }
-
-  if (!/[A-Z]/u.test(password)) {
-    return {
-      error: "password_missing_uppercase",
-      message: "Password must include at least one uppercase letter.",
-    }
-  }
-
-  if (!/[a-z]/u.test(password)) {
-    return {
-      error: "password_missing_lowercase",
-      message: "Password must include at least one lowercase letter.",
-    }
-  }
-
-  if (!/[!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~]/u.test(password)) {
-    return {
-      error: "password_missing_special_character",
-      message: "Password must include at least one special character.",
-    }
-  }
-
-  if (!/[0-9]/u.test(password)) {
-    return {
-      error: "password_missing_digit",
-      message: "Password must include at least one digit.",
-    }
-  }
-
-  return null
+  const rule = firstFailedPasswordRule(password)
+  return rule ? { error: rule.id, message: rule.message } : null
 }
 
 export async function isPasswordCompromised(password: string, fetchPasswordRange: PwnedPasswordsFetch = fetch) {
   const hash = hashPasswordForRangeLookup(password)
   const prefix = hash.slice(0, 5)
   const suffix = hash.slice(5)
-  const response = await fetchPasswordRange(`https://api.pwnedpasswords.com/range/${prefix}`, {
-    headers: {
-      "add-padding": "true",
-      "user-agent": "OpenWork den-api password screening",
-    },
-  })
+  for (let attempt = 1; attempt <= PASSWORD_SCREENING_MAX_ATTEMPTS; attempt += 1) {
+    let response: Response
+    let body = ""
+    try {
+      response = await fetchPasswordRange(`https://api.pwnedpasswords.com/range/${prefix}`, {
+        headers: {
+          "add-padding": "true",
+          "user-agent": "OpenWork den-api password screening",
+        },
+        signal: AbortSignal.timeout(PASSWORD_SCREENING_TIMEOUT_MS),
+      })
+      if (response.ok) body = await response.text()
+    } catch (error) {
+      const cause = error instanceof Error && isRecord(error.cause) ? error.cause : null
+      const code = cause?.code
+      appLogger.warn("Password breach screening connection failed", {
+        component: "auth",
+        attempt,
+        retrying: attempt < PASSWORD_SCREENING_MAX_ATTEMPTS,
+        error_name: error instanceof Error && ["Error", "TypeError", "TimeoutError", "AbortError"].includes(error.name) ? error.name : "Error",
+        error_code: typeof code === "string" && /^[A-Z0-9_]{1,64}$/.test(code) ? code : undefined,
+      })
+      if (attempt < PASSWORD_SCREENING_MAX_ATTEMPTS) continue
+      throw new Error("password_screening_unavailable")
+    }
 
-  if (!response.ok) {
-    throw new Error("password_screening_unavailable")
-  }
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => {})
+      const retrying = attempt < PASSWORD_SCREENING_MAX_ATTEMPTS && [500, 502, 503, 504].includes(response.status)
+      appLogger.warn("Password breach screening HTTP request failed", {
+        component: "auth", attempt, retrying, upstream_status: response.status,
+      })
+      if (retrying) continue
+      throw new Error("password_screening_unavailable")
+    }
 
-  const body = await response.text()
-  return body
-    .split(/\r?\n/g)
-    .some((line) => {
+    return body.split(/\r?\n/g).some((line) => {
       const [entry] = line.trim().split(":")
       return entry === suffix
     })
+  }
+  throw new Error("password_screening_unavailable")
 }
 
 export async function getBreachedPasswordResponse(

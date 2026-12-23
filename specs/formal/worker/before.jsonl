@@ -1,0 +1,9 @@
+{"state":{"live":[],"record":"none"}}
+{"action":"provisionCreate","state":{"live":["old"],"record":"none"}}
+{"action":"provisionPersist","state":{"live":["old"],"record":"old"}}
+{"action":"recycleCreate","state":{"live":["old","replacement"],"record":"old"}}
+{"action":"recycleCleanup","state":{"live":["old","replacement"],"record":"old"}}
+{"action":"recycleWakeExisting","state":{"live":["old","replacement"],"record":"old"}}
+{"action":"deprovisionGet","state":{"live":["old","replacement"],"record":"old"}}
+{"action":"deprovisionDestroyRecorded","state":{"live":["replacement"],"record":"old"}}
+{"action":"deprovisionComplete","state":{"live":["replacement"],"record":"old"}}

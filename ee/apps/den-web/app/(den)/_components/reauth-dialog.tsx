@@ -2,11 +2,14 @@
 
 import { ShieldCheck, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { createPortal } from "react-dom";
 import { DenButton, buttonVariants } from "./ui/button";
 import { DenInput } from "./ui/input";
 import { DenNotice } from "./ui/notice";
 import { type AuthUser, getErrorMessage, getUser, requestJson, type SocialAuthProvider, WORKSPACE_REAUTH_SECURITY_MESSAGE } from "../_lib/den-flow";
-import { type DenOrgContext, getRequireSsoFromMetadata } from "../_lib/den-org";
+import { readOrganizationSsoPolicy } from "@openwork-ee/den-sso";
+import type { DenOrgContext } from "../_lib/den-org";
+import { type MemberSsoSignIn, type ResolvedDomainSso, parseMemberSsoSignIns, parseResolvedDomainSso, resolveReauthSsoTarget } from "../_lib/reauth-sso";
 
 function getSocialLabel(provider: SocialAuthProvider) {
   return provider === "google" ? "Google" : "GitHub";
@@ -56,6 +59,8 @@ export function ReauthDialog({
   open,
   user,
   orgContext,
+  organizationId,
+  ssoSlug,
   onCancel,
   onVerified,
   title = "Confirm your identity to change workspace settings",
@@ -64,6 +69,8 @@ export function ReauthDialog({
   open: boolean;
   user: AuthUser | null;
   orgContext: DenOrgContext | null;
+  organizationId?: string | null;
+  ssoSlug?: string | null;
   onCancel: () => void;
   onVerified: () => Promise<void>;
   title?: string;
@@ -75,7 +82,8 @@ export function ReauthDialog({
   const [loadingMethods, setLoadingMethods] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [providers, setProviders] = useState<string[]>([]);
-  const [ssoUrl, setSsoUrl] = useState<string | null>(null);
+  const [resolvedDomainSso, setResolvedDomainSso] = useState<ResolvedDomainSso | null>(null);
+  const [memberSsoSignIns, setMemberSsoSignIns] = useState<MemberSsoSignIn[] | null>(null);
   const [nonce, setNonce] = useState("");
   const wasOpenRef = useRef(false);
   const onVerifiedRef = useRef(onVerified);
@@ -88,9 +96,25 @@ export function ReauthDialog({
     () => REAUTH_SOCIAL_PROVIDERS.filter((provider) => effectiveProviders.includes(provider)),
     [effectiveProviders],
   );
+  const ssoPolicy = readOrganizationSsoPolicy(orgContext?.organization.metadata ?? null);
+  const ssoTarget = resolveReauthSsoTarget({
+    resolvedDomainSso,
+    organizationId: orgContext?.organization.id ?? organizationId ?? null,
+    memberSsoSignIns,
+    organization: orgContext
+      ? {
+          slug: orgContext.organization.slug,
+          hasSso: orgContext.authMethods.sso,
+          requireSso: ssoPolicy.requireSso,
+          restrictDomainToSso: ssoPolicy.restrictDomainToSso,
+        }
+      : null,
+  });
+  const ssoUrl = ssoSlug && ssoSlug !== "." && ssoSlug !== ".." ? "/sso/" + encodeURIComponent(ssoSlug) : ssoTarget?.signInUrl ?? null;
+  const ssoOnly = Boolean(ssoSlug || ssoTarget?.ssoOnly);
   const hasManagedOrgSignIn = Boolean(
     ssoUrl ||
-      getRequireSsoFromMetadata(orgContext?.organization.metadata ?? null) ||
+      ssoPolicy.requireSso ||
       orgContext?.authMethods.sso ||
       orgContext?.authMethods.scim ||
       effectiveProviders.includes("sso") ||
@@ -156,17 +180,20 @@ export function ReauthDialog({
         const refreshedUser = getUser(meResult.payload);
         if (!cancelled && refreshedUser && refreshedUser.id === user?.id) {
           setProviders(refreshedUser.authProviders);
+          try {
+            const ssoSignInResult = await requestJson("/v1/me/sso-sign-in", { method: "GET" }, 12000);
+            if (!cancelled && ssoSignInResult.response.ok) {
+              setMemberSsoSignIns(parseMemberSsoSignIns(ssoSignInResult.payload));
+            }
+          } catch {
+          }
         }
 
         const email = user?.email ?? "";
         if (email) {
           const ssoResult = await requestJson(`/v1/orgs/sso/resolve?email=${encodeURIComponent(email)}`, { method: "GET" }, 12000);
           if (!cancelled && ssoResult.response.ok) {
-            const payload = ssoResult.payload;
-            const nextUrl = payload && typeof payload === "object" && "signInUrl" in payload && typeof payload.signInUrl === "string"
-              ? payload.signInUrl
-              : null;
-            setSsoUrl(nextUrl);
+            setResolvedDomainSso(parseResolvedDomainSso(ssoResult.payload));
           }
         }
       } catch (nextError) {
@@ -195,7 +222,7 @@ export function ReauthDialog({
       }
 
       const popup = popupRef.current;
-      if (!popup) return;
+      if (!popup || event.source !== popup) return;
       stopPopupWatcher();
       popup?.close();
 
@@ -205,13 +232,10 @@ export function ReauthDialog({
         return;
       }
 
-      // This message only says "try again now"; the retried request still hits
-      // the server-side freshness check, so a forged message cannot bypass reauth.
       setBusy(true);
       setError(null);
       void (async () => {
         try {
-          // Verify the cookie created by the popup, not a cached web bearer token.
           const result = await requestJson("/api/auth/get-session", { method: "GET" });
           const verifiedUser = getUser(result.payload);
           if (!result.response.ok || !verifiedUser || verifiedUser.id !== user?.id) {
@@ -338,17 +362,16 @@ export function ReauthDialog({
     }
   }
 
-  if (!open) {
+  if (!open || typeof document === "undefined") {
     return null;
   }
 
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/35 px-4 py-6 backdrop-blur-[2px]">
+  const backdrop = (
+    <div className="fixed inset-0 z-[90] flex items-center justify-center bg-slate-950/35 px-4 py-6 backdrop-blur-[2px]">
       <div
         role="dialog"
         aria-modal="true"
         aria-labelledby="reauth-dialog-title"
-        // Test seam: the reauth popup eval matches the completion message to this nonce.
         data-reauth-nonce={nonce}
         className="w-full max-w-[440px] overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-[0_28px_80px_-36px_rgba(15,23,42,0.6)]"
       >
@@ -416,7 +439,7 @@ export function ReauthDialog({
                 </DenButton>
               ) : null}
 
-              {!ssoUrl && socialProviders.map((provider) => {
+              {!ssoOnly && socialProviders.map((provider) => {
                 const primarySocial = !hasManagedOrgSignIn && (provider === "google" || socialProviders.length === 1);
                 return (
                   <button
@@ -431,7 +454,7 @@ export function ReauthDialog({
                 );
               })}
 
-              {hasPassword && !ssoUrl ? (
+              {hasPassword && !ssoOnly ? (
                 <form className="grid gap-3" onSubmit={submitPassword}>
                   <label className="grid gap-2">
                     <span className="text-[13px] font-medium text-gray-700">Password</span>
@@ -464,4 +487,5 @@ export function ReauthDialog({
       </div>
     </div>
   );
+  return createPortal(<div data-den-portal="" className="contents">{backdrop}</div>, document.body);
 }

@@ -41,7 +41,9 @@ import {
   type CloudRuntimeState,
   type CloudRuntimeStore,
   type CloudRuntimeWorker,
+  type CurrentCloudImageVersion,
 } from "../../workers/worker-access.js"
+import type { ComputerSize } from "@openwork/types/den/computer-sizes"
 import { appLogger } from "../../observability/logger.js"
 import {
   cloudStartupFailureFromWorker,
@@ -108,7 +110,7 @@ type CloudInstanceUpdateResponse =
   | { ok: true; status: "update_requested" }
   | { ok: false; error: "already_current" | "flush_failed" | "busy" | "activity_unknown" }
 type CloudWorkerStore = CloudRuntimeStore & {
-  getCloudWorker: (input: { orgId: OrgId; userId: UserId }) => Promise<CloudWorker | null>
+  getCloudWorker: (input: { orgId: OrgId; userId: UserId; primary?: boolean }) => Promise<CloudWorker | null>
   insertCloudWorkerWithTokens: (input: {
     workerId: WorkerId
     orgId: OrgId
@@ -117,6 +119,7 @@ type CloudWorkerStore = CloudRuntimeStore & {
     hostToken: string
     clientToken: string
     activityToken: string
+    size?: ComputerSize | null
   }) => Promise<void>
   deleteCreateRaceLoser: (workerId: WorkerId) => Promise<void>
 }
@@ -124,6 +127,7 @@ type EnsureCloudWorker = (input: {
   orgId: OrgId
   createdByUserId: UserId
   name: string
+  size?: ComputerSize | null
   continueProvisioning: typeof continueCloudProvisioning
   store: CloudWorkerStore
 }) => Promise<CloudWorker>
@@ -156,9 +160,6 @@ const cloudInstanceResponseSchema = z.object({
 }).meta({ ref: "CloudInstanceResponse" })
 
 const cloudInstanceUpdateRequestSchema = z.object({
-  // Web shells published before deferrals only understand already_current and
-  // flush_failed and reject anything else as an invalid payload. New shells opt
-  // in here to receive busy / activity_unknown when the sandbox cannot be stopped.
   acceptsDeferral: z.boolean().optional(),
 })
 
@@ -245,12 +246,7 @@ function ensureKey(orgId: OrgId, userId: UserId) {
 
 const databaseCloudWorkerStore: CloudWorkerStore = {
   async getCloudWorker(input) {
-    // Cloud is per-user. Legacy shared rows already have created_by_user_id set
-    // to the first clicker; that member keeps the row while others get fresh
-    // instances. Follow-up: admin user deletion currently nulls
-    // created_by_user_id (src/user-deletion.ts), orphaning instances; cleanup is
-    // tracked separately.
-    const rows = await db
+    const rows = await (input.primary ? db.$primary : db)
       .select()
       .from(WorkerTable)
       .where(and(
@@ -275,6 +271,7 @@ const databaseCloudWorkerStore: CloudWorkerStore = {
         destination: "cloud",
         status: "provisioning",
         sandbox_backend: CLOUD_INSTANCE_BACKEND,
+        size: input.size ?? null,
       })
       await tx.insert(WorkerTokenTable).values([
         {
@@ -340,9 +337,6 @@ const databaseCloudWorkerStore: CloudWorkerStore = {
   },
 }
 
-// Deployment-level availability only: multi-org, or a single-org install with
-// OpenWork Web turned on, plus a configured runtime provider. Organization
-// entitlement is the separate Web access check on each execution route.
 function cloudAvailable(payload: NonNullable<OrgRouteVariables["organizationContext"]>, options: CloudRouteOptions) {
   return cloudHostingAvailable({
     orgMode: options.orgMode ?? env.orgMode,
@@ -403,14 +397,15 @@ function gatewaySecretMatches(requestSecret: string | undefined, configuredSecre
   return timingSafeStringEqual(candidate, expected)
 }
 
-async function getCloudWorker(orgId: OrgId, userId: UserId, store: CloudWorkerStore) {
-  return store.getCloudWorker({ orgId, userId })
+async function getCloudWorker(orgId: OrgId, userId: UserId, store: CloudWorkerStore, options: { primary?: boolean } = {}) {
+  return store.getCloudWorker({ orgId, userId, ...options })
 }
 
 async function createCloudWorker(input: {
   orgId: OrgId
   createdByUserId: UserId
   name: string
+  size?: ComputerSize | null
   continueProvisioning: typeof continueCloudProvisioning
   store: CloudWorkerStore
 }): Promise<CloudWorker> {
@@ -427,14 +422,11 @@ async function createCloudWorker(input: {
     hostToken,
     clientToken,
     activityToken,
+    size: input.size ?? null,
   })
 
-  const canonical = await getCloudWorker(input.orgId, input.createdByUserId, input.store)
+  const canonical = await getCloudWorker(input.orgId, input.createdByUserId, input.store, { primary: true })
   if (canonical && canonical.id !== workerId) {
-    // No unique index exists for (org_id, created_by_user_id, destination,
-    // sandbox_backend), and a partial unique is not viable across legacy rows.
-    // Converge create races by keeping the oldest canonical row and deleting the
-    // losing worker plus the tokens that were minted for it before provisioning.
     await input.store.deleteCreateRaceLoser(workerId)
     return canonical
   }
@@ -446,15 +438,17 @@ async function createCloudWorker(input: {
     hostToken,
     clientToken,
     activityToken,
+    size: input.size ?? null,
   })
 
-  return canonical ?? { id: workerId, name: input.name, status: "provisioning" }
+  return canonical ?? { id: workerId, name: input.name, status: "provisioning", size: input.size ?? null }
 }
 
 async function ensureCloudWorker(input: {
   orgId: OrgId
   createdByUserId: UserId
   name: string
+  size?: ComputerSize | null
   continueProvisioning: typeof continueCloudProvisioning
   store: CloudWorkerStore
 }) {
@@ -482,17 +476,29 @@ async function ensureCloudWorker(input: {
   return promise
 }
 
-/** Share the browser's member-scoped creation and race handling with MCP. */
-export function ensureMemberCloudWorker(input: { orgId: OrgId; createdByUserId: UserId }) {
+export function ensureMemberCloudWorker(input: {
+  orgId: OrgId
+  createdByUserId: UserId
+  size?: ComputerSize | null
+  continueProvisioning?: typeof continueCloudProvisioning
+}) {
   return ensureCloudWorker({
     ...input,
     name: CLOUD_INSTANCE_NAME,
-    continueProvisioning: continueCloudProvisioning,
+    continueProvisioning: input.continueProvisioning ?? continueCloudProvisioning,
     store: databaseCloudWorkerStore,
   })
 }
 
-type CurrentImageVersion = () => string | null
+export function findMemberCloudWorker(input: { orgId: OrgId; userId: UserId }) {
+  return getCloudWorker(input.orgId, input.userId, databaseCloudWorkerStore, { primary: true })
+}
+
+export function memberCloudComputersAvailable() {
+  return cloudHostingAvailable({ orgMode: env.orgMode, openworkWebEnabled: env.openworkWebEnabled }) && cloudRuntimeAvailable()
+}
+
+type CurrentImageVersion = CurrentCloudImageVersion
 
 function workerNeedsUserRequestedUpdate(worker: CloudWorker, imageVersion: string | null) {
   return Boolean(imageVersion && (worker.image_version ?? null) !== imageVersion)
@@ -519,7 +525,7 @@ function memberCloudInstanceResponse(
   sandbox: CloudSandboxRecord | null,
   currentImageVersion: CurrentImageVersion,
 ): CloudInstanceMemberResponse {
-  const latestVersion = currentImageVersion()
+  const latestVersion = currentImageVersion(worker.size)
   const instanceName = cloudInstanceName(worker, sandbox, latestVersion)
   const failure = instance.status === "ready"
     ? null
@@ -601,7 +607,7 @@ async function requestCloudInstanceUpdate(input: {
   }
   const worker = input.worker
 
-  if (!workerNeedsUserRequestedUpdate(worker, input.currentImageVersion())) {
+  if (!workerNeedsUserRequestedUpdate(worker, input.currentImageVersion(worker.size))) {
     return { ok: false, error: "already_current" }
   }
 
@@ -622,9 +628,6 @@ async function requestCloudInstanceUpdate(input: {
     return { ok: true, status: "update_requested" }
   }
 
-  // The browser only knows about its own tab. Ask the instance itself, and the
-  // Automation ledger, before stopping a sandbox that may be mid-task for
-  // another tab, device, remote session, or scheduled run.
   const interruptibility = await resolveCloudWorkerInterruptibility({
     workerId: worker.id,
     trigger: "update",
@@ -642,11 +645,6 @@ async function requestCloudInstanceUpdate(input: {
   if (interruptibility.verdict !== "interruptible") {
     const deferral = interruptibility.verdict === "busy" ? "busy" : "activity_unknown"
     if (input.acceptsDeferral) return { ok: false, error: deferral }
-    // A shell built before deferrals treats busy / activity_unknown as an invalid
-    // payload and shows a failure. Inside its contract, already_current is the one
-    // answer that leaves the update pending quietly: the pill keeps offering it, the
-    // shell tries again on the next version or when the person clicks Update now,
-    // and the stale sandbox still recycles on its next idle stop.
     logger.info("cloud update deferred for a client without deferral support", {
       worker_id: worker.id,
       deferral,
@@ -778,7 +776,7 @@ export function registerCloudRoutes<T extends { Variables: OrgRouteVariables }>(
   const stopCloudWorker = options.stopCloudWorker ?? ((workerId) => getCloudRuntime().stop(workerId))
   const hasActiveAutomationRun = options.hasActiveAutomationRun ?? defaultHasActiveCloudAutomationRun
   const now = options.now ?? Date.now
-  const currentImageVersion: CurrentImageVersion = () => currentCloudImageVersion({ provisionerMode: options.provisionerMode })
+  const currentImageVersion: CurrentImageVersion = (size) => currentCloudImageVersion({ provisionerMode: options.provisionerMode, size })
   const gatewayKey = options.gatewayKey !== undefined ? options.gatewayKey : env.gatewayKey
   const wakingWorkers = new Set<CloudWorker["id"]>()
 
@@ -806,6 +804,7 @@ export function registerCloudRoutes<T extends { Variables: OrgRouteVariables }>(
   app.get(
     "/v1/cloud/instance",
     describeRoute({
+      "x-mcp": false,
       tags: ["Cloud"],
       summary: "Get the active organization's Cloud instance",
       description: "Starts the active organization's OpenWork Cloud browser instance when needed and returns its browser URL once ready.",
@@ -824,10 +823,7 @@ export function registerCloudRoutes<T extends { Variables: OrgRouteVariables }>(
         return c.json({ error: "unauthorized" }, 401)
       }
 
-      // Published desktops reach this route only from inside the gateway
-      // runtime, after OpenWorkWebAccessGate (v0.18.42+) has already resolved
-      // Web access for the organization; see openwork-web-runtime-access.ts.
-      const webAccess = await getOpenWorkWebAccess(payload.organization.id)
+      const webAccess = await getOpenWorkWebAccess(payload.organization.id, { userId: user.id })
       if (!webAccess.hasAccess) {
         return c.json(openWorkWebAccessRequiredPayload(), 403)
       }
@@ -863,6 +859,7 @@ export function registerCloudRoutes<T extends { Variables: OrgRouteVariables }>(
   app.post(
     "/v1/cloud/instance/retry",
     describeRoute({
+      "x-mcp": false,
       tags: ["Cloud"],
       summary: "Retry the active organization's Cloud instance",
       description: "Bypasses the passive recovery cooldown and makes one explicit attempt to recover the caller's failed Cloud instance.",
@@ -881,7 +878,7 @@ export function registerCloudRoutes<T extends { Variables: OrgRouteVariables }>(
         return c.json({ error: "unauthorized" }, 401)
       }
 
-      const webAccess = await getOpenWorkWebAccess(payload.organization.id)
+      const webAccess = await getOpenWorkWebAccess(payload.organization.id, { userId: user.id })
       if (!webAccess.hasAccess) {
         return c.json(openWorkWebAccessRequiredPayload(), 403)
       }
@@ -918,6 +915,7 @@ export function registerCloudRoutes<T extends { Variables: OrgRouteVariables }>(
   app.post(
     "/v1/cloud/instance/update",
     describeRoute({
+      "x-mcp": false,
       tags: ["Cloud"],
       summary: "Request an update for the active organization's Cloud instance",
       description: "Flushes a running Cloud workspace checkpoint and stops the sandbox so the next resolve can recycle it onto the latest snapshot. A sandbox that is mid-task is left running; clients that send { acceptsDeferral: true } learn why (busy or activity_unknown), older clients receive already_current.",
@@ -936,7 +934,7 @@ export function registerCloudRoutes<T extends { Variables: OrgRouteVariables }>(
         return c.json({ error: "unauthorized" }, 401)
       }
 
-      const webAccess = await getOpenWorkWebAccess(payload.organization.id)
+      const webAccess = await getOpenWorkWebAccess(payload.organization.id, { userId: user.id })
       if (!webAccess.hasAccess) {
         return c.json(openWorkWebAccessRequiredPayload(), 403)
       }
@@ -969,6 +967,7 @@ export function registerCloudRoutes<T extends { Variables: OrgRouteVariables }>(
   app.get(
     "/v1/cloud/gateway/resolve",
     describeRoute({
+      "x-mcp": false,
       tags: ["Cloud"],
       summary: "Resolve the caller's Cloud instance for the browser gateway",
       description: "Starts or wakes the caller's own OpenWork Cloud browser instance when needed and returns the collaborator token only to the trusted gateway.",
@@ -998,7 +997,7 @@ export function registerCloudRoutes<T extends { Variables: OrgRouteVariables }>(
         return c.json({ error: "unauthorized" }, 401)
       }
 
-      const webAccess = await getOpenWorkWebAccess(payload.organization.id)
+      const webAccess = await getOpenWorkWebAccess(payload.organization.id, { userId: user.id })
       if (!webAccess.hasAccess) {
         return c.json(openWorkWebAccessRequiredPayload(), 403)
       }

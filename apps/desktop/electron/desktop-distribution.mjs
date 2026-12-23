@@ -48,17 +48,32 @@ export function resolveDesktopDistribution({
   return PUBLIC_DESKTOP_DISTRIBUTION;
 }
 
+/**
+ * Whether this install may send error reports to a service OpenWork operates.
+ * OpenWork Enterprise never does: it runs against an organization's own
+ * deployment, and what happens there stays there.
+ */
+export function desktopErrorReportingAllowed(distribution) {
+  return distribution.flavor !== "enterprise";
+}
+
 export function enterpriseActivationComplete(config) {
   if (!config || typeof config !== "object") return false;
   const activation = config.enterpriseActivation;
-  return Boolean(
-    activation
-    && typeof activation === "object"
-    && typeof activation.activatedAt === "string"
-    && activation.activatedAt.trim()
-    && typeof activation.denBaseUrl === "string"
-    && activation.denBaseUrl.trim(),
-  );
+  if (
+    !activation
+    || typeof activation !== "object"
+    || typeof activation.activatedAt !== "string"
+    || !activation.activatedAt.trim()
+    || typeof activation.denBaseUrl !== "string"
+  ) return false;
+
+  try {
+    const { protocol } = new URL(activation.denBaseUrl.trim());
+    return protocol === "http:" || protocol === "https:";
+  } catch {
+    return false;
+  }
 }
 
 export function desktopActivationRequired(distribution, config) {
@@ -79,6 +94,7 @@ const ENTERPRISE_PREACTIVATION_COMMANDS = new Set([
   "connectLinkVerify",
   "getDesktopBootstrapConfig",
   "setDesktopBootstrapConfig",
+  "resolveEnterpriseActivationTarget",
 ]);
 
 export function enterprisePreactivationCommandAllowed(command) {

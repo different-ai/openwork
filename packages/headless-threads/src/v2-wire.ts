@@ -1,10 +1,3 @@
-/**
- * The OpenCode v2 wire boundary, plus the server routes that pick an engine
- * and a model.
- *
- * v2 payloads are mapped into the v1 wire shapes `wire.ts` already parses, so
- * snapshots, transcripts, and waits behave the same on either engine.
- */
 import { z } from "zod";
 
 import type { HeadlessThreadModel } from "./types.js";
@@ -34,7 +27,6 @@ export function toHeadlessModel(model: z.infer<typeof defaultModelSchema>["model
   };
 }
 
-/** v2 routes wrap every payload in `{ data }`. */
 function data<T extends z.ZodType>(schema: T) {
   return z.object({ data: schema }).passthrough();
 }
@@ -75,18 +67,51 @@ const v2ContentSchema = z
     name: z.string().optional(),
     tool: z.string().optional(),
     callID: z.string().optional(),
-    state: z.object({ status: z.string().optional() }).passthrough().optional(),
+    time: z.object({ created: z.number().optional(), ran: z.number().optional(), completed: z.number().optional() }).passthrough().optional(),
+    state: z.object({
+      status: z.string().optional(),
+      input: z.unknown().optional(),
+      content: z.unknown().optional(),
+      result: z.unknown().optional(),
+      error: z.unknown().optional(),
+      title: z.string().optional(),
+    }).passthrough().optional(),
   })
   .passthrough();
+
+const v2FileNameSchema = z.string().min(1).max(255).refine((name) => (
+  name.trim() !== "" && name !== "." && name !== ".." &&
+  !/[/\\<>:"|?*\p{Cc}\p{Cs}\p{Zl}\p{Zp}\p{Bidi_Control}]/u.test(name)
+));
+
+function isV2FilePath(path: string) {
+  const segments = path.split("/");
+  return path.length <= 512 && segments.length > 1 && segments.length <= 16
+    && segments.every((segment) => v2FileNameSchema.safeParse(segment).success);
+}
+
+const v2FileInfoSchema = z.object({ name: z.string(), mime: z.unknown() })
+  .transform(({ name, mime }): { name: string; mime: unknown; path?: string } => (
+    isV2FilePath(name) ? { name: name.slice(name.lastIndexOf("/") + 1), path: name, mime } : { name, mime }
+  ))
+  .pipe(z.object({
+    name: v2FileNameSchema,
+    path: z.string().optional(),
+    mime: z.string().max(255)
+      .regex(/^[a-z0-9][a-z0-9!#$&^_.+-]{0,126}\/[a-z0-9][a-z0-9!#$&^_.+-]{0,126}$/i)
+      .toLowerCase(),
+  }));
 
 const v2MessageSchema = z
   .object({
     id: z.string(),
     type: z.string().optional(),
     role: z.string().optional(),
-    time: z.object({ created: z.number().optional() }).passthrough().optional(),
+    time: z.object({ created: z.number().optional(), completed: z.number().optional() }).passthrough().optional(),
     text: z.string().optional(),
     content: z.array(v2ContentSchema).optional(),
+    files: z.array(v2FileInfoSchema).max(20).optional().catch(undefined),
+    metadata: z.object({ openworkStoredFiles: z.array(v2FileInfoSchema.nullable()).max(20).optional() }).optional().catch(undefined),
     error: z.unknown().optional(),
     cost: z.number().nonnegative().optional(),
     tokens: tokensSchema.optional(),
@@ -104,7 +129,11 @@ export const v2MessagePageSchema = z
 /** `GET /api/session/active`: only running sessions are listed. */
 export const v2ActiveSchema = data(z.record(z.string(), z.object({ type: z.string() }).passthrough()));
 
-export const v2InterruptSchema = data(z.object({ interrupted: z.boolean() }).passthrough());
+const interruptResult = z.object({ interrupted: z.boolean() });
+export const v2InterruptSchema = z.union([
+  data(interruptResult),
+  interruptResult.transform((result) => ({ data: result })),
+]);
 
 type V2Session = z.infer<typeof v2SessionSchema>["data"];
 type V2Message = z.infer<typeof v2MessageSchema>;
@@ -136,23 +165,67 @@ function roleOf(message: V2Message): string {
 function fromV2Content(messageId: string, content: V2Content, index: number): MessageWire["parts"] {
   const id = content.id ?? `${messageId}:${index}`;
   if ((content.type === "text" || content.type === "reasoning") && content.text !== undefined) {
-    return [{ id, type: content.type, text: content.text }];
+    const start = content.time?.created;
+    const end = content.time?.completed;
+    return [{
+      id,
+      type: content.type,
+      text: content.text,
+      ...(start === undefined ? {} : { time: { start, ...(end === undefined ? {} : { end }) } }),
+    }];
   }
   if (content.type === "tool") {
     const tool = content.name ?? content.tool;
     if (tool === undefined) return [];
+    const state = content.state;
+    const output = state ? v2ToolOutput(state.content, state.result) : undefined;
+    const error = state?.status === "error" ? v2ErrorText(state.error ?? state.result) : undefined;
+    const start = content.time?.ran ?? content.time?.created;
+    const end = content.time?.completed;
     return [{
       id,
       type: "tool",
       tool,
       callID: content.callID ?? id,
-      ...(content.state?.status === undefined ? {} : { state: { status: content.state.status } }),
+      ...(state?.status === undefined ? {} : {
+        state: {
+          status: state.status,
+          ...(state.input === undefined ? {} : { input: state.input }),
+          ...(state.status === "completed" && output !== undefined ? { output } : {}),
+          ...(error === undefined ? {} : { error }),
+          ...(state.title === undefined ? {} : { title: state.title }),
+          ...(start === undefined ? {} : { time: { start, ...(end === undefined ? {} : { end }) } }),
+        },
+      }),
     }];
   }
   return [];
 }
 
-/** v2 errors are `{ type, message }`; give them the `name` v1 errors carry. */
+function v2ToolOutput(content: unknown, result: unknown): string | undefined {
+  if (Array.isArray(content)) {
+    const text = content.flatMap((item) => {
+      const parsed = z.object({ type: z.literal("text"), text: z.string() }).passthrough().safeParse(item);
+      return parsed.success ? [parsed.data.text] : [];
+    });
+    if (text.length > 0) return text.join("\n");
+  }
+  if (typeof result === "string") return result;
+  if (result === undefined) return undefined;
+  try {
+    return JSON.stringify(result);
+  } catch {
+    return undefined;
+  }
+}
+
+function v2ErrorText(error: unknown): string | undefined {
+  if (typeof error === "string") return error;
+  const parsed = z.object({ message: z.string().optional(), type: z.string().optional() }).passthrough().safeParse(error);
+  if (!parsed.success) return undefined;
+  return parsed.data.message ?? parsed.data.type;
+}
+
 function fromV2Error(error: unknown): unknown {
   const parsed = z.object({ type: z.string().optional(), name: z.string().optional() }).passthrough().safeParse(error);
   if (!parsed.success) return error;
@@ -182,12 +255,21 @@ export function fromV2Messages(messages: V2Message[]): MessageWire[] {
         id: message.id,
         role,
         ...(role === "assistant" && parentId !== null ? { parentID: parentId } : {}),
-        ...(message.time?.created === undefined ? {} : { time: { created: message.time.created } }),
+        ...(message.time?.created === undefined ? {} : {
+          time: {
+            created: message.time.created,
+            ...(message.time.completed === undefined ? {} : { completed: message.time.completed }),
+          },
+        }),
         ...(role === "assistant" && message.error !== undefined && message.error !== null ? { error: fromV2Error(message.error) } : {}),
         ...(message.tokens === undefined ? {} : { tokens: message.tokens }),
         ...(message.cost === undefined ? {} : { cost: message.cost }),
       },
       parts,
+      ...(role === "user" && message.files?.length ? { files: message.files.map((file, index) => {
+        const original = message.metadata?.openworkStoredFiles?.[index];
+        return original && (original.path ?? original.name) === (file.path ?? file.name) ? original : file;
+      }) } : {}),
     }];
   });
 }

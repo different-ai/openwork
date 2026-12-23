@@ -1,0 +1,1 @@
+ALTER TABLE `personal_agent_org_policy` ADD `max_agents_per_member` int unsigned;

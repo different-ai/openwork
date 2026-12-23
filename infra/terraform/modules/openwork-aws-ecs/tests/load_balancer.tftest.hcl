@@ -38,8 +38,15 @@ mock_provider "aws" {
 
 mock_provider "random" {}
 
+override_resource {
+  target = aws_lambda_invocation.migrate
+  values = { result = "{\"exitCode\":0,\"image\":\"ghcr.io/different-ai/openwork-den-api@sha256:0942e02a8e2033151e982f51b24926fe5090807b7f7480d77f2c4fc5b806737e\"}" }
+}
+
 variables {
-  openwork_version    = "0.0.0-test"
+  openwork_version    = "0.18.58"
+  write_only_secrets  = false # exercise preserved legacy state path
+  database_ca_bundle  = "-----BEGIN CERTIFICATE-----test"
   vpc_id              = "vpc-123"
   alb_subnet_ids      = ["subnet-a", "subnet-b"]
   service_subnet_ids  = ["subnet-a", "subnet-b"]
@@ -70,6 +77,10 @@ run "creates_load_balancer_by_default" {
     error_message = "The module should create both listeners and route den-web through the HTTPS default action."
   }
   assert {
+    condition     = aws_lb_target_group.api.health_check[0].path == "/ready" && aws_lb_target_group.api.health_check[0].matcher == "200"
+    error_message = "The API target group must require a successful readiness check."
+  }
+  assert {
     condition     = aws_lb_listener_rule.api_host.listener_arn == aws_lb_listener.https[0].arn
     error_message = "The den-api rule must attach to the created HTTPS listener."
   }
@@ -81,6 +92,53 @@ run "creates_load_balancer_by_default" {
     condition     = aws_ecs_service.api.wait_for_steady_state == false && aws_ecs_service.web.wait_for_steady_state == false
     error_message = "wait_for_steady_state should default to false."
   }
+}
+
+run "den_api_shutdown_budget" {
+  command = plan
+
+  assert {
+    condition     = one(jsondecode(aws_ecs_task_definition.api_v1.container_definitions)).stopTimeout == 120
+    error_message = "The API container must have 120 seconds to stop."
+  }
+  assert {
+    condition = [
+      for entry in one(jsondecode(aws_ecs_task_definition.api_v1.container_definitions)).environment :
+      entry.value if entry.name == "DEN_SHUTDOWN_DRAIN_MS"
+    ] == ["105000"]
+    error_message = "The API must set exactly one drain budget of 105 seconds."
+  }
+  assert {
+    condition = length([
+      for entry in one(jsondecode(aws_ecs_task_definition.web_v1.container_definitions)).environment :
+      entry if entry.name == "DEN_SHUTDOWN_DRAIN_MS"
+    ]) == 0
+    error_message = "The web container must not set the API drain budget."
+  }
+  assert {
+    condition     = tostring(aws_lb_target_group.api.deregistration_delay) == "30"
+    error_message = "The API target group's deregistration delay must remain 30 seconds."
+  }
+}
+
+run "rejects_shutdown_budget_in_extra_environment" {
+  command = plan
+
+  variables {
+    extra_environment = { DEN_SHUTDOWN_DRAIN_MS = "99000" }
+  }
+
+  expect_failures = [var.extra_environment]
+}
+
+run "rejects_shutdown_budget_in_extra_secrets" {
+  command = plan
+
+  variables {
+    extra_secrets = { DEN_SHUTDOWN_DRAIN_MS = "arn:aws:ssm:us-east-1:123456789012:parameter/den-shutdown-drain-ms" }
+  }
+
+  expect_failures = [var.extra_secrets]
 }
 
 run "custom_security_group_on_created_alb" {

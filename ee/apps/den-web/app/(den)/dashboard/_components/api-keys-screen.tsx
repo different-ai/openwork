@@ -1,12 +1,15 @@
 "use client";
 
+import { dashboardLocation, replaceDashboardLocation } from "../../_lib/dashboard-host";
 import { type FormEvent, useEffect, useMemo, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import { Copy, KeyRound, Trash2 } from "lucide-react";
 import { DashboardPageTemplate } from "../../_components/ui/dashboard-page-template";
 import { DenButton } from "../../_components/ui/button";
 import { DenNotice } from "../../_components/ui/notice";
 import { DenCard } from "../../_components/ui/card";
 import { DenInput } from "../../_components/ui/input";
+import { DenBadge } from "../../_components/ui/badge";
 import { getRequestError, isReauthRequiredError, requestJson } from "../../_lib/den-flow";
 import {
     getOrgAccessFlags,
@@ -15,6 +18,14 @@ import {
     permissionLockReason,
 } from "../../_lib/den-org";
 import { useOrgDashboard } from "../_providers/org-dashboard-provider";
+import { useConfigAreas } from "./config-blobs/config-blobs-data";
+import {
+    ConfigTokenFields,
+    configTokenRequestFields,
+    describeConfigToken,
+    EMPTY_CONFIG_TOKEN_DRAFT,
+    type ConfigTokenDraft,
+} from "./api-keys-config-token-fields";
 
 function formatDateTime(value: string | null) {
     if (!value) {
@@ -59,12 +70,16 @@ export function ApiKeysScreen() {
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const [name, setName] = useState("");
+    const [configDraft, setConfigDraft] = useState<ConfigTokenDraft>(EMPTY_CONFIG_TOKEN_DRAFT);
     const [creating, setCreating] = useState(false);
     const [deletingId, setDeletingId] = useState<string | null>(null);
     const [showCreateForm, setShowCreateForm] = useState(false);
     const [createdKey, setCreatedKey] = useState<string | null>(null);
     const [createdKeyName, setCreatedKeyName] = useState<string | null>(null);
     const [copied, setCopied] = useState(false);
+    const searchParams = useSearchParams();
+    const configAreasQuery = useConfigAreas(orgId, Boolean(orgContext));
+    const configAreas = configAreasQuery.data ? configAreasQuery.data.areas : null;
 
     const access = useMemo(
         () =>
@@ -156,6 +171,12 @@ export function ApiKeysScreen() {
             return;
         }
 
+        const typeFields = configTokenRequestFields(configDraft);
+        if (!typeFields.ok) {
+            setError(typeFields.reason);
+            return;
+        }
+
         setError(null);
         setCreatedKey(null);
         setCreatedKeyName(null);
@@ -168,7 +189,7 @@ export function ApiKeysScreen() {
                         `/v1/api-keys`,
                         {
                             method: "POST",
-                            body: JSON.stringify({ name }),
+                            body: JSON.stringify({ name, ...typeFields.fields }),
                         },
                         12000,
                     );
@@ -191,6 +212,7 @@ export function ApiKeysScreen() {
                     setCreatedKey(nextKey);
                     setCreatedKeyName(name);
                     setName("");
+                    setConfigDraft(EMPTY_CONFIG_TOKEN_DRAFT);
                     setShowCreateForm(false);
                     await loadApiKeys();
                 } finally {
@@ -217,11 +239,13 @@ export function ApiKeysScreen() {
         setCreatedKey(null);
         setCreatedKeyName(null);
         setName("");
+        setConfigDraft(EMPTY_CONFIG_TOKEN_DRAFT);
         setShowCreateForm(true);
     }
 
     function closeCreateForm() {
         setName("");
+        setConfigDraft(EMPTY_CONFIG_TOKEN_DRAFT);
         setShowCreateForm(false);
     }
 
@@ -288,6 +312,22 @@ export function ApiKeysScreen() {
         }
     }
 
+    const newRequested = searchParams.get("new") === "1";
+    useEffect(() => {
+        if (!orgContext || !newRequested) return;
+        if (access.canManageApiKeys) {
+            setError(null);
+            setCreatedKey(null);
+            setCreatedKeyName(null);
+            setName("");
+            setConfigDraft(EMPTY_CONFIG_TOKEN_DRAFT);
+            setShowCreateForm(true);
+        }
+        const url = new URL(dashboardLocation().href);
+        url.searchParams.delete("new");
+        replaceDashboardLocation(url);
+    }, [orgContext, newRequested, access.canManageApiKeys]);
+
     if (!orgContext) {
         return (
             <DashboardPageTemplate
@@ -326,7 +366,7 @@ export function ApiKeysScreen() {
 
                     <DenCard className="mb-6">
                         {createdKey && access.canManageApiKeys ? (
-                            <div className="rounded-[24px] bg-[#0f172a] p-6 text-white">
+                            <div className="rounded-[24px] bg-[#0f172a] p-6 text-[#ffffff]">
                                 <div className="flex flex-wrap items-start justify-between gap-4">
                                     <div>
                                         <p className="text-[16px] font-semibold tracking-[-0.03em]">
@@ -341,7 +381,7 @@ export function ApiKeysScreen() {
                                 </div>
 
                                 <div className="mt-5 rounded-[20px] border border-white/10 bg-white/5 p-4">
-                                    <code className="block break-all text-[13px] leading-6 text-emerald-200">
+                                    <code className="block break-all text-[13px] leading-6 text-[#a7f3d0]">
                                         {createdKey}
                                     </code>
                                 </div>
@@ -388,6 +428,13 @@ export function ApiKeysScreen() {
                                     />
                                 </label>
 
+                                <ConfigTokenFields
+                                    draft={configDraft}
+                                    onChange={setConfigDraft}
+                                    areas={configAreas}
+                                    disabled={creating}
+                                />
+
                                 <div className="mt-5 flex flex-wrap justify-end gap-3">
                                     <DenButton
                                         type="button"
@@ -397,7 +444,9 @@ export function ApiKeysScreen() {
                                         Cancel
                                     </DenButton>
                                     <DenButton type="submit" loading={creating}>
-                                        Create API key
+                                        {configDraft.type === "config"
+                                            ? "Create config token"
+                                            : "Create API key"}
                                     </DenButton>
                                 </div>
                             </form>
@@ -438,15 +487,25 @@ export function ApiKeysScreen() {
                                     className="grid grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)_180px_120px] items-center gap-4 border-b border-gray-100 px-6 py-4 transition hover:bg-gray-50/70 last:border-b-0"
                                 >
                                     <div className="min-w-0">
-                                        <p className="truncate text-[14px] font-medium text-gray-900">
-                                            {apiKey.name ??
-                                                apiKey.start ??
-                                                "Untitled key"}
-                                        </p>
+                                        <div className="flex min-w-0 items-center gap-2">
+                                            <p className="truncate text-[14px] font-medium text-gray-900">
+                                                {apiKey.name ??
+                                                    apiKey.start ??
+                                                    "Untitled key"}
+                                            </p>
+                                            {apiKey.type === "config" ? (
+                                                <DenBadge size="sm">Config token</DenBadge>
+                                            ) : null}
+                                        </div>
                                         <p className="mt-1 truncate text-[12px] text-gray-400">
                                             {formatKeyPreview(apiKey)}{" "}
                                             {formatDateTime(apiKey.createdAt)}
                                         </p>
+                                        {apiKey.type === "config" ? (
+                                            <p className="mt-1 truncate text-[12px] text-gray-500" data-testid="config-token-scopes-summary">
+                                                {describeConfigToken(apiKey, configAreas)}
+                                            </p>
+                                        ) : null}
                                     </div>
 
                                     <div className="min-w-0">

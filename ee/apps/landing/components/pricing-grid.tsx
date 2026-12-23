@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import {
   ArrowUpRight,
   Clock,
@@ -33,6 +34,7 @@ type PricingCard = {
   footer?: string;
   isCustomPricing?: boolean;
   badge?: string;
+  secondaryCta?: { label: string; href: string; external?: boolean };
 };
 
 const CLOUD_SIGNUP_URL = "https://app.openworklabs.com?mode=sign-up";
@@ -40,7 +42,6 @@ const CLOUD_SIGNUP_URL = "https://app.openworklabs.com?mode=sign-up";
 function PricingCardView({ card }: { card: PricingCard }) {
   return (
     <div className="flex h-full flex-col relative group">
-      {/* ── Header card ── */}
       <div className="relative p-5 rounded-[20px] overflow-hidden mb-6 flex-shrink-0 bg-[#F4F4F4] text-gray-900 group-hover:bg-gray-950 group-hover:text-white transition-colors duration-300">
         <div className="relative z-10 flex flex-col h-full min-h-[160px] justify-between">
           <div>
@@ -75,10 +76,18 @@ function PricingCardView({ card }: { card: PricingCard }) {
             {card.ctaLabel}
             <ArrowUpRight size={14} />
           </a>
+          {card.secondaryCta ? (
+            <a
+              href={card.secondaryCta.href}
+              {...(card.secondaryCta.external ? { rel: "noreferrer", target: "_blank" as const } : {})}
+              className="mt-3 text-center text-[12px] font-medium underline underline-offset-2 text-gray-600 group-hover:text-white/80 transition-colors duration-300"
+            >
+              {card.secondaryCta.label}
+            </a>
+          ) : null}
         </div>
       </div>
 
-      {/* ── Features list ── */}
       <div className="flex-1 pr-4">
         <div className="flex flex-col">
           {card.features.map((feature, idx) => {
@@ -96,7 +105,6 @@ function PricingCardView({ card }: { card: PricingCard }) {
         </div>
       </div>
 
-      {/* ── Footer ── */}
       {card.footer ? (
         <div className="mt-auto pt-8">
           <div className="text-[14px] font-medium text-gray-800">{card.footer}</div>
@@ -112,7 +120,7 @@ export function PricingGrid(props: PricingGridProps) {
       id: "free",
       title: "Free",
       price: "$0",
-      priceSub: "first 5 Cloud seats",
+      priceSub: "up to 5 users",
       ctaLabel: "Get Started for free",
       href: CLOUD_SIGNUP_URL,
       external: true,
@@ -123,13 +131,13 @@ export function PricingGrid(props: PricingGridProps) {
         { text: "macOS, Windows, and Linux downloads", icon: Download },
         { text: "Community support", icon: Plug },
       ],
-      footer: "First 5 Cloud seats free, any team size",
+      footer: "Limited to 5 users. Upgrade to Team for more.",
     },
     {
       id: "team",
       title: "Team",
       price: "$10",
-      priceSub: "per seat / month",
+      priceSub: "per user / month",
       ctaLabel: "Start team plan",
       href: "https://app.openworklabs.com/dashboard/billing",
       external: true,
@@ -148,12 +156,12 @@ export function PricingGrid(props: PricingGridProps) {
     {
       id: "enterprise",
       title: "Enterprise",
-      price: "Custom pricing",
-      priceSub: "",
-      isCustomPricing: true,
-      ctaLabel: "Talk to us",
-      href: props.callUrl,
-      external: /^https?:\/\//.test(props.callUrl),
+      price: "$25",
+      priceSub: "per user / month",
+      ctaLabel: "Start Enterprise plan",
+      href: "https://app.openworklabs.com/dashboard/billing?plan=enterprise",
+      external: true,
+      secondaryCta: { label: "Annual contract or invoicing? Talk to us", href: props.callUrl, external: /^https?:\/\//.test(props.callUrl) },
       features: [
         { text: "Everything in Team, including SSO", icon: Users },
         { text: "SCIM provisioning", icon: Shield },
@@ -164,7 +172,7 @@ export function PricingGrid(props: PricingGridProps) {
         { text: "Bring your own inference — self-hosted or private models", icon: Server },
         { text: "Standard SLA support included", icon: Plug },
       ],
-      footer: "Annual contract with a 60-day opt-out. Same terms cloud or self-hosted.",
+      footer: "Billed monthly by card. Cancel anytime. Annual contracts available.",
     },
   ];
 
@@ -242,6 +250,17 @@ export function PricingGrid(props: PricingGridProps) {
         <a href="/terms/subscription" className="underline">
           subscription terms
         </a>
+        .
+      </p>
+      <p className="text-center text-[12px] font-medium text-gray-500">
+        Planning a budget? See how to{" "}
+        <Link href="/guides/control-ai-costs" className="underline">
+          keep AI costs under control
+        </Link>{" "}
+        and{" "}
+        <Link href="/guides/reduce-llm-costs" className="underline">
+          reduce LLM costs
+        </Link>
         .
       </p>
     </section>

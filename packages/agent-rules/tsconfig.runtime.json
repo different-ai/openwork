@@ -1,0 +1,11 @@
+{
+  "extends": "./tsconfig.build.json",
+  "compilerOptions": {
+    "customConditions": [],
+    "rootDir": "src",
+    "outDir": "dist/runtime",
+    "declaration": false,
+    "emitDeclarationOnly": false,
+    "rewriteRelativeImportExtensions": true
+  }
+}

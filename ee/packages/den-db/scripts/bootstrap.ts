@@ -2,13 +2,13 @@ import "../src/load-env.ts"
 import { readFileSync } from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
-import { drizzle } from "drizzle-orm/mysql2"
-import { migrate } from "drizzle-orm/mysql2/migrator"
 import { readMigrationFiles } from "drizzle-orm/migrator"
-import mysql from "mysql2/promise"
-import { parseMySqlConnectionConfig } from "../src/mysql-config.ts"
-import { ensureSchemaRepairs } from "../src/schema-repairs.ts"
-import { createExecutor, type Executor } from "./db-executor.ts"
+import { mysqlConnectionConfigFromEnv } from "../src/mysql-config.ts"
+import { ensureSchemaRepairs, preflightSupplementaryTextRepair } from "../src/schema-repairs.ts"
+import { supplementaryTextRepairOptionsFromEnv } from "./supplementary-text-options.ts"
+import { ensureFreshDatabaseUsesUtf8mb4 } from "./fresh-database-charset.ts"
+import { withMigrationLock } from "../src/resumable-migrate.ts"
+import { createMysqlExecutor, type Executor } from "./db-executor.ts"
 import { migrateWith0097Compatibility } from "./migration-0097-compat.ts"
 import { reconcilePermissionsFromEnv } from "./permission-reconciliation.ts"
 import { rejectMatrix } from "./migration-0097-schema.ts"
@@ -21,37 +21,6 @@ const scriptPath = fileURLToPath(import.meta.url)
 const distDir = path.resolve(path.dirname(scriptPath), "..")
 const migrationsFolder = path.join(distDir, "drizzle")
 const currentSchemaPath = path.join(distDir, "current-schema.sql")
-
-function mysqlConnectionConfigFromEnv(): ReturnType<typeof parseMySqlConnectionConfig> {
-  const databaseUrl = process.env.DATABASE_URL?.trim()
-  if (databaseUrl) {
-    return parseMySqlConnectionConfig(databaseUrl)
-  }
-
-  const host = process.env.DATABASE_HOST?.trim()
-  const user = process.env.DATABASE_USERNAME?.trim()
-  const password = process.env.DATABASE_PASSWORD ?? ""
-  const database = process.env.DATABASE_NAME?.trim()
-  const portValue = process.env.DATABASE_PORT?.trim()
-  const port = portValue ? Number(portValue) : 3306
-
-  if (!host || !user || !database) {
-    throw new Error("Provide DATABASE_URL, or DATABASE_HOST/DATABASE_USERNAME/DATABASE_PASSWORD/DATABASE_NAME.")
-  }
-
-  if (!Number.isInteger(port) || port <= 0) {
-    throw new Error("DATABASE_PORT must be a positive integer")
-  }
-
-  return {
-    host,
-    port,
-    user,
-    password,
-    database,
-    ssl: { rejectUnauthorized: true },
-  }
-}
 
 function splitSqlStatements(sql: string) {
   return sql
@@ -118,23 +87,6 @@ async function baselineCommittedMigrations(executor: Executor) {
   }
 }
 
-async function runCommittedMigrations() {
-  const connection = await mysql.createConnection(mysqlConnectionConfigFromEnv())
-  try {
-    const db = drizzle(connection)
-    await migrateWith0097Compatibility({
-      async query(statement, args = []) {
-        const [rows] = await connection.query<mysql.RowDataPacket[]>(statement, args)
-        return Array.isArray(rows) ? rows : []
-      },
-    }, migrationsFolder, async (migrationsFolder) => {
-      await migrate(db, { migrationsFolder })
-    }, console.log, { writersStoppedFor0097: process.env.DEN_DB_0097_WRITERS_STOPPED === "1" })
-  } finally {
-    await connection.end()
-  }
-}
-
 export async function initializeDenDb(executor: Executor) {
   const tables = await listTables(executor)
   const applicationTables = tables.filter((table) => table !== MIGRATIONS_TABLE)
@@ -142,6 +94,7 @@ export async function initializeDenDb(executor: Executor) {
     if (tables.includes(MIGRATIONS_TABLE) && (await executor.query(`SELECT 1 FROM \`${MIGRATIONS_TABLE}\` LIMIT 1`)).length) {
       rejectMatrix("migration receipts exist but application tables are missing")
     }
+    await ensureFreshDatabaseUsesUtf8mb4(executor)
     console.log("[den-db] empty database detected; applying current schema snapshot")
     await applyCurrentSchema(executor)
     await baselineCommittedMigrations(executor)
@@ -150,28 +103,28 @@ export async function initializeDenDb(executor: Executor) {
   }
 }
 
+/** Trusted historical migration files 0007, 0010, and 0011 contain multiple statements without breakpoints. */
+export const bootstrapMigrationSqlOptions = { multipleStatements: true }
+
 export async function bootstrapDenDb() {
-  const executor = await createExecutor()
+  const executor = await createMysqlExecutor({ ...mysqlConnectionConfigFromEnv(process.env), ...bootstrapMigrationSqlOptions })
+  const log = console.log
   try {
-    await initializeDenDb(executor)
+    await withMigrationLock(executor, { advisoryLock: true, log }, async () => {
+      const supplementaryTextOptions = supplementaryTextRepairOptionsFromEnv()
+      await initializeDenDb(executor)
+      await preflightSupplementaryTextRepair(executor, supplementaryTextOptions, "preflight-and-import-legacy")
+      log("[den-db] running committed migrations")
+      await migrateWith0097Compatibility(executor, migrationsFolder, {
+        writersStoppedFor0097: process.env.DEN_DB_0097_WRITERS_STOPPED === "1",
+      })
+      log("[den-db] ensuring schema repairs")
+      await ensureSchemaRepairs(executor, supplementaryTextOptions)
+    })
   } finally {
     await executor.close()
   }
 
-  console.log("[den-db] running committed migrations")
-  await runCommittedMigrations()
-
-  console.log("[den-db] ensuring schema repairs")
-  const repairExecutor = await createExecutor()
-  try {
-    await ensureSchemaRepairs(repairExecutor)
-  } finally {
-    await repairExecutor.close()
-  }
-
-  // Not schema: a failure here must not stop den-api from starting. den-api
-  // also reconciles an organization's default sets when it first resolves
-  // permissions for it, so the next deploy or request catches up.
   console.log("[den-db] reconciling default permission sets")
   try {
     await reconcilePermissionsFromEnv()

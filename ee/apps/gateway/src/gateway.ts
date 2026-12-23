@@ -1,69 +1,56 @@
-// Org provider gateway: model-granted POST invocations and local GET models.
-// (plan §5.2). Forwards the desktop's native provider request to the org's
-// configured upstream with the org/member credential, logging one row per
-// request. Never translates protocols and never returns raw credentials.
-import { and, eq } from "@openwork-ee/den-db/drizzle"
+import { GATEWAY_EARLY_BUDGET_HEADER, PROVIDER_BUDGET_ERROR_CODE, PROVIDER_BUDGET_ERROR_MESSAGE, vertexScopeSetting } from "@openwork/types/den/inference"
+import { applyFederatedAttribution } from "./credentials/federated-attribution.js"
+import { requestOutcome } from "./request-outcome.js"
+import { isDeepStrictEqual } from "node:util"
+import { normalizeBedrockGuardrailResponse } from "@openwork-ee/gateway-protocols"
+import { applyBedrockGuardrail, hasBedrockGuardrail, hasClientBedrockGuardrail } from "@openwork-ee/gateway-upstreams"
+import { bedrockGuardrailsEnabled, vertexAiScopeEnabled } from "./features.js"
+import { and, eq, sql } from "@openwork-ee/den-db/drizzle"
 import { GatewayProviderModelTable, GatewayProviderTable } from "@openwork-ee/den-db"
 import { isDenTypeId } from "@openwork-ee/utils/typeid"
-import { bedrockMantleHost, bedrockRuntimeHost, inferenceEgressAllowedOrigins, isAwsRegion, validateInferenceUrl } from "@openwork-ee/utils/inference-egress"
-import { BEDROCK_MANTLE_DEFAULT_API_PATH } from "@openwork-ee/utils/bedrock-mantle-catalog"
-import { parseGatewayModelAlias } from "@openwork-ee/utils/gateway-routing"
-import { isLiteLlmProviderId, liteLlmSpendTrackingEnabled } from "@openwork-ee/utils/litellm-catalog"
-import { fixedModelPricing, readModelPrice, type PricingCatalog } from "./pricing.js"
-import { GATEWAY_REQUEST_MODEL_HEADER, GATEWAY_GRANT_HEADER, type GatewayRequestOutcome, type GatewayRequestProtocol } from "@openwork/types/den/gateway"
+import { validateInferenceUrl, createGcpServiceAccountTokenMinter, createAwsSsoRoleCredentialMinter, isAllowedRequestHeader, parseBedrockModelPath, parseGoogleModelPath, stripApiVersionPrefix, isAwsFamily, materializeAuth, resolveUpstream, type ResolvedUpstream } from "@openwork-ee/gateway-upstreams"
+import { BEDROCK_MANTLE_DEFAULT_API_PATH, classifyLiteLlmAuthError, parseGatewayModelAlias, isLiteLlmProviderId, liteLlmEntraScope, liteLlmKeySource, liteLlmOidcSettings, liteLlmSpendTrackingEnabled, isTrueFoundryProviderId, trueFoundryTracksUsageCosts, trueFoundryBudgetAuthority, type LiteLlmAuthErrorReason, type LiteLlmKeySource } from "@openwork-ee/gateway-catalog"
+import { isGatewayCustomProviderId } from "@openwork/types/den/gateway-custom-providers"
+import { fixedModelPricing, readModelPrice, trueFoundryRequestPricing, type PricingCatalog } from "./pricing.js"
+import { GATEWAY_REQUEST_MODEL_HEADER, GATEWAY_GRANT_HEADER, gatewayModelProfileError, gatewayModelProfileSchema, type GatewayRequestOutcome, type GatewayRequestProtocol } from "@openwork/types/den/gateway"
+import { HEADLESS_SESSION_HEADER, parseHeadlessSessionHeader } from "@openwork/types/den/workbot-usage"
 import type { Context, Hono } from "hono"
 import { sanitizeIncomingHeaders } from "./inference-reporting.js"
+import { authorizeModelProgram, MODEL_PROGRAM_PROOF } from "./model-program.js"
 import type { InferenceReporter } from "./inference-reporting.js"
+import type { GatewayContext } from "./middleware/gateway-auth.js"
 import type { InferenceAuthVariables } from "./middleware/inference-auth.js"
 import type { OrganizationVariables } from "./middleware/org-context.js"
-import { bedrockMantleService, bedrockService, signAwsRequest } from "./credentials/aws-sigv4.js"
-import { createGcpServiceAccountTokenMinter } from "./credentials/gcp-service-account.js"
-import type { MintGcpAccessToken } from "./credentials/gcp-service-account.js"
-import { createAwsSsoRoleCredentialMinter } from "./credentials/aws-sso-role-credentials.js"
-import type { MintAwsRoleCredentials } from "./credentials/aws-sso-role-credentials.js"
+import type { MintGcpAccessToken, MintAwsRoleCredentials, ProtocolFamily } from "@openwork-ee/gateway-upstreams"
 import { createDbOauthRefreshStore, createOauthRefresher } from "./credentials/oauth-refresh.js"
 import type { RefreshMemberToken } from "./credentials/oauth-refresh.js"
-import {
-  buildAuthHeader,
-  classifyProtocolFamily,
-  classifyRequestProtocol,
-  defaultBaseUrl,
-  filterQuery,
-  isAllowedRequestHeader,
-  parseBedrockModelPath,
-  parseGoogleModelPath,
-  stripApiVersionPrefix,
-  vertexPublisherBase,
-} from "./protocols.js"
-import type { AuthHeader, ProtocolFamily } from "./protocols.js"
 import { accessibleGatewayModels, listGatewayModels, loadGatewayAccessFromDb, loadMemberGatewayAccessFromDb, sameGatewaySelection, selectGatewayGrant } from "./provider-access.js"
 import type { GatewayGrantSelection, LoadGatewayAccess, LoadMemberGatewayAccess } from "./provider-access.js"
 import { hasAlternateModelSelection } from "./model-selection.js"
+import { applyClaudePromptCache, createLearnedOutputLimits, fitOutputCap, knownOutputLimit, modelOutputLimit, rejectedOutputCap, relaxOutputCap, requestedOutputCap, createAnthropicMessagesSseUsageParser, parseAnthropicMessagesJsonUsage, createBedrockConverseEventStreamUsageParser, isAwsEventStreamContentType, parseBedrockConverseJsonUsage, createGoogleGenerateContentSseUsageParser, parseGoogleGenerateContentJsonUsage, createOpenAiChatSseUsageParser, parseOpenAiChatJsonUsage, createOpenAiResponsesSseUsageParser, parseOpenAiResponsesJsonUsage, createJsonBodyUsageParser, emptyUsage } from "@openwork-ee/gateway-protocols"
 import { loadProviderCatalogFromFile } from "./provider-catalog.js"
-import type { CatalogProvider, ProviderCatalog } from "./provider-catalog.js"
+import type { ProviderCatalog } from "@openwork-ee/gateway-catalog"
 import { loadProviderCredentialFromDb, resolveUpstreamCredential } from "./provider-credentials.js"
-import type { GatewayCredential, GatewayProvider, LoadProviderCredential, ResolvedUpstreamCredential } from "./provider-credentials.js"
-import { isEventStreamContentType, isJsonContentType, trackStream, readBoundedBody, RequestBodyLimitError, upstreamLifetime } from "./relay.js"
+import type { GatewayCredential, GatewayProvider, LoadProviderCredential } from "./provider-credentials.js"
+import { GatewayUpstreamRejection, hasNoTransformCacheControl, isEventStreamContentType, isIdentityContentEncoding, isJsonContentType, responseTransformationError, rewrittenResponseHeaders, trackStream, readBoundedBody, RequestBodyLimitError, upstreamLifetime, describeUpstreamFetchFailure } from "./relay.js"
 import { env } from "./env.js"
+import { gatewayLog } from "./log.js"
 import { respondBeforeUpstream } from "./early-response.js"
 import type { EarlyStreamProtocol } from "./early-response.js"
 import { createRequestLogRecorder, REQUEST_LOG_UNAVAILABLE_MESSAGE } from "./request-log.js"
-import { checkGatewayUsage, type CheckGatewayUsage } from "./usage-limits.js"
+import { checkGatewayUsage, isFreeTokenCount, type CheckGatewayUsage } from "./usage-limits.js"
 import type { InsertRequestLog, RequestLogRecorder, RequestLogRecorderDependencies } from "./request-log.js"
-import { createAnthropicMessagesSseUsageParser, parseAnthropicMessagesJsonUsage } from "./usage/anthropic-messages.js"
-import {
-  createBedrockConverseEventStreamUsageParser,
-  isAwsEventStreamContentType,
-  parseBedrockConverseJsonUsage,
-} from "./usage/bedrock-converse.js"
-import {
-  createGoogleGenerateContentSseUsageParser,
-  parseGoogleGenerateContentJsonUsage,
-} from "./usage/google-generate-content.js"
-import { createOpenAiChatSseUsageParser, parseOpenAiChatJsonUsage } from "./usage/openai-chat.js"
-import { createOpenAiResponsesSseUsageParser, parseOpenAiResponsesJsonUsage } from "./usage/openai-responses.js"
-import { createJsonBodyUsageParser, emptyUsage } from "./usage/shared.js"
-import type { ParsedUsage, UsageParser } from "./usage/shared.js"
+import type { ParsedUsage, UsageParser, ReasoningStore } from "@openwork-ee/gateway-protocols"
+import { autoRouterIdFromModel } from "@openwork/types/den/auto-router"
+import type { FundedModelGuard } from "./funded-model-access.js"
+import { loadAutoRouterConfigFromDb, loadMemberAutoRoutersFromDb, type LoadAutoRouterConfig, type LoadMemberAutoRouters } from "./auto-router/config.js"
+import { handleAutoRequest, type AutoRouterDependencies } from "./auto-router/handler.js"
+import { smartToolRouters, type SmartToolDependencies } from "./smart-tools.js"
+import { createJevClient, type AskJev } from "./auto-router/jev.js"
+import { createDbReasoningStore } from "./auto-router/reasoning-store.js"
+import { cursorApiPaths, cursorModels, cursorModelsPath, cursorPathPrefix, handleCursorChat, listCursorModels, type CursorApi } from "./cursor.js"
+import { codexModelsPath, codexPathPrefix, codexResponsesPath, handleCodexResponses, listCodexModels } from "./codex.js"
+import { claudeCodeCountTokens, claudeCodeCountTokensPath, claudeCodeError, claudeCodeMessagesPath, claudeCodeModelsPath, claudeCodePathPrefix, handleClaudeCodeMessages, listClaudeCodeModels } from "./claude-code.js"
 
 export type { GatewayCredential, GatewayProvider } from "./provider-credentials.js"
 
@@ -73,15 +60,37 @@ type JsonObject = Record<string, unknown>
 export type LoadGatewayProvider = (input: {
   inferenceProviderId: string
   organizationId: string
+  consistency?: "primary"
 }) => Promise<GatewayProvider | null>
 
+type TrueFoundryEnforcement = { status: GatewayProvider["status"]; trackUsageCosts: boolean; budgetAuthority: "openwork" | "provider" }
+type LoadTrueFoundryEnforcement = (input: { inferenceProviderId: GatewayProvider["id"]; organizationId: GatewayProvider["organization_id"] }) => Promise<TrueFoundryEnforcement | null>
+
+const loadTrueFoundryEnforcementFromPrimary: LoadTrueFoundryEnforcement = async ({ inferenceProviderId, organizationId }) => {
+  const { db } = await import("./db.js")
+  const { settings, status, id, organization_id, provider_id } = GatewayProviderTable
+  const [row] = await db.$primary.select({ status,
+    trackUsageCosts: sql`json_unquote(json_extract(${settings}, '$.truefoundry.trackUsageCosts'))`,
+    budgetAuthority: sql`json_unquote(json_extract(${settings}, '$.truefoundry.budgetAuthority'))`,
+  }).from(GatewayProviderTable).where(and(eq(id, inferenceProviderId), eq(organization_id, organizationId), eq(provider_id, "truefoundry"))).limit(1)
+  return row ? { status: row.status, trackUsageCosts: row.trackUsageCosts === "true", budgetAuthority: row.budgetAuthority === "provider" ? "provider" : "openwork" } : null
+}
+
+export type ContentEncodingConsistentFetch = typeof fetch
+
 export type GatewayDependencies = {
+  modelProgramGrants: ReadonlySet<string>
+  modelProgramPublicKey?: string
+  bedrockGuardrailsEnabled: (organizationId: string) => Promise<boolean>
+  vertexAiScopeEnabled: (organizationId: string) => Promise<boolean>
   checkUsage: CheckGatewayUsage
-  fetch: typeof fetch
+  fetch: ContentEncodingConsistentFetch
   insertRequestLog: InsertRequestLog
   updateRequestLog?: RequestLogRecorderDependencies["updateRequestLog"]
   reporter: InferenceReporter
+  sponsoredTrialEnded?: (organizationId: string, credentialSetId: string) => Promise<boolean>
   loadGatewayProvider: LoadGatewayProvider
+  loadTrueFoundryEnforcement?: LoadTrueFoundryEnforcement
   loadGatewayAccess: LoadGatewayAccess
   loadMemberGatewayAccess: LoadMemberGatewayAccess
   resolveGatewayModelProvider: ResolveGatewayModelProvider
@@ -91,19 +100,20 @@ export type GatewayDependencies = {
   mintAwsRoleCredentials: MintAwsRoleCredentials
   catalog: ProviderCatalog
   now: () => Date
+  loadAutoRouterConfig: LoadAutoRouterConfig
+  loadMemberAutoRouters: LoadMemberAutoRouters
+  askJev: AskJev
+  autoRouterReasoning: ReasoningStore
+  autoRouterRoutingConfigured: boolean
+  fundedModelGuard?: FundedModelGuard
+  responseStartMs?: number
+  responseHeartbeatMs?: number
+  relayKeepaliveMs?: number
 }
 
 export type GatewayRouteDependencies =
   Pick<GatewayDependencies, "fetch" | "insertRequestLog" | "reporter">
   & Partial<GatewayDependencies>
-
-type ResolvedUpstream = {
-  family: ProtocolFamily
-  protocol: GatewayRequestProtocol
-  url: URL
-  /** Host (and Mantle API path) derived from the region rather than an operator override. */
-  regionDerived: boolean
-}
 
 type PreparedRequest = {
   body: string | Uint8Array<ArrayBuffer> | null
@@ -114,16 +124,7 @@ type PreparedRequest = {
   pathModel: string | null
 }
 
-type UsableCredential = Extract<ResolvedUpstreamCredential, { kind: "secret" | "aws_keys" }>
-
-// Static header auth, or a signer that must run on the final request (SigV4
-// hashes the body, so it follows every body rewrite).
-type UpstreamAuth =
-  | { kind: "header"; header: AuthHeader }
-  | { kind: "signer"; host: string; sign: (request: { method: string; url: URL; headers: Headers; body: string | Uint8Array<ArrayBuffer> | null }) => void }
-
 export const gatewayPathPrefix = "/api/v1/providers"
-/** Shared with OpenWork Models; a Gateway key here lists models across all of the member's providers. */
 export const gatewayModelsPath = "/api/v1/models"
 
 const droppedResponseHeaders = new Set(["content-length", "transfer-encoding", "connection"])
@@ -134,7 +135,8 @@ export const loadGatewayProviderFromDb: LoadGatewayProvider = async (input) => {
     return null
   }
   const { db } = await import("./db.js")
-  const [row] = await db
+  const database = input.consistency === "primary" ? db.$primary : db
+  const [row] = await database
     .select({
       id: GatewayProviderTable.id,
       organization_id: GatewayProviderTable.organization_id,
@@ -157,76 +159,151 @@ function isJsonObject(value: unknown): value is JsonObject {
   return typeof value === "object" && value !== null && !Array.isArray(value)
 }
 
+function usesLiteLlmTokenSignIn(provider: GatewayProvider) {
+  const settings = provider.settings
+  return isLiteLlmProviderId(provider.provider_id) && isJsonObject(settings)
+    && isJsonObject(settings.litellm) && (settings.litellm.keySource === "entra" || settings.litellm.keySource === "oidc")
+}
+
+function liteLlmTokenSignInConfigured(provider: GatewayProvider) {
+  return liteLlmEntraScope(provider) !== null || liteLlmOidcSettings(provider) !== null
+}
+
 function gatewayError(status: number, code: string, message: string, extra: JsonObject = {}) {
   return Response.json({ error: { message, type: status >= 500 ? "api_error" : "invalid_request_error", code, ...extra } }, { status })
 }
 
-function readBaseUrl(provider: GatewayProvider, catalog: CatalogProvider | null, family: ProtocolFamily) {
-  // Revalidate persisted overrides at runtime; self-hosted origins require an
-  // explicit operator allowlist even when den-api accepted the configuration.
-  const override = provider.settings.upstreamBaseUrl
-  if (typeof override === "string" && override) return override
-  const config = provider.provider_config
-  const options = isJsonObject(config.options) ? config.options : null
-  if (options && typeof options.baseURL === "string" && options.baseURL) return options.baseURL
-  if (typeof config.api === "string" && config.api) return config.api
-  if (catalog?.api) return catalog.api
-  return defaultBaseUrl(family, provider.settings)
+function clientGuardrailRejection(request: Request, body: unknown): Response | null {
+  return hasClientBedrockGuardrail(request.headers, body)
+    ? gatewayError(400, "unsupported_gateway_resource", "Your organization's guardrail is managed by your administrator. Remove guardrail settings from the client request.")
+    : null
 }
 
-function isAwsFamily(family: ProtocolFamily): family is "bedrock" | "bedrock_mantle" {
-  return family === "bedrock" || family === "bedrock_mantle"
+export function genericProviderAuthError(input: {
+  status: 401 | 403
+  providerId: string
+  providerName: string
+  credentialMode: "org" | "member"
+  requestId: string
+}) {
+  const denied = input.status === 403
+  const message = input.credentialMode === "member"
+    ? denied
+      ? `${input.providerName} denied access for your credential. Ask your administrator to check provider permissions, or replace your credential if it has changed.`
+      : `${input.providerName} rejected your credential. Sign in again or replace your credential in AI Gateway.`
+    : denied
+      ? `${input.providerName} denied access for your organization's provider credential. Ask your administrator to check the ${input.providerName} connection in AI Gateway.`
+      : `${input.providerName} rejected your organization's API credential. Ask your administrator to check the ${input.providerName} connection in AI Gateway.`
+  const errorCode = denied ? "provider_permission_denied" : "provider_authentication_failed"
+  const response = Response.json({ error: {
+    source: "openwork_gateway",
+    message,
+    type: "invalid_request_error",
+    code: errorCode,
+    provider_id: input.providerId,
+  } }, { status: input.status })
+  response.headers.set("x-openwork-request-id", input.requestId)
+  return { response, errorCode }
 }
 
-// Bedrock egress is bedrock-runtime.<region>.amazonaws.com (Mantle:
-// bedrock-mantle.<region>.api.aws). Catalog URLs and admin-entered hosts never
-// choose it; only an operator-allowlisted origin (a private endpoint or proxy
-// the deployment owns) may replace it.
-function awsOperatorOverride(settings: Record<string, unknown>) {
-  const override = settings.upstreamBaseUrl
-  if (typeof override !== "string" || !override) return undefined
-  try {
-    return inferenceEgressAllowedOrigins().has(new URL(override).origin) ? override : null
-  } catch { return null }
-}
-
-function awsUpstreamBase(family: "bedrock" | "bedrock_mantle", settings: Record<string, unknown>) {
-  const override = awsOperatorOverride(settings)
-  return override === undefined ? defaultBaseUrl(family, settings) : override
-}
-
-function upstreamBase(provider: GatewayProvider, catalog: CatalogProvider | null, family: ProtocolFamily) {
-  if (family === "google_vertex") return vertexPublisherBase(provider.settings, "google")
-  if (family === "google_vertex_anthropic") return vertexPublisherBase(provider.settings, "anthropic")
-  if (isAwsFamily(family)) return awsUpstreamBase(family, provider.settings)
-  return readBaseUrl(provider, catalog, family)
-}
-
-function resolveUpstream(provider: GatewayProvider, catalog: CatalogProvider | null, rest: string, search: string): ResolvedUpstream | { error: string } {
-  const family = classifyProtocolFamily(catalog)
-  if (!family) return { error: `Provider ${provider.provider_id} has no supported SDK protocol in the models.dev catalog.` }
-  const base = upstreamBase(provider, catalog, family)
-  if (!base) {
-    return {
-      error: family === "google_vertex" || family === "google_vertex_anthropic"
-        ? "Vertex providers require settings.project and settings.location."
-        : `Provider ${provider.provider_id} has no upstream base URL.`,
+export function liteLlmProviderAuthError(input: {
+  status: 401 | 403
+  providerId: string
+  credentialMode: "org" | "member"
+  keySource: LiteLlmKeySource | null
+  modelId: string
+  reason: LiteLlmAuthErrorReason
+  requestId: string
+}) {
+  const denied = input.status === 403
+  const model = input.modelId.trim() || "this model"
+  let message: string
+  if (input.credentialMode === "member" && (input.keySource === "entra" || input.keySource === "oidc")) {
+    const brand = input.keySource === "oidc" ? "company" : "Microsoft"
+    if (denied) {
+      if (input.reason === "model_denied") {
+        message = `LiteLLM denied access to ${model} for your ${brand} account. Ask your LiteLLM administrator to grant your user or team access to ${model}.`
+      } else if (input.reason === "user_not_found") {
+        message = `LiteLLM did not recognize your ${brand} account. Ask your LiteLLM administrator to add your user or enable user_id_upsert in LiteLLM.`
+      } else if (input.reason === "budget_exceeded") {
+        message = "LiteLLM blocked this request because your LiteLLM budget limit was reached. Ask your LiteLLM administrator to check your user or team budget."
+      } else {
+        message = `LiteLLM denied access to ${model} for your ${brand} sign-in. Ask your LiteLLM administrator to check your user or team permissions and budget in LiteLLM.`
+      }
+    } else if (input.reason === "jwt_mismatch") {
+      message = input.keySource === "oidc"
+        ? "LiteLLM rejected your company sign-in token. Ask your administrator to check the LiteLLM JWT issuer, audience and signing keys (JWT_PUBLIC_KEY_URL), then sign in again."
+        : "LiteLLM rejected your Microsoft sign-in token. Ask your administrator to check the LiteLLM JWT issuer, audience, and v2 access token settings, then sign in again."
+    } else if (input.reason === "user_not_found") {
+      message = `LiteLLM did not recognize your ${brand} account. Ask your LiteLLM administrator to add your user or enable user_id_upsert in LiteLLM.`
+    } else {
+      message = `LiteLLM rejected your ${brand} sign-in. Sign in ${input.keySource === "oidc" ? "" : "with Microsoft "}again in OpenWork; if the problem persists, ask your administrator to check LiteLLM JWT settings.`
     }
+  } else if (input.credentialMode === "org") {
+    if (denied) {
+      if (input.reason === "model_denied") {
+        message = `LiteLLM denied access to ${model} for your organization's key. Ask your administrator to check the key's allowed models in LiteLLM and sync LiteLLM in AI Gateway.`
+      } else if (input.reason === "budget_exceeded") {
+        message = "LiteLLM blocked this request because your organization's LiteLLM budget limit was reached. Ask your administrator to check the key budget in LiteLLM."
+      } else {
+        message = `LiteLLM denied access to ${model} for your organization's key. Ask your administrator to check the key's permissions and budget in LiteLLM.`
+      }
+    } else {
+      message = "LiteLLM rejected your organization's API key. Ask your administrator to check or replace the LiteLLM key in AI Gateway."
+    }
+  } else if (input.keySource === "issued") {
+    if (denied) {
+      if (input.reason === "model_denied") {
+        message = `LiteLLM denied access to ${model} for your LiteLLM user or team. Ask your LiteLLM administrator to check your model access and sync LiteLLM in AI Gateway.`
+      } else if (input.reason === "budget_exceeded") {
+        message = "LiteLLM blocked this request because your LiteLLM budget limit was reached. Ask your LiteLLM administrator to check your user or team budget."
+      } else {
+        message = `LiteLLM denied access to ${model} for your LiteLLM account. Ask your LiteLLM administrator to check your user or team permissions and budget in LiteLLM.`
+      }
+    } else {
+      message = "LiteLLM rejected your OpenWork-managed LiteLLM key. Ask your administrator to sync LiteLLM in AI Gateway."
+    }
+  } else if (denied) {
+    if (input.reason === "model_denied") {
+      message = `LiteLLM denied access to ${model} for your LiteLLM key. Ask your LiteLLM administrator to grant your key access to ${model}, or reconnect a key with access.`
+    } else if (input.reason === "budget_exceeded") {
+      message = "LiteLLM blocked this request because your LiteLLM key's budget limit was reached. Ask your LiteLLM administrator to check your budget."
+    } else {
+      message = `LiteLLM denied access to ${model} for your LiteLLM key. Ask your LiteLLM administrator to check your key's permissions and budget, or reconnect your key.`
+    }
+  } else {
+    message = "LiteLLM rejected your LiteLLM key. Reconnect your LiteLLM key in OpenWork, or ask your LiteLLM administrator if it was revoked."
   }
-  const forwardedRest = family === "google_vertex" || family === "google_vertex_anthropic" || family === "bedrock_mantle" ? stripApiVersionPrefix(rest) : rest
-  // Check before URL normalization can move an operation to another path.
-  if (rest.includes("\\") || rest.split("/").some((part) => /^(?:\.|%2e){1,2}$/i.test(part))) return { error: "Invalid upstream path." }
-  const protocol = classifyRequestProtocol(family, forwardedRest)
-  let url: URL
-  try {
-    validateInferenceUrl(base, { base: true })
-    url = new URL(`${base.replace(/\/+$/, "")}${forwardedRest ? `/${forwardedRest}` : ""}${filterQuery(family, search)}`)
-    validateInferenceUrl(url)
-    if (url.origin !== new URL(base).origin) return { error: "Invalid upstream origin." }
-  } catch {
-    return { error: `Provider ${provider.provider_id} has an invalid upstream base URL.` }
+  const errorCode = denied ? "provider_permission_denied" : "provider_authentication_failed"
+  const response = Response.json({ error: {
+    source: "openwork_gateway",
+    message,
+    type: "invalid_request_error",
+    code: errorCode,
+    provider_id: input.providerId,
+  } }, { status: input.status })
+  response.headers.set("x-openwork-request-id", input.requestId)
+  return { response, errorCode }
+}
+
+function displayProviderName(providerId: string) {
+  const knownNames: Record<string, string> = {
+    openrouter: "OpenRouter",
+    openai: "OpenAI",
+    anthropic: "Anthropic",
+    deepseek: "DeepSeek",
+    google: "Google",
+    mistral: "Mistral",
+    litellm: "LiteLLM",
+    truefoundry: "TrueFoundry",
   }
-  return { family, protocol, url, regionDerived: isAwsFamily(family) && awsOperatorOverride(provider.settings) === undefined }
+  return knownNames[providerId.toLowerCase()] ?? providerId.replace(/[-_]+/g, " ").replace(/\b\w/g, (letter) => letter.toUpperCase())
+}
+
+function providerDisplayName(provider: GatewayProvider) {
+  const name = provider.provider_config.name
+  if (isGatewayCustomProviderId(provider.provider_id) && typeof name === "string" && name.trim()) return name.trim()
+  return displayProviderName(provider.provider_id)
 }
 
 function requestedModelFromPath(pathname: string) {
@@ -238,27 +315,6 @@ function isStreamingPath(protocol: GatewayRequestProtocol, pathname: string) {
   if (protocol === "google_generate_content") return parseGoogleModelPath(pathname)?.operation === "streamGenerateContent"
   if (protocol === "bedrock_converse") return parseBedrockModelPath(pathname)?.stream === true
   return false
-}
-
-function materializeAuth(credential: UsableCredential, provider: GatewayProvider, family: ProtocolFamily, now: Date): UpstreamAuth | { error: string } {
-  if (!isAwsFamily(family)) {
-    if (credential.kind === "aws_keys") return { error: `AWS credentials are only supported for Amazon Bedrock providers, not ${provider.provider_id}.` }
-    // A member's Entra ID token goes as a bearer; a Foundry resource key as api-key.
-    return { kind: "header", header: buildAuthHeader(family, credential.secret, credential.credentialKind === "oauth_azure") }
-  }
-  const settingsRegion = typeof provider.settings.region === "string" && provider.settings.region ? provider.settings.region : null
-  const region = (credential.kind === "aws_keys" ? credential.awsKeys.region : undefined) ?? settingsRegion
-  if (!isAwsRegion(region)) return { error: "Bedrock providers require a valid AWS region." }
-  // A static key (Bedrock API key) keeps the settings.region host resolved earlier.
-  if (credential.kind === "secret") return { kind: "header", header: buildAuthHeader(family, credential.secret) }
-  const credentials = credential.awsKeys
-  return {
-    kind: "signer",
-    host: family === "bedrock_mantle" ? bedrockMantleHost(region) : bedrockRuntimeHost(region),
-    sign(request) {
-      signAwsRequest({ ...request, credentials, region, service: family === "bedrock_mantle" ? bedrockMantleService : bedrockService, now })
-    },
-  }
 }
 
 function isInlineResponseItem(item: JsonObject) {
@@ -274,8 +330,6 @@ function isInlineResponseItem(item: JsonObject) {
 }
 
 function unsupportedGatewayPayload(body: JsonObject, family: ProtocolFamily, providerId: string): "resource" | "model" | null {
-  // Grants cover models, not ownership of provider-side state. Walk protocol
-  // envelopes, never interpret user text or client function schemas/arguments.
   const pending: unknown[] = [body]
   const resourceFields = new Set([
     "previousresponseid", "responseid", "conversation", "conversationid", "threadid", "assistantid",
@@ -292,7 +346,7 @@ function unsupportedGatewayPayload(body: JsonObject, family: ProtocolFamily, pro
     for (const [key, child] of Object.entries(value)) {
       if (value !== body && ((value.type === "tool_use" && key === "input" && ["anthropic", "google_vertex_anthropic", "microsoft_foundry", "bedrock"].includes(family)) || (value.type === "function_call" && key === "arguments"))) continue
       if (resourceFields.has(key.replace(/_/g, "").toLowerCase())) return "resource"
-      if (key === "prompt" && isJsonObject(child)) return "resource" // Saved OpenAI prompt templates.
+      if (key === "prompt" && isJsonObject(child)) return "resource"
       if (key === "audio" && isJsonObject(child) && Object.hasOwn(child, "id")) return "resource"
       if (key === "input" && Array.isArray(child) && child.some((item) => isJsonObject(item) && Object.hasOwn(item, "id")
         && !isInlineResponseItem(item))) return "resource"
@@ -308,7 +362,6 @@ function unsupportedGatewayPayload(body: JsonObject, family: ProtocolFamily, pro
               break
             case "bedrock":
               if (isJsonObject(tool.toolSpec) && Object.keys(tool).every((name) => name === "toolSpec")) break
-              // Bedrock InvokeModel also accepts Anthropic's native client tools.
             case "anthropic":
             case "google_vertex_anthropic":
             case "microsoft_foundry":
@@ -316,14 +369,13 @@ function unsupportedGatewayPayload(body: JsonObject, family: ProtocolFamily, pro
               if (typeof tool.name !== "string" || !isJsonObject(tool.input_schema)) return "resource"
               break
             default:
+              if (tool.type === "namespace" && Array.isArray(tool.tools) && tool.tools.every((inner) => isJsonObject(inner) && (inner.type === "function" || inner.type === "custom"))) break
               if (tool.type !== "function" && tool.type !== "custom") return "resource"
           }
         }
         continue
       }
       if (key === "functionResponse" || key === "function_response") {
-        // Function result JSON is client data, but multimodal result parts can
-        // still ask Google to read a provider-owned file.
         if (isJsonObject(child)) pending.push(child.parts)
         continue
       }
@@ -338,7 +390,9 @@ function unsupportedGatewayPayload(body: JsonObject, family: ProtocolFamily, pro
   return null
 }
 
-async function prepareRequest(request: Request, upstream: ResolvedUpstream, providerId: string, rest: string): Promise<PreparedRequest | { error: Response; errorCode: string; requestedModel: string | null; stream: boolean }> {
+async function prepareRequest(request: Request, upstream: ResolvedUpstream, providerId: string, rest: string): Promise<
+  PreparedRequest | { cancelled: true } | { error: Response; errorCode: string; requestedModel: string | null; stream: boolean }
+> {
   const url = new URL(upstream.url)
   let requestedModel: string | null = null
   let stream = false
@@ -347,8 +401,6 @@ async function prepareRequest(request: Request, upstream: ResolvedUpstream, prov
   try { pathModel = requestedModelFromPath(url.pathname) } catch { return invalid(400, "invalid_model_path", "Invalid model path encoding.") }
   requestedModel = pathModel
   stream = isStreamingPath(upstream.protocol, url.pathname)
-  // No account/file management, deferred inference, or arbitrary provider RPCs.
-  // GET models is generated locally before reaching this upstream-only path.
   const operation = stripApiVersionPrefix(rest)
   const modelOperation = (() => {
     switch (upstream.family) {
@@ -381,9 +433,9 @@ async function prepareRequest(request: Request, upstream: ResolvedUpstream, prov
   }
   let bytes: Uint8Array<ArrayBuffer>
   try { bytes = await readBoundedBody(request) } catch (error) {
-    const limited = error instanceof RequestBodyLimitError
-    const code = limited ? "request_too_large" : "request_body_failed"
-    return invalid(limited ? 413 : 400, code, "Could not read the request body within gateway limits.")
+    if (error instanceof RequestBodyLimitError) return invalid(413, "request_too_large", "Could not read the request body within gateway limits.")
+    if (request.signal.aborted) return { cancelled: true }
+    return invalid(400, "request_body_failed", "Could not read the request body within gateway limits.")
   }
   let json: unknown = null
   if (bytes.length && isJsonContentType(request.headers.get("content-type"))) {
@@ -396,7 +448,10 @@ async function prepareRequest(request: Request, upstream: ResolvedUpstream, prov
   if (!isJsonObject(json)) {
     return invalid(415, "unsupported_media_type", "Model invocation bodies must be JSON objects; multipart and file uploads are not supported.")
   }
-  // Capture request identity before payload policy checks can reject it.
+  if (hasClientBedrockGuardrail(request.headers, json)) return invalid(400, "unsupported_gateway_resource", "Your organization's guardrail is managed by your administrator. Remove guardrail settings from the client request.")
+  if (upstream.family === "openai" && (Object.hasOwn(json, "access_programs") || url.searchParams.has("access_programs"))) {
+    return invalid(403, "managed_access_program", "Select an authorized model profile to use a provider access program.")
+  }
   if (typeof json.model === "string" && json.model.length > 0 && json.model.length <= 255) requestedModel = json.model
   stream = json.stream === true || stream
   const unsupported = unsupportedGatewayPayload(json, upstream.family, providerId)
@@ -421,9 +476,6 @@ function rewriteSelectedModel(prepared: PreparedRequest, upstream: ResolvedUpstr
     json.model = model
     modified = true
   }
-  // Wire aliases hide Claude's identity from clients' model-specific options.
-  // Apply the same legacy-thinking compatibility as the desktop plugin, but
-  // only after the model grant has resolved the authorized upstream model.
   const claudeVersion = model?.match(/claude-[a-z]+-(\d+)(?:[.@-]|$)/i)
   if (upstream.protocol === "anthropic_messages" && claudeVersion && Number(claudeVersion[1]) >= 5
     && isJsonObject(json.thinking) && json.thinking.type === "enabled") {
@@ -436,6 +488,7 @@ function rewriteSelectedModel(prepared: PreparedRequest, upstream: ResolvedUpstr
     }
     modified = true
   }
+  if (applyClaudePromptCache(json, upstream.protocol, model)) modified = true
   if (upstream.protocol === "openai_chat" && upstream.family !== "mistral" && json.stream === true) {
     json.stream_options = { ...(isJsonObject(json.stream_options) ? json.stream_options : {}), include_usage: true }
     modified = true
@@ -452,50 +505,148 @@ function rewriteSelectedModel(prepared: PreparedRequest, upstream: ResolvedUpstr
   if (modified) prepared.body = JSON.stringify(json)
 }
 
-function buildUpstreamHeaders(request: Request, family: ProtocolFamily, openworkRequestId: string) {
+function buildUpstreamHeaders(request: Request, family: ProtocolFamily, providerHeaders: readonly string[], openworkRequestId: string) {
   const headers = new Headers()
   request.headers.forEach((value, name) => {
-    if (name.toLowerCase() !== GATEWAY_GRANT_HEADER && name.toLowerCase() !== GATEWAY_REQUEST_MODEL_HEADER && isAllowedRequestHeader(family, name)) headers.set(name, value)
+    if (name === MODEL_PROGRAM_PROOF || name === GATEWAY_GRANT_HEADER || name === GATEWAY_REQUEST_MODEL_HEADER) return
+    if (isAllowedRequestHeader(family, name, providerHeaders)) headers.set(name, value)
   })
   headers.set("x-openwork-request-id", openworkRequestId)
   return headers
 }
 
 function relayHeaders(upstream: Response, openworkRequestId: string) {
+  const noTransform = hasNoTransformCacheControl(upstream.headers.get("cache-control"))
   const headers = new Headers()
   upstream.headers.forEach((value, name) => {
-    if (!droppedResponseHeaders.has(name.toLowerCase()) && !name.toLowerCase().startsWith("x-openwork-")) headers.append(name, value)
+    if ((!droppedResponseHeaders.has(name) || (name === "content-length" && noTransform)) && !name.startsWith("x-openwork-")) headers.append(name, value)
   })
   headers.set("x-openwork-request-id", openworkRequestId)
+  if (isEventStreamContentType(upstream.headers.get("content-type"))) {
+    headers.set("x-accel-buffering", "no")
+    if (!headers.get("cache-control")?.trim()) headers.set("cache-control", "no-cache")
+  }
   return headers
 }
 
-async function relayErrorResponse(upstream: Response, protocol: GatewayRequestProtocol, headers: Headers, recorder: RequestLogRecorder, lifetime: ReturnType<typeof upstreamLifetime>) {
+function trueFoundryBudgetExceeded(body: unknown, headers: Headers): boolean {
+  if (headers.has("retry-after")) return false
+  const root = isJsonObject(body) ? body : {}
+  const error = isJsonObject(root.error) ? root.error : {}
+  const signals = [root, error]
+  let rules: unknown
+  try { rules = JSON.parse(headers.get("x-tfy-applied-rules") ?? "null") } catch { rules = null }
+  if (isJsonObject(rules) && isJsonObject(rules.rate_limiting) && rules.rate_limiting.violated === true) return false
+  if (signals.some((value) => [value.type, value.code, value.status].some((code) => code === "RateLimitError" || code === "ThroughputLimitError" || code === "rate_limit_exceeded" || code === "rate_limit_error" || code === "RESOURCE_EXHAUSTED") || value.error_origin_level === "rate_limit")) return false
+  if (signals.some((value) => value.type === "BudgetLimitError" || value.code === "BudgetLimitError" || value.error_origin_level === "budget_limit")) return true
+  return isJsonObject(rules) && isJsonObject(rules.budget_limiting) && rules.budget_limiting.violated === true
+}
+
+function upstreamTransformationErrorCode(upstream: Response) {
+  return hasNoTransformCacheControl(upstream.headers.get("cache-control")) ? "upstream_no_transform" : "upstream_unsupported_encoding"
+}
+
+async function discardUpstreamResponse(
+  upstream: Response,
+  status: number,
+  recorder: RequestLogRecorder,
+  lifetime: ReturnType<typeof upstreamLifetime>,
+  errorCode: string,
+) {
+  void recorder.finish({ status, outcome: "upstream_error", errorCode, upstreamRequestId: upstreamRequestId(upstream.headers) })
+  lifetime.dispose()
+  await upstream.body?.cancel().catch(() => {})
+}
+
+async function rejectUntransformableResponse(
+  upstream: Response,
+  status: number,
+  requestId: string | null,
+  recorder: RequestLogRecorder,
+  lifetime: ReturnType<typeof upstreamLifetime>,
+) {
+  await discardUpstreamResponse(upstream, status, recorder, lifetime, upstreamTransformationErrorCode(upstream))
+  const message = upstream.ok ? responseTransformationError(upstream.headers) ?? "The provider returned an unreadable response." : "The provider rejected this request."
+  const response = gatewayError(status, "upstream_error", message)
+  if (requestId) response.headers.set("x-openwork-request-id", requestId)
+  const retryAfter = upstream.headers.get("retry-after")
+  if (retryAfter && (/^\d+$/.test(retryAfter) || Number.isFinite(Date.parse(retryAfter)))) response.headers.set("retry-after", retryAfter)
+  const shouldRetry = upstream.headers.get("x-should-retry")
+  if (shouldRetry === "true" || shouldRetry === "false") response.headers.set("x-should-retry", shouldRetry)
+  return response
+}
+
+async function rejectUnreadableResponse(upstream: Response, requestId: string, recorder: RequestLogRecorder, lifetime: ReturnType<typeof upstreamLifetime>) {
+  await discardUpstreamResponse(upstream, 502, recorder, lifetime, "upstream_error_body_unavailable")
+  const response = gatewayError(502, "upstream_error", "The provider returned an unreadable response.")
+  response.headers.set("x-openwork-request-id", requestId)
+  return response
+}
+
+async function relayErrorResponse(upstream: Response, protocol: GatewayRequestProtocol, headers: Headers, recorder: RequestLogRecorder, lifetime: ReturnType<typeof upstreamLifetime>, trueFoundry: boolean) {
+  if (!isIdentityContentEncoding(upstream.headers.get("content-encoding"))) {
+    return rejectUntransformableResponse(upstream, upstream.status, headers.get("x-openwork-request-id"), recorder, lifetime)
+  }
+  const noTransform = hasNoTransformCacheControl(upstream.headers.get("cache-control"))
+  const freshError = () => {
+    const response = gatewayError(upstream.status, "upstream_error", "The provider rejected this request.")
+    const requestId = headers.get("x-openwork-request-id")
+    if (requestId) response.headers.set("x-openwork-request-id", requestId)
+    return response
+  }
   try {
     const bytes = await readBoundedBody({ body: upstream.body, signal: lifetime.signal }, 1_048_576)
     let body: unknown
-    try { body = JSON.parse(new TextDecoder().decode(bytes)) } catch { body = null }
-    const usage = parseJsonUsage(protocol, body)
+    let parsed = false
+    try {
+      body = JSON.parse(new TextDecoder().decode(bytes))
+      parsed = true
+    } catch { body = null }
+    const usage = parseJsonUsage(protocol, body, trueFoundry)
+    const resolvedModel = trueFoundry ? upstream.headers.get("x-tfy-resolved-model")?.trim() ?? null : null
+    if (!noTransform && trueFoundry && upstream.status === 429 && trueFoundryBudgetExceeded(body, upstream.headers)) {
+      const code = PROVIDER_BUDGET_ERROR_CODE
+      if (usage) recordUsage(recorder, usage, "json")
+      void recorder.finish({ status: 429, outcome: "upstream_error", errorCode: code, resolvedModel, reportedCostOnly: true, upstreamRequestId: upstreamRequestId(upstream.headers), responseBytes: bytes.length })
+      const response = gatewayError(429, code, PROVIDER_BUDGET_ERROR_MESSAGE, { type: "usage_limit_error", source: "openwork_gateway" })
+      response.headers.set("x-openwork-usage-state", "blocked")
+      response.headers.set("x-should-retry", "false")
+      response.headers.set("x-openwork-error-code", code)
+      const requestId = headers.get("x-openwork-request-id")
+      if (requestId) response.headers.set("x-openwork-request-id", requestId)
+      return response
+    }
     if (usage) recordUsage(recorder, usage, "json")
     const pending: unknown[] = [body]
     while (pending.length) {
       const value = pending.pop()
-      if (Array.isArray(value)) { pending.push(...value); continue }
+      if (Array.isArray(value)) {
+        for (const child of value) pending.push(child)
+        continue
+      }
       if (!isJsonObject(value)) continue
-      if (value.source === "openwork_gateway") delete value.source
-      if (typeof value.code === "string" && value.code.startsWith("openwork_gateway_")) value.code = "upstream_error"
-      if (value.type === "usage_limit_error" || value.type === "accounting_unavailable_error") value.type = "upstream_error"
+      const reservedSource = value.source === "openwork_gateway"
+      const reservedCode = typeof value.code === "string" && (value.code.startsWith("openwork_gateway_") || value.code === PROVIDER_BUDGET_ERROR_CODE)
+      const reservedType = value.type === "usage_limit_error" || value.type === "accounting_unavailable_error"
+      if (noTransform && (reservedSource || reservedCode || reservedType)) {
+        void recorder.finish({ status: upstream.status, outcome: "upstream_error", errorCode: "upstream_no_transform", upstreamRequestId: upstreamRequestId(upstream.headers), responseBytes: bytes.length })
+        return freshError()
+      }
+      if (reservedSource) delete value.source
+      if (reservedCode) value.code = "upstream_error"
+      if (reservedType) value.type = "upstream_error"
       for (const child of Object.values(value)) if (typeof child === "object" && child !== null) pending.push(child)
     }
     void recorder.finish({ status: upstream.status, outcome: "upstream_error", upstreamRequestId: upstreamRequestId(upstream.headers), responseBytes: bytes.length })
-    return new Response(body === null ? bytes : JSON.stringify(body), { status: upstream.status, headers })
+    const rewrite = parsed && !noTransform
+    return new Response(rewrite ? JSON.stringify(body) : upstream.body ? bytes : null, { status: upstream.status, statusText: upstream.statusText, headers: rewrite ? rewrittenResponseHeaders(headers) : headers })
   } catch {
     void recorder.finish({ status: upstream.status, outcome: "upstream_error", errorCode: "upstream_error_body_unavailable" })
-    return gatewayError(upstream.status, "upstream_error", "The provider rejected this request.")
+    void upstream.body?.cancel().catch(() => {})
+    return freshError()
   } finally { lifetime.dispose() }
 }
 
-/** Streaming requests whose wire protocol is SSE can commit their response before the provider answers. */
 function earlyStreamProtocol(protocol: GatewayRequestProtocol, prepared: PreparedRequest): EarlyStreamProtocol | null {
   if (!prepared.stream) return null
   switch (protocol) {
@@ -503,10 +654,8 @@ function earlyStreamProtocol(protocol: GatewayRequestProtocol, prepared: Prepare
     case "openai_responses":
     case "anthropic_messages":
       return protocol
-    // Without alt=sse Google streams a JSON array, which has no comment syntax.
     case "google_generate_content":
       return prepared.url.searchParams.get("alt") === "sse" ? protocol : null
-    // Bedrock streams binary AWS event frames; passthrough has no known framing.
     case "bedrock_converse":
     case "passthrough":
       return null
@@ -521,14 +670,14 @@ function upstreamOutcome(upstream: Response): GatewayRequestOutcome {
   return upstream.ok ? "ok" : "upstream_error"
 }
 
-function parseJsonUsage(protocol: GatewayRequestProtocol, body: unknown): ParsedUsage | null {
+function parseJsonUsage(protocol: GatewayRequestProtocol, body: unknown, trueFoundry = false): ParsedUsage | null {
   switch (protocol) {
     case "openai_chat":
-      return parseOpenAiChatJsonUsage(body)
+      return parseOpenAiChatJsonUsage(body, { trueFoundry })
     case "openai_responses":
-      return parseOpenAiResponsesJsonUsage(body)
+      return parseOpenAiResponsesJsonUsage(body, { trueFoundry })
     case "anthropic_messages":
-      return parseAnthropicMessagesJsonUsage(body)
+      return parseAnthropicMessagesJsonUsage(body, { trueFoundry })
     case "google_generate_content":
       return parseGoogleGenerateContentJsonUsage(body)
     case "bedrock_converse":
@@ -538,18 +687,18 @@ function parseJsonUsage(protocol: GatewayRequestProtocol, body: unknown): Parsed
   }
 }
 
-function createStreamUsageParser(protocol: GatewayRequestProtocol, contentType: string | null): UsageParser | null {
+function createStreamUsageParser(protocol: GatewayRequestProtocol, contentType: string | null, trueFoundry: boolean): UsageParser | null {
   if (protocol === "bedrock_converse" && isAwsEventStreamContentType(contentType)) {
     return createBedrockConverseEventStreamUsageParser()
   }
   if (isEventStreamContentType(contentType)) {
     switch (protocol) {
       case "openai_chat":
-        return createOpenAiChatSseUsageParser()
+        return createOpenAiChatSseUsageParser({ trueFoundry })
       case "openai_responses":
-        return createOpenAiResponsesSseUsageParser()
+        return createOpenAiResponsesSseUsageParser({ trueFoundry })
       case "anthropic_messages":
-        return createAnthropicMessagesSseUsageParser()
+        return createAnthropicMessagesSseUsageParser({ trueFoundry })
       case "google_generate_content":
         return createGoogleGenerateContentSseUsageParser()
       case "passthrough":
@@ -558,8 +707,7 @@ function createStreamUsageParser(protocol: GatewayRequestProtocol, contentType: 
     }
   }
   if (isJsonContentType(contentType) && parseJsonUsage(protocol, null)) {
-    // Streamed non-SSE JSON (Google's array form): parse once at the end.
-    return createJsonBodyUsageParser((body) => parseJsonUsage(protocol, body) ?? emptyUsage())
+    return createJsonBodyUsageParser((body) => parseJsonUsage(protocol, body, trueFoundry) ?? emptyUsage())
   }
   return null
 }
@@ -581,7 +729,15 @@ function recordUsage(recorder: RequestLogRecorder, usage: ParsedUsage, source: "
   })
 }
 
-function relayStreamResponse(upstream: Response, protocol: GatewayRequestProtocol, headers: Headers, recorder: RequestLogRecorder, lifetime: ReturnType<typeof upstreamLifetime>) {
+function relayStreamResponse(
+  upstream: Response,
+  protocol: GatewayRequestProtocol,
+  headers: Headers,
+  recorder: RequestLogRecorder,
+  lifetime: ReturnType<typeof upstreamLifetime>,
+  options: { trueFoundry: boolean; sseKeepaliveMs: number; leadingHeartbeatEmitted: () => boolean },
+) {
+  const resolvedModel = options.trueFoundry ? upstream.headers.get("x-tfy-resolved-model")?.trim() ?? null : null
   if (!upstream.body) {
     lifetime.dispose()
     void recorder.finish({
@@ -589,53 +745,66 @@ function relayStreamResponse(upstream: Response, protocol: GatewayRequestProtoco
       outcome: upstreamOutcome(upstream),
       upstreamRequestId: upstreamRequestId(upstream.headers),
       responseBytes: 0,
+      resolvedModel,
     })
     return new Response(null, { status: upstream.status, statusText: upstream.statusText, headers })
   }
 
-  const parser = createStreamUsageParser(protocol, upstream.headers.get("content-type"))
-  const decoder = new TextDecoder()
+  const contentType = upstream.headers.get("content-type")
+  const identityEncoding = isIdentityContentEncoding(upstream.headers.get("content-encoding"))
+  const parser = identityEncoding ? createStreamUsageParser(protocol, contentType, options.trueFoundry) : null
+  const decoder = parser && !parser.pushBytes ? new TextDecoder() : null
   let responseBytes = 0
-  const finish = (outcome: GatewayRequestOutcome) => {
+  const finish = (status: number, outcome: GatewayRequestOutcome, errorCode?: string) => {
     try {
-      if (parser) recordUsage(recorder, parser.result(), isJsonContentType(upstream.headers.get("content-type")) ? "json" : "stream", parser.complete?.() ?? false)
-    } catch { /* Malformed accounting must not suppress completion. */ }
+      if (parser) recordUsage(recorder, parser.result(), isJsonContentType(contentType) ? "json" : "stream", parser.complete?.() ?? false)
+    } catch {}
     void recorder.finish({
-      status: upstream.status,
+      status,
       outcome,
+      errorCode,
       upstreamRequestId: upstreamRequestId(upstream.headers),
       responseBytes,
+      resolvedModel,
     })
   }
+  const plaintextEventStream = identityEncoding && isEventStreamContentType(contentType)
+    && !hasNoTransformCacheControl(upstream.headers.get("cache-control"))
   const body = trackStream(upstream.body, {
     chunk(value) {
       if (value.byteLength) recorder.markFirstByte()
       responseBytes += value.byteLength
       if (parser?.pushBytes) parser.pushBytes(value)
-      else if (parser) parser.push(decoder.decode(value, { stream: true }))
+      else if (parser && decoder) parser.push(decoder.decode(value, { stream: true }))
     },
     done() {
-      finish(upstreamOutcome(upstream))
+      finish(upstream.status, upstreamOutcome(upstream))
     },
-    fail() {
-      finish(lifetime.signal.aborted && !lifetime.timedOut ? "client_aborted" : "upstream_error")
+    fail(reason) {
+      if (reason instanceof GatewayUpstreamRejection) {
+        finish(reason.status, "upstream_error", reason.errorCode)
+        return
+      }
+      const outcome = lifetime.signal.aborted && !lifetime.timedOut ? "client_aborted" : "upstream_error"
+      if (outcome === "client_aborted") gatewayLog.debug("inference response cancelled", {
+        component: "relay", request_id: headers.get("x-openwork-request-id") ?? undefined, http_status_code: upstream.status,
+      })
+      finish(upstream.status, outcome, lifetime.timedOut ? "upstream_timeout" : undefined)
     },
-  }, lifetime)
-  return new Response(body, { status: upstream.status, statusText: upstream.statusText, headers })
+  }, lifetime, plaintextEventStream ? options : undefined)
+  const mayRewrite = plaintextEventStream && (options.leadingHeartbeatEmitted()
+    || (Number.isFinite(options.sseKeepaliveMs) && options.sseKeepaliveMs > 0))
+  return new Response(body, { status: upstream.status, statusText: upstream.statusText, headers: mayRewrite ? rewrittenResponseHeaders(headers) : headers })
 }
 
 function refreshMemberTokenWithDb(): RefreshMemberToken {
   let refresher: Promise<RefreshMemberToken> | null = null
   return (input) => {
-    refresher ??= import("./db.js").then(({ db }) => createOauthRefresher({ store: createDbOauthRefreshStore(db) }))
+    refresher ??= import("./db.js").then(({ db }) => createOauthRefresher({ store: createDbOauthRefreshStore(db.$primary) }))
     return refresher.then((refresh) => refresh(input))
   }
 }
 
-/**
- * Provider-less endpoints. Each maps to the path under the provider's base URL and the
- * one protocol it accepts; a model whose provider speaks another protocol is rejected.
- */
 export const gatewayModelEndpoints = {
   "/api/v1/messages": { rest: "messages", protocol: "anthropic_messages" },
   "/api/v1/chat/completions": { rest: "chat/completions", protocol: "openai_chat" },
@@ -644,14 +813,13 @@ export const gatewayModelEndpoints = {
 
 type ModelRouteTarget = {
   inferenceProviderId: string
-  /** The caller's request rebuilt from the bytes read to find the model. */
   request: Request
   model: string
   rest: string
+  search?: string
   protocol: GatewayRequestProtocol
 }
 
-/** Picks the provider that owns an alias's model. Routing only: it never authorizes the request. */
 export type ResolveGatewayModelProvider = (input: {
   organizationId: string
   gatewayProviderModelId: typeof GatewayProviderModelTable.$inferSelect.id
@@ -691,10 +859,24 @@ async function routeByModel(raw: Request, organizationId: string, resolveProvide
     return { error: gatewayError(400, "invalid_gateway_model", "model must be an OpenWork Gateway model id from GET /api/v1/models.") }
   }
   const inferenceProviderId = await resolveProvider({ organizationId, gatewayProviderModelId: alias.gatewayProviderModelId })
-  // Same answer for another organization's model and one that does not exist.
   if (!inferenceProviderId) return { error: gatewayError(404, "model_not_found", `Unknown OpenWork Gateway model: ${model}.`) }
   const request = new Request(raw.url, { method: raw.method, headers: raw.headers, body: bytes, signal: raw.signal })
   return { inferenceProviderId, request, model }
+}
+
+async function readAutoBody(raw: Request): Promise<{ request: Request; body: JsonObject | null; routerId: string | null } | { error: Response }> {
+  let bytes: Uint8Array<ArrayBuffer>
+  try { bytes = await readBoundedBody(raw) } catch (error) {
+    const limited = error instanceof RequestBodyLimitError
+    return { error: gatewayError(limited ? 413 : 400, limited ? "request_too_large" : "request_body_failed", "Could not read the request body within gateway limits.") }
+  }
+  const request = new Request(raw.url, { method: raw.method, headers: raw.headers, body: bytes, signal: raw.signal })
+  let body: unknown = null
+  try { body = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) } catch { return { request, body: null, routerId: null } }
+  const guardrailRejection = clientGuardrailRejection(raw, body)
+  if (guardrailRejection) return { error: guardrailRejection }
+  const routerId = isJsonObject(body) ? autoRouterIdFromModel(body.model) : null
+  return isJsonObject(body) && routerId ? { request, body, routerId } : { request, body: null, routerId: null }
 }
 
 function restOfPath(pathname: string, inferenceProviderId: string) {
@@ -703,7 +885,12 @@ function restOfPath(pathname: string, inferenceProviderId: string) {
 }
 
 export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRouteDependencies) {
+  const learnedOutputLimits = createLearnedOutputLimits()
   const dependencies: GatewayDependencies = {
+    modelProgramGrants: input.modelProgramGrants ?? env.modelProgramGrants,
+    modelProgramPublicKey: input.modelProgramPublicKey ?? env.modelProgramPublicKey,
+    bedrockGuardrailsEnabled: input.bedrockGuardrailsEnabled ?? bedrockGuardrailsEnabled,
+    vertexAiScopeEnabled: input.vertexAiScopeEnabled ?? vertexAiScopeEnabled,
     checkUsage: input.checkUsage ?? checkGatewayUsage,
     fetch: input.fetch,
     insertRequestLog: input.insertRequestLog,
@@ -719,10 +906,22 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
     mintAwsRoleCredentials: input.mintAwsRoleCredentials ?? createAwsSsoRoleCredentialMinter(),
     catalog: input.catalog ?? loadProviderCatalogFromFile(),
     now: input.now ?? (() => new Date()),
+    loadAutoRouterConfig: input.loadAutoRouterConfig ?? loadAutoRouterConfigFromDb,
+    loadMemberAutoRouters: input.loadMemberAutoRouters ?? loadMemberAutoRoutersFromDb,
+    askJev: input.askJev ?? createJevClient({
+      apiKey: env.autoRouter.typesafeApiKey ?? null,
+      baseUrl: env.autoRouter.typesafeBaseUrl,
+      model: env.autoRouter.jevModel,
+      timeoutMs: env.autoRouter.jevTimeoutMs,
+      fetch: input.fetch,
+    }),
+    autoRouterReasoning: input.autoRouterReasoning ?? createDbReasoningStore(),
+    autoRouterRoutingConfigured: input.autoRouterRoutingConfigured ?? Boolean(env.autoRouter.typesafeApiKey),
+    responseStartMs: input.responseStartMs,
+    responseHeartbeatMs: input.responseHeartbeatMs,
+    relayKeepaliveMs: input.relayKeepaliveMs,
   }
 
-  // `target` is set by the provider-less routes, which pick the provider from the model alias.
-  // Everything after provider lookup, including every authorization check, is shared.
   async function handleGatewayRequest(c: Context<GatewayEnv>, target?: ModelRouteTarget) {
     const identity = c.get("inference")
     if (identity.kind !== "gateway") return gatewayError(401, "invalid_api_key", "An OpenWork Gateway key is required.")
@@ -737,15 +936,24 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
     const request = target?.request ?? c.req.raw
     const incomingHeaders = sanitizeIncomingHeaders(request.headers)
 
-    const provider = await dependencies.loadGatewayProvider({ inferenceProviderId, organizationId: identity.organizationId })
+    let provider = await dependencies.loadGatewayProvider({ inferenceProviderId, organizationId: identity.organizationId })
     if (!provider) {
       return gatewayError(404, "provider_not_found", `Unknown inference provider: ${inferenceProviderId}.`)
+    }
+    const entraMode = usesLiteLlmTokenSignIn(provider)
+    if (entraMode) {
+      const current = await dependencies.loadGatewayProvider({ inferenceProviderId, organizationId: identity.organizationId, consistency: "primary" })
+      if (!current || !usesLiteLlmTokenSignIn(current) || !liteLlmTokenSignInConfigured(current) || liteLlmKeySource(current) !== liteLlmKeySource(provider)) {
+        return gatewayError(503, "provider_configuration_changed", "The inference provider changed. Retry the same selection.")
+      }
+      provider = current
     }
 
     const catalog = dependencies.catalog.getCatalogProvider(provider.provider_id)
     const rest = target?.rest ?? restOfPath(requestUrl.pathname, inferenceProviderId)
     const scope = { ...identity, gatewayProviderId: provider.id }
-    const accessRows = await dependencies.loadGatewayAccess(scope)
+    const consistency = entraMode ? "primary" : undefined
+    const accessRows = await dependencies.loadGatewayAccess(scope, consistency)
     if (method === "GET" && /^(?:v1(?:beta|alpha)?\/)?models\/?$/.test(rest)) {
       if (!accessRows.length) return gatewayError(403, "provider_access_denied", "No current Gateway access grants.")
       const grantId = c.req.header(GATEWAY_GRANT_HEADER)
@@ -753,17 +961,22 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
         return gatewayError(403, "invalid_gateway_selection", "The selected grant is not currently authorized.")
       }
       c.header("cache-control", "no-store")
-      return c.json({ object: "list", data: accessibleGatewayModels(grantId === undefined ? accessRows : accessRows.filter((row) => row.grant.id === grantId)) })
+      return c.json({ object: "list", data: accessibleGatewayModels(grantId === undefined ? accessRows : accessRows.filter((row) => row.grant.id === grantId), provider.provider_id) })
     }
-    const resolved = resolveUpstream(provider, catalog, rest, requestUrl.search)
+    const resolved = resolveUpstream(provider, catalog, rest, target?.search ?? requestUrl.search)
+    const attribution = requestOutcome(c.req.raw)
+    if (!("error" in resolved)) {
+      attribution.routeFamily = resolved.family
+      attribution.protocol = resolved.protocol
+    }
     let selection: GatewayGrantSelection | null = null
     const headerModel = c.req.header(GATEWAY_REQUEST_MODEL_HEADER)
     const modelHint = parseGatewayModelAlias(headerModel) ? headerModel ?? null : null
     let gatewayUsage: import("@openwork-ee/den-db/gateway-usage-limits").GatewayUsageSnapshot | undefined
-    // LiteLLM: org keys are priced from the synced model row; per-user keys are not tracked.
     let requestPricing: PricingCatalog | undefined
     let spendTracking = true
-    const recorder = createRequestLogRecorder({ insertRequestLog: dependencies.insertRequestLog, updateRequestLog: dependencies.updateRequestLog, reporter: dependencies.reporter, now: dependencies.now })
+    let providerEnforcesBudget = false
+    const recorder = createRequestLogRecorder({ insertRequestLog: dependencies.insertRequestLog, updateRequestLog: dependencies.updateRequestLog, reporter: dependencies.reporter, now: dependencies.now, request: c.req.raw })
     const startRecorder = (state: {
       protocol: GatewayRequestProtocol
       url: URL | null
@@ -773,8 +986,6 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
       requestBytes?: number | null
     }) => {
       const requestedModel = state.requestedModel ?? modelHint
-      // Resolve a known requested model for diagnostics only. The body still
-      // independently selects and authorizes the actual upstream request below.
       const requestedSelection = requestedModel === null ? null : selectGatewayGrant(accessRows, requestedModel, c.req.header(GATEWAY_GRANT_HEADER) ?? null)
       const loggedSelection = selection ?? (requestedSelection?.kind === "selected" ? requestedSelection.selection : null)
       recorder.start({
@@ -797,6 +1008,7 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
         accessGrantId: loggedSelection?.row.grant.id ?? null,
         requestBytes: state.requestBytes,
         gatewayUsage,
+        headlessSession: parseHeadlessSessionHeader(c.req.header(HEADLESS_SESSION_HEADER)),
         signal: request.signal,
         startedAt,
         pricing: requestPricing,
@@ -843,7 +1055,6 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
     }
 
     if (target && resolved.protocol !== target.protocol) {
-      // The member holds grants here, so naming the provider's protocol leaks nothing new.
       startRecorder({ protocol: resolved.protocol, url: resolved.url, requestedModel: target.model, stream: false })
       return reject(
         gatewayError(400, "unsupported_model_endpoint", `This model's provider does not accept ${method} ${c.req.path}. Call it through ${gatewayPathPrefix}/${provider.id}/ with its native API.`, { provider_id: provider.id }),
@@ -852,10 +1063,26 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
       )
     }
 
+    const cancelBeforeDispatch = () => {
+      const failure = describeUpstreamFetchFailure(request.signal.reason, { clientAborted: true, timedOut: false, target: "the model provider" })
+      attribution.outcome = failure.outcome
+      attribution.errorCode = failure.code
+      void recorder.finish({ status: failure.status, outcome: failure.outcome, errorCode: failure.code })
+      const response = gatewayError(failure.status, failure.code, failure.message, { provider_id: provider.id })
+      response.headers.set("x-openwork-request-id", openworkRequestId)
+      return response
+    }
     const prepared = await prepareRequest(request, resolved, provider.provider_id, rest)
+    if ("cancelled" in prepared) return cancelBeforeDispatch()
     if ("error" in prepared) {
       startRecorder({ protocol: resolved.protocol, url: resolved.url, requestedModel: prepared.requestedModel, stream: prepared.stream })
       return reject(prepared.error, prepared.errorCode, "Unsupported or invalid gateway request")
+    }
+    if (process.env.OPENWORK_RESTRICTED_ORGANIZATION_ID) {
+      const { permitsRestrictedUpstream } = await import("@openwork/types/den/managed-models-policy")
+      if (!permitsRestrictedUpstream(prepared.url, process.env.OPENWORK_RESTRICTED_PROVIDER_ORIGIN)) {
+        return gatewayError(403, "restricted_upstream", "This provider is not approved for restricted processing.")
+      }
     }
     const selected = selectGatewayGrant(accessRows, prepared.requestedModel, c.req.header(GATEWAY_GRANT_HEADER) ?? null)
     if (selected.kind !== "selected") {
@@ -864,20 +1091,76 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
       return reject(gatewayError(403, selected.code, "No current grant authorizes this model and selection."), selected.code, "Gateway model access denied")
     }
     selection = selected.selection
-    if (isLiteLlmProviderId(provider.provider_id)) {
-      spendTracking = liteLlmSpendTrackingEnabled(selection.row.credentialSet.credential_mode)
-      const price = spendTracking && selection.upstreamModel ? readModelPrice(selection.row.model?.model_config) : null
-      requestPricing = price && selection.upstreamModel ? fixedModelPricing(provider.provider_id, selection.upstreamModel, price) : undefined
+    if (selection.row.credentialSet.credential_mode === "org") {
+      const denied = await input.fundedModelGuard?.(identity, { kind: "sandbox", credentialSetId: selection.row.credentialSet.id })
+      if (denied) return denied
+    }
+    if (isTrueFoundryProviderId(provider.provider_id)) {
+      spendTracking = trueFoundryTracksUsageCosts(provider.settings)
+      providerEnforcesBudget = trueFoundryBudgetAuthority(provider.settings) === "provider"
+      if (selection.upstreamModel) {
+        requestPricing = trueFoundryRequestPricing(provider.settings, selection.upstreamModel, selection.row.model?.model_config, dependencies.now().getTime())
+      }
+    } else if (isLiteLlmProviderId(provider.provider_id) || isGatewayCustomProviderId(provider.provider_id)) {
+      spendTracking = !isLiteLlmProviderId(provider.provider_id) || liteLlmSpendTrackingEnabled(selection.row.credentialSet.credential_mode)
+      if (selection.upstreamModel) {
+        requestPricing = fixedModelPricing(provider.provider_id, selection.upstreamModel, readModelPrice(selection.row.model?.model_config))
+      }
+    }
+    const profile = selection.row.group.profile
+    if (profile != null) {
+      const denyProfile = (code: string, message: string) => {
+        startRecorder({ protocol: resolved.protocol, url: resolved.url, requestedModel: prepared.requestedModel, stream: prepared.stream })
+        return reject(gatewayError(403, code, message), code, message)
+      }
+      const parsed = gatewayModelProfileSchema.safeParse(profile)
+      if (!parsed.success || !prepared.json || resolved.family !== "openai" || resolved.protocol !== "openai_responses"
+        || parsed.data.model !== selection.upstreamModel || gatewayModelProfileError(provider.provider_id, parsed.data, selection.row.model?.model_config)) {
+        return denyProfile("unsupported_model_profile", "This model profile requires a supported OpenAI Responses request.")
+      }
+      const options = parsed.data.options
+      const program = options.access_programs?.cyber
+      if (program && !authorizeModelProgram({
+        program, organizationId: identity.organizationId, orgMembershipId: identity.orgMembershipId, selection,
+        url: prepared.url, body: prepared.body, proof: request.headers.get(MODEL_PROGRAM_PROOF),
+        publicKey: dependencies.modelProgramPublicKey, grants: dependencies.modelProgramGrants, now: dependencies.now().getTime(),
+      })) {
+        return denyProfile("model_program_not_authorized", "This access program requires an authorized project, member and verified workspace scope.")
+      }
+      const body = prepared.json
+      const reasoning = isJsonObject(body.reasoning) ? body.reasoning : {}
+      Object.assign(body, options)
+      if (options.reasoning) body.reasoning = { ...reasoning, ...options.reasoning }
+      prepared.body = JSON.stringify(body)
     }
     rewriteSelectedModel(prepared, resolved, selection.upstreamModel)
+    const outputLimitKey = selection.row.model ? `${selection.row.model.id}\u001f${selection.upstreamModel ?? ""}` : null
+    const outputLimit = knownOutputLimit(modelOutputLimit(selection.row.model?.model_config), outputLimitKey ? learnedOutputLimits.get(outputLimitKey, dependencies.now().getTime()) : null)
+    if (prepared.json && fitOutputCap(prepared.json, resolved.protocol, outputLimit)) prepared.body = JSON.stringify(prepared.json)
     if (resolved.family === "bedrock_mantle" && resolved.regionDerived) {
-      // Mantle serves some models under /openai/v1; the path comes from the trusted catalog, never the request.
       const apiPath = (selection.upstreamModel === null ? undefined : catalog?.modelApiPaths?.get(selection.upstreamModel)) ?? BEDROCK_MANTLE_DEFAULT_API_PATH
       prepared.url.pathname = prepared.url.pathname.replace(/^\/v1(?=\/)/, apiPath)
     }
 
+    let vertexAiScope = false
+    if (resolved.family === "google_vertex" || resolved.family === "google_vertex_anthropic") {
+      try { vertexAiScope = vertexScopeSetting(provider.settings) ?? await dependencies.vertexAiScopeEnabled(identity.organizationId) } catch {
+        startRecorder({ protocol: resolved.protocol, url: resolved.url, requestedModel: prepared.requestedModel, stream: prepared.stream })
+        return reject(gatewayError(503, "vertex_scope_unavailable", "Your organization's Google access scope could not be verified. Retry shortly or contact your administrator."), "vertex_scope_unavailable", "Vertex scope unavailable")
+      }
+    }
+    if (vertexAiScope && prepared.url.pathname.endsWith(":countTokens")) {
+      startRecorder({ protocol: resolved.protocol, url: resolved.url, requestedModel: prepared.requestedModel, stream: prepared.stream })
+      return reject(
+        gatewayError(400, "vertex_scope_unsupported", "This provider is limited to the Vertex AI scope, which Google does not accept for token counting. Ask your administrator to switch the provider to the Google Cloud scope.", { provider_id: provider.id }),
+        "vertex_scope_unsupported",
+        "Token counting needs the Google Cloud scope",
+      )
+    }
+
     const credential = await resolveUpstreamCredential({
       provider,
+      vertexAiScope,
       scope,
       selection,
       envNames: catalog?.env ?? [],
@@ -905,14 +1188,17 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
           const response = gatewayError(
             401,
             "openwork_auth_required",
-            `Connect your ${provider.provider_id} account in OpenWork to use this provider (${credential.reason === "missing" ? "no credential" : `credential ${credential.reason}`}).`,
+            credential.googleReason === "invalid_rapt" ? "Google requires you to sign in again. Reconnect your Vertex account in My Library."
+              : credential.googleReason === "invalid_grant" ? "Google no longer accepts this sign-in. Reconnect your Vertex account in My Library."
+              : `Connect your ${provider.provider_id} account in OpenWork to use this provider (${credential.reason === "missing" ? "no credential" : `credential ${credential.reason}`}).`,
             { provider_id: provider.id, credential_set_id: selection.row.credentialSet.id },
           )
           response.headers.set("x-openwork-auth-required", "1")
-          return reject(response, "member_auth_required", "Member credential required")
+          return reject(response, "member_auth_required", `Member credential required (${credential.googleReason ?? credential.reason})`)
         }
         case "configuration_required": {
-          const client = resolved.family === "microsoft_foundry" ? "Microsoft Entra ID app registration (check that its client secret has not expired)" : "Google OAuth client"
+          const client = resolved.family === "microsoft_foundry" || liteLlmEntraScope(provider) !== null ? "Microsoft Entra ID app registration (check that its client secret has not expired)"
+            : liteLlmOidcSettings(provider) !== null ? "company sign-in app (check its client ID and secret in AI Gateway)" : "Google OAuth client"
           return reject(
             gatewayError(502, "provider_misconfigured", `The ${client} requires administrator repair. Contact your organization administrator.`, { provider_id: provider.id }),
             "provider_misconfigured",
@@ -959,8 +1245,17 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
     }
 
     if (auth.kind === "signer") prepared.url.host = auth.host
-    // Per-user LiteLLM keys are budgeted by LiteLLM, so they skip OpenWork admission and limits.
-    const usageRejection = !spendTracking ? null : await dependencies.checkUsage({
+    const readEnforcement = input.loadTrueFoundryEnforcement ?? (env.readReplica ? loadTrueFoundryEnforcementFromPrimary : undefined)
+    if (readEnforcement && isTrueFoundryProviderId(provider.provider_id) && (!spendTracking || providerEnforcesBudget)) {
+      const current = await readEnforcement({ inferenceProviderId: provider.id, organizationId: provider.organization_id }).catch(() => null)
+      if (!current || current.status !== "active") {
+        startRecorder({ protocol: resolved.protocol, url: prepared.url, requestedModel: prepared.requestedModel, stream: prepared.stream, credentialId: credential.credentialId })
+        return reject(gatewayError(503, "provider_configuration_changed", "The current provider configuration is unavailable. Retry the same selection."), "provider_configuration_changed", "Could not verify provider enforcement")
+      }
+      spendTracking = current.trackUsageCosts
+      providerEnforcesBudget = current.budgetAuthority === "provider"
+    }
+    const usageRejection = !spendTracking || providerEnforcesBudget ? null : await dependencies.checkUsage({
       organizationId: identity.organizationId,
       memberId: identity.orgMembershipId,
       requestId: openworkRequestId,
@@ -972,7 +1267,10 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
       upstreamOrigin: prepared.url.origin,
       upstreamPath: prepared.url.pathname,
       deferred: prepared.json?.background === true || prepared.json?.async === true || prepared.json?.deferred === true,
-      priced: requestPricing !== undefined,
+      priced: requestPricing && selection.upstreamModel
+        ? requestPricing.getModelPrice(provider.provider_id, selection.upstreamModel) != null
+        : undefined,
+      tokenCount: isFreeTokenCount(resolved.family, prepared.url.pathname),
       inferenceProviderId: provider.id,
     })
     startRecorder({
@@ -984,18 +1282,47 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
       requestBytes: prepared.body === null ? null : Buffer.byteLength(prepared.body),
     })
 
-    const headers = buildUpstreamHeaders(request, resolved.family, openworkRequestId)
-    if (auth.kind === "header") headers.set(auth.header.name, auth.header.value)
-    else auth.sign({ method, url: prepared.url, headers, body: prepared.body })
+    let guardrailsEnabled = false
+    if (hasBedrockGuardrail(provider.settings)) {
+      try { guardrailsEnabled = await dependencies.bedrockGuardrailsEnabled(identity.organizationId) } catch {
+        return reject(gatewayError(503, "bedrock_guardrail_policy_unavailable", "Your organization's guardrail policy could not be verified. Retry shortly or contact your administrator."), "bedrock_guardrail_policy_unavailable", "Bedrock guardrail policy unavailable")
+      }
+    }
+    let guardrailApplied = false
+    const authenticate = () => {
+      const headers = buildUpstreamHeaders(request, resolved.family, catalog?.requestHeaders ?? [], openworkRequestId)
+      if (applyFederatedAttribution(credential.credentialKind, identity.orgMembershipId, resolved.family, prepared.url, headers,
+        prepared.json, resolved.regionDerived && credential.kind === "aws_keys" ? credential.attributionEmail : undefined)) {
+        prepared.body = JSON.stringify(prepared.json)
+      }
+      const guarded = applyBedrockGuardrail({ enabled: guardrailsEnabled, settings: provider.settings, family: resolved.family, url: prepared.url, headers, body: prepared.body })
+      if ("error" in guarded) return guarded
+      prepared.body = guarded.body
+      guardrailApplied = guarded.applied
+      if (auth.kind === "header") headers.set(auth.header.name, auth.header.value)
+      else auth.sign({ method, url: prepared.url, headers, body: prepared.body })
+      return { headers }
+    }
+    const authenticated = authenticate()
+    if ("error" in authenticated) return reject(Response.json({ message: authenticated.error, error: { code: "bedrock_guardrail_unsupported", type: "invalid_request_error", message: authenticated.error } }, { status: 400 }), "bedrock_guardrail_unsupported", "Bedrock guardrail could not be applied")
+    const { headers } = authenticated
 
-    if (await recorder.whenStarted?.() === false) {
+    const startResult = await recorder.startResult()
+    if (startResult === "failed") {
       return reject(gatewayError(503, "request_log_unavailable", REQUEST_LOG_UNAVAILABLE_MESSAGE), "request_log_unavailable", "Request log unavailable")
     }
+    if (startResult === "cancelled") return cancelBeforeDispatch()
 
     if (usageRejection) return reject(usageRejection, usageRejection.headers.get("x-openwork-error-code") ?? "openwork_gateway_accounting_unavailable", "Gateway usage admission rejected")
+    if (request.signal.aborted) return cancelBeforeDispatch()
 
-    // Recheck after accounting awaits. Never reselect or materialize a fallback.
-    const currentSelection = selectGatewayGrant(await dependencies.loadGatewayAccess(scope), prepared.requestedModel, selection.row.grant.id)
+    if (entraMode) {
+      const currentProvider = await dependencies.loadGatewayProvider({ inferenceProviderId, organizationId: identity.organizationId, consistency: "primary" })
+      if (!currentProvider || !isDeepStrictEqual(provider, currentProvider)) {
+        return reject(gatewayError(503, "provider_configuration_changed", "The inference provider changed before dispatch. Retry the same selection."), "credential_changed", "Gateway provider changed")
+      }
+    }
+    const currentSelection = selectGatewayGrant(await dependencies.loadGatewayAccess(scope, profile ? "primary" : consistency), prepared.requestedModel, selection.row.grant.id)
     if (currentSelection.kind !== "selected" || !sameGatewaySelection(selection, currentSelection.selection)) {
       return reject(gatewayError(403, "gateway_selection_revoked", "The selected Gateway access is no longer available."), "gateway_selection_revoked", "Gateway selection revoked")
     }
@@ -1004,35 +1331,60 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
     }
 
     const lifetime = upstreamLifetime(request.signal, env.upstreamTimeoutMs)
+    let committedEarly = false
+    const relayKeepaliveMs = dependencies.relayKeepaliveMs ?? dependencies.responseHeartbeatMs ?? env.relayKeepaliveMs
     const dispatch = async (): Promise<Response> => {
       let upstream: Response
       try {
         validateInferenceUrl(prepared.url)
         lifetime.signal.throwIfAborted()
         upstream = await dependencies.fetch(prepared.url, { method, headers, body: prepared.body, signal: lifetime.signal, redirect: "error" })
-      } catch {
+        const requestedCap = prepared.json ? requestedOutputCap(prepared.json, resolved.protocol) : null
+        if (prepared.json && requestedCap !== null && (upstream.status === 400 || upstream.status === 422)
+          && !responseTransformationError(upstream.headers)) {
+          let refusal: Uint8Array<ArrayBuffer>
+          try {
+            refusal = await readBoundedBody({ body: upstream.body, signal: lifetime.signal }, 1_048_576)
+          } catch {
+            attribution.upstreamStatus = upstream.status
+            return rejectUnreadableResponse(upstream, openworkRequestId, recorder, lifetime)
+          }
+          const rejection = rejectedOutputCap(upstream.status, new TextDecoder().decode(refusal), requestedCap)
+          if (rejection && relaxOutputCap(prepared.json, resolved.protocol, rejection.limit)) {
+            if (rejection.limit !== null && outputLimitKey) learnedOutputLimits.learn(outputLimitKey, rejection.limit, dependencies.now().getTime())
+            gatewayLog.info("provider refused the output cap, retrying", {
+              request_id: openworkRequestId,
+              organization_id: identity.organizationId,
+              inference_provider_id: provider.id,
+              requested_output_cap: requestedCap,
+              provider_output_limit: rejection.limit,
+            })
+            prepared.body = JSON.stringify(prepared.json)
+            const retry = authenticate()
+            if ("error" in retry) throw new Error(retry.error)
+            lifetime.signal.throwIfAborted()
+            upstream = await dependencies.fetch(prepared.url, { method, headers: retry.headers, body: prepared.body, signal: lifetime.signal, redirect: "error" })
+          } else {
+            upstream = new Response(refusal, { status: upstream.status, statusText: upstream.statusText, headers: rewrittenResponseHeaders(upstream.headers) })
+          }
+        }
+      } catch (error) {
+        const failure = describeUpstreamFetchFailure(error, {
+          clientAborted: request.signal.aborted || (lifetime.signal.aborted && !lifetime.timedOut),
+          timedOut: lifetime.timedOut,
+          target: `the model provider at ${prepared.url.hostname}`,
+        })
         lifetime.dispose()
-        console.error("[gateway] Failed to reach provider upstream", {
-          openworkRequestId,
-          organizationId: identity.organizationId,
-          inferenceProviderId: provider.id,
-          upstreamUrl: `${prepared.url.origin}${prepared.url.pathname}`,
+        gatewayLog[failure.outcome === "client_aborted" ? "debug" : "warn"]("provider upstream not reached", {
+          request_id: openworkRequestId,
+          organization_id: identity.organizationId,
+          inference_provider_id: provider.id,
+          upstream_url: `${prepared.url.origin}${prepared.url.pathname}`,
+          error_code: failure.code,
+          network_error: failure.cause,
         })
-        dependencies.reporter.handledError({
-          reason: "upstream_unreachable",
-          organizationId: identity.organizationId,
-          orgMembershipId: identity.orgMembershipId,
-          gatewayKeyId: identity.gatewayKeyId,
-          openworkRequestId,
-          route: c.req.path,
-          method,
-          headers: incomingHeaders,
-          incomingModel: prepared.requestedModel,
-          status: 502,
-          upstreamUrl: `${prepared.url.origin}${prepared.url.pathname}`,
-        })
-        void recorder.finish({ status: 502, outcome: lifetime.signal.aborted && !lifetime.timedOut ? "client_aborted" : "upstream_unreachable", errorCode: lifetime.timedOut ? "upstream_timeout" : "upstream_unreachable" })
-        const response = gatewayError(502, "upstream_unreachable", "Failed to reach the inference provider upstream.", { provider_id: provider.id })
+        void recorder.finish({ status: failure.status, outcome: failure.outcome, errorCode: failure.code })
+        const response = gatewayError(failure.status, failure.code, failure.message, { provider_id: provider.id })
         response.headers.set("x-openwork-request-id", openworkRequestId)
         return response
       }
@@ -1046,6 +1398,30 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
           upstreamUrl: `${prepared.url.origin}${prepared.url.pathname}`,
           status: upstream.status,
         })
+      }
+
+      attribution.upstreamStatus = upstream.status
+      const identityEncoding = isIdentityContentEncoding(upstream.headers.get("content-encoding"))
+      const transformationError = responseTransformationError(upstream.headers)
+      if (committedEarly && transformationError) {
+        const status = upstream.ok ? 502 : upstream.status
+        await discardUpstreamResponse(upstream, status, recorder, lifetime, upstreamTransformationErrorCode(upstream))
+        return new Response(null, { status })
+      }
+      if (guardrailApplied && upstream.ok && upstream.body && transformationError) {
+        return rejectUntransformableResponse(upstream, 502, openworkRequestId, recorder, lifetime)
+      }
+      if ((upstream.status === 401 || upstream.status === 403) && selection.row.credentialSet.credential_mode === "org"
+        && await input.sponsoredTrialEnded?.(identity.organizationId, selection.row.credentialSet.id).catch(() => false)) {
+        const code = "sandbox_trial_ended"
+        const response = gatewayError(403, code, "This sandbox trial has ended. Ask a platform admin to reopen it to use this model.", {
+          source: "openwork_gateway", provider_id: provider.id,
+        })
+        response.headers.set("x-openwork-request-id", openworkRequestId)
+        void recorder.finish({ status: 403, outcome: "rejected", errorCode: code, upstreamRequestId: upstreamRequestId(upstream.headers) })
+        lifetime.dispose()
+        await upstream.body?.cancel().catch(() => {})
+        return response
       }
 
       if ((resolved.family === "google_vertex" || resolved.family === "google_vertex_anthropic") && (upstream.status === 401 || upstream.status === 403)) {
@@ -1082,8 +1458,6 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
       }
 
       if (isAwsFamily(resolved.family) && (upstream.status === 401 || upstream.status === 403)) {
-        // AWS signature errors can echo the canonical request, including the
-        // session token header. Never relay them; keep a message both Bedrock SDKs read.
         const errorType = upstream.headers.get("x-amzn-errortype")?.split(":")[0]
         const denied = errorType === "AccessDeniedException" || (!errorType && upstream.status === 403)
         const errorCode = denied ? "provider_permission_denied" : "provider_authentication_failed"
@@ -1103,9 +1477,70 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
         return response
       }
 
+      if (isLiteLlmProviderId(provider.provider_id) && (upstream.status === 401 || upstream.status === 403)) {
+        if (!identityEncoding) await upstream.body?.cancel().catch(() => {})
+        const snippet = identityEncoding
+          ? new TextDecoder().decode(await readBoundedBody({ body: upstream.body, signal: lifetime.signal }, 4096).catch(() => new Uint8Array()))
+          : ""
+        const reason = classifyLiteLlmAuthError(snippet)
+        const keySource = liteLlmKeySource(provider)
+        gatewayLog.warn("litellm upstream auth or permission failure", {
+          request_id: openworkRequestId,
+          organization_id: identity.organizationId,
+          inference_provider_id: provider.id,
+          status: upstream.status,
+          credential_mode: selection.row.credentialSet.credential_mode,
+          litellm_key_source: keySource,
+          litellm_auth_reason: reason,
+        })
+        const result = liteLlmProviderAuthError({
+          status: upstream.status,
+          providerId: provider.id,
+          credentialMode: selection.row.credentialSet.credential_mode,
+          keySource,
+          modelId: selection.row.model?.model_id ?? selection.upstreamModel ?? "",
+          reason,
+          requestId: openworkRequestId,
+        })
+        void recorder.finish({ status: upstream.status, outcome: "upstream_error", errorCode: result.errorCode, upstreamRequestId: upstreamRequestId(upstream.headers) })
+        lifetime.dispose()
+        return result.response
+      }
+
+      if (upstream.status === 401 || upstream.status === 403) {
+        const result = genericProviderAuthError({
+          status: upstream.status,
+          providerId: provider.id,
+          providerName: providerDisplayName(provider),
+          credentialMode: selection.row.credentialSet.credential_mode,
+          requestId: openworkRequestId,
+        })
+        void recorder.finish({ status: upstream.status, outcome: "upstream_error", errorCode: result.errorCode, upstreamRequestId: upstreamRequestId(upstream.headers) })
+        lifetime.dispose()
+        await upstream.body?.cancel().catch(() => {})
+        return result.response
+      }
+
+      if (guardrailApplied && upstream.ok) {
+        let normalized: Response
+        try {
+          normalized = await normalizeBedrockGuardrailResponse(upstream, prepared.url.pathname.split("/").at(-1) ?? "")
+        } catch {
+          return rejectUnreadableResponse(upstream, openworkRequestId, recorder, lifetime)
+        }
+        if (normalized !== upstream) {
+          upstream = new Response(normalized.body, {
+            status: normalized.status,
+            statusText: normalized.statusText,
+            headers: rewrittenResponseHeaders(normalized.headers),
+          })
+        }
+      }
       const responseHeaders = relayHeaders(upstream, openworkRequestId)
-      if (!upstream.ok) return relayErrorResponse(upstream, resolved.protocol, responseHeaders, recorder, lifetime)
-      return relayStreamResponse(upstream, resolved.protocol, responseHeaders, recorder, lifetime)
+      if (!upstream.ok) return relayErrorResponse(upstream, resolved.protocol, responseHeaders, recorder, lifetime, isTrueFoundryProviderId(provider.provider_id))
+      return relayStreamResponse(upstream, resolved.protocol, responseHeaders, recorder, lifetime, {
+        trueFoundry: isTrueFoundryProviderId(provider.provider_id), sseKeepaliveMs: relayKeepaliveMs, leadingHeartbeatEmitted: () => committedEarly,
+      })
     }
     const pending = dispatch()
     const earlyProtocol = earlyStreamProtocol(resolved.protocol, prepared)
@@ -1113,10 +1548,12 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
     return respondBeforeUpstream({
       pending,
       protocol: earlyProtocol,
-      commitAfterMs: env.responseStartMs,
-      heartbeatMs: env.responseHeartbeatMs,
-      headers: { "x-openwork-request-id": openworkRequestId },
+      commitAfterMs: dependencies.responseStartMs ?? env.responseStartMs,
+      heartbeatMs: dependencies.responseHeartbeatMs ?? env.responseHeartbeatMs,
+      headers: { "x-openwork-request-id": openworkRequestId, ...(isTrueFoundryProviderId(provider.provider_id) ? { [GATEWAY_EARLY_BUDGET_HEADER]: "1" } : {}) },
       onCommit() {
+        committedEarly = true
+        attribution.committedStatus = 200
         console.info("[gateway] Committed stream before upstream headers", {
           openworkRequestId,
           organizationId: identity.organizationId,
@@ -1125,21 +1562,191 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
         })
       },
       onCancel: () => lifetime.abort(),
+      onFailure() { attribution.outcome ??= "upstream_error" },
     })
   }
 
-  // Models keys fall through to the OpenWork Models handler registered after this one.
+  function autoDependencies(c: Context<GatewayEnv>, identity: GatewayContext): AutoRouterDependencies {
+    return {
+      fundedAccess: () => input.fundedModelGuard?.(identity, { kind: "managed" }),
+      loadConfig: dependencies.loadAutoRouterConfig,
+      loadMemberGatewayAccess: dependencies.loadMemberGatewayAccess,
+      catalog: dependencies.catalog,
+      askJev: dependencies.askJev,
+      reasoningStore: dependencies.autoRouterReasoning,
+      routingConfigured: dependencies.autoRouterRoutingConfigured,
+      forward: (target) => handleGatewayRequest(c, target),
+      onJevError: (error) => console.warn("[gateway] Smart Model Router could not ask Jev; using the fallback model", {
+        openworkRequestId: c.get("openworkRequestId"),
+        organizationId: identity.organizationId,
+        error: error instanceof Error ? error.message : String(error),
+      }),
+    }
+  }
+
+  function smartTools(c: Context<GatewayEnv>, identity: GatewayContext): SmartToolDependencies {
+    return {
+      routingConfigured: dependencies.autoRouterRoutingConfigured,
+      loadMemberAutoRouters: dependencies.loadMemberAutoRouters,
+      route: ({ request, body, routerId }) => handleAutoRequest({ request, body, routerId, identity, dependencies: autoDependencies(c, identity) }),
+    }
+  }
+
   api.get(gatewayModelsPath, async (c, next) => {
     const identity = c.get("inference")
     if (identity.kind !== "gateway") return next()
     c.header("cache-control", "no-store")
-    return c.json(listGatewayModels(await dependencies.loadMemberGatewayAccess(identity)))
+    const rows = await dependencies.loadMemberGatewayAccess(identity)
+    const routers = identity.keySource === "api_key" ? await smartToolRouters(identity, rows, dependencies.catalog, smartTools(c, identity)) : []
+    return c.json(listGatewayModels(rows, routers))
   })
-  // Provider-less invocation: the body's gwm_ alias names the provider. Models keys fall through.
+  api.get(cursorModelsPath, async (c) => {
+    const identity = c.get("inference")
+    if (identity.kind !== "gateway") return gatewayError(401, "invalid_api_key", "An OpenWork Gateway key is required.")
+    c.header("cache-control", "no-store")
+    const rows = await dependencies.loadMemberGatewayAccess(identity)
+    return c.json(listCursorModels(cursorModels(rows, dependencies.catalog), await smartToolRouters(identity, rows, dependencies.catalog, smartTools(c, identity))))
+  })
+  const cursorChat = async (c: Context<GatewayEnv>, api: CursorApi) => {
+    const identity = c.get("inference")
+    if (identity.kind !== "gateway") return gatewayError(401, "invalid_api_key", "An OpenWork Gateway key is required.")
+    const requestId = c.get("openworkRequestId")
+    const finish = (response: Response) => { response.headers.set("x-openwork-request-id", requestId); return response }
+    let body: unknown
+    try {
+      body = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(await readBoundedBody(c.req.raw)))
+    } catch (error) {
+      if (error instanceof RequestBodyLimitError) return finish(gatewayError(413, "request_too_large", "Could not read the request body within gateway limits."))
+      return finish(gatewayError(400, "invalid_json", "The request body must be JSON with a model field."))
+    }
+    if (!isJsonObject(body)) return finish(gatewayError(400, "invalid_json", "The request body must be JSON with a model field."))
+    const guardrailRejection = clientGuardrailRejection(c.req.raw, body)
+    if (guardrailRejection) return finish(guardrailRejection)
+    return finish(await handleCursorChat({
+      request: c.req.raw,
+      body,
+      api,
+      identity,
+      dependencies: {
+        loadMemberGatewayAccess: dependencies.loadMemberGatewayAccess,
+        catalog: dependencies.catalog,
+        reasoningStore: dependencies.autoRouterReasoning,
+        forward: (target) => handleGatewayRequest(c, target),
+        smart: smartTools(c, identity),
+      },
+    }))
+  }
+  for (const [path, cursorApi] of Object.entries(cursorApiPaths)) api.post(path, (c) => cursorChat(c, cursorApi))
+  api.all(`${cursorPathPrefix}/*`, (c) => gatewayError(404, "not_found", `Unsupported Cursor route: ${c.req.method} ${c.req.path}.`))
+  api.get(claudeCodeModelsPath, async (c) => {
+    const identity = c.get("inference")
+    if (identity.kind !== "gateway") return claudeCodeError(401, "authentication_error", "An OpenWork Gateway key is required.")
+    c.header("cache-control", "no-store")
+    const rows = await dependencies.loadMemberGatewayAccess(identity)
+    return c.json(listClaudeCodeModels(cursorModels(rows, dependencies.catalog), await smartToolRouters(identity, rows, dependencies.catalog, smartTools(c, identity))))
+  })
+  const claudeCodeBody = async (c: Context<GatewayEnv>): Promise<JsonObject | Response> => {
+    try {
+      const body: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(await readBoundedBody(c.req.raw)))
+      return isJsonObject(body) ? body : claudeCodeError(400, "invalid_request_error", "The request body must be a JSON object.")
+    } catch (error) {
+      if (error instanceof RequestBodyLimitError) return claudeCodeError(413, "request_too_large", "The request is larger than the gateway accepts.")
+      return claudeCodeError(400, "invalid_request_error", "The request body must be JSON.")
+    }
+  }
+  api.post(claudeCodeCountTokensPath, async (c) => {
+    const identity = c.get("inference")
+    if (identity.kind !== "gateway") return claudeCodeError(401, "authentication_error", "An OpenWork Gateway key is required.")
+    const body = await claudeCodeBody(c)
+    return body instanceof Response ? body : c.json(claudeCodeCountTokens(body))
+  })
+  api.post(claudeCodeMessagesPath, async (c) => {
+    const identity = c.get("inference")
+    if (identity.kind !== "gateway") return claudeCodeError(401, "authentication_error", "An OpenWork Gateway key is required.")
+    const requestId = c.get("openworkRequestId")
+    const finish = (response: Response) => { response.headers.set("x-openwork-request-id", requestId); return response }
+    const body = await claudeCodeBody(c)
+    if (body instanceof Response) return finish(body)
+    const guardrailRejection = clientGuardrailRejection(c.req.raw, body)
+    if (guardrailRejection) return finish(guardrailRejection)
+    return finish(await handleClaudeCodeMessages({
+      request: c.req.raw,
+      body,
+      identity,
+      dependencies: {
+        loadMemberGatewayAccess: dependencies.loadMemberGatewayAccess,
+        catalog: dependencies.catalog,
+        reasoningStore: dependencies.autoRouterReasoning,
+        forward: (target) => handleGatewayRequest(c, target),
+        smart: smartTools(c, identity),
+      },
+    }))
+  })
+  api.all(`${claudeCodePathPrefix}/*`, (c) => claudeCodeError(404, "not_found_error", `Unsupported Claude Code route: ${c.req.method} ${c.req.path}.`))
+  api.get(codexModelsPath, async (c) => {
+    const identity = c.get("inference")
+    if (identity.kind !== "gateway") return gatewayError(401, "invalid_api_key", "An OpenWork Gateway key is required.")
+    c.header("cache-control", "no-store")
+    const rows = await dependencies.loadMemberGatewayAccess(identity)
+    return c.json(listCodexModels(cursorModels(rows, dependencies.catalog), await smartToolRouters(identity, rows, dependencies.catalog, smartTools(c, identity))))
+  })
+  api.post(codexResponsesPath, async (c) => {
+    const identity = c.get("inference")
+    if (identity.kind !== "gateway") return gatewayError(401, "invalid_api_key", "An OpenWork Gateway key is required.")
+    const requestId = c.get("openworkRequestId")
+    const finish = (response: Response) => { response.headers.set("x-openwork-request-id", requestId); return response }
+    let body: unknown
+    try {
+      body = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(await readBoundedBody(c.req.raw)))
+    } catch (error) {
+      if (error instanceof RequestBodyLimitError) return finish(gatewayError(413, "request_too_large", "Could not read the request body within gateway limits."))
+      return finish(gatewayError(400, "invalid_json", "The request body must be JSON with a model field."))
+    }
+    if (!isJsonObject(body)) return finish(gatewayError(400, "invalid_json", "The request body must be JSON with a model field."))
+    const guardrailRejection = clientGuardrailRejection(c.req.raw, body)
+    if (guardrailRejection) return finish(guardrailRejection)
+    return finish(await handleCodexResponses({
+      request: c.req.raw,
+      body,
+      identity,
+      dependencies: {
+        loadMemberGatewayAccess: dependencies.loadMemberGatewayAccess,
+        catalog: dependencies.catalog,
+        reasoningStore: dependencies.autoRouterReasoning,
+        forward: (target) => handleGatewayRequest(c, target),
+        smart: smartTools(c, identity),
+      },
+    }))
+  })
+  api.all(`${codexPathPrefix}/*`, (c) => gatewayError(404, "not_found", `Unsupported Codex route: ${c.req.method} ${c.req.path}.`))
   for (const [path, endpoint] of Object.entries(gatewayModelEndpoints)) {
     api.post(path, async (c, next) => {
       const identity = c.get("inference")
       if (identity.kind !== "gateway") return next()
+      if (endpoint.protocol === "openai_chat") {
+        const auto = await readAutoBody(c.req.raw)
+        if ("error" in auto) {
+          auto.error.headers.set("x-openwork-request-id", c.get("openworkRequestId"))
+          return auto.error
+        }
+        if (auto.body && auto.routerId) {
+          const response = await handleAutoRequest({
+            request: auto.request,
+            body: auto.body,
+            routerId: auto.routerId,
+            identity,
+            dependencies: autoDependencies(c, identity),
+          })
+          response.headers.set("x-openwork-request-id", c.get("openworkRequestId"))
+          return response
+        }
+        const routed = await routeByModel(auto.request, identity.organizationId, dependencies.resolveGatewayModelProvider)
+        if ("error" in routed) {
+          routed.error.headers.set("x-openwork-request-id", c.get("openworkRequestId"))
+          return routed.error
+        }
+        return handleGatewayRequest(c, { ...routed, rest: endpoint.rest, protocol: endpoint.protocol })
+      }
       const routed = await routeByModel(c.req.raw, identity.organizationId, dependencies.resolveGatewayModelProvider)
       if ("error" in routed) {
         routed.error.headers.set("x-openwork-request-id", c.get("openworkRequestId"))

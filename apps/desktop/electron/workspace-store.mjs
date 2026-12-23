@@ -273,6 +273,9 @@ export function createWorkspaceStore({
           denBaseUrl: typeof enterpriseActivationInput.denBaseUrl === "string"
             ? enterpriseActivationInput.denBaseUrl.trim()
             : "",
+          ...(typeof enterpriseActivationInput.denApiBaseUrl === "string" && enterpriseActivationInput.denApiBaseUrl.trim()
+            ? { denApiBaseUrl: enterpriseActivationInput.denApiBaseUrl.trim() }
+            : {}),
         }
       : null;
     const normalizedEnterpriseActivation = enterpriseActivation?.activatedAt && enterpriseActivation.denBaseUrl
@@ -485,8 +488,10 @@ export function createWorkspaceStore({
     return result;
   }
 
-  async function setDesktopBootstrapConfig(config) {
-    const normalized = normalizeDesktopBootstrapConfig(config);
+  // Only the verified Connect handoff supplies the second argument; settings
+  // writes can neither create nor replace the activation record.
+  async function setDesktopBootstrapConfig(config, activation = readDesktopBootstrapConfigSync().enterpriseActivation) {
+    const normalized = normalizeDesktopBootstrapConfig({ ...config, enterpriseActivation: activation });
     const outputPath = desktopBootstrapPath();
     const stamped = { ...normalized, writtenAt: new Date().toISOString() };
     await writeJsonFileAtomic(outputPath, stamped);
@@ -666,6 +671,7 @@ export function createWorkspaceStore({
       name: String(input.name ?? "Workspace"),
       path: String(input.path ?? ""),
       preset: String(input.preset ?? "starter"),
+      ...(input.chatHome === true ? { chatHome: true } : {}),
       workspaceType: "local",
       baseUrl: input.baseUrl ?? null,
       directory: input.directory ?? null,
@@ -781,6 +787,7 @@ export function createWorkspaceStore({
     return writeWorkspaceState(next);
   }
 
+  let firstLaunchChatHomeId;
   async function bootstrapFirstLaunchWorkspace() {
     const state = await readWorkspaceState();
     // Recovery and an explicitly saved empty list both take precedence.
@@ -790,7 +797,9 @@ export function createWorkspaceStore({
       : os.homedir();
     const folderPath = await normalizeLocalWorkspacePath(path.join(home, "OpenWork Chat"));
     try {
-      await createWorkspace({ folderPath });
+      const fresh = (await mkdir(folderPath, { recursive: true })) !== undefined;
+      const created = await createWorkspace({ folderPath }, fresh);
+      if (fresh) firstLaunchChatHomeId = created.selectedId;
       return null;
     } catch (error) {
       // A blocked default folder is recoverable by choosing another folder.
@@ -830,7 +839,7 @@ export function createWorkspaceStore({
     });
   }
 
-  async function createWorkspace(input = {}) {
+  async function createWorkspace(input = {}, chatHome = false) {
     const rawFolderPath = String(input.folderPath ?? "").trim();
     if (!rawFolderPath) throw new Error("folderPath is required");
     const folderPath = await normalizeLocalWorkspacePath(rawFolderPath);
@@ -854,7 +863,7 @@ export function createWorkspaceStore({
       state.workspaces = state.workspaces.filter(
         (entry) => entry.id !== workspace.id && normalizeWorkspacePathKey(entry.path) !== key,
       );
-      state.workspaces.push(workspace);
+      state.workspaces.push(chatHome ? { ...workspace, chatHome: true } : workspace);
       state.selectedId = workspace.id;
       state.activeId = workspace.id;
       state.watchedId = workspace.id;
@@ -957,6 +966,12 @@ export function createWorkspaceStore({
   return {
     addAuthorizedRoot,
     bootstrapFirstLaunchWorkspace,
+    async bootstrapWorkspaces() {
+      const list = await readWorkspaceState();
+      if (!firstLaunchChatHomeId) return list;
+      return { ...list, workspaces: list.workspaces.map((entry) =>
+        entry.id === firstLaunchChatHomeId && entry.chatHome ? { ...entry, firstLaunchChatHome: true } : entry) };
+    },
     createWorkspace,
     clearDesktopBootstrapConfig,
     debugDesktopBootstrapConfig,

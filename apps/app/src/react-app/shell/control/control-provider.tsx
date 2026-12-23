@@ -1,4 +1,5 @@
 /** @jsxImportSource react */
+import { organizationPath, organizationRoot } from "@/react-app/infra/organization-navigation";
 import {
   createContext,
   useCallback,
@@ -20,6 +21,7 @@ import {
   type OpenworkAffordanceResult,
 } from "@openwork/types/openwork-affordance";
 import type { OpenworkContextSnapshot } from "@openwork/types/openwork-context";
+import { undeclaredArgsError } from "./undeclared-args";
 import { useUiControlMailbox } from "./use-ui-control-mailbox";
 
 export type OpenworkControlSideEffect = "none" | "navigation" | "mutation" | "external";
@@ -63,14 +65,7 @@ export type OpenworkControlResult =
 
 export type OpenworkControlHelpers = {
   setNarration: (text: string) => void;
-  /** The conversation whose agent issued the request, when it came through the agent bridge. */
   origin?: OpenworkAffordanceOrigin;
-  /**
-   * True when an agent issued the command through the server bridge, which
-   * answers within seconds and has no person on the other end. A warning for
-   * that request goes back through the agent's own conversation as a
-   * structured result, never through a dialog.
-   */
   bridged: boolean;
 };
 
@@ -269,7 +264,7 @@ export function OpenworkControlProvider({ children }: { children: ReactNode }) {
   const spotlightRunRef = useRef(0);
   const apiRef = useRef<OpenworkControlAPI | null>(null);
 
-  const route = `${location.pathname}${location.search}${location.hash}`;
+  const route = organizationPath(location.pathname) ? organizationRoot : `${location.pathname}${location.search}${location.hash}`;
   const enabled = enabledState;
   const status: OpenworkControlSnapshot["status"] = !enabled ? "off" : busyActionId ? "acting" : "ready";
 
@@ -494,6 +489,8 @@ export function OpenworkControlProvider({ children }: { children: ReactNode }) {
         revision,
       };
     }
+    const argsError = undeclaredArgsError(action, request.args);
+    if (argsError) return { ok: false, id: request.id, error: argsError, code: "invalid-args", revision };
     try {
       const effectiveArgs = request.args === undefined ? action.previewArgs : request.args;
       const result = await action.execute(effectiveArgs, { setNarration: () => undefined, bridged: false });
@@ -692,17 +689,10 @@ export function useControlAction(action: OpenworkControlAction | null | false | 
   }, [actionId, registerAction]);
 }
 
-/**
- * Register a dynamic list of control actions. Unlike calling useControlAction
- * per item, this scales to an arbitrary, changing number of actions without
- * violating the rules of hooks. Each action is tracked by its stable id; the
- * latest closure for that id is always used, and removed ids are unregistered.
- */
 export function useControlActions(actions: readonly OpenworkControlAction[]) {
   const control = useOpenworkControl();
   const registerAction = control?.registerAction;
 
-  // One ref per action id, so executeAction always sees the freshest closure.
   const refsById = useRef<Map<string, { current: OpenworkControlAction | null }>>(new Map());
   for (const action of actions) {
     const existing = refsById.current.get(action.id);
@@ -718,7 +708,6 @@ export function useControlActions(actions: readonly OpenworkControlAction[]) {
   useEffect(() => {
     if (!registerAction) return undefined;
     const liveIds = new Set(actions.map((action) => action.id));
-    // Drop refs for ids that no longer exist.
     for (const id of Array.from(refsById.current.keys())) {
       if (!liveIds.has(id)) refsById.current.delete(id);
     }
@@ -735,15 +724,16 @@ export function useControlActions(actions: readonly OpenworkControlAction[]) {
 
 import { SETTINGS_TAB_VALUES } from "../../../app/types";
 import { settingsNavigationFromPathname } from "../workspace-routes";
+import { useViewHistory } from "../view-history";
 
 const SETTINGS_TABS: ReadonlySet<string> = new Set<string>(
   SETTINGS_TAB_VALUES.filter((tab) => tab !== "extensions"),
 );
 
 export function OpenworkRouteControlActions() {
+  const history = useViewHistory();
   const navigate = useNavigate();
   const location = useLocation();
-  // Read through a ref so the action list stays stable across route changes.
   const pathnameRef = useRef(location.pathname);
   pathnameRef.current = location.pathname;
   const openSettingsTab = useCallback((tab: string) => {
@@ -806,7 +796,7 @@ export function OpenworkRouteControlActions() {
           type: "string",
           required: true,
           description:
-            "Settings tab: general | ai | ollama | preferences | permissions | shell | environment | advanced | appearance | updates | recovery | debug | cloud-account | usage | cloud-providers",
+            "Settings tab: general | ai | ollama | preferences | permissions | shell | environment | advanced | appearance | computer | updates | recovery | debug | cloud-account | usage | cloud-providers",
         },
       ],
       previewArgs: { panel: "ai" },
@@ -828,14 +818,14 @@ export function OpenworkRouteControlActions() {
       label: "Go back",
       description: "Navigate back one entry in history.",
       sideEffect: "navigation",
-      execute: () => navigate(-1),
+      execute: () => history ? history.onNavigate("back") : navigate(-1),
     },
     {
       id: "route.forward",
       label: "Go forward",
       description: "Navigate forward one entry in history.",
       sideEffect: "navigation",
-      execute: () => navigate(1),
+      execute: () => history ? history.onNavigate("forward") : navigate(1),
     },
     {
       id: "help.capabilities",
@@ -858,7 +848,7 @@ export function OpenworkRouteControlActions() {
         hint: "Use settings.panel.open for settings such as AI providers, and route.extensions.skills to browse Library.",
       }),
     },
-  ], [navigate, openSettingsTab]);
+  ], [history, navigate, openSettingsTab]);
 
   useControlActions(actions);
   return null;

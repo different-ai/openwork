@@ -1,14 +1,15 @@
 import type { AuditChangeEventInput } from "../request-capture.js"
 import { auditResourceId } from "../request-capture.js"
-import { auditChangeEvent, auditText, organizationParent, relatedResource, targetResource } from "./snapshot.js"
+import { auditChangeEvent, auditChanges, auditText, organizationParent, relatedResource, targetResource } from "./snapshot.js"
+import { recordAuditForUserMemberships } from "../fanout.js"
 
-// oauth_token.issued / oauth_token.revoked (change) for MCP OAuth tokens bound
-// to an organization (the consent referenceId, carried as the token's org
-// claim). Recorded in that organization with the token's user as actor. The
-// snapshot holds the client id, scope list, grant type and MCP resource only:
-// never access/refresh token values, authorization codes, client secrets or
-// any hash of them. Target: the MCP grant (oauth_consent id) when known, else
-// the client.
+export async function recordAppDisconnected(input: { userId: string; organizationId: string | null; consentId: string; clientId: string; scopes: string[] }) {
+  await recordAuditForUserMemberships({
+    userId: input.userId, organizationId: input.organizationId, action: "oauth_consent.disconnected", kind: "oauth.consent", category: "change", actor: "member",
+    resources: membership => [targetResource("oauth_consent", input.consentId), organizationParent(membership.organizationId)],
+    changes: auditChanges({ clientId: auditText(input.clientId), scopes: input.scopes }, null), idempotencyDiscriminator: input.consentId,
+  })
+}
 
 export type OAuthTokenAuditFacts = Readonly<{
   organizationId: string
@@ -17,7 +18,6 @@ export type OAuthTokenAuditFacts = Readonly<{
   scopes: readonly string[]
   grantType: string | null
   resource: string | null
-  /** oauth_consent id (the MCP grant claim), when found. */
   grantId: string | null
   tokenType?: "access_token" | "refresh_token"
 }>

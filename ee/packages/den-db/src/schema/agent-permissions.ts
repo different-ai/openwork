@@ -1,6 +1,7 @@
 import { sql } from "drizzle-orm"
 import { index, json, mysqlEnum, mysqlTable, timestamp, uniqueIndex, varchar } from "drizzle-orm/mysql-core"
 import { AGENT_PERMISSION_DECISIONS } from "@openwork/types/den/agent-permissions"
+import type { PrivateValueRule } from "@openwork/types/den/private-value-layers"
 import { denTypeIdColumn } from "../columns"
 
 /**
@@ -13,9 +14,9 @@ export const AgentPermissionPolicyTable = mysqlTable(
   {
     id: denTypeIdColumn("agentPermissionPolicy", "id").notNull().primaryKey(),
     organizationId: denTypeIdColumn("organization", "organization_id").notNull(),
-    /** The team it applies to, or null for everyone. */
     teamId: denTypeIdColumn("team", "team_id"),
     scopeKey: varchar("scope_key", { length: 64 }).notNull(),
+    privateValueRules: json("private_value_rules").$type<PrivateValueRule[]>(),
     updatedByOrgMemberId: denTypeIdColumn("member", "updated_by_org_member_id"),
     createdAt: timestamp("created_at", { fsp: 3 }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { fsp: 3 })

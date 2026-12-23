@@ -21,7 +21,7 @@ const pricingSchema = {
       url: "https://app.openworklabs.com?mode=sign-up",
       availability: "https://schema.org/InStock",
       description:
-        "First 5 seats free on OpenWork Cloud. Open source desktop app with bring-your-own-keys; self-host the full platform free for organizations up to 5 users."
+        "Free plan on OpenWork Cloud, limited to 5 users. Open source desktop app with bring-your-own-keys; self-host the full platform free for organizations up to 5 users."
     },
     {
       "@type": "Offer",
@@ -34,18 +34,34 @@ const pricingSchema = {
         "@type": "UnitPriceSpecification",
         price: "10",
         priceCurrency: "USD",
-        unitText: "seat per month"
+        unitText: "user per month"
       },
       description:
-        "$10 per seat per month, unlimited users. SSO/SAML, Extension Marketplace, distributed keys, cloud automations, basic analytics, standard support included."
+        "$10 per user per month, unlimited users. SSO/SAML, Extension Marketplace, distributed keys, cloud automations, basic analytics, standard support included."
+    },
+    {
+      "@type": "Offer",
+      name: "Enterprise",
+      price: "25",
+      priceCurrency: "USD",
+      url: "https://app.openworklabs.com/dashboard/billing?plan=enterprise",
+      availability: "https://schema.org/InStock",
+      priceSpecification: {
+        "@type": "UnitPriceSpecification",
+        price: "25",
+        priceCurrency: "USD",
+        unitText: "user per month"
+      },
+      description:
+        "$25 per user per month by card. Everything in Team plus SCIM, desktop policies, usage analytics, audit log and white-labeling. Annual contracts available."
     }
   ]
 };
 
 export const metadata = withSocialMetadata({
-  title: "OpenWork Pricing — First 5 Cloud seats free, $10 Team with SSO",
+  title: "OpenWork Pricing — Free for up to 5 users, Team $10 and Enterprise $25 per user",
   description:
-    "First 5 seats free on OpenWork Cloud, then Team $10 per seat/month with SSO; self-hosting is free for organizations up to 5 users. Enterprise adds SCIM and desktop policies on an annual contract.",
+    "OpenWork Cloud Free plan for up to 5 users; Team is $10 per user/month with SSO; self-hosting is free for organizations up to 5 users. Enterprise is $25 per user/month and adds SCIM, desktop policies and audit logs, by card or on an annual contract.",
   alternates: {
     canonical: "/pricing"
   },

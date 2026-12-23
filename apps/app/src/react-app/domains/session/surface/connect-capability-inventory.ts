@@ -1,4 +1,5 @@
-import type { CloudImportedPlugin } from "@/app/cloud/import-state";
+import { pluginAgentId } from "@openwork/types/plugin-agents";
+import type { CloudImportedPlugin, CloudImportedPluginFile } from "@/app/cloud/import-state";
 import type {
   DenAssignedMarketplaceCapability,
   DenMeLibraryPlugin,
@@ -27,19 +28,7 @@ export type ConnectCapabilityClient = {
   ) => Promise<DenOrgPluginResolved[]>;
 };
 
-export type ConnectPluginFile = {
-  configObjectId: string;
-  objectType: string;
-  title: string;
-  path: string;
-  versionId: string | null;
-  updatedAt: string | null;
-  skillName?: string;
-  skillOrigin?: "openwork-connect";
-  marketplaceName?: string;
-  pluginName?: string;
-  connectCapabilityName?: string;
-};
+export type ConnectPluginFile = CloudImportedPluginFile;
 
 export type ConnectPluginCard = {
   pluginId: string;
@@ -76,19 +65,7 @@ export function connectPluginsForComposer(plugins: ConnectPluginCard[]): CloudIm
     description: plugin.description,
     updatedAt: null,
     importedAt: null,
-    files: plugin.files.map((file) => ({
-      configObjectId: file.configObjectId,
-      versionId: file.versionId,
-      objectType: file.objectType,
-      title: file.title,
-      path: file.path,
-      updatedAt: file.updatedAt,
-      skillName: file.skillName,
-      skillOrigin: file.skillOrigin,
-      marketplaceName: file.marketplaceName,
-      pluginName: file.pluginName,
-      connectCapabilityName: file.connectCapabilityName,
-    })),
+    files: plugin.files,
   }));
 }
 
@@ -230,7 +207,6 @@ function pluginFromLibraryItem(item: DenMeLibraryPlugin): DenOrgPlugin {
 export async function listAssignedConnectCapabilities(input: {
   client: ConnectCapabilityClient;
   organizationId: string;
-  /** Activity requires a complete answer; partial lists are not removal evidence. */
   requireComplete?: boolean;
 }): Promise<ConnectCapabilityInventory> {
   const [assigned, libraryPlugins] = await Promise.all([
@@ -254,8 +230,6 @@ export async function listAssignedConnectCapabilities(input: {
       item.marketplaceId ? [`${item.marketplaceId}:${item.pluginId}:${item.configObjectId}`] : []
     )),
   );
-  // The catalog listing is paginated and can include admin-only visibility.
-  // For change detection resolve the complete grant-scoped ID set directly.
   const marketplaces = input.requireComplete || assigned.length === 0
     ? []
     : (await input.client.listOrgMarketplaces(input.organizationId))
@@ -270,8 +244,6 @@ export async function listAssignedConnectCapabilities(input: {
       input.client.getOrgMarketplaceResolved(input.organizationId, marketplaceId)
     ),
   ))
-    // Both paths return the same inventory, so a complete pass can also serve
-    // the Connect views: active marketplaces only, in name order.
     .filter((resolved) => resolved.marketplace.status === "active")
     .sort((left, right) => left.marketplace.name.localeCompare(right.marketplace.name));
 
@@ -333,6 +305,7 @@ export async function listAssignedConnectCapabilities(input: {
           versionId: object.latestVersion?.id ?? null,
           updatedAt: object.updatedAt,
           skillName: skill.name,
+          skillTrigger: skill.trigger,
           skillOrigin: "openwork-connect",
           marketplaceName: skill.marketplaceName,
           pluginName: skill.pluginName,
@@ -340,6 +313,14 @@ export async function listAssignedConnectCapabilities(input: {
         });
       } else if (object.objectType === "command" || object.objectType === "agent") {
         pluginCard.files.push({
+          ...(object.objectType === "agent" ? {
+            agentId: pluginAgentId(resolved.plugin.id, object.id),
+            agentInstructions: object.latestVersion?.rawSourceText ?? undefined,
+            description: object.description ?? undefined,
+            pluginName: resolved.plugin.name,
+            marketplaceName: marketplace.name,
+            connectCapabilityName: marketplaceCapabilityName(resolved.plugin.id, object.id),
+          } : {}),
           configObjectId: object.id,
           objectType: object.objectType,
           title: object.title,
@@ -367,8 +348,6 @@ export async function listAssignedConnectCapabilities(input: {
   }
 
   const pluginCards = [...pluginsById.values()]
-    // Activity also observes plugins whose contents have no desktop file
-    // projection (for example, a cloud-only Workflow).
     .filter((plugin) => input.requireComplete || plugin.files.length > 0)
     .sort((left, right) => left.name.localeCompare(right.name));
   skills.sort((left, right) => left.name.localeCompare(right.name));

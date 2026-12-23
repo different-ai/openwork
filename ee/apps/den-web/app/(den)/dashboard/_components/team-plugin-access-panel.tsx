@@ -6,7 +6,6 @@ import { ItemMenu, ItemPanel, ItemRow, ItemRowsSkeleton } from "./item-list";
 import { PluginLogo } from "./item-logo";
 import { type TeamPluginAccessItem, useRevokeTeamPluginAccess, useTeamPluginAccess } from "./team-access-data";
 
-/** Each access path stays separate: revoking a team grant does not revoke a catalog grant. */
 export function TeamPluginAccessPanel({ teamId, teamName, orgSlug, canRevoke }: {
   teamId: string;
   teamName: string;

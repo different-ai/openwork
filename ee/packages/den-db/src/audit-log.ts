@@ -1,10 +1,11 @@
 import { createHash, randomUUID } from "node:crypto"
-import { and, eq, isNotNull, isNull, sql } from "drizzle-orm"
+import { and, asc, eq, gt, inArray, isNull, lt, lte, sql } from "drizzle-orm"
 import { createDenTypeId, normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import type { createDenDb } from "./client"
 import { auditEventEnvelopeSchema, type AuditActor, type AuditCategory, type AuditEventEnvelope, type AuditPolicy } from "@openwork/types/den/audit"
 export type { AuditActor, AuditCategory, AuditEventEnvelope, AuditPolicy } from "@openwork/types/den/audit"
 import { AuditEventResourceTable, AuditOperationStepTable, AuditOperationTable, AuditPolicyTable, AuditStateTable, AuditUsageFactTable, PlatformAuditEventTable } from "./schema/audit"
+import { OAuthAccessTokenTable } from "./schema/auth"
 import { AuditEventTable } from "./schema/workers"
 
 export type AuditDatabase = ReturnType<typeof createDenDb>["db"]
@@ -34,15 +35,12 @@ export type AuditEventInput = {
   changes?: { before: Record<string, unknown> | null; after: Record<string, unknown> | null; changedFields: string[] }
   reasonCode?: string
   idempotencyKey?: string
-  /** Request template context; route is the registered template, never the concrete URL. */
   http?: AuditHttpContext
 }
 export type AuditHttpContext = { method: string; route: string; status?: number }
 
 export const MAX_AUDIT_EVENT_BYTES = 262_144
 const categories: AuditCategory[] = ["change", "security", "execution", "access", "read", "request", "lifecycle"]
-// Operation kinds are declared by den-api's route/domain registries; storage only
-// enforces their shape. Workflow correlation stays limited to AUDIT_WORKFLOW_REGISTRY.
 const kindPattern = /^[a-z][a-z0-9_.-]{0,127}$/
 const origins: AuditOrigin[] = ["api", "cloud_ui", "mcp", "scheduler", "webhook", "platform_admin"]
 export const AUDIT_WORKFLOW_REGISTRY = {
@@ -286,12 +284,6 @@ function eventValue(input: AuditEventInput): Omit<AuditEventInput, "idempotencyK
   return event
 }
 
-// Audit writes never lock rows: no per-organization counter or sequence is
-// maintained on the write path. Events are ordered by their time-ordered
-// TypeID; tenant totals (audit_state) are recomputed by refreshAuditUsageCounts
-// on a schedule. A policy change racing an append can let one event through
-// just after capture turns off (or miss one just after it turns on).
-
 /**
  * A stored envelope as the current schema. Version 1 envelopes carried a
  * per-organization sequence; it is dropped and they are served as version 2.
@@ -346,8 +338,6 @@ export async function setAuditCaptureState(tx: AuditTx, input: { context: AuditC
   const now = new Date()
   const after: AuditPolicy = { ...before, enabled: captureOn, revision: add(before.revision, 1), effectiveAt: now.toISOString() }
   validatePolicy(after)
-  // Optimistic concurrency: the revision guard replaces a row lock. A
-  // concurrent writer that bumped the revision first makes this update miss.
   const result = await tx.update(AuditPolicyTable).set({ enabled: after.enabled, revision: after.revision, effective_at: now })
     .where(and(eq(AuditPolicyTable.organization_id, identity.organizationId), eq(AuditPolicyTable.revision, expectedRevision)))
   if (affectedRows(result) === 0) throw new AuditLogError("audit_policy_changed")
@@ -396,9 +386,6 @@ async function appendAuditEventCore(tx: AuditTx, input: AppendAuditEventInput): 
   const storedPolicy = await readStoredPolicy(tx, organizationId)
   assertStoredPolicyMatches(storedPolicy, policy, now)
 
-  // Every read below is a plain read. Rows only ever touched by one request
-  // (its operation, its events) are written; nothing shared by the whole
-  // organization is read-modified-written, so appends never queue on each other.
   const findOperation = async (key: string) => (await tx.select().from(AuditOperationTable).where(and(eq(AuditOperationTable.organization_id, organizationId), eq(AuditOperationTable.binding_key, key))).limit(1))[0]
   const matchesContext = (operation: OperationRow) => operation.kind === context.kind && operation.scope === context.scope && operation.principal_key === context.principalKey && operation.origin === context.origin && operation.origin_trust === context.originTrust && canonicalAuditJson(operation.initiating_actor) === canonicalAuditJson(identity.initiatingActor)
   const requestBinding = auditOperationBinding(context, false)
@@ -414,7 +401,6 @@ async function appendAuditEventCore(tx: AuditTx, input: AppendAuditEventInput): 
       const claims = await tx.select({ hash: AuditOperationStepTable.step_hash, requestId: AuditOperationStepTable.request_id }).from(AuditOperationStepTable)
         .where(and(eq(AuditOperationStepTable.organization_id, organizationId), eq(AuditOperationStepTable.operation_id, operation.id))).limit(claim.maximum + 1)
       const existingClaim = claims.find((entry) => entry.hash === claim.hash)
-      // Without a lock the claim cap is a soft bound: concurrent claims can pass it by a few.
       if (operation.attachment_expires_at <= now || !matchesContext(operation) || existingClaim && existingClaim.requestId !== claim.requestId || !existingClaim && claims.length >= claim.maximum) {
         bindingKey = requestBinding
         operation = undefined
@@ -441,8 +427,6 @@ async function appendAuditEventCore(tx: AuditTx, input: AppendAuditEventInput): 
     if (!cause) fail()
   }
 
-  // Creates the operation for a binding, or joins the one a concurrent append
-  // of the same request created first (the unique binding index decides).
   const ensureOperation = async (key: string): Promise<OperationRow> => {
     const createdId = createDenTypeId("auditOperation")
     await tx.insert(AuditOperationTable).values({
@@ -466,8 +450,6 @@ async function appendAuditEventCore(tx: AuditTx, input: AppendAuditEventInput): 
     const [owner] = await tx.select({ requestId: AuditOperationStepTable.request_id }).from(AuditOperationStepTable)
       .where(and(eq(AuditOperationStepTable.organization_id, organizationId), eq(AuditOperationStepTable.operation_id, operation.id), eq(AuditOperationStepTable.step_hash, claim.hash))).limit(1)
     if (!owner) throw new AuditLogError("audit_storage_inconsistent")
-    // Another request claimed the same step at the same moment: this request
-    // keeps its own request-bound operation instead.
     if (owner.requestId !== claim.requestId) operation = await ensureOperation(requestBinding)
   }
 
@@ -497,7 +479,6 @@ async function appendAuditEventCore(tx: AuditTx, input: AppendAuditEventInput): 
     id: createDenTypeId("auditEventResource"), organization_id: organizationId, event_id: eventId, operation_id: operation.id,
     resource_type: resource.type, resource_id: resource.id, relationship: resource.relationship, label: resource.label ?? null,
   })))
-  // Relative increment on this request's own operation row; never a shared counter.
   await tx.update(AuditOperationTable).set({
     event_count: sql`${AuditOperationTable.event_count} + 1`,
     logical_bytes: sql`${AuditOperationTable.logical_bytes} + ${logicalBytes}`,
@@ -516,17 +497,23 @@ export type AuditUsageRefreshSummary = { organizations: number; refreshedAt: str
  * Run on a schedule (den-api POST /internal/audit/usage/refresh); the append
  * path never touches audit_state. Plain aggregate reads, one upsert per
  * organization, no transaction and no row locks held across statements.
+ *
+ * Event and byte totals sum the per-operation counters that every append
+ * increments in the same transaction as its event insert, so they equal a
+ * count over audit_event without reading its envelope rows (which made the
+ * refresh take minutes for large organizations).
  */
 export async function refreshAuditUsageCounts(database: AuditDatabase, options: { organizationIds?: readonly string[] } = {}): Promise<AuditUsageRefreshSummary> {
   const organizationIds = options.organizationIds
     ? options.organizationIds.map((id) => normalizeDenTypeId("organization", id))
     : (await database.select({ id: AuditPolicyTable.organization_id }).from(AuditPolicyTable)).map((row) => row.id)
   for (const organizationId of organizationIds) {
-    const [operations] = await database.select({ value: sql<number>`count(*)`.mapWith(Number) }).from(AuditOperationTable)
-      .where(and(eq(AuditOperationTable.organization_id, organizationId), eq(AuditOperationTable.retention_state, "retained")))
-    const [events] = await database.select({ count: sql<number>`count(*)`.mapWith(Number), bytes: sql<number>`coalesce(sum(${AuditEventTable.logical_bytes}), 0)`.mapWith(Number) }).from(AuditEventTable)
-      .where(and(eq(AuditEventTable.org_id, organizationId), isNotNull(AuditEventTable.envelope), isNotNull(AuditEventTable.operation_id)))
-    const totals = { retained_operations: operations?.value ?? 0, event_count: events?.count ?? 0, logical_bytes: events?.bytes ?? 0 }
+    const [usage] = await database.select({
+      retainedOperations: sql<number>`coalesce(sum(${AuditOperationTable.retention_state} = 'retained'), 0)`.mapWith(Number),
+      eventCount: sql<number>`coalesce(sum(${AuditOperationTable.event_count}), 0)`.mapWith(Number),
+      logicalBytes: sql<number>`coalesce(sum(${AuditOperationTable.logical_bytes}), 0)`.mapWith(Number),
+    }).from(AuditOperationTable).where(eq(AuditOperationTable.organization_id, organizationId))
+    const totals = { retained_operations: usage?.retainedOperations ?? 0, event_count: usage?.eventCount ?? 0, logical_bytes: usage?.logicalBytes ?? 0 }
     if (!Object.values(totals).every((value) => Number.isSafeInteger(value) && value >= 0)) throw new AuditLogError("audit_counter_overflow")
     const updatedAt = new Date()
     await database.insert(AuditStateTable).values({ organization_id: organizationId, ...totals, updated_at: updatedAt })
@@ -538,26 +525,15 @@ export async function refreshAuditUsageCounts(database: AuditDatabase, options: 
 export type PlatformAuditEventInput = {
   requestId: string | null
   method: string
-  /** Registered route template, never a concrete URL. */
   route: string
   action: string
   outcome: "succeeded" | "failed" | "denied" | "unknown"
   status: number
   reasonCode?: string | null
-  /** Only authenticated user/service ids; unknown requires a null id. */
   actor: { type: "user" | "service" | "unknown"; id: string | null; credentialId?: string | null }
   origin: AuditOrigin
-  /**
-   * Resource reference: the declared type with a validated path id, or a resource the
-   * handler named. Type organization only for an id taken from trusted authenticated
-   * context (never from untrusted input); there is no organization attribution column.
-   */
   target?: { type: string; id: string | null } | null
   occurredAt?: Date
-  /**
-   * Row id generated by the caller once per logical record, so a retried insert
-   * after an ambiguous commit collides on the primary key instead of duplicating.
-   */
   id?: string
 }
 
@@ -590,4 +566,386 @@ export async function appendPlatformAuditEvent(database: AuditDatabase | AuditTx
     credential_id: credentialId, origin: input.origin, target_type: target?.type ?? null, target_id: target?.id ?? null,
   })
   return id
+}
+
+const DAY_MS = 86_400_000
+export const DEFAULT_PLATFORM_AUDIT_RETENTION_DAYS = 30
+export const DEFAULT_ORG_AUDIT_RETENTION_DAYS = 90
+export const DEFAULT_OAUTH_TOKEN_RETENTION_GRACE_DAYS = 7
+
+function clampInt(value: number | undefined, fallback: number, min: number, max: number) {
+  if (value === undefined || !Number.isFinite(value)) return fallback
+  return Math.min(max, Math.max(min, Math.floor(value)))
+}
+
+export type PlatformAuditPruneOptions = {
+  retentionDays?: number
+  batchSize?: number
+  maxBatches?: number
+  dryRun?: boolean
+  now?: Date
+}
+
+export type PlatformAuditPruneSummary = {
+  deleted: number
+  batches: number
+  hasMore: boolean
+  cutoff: string
+  dryRun: boolean
+}
+
+/**
+ * Deletes expired platform_audit_event rows in bounded indexed batches
+ * (platform_audit_event_time: occurred_at, id) so maintenance stays gentle on
+ * replication lag and never holds long locks.
+ */
+export async function prunePlatformAuditEvents(
+  database: AuditDatabase,
+  options: PlatformAuditPruneOptions = {},
+): Promise<PlatformAuditPruneSummary> {
+  const retentionDays = clampInt(options.retentionDays, DEFAULT_PLATFORM_AUDIT_RETENTION_DAYS, 1, 3650)
+  const batchSize = clampInt(options.batchSize, 2000, 1, 10_000)
+  const maxBatches = clampInt(options.maxBatches, 25, 1, 500)
+  const dryRun = options.dryRun === true
+  const now = options.now ?? new Date()
+  const cutoff = new Date(now.getTime() - retentionDays * DAY_MS)
+
+  if (dryRun) {
+    const sample = await database
+      .select({ id: PlatformAuditEventTable.id })
+      .from(PlatformAuditEventTable)
+      .where(lt(PlatformAuditEventTable.occurred_at, cutoff))
+      .orderBy(asc(PlatformAuditEventTable.occurred_at), asc(PlatformAuditEventTable.id))
+      .limit(batchSize + 1)
+    return {
+      deleted: Math.min(sample.length, batchSize),
+      batches: sample.length > 0 ? 1 : 0,
+      hasMore: sample.length > batchSize,
+      cutoff: cutoff.toISOString(),
+      dryRun: true,
+    }
+  }
+
+  let deleted = 0
+  let batches = 0
+  let hasMore = false
+  for (let batch = 0; batch < maxBatches; batch++) {
+    const rows = await database
+      .select({ id: PlatformAuditEventTable.id })
+      .from(PlatformAuditEventTable)
+      .where(lt(PlatformAuditEventTable.occurred_at, cutoff))
+      .orderBy(asc(PlatformAuditEventTable.occurred_at), asc(PlatformAuditEventTable.id))
+      .limit(batchSize)
+    if (rows.length === 0) {
+      hasMore = false
+      break
+    }
+    const ids = rows.map((row) => row.id)
+    const result = await database.delete(PlatformAuditEventTable).where(inArray(PlatformAuditEventTable.id, ids))
+    deleted += affectedRows(result) ?? ids.length
+    batches += 1
+    if (rows.length < batchSize) {
+      hasMore = false
+      break
+    }
+    hasMore = true
+  }
+
+  return { deleted, batches, hasMore, cutoff: cutoff.toISOString(), dryRun: false }
+}
+
+export type OrganizationAuditPruneOptions = {
+  retentionDays?: number | null
+  batchSize?: number
+  maxBatches?: number
+  organizationIds?: readonly string[]
+  dryRun?: boolean
+  now?: Date
+}
+
+export type OrganizationAuditPruneSummary = {
+  operationsDeleted: number
+  eventsDeleted: number
+  resourcesDeleted: number
+  batches: number
+  organizationsTouched: number
+  hasMore: boolean
+  cutoff: string | null
+  dryRun: boolean
+}
+
+/**
+ * Evicts expired or over-allowance audit operations for organizations whose
+ * audit_policy has excess_mode = "delete_oldest". Never touches "keep_all" or
+ * "paid_overage" policies, and never evicts operations whose attachment window
+ * is still open. Marks each batch as retention_state = "evicting" before
+ * deleting indexed child rows so interrupted runs resume cleanly.
+ */
+export async function pruneOrganizationAuditRetention(
+  database: AuditDatabase,
+  options: OrganizationAuditPruneOptions = {},
+): Promise<OrganizationAuditPruneSummary> {
+  const retentionDays = options.retentionDays === null ? null : clampInt(options.retentionDays, DEFAULT_ORG_AUDIT_RETENTION_DAYS, 1, 3650)
+  const batchSize = clampInt(options.batchSize, 200, 1, 2000)
+  const maxBatches = clampInt(options.maxBatches, 25, 1, 500)
+  const dryRun = options.dryRun === true
+  const now = options.now ?? new Date()
+  const cutoff = retentionDays === null ? null : new Date(now.getTime() - retentionDays * DAY_MS)
+
+  const filterOrgIds = options.organizationIds?.map((id) => normalizeDenTypeId("organization", id))
+  const policies = await database
+    .select({
+      organizationId: AuditPolicyTable.organization_id,
+      allowance: AuditPolicyTable.allowance,
+      excessMode: AuditPolicyTable.excess_mode,
+    })
+    .from(AuditPolicyTable)
+    .where(and(
+      eq(AuditPolicyTable.excess_mode, "delete_oldest"),
+      ...(filterOrgIds && filterOrgIds.length > 0 ? [inArray(AuditPolicyTable.organization_id, filterOrgIds)] : []),
+    ))
+
+  let operationsDeleted = 0
+  let eventsDeleted = 0
+  let resourcesDeleted = 0
+  let batches = 0
+  let hasMore = false
+  const touchedOrgs = new Set<string>()
+
+  for (const policy of policies) {
+    if (batches >= maxBatches) {
+      hasMore = true
+      break
+    }
+
+    while (batches < maxBatches) {
+      const resuming = await database
+        .select({ id: AuditOperationTable.id })
+        .from(AuditOperationTable)
+        .where(and(
+          eq(AuditOperationTable.organization_id, policy.organizationId),
+          eq(AuditOperationTable.retention_state, "evicting"),
+        ))
+        .orderBy(asc(AuditOperationTable.first_recorded_at), asc(AuditOperationTable.id))
+        .limit(batchSize)
+
+      const candidateIds = new Set(resuming.map((row) => row.id))
+      let remaining = batchSize - candidateIds.size
+
+      if (remaining > 0 && cutoff !== null) {
+        const expired = await database
+          .select({ id: AuditOperationTable.id })
+          .from(AuditOperationTable)
+          .where(and(
+            eq(AuditOperationTable.organization_id, policy.organizationId),
+            eq(AuditOperationTable.retention_state, "retained"),
+            lt(AuditOperationTable.first_recorded_at, cutoff),
+            lte(AuditOperationTable.attachment_expires_at, now),
+          ))
+          .orderBy(asc(AuditOperationTable.first_recorded_at), asc(AuditOperationTable.id))
+          .limit(remaining)
+        for (const row of expired) candidateIds.add(row.id)
+        remaining = batchSize - candidateIds.size
+      }
+
+      if (remaining > 0) {
+        const [retainedCountRow] = await database
+          .select({ total: sql<number>`count(*)`.mapWith(Number) })
+          .from(AuditOperationTable)
+          .where(and(
+            eq(AuditOperationTable.organization_id, policy.organizationId),
+            eq(AuditOperationTable.retention_state, "retained"),
+          ))
+        const retainedCount = retainedCountRow?.total ?? 0
+        const excess = Math.max(0, retainedCount - policy.allowance)
+        if (excess > 0) {
+          const overAllowance = await database
+            .select({ id: AuditOperationTable.id })
+            .from(AuditOperationTable)
+            .where(and(
+              eq(AuditOperationTable.organization_id, policy.organizationId),
+              eq(AuditOperationTable.retention_state, "retained"),
+              lte(AuditOperationTable.attachment_expires_at, now),
+            ))
+            .orderBy(asc(AuditOperationTable.first_recorded_at), asc(AuditOperationTable.id))
+            .limit(Math.min(excess, remaining))
+          for (const row of overAllowance) candidateIds.add(row.id)
+        }
+      }
+
+      const ids = [...candidateIds]
+      if (ids.length === 0) break
+
+      if (dryRun) {
+        operationsDeleted += ids.length
+        batches += 1
+        touchedOrgs.add(policy.organizationId)
+        if (ids.length >= batchSize) hasMore = true
+        break
+      }
+
+      await database
+        .update(AuditOperationTable)
+        .set({ retention_state: "evicting" })
+        .where(and(
+          eq(AuditOperationTable.organization_id, policy.organizationId),
+          inArray(AuditOperationTable.id, ids),
+          lte(AuditOperationTable.attachment_expires_at, now),
+        ))
+
+      const confirmed = (await database
+        .select({ id: AuditOperationTable.id })
+        .from(AuditOperationTable)
+        .where(and(
+          eq(AuditOperationTable.organization_id, policy.organizationId),
+          inArray(AuditOperationTable.id, ids),
+          eq(AuditOperationTable.retention_state, "evicting"),
+        ))).map((row) => row.id)
+
+      if (confirmed.length === 0) break
+
+      const resourceResult = await database
+        .delete(AuditEventResourceTable)
+        .where(and(
+          eq(AuditEventResourceTable.organization_id, policy.organizationId),
+          inArray(AuditEventResourceTable.operation_id, confirmed),
+        ))
+      resourcesDeleted += affectedRows(resourceResult) ?? 0
+
+      const eventResult = await database
+        .delete(AuditEventTable)
+        .where(and(
+          eq(AuditEventTable.org_id, policy.organizationId),
+          inArray(AuditEventTable.operation_id, confirmed),
+        ))
+      eventsDeleted += affectedRows(eventResult) ?? 0
+
+      await database
+        .delete(AuditOperationStepTable)
+        .where(and(
+          eq(AuditOperationStepTable.organization_id, policy.organizationId),
+          inArray(AuditOperationStepTable.operation_id, confirmed),
+        ))
+
+      await database
+        .delete(AuditUsageFactTable)
+        .where(and(
+          eq(AuditUsageFactTable.organization_id, policy.organizationId),
+          inArray(AuditUsageFactTable.operation_id, confirmed),
+        ))
+
+      const operationResult = await database
+        .delete(AuditOperationTable)
+        .where(and(
+          eq(AuditOperationTable.organization_id, policy.organizationId),
+          inArray(AuditOperationTable.id, confirmed),
+          eq(AuditOperationTable.retention_state, "evicting"),
+        ))
+      operationsDeleted += affectedRows(operationResult) ?? confirmed.length
+      batches += 1
+      touchedOrgs.add(policy.organizationId)
+
+      if (ids.length < batchSize) break
+      if (batches >= maxBatches) hasMore = true
+    }
+  }
+
+  if (!dryRun && touchedOrgs.size > 0) {
+    await refreshAuditUsageCounts(database, { organizationIds: [...touchedOrgs] })
+  }
+
+  return {
+    operationsDeleted,
+    eventsDeleted,
+    resourcesDeleted,
+    batches,
+    organizationsTouched: touchedOrgs.size,
+    hasMore,
+    cutoff: cutoff ? cutoff.toISOString() : null,
+    dryRun,
+  }
+}
+
+export type ExpiredOAuthAccessTokenPruneOptions = {
+  graceDays?: number
+  batchSize?: number
+  maxBatches?: number
+  dryRun?: boolean
+  now?: Date
+}
+
+export type ExpiredOAuthAccessTokenPruneSummary = {
+  deleted: number
+  scanned: number
+  batches: number
+  hasMore: boolean
+  cutoff: string
+  dryRun: boolean
+}
+
+/**
+ * Prunes expired oauthAccessToken rows older than graceDays past expiry by
+ * walking the chronologically ordered TypeID primary key in bounded batches.
+ */
+export async function pruneExpiredOAuthAccessTokens(
+  database: AuditDatabase,
+  options: ExpiredOAuthAccessTokenPruneOptions = {},
+): Promise<ExpiredOAuthAccessTokenPruneSummary> {
+  const graceDays = clampInt(options.graceDays, DEFAULT_OAUTH_TOKEN_RETENTION_GRACE_DAYS, 1, 365)
+  const batchSize = clampInt(options.batchSize, 2000, 1, 10_000)
+  const maxBatches = clampInt(options.maxBatches, 25, 1, 500)
+  const dryRun = options.dryRun === true
+  const now = options.now ?? new Date()
+  const cutoff = new Date(now.getTime() - graceDays * DAY_MS)
+
+  let deleted = 0
+  let scanned = 0
+  let batches = 0
+  let hasMore = false
+  let cursor: (typeof OAuthAccessTokenTable.$inferSelect.id) | null = null
+
+  for (let batch = 0; batch < maxBatches; batch++) {
+    const rows: Array<{
+      id: typeof OAuthAccessTokenTable.$inferSelect.id
+      expiresAt: Date
+      createdAt: Date
+    }> = await database
+      .select({
+        id: OAuthAccessTokenTable.id,
+        expiresAt: OAuthAccessTokenTable.expiresAt,
+        createdAt: OAuthAccessTokenTable.createdAt,
+      })
+      .from(OAuthAccessTokenTable)
+      .where(cursor ? gt(OAuthAccessTokenTable.id, cursor) : undefined)
+      .orderBy(asc(OAuthAccessTokenTable.id))
+      .limit(batchSize)
+
+    if (rows.length === 0) {
+      hasMore = false
+      break
+    }
+
+    scanned += rows.length
+    batches += 1
+    const last = rows[rows.length - 1]
+    cursor = last.id
+
+    const expiredIds = rows.filter((row) => row.expiresAt < cutoff).map((row) => row.id)
+    if (expiredIds.length > 0) {
+      if (dryRun) {
+        deleted += expiredIds.length
+      } else {
+        const result = await database.delete(OAuthAccessTokenTable).where(inArray(OAuthAccessTokenTable.id, expiredIds))
+        deleted += affectedRows(result) ?? expiredIds.length
+      }
+    }
+
+    if (rows.length < batchSize || last.createdAt >= cutoff) {
+      hasMore = false
+      break
+    }
+    hasMore = true
+  }
+
+  return { deleted, scanned, batches, hasMore, cutoff: cutoff.toISOString(), dryRun }
 }

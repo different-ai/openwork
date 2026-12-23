@@ -13,6 +13,7 @@ export type ProviderPlacement = "in-sandbox" | "host-machine" | "client-machine"
 export type LogFormat = "pretty" | "json";
 
 export interface WorkspaceConfig {
+  chatHome?: boolean;
   id?: string;
   path: string;
   name?: string;
@@ -29,6 +30,7 @@ export interface WorkspaceConfig {
 }
 
 export interface WorkspaceInfo {
+  chatHome?: boolean;
   id: string;
   name: string;
   path: string;
@@ -50,10 +52,6 @@ export interface WorkspaceInfo {
   };
 }
 
-// Compile-time contract tripwires against the shared wire shape consumed by
-// apps/app (packages/types/src/workspace.ts). The first check rejects fields
-// whose values no longer fit the wire contract; the second rejects fields the
-// contract does not know about. Both are erased at build time.
 type Extends<A extends B, B> = A;
 type _WorkspaceInfoFitsWire = Extends<WorkspaceInfo, WorkspaceWire>;
 type _WorkspaceInfoKeysKnown = Extends<keyof WorkspaceInfo, keyof WorkspaceWire>;
@@ -72,6 +70,7 @@ export interface ApprovalConfig {
 export type LocalManagedMcpVaultKeyProvider = () => Promise<Uint8Array>;
 
 export type DriveFileApprovalRequest = {
+  provider: "google-workspace" | "microsoft-365";
   action: "push" | "overwrite" | "pull";
   path: string;
   fileId: string;
@@ -80,25 +79,31 @@ export type DriveFileApprovalRequest = {
   mode?: "replace" | "copy";
 };
 
-/** What OpenWork Desktop tells the free Auto relay about this installation. */
-export type DesktopFreeHost = {
+export type DesktopFreeSigner = {
+  identity(): Promise<{ machineId: string }>;
+  sign(input: { method: string; path: string; body: Uint8Array; authorization: string; nonce?: string }): Promise<string>;
+};
+
+export type DesktopFreeHost = Partial<DesktopFreeSigner> & {
   currentVersion: string;
-  /** Whether this build and its bootstrap may offer signed-out Auto (the public app on hosted OpenWork Cloud). */
   eligible: () => boolean;
 };
 
 export interface ServerConfig {
+  desktopWorkspaceMcpApps?: boolean;
   host: string;
   port: number;
   token: string;
   hostToken: string;
   configPath?: string;
   opencodeBaseUrl?: string;
+  externalOpencode?: boolean;
   opencodeDirectory?: string;
   opencodeUsername?: string;
   opencodePassword?: string;
   approval: ApprovalConfig;
   corsOrigins: string[];
+  allowedHosts?: string[];
   workspaces: WorkspaceInfo[];
   authorizedRoots: string[];
   readOnly: boolean;
@@ -107,19 +112,16 @@ export interface ServerConfig {
   hostTokenSource: "cli" | "env" | "file" | "generated";
   logFormat: LogFormat;
   logRequests: boolean;
-  /** In-memory secure key custody supplied by an embedding host such as OpenWork Desktop. */
   localManagedMcpVaultKey?: LocalManagedMcpVaultKeyProvider;
-  /** In-process Desktop confirmation; never configured through HTTP, files or the engine environment. */
   driveFileApproval?: (request: DriveFileApprovalRequest) => Promise<boolean>;
-  /** Desktop-owned managed engines only; never enabled by remote clients. */
   resumeInterruptedTasks?: boolean;
   anonymousInference?: { desktop: DesktopFreeHost };
-  /**
-   * Set by OpenWork Desktop only when this is a brand-new install (no earlier
-   * OpenWork state on disk). The server then starts on this engine unless an
-   * engine choice is already saved or OpenCode v1 history exists.
-   */
+  trustedDenOrigin?: string;
+  onDesktopUpdateModeAnswered?: () => Promise<void>;
+  engineSystemProxyEnv?: () => Promise<Record<string, string>>;
   freshInstallEngine?: "v2";
+  engineAutoUpgrade?: boolean;
+  engineForcePolicy?: boolean;
 }
 
 export interface Capabilities {

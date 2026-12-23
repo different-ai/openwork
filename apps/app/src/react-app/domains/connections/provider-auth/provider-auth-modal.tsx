@@ -1,5 +1,19 @@
 /** @jsxImportSource react */
 import {
+  CLAUDE_AGENT_HOST_PROVIDER_ID,
+  CLAUDE_AGENT_PROVIDER_ID,
+  CLAUDE_CODE_INSTALL_POLL_MS,
+  CLAUDE_CODE_NAME,
+  CLAUDE_CODE_SETUP_URL,
+  CLAUDE_CODE_SIGN_IN_COMMAND,
+  claudeAgentConnected,
+  claudeAgentProblem,
+  claudeCodeMissing,
+  type ClaudeAgentSetupState,
+} from "@/app/lib/claude-agent";
+import {
+  ArrowUpRight,
+  Check,
   ChevronLeft,
   Loader2,
   Search,
@@ -25,14 +39,20 @@ import {
 import { toast } from "@/components/ui/sonner";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { openDesktopUrl } from "@/app/lib/desktop";
+import { accountMethod, type ProviderAccount } from "@/react-app/infra/provider-accounts";
 import { isDesktopRuntime } from "@/app/utils";
 import { compareProviders } from "@/app/utils/providers";
 import { Button } from "@/components/ui/button";
+import { NativeOAuthPanel } from "./native-oauth-panel";
+import { ProviderMethodFields } from "./provider-method-fields";
+import { providerFormState, type ProviderAnswers } from "./provider-methods";
 import { ProviderIcon } from "../../../design-system/provider-icon";
 import { OrganizationMark, ProviderSectionLabel, ProviderStatus, ProviderTile } from "../../settings/pages/provider-rows";
 import { autoProviderSubtitle } from "../../models/model-catalog";
+import { showsRetiredOpencodeZen } from "@/app/cloud/desktop-app-restrictions";
 import type { SecretFieldHandle } from "@/components/secret-field";
 import { SecretTextInput } from "../../../design-system/secret-text-input";
+import { reportActivationEvent } from "../../cloud/activation/use-activation";
 import { TextInput } from "../../../design-system/text-input";
 import type {
   ProviderAuthMethod,
@@ -65,26 +85,42 @@ export const PROVIDER_LABELS: Record<string, string> = {
 const OPENWORK_MODELS_PROVIDER_ID = "openwork";
 
 export type ProviderAuthModalProps = {
+  onConnected?: (providerId: string) => void;
+  renderPicker?: (props: {
+    personal: ProviderAuthEntry[];
+    error: string | null;
+    onPersonal: (id: string) => void;
+    onConnected?: (providerId: string) => void;
+    onClose: () => void;
+  }) => React.ReactElement;
+  claudeAgent?: ClaudeAgentSetupState;
+  onConnectClaudeAgent?: () => Promise<unknown>;
+  onSignInClaudeAgent?: () => Promise<unknown>;
+  onCancelClaudeAgentSignIn?: () => unknown;
+  onCheckClaudeAgentInstalled?: () => unknown;
   open: boolean;
   loading: boolean;
   submitting: boolean;
   error: string | null;
+  accounts?: ReadonlyMap<string, { accounts: ProviderAccount[]; environment?: string }>;
+  replacing?: string;
   preferredProviderId?: string | null;
   providers: ProviderAuthProvider[];
   connectedProviderIds: string[];
-  /** Listed by the engine but without the person's own key (built-in Zen): offered under "Available to add". */
   keylessProviderIds?: ReadonlySet<string>;
   gatewayProviderIds?: ReadonlySet<string>;
   authMethods: Record<string, ProviderAuthMethod[]>;
-  onSelect: (providerId: string, methodIndex?: number) => Promise<ProviderOAuthStartResult>;
-  onSubmitApiKey: (providerId: string, apiKey: string) => Promise<string | void>;
+  onSelect: (providerId: string, methodIndex?: number, answer?: ProviderAnswers) => Promise<ProviderOAuthStartResult>;
+  onSubmitApiKey: (providerId: string, apiKey: string, answer?: ProviderAnswers) => Promise<string | void>;
   onSubmitOAuth: (
     providerId: string,
     methodIndex: number,
     code?: string,
+    attemptID?: string,
   ) => Promise<{ connected: boolean; pending?: boolean; message?: string }>;
   onRefreshProviders?: () => Promise<unknown>;
   openWorkModelsState?: "included" | "off" | "unavailable";
+  hideOpenWorkModelsDeviceRow?: boolean;
   organizationName?: string;
   organizationProviderIds?: ReadonlySet<string>;
   organizationProviderCount?: number;
@@ -94,10 +130,21 @@ export type ProviderAuthModalProps = {
 
 export default function ProviderAuthModal(props: ProviderAuthModalProps) {
   const [view, setView] = useState<
-    "list" | "method" | "api" | "oauth-code" | "oauth-auto"
+    "list" | "method" | "fields" | "api" | "oauth-code" | "oauth-auto" | "external"
   >("list");
   const [selectedProviderId, setSelectedProviderId] = useState<string | null>(null);
-  // The key stays in the field until submit takes it; only emptiness is state.
+  const [selectedMethod, setSelectedMethod] = useState<ProviderAuthMethod | null>(null);
+  const [formInputs, setFormInputs] = useState<ProviderAnswers>({});
+  const form = providerFormState(selectedMethod?.form, formInputs);
+  const formFields = <ProviderMethodFields fields={form.visible} answer={form.answer}
+    onChange={(key, value) => setFormInputs(inputs => ({ ...inputs, [key]: value }))} />;
+  const activeAttempt = useRef<ProviderOAuthSession | null>(null);
+  const startGeneration = useRef(0);
+  const abandonAttempt = () => {
+    startGeneration.current += 1;
+    activeAttempt.current?.cancel?.();
+    activeAttempt.current = null;
+  };
   const apiKeyField = useRef<SecretFieldHandle>(null);
   const [hasApiKey, setHasApiKey] = useState(false);
   const [oauthCodeInput, setOauthCodeInput] = useState("");
@@ -109,6 +156,11 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
   const [oauthAutoBusy, setOauthAutoBusy] = useState(false);
   const [oauthCodeCopied, setOauthCodeCopied] = useState(false);
   const [oauthBrowserOpened, setOauthBrowserOpened] = useState(false);
+  const [claudeCommandCopied, setClaudeCommandCopied] = useState(false);
+  const [claudeFound, setClaudeFound] = useState(false);
+  const claudeWasMissing = useRef(false);
+  const checkClaudeInstalled = useRef(props.onCheckClaudeAgentInstalled);
+  checkClaudeInstalled.current = props.onCheckClaudeAgentInstalled;
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const isMobile = useIsMobile();
@@ -117,6 +169,7 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
   const returnProviderIdRef = useRef<string | null>(null);
   const previousViewRef = useRef(view);
   const providerPollRef = useRef<number | null>(null);
+  const providerPollsInFlight = useRef(0);
   const oauthAutoPollRef = useRef<number | null>(null);
   const oauthCodeCopiedResetRef = useRef<number | null>(null);
   const autoOpenedPreferredProviderIdRef = useRef<string | null>(null);
@@ -189,16 +242,22 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
     const nextEntries = Object.keys(methods)
       .filter((id) => !props.gatewayProviderIds?.has(id))
       .flatMap((id) => {
+        if (props.replacing !== undefined && props.preferredProviderId !== id) return [];
         const provider = providersById.get(id);
         const entryMethods = (methods[id] ?? []).filter((method) => {
+          if (props.replacing !== undefined) return method.type === "api";
           if (isAnthropicProvider(id, provider?.name) && isClaudeProMaxMethod(method)) {
             return false;
           }
           if (!isOpenAiProvider(id, provider?.name)) return true;
           if (method.type !== "oauth") return true;
-          return !isOpenAiHeadlessMethod(method);
+          return Boolean(method.methodID) || !isOpenAiHeadlessMethod(method);
         });
         if (entryMethods.length === 0) return [];
+        if (id === "openai") {
+          entryMethods.sort((left, right) =>
+            Number(right.methodID === "chatgpt-token-sharing") - Number(left.methodID === "chatgpt-token-sharing"));
+        }
         return [{
           id,
           name: formatProviderName(id, provider?.name),
@@ -210,7 +269,7 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
       .sort(compareProviders);
 
     return nextEntries.filter((entry) => entry.id !== OPENWORK_MODELS_PROVIDER_ID && entry.id !== "openwork-free");
-  }, [props.authMethods, props.connectedProviderIds, props.gatewayProviderIds, props.keylessProviderIds, props.providers]);
+  }, [props.replacing, props.preferredProviderId, props.authMethods, props.connectedProviderIds, props.gatewayProviderIds, props.keylessProviderIds, props.providers]);
 
   const selectedEntry = useMemo(
     () => entries.find((entry) => entry.id === selectedProviderId) ?? null,
@@ -218,10 +277,17 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
   );
 
   const resolvedView = selectedEntry ? view : "list";
-  const errorMessage = localError ?? props.error;
+  const claudeChecking = Boolean(props.claudeAgent?.checking);
+  const claudeBusy = Boolean(props.claudeAgent?.busy);
+  const claudeSigningIn = Boolean(props.claudeAgent?.signingIn);
+  const claudeCanSignIn = Boolean(props.claudeAgent?.canSignIn && props.onSignInClaudeAgent);
+  const claudeReason = claudeChecking || claudeSigningIn ? null : props.claudeAgent?.error ?? claudeAgentProblem(props.claudeAgent)?.message ?? null;
+  const claudeInstalled = props.claudeAgent?.installed;
+  const claudeMissing = claudeCanSignIn && !claudeChecking && !claudeSigningIn
+    && (claudeInstalled === false || (claudeInstalled === undefined && claudeCodeMissing(claudeReason)));
+  const claudeError = claudeCanSignIn && claudeCodeMissing(claudeReason) ? null : claudeReason;
+  const errorMessage = localError ?? (resolvedView === "external" ? claudeError : props.error);
 
-  // Connected providers lead the list so the two groups render as one flat
-  // array — keyboard navigation keeps indexing straight into display order.
   const filteredEntries = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
     const matched = query
@@ -248,7 +314,7 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
   const shouldStartOauthAutoPolling =
     props.open &&
     resolvedView === "oauth-auto" &&
-    oauthSession &&
+    oauthSession && !oauthSession.attemptID &&
     (!isOpenAiHeadlessSession || oauthBrowserOpened);
 
   const oauthDisplayCode = useMemo(() => {
@@ -271,6 +337,9 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
       window.clearTimeout(oauthCodeCopiedResetRef.current);
       oauthCodeCopiedResetRef.current = null;
     }
+    abandonAttempt();
+    setSelectedMethod(null);
+    setFormInputs({});
     setView("list");
     setSelectedProviderId(null);
     apiKeyField.current?.clear();
@@ -282,6 +351,9 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
     setLocalError(null);
     setOauthCodeCopied(false);
     setOauthBrowserOpened(false);
+    setClaudeCommandCopied(false);
+    setClaudeFound(false);
+    claudeWasMissing.current = false;
   };
 
   const stopProviderPolling = () => {
@@ -299,6 +371,7 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
   };
 
   const handleClose = () => {
+    if (props.claudeAgent?.busy && claudeCanSignIn) void props.onCancelClaudeAgentSignIn?.();
     void props.onRefreshProviders?.();
     stopOauthAutoPolling();
     stopProviderPolling();
@@ -339,12 +412,17 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
     const preferredId = props.preferredProviderId?.trim().toLowerCase() ?? "";
     if (!preferredId || autoOpenedPreferredProviderIdRef.current === preferredId) return;
 
-    const entry = entries.find((item) => item.id.trim().toLowerCase() === preferredId);
-    if (!entry) return;
+    const claudeCode = preferredId === CLAUDE_AGENT_PROVIDER_ID;
+    const entry = entries.find((item) => item.id.trim().toLowerCase() === (claudeCode ? CLAUDE_AGENT_HOST_PROVIDER_ID : preferredId));
+    const externalMethod = claudeCode ? entry?.methods.find((method) => method.type === "external") : undefined;
+    if (!entry || (claudeCode && !externalMethod)) return;
 
     autoOpenedPreferredProviderIdRef.current = preferredId;
     queueMicrotask(() => {
-      handleEntrySelect(entry);
+      if (!externalMethod) { handleEntrySelect(entry); return; }
+      setSelectedProviderId(entry.id);
+      returnProviderIdRef.current = entry.id;
+      void handleMethodSelect(externalMethod, entry);
     });
   }, [
     entries,
@@ -354,8 +432,33 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
     resolvedView,
   ]);
 
+  const claudeStepOpen = props.open && resolvedView === "external" && claudeCanSignIn;
+  useEffect(() => {
+    if (!claudeStepOpen) return;
+    const check = () => {
+      if (document.visibilityState === "visible") void checkClaudeInstalled.current?.();
+    };
+    check();
+    window.addEventListener("focus", check);
+    document.addEventListener("visibilitychange", check);
+    const timer = claudeMissing ? window.setInterval(check, CLAUDE_CODE_INSTALL_POLL_MS) : null;
+    return () => {
+      window.removeEventListener("focus", check);
+      document.removeEventListener("visibilitychange", check);
+      if (timer !== null) window.clearInterval(timer);
+    };
+  }, [claudeMissing, claudeStepOpen]);
+
+  useEffect(() => {
+    if (claudeMissing) { claudeWasMissing.current = true; setClaudeFound(false); return; }
+    if (!claudeWasMissing.current || claudeInstalled !== true) return;
+    claudeWasMissing.current = false;
+    setClaudeFound(true);
+  }, [claudeInstalled, claudeMissing]);
+
   useEffect(() => {
     return () => {
+      abandonAttempt();
       stopOauthAutoPolling();
       stopProviderPolling();
       if (oauthCodeCopiedResetRef.current !== null) {
@@ -372,15 +475,18 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
 
   const pollProviders = async () => {
     const id = activeProviderId;
-    if (!id || pollingBusy) return;
+    if (!id || providerPollsInFlight.current > 0) return;
+    providerPollsInFlight.current += 1;
     setPollingBusy(true);
     try {
       await props.onRefreshProviders?.();
     } finally {
-      setPollingBusy(false);
+      providerPollsInFlight.current -= 1;
+      setPollingBusy(providerPollsInFlight.current > 0);
     }
     if ((props.connectedProviderIds ?? []).includes(id)) {
       handleClose();
+      props.onConnected?.(id);
     }
   };
 
@@ -394,25 +500,21 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
   };
 
   useEffect(() => {
-    if (!props.open || !isOauthView) {
+    if (!props.open || !isOauthView || oauthSession?.attemptID) {
       stopProviderPolling();
       return;
     }
     if (isActiveProviderConnected) {
       handleClose();
+      props.onConnected?.(activeProviderId);
       return;
     }
     startProviderPolling();
-  }, [isActiveProviderConnected, isOauthView, props.open]);
+  }, [isActiveProviderConnected, isOauthView, props.open, oauthSession?.attemptID]);
 
   const openOauthUrl = async (url: string) => {
     if (!url) return;
-    if (isDesktopRuntime()) {
-      await openDesktopUrl(url);
-      setOauthBrowserOpened(true);
-      return;
-    }
-    window.open(url, "_blank", "noopener,noreferrer");
+    await openDesktopUrl(url);
     setOauthBrowserOpened(true);
   };
 
@@ -478,7 +580,7 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
     startOauthAutoPolling();
   }, [shouldStartOauthAutoPolling]);
 
-  const startOauth = async (entry: ProviderAuthEntry, methodIndex?: number) => {
+  const startOauth = async (entry: ProviderAuthEntry, methodIndex?: number, answer?: ProviderAnswers) => {
     if (actionDisabled) return;
     if (!Number.isInteger(methodIndex) || methodIndex === undefined) {
       setLocalError(`No OAuth flow available for ${entry.name}.`);
@@ -489,20 +591,28 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
     setOauthSession(null);
     setOauthCodeCopied(false);
     setOauthBrowserOpened(false);
+    abandonAttempt();
+    const generation = startGeneration.current;
     try {
-      const started = await props.onSelect(entry.id, methodIndex);
+      const started = await props.onSelect(entry.id, methodIndex, answer);
+      if (generation !== startGeneration.current) { started.cancel?.(); return; }
       const selectedMethod = entry.methods.find((method) => method.methodIndex === methodIndex);
       if (!selectedMethod) {
         throw new Error(`Selected auth method is unavailable for ${entry.name}.`);
       }
       const nextSession: ProviderOAuthSession = {
         providerId: entry.id,
-        methodIndex: started.methodIndex,
+        ...started,
         methodLabel: selectedMethod.label,
-        authorization: started.authorization,
       };
+      activeAttempt.current = nextSession;
       setOauthSession(nextSession);
 
+      if (started.attemptID) {
+        setView(started.authorization.method === "code" ? "oauth-code" : "oauth-auto");
+        await openOauthUrl(started.authorization.url);
+        return;
+      }
       if (started.authorization.method === "code") {
         await openOauthUrl(started.authorization.url);
         setView("oauth-code");
@@ -524,12 +634,17 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
     if (!entry || actionDisabled) return;
     setLocalError(null);
 
+    setSelectedMethod(method);
+    setFormInputs({});
     if (method.type === "oauth") {
-      await startOauth(entry, method.methodIndex);
+      const form = providerFormState(method.form, {});
+      if (form.visible.length) { setView("fields"); return; }
+      await startOauth(entry, method.methodIndex, method.form ? form.answer : undefined);
       return;
     }
 
     if (method.type === "cloud") return;
+    if (method.type === "external") { setView("external"); return; }
 
     setView("api");
   };
@@ -554,7 +669,7 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
   };
 
   const handleApiSubmit = async () => {
-    if (!selectedEntry || actionDisabled) return;
+    if (!selectedEntry || actionDisabled || !form.ready) return;
 
     const trimmed = (apiKeyField.current?.take() ?? "").trim();
     if (!trimmed) {
@@ -564,15 +679,46 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
 
     setLocalError(null);
     try {
-      await props.onSubmitApiKey(selectedEntry.id, trimmed);
-      toast.success(`${selectedEntry.name} connected`, {
-        description: "API key saved locally by OpenCode.",
+      await props.onSubmitApiKey(selectedEntry.id, trimmed, selectedMethod?.form ? form.answer : undefined);
+      void reportActivationEvent("own_provider");
+      toast.success(props.replacing !== undefined ? "Key replaced" : `${selectedEntry.name} connected`, {
+        description: props.renderPicker ? "API key saved on this device." : "API key saved locally by OpenCode.",
       });
-      // Close the modal after a successful save
       props.onClose();
+      props.onConnected?.(selectedEntry.id);
     } catch (error) {
       const message = error instanceof Error ? error.message : "Failed to save API key";
       setLocalError(message);
+    }
+  };
+
+  const copyClaudeCommand = async () => {
+    if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
+      setLocalError(`Clipboard is unavailable. Run ${CLAUDE_CODE_SIGN_IN_COMMAND} in your terminal.`);
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(CLAUDE_CODE_SIGN_IN_COMMAND);
+      setClaudeCommandCopied(true);
+    } catch {
+      setLocalError(`Could not copy the command. Run ${CLAUDE_CODE_SIGN_IN_COMMAND} in your terminal.`);
+    }
+  };
+
+  const openClaudeInstall = () => openExternalUrl(claudeAgentProblem(props.claudeAgent)?.url ?? CLAUDE_CODE_SETUP_URL);
+
+  const handleClaudeConnect = async () => {
+    const connect = claudeCanSignIn ? props.onSignInClaudeAgent : props.onConnectClaudeAgent;
+    if (!connect || claudeBusy || actionDisabled) return;
+    setLocalError(null);
+    try {
+      const result = await connect();
+      if (typeof result !== "string") return;
+      void reportActivationEvent("own_provider");
+      toast.success(result);
+      props.onClose();
+      props.onConnected?.(CLAUDE_AGENT_PROVIDER_ID);
+    } catch {
     }
   };
 
@@ -589,6 +735,7 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
   };
 
   const handleBack = () => {
+    abandonAttempt();
     if (resolvedView === "oauth-code" || resolvedView === "oauth-auto") {
       if ((selectedEntry?.methods.length ?? 0) > 1) {
         setView("method");
@@ -603,7 +750,13 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
       return;
     }
 
-    if (resolvedView === "api" && (selectedEntry?.methods.length ?? 0) > 1) {
+    if (resolvedView === "external" && (selectedEntry?.methods.length ?? 0) > 1) {
+      setView("method");
+      setLocalError(null);
+      return;
+    }
+
+    if ((resolvedView === "api" || resolvedView === "fields") && (selectedEntry?.methods.length ?? 0) > 1) {
       setView("method");
       apiKeyField.current?.clear();
     setHasApiKey(false);
@@ -667,26 +820,60 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
     if (isOpenAiProvider(entry.id, entry.name) && (label.includes("headless") || label.includes("device"))) {
       return "Use OpenAI's device flow when the local browser callback is unreliable.";
     }
+    if (method.methodID === "chatgpt-token-sharing") return "Use your ChatGPT subscription.";
     if (method.type === "oauth") {
       return "Continue in the browser and let OpenWork finish the connection automatically.";
     }
     if (method.type === "cloud") return "Managed by your organization.";
+    if (method.type === "external") return "Use your Claude plan through Claude Code on this computer.";
     if (isOpencodeZenProvider(entry.id)) {
       return "Sign in to OpenCode Zen with an API key to unlock paid models alongside the free tier.";
     }
     return "Paste a secret key that OpenWork stores locally on this device.";
   };
 
+  const isFallback = (entry: ProviderAuthEntry, method: ProviderAuthMethod) =>
+    entry.id === "openai" && (method.methodID === "chatgpt-headless"
+      || (method.methodID === "chatgpt-browser" && entry.methods.some(item => item.methodID === "chatgpt-token-sharing")));
+
+  const renderMethod = (method: ProviderAuthMethod) => {
+    const entry = selectedEntry;
+    if (!entry) return null;
+    return (
+      <button
+        key={`${entry.id}-${method.type}-${method.methodIndex ?? method.label}`}
+        type="button"
+        className={`w-full rounded-xl border px-4 py-3.5 text-left transition-all duration-200 disabled:opacity-60 disabled:cursor-not-allowed ${
+          method.type === "oauth"
+            ? "border-indigo-5/40 bg-indigo-3/20 hover:bg-indigo-4/30 shadow-sm"
+            : "border-gray-5/50 bg-gray-2 hover:bg-gray-3/50 shadow-sm"
+        }`}
+        onClick={() => void handleMethodSelect(method)}
+        disabled={actionDisabled}
+      >
+        <div className="text-sm font-medium text-gray-12">{methodLabel(method)}</div>
+        <div className="mt-1 text-xs text-gray-10">{methodDescription(entry, method)}</div>
+      </button>
+    );
+  };
+
   const searchText = searchQuery.trim().toLowerCase();
-  const showIncludedAuto = Boolean(props.openWorkModelsState || props.connectedProviderIds.includes("openwork-free"))
+  const showIncludedAuto = !props.hideOpenWorkModelsDeviceRow && Boolean(props.openWorkModelsState || props.connectedProviderIds.includes("openwork-free"))
     && (!searchText || "openwork models auto free".includes(searchText));
+  const showRetiredZen = showsRetiredOpencodeZen({ providerIds: entries.map((entry) => entry.id), query: searchText });
 
   const entrySubtitle = (entry: ProviderAuthEntry) => {
-    if (entry.connected) return entry.methods.some((method) => method.type === "oauth") ? "Signed in on this device" : "API key on this device";
+    if (entry.connected) {
+      const access = props.accounts?.get(entry.id);
+      const active = access?.accounts[0];
+      if (active) return active.needsAuth ? "Connection needs attention" : accountMethod(entry.id, active);
+      return access?.environment ? "Environment credential" : "Configured on this device";
+    }
     const oauth = entry.methods.some((method) => method.type === "oauth");
     const apiKey = entry.methods.some((method) => method.type === "api");
-    const signIn = isOpenAiProvider(entry.id, entry.name) ? "Sign in with ChatGPT" : isAnthropicProvider(entry.id, entry.name) ? "Sign in with Claude" : "Sign in";
-    const how = oauth && apiKey ? `${signIn} or paste an API key` : oauth ? `${signIn} in the browser` : "Paste an API key";
+    const external = entry.methods.some((method) => method.type === "external");
+    const signIn = external ? `Sign in with ${CLAUDE_CODE_NAME}` : isOpenAiProvider(entry.id, entry.name) ? "Sign in with ChatGPT" : isAnthropicProvider(entry.id, entry.name) ? "Sign in with Claude" : "Sign in";
+    const how = (oauth || external) && apiKey ? `${signIn} or paste an API key` : external ? signIn : oauth ? `${signIn} in the browser` : "Paste an API key";
     return props.organizationProviderIds?.has(entry.id) ? `${how} · also available from ${props.organizationName || "your organization"}` : how;
   };
 
@@ -722,6 +909,16 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
     );
   };
 
+  if (props.replacing === undefined && props.renderPicker && props.open && resolvedView === "list") {
+    return props.renderPicker({
+      personal: entries, error: errorMessage ?? null, onClose: handleClose, onConnected: props.onConnected,
+      onPersonal: id => {
+        const entry = entries.find(item => item.id === id);
+        if (entry) handleEntrySelect(entry);
+      },
+    });
+  }
+
   return (
     <Dialog
       open={props.open}
@@ -733,14 +930,16 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
         initialFocus={() => isMobile ? titleRef.current : searchInputRef.current ?? titleRef.current}
         className="flex max-h-[min(680px,calc(100dvh-2rem))] min-h-0 w-[calc(100vw-2rem)] max-w-[34rem] flex-col overflow-hidden sm:max-w-[34rem]">
         <DialogHeader className="pr-8">
-          <DialogTitle ref={titleRef} tabIndex={-1}>Connect a provider</DialogTitle>
-          <DialogDescription className="text-pretty">
-            Adds a key to this device only.{props.organizationName ? ` Providers from ${props.organizationName} are already included and managed in Den.` : ""}
-          </DialogDescription>
+          <DialogTitle ref={titleRef} tabIndex={-1}>{props.replacing !== undefined ? "Replace API key" : props.renderPicker ? "Add provider just for me" : "Connect a provider"}</DialogTitle>
+          {props.replacing === undefined && !props.renderPicker ? <DialogDescription className="text-pretty">
+            Connects a provider on this device only.{props.organizationName ? ` Providers from ${props.organizationName} are already included and managed in Den.` : ""}
+          </DialogDescription> : null}
         </DialogHeader>
 
         <div className="flex min-h-0 flex-1 flex-col gap-4">
-          {errorMessage ? (
+          {props.replacing !== undefined && entries.length === 0 && !errorMessage && !props.loading ? (
+            <p role="alert">This key is no longer available. Close this window and choose the account again.</p>
+          ) : errorMessage ? (
             <div className="rounded-xl border border-red-7/30 bg-red-1/40 px-3 py-2 text-xs text-red-11">
               {errorMessage}
             </div>
@@ -752,7 +951,7 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
 
           {!props.loading ? (
             <div className="-mr-1 min-h-0 flex-1 space-y-2 overflow-y-auto pr-1">
-              {resolvedView === "list" ? (
+              {resolvedView === "list" && props.replacing === undefined ? (
                 <div className="space-y-4" role="presentation" onKeyDown={handleListKeyDown}>
                   <div className="sticky top-0 z-10 bg-background pb-1">
                     <Search size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" aria-hidden />
@@ -800,7 +999,18 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
                     </div>
                   ) : null}
 
-                  {!filteredEntries.length && !showIncludedAuto ? (
+                  {showRetiredZen ? (
+                    <div className="flex items-center gap-3 rounded-xl px-2 py-2" data-testid="retired-opencode-zen">
+                      <ProviderTile providerId="opencode" name="OpenCode Zen" size="sm" />
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-sm font-medium text-dls-text">OpenCode Zen</div>
+                        <div className="line-clamp-2 text-xs text-muted-foreground">Use OpenCode Go with your OpenCode key</div>
+                      </div>
+                      <ProviderStatus tone="locked">No longer offered</ProviderStatus>
+                    </div>
+                  ) : null}
+
+                  {!filteredEntries.length && !showIncludedAuto && !showRetiredZen ? (
                     <div className="px-2 py-6 text-center text-sm text-muted-foreground">
                       {entries.length ? "No providers match your search." : "No providers available."}
                     </div>
@@ -820,23 +1030,66 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
                     </Button>
                   </div>
                   <div className="grid gap-2">
-                    {selectedEntry.methods.map((method) => (
-                      <button
-                        key={`${selectedEntry.id}-${method.type}-${method.methodIndex ?? method.label}`}
-                        type="button"
-                        className={`w-full rounded-xl border px-4 py-3.5 text-left transition-all duration-200 disabled:opacity-60 disabled:cursor-not-allowed ${
-                          method.type === "oauth"
-                            ? "border-indigo-5/40 bg-indigo-3/20 hover:bg-indigo-4/30 shadow-sm"
-                            : "border-gray-5/50 bg-gray-2 hover:bg-gray-3/50 shadow-sm"
-                        }`}
-                        onClick={() => void handleMethodSelect(method)}
-                        disabled={actionDisabled}
-                      >
-                        <div className="text-sm font-medium text-gray-12">{methodLabel(method)}</div>
-                        <div className="mt-1 text-xs text-gray-10">{methodDescription(selectedEntry, method)}</div>
-                      </button>
-                    ))}
+                    {selectedEntry.methods.filter(method => !isFallback(selectedEntry, method)).map(renderMethod)}
+                    {selectedEntry.methods.some(method => isFallback(selectedEntry, method)) && (
+                      <details className="text-sm">
+                        <summary className="cursor-pointer py-2 text-muted-foreground">Having trouble signing in?</summary>
+                        <div className="grid gap-2">{selectedEntry.methods.filter(method => isFallback(selectedEntry, method)).map(renderMethod)}</div>
+                      </details>
+                    )}
                   </div>
+                </div>
+              ) : null}
+
+              {resolvedView === "external" && selectedEntry && props.claudeAgent ? (
+                <div className="space-y-4" data-testid="claude-code-setup">
+                  <div className="flex items-center gap-3">
+                    <div className="flex size-9 shrink-0 items-center justify-center rounded-[11px] border border-gray-5/60 bg-gray-1 shadow-sm overflow-hidden">
+                      <ProviderIcon providerId={selectedEntry.id} size={20} className="text-gray-12" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-sm font-medium text-gray-12 truncate">{CLAUDE_CODE_NAME}</div>
+                      <div className="text-xs text-gray-10">{claudeCanSignIn ? "Uses your Claude plan through Claude Code on this computer." : "Uses your Claude plan. Sign in to Claude Code first, then connect."}</div>
+                    </div>
+                  </div>
+                  {claudeSigningIn ? (
+                    <div className="rounded-xl border border-gray-6/70 bg-gray-2/40 p-3 flex items-center gap-3" role="status" data-testid="claude-code-waiting">
+                      <Loader2 className="size-4 shrink-0 animate-spin text-gray-10" aria-hidden />
+                      <div className="flex-1 min-w-0">
+                        <div className="text-sm text-gray-12">Continue in your browser</div>
+                        <div className="text-xs text-gray-10 text-pretty">Sign in to Claude there. OpenWork connects by itself when you're done.</div>
+                      </div>
+                      <Button variant="outline" size="sm" className="shrink-0" onClick={() => void props.onCancelClaudeAgentSignIn?.()}>
+                        Cancel
+                      </Button>
+                    </div>
+                  ) : claudeMissing ? (
+                    <div className="rounded-xl border border-gray-6/70 bg-gray-2/40 p-3" role="status" data-testid="claude-code-missing">
+                      <div className="text-sm text-gray-12">Claude Code is not on this computer yet</div>
+                      <div className="text-xs text-gray-10 text-pretty">Install it from Anthropic. OpenWork finds it by itself once it's installed.</div>
+                    </div>
+                  ) : claudeCanSignIn ? (claudeFound && !claudeChecking ? (
+                    <div className="flex items-center gap-2 text-xs text-gray-10" role="status" data-testid="claude-code-found">
+                      <Check className="size-3.5 text-green-11" aria-hidden />
+                      Claude Code is installed
+                    </div>
+                  ) : null) : (
+                    <div className="rounded-xl border border-gray-6/70 bg-gray-2/40 p-3 flex items-center gap-3">
+                      <div className="flex-1 min-w-0">
+                        <div className="text-xs text-gray-9">Sign-in command</div>
+                        <div className="text-sm text-gray-12 font-mono break-all">{CLAUDE_CODE_SIGN_IN_COMMAND}</div>
+                      </div>
+                      <Button variant="outline" size="sm" className="shrink-0" onClick={() => void copyClaudeCommand()}>
+                        {claudeCommandCopied ? "Copied" : "Copy"}
+                      </Button>
+                    </div>
+                  )}
+                  {claudeMissing || (claudeCanSignIn && claudeInstalled === true) ? null : (
+                    <Button variant="link" className="h-auto gap-1 p-0 text-xs" onClick={() => void openClaudeInstall()}>
+                      Install Claude Code
+                      <ArrowUpRight className="size-3.5" aria-hidden />
+                    </Button>
+                  )}
                 </div>
               ) : null}
 
@@ -854,6 +1107,7 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
                   <div className="text-xs text-gray-10">
                     {isOpencodeZenProvider(selectedEntry.id)
                       ? "Sign in to OpenCode Zen with an API key from opencode.ai/auth."
+                      : props.replacing !== undefined ? `Replace ${props.replacing || selectedEntry.name} on this device. The previous key will be removed.`
                       : "Paste your API key to connect."}
                   </div>
                   {isOpencodeZenProvider(selectedEntry.id) ? (
@@ -870,6 +1124,7 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
                       </button>
                     </div>
                   ) : null}
+                  {formFields}
                   <SecretTextInput
                     id="provider-auth-api-key"
                     label="API key"
@@ -899,7 +1154,19 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
               ) : null}
 
 
-              {resolvedView === "oauth-code" && selectedEntry && oauthSession ? (
+              {resolvedView === "fields" && selectedEntry && selectedMethod && <form className="space-y-3" onSubmit={event => {
+                event.preventDefault();
+                if (form.ready) void startOauth(selectedEntry, selectedMethod.methodIndex, form.answer);
+              }}>
+                {formFields}
+                <Button type="submit" disabled={!form.ready || actionDisabled}>Continue to sign in</Button>
+              </form>}
+              {isOauthView && selectedEntry && oauthSession?.attemptID && <NativeOAuthPanel key={oauthSession.attemptID}
+                name={selectedEntry.name} session={oauthSession}
+                check={code => props.onSubmitOAuth(oauthSession.providerId, oauthSession.methodIndex, code, oauthSession.attemptID)}
+                openBrowser={() => openOauthUrl(oauthSession.authorization.url)}
+                onBack={handleBack} onConnected={() => { activeAttempt.current = null; handleClose(); props.onConnected?.(selectedEntry.id); }} />}
+              {resolvedView === "oauth-code" && selectedEntry && oauthSession && !oauthSession.attemptID ? (
                 <div className="rounded-xl border border-gray-6/40 bg-gray-2/50 shadow-sm p-5 space-y-4">
                   <div className="flex items-center justify-between gap-4">
                     <div>
@@ -957,7 +1224,7 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
                 </div>
               ) : null}
 
-              {resolvedView === "oauth-auto" && selectedEntry && oauthSession ? (
+              {resolvedView === "oauth-auto" && selectedEntry && oauthSession && !oauthSession.attemptID ? (
                 <div className="rounded-xl border border-gray-6/40 bg-gray-2/50 shadow-sm p-5 space-y-4">
                   <div className="flex items-center justify-between gap-4">
                     <div>
@@ -1042,11 +1309,9 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
           <div className="min-h-[16px] text-xs text-gray-10">
             {props.submitting ? submittingLabel() : null}
           </div>
-          {/* One action bar per view: Back returns to the list, Close dismisses,
-              and the view's primary action sits last. */}
           <div className="flex w-full items-center gap-2">
-            {resolvedView === "api" && selectedEntry ? (
-              <Button variant="outline" onClick={handleBack} disabled={actionDisabled}>
+            {props.replacing === undefined && (resolvedView === "api" || resolvedView === "fields" || resolvedView === "external") && selectedEntry ? (
+              <Button variant="outline" onClick={handleBack} disabled={actionDisabled || (resolvedView === "external" && (claudeChecking || claudeSigningIn))}>
                 <ChevronLeft className="size-4" />
                 Back
               </Button>
@@ -1059,15 +1324,30 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
               Close
             </DialogClose>
             {resolvedView === "api" && selectedEntry ? (
-              <Button onClick={handleApiSubmit} disabled={actionDisabled || !hasApiKey}>
+              <Button onClick={handleApiSubmit} disabled={actionDisabled || !hasApiKey || !form.ready}>
                 {props.submitting ? (
                   <>
                     <Loader2 className="size-4 animate-spin" />
                     Saving…
                   </>
                 ) : (
-                  "Save key"
+                  props.replacing !== undefined ? "Replace key" : "Save key"
                 )}
+              </Button>
+            ) : null}
+            {resolvedView === "external" && selectedEntry && props.claudeAgent && claudeMissing ? (
+              <Button data-testid="claude-code-install" onClick={() => void openClaudeInstall()}>
+                Get Claude Code
+                <ArrowUpRight className="size-4" aria-hidden />
+              </Button>
+            ) : resolvedView === "external" && selectedEntry && props.claudeAgent ? (
+              <Button data-testid="claude-code-connect" onClick={() => void handleClaudeConnect()} disabled={actionDisabled || claudeBusy || !(claudeCanSignIn || props.onConnectClaudeAgent)} aria-busy={claudeChecking || claudeSigningIn}>
+                {claudeSigningIn ? "Waiting for sign-in…" : claudeChecking ? (
+                  <>
+                    <Loader2 className="size-4 animate-spin" />
+                    Checking Claude Code…
+                  </>
+                ) : claudeCanSignIn && claudeError ? "Sign in again" : claudeAgentConnected(props.claudeAgent) ? "Check again" : "Connect"}
               </Button>
             ) : null}
           </div>

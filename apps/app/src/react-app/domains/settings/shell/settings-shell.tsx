@@ -1,5 +1,6 @@
 /** @jsxImportSource react */
 import type * as React from "react";
+import { useRef } from "react";
 import { DesktopUpdateButton } from "../state/desktop-updater-provider";
 import { ChevronDown, X } from "lucide-react";
 
@@ -16,11 +17,14 @@ import {
 import {
   SidebarInset,
   SidebarProvider,
-  SidebarTrigger,
+  useSidebar,
 } from "@/components/ui/sidebar";
 import { t } from "../../../../i18n";
 import { NotificationBell } from "../../../shell/notification-center";
+import { useViewHistory, type HistoryControls } from "../../../shell/view-history";
+import { HistoryArrows, SidebarToggle } from "../../../shell/sidebar-chrome";
 import type { SettingsTab } from "../../../../app/types";
+import { SettingsFindBar, SettingsFindButton, useSettingsFind } from "../find/settings-find";
 import {
   SettingsPage,
   SettingsBetaBadge,
@@ -47,16 +51,43 @@ export type SettingsShellProps = SettingsPageFrameProps & {
   modalSlot?: React.ReactNode;
   footer?: React.ReactNode;
   compact?: boolean;
+  paneHistory?: HistoryControls;
 };
+
+function SettingsTitlebarControls({ history }: { history?: HistoryControls }) {
+  const { isMobile, open } = useSidebar();
+  if (open && !isMobile) return null;
+  return <>
+    <SidebarToggle surface="main" />
+    <HistoryArrows history={history} />
+  </>;
+}
 
 export function SettingsShell(props: SettingsShellProps) {
   const title = getSettingsTabLabel(props.activeTab);
+  const views = useViewHistory();
+  const controls = props.compact ? props.paneHistory : views;
+  const shellRef = useRef<HTMLDivElement>(null);
+  const pageRef = useRef<HTMLDivElement>(null);
+  const find = useSettingsFind({
+    scopeRef: shellRef,
+    besideChat: props.compact === true,
+  });
+  const page = (
+    <div className="relative flex min-h-0 flex-1 flex-col">
+      <div ref={pageRef} className="contents">
+        <SettingsPage {...props}>{props.children}</SettingsPage>
+      </div>
+      {find.open ? <SettingsFindBar contentRef={pageRef} focusNonce={find.focusNonce} onClose={find.closeFind} /> : null}
+    </div>
+  );
 
   if (props.compact) {
     return (
-      <div className="flex h-full min-h-0 w-full flex-col overflow-hidden bg-background">
+      <div ref={shellRef} className="flex h-full min-h-0 w-full flex-col overflow-hidden bg-background">
         <header className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-dls-border px-3 mac:titlebar-drag">
           <div className="flex min-w-0 items-center gap-2 mac:titlebar-no-drag">
+            <HistoryArrows history={controls} />
             <SettingsSectionMenu
               activeTab={props.activeTab}
               developerMode={props.developerMode}
@@ -70,6 +101,7 @@ export function SettingsShell(props: SettingsShellProps) {
             />
           </div>
           <div className="flex shrink-0 items-center gap-1 mac:titlebar-no-drag">
+            <SettingsFindButton onOpen={find.openFind} />
             <Button
               variant="ghost"
               type="button"
@@ -85,7 +117,7 @@ export function SettingsShell(props: SettingsShellProps) {
 
         <main className="flex min-h-0 flex-1 flex-col overflow-hidden">
           <div className="flex min-h-0 flex-1 flex-col">
-            <SettingsPage {...props}>{props.children}</SettingsPage>
+            {page}
 
             {props.modalSlot}
           </div>
@@ -97,9 +129,10 @@ export function SettingsShell(props: SettingsShellProps) {
   }
 
   return (
-    <div className="flex h-dvh min-h-dvh w-full overflow-hidden">
+    <div ref={shellRef} className="flex h-dvh min-h-dvh w-full overflow-hidden">
       <SidebarProvider defaultOpen className="relative min-h-0 flex-1">
         <SettingsSidebar
+          history={controls}
           activeTab={props.activeTab}
           onSelectTab={props.onSelectTab}
           developerMode={props.developerMode}
@@ -114,7 +147,7 @@ export function SettingsShell(props: SettingsShellProps) {
           <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
             <header data-settings-titlebar className="window-titlebar shrink-0 flex items-center justify-between border-b border-dls-border px-4 md:px-6 electron:titlebar-drag">
               <div className="flex min-w-0 items-center gap-3 titlebar-no-drag">
-                <SidebarTrigger className="lg:hidden" />
+                <SettingsTitlebarControls history={controls} />
                 {props.headerLeadingSlot}
                 <div className="truncate text-[15px] font-semibold text-dls-text">{title}</div>
                 <span className="hidden truncate text-[13px] text-dls-secondary lg:inline">
@@ -132,6 +165,7 @@ export function SettingsShell(props: SettingsShellProps) {
                 ) : null}
               </div>
               <div className="flex shrink-0 items-center gap-1.5 text-gray-10 titlebar-no-drag">
+                <SettingsFindButton onOpen={find.openFind} />
                 <DesktopUpdateButton />
                 <NotificationBell />
                 <Button
@@ -148,7 +182,7 @@ export function SettingsShell(props: SettingsShellProps) {
             </header>
 
             <div className="flex min-h-0 flex-1 flex-col">
-              <SettingsPage {...props}>{props.children}</SettingsPage>
+              {page}
 
               {props.modalSlot}
             </div>

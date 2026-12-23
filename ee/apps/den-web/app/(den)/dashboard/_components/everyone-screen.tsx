@@ -1,50 +1,64 @@
 "use client";
 
-import Link from "next/link";
-import { useState } from "react";
-import { ArrowLeft, Laptop, Compass, Layers, ShieldCheck, SquareTerminal } from "lucide-react";
-import { type TabItem, UnderlineTabs } from "../../_components/ui/tabs";
-import { getMembersTeamsRoute, getOrgAccessFlags, getPermissionSetRoute, orgFeatureEnabled } from "../../_lib/den-org";
+import { dashboardLocation, replaceDashboardLocation } from "../../_lib/dashboard-host";
+import { useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
+import { Laptop, Compass, Layers, MessageCircle, ScrollText, ShieldCheck, SquareTerminal } from "lucide-react";
+import type { TabItem } from "../../_components/ui/tabs";
+import { getMembersTeamsRoute, getOrgAccessFlags, getPermissionSetRoute, getWorkbotSettingsRoute, orgFeatureEnabled } from "../../_lib/den-org";
 import { desktopPolicyScreenRemoved } from "../_lib/desktop-policy-screen-rollout";
+import { workbotSettingsInTeams } from "../_lib/workbot-settings-rollout";
 import { DesktopSuggestionsPanel } from "./desktop-suggestions-panel";
 import { useOrgDashboard } from "../_providers/org-dashboard-provider";
 import { IconTile } from "./access-rows";
 import { AgentsPanel, agentsTabVisible } from "./agent-permissions-editor";
-import { ItemPanel, ItemRow } from "./item-list";
+import { ItemPanel, ItemRow, LinkButton } from "./item-list";
 import { ModelsPanel, modelsTabVisible } from "./team-models-panel";
+import { PromptsPanel, promptsTabVisible } from "./prompts-panel";
+import { EVERYONE_SCOPE } from "./team-scope";
+import { TeamPageFrame, TeamSections } from "./team-sections";
+import { WorkbotPanel, workbotTabVisible } from "./team-workbot-panel";
 import { usePermissionSets } from "./permissions-data";
 
-export type EveryoneTab = "role" | "agents" | "browser" | "models" | "desktop";
+export type EveryoneTab = "role" | "agents" | "browser" | "models" | "workbot" | "prompts" | "desktop";
 
-/**
- * Members › Teams › Everyone: every member, including people in no team.
- * Its Agents tab is the base every team's Agents tab changes.
- */
 export function EveryoneScreen({ initialTab }: { initialTab: EveryoneTab | null }) {
   const { orgContext, orgId, orgSlug } = useOrgDashboard();
+  const router = useRouter();
   const access = orgContext
     ? getOrgAccessFlags(orgContext.currentMember.role, orgContext.currentMember.isOwner, orgContext.currentMember.permissions)
     : null;
   const showAgents = agentsTabVisible(orgContext);
-  // teamPageTabs: Browser and Models hold the organization's defaults, as each team's page does.
-  const pageTabs = orgContext ? orgFeatureEnabled(orgContext, "teamPageTabs") : false;
-  const showBrowser = pageTabs && showAgents;
+
+  const showBrowser = showAgents;
   const showDesktop = desktopPolicyScreenRemoved(orgContext);
   const showModels = modelsTabVisible(orgContext);
+  const showPrompts = promptsTabVisible(orgContext);
+  const workbotSettingsHref = orgFeatureEnabled(orgContext, "workbotAdminPane") && workbotSettingsInTeams(orgContext)
+    ? getWorkbotSettingsRoute(orgSlug)
+    : null;
+  const showWorkbot = !workbotSettingsHref && workbotTabVisible(orgContext);
   const [chosenTab, setChosenTab] = useState<EveryoneTab | null>(initialTab);
-  // The tab is in the address, so a reload or a shared link opens it again.
+  useEffect(() => {
+    if (!workbotSettingsHref || (initialTab !== "workbot" && chosenTab !== "workbot")) return;
+    const { searchParams, hash } = new URL(dashboardLocation().href);
+    const tabs = searchParams.getAll("tab");
+    if (tabs.length === 1 && tabs[0] === "workbot") router.replace(`${workbotSettingsHref}${hash}`);
+  }, [chosenTab, initialTab, router, workbotSettingsHref]);
   const chooseTab = (tab: EveryoneTab) => {
     setChosenTab(tab);
-    const url = new URL(window.location.href);
+    const url = new URL(dashboardLocation().href);
     url.searchParams.set("tab", tab);
-    window.history.replaceState(null, "", url);
+    replaceDashboardLocation(url);
   };
   const activeTab: EveryoneTab = chosenTab === "agents" && showAgents ? "agents"
     : chosenTab === "browser" && showBrowser ? "browser"
       : chosenTab === "models" && showModels ? "models"
+      : chosenTab === "workbot" && showWorkbot ? "workbot"
+      : chosenTab === "prompts" && showPrompts ? "prompts"
         : chosenTab === "desktop" && showDesktop ? "desktop" : "role";
   const memberCount = orgContext?.members.length ?? 0;
-  const canViewSets = Boolean(orgContext && orgFeatureEnabled(orgContext, "permissions") && access?.canViewPermissions);
+  const canViewSets = Boolean(orgContext && access?.canViewPermissions);
   const setsQuery = usePermissionSets(orgId, canViewSets);
   const memberSet = setsQuery.data?.find((set) => set.kind === "member_default");
   const tabs: readonly TabItem<EveryoneTab>[] = [
@@ -52,31 +66,22 @@ export function EveryoneScreen({ initialTab }: { initialTab: EveryoneTab | null 
     ...(showAgents ? [{ value: "agents" as const, label: "Agents", icon: SquareTerminal }] : []),
     ...(showBrowser ? [{ value: "browser" as const, label: "Browser", icon: Compass }] : []),
     ...(showModels ? [{ value: "models" as const, label: "Models", icon: Layers }] : []),
+    ...(showWorkbot ? [{ value: "workbot" as const, label: "Workbot", icon: MessageCircle }] : []),
+    ...(showPrompts ? [{ value: "prompts" as const, label: "Prompts", icon: ScrollText }] : []),
     ...(showDesktop ? [{ value: "desktop" as const, label: "Desktop", icon: Laptop }] : []),
   ];
 
   return (
-    <div className="mx-auto max-w-[860px] px-6 py-8 md:px-8" data-testid="everyone-screen">
-      <div className="mb-6 flex items-center justify-between gap-4">
-        <Link
-          href={getMembersTeamsRoute(orgSlug)}
-          className="inline-flex items-center gap-1.5 text-[13px] text-gray-500 transition hover:text-gray-700"
-        >
-          <ArrowLeft className="h-4 w-4" />
-          Back
-        </Link>
-      </div>
-
-      <header className="flex flex-wrap items-center gap-3">
-        <h1 className="text-[24px] font-semibold tracking-[-0.04em] text-gray-950">Everyone</h1>
-        <span className="rounded-full bg-gray-100 px-2.5 py-1 text-[12px] font-medium text-gray-600">
-          {memberCount} {memberCount === 1 ? "member" : "members"}
-        </span>
-      </header>
-
-      <UnderlineTabs className="mt-6" tabs={tabs} activeTab={activeTab} onChange={chooseTab} />
-
-      <div className="mt-6">
+    <TeamPageFrame title="Everyone" memberCount={memberCount} backHref={getMembersTeamsRoute(orgSlug)} testId="everyone-screen">
+      {workbotSettingsHref ? (
+        <div className="mt-6 flex min-h-12 flex-wrap items-center justify-between gap-x-4 gap-y-2 border-y border-[var(--den-list-line)] py-1.5">
+          <span className="text-sm font-medium">Workbot</span>
+          <LinkButton size="sm" href={workbotSettingsHref} data-testid="everyone-workbot-settings-link">
+            Open Workbot settings for Everyone
+          </LinkButton>
+        </div>
+      ) : null}
+      <TeamSections tabs={tabs} activeTab={activeTab} onChange={chooseTab}>
         {activeTab === "desktop" ? (<div role="tabpanel" aria-label="Desktop"><DesktopSuggestionsPanel team={null} /></div>) : activeTab === "role" ? (
           <div role="tabpanel" aria-label="Role">
             <ItemPanel>
@@ -98,12 +103,20 @@ export function EveryoneScreen({ initialTab }: { initialTab: EveryoneTab | null 
           <div role="tabpanel" aria-label="Models">
             <ModelsPanel team={null} />
           </div>
+        ) : activeTab === "workbot" ? (
+          <div role="tabpanel" aria-label="Workbot">
+            <WorkbotPanel scope={EVERYONE_SCOPE} />
+          </div>
+        ) : activeTab === "prompts" ? (
+          <div role="tabpanel" aria-label="Prompts">
+            <PromptsPanel team={null} />
+          </div>
         ) : (
           <div role="tabpanel" aria-label="Agents">
-            <AgentsPanel team={null} area={showBrowser ? "agents" : "all"} />
+            <AgentsPanel team={null} area="agents" />
           </div>
         )}
-      </div>
-    </div>
+      </TeamSections>
+    </TeamPageFrame>
   );
 }

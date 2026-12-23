@@ -2,7 +2,7 @@
  * Where a world runs: a provider (who owns the machine) and the operating
  * system on it. Every other placement fact derives from this pair.
  */
-export const WORLD_PROVIDERS = ["local", "daytona", "freestyle"] as const;
+export const WORLD_PROVIDERS = ["local", "daytona", "freestyle", "cua"] as const;
 export type WorldProvider = typeof WORLD_PROVIDERS[number];
 
 export const WORLD_OSES = ["linux", "macos", "windows"] as const;
@@ -24,6 +24,7 @@ export const PROVIDER_OSES: Record<WorldProvider, "host" | readonly WorldOs[]> =
   local: "host",
   daytona: ["linux", "windows"],
   freestyle: ["linux"],
+  cua: ["linux"],
 };
 
 export function isWorldProvider(value: unknown): value is WorldProvider {

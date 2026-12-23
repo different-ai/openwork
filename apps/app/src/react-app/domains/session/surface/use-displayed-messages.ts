@@ -6,20 +6,17 @@ import type { ComposerSessionState } from "./composer-state-store";
 import { resolvePastedTextPlaceholders } from "./composer/pasted-text";
 import { composerPillFromPart, composerPillText } from "./composer/composer-pills";
 
-/**
- * Text parts for a pending user turn, built from the draft's parts so composer
- * pills and pasted text render as chips before the server echoes the message.
- * Returns undefined when the draft has neither and plain text is enough.
- */
 export function pendingDraftTextParts(parts: readonly ComposerPart[]): UIMessage["parts"] | undefined {
-  const hasChip = parts.some((part) => part.type === "skill" || part.type === "connect-skill" || part.type === "connector" || part.type === "computer" || part.type === "paste" || part.type === "agent" || part.type === "file");
+  const hasChip = parts.some((part) => part.type === "skill" || part.type === "connect-skill" || part.type === "connector" || part.type === "computer" || part.type === "session" || part.type === "personal-agent" || part.type === "paste" || part.type === "agent" || part.type === "file");
   if (!hasChip) return undefined;
   return parts.flatMap<UIMessage["parts"][number]>((part) => {
     switch (part.type) {
       case "skill":
       case "connect-skill":
       case "connector":
-      case "computer": {
+      case "computer":
+      case "session":
+      case "personal-agent": {
         const pill = composerPillFromPart(part);
         return [{ type: "text", text: composerPillText(pill), state: "done", providerMetadata: { opencode: { composerPill: pill } } }];
       }
@@ -41,8 +38,7 @@ export function pendingMessageParts(text: string, attachments: ComposerAttachmen
   const matched = new Set<number>();
   let attachmentsReady = true;
   for (const attachment of attachments) {
-    const filename = resolveAttachmentFileMetadata(attachment.file).filename;
-    // Compression can change an image's extension, but never its submitted bytes here.
+    const filename = attachment.path ?? resolveAttachmentFileMetadata(attachment.file).filename;
     const compressedFilename = attachment.kind === "image"
       ? resolveAttachmentFileMetadata({ name: `${attachment.file.name.replace(/\.[^.]+$/, "") || "image"}.jpg`, type: "image/jpeg" }).filename
       : filename;
@@ -55,7 +51,7 @@ export function pendingMessageParts(text: string, attachments: ComposerAttachmen
       : /^(data:|file:\/\/|https?:\/\/)/.test(part.url));
     if (usable) continue;
     attachmentsReady = false;
-    const preview = { type: "file", filename: attachment.name, mediaType: attachment.mimeType, url: attachment.previewUrl ?? "" } satisfies UIMessage["parts"][number];
+    const preview = { type: "file", filename: attachment.path ?? attachment.name, mediaType: attachment.mimeType, url: attachment.previewUrl ?? "" } satisfies UIMessage["parts"][number];
     if (part) parts[parts.indexOf(part)] = preview;
     else parts.push(preview);
   }
@@ -73,8 +69,6 @@ export function useDisplayedMessages(input: {
   autoSendComposer?: DisplayComposer;
 }) {
   const { messages, extraMessages, sessionId } = input;
-  // Ordinary composer edits are not transcript inputs. A captured autosend
-  // likewise stays independent of the next draft being typed.
   const composer = input.autoSending ? input.autoSendComposer ?? input.composer : undefined;
   const draft = composer?.draft;
   const attachments = composer?.attachments;

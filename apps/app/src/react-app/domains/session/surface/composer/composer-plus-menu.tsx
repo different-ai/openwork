@@ -8,6 +8,7 @@ import {
   ChevronRight,
   CornerDownLeft,
   FileText,
+  FolderPlus,
   LoaderCircle,
   Paperclip,
   Plug,
@@ -23,7 +24,7 @@ import { isMacPlatform } from "@/app/utils";
 import { t } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { composerHighlightSegments } from "./composer-search";
-import { composerConnectorLogoUrls } from "./composer-connector-logos";
+import { composerConnectorLogoUrls } from "@/react-app/design-system/connector-logos";
 import { loadComposerPlusMenuRecents, recordComposerPlusMenuRecent } from "./composer-plus-menu-recents";
 import {
   buildPlusMenuModel,
@@ -36,20 +37,21 @@ import {
   type PlusMenuView,
 } from "./composer-plus-menu-model";
 
-export type ComposerPlusMenuPick = Exclude<PlusMenuItem, { kind: "attach" | "section" | "manage" | "plugin" }>;
+export type ComposerPlusMenuPick = Exclude<PlusMenuItem, { kind: "attach" | "attach-folder" | "section" | "manage" | "plugin" }>;
 
-type ComposerPlusMenuProps = Omit<PlusMenuInput, "view" | "query" | "recentIds"> & {
+type ComposerPlusMenuProps = Omit<PlusMenuInput, "view" | "query" | "recentIds" | "folders"> & {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   loading: boolean;
+  disabled?: boolean;
   attachmentsEnabled: boolean;
   attachmentsDisabledReason: string | null;
   onAttach: () => void;
+  onAttachFolder?: () => void;
   onPick: (item: ComposerPlusMenuPick) => void;
   onConnect: (connector: PlusMenuConnector) => void;
   onManage: (section: PlusMenuSection) => void;
   onQueryChange?: (query: string) => void;
-  /** Where focus returns when the menu closes. */
   returnFocus: () => HTMLElement | null;
 };
 
@@ -152,6 +154,8 @@ function ItemIcon(props: { item: PlusMenuItem }) {
   switch (item.kind) {
     case "attach":
       return <Paperclip className={iconClass} aria-hidden="true" />;
+    case "attach-folder":
+      return <FolderPlus className={iconClass} aria-hidden="true" />;
     case "section": {
       const Icon = SECTION_ICONS[item.section];
       return <Icon className={iconClass} aria-hidden="true" />;
@@ -167,6 +171,7 @@ function ItemIcon(props: { item: PlusMenuItem }) {
     case "command":
       return <Terminal className={iconClass} aria-hidden="true" />;
     case "plugin-file":
+      return item.file.objectType === "agent" ? <Bot className={iconClass} aria-hidden="true" /> : <FileText className={iconClass} aria-hidden="true" />;
     case "file":
       return <FileText className={iconClass} aria-hidden="true" />;
     case "manage":
@@ -178,6 +183,8 @@ function itemText(item: PlusMenuItem): ReactNode {
   switch (item.kind) {
     case "attach":
       return t("composer.plus_attach");
+    case "attach-folder":
+      return t("composer.plus_add_folder");
     case "section":
       return sectionLabel(item.section);
     case "manage":
@@ -221,20 +228,23 @@ export function ComposerPlusMenu(props: ComposerPlusMenuProps) {
     onQueryChange?.(view.kind === "root" ? query : "");
   }, [onQueryChange, query, view.kind]);
 
+  const folders = Boolean(props.onAttachFolder);
   const model = useMemo(
     () =>
       buildPlusMenuModel({
         view,
         query,
         recentIds,
+        sections: props.sections,
         skills: props.skills,
         connectors: props.connectors,
         plugins: props.plugins,
         agents: props.agents,
         commands: props.commands,
         files: props.files,
+        folders,
       }),
-    [view, query, recentIds, props.skills, props.connectors, props.plugins, props.agents, props.commands, props.files],
+    [view, query, recentIds, props.skills, props.connectors, props.plugins, props.agents, props.commands, props.files, props.sections, folders],
   );
   const itemIds = useMemo(() => model.groups.flatMap((group) => group.items.map((item) => item.id)), [model]);
 
@@ -270,6 +280,10 @@ export function ComposerPlusMenu(props: ComposerPlusMenuProps) {
     switch (item.kind) {
       case "attach":
         attach();
+        return;
+      case "attach-folder":
+        close();
+        props.onAttachFolder?.();
         return;
       case "section":
         navigate({ kind: "section", section: item.section });
@@ -363,6 +377,7 @@ export function ComposerPlusMenu(props: ComposerPlusMenuProps) {
     >
       <PopoverTrigger
         type="button"
+        disabled={props.disabled}
         data-composer-plus-trigger=""
         title={t("composer.plus_label")}
         aria-label={t("composer.plus_label")}
@@ -382,7 +397,6 @@ export function ComposerPlusMenu(props: ComposerPlusMenuProps) {
         finalFocus={() => props.returnFocus() ?? true}
         className="flex max-h-[min(var(--available-height),28rem)] w-[380px] max-w-[calc(100vw-2rem)] flex-col gap-0 overflow-hidden rounded-[14px] bg-popover p-0 shadow-[var(--dls-shell-shadow)] ring-0 data-open:animate-none data-closed:animate-none dark:ring-0"
       >
-        {/* Without `items`, Base UI keeps its old highlight index when rows reorder. */}
         <Command mode="none" items={itemIds} value={query} onValueChange={(value) => setQuery(value)}>
           <div className="flex h-11 shrink-0 items-center gap-1 border-b border-gray-3 px-1.5">
             {view.kind !== "root" ? (
@@ -449,7 +463,7 @@ export function ComposerPlusMenu(props: ComposerPlusMenuProps) {
                         key={item.id}
                         value={item.id}
                         data-plus-menu-item={item.kind}
-                        title={item.kind === "attach" && !props.attachmentsEnabled ? props.attachmentsDisabledReason ?? undefined : itemTitle(item)}
+                        title={(item.kind === "attach" || item.kind === "attach-folder") && !props.attachmentsEnabled ? props.attachmentsDisabledReason ?? undefined : itemTitle(item)}
                         className="group min-h-8 gap-2.5 rounded-lg px-2 py-0 text-[13px] text-gray-11 data-highlighted:bg-gray-3 data-highlighted:text-gray-12"
                         onClick={() => choose(item)}
                       >

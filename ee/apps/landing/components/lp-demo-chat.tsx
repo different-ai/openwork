@@ -3,18 +3,15 @@
 import { ArrowUp, ChevronRight, FileSpreadsheet, FileText, Plus, Presentation, Square, X } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
+import { InvoiceArtifactCard, InvoiceSheet } from "./lp-demo-invoices";
 import { DownloadLink } from "./download-link";
 import { DemoMenu, focusRing } from "./lp-demo-ui";
 import { GoogleDriveMark, LinearMark, SkillMark, SlackMark } from "./lp-service-marks";
 
-/* ------------------------------------------------------------------ */
-/* Data                                                                */
-/* ------------------------------------------------------------------ */
-
 export type SessionId = string;
 
 type Step = { mark: ReactNode; text: string; duration?: string };
-type Artifact = { name: string; meta: string; icon: "doc" | "sheet" | "slides"; lines: string[] };
+type Artifact = { name: string; meta: string } & ({ icon: "sheet" } | { icon: "doc" | "slides"; lines: string[] });
 type Approval = { title: string; detail: string; action: string; done: string };
 
 export type DemoSession = {
@@ -29,7 +26,6 @@ export type DemoSession = {
   reply: string;
   artifact?: Artifact;
   approval?: Approval;
-  /** Sessions started in the preview get the preview reply instead of a scripted run. */
   custom?: boolean;
 };
 
@@ -56,10 +52,28 @@ export const INITIAL_SESSIONS: DemoSession[] = [
     }
   },
   {
+    id: "invoices",
+    title: "Clean up invoices.xlsx",
+    group: "marketing",
+    meta: "now",
+    prompt: "Clean up invoices.xlsx and chart my top four clients.",
+    steps: [
+      { mark: <FileSpreadsheet size={16} strokeWidth={1.5} className="text-[#047857]" />, text: "Read invoices.xlsx · 212 rows", duration: "0.4s" },
+      { mark: <FileSpreadsheet size={16} strokeWidth={1.5} className="text-[#047857]" />, text: "Edited invoices.xlsx", duration: "1.6s" }
+    ],
+    worked: "Worked for 2s",
+    reply: "I removed 9 duplicates and fixed 31 dates. Open the dashboard to compare clients by amount or invoice count.",
+    artifact: {
+      name: "invoices.xlsx",
+      meta: "Spreadsheet · 203 rows",
+      icon: "sheet"
+    }
+  },
+  {
     id: "weekly",
     title: "Weekly update",
     group: "marketing",
-    meta: "now",
+    meta: "1h",
     prompt: "Pull last week's closed Linear issues and the Q3 numbers from Drive, then draft the weekly update for #launch.",
     steps: [
       { mark: <LinearMark className="h-4 w-4" />, text: "Searched issues · Linear — “closed last week” · 23 issues", duration: "1.2s" },
@@ -80,26 +94,6 @@ export const INITIAL_SESSIONS: DemoSession[] = [
       detail: "48 people will see it. You can delete it from Slack.",
       action: "Post to #launch",
       done: "Posted to #launch"
-    }
-  },
-  {
-    id: "invoices",
-    title: "Clean up invoices.xlsx",
-    group: "marketing",
-    meta: "",
-    unread: true,
-    prompt: "Clean up invoices.xlsx: fix the dates, remove duplicates, and total it by client.",
-    steps: [
-      { mark: <FileSpreadsheet size={16} strokeWidth={1.5} className="text-[#047857]" />, text: "Read invoices.xlsx · 212 rows", duration: "0.4s" },
-      { mark: <FileSpreadsheet size={16} strokeWidth={1.5} className="text-[#047857]" />, text: "Edited invoices.xlsx", duration: "1.6s" }
-    ],
-    worked: "Worked for 2s",
-    reply: "Removed 9 duplicates, fixed 31 dates to YYYY-MM-DD, and added a Totals by client sheet. Acme is your largest client at $48,200.",
-    artifact: {
-      name: "invoices.xlsx",
-      meta: "Spreadsheet · 203 rows",
-      icon: "sheet",
-      lines: ["Client · Invoices · Total", "Acme Corp · 14 · $48,200", "Northwind · 9 · $31,750", "Globex · 11 · $22,400", "Initech · 6 · $9,900"]
     }
   },
   {
@@ -141,17 +135,13 @@ export const INITIAL_SESSIONS: DemoSession[] = [
 ];
 
 export const SUGGESTIONS: { label: string; sessionId: SessionId }[] = [
-  { label: "Summarize my week", sessionId: "weekly" },
   { label: "Clean up a spreadsheet", sessionId: "invoices" },
+  { label: "Summarize my week", sessionId: "weekly" },
   { label: "Draft a document", sessionId: "launch" },
   { label: "Prep a board slide", sessionId: "q3" }
 ];
 
-/* ------------------------------------------------------------------ */
-/* Composer                                                            */
-/* ------------------------------------------------------------------ */
-
-const MODELS = ["Claude Sonnet 5", "GPT-5", "Gemini 3 Pro", "DeepSeek V4 Pro"];
+const MODELS = ["Claude Sonnet", "GPT", "Gemini Pro", "DeepSeek"];
 const RUN_MODES = ["Ask before actions", "Workspace defaults", "Keep going"];
 const PLUS_ITEMS = [
   { id: "file", label: "Attach a file", prefill: "Use the attached file to " },
@@ -246,14 +236,11 @@ export function Composer({ onSend, onStop, busy, placeholder = "Describe your ta
   );
 }
 
-/* ------------------------------------------------------------------ */
-/* Chat pane                                                           */
-/* ------------------------------------------------------------------ */
-
 export type ExtraMessage = { role: "user" | "assistant"; text: string };
 export type ApprovalState = "pending" | "done" | "denied";
 
 type ChatPaneProps = {
+  onOpenArtifact: () => void;
   session: DemoSession;
   extras: ExtraMessage[];
   approval: ApprovalState;
@@ -263,14 +250,19 @@ type ChatPaneProps = {
   busy: boolean;
 };
 
-export function ChatPane({ session, extras, approval, onApproval, onSend, onStop, busy }: ChatPaneProps) {
-  const [stepsOpen, setStepsOpen] = useState(true);
+export function ChatPane({ onOpenArtifact, session, extras, approval, onApproval, onSend, onStop, busy }: ChatPaneProps) {
+  const [stepsOpen, setStepsOpen] = useState(session.id !== "invoices");
   const [artifactOpen, setArtifactOpen] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const fileButton = useRef<HTMLButtonElement>(null);
+  const closeFile = () => {
+    setArtifactOpen(false);
+    requestAnimationFrame(() => fileButton.current?.focus({ preventScroll: true }));
+  };
 
   useEffect(() => {
     setArtifactOpen(false);
-    setStepsOpen(true);
+    setStepsOpen(session.id !== "invoices");
   }, [session.id]);
 
   useEffect(() => {
@@ -280,106 +272,113 @@ export function ChatPane({ session, extras, approval, onApproval, onSend, onStop
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
-      <div className="flex h-12 shrink-0 items-center border-b border-[#F0F1F3] px-5">
-        <span className="truncate text-[13px] font-medium text-[#111827]">{session.title}</span>
-      </div>
-      <div ref={scrollRef} className="flex min-h-0 flex-1 flex-col items-center overflow-y-auto px-4 pb-4 pt-7">
-        <div className="flex w-full max-w-[640px] flex-col gap-[18px]">
-          <UserBubble text={session.prompt} />
-          {session.custom ? (
-            busy && extras.length === 0 ? null : <PreviewReply />
-          ) : (
-            <>
-              {session.steps.length > 0 ? (
-                <div className="flex flex-col">
+      <div className={`min-h-0 flex-1 flex-col ${artifactOpen ? "hidden xl:mr-[356px] xl:flex" : "flex"}`}>
+        <div className="flex h-12 shrink-0 items-center border-b border-[#F0F1F3] px-5">
+          <span className="truncate text-[13px] font-medium text-[#111827]">{session.title}</span>
+        </div>
+        <div ref={scrollRef} className="flex min-h-0 flex-1 flex-col items-center overflow-y-auto px-4 pb-4 pt-7">
+          <div className="flex w-full max-w-[640px] flex-col gap-[18px]">
+            <UserBubble text={session.prompt} />
+            {session.custom ? (
+              busy && extras.length === 0 ? null : <PreviewReply />
+            ) : (
+              <>
+                {session.steps.length > 0 ? (
+                  <div className="flex flex-col">
+                    <button
+                      type="button"
+                      aria-expanded={stepsOpen}
+                      onClick={() => setStepsOpen((current) => !current)}
+                      className={`flex h-7 items-center gap-1.5 self-start rounded-md text-xs text-[#6B7280] hover:text-[#111827] ${focusRing}`}
+                    >
+                      <ChevronRight size={13} aria-hidden="true" className={`transition-transform duration-150 motion-reduce:transition-none ${stepsOpen ? "rotate-90" : ""}`} />
+                      {session.worked} · {session.steps.length} {session.steps.length === 1 ? "step" : "steps"}
+                    </button>
+                    {stepsOpen ? (
+                      <div className="mt-1 flex flex-col border-l border-[var(--lp-border)] pl-3">
+                        {session.steps.map((step) => (
+                          <div key={step.text} className="flex min-h-7 items-center gap-2.5">
+                            <span className="flex w-4 shrink-0" aria-hidden="true">{step.mark}</span>
+                            <span className="flex-1 text-[13px] text-[#374151]">{step.text}</span>
+                            <span className="w-10 shrink-0 text-right text-xs text-[#8A93A0]">{step.duration}</span>
+                          </div>
+                        ))}
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
+                <p className="text-sm leading-[22px] text-[#111827]">{session.reply}</p>
+                {session.artifact ? (
                   <button
                     type="button"
-                    aria-expanded={stepsOpen}
-                    onClick={() => setStepsOpen((current) => !current)}
-                    className={`flex h-7 items-center gap-1.5 self-start rounded-md text-xs text-[#6B7280] hover:text-[#111827] ${focusRing}`}
+                    ref={fileButton}
+                    aria-expanded={artifactOpen}
+                    onClick={() => setArtifactOpen(true)}
+                    className={`flex items-center gap-3 rounded-xl px-3.5 py-3 text-left shadow-[0_0_0_1px_rgba(1,22,39,0.08)] transition-colors duration-150 hover:bg-[#FAFBFC] ${focusRing}`}
                   >
-                    <ChevronRight size={13} aria-hidden="true" className={`transition-transform duration-150 motion-reduce:transition-none ${stepsOpen ? "rotate-90" : ""}`} />
-                    {session.worked} · {session.steps.length} {session.steps.length === 1 ? "step" : "steps"}
+                    <ArtifactIcon kind={session.artifact.icon} />
+                    <span className="flex flex-1 flex-col">
+                      <span className="text-[13px] font-medium text-[#111827]">{session.artifact.name}</span>
+                      <span className="text-xs text-[#6B7280]">{session.artifact.meta}</span>
+                    </span>
+                    <span className="text-xs text-[#374151]">Open</span>
                   </button>
-                  {stepsOpen ? (
-                    <div className="mt-1 flex flex-col border-l border-[var(--lp-border)] pl-3">
-                      {session.steps.map((step) => (
-                        <div key={step.text} className="flex min-h-7 items-center gap-2.5">
-                          <span className="flex w-4 shrink-0" aria-hidden="true">{step.mark}</span>
-                          <span className="flex-1 text-[13px] text-[#374151]">{step.text}</span>
-                          <span className="w-10 shrink-0 text-right text-xs text-[#8A93A0]">{step.duration}</span>
-                        </div>
-                      ))}
-                    </div>
-                  ) : null}
-                </div>
-              ) : null}
-              <p className="text-sm leading-[22px] text-[#111827]">{session.reply}</p>
-              {session.artifact ? (
-                <button
-                  type="button"
-                  onClick={() => setArtifactOpen(true)}
-                  className={`flex items-center gap-3 rounded-xl px-3.5 py-3 text-left shadow-[0_0_0_1px_rgba(1,22,39,0.08)] transition-colors duration-150 hover:bg-[#FAFBFC] ${focusRing}`}
-                >
-                  <ArtifactIcon kind={session.artifact.icon} />
-                  <span className="flex flex-1 flex-col">
-                    <span className="text-[13px] font-medium text-[#111827]">{session.artifact.name}</span>
-                    <span className="text-xs text-[#6B7280]">{session.artifact.meta}</span>
-                  </span>
-                  <span className="text-xs text-[#374151]">Open</span>
-                </button>
-              ) : null}
-              {session.approval && approval !== "pending" ? (
-                <div className="flex items-center gap-2 text-xs text-[#4B5563]">
-                  <SlackMark className="h-3.5 w-3.5" />
-                  <span>{approval === "done" ? session.approval.done : "Not posted"}</span>
-                  <button type="button" onClick={() => onApproval("pending")} className={`rounded text-[#111827] underline underline-offset-2 ${focusRing}`}>
-                    Undo
-                  </button>
-                </div>
-              ) : null}
-            </>
-          )}
-          {extras.map((message, index) =>
-            message.role === "user" ? <UserBubble key={index} text={message.text} /> : <PreviewReply key={index} />
-          )}
-          {busy ? <span className="lp-demo-shimmer text-[13px] text-[#6B7280]">Working…</span> : null}
+                ) : null}
+                {session.id === "invoices" ? <InvoiceArtifactCard onOpen={onOpenArtifact} /> : null}
+                {session.approval && approval !== "pending" ? (
+                  <div className="flex items-center gap-2 text-xs text-[#4B5563]">
+                    <SlackMark className="h-3.5 w-3.5" />
+                    <span>{approval === "done" ? session.approval.done : "Not posted"}</span>
+                    <button type="button" onClick={() => onApproval("pending")} className={`rounded text-[#111827] underline underline-offset-2 ${focusRing}`}>
+                      Undo
+                    </button>
+                  </div>
+                ) : null}
+              </>
+            )}
+            {extras.map((message, index) =>
+              message.role === "user" ? <UserBubble key={index} text={message.text} /> : <PreviewReply key={index} />
+            )}
+            {busy ? <span className="lp-demo-shimmer text-[13px] text-[#6B7280]">Working…</span> : null}
+          </div>
         </div>
-      </div>
-      <div className="flex shrink-0 justify-center px-4 pb-5 pt-2">
-        <Composer onSend={onSend} onStop={onStop} busy={busy}>
-          {session.approval && approval === "pending" && !session.custom ? (
-            <div className="flex flex-wrap items-center gap-3 border-b border-[#F0F1F3] px-4 py-3.5">
-              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#F7F8FA]">
-                <SlackMark className="h-[18px] w-[18px]" />
-              </span>
-              <span className="flex min-w-[180px] flex-1 flex-col">
-                <span className="text-[13px] font-medium text-[#111827]">{session.approval.title}</span>
-                <span className="text-xs text-[#6B7280]">{session.approval.detail}</span>
-              </span>
-              <button type="button" onClick={() => onApproval("denied")} className={`flex h-[30px] items-center rounded-lg px-3 text-xs text-[#374151] shadow-[0_0_0_1px_#E5E7EB] hover:bg-[#F7F8FA] ${focusRing}`}>
-                Deny
-              </button>
-              <button type="button" onClick={() => onApproval("done")} className={`flex h-[30px] items-center gap-2 rounded-lg bg-[var(--lp-ink)] px-3 text-xs text-white hover:opacity-90 ${focusRing}`}>
-                {session.approval.action} <span className="text-[11px] opacity-60" aria-hidden="true">⏎</span>
-              </button>
-            </div>
-          ) : null}
-        </Composer>
-      </div>
+        <div className="flex shrink-0 justify-center px-4 pb-5 pt-2">
+          <Composer onSend={onSend} onStop={onStop} busy={busy}>
+            {session.approval && approval === "pending" && !session.custom ? (
+              <div className="flex flex-wrap items-center gap-3 border-b border-[#F0F1F3] px-4 py-3.5">
+                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#F7F8FA]">
+                  <SlackMark className="h-[18px] w-[18px]" />
+                </span>
+                <span className="flex min-w-[180px] flex-1 flex-col">
+                  <span className="text-[13px] font-medium text-[#111827]">{session.approval.title}</span>
+                  <span className="text-xs text-[#6B7280]">{session.approval.detail}</span>
+                </span>
+                <button type="button" onClick={() => onApproval("denied")} className={`flex h-[30px] items-center rounded-lg px-3 text-xs text-[#374151] shadow-[0_0_0_1px_#E5E7EB] hover:bg-[#F7F8FA] ${focusRing}`}>
+                  Deny
+                </button>
+                <button type="button" onClick={() => onApproval("done")} className={`flex h-[30px] items-center gap-2 rounded-lg bg-[var(--lp-ink)] px-3 text-xs text-white hover:opacity-90 ${focusRing}`}>
+                  {session.approval.action} <span className="text-[11px] opacity-60" aria-hidden="true">⏎</span>
+                </button>
+              </div>
+            ) : null}
+          </Composer>
+        </div>
 
+      </div>
       {artifactOpen && session.artifact ? (
         <aside
+          onKeyDown={(event) => { if (event.key === "Escape") closeFile(); }}
           aria-label={session.artifact.name}
-          className="absolute inset-y-0 right-0 z-10 flex w-full flex-col border-l border-[#EEF0F3] bg-white shadow-[-16px_0_32px_-24px_rgba(1,22,39,0.25)] sm:w-[320px]"
+          className="absolute inset-y-0 right-0 z-10 flex w-full flex-col border-l border-[#EEF0F3] bg-white shadow-[-16px_0_32px_-24px_rgba(1,22,39,0.25)] xl:w-[356px]"
         >
           <div className="flex h-12 shrink-0 items-center gap-2 border-b border-[#F0F1F3] px-4">
             <ArtifactIcon kind={session.artifact.icon} small />
             <span className="flex-1 truncate text-[13px] font-medium text-[#111827]">{session.artifact.name}</span>
-            <button type="button" aria-label="Close preview" onClick={() => setArtifactOpen(false)} className={`flex h-7 w-7 items-center justify-center rounded-md text-[#6B7280] hover:bg-[#F3F4F6] ${focusRing}`}>
+            <button type="button" aria-label="Close preview" ref={(button) => button?.focus({ preventScroll: true })} onClick={closeFile} className={`flex h-7 w-7 items-center justify-center rounded-md text-[#6B7280] hover:bg-[#F3F4F6] ${focusRing}`}>
               <X size={15} aria-hidden="true" />
             </button>
           </div>
+          {session.artifact.icon === "sheet" ? <InvoiceSheet onChart={onOpenArtifact} /> : (
           <div className="flex flex-col gap-2.5 overflow-y-auto p-4">
             {session.artifact.lines.map((line, index) => (
               <p key={line} className={index === 0 ? "text-[15px] font-semibold text-[#111827]" : "text-[13px] leading-5 text-[#374151]"}>
@@ -387,6 +386,7 @@ export function ChatPane({ session, extras, approval, onApproval, onSend, onStop
               </p>
             ))}
           </div>
+          )}
         </aside>
       ) : null}
     </div>
@@ -414,10 +414,6 @@ function ArtifactIcon({ kind, small = false }: { kind: Artifact["icon"]; small?:
   if (small) return <span aria-hidden="true">{icon}</span>;
   return <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--lp-tonal)]" aria-hidden="true">{icon}</span>;
 }
-
-/* ------------------------------------------------------------------ */
-/* New session                                                         */
-/* ------------------------------------------------------------------ */
 
 type NewSessionPaneProps = {
   onPick: (sessionId: SessionId) => void;

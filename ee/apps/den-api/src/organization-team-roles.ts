@@ -1,32 +1,32 @@
 import { and, eq, isNull, or } from "@openwork-ee/den-db/drizzle"
 import { listAuthoritativeTeamMemberships } from "@openwork-ee/den-db/permissions"
 import { InvitationTable, MemberTable, OrganizationTable, TeamMemberTable, TeamTable } from "@openwork-ee/den-db/schema"
+import { cache } from "./cache.js"
 import { db } from "./db.js"
 import { randomUUID } from "node:crypto"
 import { withGatewayUsageEntitlementMutation } from "@openwork-ee/den-db/gateway-usage-limits"
 import { organizationRoleValueSatisfies } from "./organization-role-hierarchy.js"
 import { pruneUnreachableMemberApiKeys } from "./capability-sources/external-mcp-connections.js"
+import { shouldReadFromPrimary } from "./read-routing.js"
 
 export type OrganizationAdminTeam = { id: string; name: string }
 
 export type TeamMutationTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
 
-// Share this lock with invitations and SCIM teardown so a concurrent grant cannot
-// turn an already-authorized routine membership edit into a role assignment.
-export function withOrganizationTeamMutation<T>(
+export async function withOrganizationTeamMutation<T>(
   organizationId: typeof TeamTable.$inferSelect.organizationId,
   mutation: (tx: TeamMutationTransaction) => Promise<T>,
 ) {
-  return db.transaction(async (tx) => {
+  const result = await db.transaction(async (tx) => {
     await tx.select({ id: OrganizationTable.id }).from(OrganizationTable)
       .where(eq(OrganizationTable.id, organizationId)).for("update")
-    const result = await mutation(tx)
-    // Version and source rows commit together. Redis failure, eviction or
-    // snapshot rollback cannot resurrect entries keyed by the old revision.
+    const value = await mutation(tx)
     await tx.update(OrganizationTable).set({ teamMembershipRevision: randomUUID() })
       .where(eq(OrganizationTable.id, organizationId))
-    return result
+    return value
   })
+  await cache.inventory.bump([organizationId], { providerInventory: true })
+  return result
 }
 
 export function withOrganizationMembershipUsageMutation<T>(
@@ -37,7 +37,6 @@ export function withOrganizationMembershipUsageMutation<T>(
   return withOrganizationTeamMutation(organizationId, async (tx) => {
     const affected = [...new Set(typeof memberIds === "function" ? await memberIds(tx) : memberIds)]
     const result = await withGatewayUsageEntitlementMutation(tx, organizationId, () => mutation(tx), affected)
-    // Team membership is one of the grants a personal MCP key relies on.
     await pruneUnreachableMemberApiKeys(tx, { organizationId, orgMembershipIds: affected })
     return result
   })
@@ -61,21 +60,33 @@ export async function invitationHasAdminTeam(tx: TeamMutationTransaction, invita
   return teams.length > 0
 }
 
-// Never cache authority: IdP removals and designation changes apply on the next check.
-// The SCIM projection filter lives in den-db (listAuthoritativeTeamMemberships)
-// so team permission sets and desktop policies apply the same rule.
 export async function listOrganizationAdminTeamGrants(organizationId: typeof TeamTable.$inferSelect.organizationId, database: typeof db | TeamMutationTransaction = db) {
   const grants = await listAuthoritativeTeamMemberships(database, { organizationId, adminTeamsOnly: true })
   return grants.map((grant) => ({ memberId: grant.memberId, id: grant.teamId, name: grant.teamName }))
 }
 
-/** One member's Admin teams, under the same rule as listOrganizationAdminTeamGrants. */
 export async function listMemberAdminTeams(input: {
   organizationId: typeof TeamTable.$inferSelect.organizationId
   memberId: typeof MemberTable.$inferSelect.id
+  teamMembershipRevision?: string | null
 }): Promise<OrganizationAdminTeam[]> {
-  const grants = await listAuthoritativeTeamMemberships(db, { ...input, adminTeamsOnly: true })
-  return grants.map((grant) => ({ id: grant.teamId, name: grant.teamName }))
+  const load = async () => {
+    const grants = await listAuthoritativeTeamMemberships(db, {
+      organizationId: input.organizationId,
+      memberId: input.memberId,
+      adminTeamsOnly: true,
+    })
+    return grants.map((grant) => ({ id: grant.teamId, name: grant.teamName }))
+  }
+  if (shouldReadFromPrimary() || !input.teamMembershipRevision) {
+    return load()
+  }
+  return cache.org.memberAdminTeams({
+    organizationId: input.organizationId,
+    memberId: input.memberId,
+    revision: input.teamMembershipRevision,
+    load,
+  })
 }
 
 export async function resolveOrganizationMemberAuthority(input: {

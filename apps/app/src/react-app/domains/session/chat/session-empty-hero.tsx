@@ -1,10 +1,17 @@
 /** @jsxImportSource react */
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ArrowRight, X, Zap } from "lucide-react";
+import { ArrowRight, FileText, Folder, Layers, NotebookPen, Plug, Table2, X, Zap, type LucideIcon } from "lucide-react";
 
 import { DEFAULT_MODEL } from "@/app/constants";
+import { getDisplaySessionTitle } from "@/app/lib/session-title";
+import { cn } from "@/lib/utils";
+import { formatSessionRelativeTime, type SessionListItem } from "../sidebar/utils";
+import { sessionActivityAt } from "../sidebar/session-activity";
+import type { projectHistory } from "../sidebar/chat-projects";
+import { t } from "@/i18n";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { DescriptiveButton, DescriptiveButtonTitle } from "@/components/descriptive-button";
+import { Button } from "@/components/ui/button";
 import type { ComposerAttachment } from "@/app/types";
 import { resolveOrganizationPromptCardContent } from "@/components/chat/task-suggestions";
 import { useCheckDesktopRestriction, useOrgRestrictions } from "@/react-app/domains/cloud/desktop-config-provider";
@@ -17,6 +24,9 @@ import {
   useOpenWorkModelsPromoEligibility,
 } from "@/react-app/domains/cloud/openwork-models-promo";
 import { usePlatform } from "@/react-app/kernel/platform";
+import { SignInHandoffNotice } from "@/react-app/domains/cloud/sign-in-handoff-notice";
+import { RemoteAccessAsk } from "@/react-app/domains/devices/remote-access-ask";
+import { useCloudSignIn } from "@/react-app/domains/cloud/sign-in-return";
 import { persistableComposerDraftText, useComposerStateStore } from "@/react-app/domains/session/surface/composer-state-store";
 import { useNewTaskDraftState } from "@/react-app/domains/session/sync/draft-store";
 import {
@@ -26,11 +36,19 @@ import {
 } from "./new-task-composer";
 import { consumePendingChatSeed, pendingChatSeedEvent } from "./pending-chat-seed";
 import { hideEmptyHeroIntroduction } from "./empty-hero-introduction";
+import { hasOrganizationStarterPrompts } from "./connected-app-starters";
+import { onboardingConnectorLogo } from "@/react-app/design-system/connector-logos";
+import { startFirstTask } from "@/app/lib/analytics";
 
 type HeroSuggestion = {
   title: string;
   description: string;
   prompt: string;
+  open?: () => void;
+  requiresEmptyDraft?: boolean;
+  icon?: LucideIcon;
+  logo?: string;
+  sample?: boolean;
 };
 
 const DEFAULT_SUGGESTIONS: HeroSuggestion[] = [
@@ -42,6 +60,7 @@ const DEFAULT_SUGGESTIONS: HeroSuggestion[] = [
   {
     title: "Clean up a spreadsheet",
     description: "Drop in a CSV and describe the result you want.",
+    sample: true,
     prompt: "Create a sample CSV file with 20 rows of fake customer data (name, email, company, revenue). Then show me a summary of the data.",
   },
   {
@@ -57,51 +76,77 @@ const DEFAULT_SUGGESTIONS: HeroSuggestion[] = [
 ];
 
 export type SessionEmptyHeroProps = {
+  project?: {
+    name: string;
+    folder?: string;
+    chats: ReturnType<typeof projectHistory>;
+    open: (id: string) => void;
+  };
   providerCount: number;
-  /** Disable submission while a default workspace is being prepared. */
   busy?: boolean;
-  /** Called with the task prompt and attachments; the caller creates the session (and workspace if needed). */
   onRunTask: (
     prompt: string,
     attachments: ComposerAttachment[],
     handoff?: NewTaskComposerHandoff,
   ) => void | Promise<void>;
   onOpenProviderAuth?: () => void;
-  /** Workspace-scoped wiring for the full composer (skills, agents, models). */
+  onLibraryStart?: (kind: "connection" | "skill") => void;
+  connectedAppSuggestions?: Array<Pick<HeroSuggestion, "title" | "description" | "prompt">>;
   composer?: NewTaskComposerContext | null;
+  onOpenCloudChat?: NonNullable<NewTaskComposerContext["onOpenCloudChat"]>;
 };
 
-/**
- * Paper "first chat" empty state: the real session composer front and
- * center with suggestion cards below. Suggestions come from desktop
- * policies (organization onboarding prompts) when configured, with
- * built-in defaults otherwise.
- */
+function ProjectChatList({ project }: { project: NonNullable<SessionEmptyHeroProps["project"]> }) {
+  const row = (chat: SessionListItem, side = false) => {
+    const title = getDisplaySessionTitle(chat.title);
+    return (
+      <Button variant="ghost" className={cn("w-full justify-start gap-3 rounded-md px-1 font-normal", side ? "h-9 text-[13px] text-muted-foreground" : "h-11 text-sm")}
+        onClick={() => project.open(chat.id)}>
+        {side && <span className="sr-only">{t("session_tree.side_chat")}: </span>}
+        <span className="min-w-0 truncate" title={title}>{title}</span>
+        <span className="ms-auto shrink-0 text-xs tabular-nums text-muted-foreground">{formatSessionRelativeTime(sessionActivityAt(chat))}</span>
+      </Button>
+    );
+  };
+  return (
+    <section data-project-history className="min-w-0 max-lg:shrink-0">
+      <h3 className="mb-2 text-xs font-medium text-muted-foreground">{t("projects.chats")}</h3>
+      {project.chats.length ? <ul>
+        {project.chats.map(({ chat, children }) => (
+          <li key={chat.id} className="border-t border-border/60 py-0.5">
+            {row(chat)}
+            {children.length > 0 && <ul className="ms-3 mb-2 border-s border-border ps-3">
+              {children.map(child => <li key={child.id}>{row(child, true)}</li>)}
+            </ul>}
+          </li>
+        ))}
+      </ul> : <p className="text-sm text-muted-foreground">{t("projects.empty")}</p>}
+    </section>
+  );
+}
+
 export function SessionEmptyHero(props: SessionEmptyHeroProps) {
-  // The session is created on submit, so until then the prompt has no
-  // conversation to live in. Persist it under the workspace's reserved slot so
-  // opening another session (or restarting) does not lose it; the sidebar
-  // offers a Draft row for the same slot. The parent keys this component by
-  // draft owner, so the initial read is the only hydration needed.
   const persistedDraft = useNewTaskDraftState(props.composer?.draftScope, props.composer?.workspaceId, props.composer?.draftSessionId);
   const [prompt, setPromptState] = useState(() => (
     props.composer?.draftOwnerKey ? useComposerStateStore.getState().sessions[props.composer.draftOwnerKey]?.draft : undefined
   ) ?? persistedDraft.snapshot?.text ?? "");
   const promptRef = useRef(prompt);
-  // Once a send is in flight the composer has cleared the slot, and anything
-  // typed until its route lands is carried into the created session as the
-  // continuation. Persisting it here would pre-fill the next new task. On
-  // success this hero unmounts, so the flag only resets when the send fails.
+  const restoreFocus = useRef(!props.composer?.workspaceId && Boolean(prompt));
   const sendInFlightRef = useRef(false);
   const [sendInFlight, setSendInFlight] = useState(false);
   const [composing, setComposing] = useState(false);
   const composerDockRef = useRef<HTMLDivElement>(null);
+  const openCloudChat = props.onOpenCloudChat;
   const isMobile = useIsMobile();
   const hideIntroduction = hideEmptyHeroIntroduction(isMobile, composing, prompt, sendInFlight || Boolean(props.busy));
 
   useEffect(() => {
-    // A null blur target can be keyboard dismissal or a touch send. Only a
-    // deliberate interaction outside the dock ends composition, never blur.
+    const frame = restoreFocus.current ? requestAnimationFrame(() => {
+      const editor = composerDockRef.current?.querySelector<HTMLElement>('[data-composer-editor][contenteditable="true"]');
+      if (!editor || (document.activeElement !== document.body && document.activeElement !== editor)) return;
+      editor.focus({ preventScroll: true });
+      document.getSelection()?.collapse(editor, editor.childNodes.length);
+    }) : undefined;
     const leaveComposer = (event: Event) => {
       if (event.target instanceof Node && !composerDockRef.current?.contains(event.target)) {
         setComposing(false);
@@ -110,6 +155,7 @@ export function SessionEmptyHero(props: SessionEmptyHeroProps) {
     document.addEventListener("pointerdown", leaveComposer);
     document.addEventListener("focusin", leaveComposer);
     return () => {
+      if (frame !== undefined) cancelAnimationFrame(frame);
       document.removeEventListener("pointerdown", leaveComposer);
       document.removeEventListener("focusin", leaveComposer);
     };
@@ -119,7 +165,6 @@ export function SessionEmptyHero(props: SessionEmptyHeroProps) {
     setPromptState(value);
     promptRef.current = value;
     if (sendInFlightRef.current) return;
-    // Attachment chips only exist in memory (File objects); the stored text drops their tokens.
     persistPrompt({ text: persistableComposerDraftText(value), mode: "prompt" });
   }, [persistPrompt]);
   const orgRestrictions = useOrgRestrictions();
@@ -127,6 +172,7 @@ export function SessionEmptyHero(props: SessionEmptyHeroProps) {
   const canAddProviders = !checkDesktopRestriction({ restriction: "allowCustomProviders" });
   const platform = usePlatform();
   const denAuth = useDenAuth();
+  const signIn = useCloudSignIn();
   const openWorkModelsPromoEligible = useOpenWorkModelsPromoEligibility();
   const [modelsPromoHidden, setModelsPromoHidden] = useState(isOpenWorkModelsPromoHidden);
 
@@ -136,23 +182,20 @@ export function SessionEmptyHero(props: SessionEmptyHeroProps) {
     return () => window.removeEventListener(openWorkModelsPromoChangedEvent, handlePromoChanged);
   }, []);
 
-  // A chat deep link (Den's connector "Chat" action) seeds the composer with
-  // the connector chip and its starter prompt; the person reviews and sends.
   useEffect(() => {
     const seed = () => {
-      const draft = consumePendingChatSeed();
-      if (draft === null) return;
-      setPrompt(draft);
-      window.dispatchEvent(new Event("openwork:focusPrompt"));
+      if (!props.composer) return;
+      const pending = consumePendingChatSeed(props.composer.destination?.parent ? props.composer.draftOwnerKey : undefined);
+      if (!pending) return;
+      if (pending.agent) props.composer.onSelectAgent(pending.agent);
+      if (pending.draft) setPrompt(pending.draft);
+      if (!props.composer.destination?.parent) window.dispatchEvent(new Event("openwork:focusPrompt"));
     };
     seed();
     window.addEventListener(pendingChatSeedEvent, seed);
     return () => window.removeEventListener(pendingChatSeedEvent, seed);
-  }, []);
+  }, [props.composer, setPrompt]);
 
-  // Quiet inline lead to OpenWork Models: replaces the old startup dialog
-  // interrupt. Shown only while the session runs on the free starter model
-  // (the built-in `opencode` provider) and the hosted offering applies.
   const onFreeStarterModel = props.composer?.selectedModel.providerID === DEFAULT_MODEL.providerID;
   const showModelsHint =
     openWorkModelsPromoEligible &&
@@ -161,7 +204,8 @@ export function SessionEmptyHero(props: SessionEmptyHeroProps) {
     onFreeStarterModel;
 
   const organizationPrompts = orgRestrictions.onboardingPrompts;
-  const suggestions: HeroSuggestion[] = organizationPrompts !== undefined
+  const useOrganizationStarters = organizationPrompts !== undefined && (!props.onLibraryStart || hasOrganizationStarterPrompts(organizationPrompts));
+  const suggestions: HeroSuggestion[] = useOrganizationStarters
     ? organizationPrompts.map((orgPrompt, index) => {
       const card = resolveOrganizationPromptCardContent({
         prompt: orgPrompt,
@@ -170,7 +214,13 @@ export function SessionEmptyHero(props: SessionEmptyHeroProps) {
       });
       return { title: card.title, description: card.description, prompt: card.selectionPrompt };
     })
-    : DEFAULT_SUGGESTIONS;
+    : props.onLibraryStart ? [
+      ...(props.connectedAppSuggestions ?? []).map(suggestion => ({ ...suggestion, logo: onboardingConnectorLogo(suggestion.title), icon: Plug, requiresEmptyDraft: true })),
+      { title: "Connect an app", icon: Plug, description: "Choose a connector from your Library.", prompt: "", open: () => props.onLibraryStart?.("connection") },
+      { title: "Create a skill", icon: NotebookPen, description: "Save reusable instructions in your Library.", prompt: "", open: () => props.onLibraryStart?.("skill") },
+      { ...DEFAULT_SUGGESTIONS[1], icon: Table2 },
+      { ...DEFAULT_SUGGESTIONS[2], icon: FileText },
+    ].slice(0, 4) : DEFAULT_SUGGESTIONS;
 
   const submit = async (
     resolvedPrompt: string,
@@ -181,15 +231,11 @@ export function SessionEmptyHero(props: SessionEmptyHeroProps) {
     if ((!trimmedPrompt && !attachments.length) || props.busy) return;
     sendInFlightRef.current = true;
     setSendInFlight(true);
-    // Legacy callers may not establish a pending conversation. Clear only after
-    // their submit starts; the synchronous consume callback owns the new pipeline.
     try {
       const work = props.onRunTask(trimmedPrompt, attachments, handoff);
       persistedDraft.clear();
       await work;
     } catch (error) {
-      // The composer stays on this route, so whatever it holds now is once
-      // again the unsent new-task prompt and must stay reachable.
       sendInFlightRef.current = false;
       setSendInFlight(false);
       persistPrompt({ text: persistableComposerDraftText(promptRef.current), mode: "prompt" });
@@ -203,20 +249,38 @@ export function SessionEmptyHero(props: SessionEmptyHeroProps) {
   };
 
   return (
-    <div data-chat-empty-hero className="mx-auto flex w-full max-w-[640px] flex-col gap-6 px-4 max-lg:h-full max-lg:min-h-0 max-lg:gap-4 max-lg:overflow-y-auto max-lg:px-3 max-lg:pb-[max(0.5rem,env(safe-area-inset-bottom))] sm:px-6">
-      <div data-empty-greeting hidden={hideIntroduction} className="text-center max-lg:pt-6">
-        <h2 className="text-lg font-medium tracking-tight text-foreground">
-          What do you need done?
-        </h2>
-      </div>
+    <div data-chat-empty-hero className={cn("mx-auto flex w-full min-w-0 flex-col px-4 max-lg:h-full max-lg:min-h-0 max-lg:gap-4 max-lg:overflow-y-auto max-lg:px-3 max-lg:pb-[max(0.5rem,env(safe-area-inset-bottom))] sm:px-6", props.project ? "max-w-[684px] gap-8" : "max-w-[640px] gap-6")}>
+      {props.project ? (
+        <div data-empty-greeting hidden={hideIntroduction} className="shrink-0 max-lg:pt-6">
+          <h2 className="flex min-w-0 items-center gap-3 text-xl font-medium tracking-tight text-foreground">
+            {props.project.folder ? <Folder aria-hidden className="size-5 shrink-0 text-muted-foreground" /> : <Layers aria-hidden className="size-5 shrink-0 text-muted-foreground" />}
+            <span className="truncate" title={props.project.name}>{props.project.name}</span>
+          </h2>
+          <p className="mt-1 truncate ps-8 text-xs text-muted-foreground" title={props.project.folder}>
+            {t(props.project.folder ? "projects.folder_connected" : "projects.chats_only")}
+          </p>
+        </div>
+      ) : (
+        <div data-empty-greeting hidden={hideIntroduction} className="text-center max-lg:pt-6">
+          <h2 className="text-lg font-medium tracking-tight text-foreground">What do you need done?</h2>
+        </div>
+      )}
 
-      <div ref={composerDockRef} onFocusCapture={() => setComposing(true)} data-empty-composer-dock className="max-lg:sticky max-lg:bottom-0 max-lg:order-last max-lg:mt-auto max-lg:shrink-0 max-lg:bg-dls-surface">
+      <div ref={composerDockRef} onFocusCapture={() => setComposing(true)} data-empty-composer-dock data-cloud-start-composer={openCloudChat ? "" : undefined} className="max-lg:sticky max-lg:bottom-0 max-lg:order-last max-lg:mt-auto max-lg:shrink-0 max-lg:bg-dls-surface">
+      <RemoteAccessAsk />
+      <SignInHandoffNotice workspaceId={props.composer?.workspaceId} sessionId={null} hasDraft={Boolean(persistableComposerDraftText(prompt).trim())} />
       <NewTaskComposer
         draft={prompt}
         onDraftChange={setPrompt}
         onRunTask={submit}
         busy={props.busy ?? false}
-        context={props.composer ?? null}
+        firstTaskStarter={props.project || !suggestions.length ? "none" : useOrganizationStarters ? "organization" : props.onLibraryStart ? "library" : "default"}
+        context={props.composer && openCloudChat ? {
+          ...props.composer,
+          onOpenCloudChat: (threadKey) => {
+            if (composerDockRef.current?.isConnected) openCloudChat(threadKey);
+          },
+        } : props.composer ?? null}
       />
       </div>
 
@@ -229,7 +293,11 @@ export function SessionEmptyHero(props: SessionEmptyHeroProps) {
           <button
             type="button"
             className="flex items-center gap-1 font-medium text-blue-10 transition-colors hover:text-blue-11"
-            onClick={() => platform.openLink(getOpenWorkModelsActionUrl(denAuth.isSignedIn, "sign-up"))}
+            onClick={() => {
+              const url = getOpenWorkModelsActionUrl(denAuth.isSignedIn, "sign-up");
+              if (denAuth.isSignedIn) platform.openLink(url);
+              else signIn({ url, workspaceId: props.composer?.workspaceId, fallback: () => platform.openLink(url) });
+            }}
           >
             Get frontier models with no API keys
             <ArrowRight className="size-3" />
@@ -261,18 +329,28 @@ export function SessionEmptyHero(props: SessionEmptyHeroProps) {
         </button>
       ) : null}
 
-      <div data-empty-suggestions hidden={hideIntroduction} className={hideIntroduction ? "hidden" : "grid gap-2 sm:grid-cols-2"}>
+      {props.project ? !hideIntroduction && <ProjectChatList project={props.project} /> : <div data-empty-suggestions hidden={hideIntroduction} className={hideIntroduction ? "hidden" : "grid gap-2 sm:grid-cols-2"}>
         {suggestions.map((suggestion) => (
           <DescriptiveButton
             key={suggestion.title}
             className="min-h-10 items-center rounded-xl bg-background px-3 py-2 text-foreground hover:border-foreground/20 hover:bg-muted/60 max-lg:min-h-11"
             aria-label={`${suggestion.title}: ${suggestion.description}`}
-            onClick={() => fillPrompt(suggestion.prompt)}
+            disabled={suggestion.requiresEmptyDraft && Boolean(prompt)}
+            title={suggestion.requiresEmptyDraft && prompt ? "Clear the draft to use this starter." : undefined}
+            onClick={suggestion.open ?? (() => {
+              if (!suggestion.requiresEmptyDraft || !promptRef.current) {
+                if (suggestion.prompt) startFirstTask(suggestion.sample ? "sample" : "starter");
+                fillPrompt(suggestion.prompt);
+              }
+            })}
           >
+            {suggestion.logo ? <img src={suggestion.logo} alt="" className="size-4 shrink-0 object-contain" />
+              : suggestion.icon && <suggestion.icon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground group-hover/button:text-foreground" strokeWidth={1.5} />}
             <DescriptiveButtonTitle>{suggestion.title}</DescriptiveButtonTitle>
+            {suggestion.icon && <ArrowRight aria-hidden="true" className="ml-auto size-4 shrink-0 text-muted-foreground/70 transition-transform duration-150 ease-out motion-safe:group-hover/button:translate-x-0.5 motion-reduce:transition-none" strokeWidth={1.5} />}
           </DescriptiveButton>
         ))}
-      </div>
+      </div>}
     </div>
   );
 }

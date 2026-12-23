@@ -1,0 +1,45 @@
+# Standalone starter for Envoy Gateway. See docs/kubernetes-gateway-api-envoy.md.
+# Replace the version, example domains, owner email, and Secret name before installing.
+installationProfile: standard
+
+image:
+  tag: "REPLACE_OPENWORK_VERSION"
+
+secret:
+  create: false
+  existingSecret: openwork-runtime-example
+
+config:
+  tenancy:
+    ownerEmails: owner@example.com
+  public:
+    webOrigin: https://openwork.example.com
+    apiOrigin: https://api.openwork.example.com
+    gatewayPublicBaseUrl: https://models.example.com
+
+httpRoute:
+  enabled: true
+  parentRefs:
+    - name: public
+      namespace: gateway-system
+      sectionName: https
+  web:
+    enabled: true
+    hostnames: [openwork.example.com]
+  api:
+    enabled: true
+    hostnames: [api.openwork.example.com]
+
+inference:
+  httpRoute:
+    enabled: true
+    hostnames: [models.example.com]
+    timeouts: { request: 0s, backendRequest: 0s }
+
+# Only use this block with a configured Workbot and its runner. The route
+# inherits the shared parentRefs. Match hostnames to workbot.publicUrl and TLS.
+# workbot:
+#   httpRoute:
+#     enabled: true
+#     hostnames: [bot.example.com]
+#     timeouts: { request: 0s, backendRequest: 0s }

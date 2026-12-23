@@ -11,28 +11,47 @@ mentions get a private note instead of a reply.
 ## Installation
 
 1. Apply Den migration `0115_slack_assistant` before starting the updated API.
-2. In `/admin`, find the organization and enable **Capabilities → Slack Assistant**.
-   This platform capability defaults off and
-   takes effect without a redeploy. The old `DEN_SLACK_ASSISTANT_ENABLED` variable
-   is no longer used. Connector opt-in remains required.
-3. Configure an eligible Slack MCP connector in **Individual accounts** mode,
+   The Slack assistant is generally available; there is no platform switch, and
+   the old `DEN_SLACK_ASSISTANT_ENABLED` variable is no longer used. Connector
+   opt-in remains required.
+2. Configure an eligible Slack MCP connector in **Individual accounts** mode,
    including the existing Slack app's OAuth client ID and secret. Grant access
    using the connector's existing workspace, team, or member controls.
-4. In its **OpenWork in Slack** section, merge the generated manifest into that
+3. In its **OpenWork in Slack** section, merge the generated manifest into that
    same Slack app. Preserve its existing user OAuth redirects, scopes, and MCP
    settings. The agent surface requires Slack's agent APIs to be available.
-5. Save the app signing secret, use **Add to Slack**, and enable the assistant.
+4. Save the app signing secret, use **Add to Slack**, and enable the assistant.
    Bot installation uses a single-use, ten-minute OAuth state. A Slack workspace
    can belong to only one connector installation.
-6. Start with private rollout replies and a small channel allowlist. Members
-   complete their own existing Slack OAuth flow. Already connected members must
-   reconnect once to establish the assistant identity binding.
+5. Start with private rollout replies and a small channel allowlist. Members
+   complete their own existing Slack OAuth flow. Members who connected before
+   the bot install don't reconnect: when an unlinked Slack user messages the
+   assistant, `linkConnectedSlackMembers` links existing connections from their
+   stored tokens (see below). Only a token for another workspace or a revoked
+   one still needs a reconnect.
 
 The connect card links to Your Connections. Successful member OAuth verifies
 `auth.test` using that member's token, binds its user/team identity, and replays
-pending invocations received within fifteen minutes. Email is never an identity
+pending invocations received within fifteen minutes. The same binding runs
+server-side for members connected before the bot install (`linkConnectedSlackMembers`,
+at most once per installation every ten minutes per process, up to 200 accounts);
+tokens never leave Den. Email is never an identity
 source. Membership, connector grants, credential freshness, and the
 platform capability are rechecked while processing each turn.
+
+## Cloud coding
+
+Members with Cloud coding enabled can use the Slack conversation's Linux computer
+when the deployment's runner has a computer backend. Push requests appear in the
+assistant's reply thread (including the private DM when private replies are enabled).
+Only the requester can approve or deny; a decision in Slack or OpenWork settles
+that same request. The thread message updates and includes the pull request link
+when it is available.
+
+The existing manifest already enables interactivity at the Slack interactions URL
+and requests `chat:write`. Existing installations using that manifest do not need
+new scopes or reinstallation. For older or customized manifests, enable
+interactivity with the generated URL and grant `chat:write` if it is missing.
 
 ## Delivery and recovery
 
@@ -51,24 +70,19 @@ platform capability are rechecked while processing each turn.
   in a fresh session.
 - Streams use Slack `chunks` mode throughout, including Markdown and task updates.
   Delivered answer chunks are checkpointed. Slack closes a streamed message on
-  its own after about five minutes (`message_not_in_streaming_state`), so a reply
-  continues in a new stream in the same thread after four minutes or 30,000
-  characters, or right after Slack closed it early. The Slack session stays in
+  its own after about five minutes (`message_not_in_streaming_state`) and allows
+  12,000 Markdown characters in one stream, so a reply continues in a new stream
+  in the same thread after four minutes or 11,000 characters, or right after
+  Slack closed it early or answered `msg_too_long`. The Slack session stays in
   progress across streams, so Stop keeps working. Closing text that has no open
   stream is posted as a plain reply.
 - Slack Stop cancels the signed actor's running task, including replies moved into a DM.
   Messages the member sent while it ran are kept and start next. A message sent
   while an earlier task runs in the thread gets one reply saying it will be done
   right after, and waiting messages run in the order they were sent.
-- Replies are quiet by default: Slack's working status (with its Stop button)
-  shows while a task runs, then the answer arrives as one reply, without the
-  notes the agent wrote on the way. Admins can turn on "Show progress while
-  working" (`progressUpdates`), which applies to tasks started afterwards: steps
-  and notes stream live, and tasks then post one line after four minutes
-  saying they will report back, an hourly "Still working on it" line, and the
-  final answer alone as a new reply that mentions the member.
-- With `slackWorkbotReplies` on (a feature, off by default; decided per message
-  when it starts, see below), replies work like Workbot's.
+- New replies work like Workbot's (see below). Older in-flight checkpoints
+  retain their original quiet/progress reply mode so deployment never changes
+  a message already running.
 - Tasks have no time limit and end with their answer, Stop, a failure, or the
   runner's stuck check. The runner
   pauses a long turn every 50 minutes and the read resumes it with a fresh MCP token.
@@ -83,7 +97,7 @@ platform capability are rechecked while processing each turn.
   minutes, and unused install OAuth state after ten minutes. Native sessions keep
   their existing retention policy. Deleting a connector removes its Slack data.
 
-## Replies like Workbot (`slackWorkbotReplies`)
+## Replies like Workbot
 
 - The runner session carries Slack's instructions (all the safety rules above,
   plus how to talk: one short sentence before looking things up, plain coworker
@@ -118,13 +132,34 @@ platform capability are rechecked while processing each turn.
   feature, the assistant, the runner or the member's access is gone (the report
   stays in the conversation).
 
+## Components (`slackRichMessages`)
+
+Slack components are on by default on Cloud and self-hosted Den. Unless a
+self-hosted administrator turns off `slackRichMessages`, the final answer, task
+reports and desktop results go through one composer (`rich-message.ts`) instead
+of a single Markdown block: headings become header blocks, Markdown tables
+become table blocks, and one fenced `slack` block of validated JSON adds a
+context line, fields, a chart, link buttons or a question with choice buttons.
+Slack's limits are enforced there, the top-level `text` carries the whole
+message (a chart's numbers included), a chart outside Slack's limits is sent as
+a table, and blocks Slack refuses are posted again, a chart first as a table
+and then everything as plain sections. A press on a choice
+button is queued by the interactions route and acknowledged; the worker settles
+it (`choice.ts`): only the member it was addressed to, with the feature still
+on, starts anything, the first press becomes their next request in the thread,
+and the buttons are replaced.
+The live stream is unchanged. See
+`docs/features/slack-rich-messages/README.md`.
+
 ## Work handed to the desktop
 
 Den records which Slack run each MCP token was minted for (`slack_assistant_run_token`). When that run calls `remote-session:create`
 with target `desktop`, the command is linked to the thread its reply went to
 (`slack_assistant_desktop_handoff`); nothing the model sends picks the thread.
-A sweep on worker nodes then posts, mentioning the member: the finished answer
-(first ~600 characters, with mentions and links escaped), a session failure, an
+A sweep on worker nodes then posts, mentioning the member: the whole finished
+answer (converted from Markdown to Slack mrkdwn by `slack-text.ts`, split across
+section blocks at paragraph or sentence breaks, mentions and broadcasts
+escaped), a session failure, an
 unclaimed command expiring, or a delivery failure, each once; and "waiting for
 you to approve" once per waiting episode. Leases keep several Den instances from
 posting twice. Nothing is posted once the assistant is off, the member lost
@@ -177,15 +212,16 @@ Before production rollout, verify with a real Slack sandbox and Daytona runtime:
 The setup screen shows completed, active, unlinked, and failed requests. The setup
 API also returns sampled latency medians and feedback totals for the latest 1,000
 24-hour events. Logs contain event IDs/timing/error codes, never tokens or content.
-Turn off **Slack Assistant** for the organization in `/admin` to stop new routing.
-The connector also has an independent assistant toggle. Active runs stop
+Turn off the connector's assistant toggle to stop new routing. Active runs stop
 publishing on the next access check; already running external tool calls cannot
-be recalled. Socket Mode, approval buttons, Work Objects, and a separate fast lane
-are outside this implementation.
+be recalled. Socket Mode, Work Objects, and a separate fast lane are outside this
+implementation.
 
 ## Slack contracts
 
 - [Native lifecycle and Stop](https://docs.slack.dev/reference/methods/agents.sessions.setStatus/)
 - [Streaming chunks](https://docs.slack.dev/reference/methods/chat.appendStream/)
+- [Stream limits](https://docs.slack.dev/reference/methods/chat.startStream/)
+- [Blocks](https://docs.slack.dev/reference/block-kit/blocks/) and [interactions](https://docs.slack.dev/interactivity/handling-user-interaction/)
 - [Stop events](https://docs.slack.dev/reference/events/agent_session_stopped/)
 - [Title changes](https://docs.slack.dev/reference/events/agent_session_title_changed/)

@@ -1,0 +1,1 @@
+CREATE INDEX `gateway_provider_credentials_provider_subject` ON `gateway_provider_credentials` (`gateway_provider_id`,`subject`);

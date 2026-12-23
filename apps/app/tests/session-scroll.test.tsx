@@ -58,6 +58,48 @@ function state(id = "a", owner?: string) {
   return getSessionScrollState(useSessionScrollStore.getState().sessions, id, owner);
 }
 
+test("a provider notice keeps the latest message pinned before resize delivery without moving a reader", async () => {
+  const view = fixture();
+  view.layout.stableMessages = true;
+  await view.render();
+  runFrames();
+  expect(view.container.scrollTop).toBe(800);
+  view.layout.providerNoticeVisible = true;
+  view.layout.viewportHeight -= 42;
+  await view.render();
+  expect(view.container.scrollTop).toBe(842);
+  view.wheel(320);
+  now += 1000;
+  view.layout.providerNoticeVisible = false;
+  view.layout.viewportHeight += 42;
+  await view.render();
+  expect(view.container.scrollTop).toBe(320);
+  expect(state().mode).toBe("manual");
+});
+
+test("a focused inline app holds its place through streaming and resize until Jump to latest", async () => {
+  const view = fixture(undefined, {}, true);
+  await view.render();
+  runFrames();
+  const app = document.createElement("div");
+  app.setAttribute("data-mcp-app-resource", "ui://fixture/report");
+  const field = app.appendChild(document.createElement("input"));
+  view.container.querySelector('[data-message-id="latest"]')?.append(app);
+  field.focus();
+  expect(document.activeElement).toBe(field);
+  const top = view.container.scrollTop;
+  view.layout.height += 600;
+  await view.render();
+  await act(async () => { for (const notify of observers) notify(); runFrames(); });
+  expect(view.container.scrollTop).toBe(top);
+  expect(state().mode).toBe("manual");
+  expect(view.container.textContent).toContain("Jump to latest");
+  field.blur();
+  await act(async () => { view.controls.jumpToLatest("auto"); runFrames(); });
+  expect(view.container.scrollTop).toBe(1400);
+  expect(state().mode).toBe("stickyBottom");
+});
+
 test("mobile send reserves answer space and keeps the new turn through keyboard resize and streaming", async () => {
   const media = window.matchMedia("(max-width: 1023px)");
   Object.defineProperty(media, "matches", { value: true });
@@ -177,6 +219,24 @@ test("manual navigation restores jump to latest even when the short mobile turn 
   expect(view.container.textContent).not.toContain("Jump to latest");
 });
 
+test("desktop Jump to latest shows a working indicator only while streaming", async () => {
+  const media = window.matchMedia("(max-width: 1023px)");
+  Object.defineProperty(media, "matches", { value: false });
+  spyOn(window, "matchMedia").mockReturnValue(media);
+  const view = fixture(undefined, {}, true);
+  await view.render("a", true, null, true);
+  await act(async () => {
+    view.controls.markScrollGesture();
+    view.container.scrollTop = 200;
+    view.container.dispatchEvent(new Event("scroll", { bubbles: true }));
+  });
+  expect(view.container.textContent).toContain("Jump to latest");
+  expect(view.container.querySelector("button .ow-dot-matrix-dot")).not.toBeNull();
+  await view.render("a", true, null, false);
+  expect(view.container.textContent).toContain("Jump to latest");
+  expect(view.container.querySelector("button .ow-dot-matrix-dot")).toBeNull();
+});
+
 test("desktop short sends still clamp to the bottom without reserved answer space", async () => {
   const media = window.matchMedia("(max-width: 1023px)");
   Object.defineProperty(media, "matches", { value: false });
@@ -222,7 +282,11 @@ function fixture(geometryOwner?: string, pagination: Pick<Parameters<typeof useS
   const root = createRoot(host);
   const layout = {
     height: 1_000,
+    roundScroll: false,
+    providerNoticeVisible: false,
+    stableMessages: false,
     viewportHeight: 200,
+    viewportWidth: 500,
     complete: true,
     virtualized: false,
     transcriptHidden: false,
@@ -239,7 +303,7 @@ function fixture(geometryOwner?: string, pagination: Pick<Parameters<typeof useS
   const scrollWrites: number[] = [];
   let controls: ReturnType<typeof useSessionScrollController> | undefined;
   let unmounted = false;
-  function Harness({ sessionId, ready, submittedMessageId }: { sessionId: string; ready: boolean; submittedMessageId: string | null }) {
+  function Harness({ sessionId, ready, submittedMessageId, streaming }: { sessionId: string; ready: boolean; submittedMessageId: string | null; streaming: boolean }) {
     const containerRef = useRef<HTMLDivElement>(null);
     const contentRef = useRef<HTMLDivElement>(null);
     const setContainer = useCallback((node: HTMLDivElement | null) => {
@@ -248,17 +312,19 @@ function fixture(geometryOwner?: string, pagination: Pick<Parameters<typeof useS
       Object.defineProperties(node, {
         scrollHeight: { configurable: true, get: () => layout.height + Number.parseFloat(contentRef.current?.style.paddingBottom || "0") },
         clientHeight: { configurable: true, get: () => layout.viewportHeight },
-        clientWidth: { configurable: true, get: () => 500 },
+        clientWidth: { configurable: true, get: () => layout.viewportWidth },
         scrollTop: { configurable: true, get: () => scrollTop, set: (top: number) => {
           scrollWrites.push(top);
-          scrollTop = Math.max(0, Math.min(top, node.scrollHeight - layout.viewportHeight));
+          scrollTop = Math.max(0, Math.min(layout.roundScroll ? Math.round(top) : top, node.scrollHeight - layout.viewportHeight));
         } },
         scrollTo: { configurable: true, value: (options: ScrollToOptions) => { node.scrollTop = options.top ?? scrollTop; } },
-        getBoundingClientRect: { configurable: true, value: () => new DOMRect(0, 40, 500, layout.viewportHeight) },
+        getBoundingClientRect: { configurable: true, value: () => new DOMRect(0, 40, layout.viewportWidth, layout.viewportHeight) },
       });
     }, []);
     const scroll = useSessionScrollController({
-      selectedSessionId: sessionId, geometryOwner, submittedMessageId, historyReady: ready, renderedMessages: [...layout.messages], containerRef, contentRef, ...pagination,
+      selectedSessionId: sessionId, geometryOwner, submittedMessageId, historyReady: ready,
+      renderedMessages: layout.stableMessages ? layout.messages : [...layout.messages],
+      providerNoticeVisible: layout.providerNoticeVisible, containerRef, contentRef, ...pagination,
     });
     controls = scroll;
     return <div ref={setContainer} onScroll={scroll.handleScroll} onWheel={(event) => scroll.markScrollGesture(event.target)}
@@ -285,7 +351,7 @@ function fixture(geometryOwner?: string, pagination: Pick<Parameters<typeof useS
         </div> : null}
         <div data-scrollable>Nested scroll area</div>
       </div>
-      {renderOverlay ? <SessionScrollOverlay sessionId={sessionId} owner={geometryOwner} isStreaming={false}
+      {renderOverlay ? <SessionScrollOverlay sessionId={sessionId} owner={geometryOwner} isStreaming={streaming}
         mobileTurnFullyVisible={scroll.mobileTurnFullyVisible}
         onJumpToLatest={scroll.jumpToLatest} onJumpToStartOfMessage={scroll.jumpToStartOfMessage} /> : null}
     </div>;
@@ -301,7 +367,7 @@ function fixture(geometryOwner?: string, pagination: Pick<Parameters<typeof useS
     layout,
     scrollWrites,
     unmount,
-    async render(sessionId = "a", ready = true, submittedMessageId: string | null = null) { await act(async () => root.render(<Harness sessionId={sessionId} ready={ready} submittedMessageId={submittedMessageId} />)); },
+    async render(sessionId = "a", ready = true, submittedMessageId: string | null = null, streaming = false) { await act(async () => root.render(<Harness sessionId={sessionId} ready={ready} submittedMessageId={submittedMessageId} streaming={streaming} />)); },
     get container() {
       const container = host.firstElementChild;
       if (!(container instanceof HTMLDivElement)) throw new Error("Missing scroll viewport");
@@ -324,6 +390,180 @@ function fixture(geometryOwner?: string, pagination: Pick<Parameters<typeof useS
 }
 
 describe("session reading position", () => {
+  test("returning to a split chat does not consume its anchor at the previous chat's full width", async () => {
+    const view = fixture("owner", { windowReady: true });
+    await view.render();
+    view.wheel(550);
+    await view.render("b");
+    const messages = view.layout.messages;
+    view.layout.viewportWidth = 1800;
+    view.layout.height = 420;
+    view.layout.messages = [
+      { id: "first", top: 0, height: 100 },
+      { id: "reading", top: 100, height: 100 },
+      { id: "latest", top: 200, height: 220 },
+    ];
+    await view.render("a");
+    view.layout.viewportWidth = 500;
+    view.layout.height = 1000;
+    view.layout.messages = messages;
+    await view.render("a");
+    view.resize();
+    expect(view.container.scrollTop).toBe(550);
+    expect(state("a", "owner").anchor).toEqual({ messageId: "reading", offset: -250 });
+  });
+
+  test("a genuinely resized chat restores on its first layout unless the reader scrolled first", async () => {
+    const view = fixture("owner");
+    await view.render();
+    view.wheel(350);
+    await view.render("b");
+    view.layout.viewportWidth = 650;
+    await view.render("a");
+    view.resize();
+    expect(view.container.scrollTop).toBe(350);
+    await view.render("b");
+    view.layout.viewportWidth = 800;
+    await view.render("a");
+    view.wheel(480);
+    view.resize();
+    expect(view.container.scrollTop).toBe(480);
+    expect(state("a", "owner").anchor).toEqual({ messageId: "reading", offset: -180 });
+  });
+
+  test("fractional layout changes cannot accumulate scroll rounding across 50 revisits", async () => {
+    const view = fixture(undefined, { windowReady: true });
+    view.layout.roundScroll = true;
+    await view.render();
+    view.wheel(336);
+    let peakDrift = 0;
+    for (let visit = 0; visit < 50; visit++) {
+      await view.render("b");
+      view.layout.messages[1].top -= 0.125;
+      await view.render("a");
+      view.resize();
+      runFrames();
+      const offset = view.layout.messages[1].top - view.container.scrollTop;
+      peakDrift = Math.max(peakDrift, Math.abs(offset + 36));
+    }
+    expect(peakDrift).toBeLessThanOrEqual(0.5);
+    expect(state()).toMatchObject({ mode: "manual", anchor: { messageId: "reading", offset: -36 } });
+  });
+
+  test("a saved page excludes its own virtual spacers and preserves the intended fractional anchor after native scrolling", async () => {
+    const page = { before: "older", limit: 24, lineage: [null, "older"] };
+    const historyPages = { firstPageBefore: "older", lastPageBefore: "older", leadingHeight: 800, trailingHeight: 1200,
+      version: {}, hasOlder: true, hasNewer: true, loading: false, failed: false, load: async () => {} };
+    const view = fixture("owner", { historyPages, windowReady: true, pageForAnchor: () => page });
+    const key = sessionScrollKey("a", "owner");
+    useSessionScrollStore.getState().setManualScroll(key, 1536, null, { messageId: "reading", offset: -36 });
+    view.layout.complete = false;
+    view.layout.virtualized = true;
+    view.layout.height = 4000;
+    view.layout.messages = [{ id: "reading", top: 1500, height: 400 }];
+    view.layout.placeholders = [
+      { id: "history-prefix", before: "reading", top: 0, height: 800 },
+      { id: "placeholder:hidden", before: "reading", top: 800, height: 700 },
+    ];
+    await view.render();
+    view.layout.messages[0].top += 99.875;
+    view.scroll(1636);
+    expect(state("a", "owner")).toMatchObject({ scrollTop: 1636, anchor: { messageId: "reading", offset: -36 },
+      geometry: { before: 800, after: 1200, page } });
+  });
+
+  test.each(["b", "bc"])("a previous visit cannot move the current one after switching through %s", async (away) => {
+    const view = fixture();
+    await view.render();
+    const previous = view.controls;
+    view.wheel(336);
+    for (const id of away) await view.render(id);
+    await view.render("a");
+    expect(view.container.scrollTop).toBe(336);
+    view.scrollWrites.length = 0;
+    const navigation = mock(() => {});
+    view.container.addEventListener(SESSION_SCROLL_NAVIGATION_EVENT, navigation);
+    previous.jumpToLatest("auto");
+    previous.refresh();
+    runFrames();
+    expect(view.scrollWrites).toEqual([]);
+    expect(navigation).not.toHaveBeenCalled();
+    expect(state()).toMatchObject({ mode: "manual", anchor: { messageId: "reading", offset: -36 } });
+    view.controls.jumpToLatest("auto");
+    runFrames();
+    expect(view.container.scrollTop).toBe(800);
+  });
+
+  test("preserves the restored row across late resizes above it without double-counting a native adjustment", async () => {
+    const view = fixture();
+    await view.render();
+    view.wheel(336);
+    await view.render("b");
+    await view.render("a");
+    const grow = (delta: number) => {
+      view.layout.messages[0].height += delta;
+      view.layout.messages[1].top += delta;
+      view.layout.messages[2].top += delta;
+      view.layout.height += delta;
+    };
+    view.scrollWrites.length = 0;
+    grow(240);
+    view.resize();
+    runFrames();
+    expect(view.scrollWrites).toEqual([576]);
+    expect(view.container.scrollTop).toBe(576);
+    grow(120);
+    view.container.scrollTop += 120;
+    view.scrollWrites.length = 0;
+    view.resize();
+    view.container.dispatchEvent(new Event("scroll"));
+    runFrames();
+    expect(view.scrollWrites).toEqual([]);
+    expect(state()).toMatchObject({ mode: "manual", scrollTop: 696, anchor: { messageId: "reading", offset: -36 } });
+    view.wheel(180);
+    grow(160);
+    view.resize();
+    runFrames();
+    expect(view.container.scrollTop).toBe(180);
+  });
+
+  test("a resize cannot apply another pane's newer position for the same session", async () => {
+    const first = fixture();
+    const second = fixture();
+    await first.render();
+    first.wheel(336);
+    await second.render();
+    first.wheel(125);
+    now += 1_000;
+    second.scrollWrites.length = 0;
+    second.resize();
+    expect(second.scrollWrites).toEqual([]);
+    expect(second.container.scrollTop).toBe(336);
+  });
+
+  test("a short preview clamped during wheel momentum cannot turn manual reading into live following", async () => {
+    const view = fixture();
+    await view.render();
+    view.wheel(336);
+    const messages = view.layout.messages;
+    view.layout.complete = false;
+    view.layout.messages = [{ id: "latest", top: 0, height: 100 }];
+    view.layout.height = view.layout.viewportHeight;
+    await view.render();
+    view.scroll(0);
+    expect(state()).toMatchObject({ mode: "manual", anchor: { messageId: "reading", offset: -36 } });
+    now += 1_000;
+    view.layout.complete = true;
+    view.layout.messages = messages;
+    view.layout.height = 1_000;
+    view.scrollWrites.length = 0;
+    await view.render();
+    view.resize();
+    runFrames();
+    expect(view.scrollWrites).toEqual([336]);
+    expect(view.container.scrollTop).toBe(336);
+  });
+
   test("start-of-message supersedes pending top navigation even when its history completes late", async () => {
     let finish = () => {};
     const cancelRestore = mock(() => {});
@@ -685,6 +925,94 @@ describe("session reading position", () => {
     expect(load).toHaveBeenCalledTimes(1);
     flushSessionScrollState();
     expect(readPersistedSessionScrollState()[sessionScrollKey("a", "owner-a")].geometry?.page).toEqual(page);
+  });
+
+  test.each(["older", "newer"])("a passive browser scroll into a reserved %s gap demands history without claiming navigation", async (direction) => {
+    const load = mock(async () => {});
+    const cancelRestore = mock(() => {});
+    const pages = { version: {}, hasOlder: direction === "older", hasNewer: direction === "newer", loading: false, failed: false, load, cancelRestore };
+    const view = fixture("owner-a", { historyPages: pages, windowReady: true });
+    view.layout.complete = false;
+    view.layout.height = 3000;
+    if (direction === "older") for (const message of view.layout.messages) message.top += 2000;
+    view.layout.placeholders = [{ id: direction === "older" ? "history-prefix" : "history-suffix", before: "first",
+      top: direction === "older" ? 0 : 1000, height: 2000 }];
+    useSessionScrollStore.getState().setManualScroll(sessionScrollKey("a", "owner-a"), direction === "older" ? 2325 : 325,
+      null, { messageId: "reading", offset: -25 });
+    await view.render();
+    expect(load).not.toHaveBeenCalled();
+    const navigation = mock(() => {});
+    view.container.addEventListener(SESSION_SCROLL_NAVIGATION_EVENT, navigation);
+    // Chromium can scroll the last clicked viewport for a BODY-targeted End/Home
+    // key. No keydown reaches this container and there is no recent wheel gesture.
+    view.scroll(direction === "older" ? 100 : 2600);
+    expect(load.mock.calls).toEqual([[direction]]);
+    expect(state("a", "owner-a").mode).toBe("manual");
+    expect(navigation).not.toHaveBeenCalled();
+    expect(cancelRestore).not.toHaveBeenCalled();
+    await act(async () => { await Promise.resolve(); runFrames(); view.resize(); runFrames(); });
+    // A loader that resolves without advancing must not start a retry loop.
+    expect(load).toHaveBeenCalledTimes(1);
+  });
+
+  test.each([true, false])("a visible history gap keeps paging after delayed settlement (DOM commits first: %s)", async (commitFirst) => {
+    let finish = () => {};
+    const load = mock(() => new Promise<void>(resolve => { finish = resolve; }));
+    const pages = { version: {}, hasOlder: false, hasNewer: true, loading: false, failed: false, load };
+    const view = fixture("owner-a", { historyPages: pages, windowReady: true });
+    view.layout.complete = false;
+    view.layout.height = 3000;
+    view.layout.placeholders = [{ id: "history-suffix", before: "first", top: 1000, height: 2000 }];
+    useSessionScrollStore.getState().setManualScroll(sessionScrollKey("a", "owner-a"), 325, null, { messageId: "reading", offset: -25 });
+    await view.render();
+    view.scroll(2600);
+    expect(load.mock.calls).toEqual([["newer"]]);
+    pages.loading = true;
+    await view.render();
+    now += 1000;
+    const commitPage = async () => {
+      pages.version = {};
+      view.layout.messages.push({ id: "bridge", top: 1000, height: 1000 });
+      view.layout.placeholders[0] = { id: "history-suffix", before: "first", top: 2000, height: 1000 };
+      await view.render();
+    };
+    if (commitFirst) await commitPage();
+    await act(async () => { finish(); await Promise.resolve(); runFrames(); });
+    expect(load).toHaveBeenCalledTimes(1);
+    if (!commitFirst) await commitPage();
+    pages.loading = false;
+    await view.render();
+    runFrames();
+    expect(load.mock.calls).toEqual([["newer"], ["newer"]]);
+    pages.hasNewer = false;
+    pages.version = {};
+    view.layout.placeholders = [];
+    view.layout.messages.push({ id: "covered", top: 2000, height: 1000 });
+    await view.render();
+    await act(async () => { finish(); await Promise.resolve(); runFrames(); view.resize(); });
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(view.container.scrollTop).toBe(2600);
+  });
+
+  test("passive history-gap recovery waits for readable geometry and does not retry failed pages", async () => {
+    const load = mock(async () => {});
+    const pages = { version: {}, hasOlder: false, hasNewer: true, loading: false, failed: false, load };
+    const view = fixture("owner-a", { historyPages: pages, windowReady: true });
+    view.layout.complete = false;
+    view.layout.height = 3000;
+    view.layout.placeholders = [{ id: "history-suffix", before: "first", top: 1000, height: 2000 }];
+    useSessionScrollStore.getState().setManualScroll(sessionScrollKey("a", "owner-a"), 325, null, { messageId: "reading", offset: -25 });
+    await view.render();
+    view.resize();
+    expect(load).not.toHaveBeenCalled();
+    view.layout.transcriptHidden = true;
+    view.scroll(2600);
+    expect(load).not.toHaveBeenCalled();
+    view.layout.transcriptHidden = false;
+    pages.failed = true;
+    view.resize();
+    view.scroll(2500);
+    expect(load).not.toHaveBeenCalled();
   });
 
   test("a saved middle window demands newer data near its loaded end rather than making its suffix sticky", async () => {
@@ -1158,6 +1486,36 @@ describe("session reading position", () => {
     runFrames();
     expect(view.scrollWrites).toEqual([]);
     expect(view.container.scrollTop).toBe(325);
+  });
+
+  test("a card that shrinks and grows again before its clamp's scroll event arrives keeps following the latest message", async () => {
+    const view = fixture(undefined, {}, true);
+    await view.render();
+    runFrames();
+    expect(view.container.scrollTop).toBe(800);
+    // A computer step swaps its picture: the transcript shrinks, the browser clamps the
+    // view to the new end and the resize observer sees it, but the clamp's scroll event
+    // is only delivered on the next frame.
+    view.layout.height -= 100;
+    view.container.scrollTop = 800;
+    expect(view.container.scrollTop).toBe(700);
+    view.resize();
+    // The new picture (or a permission prompt) grows the transcript before that event.
+    view.layout.height += 140;
+    await act(async () => { view.container.dispatchEvent(new Event("scroll")); });
+    expect(state().mode).toBe("stickyBottom");
+    expect(view.container.textContent).not.toContain("Jump to latest");
+    view.resize();
+    runFrames();
+    expect(view.container.scrollTop).toBe(840);
+    // A reader who moves away from the end still keeps their place.
+    await act(async () => { view.wheel(400); });
+    expect(state()).toMatchObject({ mode: "manual", scrollTop: 400 });
+    view.layout.height += 60;
+    view.resize();
+    runFrames();
+    expect(view.container.scrollTop).toBe(400);
+    expect(view.container.textContent).toContain("Jump to latest");
   });
 
   test("uses legacy pixels or a missing anchor once without persisting clamps or locking manual mode", async () => {

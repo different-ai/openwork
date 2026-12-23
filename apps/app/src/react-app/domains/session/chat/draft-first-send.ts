@@ -1,4 +1,16 @@
-/** A failed handoff retains its created session; concurrent submits share the work. */
+export class FirstSendComputerError extends Error {}
+
+export async function publishDraftFirstSend(publish: () => void, applyComputer?: () => Promise<void>) {
+  if (applyComputer) {
+    try {
+      await applyComputer();
+    } catch (error) {
+      throw new FirstSendComputerError(error instanceof Error ? error.message : String(error), { cause: error });
+    }
+  }
+  publish();
+}
+
 export function createDraftFirstSend<T>() {
   const entries = new Map<string, { created?: T; pending?: Promise<void> }>();
   return {

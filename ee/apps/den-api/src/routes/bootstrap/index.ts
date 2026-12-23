@@ -1,6 +1,8 @@
+import { recordFreeAutoFounder } from "@openwork-ee/den-db"
+import { WorkspaceLimitReachedError, assertWorkspaceCreateAllowed, recordWorkspaceLimitReached, workspaceLimitReachedSchema, type WorkspaceLimitReached } from "../../workspace-create-limit.js"
 import { and, eq, gt, isNotNull, isNull } from "@openwork-ee/den-db/drizzle"
 import { readOrganizationMetadata } from "@openwork/types/den/managed-models-policy"
-import { ensureMemberGatewayKey } from "../../gateway-keys.js"
+import { runPostOrganizationMemberChangeHooks } from "../../organization-member-hooks.js"
 import {
   ConfigObjectAccessGrantTable,
   ConfigObjectTable,
@@ -44,18 +46,17 @@ import {
   verifyPreclaimAssertion,
 } from "../../workspace-preclaim.js"
 import { DEFAULT_ORGANIZATION_LIMITS } from "../../organization-limits.js"
-import { denTypeIdSchema, forbiddenSchema, invalidRequestSchema, jsonResponse, notFoundSchema, unauthorizedSchema } from "../../openapi.js"
+import { denTypeIdSchema, forbiddenSchema, invalidRequestSchema, jsonResponse, notFoundSchema, singleOrgModeSchema, unauthorizedSchema } from "../../openapi.js"
 import { setSessionActiveOrganization } from "../../orgs.js"
 import { clampUtf8Bytes, PROJECTION_TEXT_MAX_BYTES } from "../org/plugin-system/projection-text.js"
 import type { AuthContextVariables } from "../../session.js"
+import { requestClientIpKey } from "../../request-client-ip.js"
 import {
   DEFAULT_OPENWORK_MARKETPLACE_DESCRIPTION,
   DEFAULT_OPENWORK_MARKETPLACE_LOGO_URL,
   DEFAULT_OPENWORK_MARKETPLACE_NAME,
 } from "../org/plugin-system/default-marketplaces.js"
 
-// Long enough to come back the next day or after a weekend; the 15-minute
-// pre-claim tokens and claim codes are separate, shorter clocks.
 const BOOTSTRAP_TTL_MS = 1000 * 60 * 60 * 72
 const BOOTSTRAP_RATE_LIMIT_WINDOW_MS = 1000 * 60 * 60
 const BOOTSTRAP_RATE_LIMIT_MAX = 5
@@ -67,16 +68,7 @@ const bootstrapWorkspaceSchema = z.object({
   skillName: z.string().trim().min(1).max(120).default("First OpenWork Skill"),
   devicePublicKey: z.string().trim().min(16).max(4096).optional(),
   claimRoles: z.array(z.enum(["owner", "admin", "member"])).min(1).max(3).default(["owner"]),
-  // Optional. Not persisted and not a security boundary - the claim token is
-  // the only thing that authorizes a claim. This is purely passed through
-  // into the owner claim link so the claim page can pre-fill (not lock) the
-  // email field for a smoother human handoff.
   ownerEmail: z.string().trim().toLowerCase().email().max(255).optional(),
-  // Optional teammate emails to invite as soon as the workspace is claimed.
-  // Not actionable until a human claims ownership (a provisional workspace
-  // has no authenticated member yet), so these ride along on the owner
-  // claim link and are sent through the existing /v1/invitations endpoint
-  // by the claim page right after a successful claim.
   teammateEmails: z.array(z.string().trim().toLowerCase().email().max(255)).max(10).optional(),
 })
 
@@ -142,7 +134,6 @@ const userCodeParamsSchema = z.object({
 
 const acceptClaimCodeSchema = z.object({
   userCode: z.string().trim().min(4).max(32),
-  // Only "keep as a new organization" exists today.
   mode: z.literal("new_org").default("new_org"),
 })
 
@@ -185,12 +176,6 @@ async function readPreclaimAssertion(headers: Headers, bootstrapId: string) {
   return { ok: true as const, bootstrap: checked.bootstrap, revoked: checked.revoked }
 }
 
-/**
- * Audit attribution for a verified bootstrap credential: the provisional
- * organization it is bound to, actor = the authenticated user (the setup agent
- * with its setup member for pre-claim assertions; the claiming person, not
- * yet a member, for claim codes/links).
- */
 async function attributeBootstrap(c: Context, input: { organizationId: string; userId: string | null; memberId?: string | null }) {
   const attribution = input.userId ? auditSessionUserAttribution(input.userId, input.memberId) : null
   if (!attribution) return null
@@ -202,12 +187,6 @@ function sha256(value: string) {
   return createHash("sha256").update(value).digest("hex")
 }
 
-function requestAddress(headers: Headers) {
-  const forwarded = headers.get("x-forwarded-for")?.split(",")[0]?.trim()
-  return forwarded || headers.get("x-real-ip")?.trim() || "unknown"
-}
-
-/** Teammates saved at setup, handed to the new owner to invite. */
 async function teammateInvitesFor(bootstrapId: string, role: string): Promise<{ teammateEmails?: string[] }> {
   if (role !== "owner") return {}
   const [row] = await db
@@ -246,7 +225,7 @@ function skillMetadata(skillText: string) {
 }
 
 async function checkBootstrapRateLimit(key: string, now: number) {
-  const [row] = await db
+  const [row] = await db.$primary
     .select({ id: RateLimitTable.id, count: RateLimitTable.count, lastRequest: RateLimitTable.lastRequest })
     .from(RateLimitTable)
     .where(eq(RateLimitTable.key, key))
@@ -275,16 +254,23 @@ async function checkBootstrapRateLimit(key: string, now: number) {
 
 async function enforceBootstrapRateLimit(headers: Headers) {
   const now = Date.now()
-  return checkBootstrapRateLimit(`bootstrap:workspace:${requestAddress(headers)}`, now)
+  return checkBootstrapRateLimit(`bootstrap:workspace:${requestClientIpKey(headers)}`, now)
 }
 
 type BootstrapTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
 
-/**
- * Make a signed-in person a member of a provisional workspace (owner for the
- * claim-code flow) and retire the setup member. Shared by claim links and
- * claim codes so both end in the same state.
- */
+async function lockWorkspaceBootstrap(tx: BootstrapTransaction, bootstrapId: typeof WorkspaceBootstrapTable.$inferSelect.id) {
+  const [bootstrap] = await tx.select().from(WorkspaceBootstrapTable)
+    .where(eq(WorkspaceBootstrapTable.id, bootstrapId)).limit(1).for("update")
+  return bootstrap
+}
+
+async function lockBootstrapOrganization(tx: BootstrapTransaction, organizationId: typeof OrganizationTable.$inferSelect.id) {
+  const [organization] = await tx.select().from(OrganizationTable)
+    .where(eq(OrganizationTable.id, organizationId)).limit(1).for("update")
+  return organization
+}
+
 async function transferProvisionalWorkspace(tx: BootstrapTransaction, claim: {
   organizationId: typeof OrganizationTable.$inferSelect.id
   organization: typeof OrganizationTable.$inferSelect
@@ -293,9 +279,17 @@ async function transferProvisionalWorkspace(tx: BootstrapTransaction, claim: {
   role: string
   userId: ReturnType<typeof normalizeDenTypeId<"user">>
   now: Date
-}): Promise<{ status: "membership_removed" } | { status: "ok"; memberId: ReturnType<typeof createDenTypeId<"member">> }> {
+}): Promise<{ status: "membership_removed" } | { status: "workspace_limit_reached"; body: WorkspaceLimitReached } | { status: "ok"; memberId: ReturnType<typeof createDenTypeId<"member">> }> {
   const { now } = claim
   const normalizedUserId = claim.userId
+  if (claim.role === "owner") {
+    try {
+      await assertWorkspaceCreateAllowed(tx, normalizedUserId)
+    } catch (error) {
+      if (error instanceof WorkspaceLimitReachedError) return { status: "workspace_limit_reached", body: error.body }
+      throw error
+    }
+  }
   const [existingMember] = await tx
     .select({ id: MemberTable.id })
     .from(MemberTable)
@@ -328,6 +322,7 @@ async function transferProvisionalWorkspace(tx: BootstrapTransaction, claim: {
     })
   }
 
+  if (claim.role === "owner") await recordFreeAutoFounder(tx, claim.organizationId, normalizedUserId)
   await tx.update(MemberTable).set({ removedAt: now }).where(eq(MemberTable.id, claim.setupMemberId))
   await tx.update(WorkspaceBootstrapTable).set({ status: "claimed", claimedAt: now }).where(eq(WorkspaceBootstrapTable.id, claim.bootstrapId))
   const metadata = readOrganizationMetadata(claim.organization.metadata)
@@ -338,9 +333,6 @@ async function transferProvisionalWorkspace(tx: BootstrapTransaction, claim: {
         ...readOrganizationMetadata(metadata.bootstrap),
         provisional: false,
         claimedAt: now.toISOString(),
-        // Preserve existing claim attribution: this is the authenticated
-        // account's internal ID stored at runtime, not a customer identity
-        // embedded in public source or fixtures.
         claimedByUserId: normalizedUserId,
       },
     },
@@ -352,6 +344,7 @@ export function registerBootstrapRoutes<T extends { Variables: AuthContextVariab
   app.post(
     "/v1/bootstrap/workspace",
     describeRoute({
+      "x-mcp": false,
       tags: ["Bootstrap"],
       security: [],
       summary: "Create a provisional workspace for agent-first setup",
@@ -359,11 +352,16 @@ export function registerBootstrapRoutes<T extends { Variables: AuthContextVariab
       responses: {
         200: jsonResponse("Workspace bootstrap completed.", bootstrapWorkspaceResponseSchema),
         400: jsonResponse("The bootstrap request body was invalid.", invalidRequestSchema),
+        409: jsonResponse("Workspace bootstrap is disabled in single-org mode.", singleOrgModeSchema),
       },
     }),
     publicRoute,
     jsonValidator(bootstrapWorkspaceSchema),
     async (c) => {
+      if (env.orgMode === "single_org") {
+        return c.json({ error: "single_org_mode", message: "Workspace bootstrap is disabled in single-org mode." }, 409)
+      }
+
       const retryAfter = await enforceBootstrapRateLimit(c.req.raw.headers)
       if (retryAfter !== null) {
         c.header("Retry-After", String(retryAfter))
@@ -371,8 +369,6 @@ export function registerBootstrapRoutes<T extends { Variables: AuthContextVariab
       }
 
       const input = c.req.valid("json")
-      // Expiry cleanup rides on new bootstraps: retire a few unclaimed,
-      // expired workspaces' setup agents. Never blocks or fails this request.
       void retireExpiredPreclaimWorkspaces().catch(() => undefined)
       const expiresAt = new Date(Date.now() + BOOTSTRAP_TTL_MS)
       const skillText = starterSkillText(input.skillName)
@@ -397,8 +393,6 @@ export function registerBootstrapRoutes<T extends { Variables: AuthContextVariab
           },
         })
 
-        // The setup member is a sign-in-less agent user so the pre-claim
-        // assertion can authenticate as a real principal on the MCP gateway.
         const agentUser = agentUserValues(bootstrapId)
         const assertionJti = randomBytes(18).toString("base64url")
         await tx.insert(AuthUserTable).values(agentUser)
@@ -614,6 +608,7 @@ export function registerBootstrapRoutes<T extends { Variables: AuthContextVariab
   app.post(
     "/v1/bootstrap/claims/accept",
     describeRoute({
+      "x-mcp": false,
       tags: ["Bootstrap"],
       security: [{ bearerAuth: [] }],
       summary: "Claim a provisional workspace",
@@ -622,7 +617,7 @@ export function registerBootstrapRoutes<T extends { Variables: AuthContextVariab
         200: jsonResponse("Workspace claim accepted.", acceptClaimResponseSchema),
         400: jsonResponse("The claim request body was invalid.", invalidRequestSchema),
         401: jsonResponse("The caller must be signed in to claim a workspace.", unauthorizedSchema),
-        403: jsonResponse("The caller cannot accept this claim.", forbiddenSchema),
+        403: jsonResponse("The caller cannot accept this claim, or they reached their workspace limit.", forbiddenSchema.or(workspaceLimitReachedSchema)),
         404: jsonResponse("The claim token was missing, expired, or already used.", notFoundSchema),
       },
     }),
@@ -636,59 +631,40 @@ export function registerBootstrapRoutes<T extends { Variables: AuthContextVariab
       }
 
       const input = c.req.valid("json")
-      const now = new Date()
       const tokenHash = sha256(input.token)
       const normalizedUserId = normalizeDenTypeId("user", user.id)
 
-      // Resolve the claim's organization (no lock) to record the intent before
-      // the locking transfer transaction below.
-      const [pendingClaim] = await db
-        .select({ organizationId: WorkspaceClaimTable.organizationId })
+      const [pendingClaim] = await db.$primary
+        .select({ id: WorkspaceClaimTable.id, bootstrapId: WorkspaceClaimTable.bootstrapId, organizationId: WorkspaceClaimTable.organizationId })
         .from(WorkspaceClaimTable)
-        .where(and(eq(WorkspaceClaimTable.tokenHash, tokenHash), eq(WorkspaceClaimTable.status, "pending"), gt(WorkspaceClaimTable.expiresAt, now)))
+        .where(and(eq(WorkspaceClaimTable.tokenHash, tokenHash), eq(WorkspaceClaimTable.status, "pending"), gt(WorkspaceClaimTable.expiresAt, new Date())))
         .limit(1)
       if (pendingClaim) {
         const auditBlocked = await attributeBootstrap(c, { organizationId: pendingClaim.organizationId, userId: normalizedUserId })
         if (auditBlocked) return auditBlocked
       }
 
-      const result = await db.transaction(async (tx) => {
-        const [claim] = await tx
-          .select({
-            id: WorkspaceClaimTable.id,
-            organizationId: WorkspaceClaimTable.organizationId,
-            bootstrapId: WorkspaceClaimTable.bootstrapId,
-            role: WorkspaceClaimTable.role,
-            setupMemberId: WorkspaceBootstrapTable.setupMemberId,
-            organization: OrganizationTable,
-          })
-          .from(WorkspaceClaimTable)
-          .innerJoin(WorkspaceBootstrapTable, eq(WorkspaceClaimTable.bootstrapId, WorkspaceBootstrapTable.id))
-          .innerJoin(OrganizationTable, eq(WorkspaceClaimTable.organizationId, OrganizationTable.id))
-          .where(
-            and(
-              eq(WorkspaceClaimTable.tokenHash, tokenHash),
-              eq(WorkspaceClaimTable.status, "pending"),
-              gt(WorkspaceClaimTable.expiresAt, now),
-            ),
-          )
-          .limit(1)
-          .for("update")
-
-        if (!claim) {
-          return null
-        }
+      const result = pendingClaim ? await db.transaction(async (tx) => {
+        const bootstrap = await lockWorkspaceBootstrap(tx, pendingClaim.bootstrapId)
+        if (!bootstrap || bootstrap.status !== "provisional" || bootstrap.organizationId !== pendingClaim.organizationId) return null
+        const [claim] = await tx.select().from(WorkspaceClaimTable)
+          .where(eq(WorkspaceClaimTable.id, pendingClaim.id)).limit(1).for("update")
+        if (!claim || claim.tokenHash !== tokenHash || claim.bootstrapId !== bootstrap.id
+          || claim.organizationId !== bootstrap.organizationId || claim.status !== "pending") return null
+        const organization = await lockBootstrapOrganization(tx, bootstrap.organizationId)
+        const now = new Date()
+        if (!organization || claim.expiresAt <= now || bootstrap.expiresAt <= now) return null
 
         const transferred = await transferProvisionalWorkspace(tx, {
-          organizationId: claim.organizationId,
-          organization: claim.organization,
-          bootstrapId: claim.bootstrapId,
-          setupMemberId: claim.setupMemberId,
+          organizationId: organization.id,
+          organization,
+          bootstrapId: bootstrap.id,
+          setupMemberId: bootstrap.setupMemberId,
           role: claim.role,
           userId: normalizedUserId,
           now,
         })
-        if (transferred.status === "membership_removed") {
+        if (transferred.status !== "ok") {
           return transferred
         }
         const memberId = transferred.memberId
@@ -699,13 +675,13 @@ export function registerBootstrapRoutes<T extends { Variables: AuthContextVariab
           bootstrapId: claim.bootstrapId,
           memberId,
           organization: {
-            id: claim.organization.id,
-            name: claim.organization.name,
-            slug: claim.organization.slug,
+            id: organization.id,
+            name: organization.name,
+            slug: organization.slug,
             role: claim.role,
           },
         }
-      })
+      }) : null
 
       if (!result) {
         return c.json({ error: "claim_not_found", message: "This workspace claim link is missing, expired, or already used." }, 404)
@@ -716,12 +692,15 @@ export function registerBootstrapRoutes<T extends { Variables: AuthContextVariab
           message: "Your access to this workspace was removed. Ask a workspace admin for a new invite.",
         }, 403)
       }
+      if (result.status === "workspace_limit_reached") {
+        await recordWorkspaceLimitReached({ requestId: c.get("requestId"), method: "POST", route: "/v1/bootstrap/claims/accept", userId: normalizedUserId })
+        return c.json(result.body, 403)
+      }
 
       if (session?.id) {
         await setSessionActiveOrganization(normalizeDenTypeId("session", session.id), result.organization.id)
       }
-      await ensureMemberGatewayKey({ organizationId: result.organization.id, memberId: result.memberId })
-      // A claim link also ends the agent's pre-claim credentials.
+      await runPostOrganizationMemberChangeHooks({ organizationId: result.organization.id, memberId: result.memberId, change: "added" })
       await revokePreclaimCredentials(result.bootstrapId)
       await retirePreclaimAgent(result.bootstrapId)
       await db.update(WorkspaceClaimCodeTable).set({ state: "cancelled" }).where(and(eq(WorkspaceClaimCodeTable.bootstrapId, result.bootstrapId), eq(WorkspaceClaimCodeTable.state, "pending")))
@@ -732,6 +711,7 @@ export function registerBootstrapRoutes<T extends { Variables: AuthContextVariab
   app.post(
     "/v1/bootstrap/workspace/:bootstrapId/claim",
     describeRoute({
+      "x-mcp": false,
       tags: ["Bootstrap"],
       security: [{ bearerAuth: [] }],
       summary: "Create a claim code for a provisional workspace",
@@ -759,6 +739,7 @@ export function registerBootstrapRoutes<T extends { Variables: AuthContextVariab
   app.get(
     "/v1/bootstrap/workspace/:bootstrapId/claim",
     describeRoute({
+      "x-mcp": false,
       tags: ["Bootstrap"],
       security: [{ bearerAuth: [] }],
       summary: "Read the claim state of a provisional workspace",
@@ -819,7 +800,7 @@ export function registerBootstrapRoutes<T extends { Variables: AuthContextVariab
         200: jsonResponse("The workspace was claimed.", acceptClaimResponseSchema),
         400: jsonResponse("The request body was invalid.", invalidRequestSchema),
         401: jsonResponse("The caller must be signed in.", unauthorizedSchema),
-        403: jsonResponse("The caller's access to this workspace was removed.", forbiddenSchema),
+        403: jsonResponse("The caller's access to this workspace was removed, or they reached their workspace limit.", forbiddenSchema.or(workspaceLimitReachedSchema)),
         404: jsonResponse("The code is unknown, used, or expired.", notFoundSchema),
       },
     }),
@@ -832,9 +813,8 @@ export function registerBootstrapRoutes<T extends { Variables: AuthContextVariab
         return c.json({ error: "unauthorized" }, 401)
       }
       const input = c.req.valid("json")
-      const now = new Date()
       const normalizedUserId = normalizeDenTypeId("user", user.id)
-      const lookup = await lookupClaimCode(input.userCode, now)
+      const lookup = await lookupClaimCode(input.userCode)
       if (!lookup.ok) {
         return c.json({ error: "invalid_user_code", message: "This code is invalid or has expired. Ask your agent for a new one." }, 404)
       }
@@ -842,38 +822,36 @@ export function registerBootstrapRoutes<T extends { Variables: AuthContextVariab
       if (auditBlocked) return auditBlocked
 
       const result = await db.transaction(async (tx) => {
-        const [code] = await tx
-          .select({ id: WorkspaceClaimCodeTable.id, state: WorkspaceClaimCodeTable.state })
-          .from(WorkspaceClaimCodeTable)
-          .where(eq(WorkspaceClaimCodeTable.id, normalizeDenTypeId("workspaceClaimCode", lookup.codeId)))
-          .limit(1)
-          .for("update")
-        const [organization] = await tx
-          .select()
-          .from(OrganizationTable)
-          .where(eq(OrganizationTable.id, normalizeDenTypeId("organization", lookup.organizationId)))
-          .limit(1)
-        if (!code || code.state !== "pending" || !organization) return null
+        const bootstrap = await lockWorkspaceBootstrap(tx, normalizeDenTypeId("workspaceBootstrap", lookup.bootstrapId))
+        if (!bootstrap || bootstrap.status !== "provisional" || bootstrap.organizationId !== lookup.organizationId) return null
+        const [code] = await tx.select().from(WorkspaceClaimCodeTable)
+          .where(eq(WorkspaceClaimCodeTable.id, normalizeDenTypeId("workspaceClaimCode", lookup.codeId))).limit(1).for("update")
+        if (!code || code.bootstrapId !== bootstrap.id || code.organizationId !== bootstrap.organizationId || code.state !== "pending") return null
+        const organization = await lockBootstrapOrganization(tx, bootstrap.organizationId)
+        const now = new Date()
+        if (!organization || code.expiresAt <= now || bootstrap.expiresAt <= now) return null
+
         const transferred = await transferProvisionalWorkspace(tx, {
           organizationId: organization.id,
           organization,
-          bootstrapId: normalizeDenTypeId("workspaceBootstrap", lookup.bootstrapId),
-          setupMemberId: normalizeDenTypeId("member", lookup.setupMemberId),
+          bootstrapId: bootstrap.id,
+          setupMemberId: bootstrap.setupMemberId,
           role: "owner",
           userId: normalizedUserId,
           now,
         })
-        if (transferred.status === "membership_removed") return transferred
+        if (transferred.status !== "ok") return transferred
         await tx.update(WorkspaceClaimCodeTable)
           .set({ state: "accepted", claimedByUserId: normalizedUserId, acceptedAt: now })
           .where(eq(WorkspaceClaimCodeTable.id, code.id))
-        // Unused claim links stop working once the workspace has an owner.
         await tx.update(WorkspaceClaimTable)
           .set({ status: "cancelled" })
-          .where(and(eq(WorkspaceClaimTable.bootstrapId, normalizeDenTypeId("workspaceBootstrap", lookup.bootstrapId)), eq(WorkspaceClaimTable.status, "pending")))
+          .where(and(eq(WorkspaceClaimTable.bootstrapId, bootstrap.id), eq(WorkspaceClaimTable.status, "pending")))
         return {
           status: "claimed" as const,
           codeId: code.id,
+          bootstrapId: bootstrap.id,
+          acceptedAt: now,
           memberId: transferred.memberId,
           organization: { id: organization.id, name: organization.name, slug: organization.slug, role: "owner" },
         }
@@ -885,18 +863,21 @@ export function registerBootstrapRoutes<T extends { Variables: AuthContextVariab
       if (result.status === "membership_removed") {
         return c.json({ error: "membership_removed", message: "Your access to this workspace was removed. Ask a workspace admin for a new invite." }, 403)
       }
+      if (result.status === "workspace_limit_reached") {
+        await recordWorkspaceLimitReached({ requestId: c.get("requestId"), method: "POST", route: "/v1/bootstrap/claim-codes/accept", userId: normalizedUserId })
+        return c.json(result.body, 403)
+      }
 
-      // Reconcile: revoke the assertion and every pre-claim token, then mark it.
-      await revokePreclaimCredentials(lookup.bootstrapId, now)
-      await retirePreclaimAgent(lookup.bootstrapId, now)
+      await revokePreclaimCredentials(result.bootstrapId, result.acceptedAt)
+      await retirePreclaimAgent(result.bootstrapId, result.acceptedAt)
       await db.update(WorkspaceClaimCodeTable)
         .set({ state: "reconciled", reconciledAt: new Date() })
         .where(eq(WorkspaceClaimCodeTable.id, result.codeId))
       if (session?.id) {
         await setSessionActiveOrganization(normalizeDenTypeId("session", session.id), result.organization.id)
       }
-      await ensureMemberGatewayKey({ organizationId: result.organization.id, memberId: result.memberId })
-      return c.json({ ok: true, organization: result.organization, ...(await teammateInvitesFor(lookup.bootstrapId, result.organization.role)) })
+      await runPostOrganizationMemberChangeHooks({ organizationId: result.organization.id, memberId: result.memberId, change: "added" })
+      return c.json({ ok: true, organization: result.organization, ...(await teammateInvitesFor(result.bootstrapId, result.organization.role)) })
     },
   )
 }

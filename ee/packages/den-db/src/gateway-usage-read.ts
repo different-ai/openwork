@@ -15,7 +15,7 @@ import {
 import type { createDenDb } from "./client"
 import { GatewayUsageError } from "./gateway-usage-errors"
 import { GatewayProviderTable } from "./schema/inference-providers"
-import { MemberTable } from "./schema/org"
+import { InvitationTable, MemberTable } from "./schema/org"
 import { TeamMemberTable, TeamTable } from "./schema/teams"
 import {
   GatewayUsagePolicyTable as P,
@@ -77,6 +77,60 @@ export async function activeUsageMember(
   return member
 }
 
+export function isActiveOrInvitedUsageMember(row: {
+  memberId: string | null
+  userId: string | null
+  removedAt: Date | null
+  invitationStatus: string | null
+}): boolean {
+  return (
+    row.memberId !== null &&
+    row.removedAt === null &&
+    (row.userId !== null || row.invitationStatus === "pending")
+  )
+}
+
+/**
+ * A member a limit can be assigned to directly: anyone still in the organization, joined or
+ * invited. An invited person's member row keeps its id when they accept, so what is assigned
+ * to it is enforced from their first request. A canceled invitation or deleted user account
+ * is excluded.
+ */
+export async function assignableUsageMember(tx: UsageReader, scope: GatewayUsageScope) {
+  const [row] = await tx
+    .select({
+      member: MemberTable,
+      invitationStatus: InvitationTable.status,
+    })
+    .from(MemberTable)
+    .leftJoin(
+      InvitationTable,
+      and(
+        eq(InvitationTable.id, MemberTable.inviteId),
+        eq(InvitationTable.organizationId, scope.organizationId),
+      ),
+    )
+    .where(
+      and(
+        eq(MemberTable.id, scope.memberId),
+        eq(MemberTable.organizationId, scope.organizationId),
+        isNull(MemberTable.removedAt),
+      ),
+    )
+    .for("share")
+  if (
+    !row ||
+    !isActiveOrInvitedUsageMember({
+      memberId: row.member.id,
+      userId: row.member.userId,
+      removedAt: row.member.removedAt,
+      invitationStatus: row.invitationStatus,
+    })
+  )
+    return usageFail("member_not_found", 404, "Organization member not found.")
+  return row.member
+}
+
 export async function usagePolicies(
   tx: UsageReader,
   organizationId: GatewayUsageScope["organizationId"],
@@ -89,14 +143,55 @@ export async function usagePolicies(
   if (!rows.length) return []
   const ids = rows.map((row) => row.id)
   const limits = await tx.select().from(L).where(inArray(L.policyId, ids))
-  const assignments = await tx
-    .select()
+  const rawAssignments = await tx
+    .select({
+      id: A.id,
+      policyId: A.policyId,
+      memberId: A.memberId,
+      teamId: A.teamId,
+      organization: A.organization,
+      joinedMemberId: MemberTable.id,
+      memberUserId: MemberTable.userId,
+      memberRemovedAt: MemberTable.removedAt,
+      invitationStatus: InvitationTable.status,
+    })
     .from(A)
+    .leftJoin(
+      MemberTable,
+      and(eq(MemberTable.id, A.memberId), eq(MemberTable.organizationId, organizationId)),
+    )
+    .leftJoin(
+      InvitationTable,
+      and(
+        eq(InvitationTable.id, MemberTable.inviteId),
+        eq(InvitationTable.organizationId, organizationId),
+      ),
+    )
     .where(and(eq(A.organizationId, organizationId), inArray(A.policyId, ids)))
+  const assignments = rawAssignments.filter(
+    (entry) =>
+      entry.memberId === null ||
+      isActiveOrInvitedUsageMember({
+        memberId: entry.joinedMemberId,
+        userId: entry.memberUserId,
+        removedAt: entry.memberRemovedAt,
+        invitationStatus: entry.invitationStatus,
+      }),
+  )
+  const existingProviders = await usageProviderNames(
+    tx,
+    organizationId,
+    rows.flatMap((row) => (row.inferenceProviderId ? [row.inferenceProviderId] : [])),
+  )
   return rows.map(
     ({ inferenceProviderId, ...row }): GatewayUsageLimitPolicy => ({
       ...row,
       providerId: inferenceProviderId ?? null,
+      providerStatus: inferenceProviderId
+        ? existingProviders.has(inferenceProviderId)
+          ? "available"
+          : "removed"
+        : null,
       archivedAt: row.archivedAt?.toISOString() ?? null,
       limits: limits
         .filter((entry) => entry.policyId === row.id)
@@ -121,6 +216,55 @@ export async function effectiveUsagePolicies(
   providerScope: string = GATEWAY_DEFAULT_USAGE_SCOPE,
 ) {
   return (await effectiveUsagePolicyScopes(tx, scope, lock)).get(providerScope) ?? []
+}
+
+type UsagePolicyRow = {
+  assignment: typeof A.$inferSelect
+  policy: typeof P.$inferSelect
+  limit: typeof L.$inferSelect
+}
+
+const USAGE_MEMBER_BATCH_SIZE = 500
+
+function resolveUsagePolicyScopesFromRows(
+  memberId: GatewayUsageScope["memberId"],
+  names: Map<string, string>,
+  rows: readonly UsagePolicyRow[],
+) {
+  const candidates = new Map<string, GatewayUsageLimitPolicy>()
+  for (const { assignment, policy, limit } of rows) {
+    let entry = candidates.get(policy.id)
+    if (!entry) {
+      const { inferenceProviderId, ...fields } = policy
+      entry = {
+        ...fields,
+        providerId: inferenceProviderId ?? null,
+        archivedAt: null,
+        limits: [],
+        assignments: [],
+      }
+      candidates.set(policy.id, entry)
+    }
+    if (!entry.limits.some((item) => item.timeframe === limit.timeframe))
+      entry.limits.push({
+        timeframe: limit.timeframe,
+        costLimitMicroUsd: gatewaySafeMoney(limit.costLimitMicroUsd),
+      })
+    if (!entry.assignments.some((item) => item.id === assignment.id))
+      entry.assignments.push({
+        id: assignment.id,
+        memberId: assignment.memberId,
+        teamId: assignment.teamId,
+        organization: assignment.organization === true,
+      })
+  }
+  const byScope = new Map<string, UsageWinner[]>()
+  for (const [key, winners] of gatewayWinningPoliciesByScope([...candidates.values()]))
+    byScope.set(
+      key,
+      winners.map((winner) => withProvenance(winner, memberId, names)),
+    )
+  return byScope
 }
 
 /**
@@ -169,40 +313,96 @@ export async function effectiveUsagePolicyScopes(
       ),
     )
   const rows = await (lock ? query.for("share") : query)
-  const candidates = new Map<string, GatewayUsageLimitPolicy>()
-  for (const { assignment, policy, limit } of rows) {
-    let entry = candidates.get(policy.id)
-    if (!entry) {
-      const { inferenceProviderId, ...fields } = policy
-      entry = {
-        ...fields,
-        providerId: inferenceProviderId ?? null,
-        archivedAt: null,
-        limits: [],
-        assignments: [],
+  return resolveUsagePolicyScopesFromRows(scope.memberId, names, rows)
+}
+
+/**
+ * Batched version of `effectiveUsagePolicyScopes` for entitlement mutations
+ * affecting multiple members inside a transaction. Resolves every member's
+ * teams and matching active policies in two queries per batch rather than two
+ * queries per member.
+ */
+export async function effectiveUsagePolicyScopesForMembers(
+  tx: UsageReader,
+  organizationId: GatewayUsageScope["organizationId"],
+  memberIds: readonly GatewayUsageScope["memberId"][],
+  lock = false,
+): Promise<Map<GatewayUsageScope["memberId"], Map<string, UsageWinner[]>>> {
+  const result = new Map<GatewayUsageScope["memberId"], Map<string, UsageWinner[]>>()
+  const uniqueMembers = [...new Set(memberIds)]
+  if (!uniqueMembers.length) return result
+
+  for (let offset = 0; offset < uniqueMembers.length; offset += USAGE_MEMBER_BATCH_SIZE) {
+    const batch = uniqueMembers.slice(offset, offset + USAGE_MEMBER_BATCH_SIZE)
+    const teamsQuery = tx
+      .select({
+        memberId: TeamMemberTable.orgMembershipId,
+        id: TeamTable.id,
+        name: TeamTable.name,
+      })
+      .from(TeamMemberTable)
+      .innerJoin(
+        TeamTable,
+        and(
+          eq(TeamTable.id, TeamMemberTable.teamId),
+          eq(TeamTable.organizationId, organizationId),
+        ),
+      )
+      .where(inArray(TeamMemberTable.orgMembershipId, batch))
+    const teamRows = await (lock ? teamsQuery.for("share") : teamsQuery)
+
+    const teamsByMember = new Map<GatewayUsageScope["memberId"], Map<string, string>>()
+    const teamIdSet = new Set<typeof TeamTable.$inferSelect.id>()
+    for (const row of teamRows) {
+      if (!row.memberId) continue
+      let names = teamsByMember.get(row.memberId)
+      if (!names) {
+        names = new Map<string, string>()
+        teamsByMember.set(row.memberId, names)
       }
-      candidates.set(policy.id, entry)
+      names.set(row.id, row.name)
+      teamIdSet.add(row.id)
     }
-    if (!entry.limits.some((item) => item.timeframe === limit.timeframe))
-      entry.limits.push({
-        timeframe: limit.timeframe,
-        costLimitMicroUsd: gatewaySafeMoney(limit.costLimitMicroUsd),
-      })
-    if (!entry.assignments.some((item) => item.id === assignment.id))
-      entry.assignments.push({
-        id: assignment.id,
-        memberId: assignment.memberId,
-        teamId: assignment.teamId,
-        organization: assignment.organization === true,
-      })
+
+    const teamIds = [...teamIdSet]
+    const teamPredicates = []
+    for (let i = 0; i < teamIds.length; i += USAGE_MEMBER_BATCH_SIZE) {
+      teamPredicates.push(inArray(A.teamId, teamIds.slice(i, i + USAGE_MEMBER_BATCH_SIZE)))
+    }
+
+    const query = tx
+      .select({ assignment: A, policy: P, limit: L })
+      .from(A)
+      .innerJoin(
+        P,
+        and(eq(P.id, A.policyId), eq(P.organizationId, organizationId), isNull(P.archivedAt)),
+      )
+      .innerJoin(L, eq(L.policyId, P.id))
+      .where(
+        and(
+          eq(A.organizationId, organizationId),
+          or(eq(A.organization, true), inArray(A.memberId, batch), ...teamPredicates),
+        ),
+      )
+    const rows = await (lock ? query.for("share") : query)
+
+    for (const memberId of batch) {
+      if (!rows.length) {
+        result.set(memberId, new Map())
+        continue
+      }
+      const names = teamsByMember.get(memberId) ?? new Map<string, string>()
+      const memberRows = rows.filter(
+        ({ assignment }) =>
+          assignment.organization === true ||
+          assignment.memberId === memberId ||
+          (assignment.teamId !== null && names.has(assignment.teamId)),
+      )
+      result.set(memberId, resolveUsagePolicyScopesFromRows(memberId, names, memberRows))
+    }
   }
-  const byScope = new Map<string, UsageWinner[]>()
-  for (const [key, winners] of gatewayWinningPoliciesByScope([...candidates.values()]))
-    byScope.set(
-      key,
-      winners.map((winner) => withProvenance(winner, scope.memberId, names)),
-    )
-  return byScope
+
+  return result
 }
 
 export type UsageWinner = ReturnType<typeof withProvenance>
@@ -270,7 +470,6 @@ export function projectedBucket(
 ): UsageBucket {
   const period = gatewayUsagePeriod(timeframe, now)
   return {
-    // Default bucket ids keep their pre-provider shape.
     id: createHash("sha256")
       .update(
         `${scope.organizationId}/${scope.memberId}/${timeframe}/${period.start.toISOString()}${providerScope ? `/${providerScope}` : ""}`,
@@ -378,7 +577,6 @@ export function usageSnapshot(
         ...bucket
       }) => ({
         ...bucket,
-        // Default snapshots stay identical to the pre-provider shape for older readers.
         ...(providerScope ? { providerScope } : {}),
         startAt: bucket.startAt.toISOString(),
         resetAt: bucket.resetAt.toISOString(),
@@ -527,18 +725,16 @@ export async function usageProviderNames(
 
 /**
  * The member's default status plus one entry per provider limit that governs
- * them. Provider entries are only built when per-provider limits are on.
+ * them. Provider limits are available on every deployment.
  */
 export async function readUsageStatusWithProviders(
   tx: UsageReader,
   scope: GatewayUsageScope,
   now: Date,
-  options: { lock?: boolean; providerLimits: boolean },
+  options: { lock?: boolean } = {},
 ): Promise<GatewayUsageStatus> {
   const lock = options.lock ?? false
-  const scopes = options.providerLimits
-    ? await effectiveUsagePolicyScopes(tx, scope, lock)
-    : new Map<string, UsageWinner[]>()
+  const scopes = await effectiveUsagePolicyScopes(tx, scope, lock)
   const { usage } = await readUsageStatus(
     tx,
     scope,
@@ -546,9 +742,8 @@ export async function readUsageStatusWithProviders(
     lock,
     false,
     GATEWAY_DEFAULT_USAGE_SCOPE,
-    options.providerLimits ? (scopes.get(GATEWAY_DEFAULT_USAGE_SCOPE) ?? []) : undefined,
+    scopes.get(GATEWAY_DEFAULT_USAGE_SCOPE) ?? [],
   )
-  if (!options.providerLimits) return usage
   const providerIds = [...scopes.keys()].filter((key) => key !== GATEWAY_DEFAULT_USAGE_SCOPE).sort()
   const names = await usageProviderNames(tx, scope.organizationId, providerIds)
   const providers: GatewayProviderUsage[] = []

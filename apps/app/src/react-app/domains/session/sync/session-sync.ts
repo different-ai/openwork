@@ -6,13 +6,19 @@ import { getReactQueryClient } from "../../../infra/query-client";
 import { readGatewayUsageScope } from "@/app/lib/gateway-usage-scope";
 import { refreshGatewayUsageAfterCompletion } from "../../cloud/gateway-usage-refresh";
 import { gatewayUsageQueryPrefix } from "../../cloud/gateway-usage-state";
-import { mergeReplyMetadata, replyModelFromInfo } from "./reply-model";
+import { mergeReplyMetadata, replyModelFromInfo, replyStoppedFromInfo } from "./reply-model";
+import { providerCredentialScope, useProviderCredentialHealth } from "../../connections/provider-auth/credential-health";
+import { isProviderCredentialRejection } from "./session-error";
 import { closeSessionBrowserTabs } from "@/app/lib/desktop";
-import { captureAnalyticsEvent, takeTaskRunStart } from "@/app/lib/analytics";
+import { observeFeatureTool, captureOnboardingEvent } from "@/app/lib/analytics";
 import { trackTaskCompleted, trackTaskFailed } from "@/app/lib/den-telemetry";
+import { noteActivationRunCompleted } from "../../cloud/activation/use-activation";
 import { observeModelsTaskEvent } from "@/app/lib/models-task-analytics";
 import { createClient, unwrap } from "@/app/lib/opencode";
-import { createClientV2, isOpencodeV2BaseUrl } from "@/app/lib/opencode-v2-adapter";
+import { AUTO_ROUTES_EVENT, createClientV2, isCloudEngineBaseUrl, isOpencodeV2BaseUrl } from "@/app/lib/opencode-v2-adapter";
+import { observeCloudDelegationOutcome, readCloudChildren } from "./cloud-delegation-sync";
+import { useAutoRouteStore } from "./auto-route-store";
+import { autoRouterReplyRoutes } from "@openwork/types/den/auto-router";
 import { perfNow, recordPerfLog } from "@/app/lib/perf-log";
 import { isGeneratedSessionTitle } from "@/app/lib/session-title";
 import { normalizeEvent } from "@/app/utils";
@@ -26,16 +32,20 @@ import {
 import {
   describeOpencodeSessionError,
   presentOpencodeSessionError,
+  taskRunErrorAnalytics,
 } from "./session-error";
+import { observeTaskTurnSnapshot, observeTaskTurnTool, sessionTurnMessageId, taskTurns, taskTurnScope } from "./task-turn-analytics";
 import {
   parseDynamicToolUIPart,
   parseStructuredOutputUIPart,
+  withToolAttachmentOwner,
+  reasoningTime,
   STRUCTURED_OUTPUT_TOOL,
 } from "./parse-tool-parts";
 import type { OpenworkSessionHistory, OpenworkSessionSnapshot } from "@/app/lib/openwork-server";
 import type { LatestSessionHistory } from "../surface/session-render-state";
 import { applyRevertCursor, reconcileTranscriptMessages } from "./transcript-reconcile";
-import { upsertMessageByChronology } from "./message-merge";
+import { messageCreated, upsertMessageByChronology } from "./message-merge";
 import { isOrphanedInteraction, isTerminalToolPart, terminalToolCallIds, terminalTranscriptToolCallIds } from "./orphaned-interactions";
 import {
   useSessionActivityStore,
@@ -60,15 +70,19 @@ import {
   type PendingDelta,
 } from "./session-transcript-deltas";
 import { startSyncStreamLifecycle, type SyncStreamPhase } from "./sync-stream-lifecycle";
+import { refreshDurableInbox } from "./durable-inbox";
 import {
   BACKGROUND_SHELL_FINISHED_EVENT,
   BACKGROUND_SHELL_STARTED_EVENT,
   SHELL_CREATED_EVENT,
   SHELL_DELETED_EVENT,
   SHELL_EXITED_EVENT,
+  SESSION_JOB_UPDATED,
   backgroundShellIdFromToolMetadata,
   readEngineShell,
+  readWorkspaceRunningJob,
   type EngineShell,
+  type WorkspaceRunningJob,
 } from "@/app/lib/background-shell-tasks";
 import {
   addBackgroundShell,
@@ -77,6 +91,14 @@ import {
   settleBackgroundShell,
   useBackgroundShellStore,
 } from "../status/background-shell-store";
+import { replaceBackgroundJob, useBackgroundJobStore } from "../status/background-job-store";
+import { FOLLOW_UP_SETTLED_EVENT, FOLLOW_UP_WAITING_EVENT } from "@/app/lib/opencode-v2-adapter";
+import {
+  addWaitingFollowUp,
+  clearWaitingFollowUps,
+  settleWaitingFollowUp,
+  useFollowUpDeliveryStore,
+} from "../status/follow-up-delivery-store";
 
 export { type SyncStreamPhase } from "./sync-stream-lifecycle";
 export {
@@ -99,12 +121,23 @@ type SyncOptions = {
 
 type ListenerRegistry<Listener> = Map<Listener, number>;
 
+type MessageReconcile = {
+  sessionId: string;
+  controller: AbortController;
+  dirty: boolean;
+  timer: ReturnType<typeof setTimeout> | null;
+  finished: Promise<void>;
+};
+
+type BackgroundJobRead = {
+  controller: AbortController;
+  dirty: boolean;
+  updates: Map<string, WorkspaceRunningJob | null>;
+};
+
 type SyncEntry = {
   input: SyncOptions;
   openworkToken: string;
-  // Reattachment can rotate the token after the stream already failed. This
-  // hook advances the stream lifecycle's connection generation so a stream
-  // parked in auth backoff restarts immediately with the new credential.
   notifyStreamGenerationChanged: (() => void) | null;
   refs: number;
   dispose: () => void;
@@ -116,29 +149,28 @@ type SyncEntry = {
   sessionDeletedListeners: ListenerRegistry<NonNullable<SyncOptions["onSessionDeleted"]>>;
   sessionStatusListeners: ListenerRegistry<NonNullable<SyncOptions["onSessionStatus"]>>;
   pendingDeltas: Map<string, { sessionId: string; messageId: string; reasoning: boolean; text: string }>;
-  // Coalesce rapid-fire delta events from the SSE stream into one visible
-  // cache commit per animation frame. Background transcripts use a slower
-  // lane because they have no renderer waiting on token-sized updates.
   deltaFlushBuffer: PendingDelta[];
   deltaFlushLane: DeltaFlushLane | null;
   cancelDeltaFlush: (() => void) | null;
   liveSessionIds: Set<string>;
   statusReconcileTimer: ReturnType<typeof setTimeout> | null;
   statusReconcileAbort: AbortController | null;
-  // Consecutive failed status reads; paces the active poll (see activeSessionStatusReconcileDelayMs).
   statusReconcileFailures: number;
   runActiveObservedAt: Map<string, number>;
   assistantMessageCompletedAt: Map<string, number>;
-  gatewayUsageRuns: Map<string, { scope: number; key: string; providerId: string | null; completed: boolean }>;
+  gatewayUsageRuns: Map<string, { scope: number; key: string; providerId: string | null; modelId: string | null; completed: boolean; startedAt: number; failed: boolean; responseCompleted: boolean }>;
   nativeSequenceBySession: Map<string, { sequence: number; revision: number }>;
   nativeSequenceRevision: number;
   nativeTerminalSessions: Set<string>;
   permissionReconciles: Map<string, AbortController>;
+  questionReconciles: Map<string, AbortController>;
+  messageReconciles: Map<string, MessageReconcile>;
   titleRecovery: SessionTitleRecovery | null;
-  /** `shell.created` details, so a background call's start can name its command. */
   shellInfo: Map<string, EngineShell>;
-  /** In-flight running-command reads; disposal aborts them. */
   backgroundShellReads: Set<AbortController>;
+  backgroundJobRead: BackgroundJobRead | null;
+  deletedSessions: Set<string>;
+  unsubscribeBackgroundWork: (() => void) | null;
 };
 
 type DeltaFlushScheduler = (
@@ -147,14 +179,24 @@ type DeltaFlushScheduler = (
 ) => () => void;
 
 let gatewayUsageRunSequence = 0;
-function newGatewayUsageRun(key: string): { scope: number; key: string; providerId: string | null; completed: boolean } {
-  return { scope: readGatewayUsageScope().generation, key, providerId: null, completed: false };
+function newGatewayUsageRun(key: string): { scope: number; key: string; providerId: string | null; modelId: string | null; completed: boolean; startedAt: number; failed: boolean; responseCompleted: boolean } {
+  return { scope: readGatewayUsageScope().generation, key, providerId: null, modelId: null, completed: false, startedAt: 0, failed: false, responseCompleted: false };
 }
 
 function gatewayUsageProviderId(value: unknown): string | null {
   if (!value || typeof value !== "object") return null;
   if ("providerID" in value && typeof value.providerID === "string") return value.providerID;
   if ("model" in value && value.model && typeof value.model === "object" && "providerID" in value.model && typeof value.model.providerID === "string") return value.model.providerID;
+  return null;
+}
+
+function gatewayUsageModelId(value: unknown): string | null {
+  if (!value || typeof value !== "object") return null;
+  if ("modelID" in value && typeof value.modelID === "string") return value.modelID;
+  if ("model" in value && value.model && typeof value.model === "object") {
+    if ("modelID" in value.model && typeof value.model.modelID === "string") return value.model.modelID;
+    if ("id" in value.model && typeof value.model.id === "string") return value.model.id;
+  }
   return null;
 }
 
@@ -166,29 +208,17 @@ const workspaceSyncDisposeGraceMs = 2_000;
 const retainedSessionTtlMs = 10 * 60_000;
 const idleRetainedSessionTtlMs = 10_000;
 const backgroundDeltaFlushMs = 100;
-// OpenCode's own run client polls the authoritative status level every 250ms
-// because a transport can keep delivering message events after losing a
-// terminal status edge. This is a reconciliation cadence, not a completion
-// timeout: elapsed time never marks a task done.
 const activeSessionStatusReconcileIntervalMs = 250;
-// A failed read leaves the run state untouched (it is not evidence that work
-// stopped), so without backoff an unreachable engine — for example the one
-// the user just switched away from — would be polled at 4 Hz indefinitely.
 const activeSessionStatusReconcileMaxBackoffMs = 15_000;
 
 type SessionStatusSource = "stream" | "connect-reconcile" | "active-reconcile" | "snapshot";
 
-/** Which OpenCode engine a sync entry (or a status read) belongs to. */
 export type SessionSyncEngine = "v1" | "v2";
 
 function syncEngine(baseUrl: string): SessionSyncEngine {
   return isOpencodeV2BaseUrl(baseUrl) ? "v2" : "v1";
 }
 
-/**
- * Keep the fast cadence until the read is flagged degraded (a transient blip
- * still settles within a second), then back off exponentially.
- */
 export function activeSessionStatusReconcileDelayMs(consecutiveFailures: number): number {
   if (consecutiveFailures < reconcileFailureDegradedThreshold) return activeSessionStatusReconcileIntervalMs;
   return Math.min(
@@ -222,9 +252,6 @@ function createListenerRegistry<Listener>(listener?: Listener) {
   return registry;
 }
 
-// Listener identity is not attachment identity: overlapping route lifecycles
-// can reuse one stable callback. Count each owner so an older cleanup cannot
-// detach a newer observer from the workspace-scoped task stream.
 function retainListener<Listener>(registry: ListenerRegistry<Listener>, listener?: Listener) {
   if (listener === undefined) return;
   registry.set(listener, (registry.get(listener) ?? 0) + 1);
@@ -328,6 +355,16 @@ export function sessionHistoryCredential(token?: string | null) {
 export const sessionMetadataKey = (input: Pick<SyncOptions, "workspaceId" | "baseUrl" | "openworkToken">, sessionId: string) =>
   ["react-session-metadata", input.workspaceId, input.baseUrl, sessionHistoryCredential(input.openworkToken), sessionId] as const;
 
+export const sessionJobsKey = (workspaceId: string, sessionId?: string) =>
+  sessionId ? ["react-session-jobs", workspaceId, sessionId] : ["react-session-jobs", workspaceId];
+
+async function refreshSessionJobs(workspaceId: string, sessionId?: string) {
+  const client = getReactQueryClient();
+  const queryKey = sessionJobsKey(workspaceId, sessionId);
+  await client.cancelQueries({ queryKey, fetchStatus: "fetching" });
+  await client.invalidateQueries({ queryKey });
+}
+
 export const snapshotKey = (workspaceId: string, sessionId: string) =>
   ["react-session-snapshot", workspaceId, sessionId] as const;
 export const transcriptKey = (workspaceId: string, sessionId: string) =>
@@ -345,35 +382,15 @@ function syncKey(input: Pick<SyncOptions, "workspaceId" | "baseUrl">) {
   return `${input.workspaceId}:${input.baseUrl}`;
 }
 
-/**
- * Freshness of the `/session/status` reconcile loop for one workspace stream.
- * While any session is believed live that loop polls continuously, so it is
- * the strongest liveness signal the renderer has: a run status is only as
- * trustworthy as its latest successful validation. `lastSuccessAt` freezes at
- * the moment validation started failing so surfaces can say when the run was
- * last confirmed.
- */
 export type WorkspaceSyncReconcileHealth = {
   consecutiveFailures: number;
   lastSuccessAt: number | null;
 };
 
-/**
- * A busy status whose validation keeps failing must stop being presented as
- * confident progress. Three consecutive failures tolerate a single transient
- * blip while flagging a refused connection within about a second and a
- * blackholed one within roughly three request timeouts (~30s).
- */
 export const reconcileFailureDegradedThreshold = 3;
 
-// Cap the stored counter so an extended outage stops producing store updates
-// (and re-renders) once the degraded threshold is long past.
 const reconcileFailureCountCap = 99;
 
-// Non-reactive success times: healthy reconciles land every 250ms while a
-// run is live, and publishing each one through the store would notify
-// subscribers at that cadence for no visible change. The store is only
-// stamped on health transitions.
 const lastReconcileSuccessAtByKey = new Map<string, number>();
 
 type WorkspaceSyncStreamStore = {
@@ -385,12 +402,6 @@ type WorkspaceSyncStreamStore = {
   removePhase: (key: string) => void;
 };
 
-/**
- * Live health of each workspace event stream so surfaces can tell a live
- * stream from one that is reconnecting, blocked on authentication, or stale.
- * The lifecycle only publishes actual transitions, so subscribers do not see
- * duplicate notifications.
- */
 export const useWorkspaceSyncStreamStore = create<WorkspaceSyncStreamStore>((set) => ({
   phasesByKey: {},
   reconcileHealthByKey: {},
@@ -461,11 +472,6 @@ function getErrorStatus(error: unknown) {
   return typeof status === "number" ? status : null;
 }
 
-// 401/403/404 can mean a permanently invalid token, but the same statuses
-// occur transiently while the local server restarts or the runtime generation
-// rotates. They select the slower bounded auth backoff lane instead of
-// terminating the stream: the task may still be running on the server, and a
-// dead stream would silently stop delivering its events.
 function isAuthBlockedSubscribeError(error: unknown) {
   const status = getErrorStatus(error);
   return status === 401 || status === 403 || status === 404;
@@ -491,6 +497,27 @@ function discoverTaskSessions(entry: SyncEntry, parentId: string) {
       admitRelatedSession(entry, child);
       parents.push(child);
     }
+  }
+}
+
+async function reconcileCloudChildren(entry: SyncEntry, parentId: string, signal?: AbortSignal) {
+  if (!isCloudEngineBaseUrl(entry.input.baseUrl)) return;
+  try {
+    const readSignal = signal ? AbortSignal.any([signal, AbortSignal.timeout(10_000)]) : AbortSignal.timeout(10_000);
+    const token = entry.openworkToken;
+    const snapshotStartedAt = Date.now();
+    const children = await readCloudChildren(createSyncClient(entry.input.baseUrl, token), parentId, readSignal);
+    if (readSignal.aborted || token !== entry.openworkToken || entry.input.visibleSessionId !== parentId
+      || !isTrackedSession(entry, parentId) || syncs.get(syncKey(entry.input)) !== entry) return;
+    for (const { info, status } of children) {
+      if (entry.deletedSessions.has(info.id)) continue;
+      applyEvent(entry, entry.input.workspaceId, { type: "session.created", properties: { info } });
+      if (status && isLiveStatus(status)) {
+        seedSessionStatus(entry.input.workspaceId, info.id, status, { snapshotStartedAt, engine: "v2" });
+        void reconcileSessionMessages(entry, info.id);
+      }
+    }
+  } catch {
   }
 }
 
@@ -549,10 +576,6 @@ function questionNotificationText(question: QuestionRequest) {
 }
 
 function latestAssistantMessageId(messages: UIMessage[]) {
-  // The snapshot keys each error to its errored assistant message id, so the
-  // live event must resolve to that same id to dedupe on reload. Skipping
-  // synthetic error messages ensures a follow-up error keys off the real
-  // assistant turn rather than overwriting the previous error message.
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index];
     if (!message || message.role !== "assistant") continue;
@@ -570,12 +593,20 @@ function partHasVisibleAssistantOutput(part: Part) {
   return partType === "tool" || partType === "file" || partType === "agent";
 }
 
+function observedModel(value: unknown) {
+  const providerId = gatewayUsageProviderId(value);
+  const modelId = gatewayUsageModelId(value);
+  return providerId && modelId ? { providerId, modelId } : undefined;
+}
+
+function observeAnalyticsOutput(baseUrl: string, sessionId: string, messageId: string, text: boolean) {
+  if (taskTurns.output(taskTurnScope(baseUrl, sessionId), messageId, text)) captureOnboardingEvent("onboarding_reply_received");
+}
+
 function clearTrackedSession(input: SyncOptions, entry: SyncEntry, sessionId: string) {
   if ((entry.trackedSessionRefs.get(sessionId) ?? 0) > 0) return;
   const queryClient = getReactQueryClient();
   const record = useSessionActivityStore.getState().recordsByWorkspaceId[input.workspaceId]?.[sessionId];
-  // Leaving Settings or switching workspaces must not turn retention into a
-  // run timeout, or discard an interaction that is still awaiting a reply.
   if (
     entry.liveSessionIds.has(sessionId)
     || record?.runActive
@@ -585,6 +616,7 @@ function clearTrackedSession(input: SyncOptions, entry: SyncEntry, sessionId: st
     || queryClient.getQueryData<PendingPermission[]>(permissionKey(input.workspaceId, sessionId))?.length
     || queryClient.getQueryData<PendingQuestion[]>(questionKey(input.workspaceId, sessionId))?.length
     || entry.permissionReconciles.has(sessionId)
+    || entry.questionReconciles.has(sessionId)
   ) {
     retainSession(input, entry, sessionId);
     return;
@@ -595,6 +627,7 @@ function clearTrackedSession(input: SyncOptions, entry: SyncEntry, sessionId: st
   entry.runActiveObservedAt.delete(sessionId);
   entry.assistantMessageCompletedAt.delete(sessionId);
   entry.gatewayUsageRuns.delete(sessionId);
+  cancelMessageReconciles(entry, sessionId);
   for (const [key, pending] of entry.pendingDeltas) {
     if (pending.sessionId === sessionId) entry.pendingDeltas.delete(key);
   }
@@ -606,25 +639,16 @@ function clearTrackedSession(input: SyncOptions, entry: SyncEntry, sessionId: st
     entry.deltaFlushLane = null;
     entry.cancelDeltaFlush = null;
   }
-  // A runtime restart can replace the endpoint while retaining the same
-  // workspace/session cache keys. Releasing the old sync must not erase the
-  // replacement sync's mounted or retained conversation.
   const hasOtherOwner = [...syncs.values()].some((other) =>
     other !== entry && other.input.workspaceId === input.workspaceId && isTrackedSession(other, sessionId));
   if (!hasOtherOwner) {
-    // Keep sequence and settlement watermarks: delayed events/reads must not
-    // resurrect a terminal run or a replied interaction after cache release.
     queryClient.removeQueries({ queryKey: permissionKey(input.workspaceId, sessionId), exact: true });
     queryClient.removeQueries({ queryKey: questionKey(input.workspaceId, sessionId), exact: true });
-    // These caches are GC-exempt (see query-client.ts). In particular, live
-    // transcripts must retain their part declarations so deltas can land.
     queryClient.removeQueries({ queryKey: transcriptKey(input.workspaceId, sessionId), exact: true });
     queryClient.removeQueries({ queryKey: statusKey(input.workspaceId, sessionId), exact: true });
     queryClient.removeQueries({ queryKey: todoKey(input.workspaceId, sessionId), exact: true });
   }
-  if (entry.refs <= 0 && entry.retainedSessionTimers.size === 0) {
-    disposeWorkspaceSync(syncKey(input), entry);
-  }
+  scheduleWorkspaceDisposal(entry);
 }
 
 function retainSession(input: SyncOptions, entry: SyncEntry, sessionId: string, ttlMs = retainedSessionTtlMs) {
@@ -641,8 +665,41 @@ function retainSession(input: SyncOptions, entry: SyncEntry, sessionId: string, 
   });
 }
 
+function workspaceHasBackgroundWork(entry: SyncEntry) {
+  const { workspaceId, baseUrl } = entry.input;
+  if (!isOpencodeV2BaseUrl(baseUrl)) return false;
+  const shellBook = useBackgroundShellStore.getState().booksByWorkspaceId[workspaceId];
+  const jobs = useBackgroundJobStore.getState().jobsByWorkspaceId[workspaceId] ?? [];
+  return Object.keys(shellBook?.running ?? {}).length > 0 || jobs.some(({ job }) =>
+    job.kind !== "shell" || !shellBook?.settled.includes(job.shellId));
+}
+
+function scheduleWorkspaceDisposal(entry: SyncEntry) {
+  const key = syncKey(entry.input);
+  if (syncs.get(key) !== entry || entry.refs > 0 || entry.retainedSessionTimers.size > 0 || entry.disposeTimer) return;
+  entry.disposeTimer = setTimeout(() => {
+    entry.disposeTimer = null;
+    if (entry.refs > 0 || entry.retainedSessionTimers.size > 0 || entry.backgroundJobRead || entry.backgroundShellReads.size) return;
+    if (workspaceHasBackgroundWork(entry)) {
+      if (!entry.unsubscribeBackgroundWork) {
+        const onChange = () => {
+          if (!workspaceHasBackgroundWork(entry)) scheduleWorkspaceDisposal(entry);
+        };
+        const unsubscribeJobs = useBackgroundJobStore.subscribe(onChange);
+        const unsubscribeShells = useBackgroundShellStore.subscribe(onChange);
+        entry.unsubscribeBackgroundWork = () => { unsubscribeJobs(); unsubscribeShells(); };
+      }
+      return;
+    }
+    disposeWorkspaceSync(key, entry);
+  }, workspaceSyncDisposeGraceMs);
+}
+
 function disposeWorkspaceSync(key: string, entry: SyncEntry) {
-  if (entry.refs > 0) return;
+  if (entry.refs > 0 || syncs.get(key) !== entry) return;
+  syncs.delete(key);
+  entry.unsubscribeBackgroundWork?.();
+  entry.unsubscribeBackgroundWork = null;
   if (entry.disposeTimer) {
     clearTimeout(entry.disposeTimer);
     entry.disposeTimer = null;
@@ -658,8 +715,12 @@ function disposeWorkspaceSync(key: string, entry: SyncEntry) {
   entry.statusReconcileAbort = null;
   for (const controller of entry.permissionReconciles.values()) controller.abort();
   entry.permissionReconciles.clear();
+  for (const controller of entry.questionReconciles.values()) controller.abort();
+  entry.questionReconciles.clear();
+  cancelMessageReconciles(entry);
   for (const controller of entry.backgroundShellReads) controller.abort();
   entry.backgroundShellReads.clear();
+  entry.backgroundJobRead?.controller.abort();
   entry.shellInfo.clear();
   entry.liveSessionIds.clear();
   entry.runActiveObservedAt.clear();
@@ -667,7 +728,13 @@ function disposeWorkspaceSync(key: string, entry: SyncEntry) {
   entry.gatewayUsageRuns.clear();
   entry.titleRecovery?.dispose();
   entry.dispose();
-  if (syncs.get(key) === entry) syncs.delete(key);
+  const { workspaceId, baseUrl } = entry.input;
+  if (isOpencodeV2BaseUrl(baseUrl) && ![...syncs.values()].some((other) =>
+    other.input.workspaceId === workspaceId && isOpencodeV2BaseUrl(other.input.baseUrl))) {
+    useBackgroundJobStore.getState().update(workspaceId, () => []);
+    useBackgroundShellStore.getState().update(workspaceId, (book) => Object.keys(book.running).length
+      ? { ...book, running: {} } : book);
+  }
 }
 
 function releaseRetainedSessionSoon(input: SyncOptions, entry: SyncEntry, sessionId: string) {
@@ -735,8 +802,6 @@ function sortQuestions(a: PendingQuestion, b: PendingQuestion) {
   return a.receivedAt - b.receivedAt || a.id.localeCompare(b.id);
 }
 
-// Keep settlements with the owning question cache, shared by every pane/client.
-// A list already in flight must not resurrect a request after its reply event.
 const settledQuestionsKey = (workspaceId: string, sessionId: string) =>
   [...questionKey(workspaceId, sessionId), "settled"];
 const settledPermissionsKey = (workspaceId: string, sessionId: string) =>
@@ -764,12 +829,6 @@ export function settleQuestionState(workspaceId: string, sessionId: string, requ
   useSessionActivityStore.getState().setWaitingRequest(workspaceId, sessionId, "question", requestId, false);
 }
 
-/**
- * Settle every cached question/permission whose tool call is in
- * `terminalCallIds`. OpenCode never publishes a rejection for a request whose
- * turn was aborted or superseded, so the terminal tool part is the only
- * signal; settling also keeps a later list read from resurrecting it.
- */
 function settleOrphanedInteractions(workspaceId: string, sessionId: string, terminalCallIds: ReadonlySet<string>) {
   if (terminalCallIds.size === 0) return;
   const queryClient = getReactQueryClient();
@@ -842,7 +901,7 @@ export function seedQuestionState(
   workspaceId: string,
   sessionId: string,
   questions: QuestionRequest[],
-  options: { snapshotStartedAt?: number } = {},
+  options: { snapshotStartedAt?: number; snapshotRevision?: number } = {},
 ) {
   const queryClient = getReactQueryClient();
   const now = Date.now();
@@ -850,6 +909,13 @@ export function seedQuestionState(
   const terminalCallIds = terminalTranscriptCallIds(workspaceId, sessionId);
   for (const question of questions) {
     if (isOrphanedInteraction(question.tool, terminalCallIds)) settled.add(question.id);
+  }
+  const changedDuringRead = options.snapshotRevision === undefined
+    || options.snapshotRevision !== (queryClient.getQueryState(questionKey(workspaceId, sessionId))?.dataUpdateCount ?? 0);
+  const snapshotKey = [...questionKey(workspaceId, sessionId), "snapshot-started-at"];
+  if (options.snapshotStartedAt !== undefined) {
+    if (options.snapshotStartedAt < (queryClient.getQueryData<number>(snapshotKey) ?? 0)) return;
+    queryClient.setQueryData(snapshotKey, options.snapshotStartedAt);
   }
   const nextQuestions = queryClient.setQueryData<PendingQuestion[]>(questionKey(workspaceId, sessionId), (current = []) => {
     const receivedAtById = new Map(current.map((question) => [question.id, question.receivedAt]));
@@ -864,7 +930,8 @@ export function seedQuestionState(
         ? current.filter(
             (question) =>
               question.sessionID === sessionId &&
-              question.receivedAt > snapshotStartedAt &&
+              changedDuringRead &&
+              question.receivedAt >= snapshotStartedAt &&
               !seededIds.has(question.id),
           )
         : [];
@@ -934,7 +1001,7 @@ function toUIPart(part: Part): UIMessage["parts"][number] | null {
       type: "reasoning",
       text: part.text,
       state: "done",
-      providerMetadata: { opencode: { partId: part.id } },
+      providerMetadata: { opencode: { partId: part.id, ...reasoningTime(part) } },
     };
   }
   if (part.type === "file") {
@@ -965,16 +1032,22 @@ function toUIParts(part: Part): UIMessage["parts"] {
   if (!mapped) return [];
   if (part.type === "tool" && part.tool === STRUCTURED_OUTPUT_TOOL) return [mapped];
   if (part.type === "tool" && part.state.status === "completed" && part.state.attachments) {
-    return [mapped, ...part.state.attachments.flatMap(toFileUIParts)];
+    return [mapped, ...withToolAttachmentOwner(part.state.attachments.flatMap(toFileUIParts), part.callID)];
   }
   return [mapped];
+}
+
+function keepFirstCreated<T extends { opencode: object }>(metadata: T, firstCreated: number | null): T {
+  const created: unknown = Reflect.get(metadata.opencode, "created");
+  if (firstCreated === null || typeof created !== "number" || created <= firstCreated) return metadata;
+  return { ...metadata, opencode: { ...metadata.opencode, created: firstCreated } };
 }
 
 function upsertMessage(messages: UIMessage[], next: UIMessage) {
   const index = messages.findIndex((message) => message.id === next.id);
   if (next.metadata !== undefined) {
     const existing = messages[index];
-    const merged = existing ? { ...existing, ...next, metadata: mergeReplyMetadata(existing.metadata, next.metadata), parts: next.parts.length > 0 ? next.parts : existing.parts } : next;
+    const merged = existing ? { ...existing, ...next, metadata: keepFirstCreated(mergeReplyMetadata(existing.metadata, next.metadata), messageCreated(existing)), parts: next.parts.length > 0 ? next.parts : existing.parts } : next;
     return upsertMessageByChronology(messages, merged);
   }
   if (index === -1) return [...messages, next];
@@ -1016,14 +1089,9 @@ function stringField(record: Record<string, unknown>, key: string): string {
   return typeof value === "string" ? value : "";
 }
 
-/**
- * Background commands (`backgroundShellTasks`): a background tool call adds
- * one, and its exit, deletion or completion notice settles it. A foreground
- * call never reports a running shell id, so it is never added.
- */
 function applyBackgroundShellEvent(entry: SyncEntry, workspaceId: string, event: OpencodeEvent) {
   const store = useBackgroundShellStore.getState();
-  if (!store.enabled || !isOpencodeV2BaseUrl(entry.input.baseUrl)) return;
+  if (!isOpencodeV2BaseUrl(entry.input.baseUrl)) return;
   const props = eventRecord(event);
   if (event.type === SHELL_CREATED_EVENT) {
     const shell = readEngineShell(props);
@@ -1051,7 +1119,7 @@ function applyBackgroundShellEvent(entry: SyncEntry, workspaceId: string, event:
   if (event.type === BACKGROUND_SHELL_STARTED_EVENT) {
     const id = stringField(props, "shellID");
     const sessionId = sessionIdFromProperties(props);
-    if (!id || !sessionId) return;
+    if (!id || !sessionId || entry.deletedSessions.has(sessionId)) return;
     const info = entry.shellInfo.get(id);
     const startedAt = typeof props.startedAt === "number" ? props.startedAt : Date.now();
     store.update(workspaceId, (book) => addBackgroundShell(book, {
@@ -1064,15 +1132,21 @@ function applyBackgroundShellEvent(entry: SyncEntry, workspaceId: string, event:
   }
 }
 
+function applyFollowUpDeliveryEvent(workspaceId: string, event: OpencodeEvent) {
+  const props = eventRecord(event);
+  const sessionId = sessionIdFromProperties(props);
+  const messageId = stringField(props, "messageID");
+  if (!sessionId || !messageId) return;
+  useFollowUpDeliveryStore.getState().update(workspaceId, (book) => event.type === FOLLOW_UP_WAITING_EVENT
+    ? addWaitingFollowUp(book, sessionId, messageId)
+    : settleWaitingFollowUp(book, sessionId, messageId));
+}
+
 function isBackgroundShellEvent(event: OpencodeEvent) {
   return event.type === SHELL_CREATED_EVENT || event.type === SHELL_EXITED_EVENT || event.type === SHELL_DELETED_EVENT
     || event.type === BACKGROUND_SHELL_STARTED_EVENT || event.type === BACKGROUND_SHELL_FINISHED_EVENT;
 }
 
-// Background shell ids each conversation's loaded history reports, keyed by
-// workspace and session. They let a resync count a listed command while its
-// conversation is busy, when the listing alone cannot tell it from a
-// foreground one.
 const historyBackgroundShellIds = new Map<string, Set<string>>();
 
 function historyBackgroundShellKey(workspaceId: string, sessionId: string) {
@@ -1100,13 +1174,8 @@ function rememberHistoryBackgroundShells(workspaceId: string, snapshot: Openwork
   }
 }
 
-/**
- * Converge background commands on the engine's list of running commands.
- * The event stream is volatile, so an exit sent while it was down is lost;
- * this read is the source of truth on connect, revalidation and session open.
- */
 async function reconcileBackgroundShells(entry: SyncEntry, scope: "all" | string) {
-  if (!useBackgroundShellStore.getState().enabled || !isOpencodeV2BaseUrl(entry.input.baseUrl)) return;
+  if (!isOpencodeV2BaseUrl(entry.input.baseUrl)) return;
   const controller = new AbortController();
   entry.backgroundShellReads.add(controller);
   const startedAt = Date.now();
@@ -1117,43 +1186,69 @@ async function reconcileBackgroundShells(entry: SyncEntry, scope: "all" | string
     const workspaceId = entry.input.workspaceId;
     const records = useSessionActivityStore.getState().recordsByWorkspaceId[workspaceId] ?? {};
     useBackgroundShellStore.getState().update(workspaceId, (book) => resyncBackgroundShells(book, {
-      listed,
+      listed: listed.filter((shell) => !shell.sessionID || !entry.deletedSessions.has(shell.sessionID)),
       startedAt,
       sessionIds: scope === "all" ? "all" : new Set([scope]),
       admit: (shell) => {
         if (historyBackgroundShellIds.get(historyBackgroundShellKey(workspaceId, shell.sessionID))?.has(shell.id)) return true;
-        // A running conversation may be waiting on this very command in the
-        // foreground; one this app has never seen has no known state.
         const record = records[shell.sessionID];
         return record !== undefined && !record.runActive;
       },
     }));
   } catch {
-    // A failed read is not evidence that anything ended. Keep the last state.
   } finally {
     entry.backgroundShellReads.delete(controller);
+    scheduleWorkspaceDisposal(entry);
   }
 }
 
-/**
- * Apply the `backgroundShellTasks` switch. Turning it on reads every
- * workspace's running commands at once instead of waiting for a reconnect.
- */
-export function setBackgroundShellTasksEnabled(enabled: boolean) {
-  const store = useBackgroundShellStore.getState();
-  if (store.enabled === enabled) return;
-  store.setEnabled(enabled);
-  if (!enabled) {
-    historyBackgroundShellIds.clear();
-    for (const entry of syncs.values()) entry.shellInfo.clear();
+export async function refreshWorkspaceRunningJobs(input: Pick<SyncOptions, "workspaceId" | "baseUrl">) {
+  if (!isOpencodeV2BaseUrl(input.baseUrl)) return;
+  const key = syncKey(input);
+  const entry = syncs.get(key);
+  if (!entry) return;
+  if (entry.backgroundJobRead) {
+    entry.backgroundJobRead.dirty = true;
     return;
   }
-  for (const entry of syncs.values()) void reconcileBackgroundShells(entry, "all");
-  // History read while the feature was off left completion notices out.
-  // Read open conversations again so their rows appear where they belong.
-  const queryClient = getReactQueryClient();
-  void queryClient.invalidateQueries({ queryKey: ["react-session-snapshot"] });
-  void queryClient.invalidateQueries({ queryKey: ["react-session-latest"] });
+  const controller = new AbortController();
+  const read: BackgroundJobRead = { controller, dirty: false, updates: new Map() };
+  entry.backgroundJobRead = read;
+  try {
+    do {
+      read.dirty = false;
+      read.updates.clear();
+      try {
+        const client = createClientV2(input.baseUrl, undefined, { token: entry.openworkToken });
+        const listed = unwrap(await client.listRunningWorkspaceJobs({
+          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]),
+        }));
+        if (controller.signal.aborted) return;
+        const unchanged = listed.filter(({ sessionId, job }) => !entry.deletedSessions.has(sessionId) && !read.updates.has(job.id));
+        const updated = [...read.updates.values()].flatMap((job) => job && !entry.deletedSessions.has(job.sessionId) ? [job] : []);
+        useBackgroundJobStore.getState().update(input.workspaceId, () => [...unchanged, ...updated]);
+      } catch {
+      }
+    } while (read.dirty && !controller.signal.aborted);
+  } finally {
+    entry.backgroundJobRead = null;
+    scheduleWorkspaceDisposal(entry);
+  }
+}
+
+function applyJobUpdate(entry: SyncEntry, workspaceId: string, sessionId: string, info: unknown) {
+  if (entry.deletedSessions.has(sessionId)) return;
+  if (info && typeof info === "object" && "id" in info && typeof info.id === "string"
+    && "status" in info && typeof info.status === "string") {
+    const id = info.id;
+    const job = readWorkspaceRunningJob(info);
+    if (info.status !== "running" || job?.sessionId === sessionId) {
+      entry.backgroundJobRead?.updates.set(id, job);
+      useBackgroundJobStore.getState().update(workspaceId, (jobs) => replaceBackgroundJob(jobs, id, job));
+      return;
+    }
+  }
+  void refreshWorkspaceRunningJobs(entry.input);
 }
 
 function applyEvent(entry: SyncEntry, workspaceId: string, event: OpencodeEvent) {
@@ -1161,13 +1256,49 @@ function applyEvent(entry: SyncEntry, workspaceId: string, event: OpencodeEvent)
   const queryClient = getReactQueryClient();
   const input = entry.input;
 
+  if (event.type === "openwork.inbox.changed") {
+    const sessionId = sessionIdFromProperties(event.properties);
+    if (sessionId) void refreshDurableInbox(queryClient, workspaceId, sessionId);
+    return;
+  }
+
+  if (event.type === SESSION_JOB_UPDATED) {
+    const sessionId = sessionIdFromProperties(event.properties);
+    if (sessionId) {
+      void refreshSessionJobs(workspaceId, sessionId);
+      if (isOpencodeV2BaseUrl(input.baseUrl)) applyJobUpdate(entry, workspaceId, sessionId, eventRecord(event).info);
+    }
+    return;
+  }
+
+  if (event.type === "openwork.message.refresh") {
+    const sessionId = sessionIdFromProperties(event.properties);
+    const props = event.properties;
+    const messageId = props && typeof props === "object" && "messageID" in props ? props.messageID : undefined;
+    const partId = props && typeof props === "object" && "partID" in props ? props.partID : undefined;
+    const declared = typeof partId === "string" && (queryClient.getQueryData<UIMessage[]>(transcriptKey(workspaceId, sessionId)) ?? [])
+      .some((message) => message.id === messageId && message.parts.some((part) =>
+        (part.type === "text" || part.type === "reasoning") && getPartMetadataId(part) === partId));
+    if (!declared && typeof messageId === "string" && messageId) reconcileSessionMessages(entry, sessionId, messageId);
+    else if (messageId === undefined && sessionId) reconcileSessionMessages(entry, sessionId);
+    return;
+  }
+
   if (isBackgroundShellEvent(event)) {
     applyBackgroundShellEvent(entry, workspaceId, event);
     return;
   }
 
-  // Native durable sequence numbers order lifecycle edges across successor
-  // executions. A replayed terminal must never settle a newer run.
+  if (event.type === FOLLOW_UP_WAITING_EVENT || event.type === FOLLOW_UP_SETTLED_EVENT) {
+    const sessionId = sessionIdFromProperties(event.properties);
+    const messageId = sessionTurnMessageId(event.properties);
+    if (sessionId && messageId && event.type === FOLLOW_UP_SETTLED_EVENT) {
+      taskTurns.delivered(taskTurnScope(entry.input.baseUrl, sessionId), messageId);
+    }
+    applyFollowUpDeliveryEvent(workspaceId, event);
+    return;
+  }
+
   if (event.type.startsWith("session.execution.") || event.type === "session.status") {
     const props = event.properties;
     const sessionId = sessionIdFromProperties(props);
@@ -1184,8 +1315,15 @@ function applyEvent(entry: SyncEntry, workspaceId: string, event: OpencodeEvent)
     if (event.type === "session.execution.started") {
       entry.nativeTerminalSessions.delete(sessionId);
       applySessionRunStatus(entry, workspaceId, sessionId, { type: "busy" });
+      taskTurns.running(taskTurnScope(entry.input.baseUrl, sessionId), observedModel(event.properties), sessionTurnMessageId(event.properties));
       const usageRun = entry.gatewayUsageRuns.get(sessionId);
-      if (usageRun) usageRun.providerId = gatewayUsageProviderId(event.properties);
+      if (usageRun) {
+        usageRun.providerId = gatewayUsageProviderId(event.properties);
+        usageRun.modelId = gatewayUsageModelId(event.properties);
+        const props = event.properties;
+        const timestamp = props && typeof props === "object" && "timestamp" in props ? props.timestamp : undefined;
+        if (typeof timestamp === "number" && Number.isFinite(timestamp) && timestamp > 0) usageRun.startedAt = timestamp;
+      }
     } else if (event.type === "session.execution.progress") {
       clearSessionRetry(entry, workspaceId, sessionId);
     } else if (event.type === "session.execution.failed") {
@@ -1194,20 +1332,20 @@ function applyEvent(entry: SyncEntry, workspaceId: string, event: OpencodeEvent)
       void reconcileSessionPermissions(entry, sessionId);
     } else if (event.type === "session.execution.succeeded") {
       entry.nativeTerminalSessions.add(sessionId);
-      applySessionRunStatus(entry, workspaceId, sessionId, idleStatus, { completed: true, terminalEvent: true });
+      applySessionRunStatus(entry, workspaceId, sessionId, idleStatus, { completed: true, terminalEvent: true, messageId: sessionTurnMessageId(event.properties) });
     } else if (event.type === "session.execution.interrupted") {
       const props = event.properties;
       const reason = props && typeof props === "object" && "reason" in props ? props.reason : undefined;
       if (reason === "user") {
         entry.nativeTerminalSessions.add(sessionId);
+        taskTurns.interrupted(taskTurnScope(entry.input.baseUrl, sessionId), sessionTurnMessageId(props));
         applySessionRunStatus(entry, workspaceId, sessionId, idleStatus, { completed: false, terminalEvent: true });
       } else {
-        // Shutdown retains durable intent; supersession may already have a
-        // successor. Reconcile ownership rather than manufacturing an idle edge.
         clearSessionRetry(entry, workspaceId, sessionId);
         entry.liveSessionIds.add(sessionId);
         scheduleActiveSessionStatusReconciliation(entry);
         void reconcileSessionPermissions(entry, sessionId);
+        void reconcileSessionQuestions(entry, sessionId);
       }
     }
     return;
@@ -1217,6 +1355,9 @@ function applyEvent(entry: SyncEntry, workspaceId: string, event: OpencodeEvent)
     const session = getSessionCreatedInfo(event);
     if (!session) return;
     if (session.parentID && isTrackedSession(entry, session.parentID)) {
+      if (isCloudEngineBaseUrl(input.baseUrl)) {
+        useSessionActivityStore.getState().linkChild(workspaceId, session.parentID, session.id);
+      }
       admitRelatedSession(entry, session.id);
       discoverTaskSessions(entry, session.id);
     }
@@ -1224,20 +1365,23 @@ function applyEvent(entry: SyncEntry, workspaceId: string, event: OpencodeEvent)
     return;
   }
 
+  if (event.type === AUTO_ROUTES_EVENT) {
+    const props = event.properties;
+    if (!props || typeof props !== "object") return;
+    const sessionId = Reflect.get(props, "sessionID");
+    if (typeof sessionId === "string") useAutoRouteStore.getState().publish(sessionId, autoRouterReplyRoutes(Reflect.get(props, "routes")));
+    return;
+  }
+
   if (event.type === "session.updated") {
     const update = getSessionUpdatedInfo(event);
     if (!update) return;
-    // Sidebar metadata updates must not depend on transcript tracking.
     for (const listener of entry.sessionUpdatedListeners.keys()) listener(update);
     const title = typeof update.info.title === "string" ? update.info.title : "";
     if (title && !isGeneratedSessionTitle(title)) entry.titleRecovery?.resolve(update.sessionId);
     if (!isTrackedSession(entry, update.sessionId)) return;
     const revert = (update.info as { revert?: OpenworkSessionSnapshot["session"]["revert"] }).revert;
     queryClient.setQueryData(sessionMetadataKey(input, update.sessionId), { revert });
-    // Keep the cached snapshot's revert cursor in sync with the server. The
-    // renderer derives the visible transcript from this cursor, so a revert
-    // (or its cleanup on the next prompt) must reach the snapshot cache or
-    // the transcript stays frozen on stale history.
     queryClient.setQueryData<OpenworkSessionHistory>(
       snapshotKey(workspaceId, update.sessionId),
       (current) => {
@@ -1252,10 +1396,11 @@ function applyEvent(entry: SyncEntry, workspaceId: string, event: OpencodeEvent)
     const props = (event.properties ?? {}) as { sessionID?: string; info?: { id?: string } };
     const sessionId = props.sessionID ?? props.info?.id ?? "";
     if (!sessionId) return;
+    cancelMessageReconciles(entry, sessionId);
     entry.permissionReconciles.get(sessionId)?.abort();
     entry.permissionReconciles.delete(sessionId);
-    // Deletion settles known interactions, but their watermarks must outlive
-    // the pending caches so delayed snapshots/events cannot revive them.
+    entry.questionReconciles.get(sessionId)?.abort();
+    entry.questionReconciles.delete(sessionId);
     const record = useSessionActivityStore.getState().recordsByWorkspaceId[workspaceId]?.[sessionId];
     for (const requestId of new Set([
       ...(record?.waitingPermissionIds ?? []),
@@ -1275,6 +1420,11 @@ function applyEvent(entry: SyncEntry, workspaceId: string, event: OpencodeEvent)
     entry.titleRecovery?.resolve(sessionId);
     useSessionActivityStore.getState().removeSession(workspaceId, sessionId);
     useBackgroundShellStore.getState().update(workspaceId, (book) => clearBackgroundShellSession(book, sessionId));
+    if (isOpencodeV2BaseUrl(input.baseUrl)) {
+      entry.deletedSessions.add(sessionId);
+      useBackgroundJobStore.getState().update(workspaceId, (jobs) => jobs.filter((job) => job.sessionId !== sessionId));
+    }
+    useFollowUpDeliveryStore.getState().update(workspaceId, (book) => clearWaitingFollowUps(book, sessionId));
     historyBackgroundShellIds.delete(historyBackgroundShellKey(workspaceId, sessionId));
     useWorkbenchStore.getState().closeTab({ workspaceId, sessionId });
     stopTrackingLiveSession(entry, sessionId);
@@ -1287,52 +1437,42 @@ function applyEvent(entry: SyncEntry, workspaceId: string, event: OpencodeEvent)
     const sessionId = sessionIdFromProperties(event.properties);
     if (sessionId) {
       const sessionError = sessionErrorFromProperties(event.properties);
-      const errorPresentation = presentOpencodeSessionError(sessionError);
+      const credentialRun = entry.gatewayUsageRuns.get(sessionId);
+      const failedModel = credentialRun && !credentialRun.completed && !credentialRun.failed && credentialRun.providerId && credentialRun.modelId
+        ? credentialRun : taskTurns.model(taskTurnScope(entry.input.baseUrl, sessionId));
+      const errorPresentation = presentOpencodeSessionError(sessionError, undefined, {
+        providerID: failedModel?.providerId, modelID: failedModel?.modelId,
+      });
+      if (credentialRun) {
+        credentialRun.failed = true;
+        if (credentialRun.providerId && isProviderCredentialRejection(sessionError)) {
+          useProviderCredentialHealth.getState().observe(workspaceId, credentialRun.providerId, "rejected", credentialRun.startedAt);
+        }
+      }
       if (errorPresentation.gatewayUsage) void queryClient.invalidateQueries({ queryKey: gatewayUsageQueryPrefix });
       const errorText = describeOpencodeSessionError(sessionError);
-      const runStartedAt = takeTaskRunStart(sessionId);
-      if (runStartedAt !== null) {
-        captureAnalyticsEvent("task_run_errored", {
-          duration_ms: Date.now() - runStartedAt,
+      const terminal = taskTurns.fail(taskTurnScope(entry.input.baseUrl, sessionId),
+        (model, routeModel) => taskRunErrorAnalytics(sessionError, errorPresentation, model, routeModel), {
+          messageId: sessionTurnMessageId(event.properties), aborted: errorPresentation.kind === "aborted",
         });
-        trackTaskFailed(sessionId, Date.now() - runStartedAt);
-      }
+      if (terminal?.outcome === "errored") trackTaskFailed(sessionId, terminal.duration);
       notifyDesktopEvent({ type: "task.failed", sessionId, errorText });
       useSessionActivityStore.getState().setError(workspaceId, sessionId, errorText);
       stopTrackingLiveSession(entry, sessionId);
+      void reconcileSessionQuestions(entry, sessionId);
       if (isTrackedSession(entry, sessionId)) {
         flushSessionDeltas(entry, workspaceId, sessionId);
         void refreshSessionTodos(workspaceId, sessionId);
-        // The activity store treats session.error as terminal (setError
-        // lowers runActive), but the chat surface derives its thread status
-        // from this react-query cache. An engine that errors without a
-        // following idle event otherwise leaves the transcript's "Working…"
-        // row ticking forever beside the error card. Mirror the idle write.
         queryClient.setQueryData(statusKey(workspaceId, sessionId), idleStatus);
         queryClient.setQueryData<UIMessage[]>(transcriptKey(workspaceId, sessionId), (current = []) => {
-          // Key the error to the latest assistant turn so it lands beside the
-          // turn that failed and a later turn's error becomes its own message
-          // instead of overwriting this one. Falls back to the session id when
-          // no assistant turn exists yet (e.g. error before any output).
           const turnKey = latestAssistantMessageId(current) ?? sessionId;
-          // Note: turnKey matches the snapshot's per-turn key (the errored
-          // assistant message id) so a reload reconciles instead of
-          // duplicating; the sessionId fallback only applies when the run
-          // errored before any assistant message existed.
           return upsertMessage(current, createSessionErrorUIMessage(turnKey, errorPresentation));
         });
-        // Reconcile against the server snapshot immediately after a failed
-        // turn. The SSE stream can end before its final part/attachment events
-        // reach the renderer; the snapshot is the durable source for partial
-        // output and files that completed before the interruption.
         void queryClient.invalidateQueries({
           queryKey: snapshotKey(workspaceId, sessionId),
           exact: true,
         });
       }
-      // An errored run is over: give status listeners (like the queued-send
-      // drainer) the same idle edge session.idle would have delivered, so
-      // queued messages are not wedged behind a run that will never finish.
       for (const listener of entry.sessionStatusListeners.keys()) listener({ sessionId, status: idleStatus });
     }
     return;
@@ -1369,6 +1509,7 @@ function applyEvent(entry: SyncEntry, workspaceId: string, event: OpencodeEvent)
     const permission = event.properties as PermissionRequest;
     if (!permission?.id || !permission.sessionID) return;
     if (queryClient.getQueryData<string[]>(settledPermissionsKey(workspaceId, permission.sessionID))?.includes(permission.id)) return;
+    taskTurns.permission(taskTurnScope(entry.input.baseUrl, permission.sessionID), permission.id);
     notifyDesktopEvent({
       type: "permission.asked",
       sessionId: permission.sessionID,
@@ -1391,6 +1532,7 @@ function applyEvent(entry: SyncEntry, workspaceId: string, event: OpencodeEvent)
     const permission = event.properties as PermissionV2Request;
     if (!permission?.id || !permission.sessionID) return;
     if (queryClient.getQueryData<string[]>(settledPermissionsKey(workspaceId, permission.sessionID))?.includes(permission.id)) return;
+    taskTurns.permission(taskTurnScope(entry.input.baseUrl, permission.sessionID), permission.id);
     notifyDesktopEvent({
       type: "permission.asked",
       sessionId: permission.sessionID,
@@ -1420,6 +1562,10 @@ function applyEvent(entry: SyncEntry, workspaceId: string, event: OpencodeEvent)
     const question = event.properties as QuestionRequest;
     if (!question?.id || !question.sessionID) return;
     if (queryClient.getQueryData<string[]>(settledQuestionsKey(workspaceId, question.sessionID))?.includes(question.id)) return;
+    if (question.tool && isOrphanedInteraction(question.tool, terminalTranscriptCallIds(workspaceId, question.sessionID))) {
+      settleQuestionState(workspaceId, question.sessionID, question.id);
+      return;
+    }
     notifyDesktopEvent({
       type: "question.asked",
       sessionId: question.sessionID,
@@ -1453,10 +1599,18 @@ function applyEvent(entry: SyncEntry, workspaceId: string, event: OpencodeEvent)
     if (!info?.id || !info.sessionID || (info.role !== "user" && info.role !== "assistant" && info.role !== "system")) {
       return;
     }
+    const scope = taskTurnScope(entry.input.baseUrl, info.sessionID);
+    if (info.role === "user") taskTurns.user(scope, info.id);
+    if (info.role === "assistant") taskTurns.assistant(scope, info.id, info.parentID, observedModel(info));
     const usageRun = entry.gatewayUsageRuns.get(info.sessionID);
-    if (usageRun && info.role === "assistant") usageRun.providerId = gatewayUsageProviderId(info) ?? usageRun.providerId;
+    if (usageRun && info.role === "assistant") {
+      usageRun.providerId = gatewayUsageProviderId(info) ?? usageRun.providerId;
+      usageRun.modelId = gatewayUsageModelId(info) ?? usageRun.modelId;
+      if (usageRun.startedAt === 0 && typeof info.time?.created === "number" && info.time.created > 0) usageRun.startedAt = info.time.created;
+    }
     useSessionActivityStore.getState().markMessageRole(workspaceId, info.sessionID, info.id, info.role);
     if (info.role === "assistant" && typeof info.time?.completed === "number") {
+      if (usageRun && !("error" in info && info.error)) usageRun.responseCompleted = true;
       const observedAt = perfNow();
       entry.assistantMessageCompletedAt.set(info.sessionID, observedAt);
       const runActiveAt = entry.runActiveObservedAt.get(info.sessionID);
@@ -1478,6 +1632,7 @@ function applyEvent(entry: SyncEntry, workspaceId: string, event: OpencodeEvent)
         ...(typeof completed === "number" ? { completed } : {}),
         ...(typeof info.parentID === "string" ? { parentID: info.parentID } : {}),
         ...(replyModelFromInfo(info) ? { replyModel: replyModelFromInfo(info) } : {}),
+        ...(replyStoppedFromInfo(info) ? { stopped: true } : {}),
       } },
       parts: [],
     } satisfies UIMessage;
@@ -1496,13 +1651,11 @@ function applyEvent(entry: SyncEntry, workspaceId: string, event: OpencodeEvent)
       || typeof props.sessionID !== "string" || typeof props.messageID !== "string") return;
     const { sessionID, messageID } = props;
     if (!isTrackedSession(entry, sessionID)) return;
+    cancelMessageReconciles(entry, sessionID);
     const fullKey = snapshotKey(workspaceId, sessionID);
     const latestKey = ["react-session-latest", ...fullKey];
     void queryClient.cancelQueries({ queryKey: latestKey });
     void queryClient.cancelQueries({ queryKey: fullKey, exact: true });
-    // Native revert commit permanently deletes this suffix. Ordinary snapshot
-    // merges deliberately preserve cached messages, so clear every history
-    // cache before removing the temporary revert cursor.
     queryClient.setQueriesData<LatestSessionHistory>({ queryKey: latestKey }, current => current ? {
       messages: applyRevertCursor(current.messages, messageID),
       source: applyRevertCursor(current.source, messageID),
@@ -1517,12 +1670,12 @@ function applyEvent(entry: SyncEntry, workspaceId: string, event: OpencodeEvent)
   }
 
   if (event.type === "message.removed") {
-    // Revert cleanup (and explicit message deletion) removes messages
-    // server-side; drop them from both the live transcript cache and the
-    // cached snapshot so they can't be resurrected by later merges.
     const props = (event.properties ?? {}) as { sessionID?: string; messageID?: string };
     if (!props.sessionID || !props.messageID) return;
+    const scope = taskTurnScope(entry.input.baseUrl, props.sessionID);
+    if (taskTurns.hasMessage(scope, props.messageID)) taskTurns.interrupted(scope, props.messageID);
     if (!isTrackedSession(entry, props.sessionID)) return;
+    cancelMessageReconciles(entry, props.sessionID);
     const fullKey = snapshotKey(workspaceId, props.sessionID);
     const latestKey = ["react-session-latest", ...fullKey];
     void queryClient.cancelQueries({ queryKey: latestKey });
@@ -1549,27 +1702,20 @@ function applyEvent(entry: SyncEntry, workspaceId: string, event: OpencodeEvent)
     const props = (event.properties ?? {}) as { part?: Part };
     const part = props.part;
     if (!part?.sessionID || !part.messageID) return;
+    if (part.type === "tool") observeTaskTurnTool(taskTurnScope(entry.input.baseUrl, part.sessionID), part);
     if (partHasVisibleAssistantOutput(part)) {
+      observeAnalyticsOutput(entry.input.baseUrl, part.sessionID, part.messageID, part.type === "text");
       clearSessionRetry(entry, workspaceId, part.sessionID);
       useSessionActivityStore.getState().markAssistantOutput(workspaceId, part.sessionID, part.messageID);
     }
     if (isTerminalToolPart(part)) settleOrphanedInteractions(workspaceId, part.sessionID, new Set([part.callID]));
     if (!isTrackedSession(entry, part.sessionID)) return;
+    if (isCloudEngineBaseUrl(input.baseUrl)) observeCloudDelegationOutcome(workspaceId, part);
+    if (part.type === "tool") observeFeatureTool(entry, part);
     const [mapped, ...attachments] = toUIParts(part);
     if (!mapped) return;
     const pendingKey = JSON.stringify([part.sessionID, part.messageID, part.id]);
     const pending = entry.pendingDeltas.get(pendingKey);
-    // Seed the new part with any deltas that arrived before this
-    // declaration. We deliberately ignore `pending.reasoning` — it
-    // can't be trusted because opencode emits `field: "text"` for
-    // both text and reasoning streams. The part's actual kind
-    // (`mapped.type`) is the source of truth.
-    //
-    // Both `pending.text` and `mapped.text` are cumulative views of the
-    // same stream, so we keep whichever is longer instead of
-    // concatenating (concatenation double-counts the bytes that landed
-    // in both). Without this, reasoning text shows up duplicated in the
-    // streaming UI.
     const seededPart =
       pending && (mapped.type === "text" || mapped.type === "reasoning")
         ? {
@@ -1578,21 +1724,12 @@ function applyEvent(entry: SyncEntry, workspaceId: string, event: OpencodeEvent)
             state: "streaming" as const,
           }
         : mapped;
-    // Drop any deltas for this partID still queued in the rAF flush
-    // buffer — they've already been incorporated into `mapped.text`.
-    // Without this, the rAF flush would re-append them on top of the
-    // cumulative text we just wrote, duplicating bytes mid-stream.
     if (entry.deltaFlushBuffer.length > 0) {
       entry.deltaFlushBuffer = entry.deltaFlushBuffer.filter(
         (item) => item.sessionId !== part.sessionID || item.messageId !== part.messageID || item.partId !== part.id,
       );
     }
     queryClient.setQueryData<UIMessage[]>(transcriptKey(workspaceId, part.sessionID), (current = []) => {
-      // If we already have this message, keep its role; otherwise infer
-      // from the alternation pattern. Only the newly-stubbed case needs
-      // the inference — upsertMessage preserves existing role when the
-      // stub's role matches what we'd write anyway, and any subsequent
-      // message.updated will overwrite both.
       const existing = current.find((m) => m.id === part.messageID);
       const role = existing?.role ?? inferStubRole(current);
       const withMessage = upsertMessage(current, { id: part.messageID, role, parts: [] });
@@ -1620,18 +1757,13 @@ function applyEvent(entry: SyncEntry, workspaceId: string, event: OpencodeEvent)
       delta?: string;
     };
     if (!props.sessionID || !props.messageID || !props.partID || typeof props.delta !== "string" || !props.delta) return;
+    observeAnalyticsOutput(entry.input.baseUrl, props.sessionID, props.messageID, props.field === "text" && Boolean(props.delta.trim()));
     const activity = useSessionActivityStore.getState();
     if (activity.recordsByWorkspaceId[workspaceId]?.[props.sessionID]?.runActive) {
       clearSessionRetry(entry, workspaceId, props.sessionID);
     }
     activity.markAssistantOutput(workspaceId, props.sessionID, props.messageID, { allowUnknownMessageRole: true, markDeltaProgress: true });
     if (!isTrackedSession(entry, props.sessionID)) return;
-    // Note: we do NOT trust `props.field` to disambiguate reasoning vs
-    // text. Opencode emits `field: "text"` for both kinds; the actual
-    // distinction lives on the part's `type`, which we only see via
-    // `message.part.updated`. The flusher resolves the kind at apply
-    // time, falling back to `pendingDeltas` if the part hasn't been
-    // declared yet.
     entry.deltaFlushBuffer.push({
       sessionId: props.sessionID!,
       messageId: props.messageID!,
@@ -1699,8 +1831,6 @@ function flushSessionDeltas(entry: SyncEntry, workspaceId: string, sessionId: st
 function commitDeltas(entry: SyncEntry, workspaceId: string, items: PendingDelta[]) {
   const queryClient = getReactQueryClient();
 
-  // Group by session id so each transcript cache is touched at most once
-  // per flush.
   const bySession = new Map<string, PendingDelta[]>();
   for (const item of items) {
     const bucket = bySession.get(item.sessionId);
@@ -1716,9 +1846,6 @@ function commitDeltas(entry: SyncEntry, workspaceId: string, items: PendingDelta
         const result = applyPendingDeltasToTranscript(current, items);
         applied = result.unapplied.length < items.length;
         for (const item of result.unapplied) {
-          // The declaration event is the source of truth for text versus
-          // reasoning. Hold early deltas until that event arrives instead of
-          // projecting them into the wrong Markdown surface.
           const pendingKey = JSON.stringify([sessionId, item.messageId, item.partId]);
           const existing = entry.pendingDeltas.get(pendingKey) ?? {
             sessionId,
@@ -1743,18 +1870,23 @@ function commitDeltas(entry: SyncEntry, workspaceId: string, items: PendingDelta
 function startSync(input: SyncOptions, entry: SyncEntry) {
   const streamKey = syncKey(input);
   const lifecycle = startSyncStreamLifecycle({
-    // Read the token at connect time so every retry — including a
-    // generation-triggered restart — uses the latest credential.
     subscribe: (signal) => syncSubscriptionFactory(input.baseUrl, entry.openworkToken, signal),
     onEvent: (raw) => {
       const event = normalizeEvent(raw);
       if (!event) return;
       applyEvent(entry, input.workspaceId, event);
     },
-    // Level-reconcile run statuses on every (re)connect before trusting any
-    // cached idle: the server may have started or finished work while the
-    // stream was down.
     onConnected: (signal) => {
+      if (isCloudEngineBaseUrl(input.baseUrl)) {
+        void refreshDurableInbox(getReactQueryClient(), input.workspaceId);
+      }
+      if (isOpencodeV2BaseUrl(input.baseUrl)) {
+        void refreshSessionJobs(input.workspaceId);
+        for (const sessionId of new Set([...entry.trackedSessionRefs.keys(), ...entry.retainedSessionTimers.keys()])) {
+          reconcileSessionMessages(entry, sessionId);
+        }
+      }
+      if (entry.input.visibleSessionId) void reconcileCloudChildren(entry, entry.input.visibleSessionId, signal);
       void reconcileSessionRunStatuses(entry, input, signal, "connect-reconcile");
     },
     onPhaseChange: (phase) => {
@@ -1771,13 +1903,6 @@ function startSync(input: SyncOptions, entry: SyncEntry) {
   };
 }
 
-/**
- * Apply a session run status through the same path a live `session.status`
- * event takes: the activity store, the react-query status cache for tracked
- * sessions, and the sync listeners. Fetched (level-triggered) statuses pass
- * `snapshotStartedAt` so they are ordered against live writes — a fetch that
- * raced a newer SSE status is dropped instead of clobbering it.
- */
 function applySessionRunStatus(
   entry: SyncEntry,
   workspaceId: string,
@@ -1788,14 +1913,13 @@ function applySessionRunStatus(
     source?: SessionStatusSource;
     terminalEvent?: boolean;
     completed?: boolean;
+    messageId?: string;
   } = {},
 ) {
   const snapshotStartedAt = options.snapshotStartedAt;
   const store = useSessionActivityStore.getState();
   const previousRecord = store.recordsByWorkspaceId[workspaceId]?.[sessionId];
   const v2 = isOpencodeV2BaseUrl(entry.input.baseUrl);
-  // /active only says running. Preserve the richer stream retry across polls
-  // from independent clients until actual execution progress or a terminal.
   if (v2 && snapshotStartedAt !== undefined && status.type === "busy") {
     if (entry.nativeTerminalSessions.has(sessionId)) {
       if (options.source !== "connect-reconcile") return;
@@ -1814,7 +1938,9 @@ function applySessionRunStatus(
   }
 
   const live = isLiveStatus(status);
+  if (!live) useFollowUpDeliveryStore.getState().update(workspaceId, (book) => clearWaitingFollowUps(book, sessionId));
   if (live && (!wasLive || !entry.gatewayUsageRuns.has(sessionId))) {
+    useProviderCredentialHealth.getState().bindWorkspace(workspaceId, providerCredentialScope(entry.input.baseUrl));
     entry.gatewayUsageRuns.set(sessionId, newGatewayUsageRun(`${workspaceId}:${sessionId}:run:${++gatewayUsageRunSequence}`));
   }
   if (v2 && !live) {
@@ -1823,6 +1949,7 @@ function applySessionRunStatus(
   }
   const observedAt = perfNow();
   if (live) {
+    if (!v2 && !wasTrackedLive) taskTurns.running(taskTurnScope(entry.input.baseUrl, sessionId));
     trackLiveSession(entry, sessionId, status, options.source ?? "stream");
   } else {
     entry.liveSessionIds.delete(sessionId);
@@ -1832,31 +1959,34 @@ function applySessionRunStatus(
   const tracked = isTrackedSession(entry, sessionId);
   if (tracked || v2) getReactQueryClient().setQueryData(statusKey(workspaceId, sessionId), status);
   if (!live) {
-    // A level-triggered idle response is as authoritative as the SSE edge.
-    // Converge through the same terminal path so a missed status event also
-    // flushes final deltas and refreshes any final persisted message parts.
-    const runStartedAt = takeTaskRunStart(sessionId);
-    if (runStartedAt !== null && (options.completed ?? !v2)) {
-      captureAnalyticsEvent("task_run_completed", {
-        duration_ms: Date.now() - runStartedAt,
-      });
-      trackTaskCompleted(sessionId, Date.now() - runStartedAt);
+    const terminal = (options.completed ?? !v2) && (wasLive || options.terminalEvent)
+      ? taskTurns.complete(taskTurnScope(entry.input.baseUrl, sessionId), options.messageId) : null;
+    if (terminal) {
+      trackTaskCompleted(sessionId, terminal.duration);
+      noteActivationRunCompleted(sessionId, terminal.duration);
       notifyDesktopEvent({ type: "task.completed", sessionId });
       entry.titleRecovery?.observe(sessionId);
     }
-    const shouldRecordTerminal = wasLive || runStartedAt !== null;
+    const shouldRecordTerminal = wasLive || terminal !== null;
     const shouldConvergeTerminal = shouldRecordTerminal || options.terminalEvent === true;
     if (shouldConvergeTerminal && (options.completed ?? !v2)) {
       const usageRun = entry.gatewayUsageRuns.get(sessionId) ?? newGatewayUsageRun(`${workspaceId}:${sessionId}:terminal:${entry.nativeSequenceBySession.get(sessionId)?.sequence ?? "unknown"}`);
       entry.gatewayUsageRuns.set(sessionId, usageRun);
       if (!usageRun.completed) {
         usageRun.completed = true;
+        if (usageRun.providerId && !usageRun.failed && (options.completed === true || usageRun.responseCompleted)) {
+          useProviderCredentialHealth.getState().observe(workspaceId, usageRun.providerId, "verified", usageRun.startedAt);
+        }
         if (usageRun.providerId === null || usageRun.providerId.startsWith("ipr_")) {
           refreshGatewayUsageAfterCompletion(usageRun.scope, usageRun.key);
         }
       }
     }
     if (shouldConvergeTerminal) void reconcileSessionPermissions(entry, sessionId);
+    if (shouldConvergeTerminal || (options.source === "stream"
+      && getReactQueryClient().getQueryData<PendingQuestion[]>(questionKey(workspaceId, sessionId))?.length)) {
+      void reconcileSessionQuestions(entry, sessionId);
+    }
     if (tracked && shouldConvergeTerminal) void refreshSessionTodos(workspaceId, sessionId);
     if (tracked && shouldConvergeTerminal) {
       flushSessionDeltas(entry, workspaceId, sessionId);
@@ -1883,8 +2013,6 @@ function applySessionRunStatus(
     entry.assistantMessageCompletedAt.delete(sessionId);
     if (entry.input && tracked) releaseRetainedSessionSoon(entry.input, entry, sessionId);
   }
-  // A listener can admit a queued successor synchronously. Consume the old
-  // run's analytics marker before notifying it, never the successor's marker.
   for (const listener of entry.sessionStatusListeners.keys()) listener({ sessionId, status });
 }
 
@@ -1892,6 +2020,101 @@ function clearSessionRetry(entry: SyncEntry, workspaceId: string, sessionId: str
   if (!isOpencodeV2BaseUrl(entry.input.baseUrl)) return;
   const status = getReactQueryClient().getQueryData<SessionStatus>(statusKey(workspaceId, sessionId));
   if (status?.type === "retry") applySessionRunStatus(entry, workspaceId, sessionId, { type: "busy" });
+}
+
+function cancelMessageReconciles(entry: SyncEntry, sessionId?: string) {
+  for (const [key, read] of entry.messageReconciles) {
+    if (sessionId !== undefined && read.sessionId !== sessionId) continue;
+    read.controller.abort();
+    if (read.timer) clearTimeout(read.timer);
+    entry.messageReconciles.delete(key);
+  }
+}
+
+async function reconcileSessionMessages(entry: SyncEntry, sessionId: string, messageId?: string): Promise<void> {
+  if (!isOpencodeV2BaseUrl(entry.input.baseUrl) || !isTrackedSession(entry, sessionId)) return;
+  const key = JSON.stringify([sessionId, messageId ?? null]);
+  const pending = entry.messageReconciles.get(key);
+  if (pending) { pending.dirty = true; return pending.finished; }
+  const read: MessageReconcile = { sessionId, controller: new AbortController(), dirty: false, timer: null, finished: Promise.resolve() };
+  entry.messageReconciles.set(key, read);
+  const fetch = async () => {
+    read.dirty = false;
+    read.timer = null;
+    try {
+      const client = createSyncClient(entry.input.baseUrl, entry.openworkToken);
+      const options = { signal: AbortSignal.any([read.controller.signal, AbortSignal.timeout(10_000)]) };
+      const messages = messageId
+        ? [unwrap(await client.session.message({ sessionID: sessionId, messageID: messageId }, options))]
+        : unwrap(await client.session.messages({ sessionID: sessionId, limit: 24 }, options));
+      if (read.controller.signal.aborted || syncs.get(syncKey(entry.input)) !== entry) return;
+      if (messages.some(({ info, parts }) => info.sessionID !== sessionId || (messageId && info.id !== messageId)
+        || parts.some((part) => part.sessionID !== sessionId || part.messageID !== info.id))) return;
+      const workspaceId = entry.input.workspaceId;
+      observeProviderCredentialMessages(workspaceId, messages);
+      const queryClient = getReactQueryClient();
+      flushSessionDeltas(entry, workspaceId, sessionId);
+      queryClient.setQueryData<UIMessage[]>(transcriptKey(workspaceId, sessionId), (current = []) => applyRevertCursor(
+        reconcileTranscriptMessages({ currentMessages: current, snapshotMessages: snapshotToUIMessages({ messages }) }),
+        queryClient.getQueryData<OpenworkSessionHistory>(snapshotKey(workspaceId, sessionId))?.session.revert?.messageID,
+      ));
+      if (isCloudEngineBaseUrl(entry.input.baseUrl)) {
+        for (const { parts } of messages) for (const part of parts) observeCloudDelegationOutcome(workspaceId, part);
+        useSessionActivityStore.getState().observeTranscript(workspaceId, sessionId,
+          queryClient.getQueryData<UIMessage[]>(transcriptKey(workspaceId, sessionId)) ?? []);
+        discoverTaskSessions(entry, sessionId);
+      }
+      settleOrphanedInteractions(workspaceId, sessionId, terminalToolCallIds(messages));
+      if (!messageId) {
+        const recovered = new Set(messages.map(({ info }) => info.id));
+        const unfinished = (queryClient.getQueryData<UIMessage[]>(transcriptKey(workspaceId, sessionId)) ?? [])
+          .filter((message) => !recovered.has(message.id) && message.parts.some((part) =>
+            part.type === "dynamic-tool" && (part.state === "input-streaming" || part.state === "input-available")))
+          .map((message) => message.id);
+        await Promise.all(Array.from({ length: Math.min(4, unfinished.length) }, async () => {
+          while (!read.controller.signal.aborted) {
+            const id = unfinished.shift();
+            if (!id) return;
+            await reconcileSessionMessages(entry, sessionId, id);
+          }
+        }));
+      }
+    } catch {
+    } finally {
+      if (read.controller.signal.aborted) return;
+      read.timer = setTimeout(() => {
+        if (read.dirty) read.finished = fetch();
+        else entry.messageReconciles.delete(key);
+      }, 500);
+    }
+  };
+  read.finished = fetch();
+  return read.finished;
+}
+
+async function listLegacyQuestions(entry: SyncEntry, signal: AbortSignal) {
+  return unwrap(await createSyncClient(entry.input.baseUrl, entry.openworkToken).question.list(undefined, { signal }));
+}
+
+async function reconcileSessionQuestions(entry: SyncEntry, sessionId: string, readLegacy?: () => Promise<QuestionRequest[]>) {
+  entry.questionReconciles.get(sessionId)?.abort();
+  const controller = new AbortController();
+  entry.questionReconciles.set(sessionId, controller);
+  const workspaceId = entry.input.workspaceId;
+  const snapshotStartedAt = Date.now();
+  const snapshotRevision = getReactQueryClient().getQueryState(questionKey(workspaceId, sessionId))?.dataUpdateCount ?? 0;
+  try {
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]);
+    const questions = isOpencodeV2BaseUrl(entry.input.baseUrl)
+      ? unwrap(await createClientV2(entry.input.baseUrl, undefined, { token: entry.openworkToken })
+        .listSessionQuestions({ sessionID: sessionId }, { signal }))
+      : await (readLegacy?.() ?? listLegacyQuestions(entry, signal));
+    if (controller.signal.aborted || syncs.get(syncKey(entry.input)) !== entry) return;
+    seedQuestionState(workspaceId, sessionId, questions, { snapshotStartedAt, snapshotRevision });
+  } catch {
+  } finally {
+    if (entry.questionReconciles.get(sessionId) === controller) entry.questionReconciles.delete(sessionId);
+  }
 }
 
 async function reconcileSessionPermissions(entry: SyncEntry, sessionId: string) {
@@ -1907,13 +2130,11 @@ async function reconcileSessionPermissions(entry: SyncEntry, sessionId: string) 
     if (controller.signal.aborted || syncs.get(syncKey(entry.input)) !== entry) return;
     seedPermissionState(entry.input.workspaceId, sessionId, permissions, { snapshotStartedAt, snapshotRevision });
   } catch {
-    // Failed reads are not permission settlements. Reconnect will retry.
   } finally {
     if (entry.permissionReconciles.get(sessionId) === controller) entry.permissionReconciles.delete(sessionId);
   }
 }
 
-// Snapshot-only busy observations need the same validation as stream edges.
 function trackLiveSession(entry: SyncEntry, sessionId: string, status: SessionStatus, source: SessionStatusSource) {
   if (entry.refs <= 0 && !isTrackedSession(entry, sessionId)) retainSession(entry.input, entry, sessionId);
   if (!entry.liveSessionIds.has(sessionId)) {
@@ -1932,19 +2153,17 @@ async function reconcileSessionRunStatuses(
 ) {
   const startedAt = Date.now();
   const key = syncKey(input);
-  // Capture one revision instead of copying every historical sequence on each
-  // poll. A same-clock native edge still invalidates this read for its session.
   const sequenceRevision = entry.nativeSequenceRevision;
-  // Activity records are keyed by workspace and session, not by engine. While
-  // another engine's sync is in use for this workspace (chats were switched to
-  // it), the rest of the workspace's records belong to that engine: this
-  // engine's status read cannot settle them. It still settles what it tracks.
   const workspaceRecordsOwned = !hasActiveOtherEngineSync(entry);
   if (source === "connect-reconcile") {
+    void refreshWorkspaceRunningJobs(input);
     const records = useSessionActivityStore.getState().recordsByWorkspaceId[input.workspaceId] ?? {};
     const candidates = workspaceRecordsOwned ? Object.keys(records) : [];
-    for (const sessionId of new Set([...candidates, ...entry.trackedSessionRefs.keys()])) {
+    let legacyQuestions: Promise<QuestionRequest[]> | undefined;
+    const readLegacy = () => legacyQuestions ??= listLegacyQuestions(entry, AbortSignal.any([signal, AbortSignal.timeout(10_000)]));
+    for (const sessionId of new Set([...candidates, ...entry.trackedSessionRefs.keys(), ...entry.retainedSessionTimers.keys()])) {
       void reconcileSessionPermissions(entry, sessionId);
+      void reconcileSessionQuestions(entry, sessionId, readLegacy);
       void refreshSessionTodos(input.workspaceId, sessionId);
     }
   }
@@ -1952,11 +2171,6 @@ async function reconcileSessionRunStatuses(
   try {
     statuses = await sessionStatusFetcher(input.baseUrl, entry.openworkToken, signal);
   } catch {
-    // The run state itself is deliberately left untouched: a failed fetch is
-    // not evidence that work stopped. It is evidence that the busy state can
-    // no longer be validated, so record it where surfaces can stop
-    // presenting a confident ticking "Working" row. Aborted fetches are
-    // lifecycle noise (dispose, generation rotation), not failures.
     if (!signal.aborted) {
       entry.statusReconcileFailures += 1;
       useWorkspaceSyncStreamStore.getState().publishReconcileFailure(key);
@@ -1968,14 +2182,8 @@ async function reconcileSessionRunStatuses(
   const streamStore = useWorkspaceSyncStreamStore.getState();
   const recovered = (streamStore.reconcileHealthByKey[key]?.consecutiveFailures ?? 0) > 0;
   streamStore.publishReconcileSuccess(key, startedAt);
-  // Reachability recovered with this credential: wake a parked stream rather
-  // than waiting out the outage's backoff. Healthy streams ignore the nudge.
   if (recovered) entry.notifyStreamGenerationChanged?.();
 
-  // Reconnect converges all known records. Steady-state polls only revisit
-  // live/unsettled sessions, not the workspace's entire idle history. Include
-  // newly reported live sessions to heal missed busy edges, and owned pending
-  // runs whose optimistic activity write arrived without a stream edge.
   const records = useSessionActivityStore.getState().recordsByWorkspaceId[input.workspaceId] ?? {};
   const sessionIds = new Set(entry.liveSessionIds);
   for (const [sessionId, status] of Object.entries(statuses)) {
@@ -1995,8 +2203,6 @@ async function reconcileSessionRunStatuses(
       source,
     });
   }
-  // With run states settled, background commands can be told from foreground
-  // ones. Steady-state polls stay status-only.
   if (source === "connect-reconcile") void reconcileBackgroundShells(entry, "all");
 }
 
@@ -2038,7 +2244,6 @@ function scheduleActiveSessionStatusReconciliation(entry: SyncEntry) {
   }, activeSessionStatusReconcileDelayMs(entry.statusReconcileFailures));
 }
 
-/** Another engine's sync for the same workspace is referenced by a live owner. */
 function hasActiveOtherEngineSync(entry: SyncEntry) {
   const engine = syncEngine(entry.input.baseUrl);
   for (const other of syncs.values()) {
@@ -2048,13 +2253,6 @@ function hasActiveOtherEngineSync(entry: SyncEntry) {
   return false;
 }
 
-/**
- * Chat routing moved this workspace to another engine. A released entry that
- * only retained sessions would keep polling the engine the app no longer
- * shows, and its idle reads would settle conversations (including migrated
- * ones, which keep their ids) that now run on the other engine. Switching
- * back reconnects and reconciles a fresh entry.
- */
 function retireOtherEngineSyncs(input: SyncOptions) {
   const engine = syncEngine(input.baseUrl);
   for (const [key, entry] of syncs) {
@@ -2064,19 +2262,10 @@ function retireOtherEngineSyncs(input: SyncOptions) {
   }
 }
 
-/**
- * A restored network (or a wake that brings it back) should not wait out
- * retry backoff or the next watchdog tick: reconnect any parked stream with
- * fresh backoff and revalidate run statuses immediately, so a run that ended
- * or kept working while the machine was offline settles within one fetch.
- * Resolving means the probe settled; reconcileHealthByKey carries failures.
- */
 export async function revalidateWorkspaceSessionSync(input: Pick<SyncOptions, "workspaceId" | "baseUrl">) {
   const entry = syncs.get(syncKey(input));
   if (!entry) return;
   entry.notifyStreamGenerationChanged?.();
-  // Own the immediate probe so disposal cancels it and an older active poll
-  // cannot overwrite its result. This only reads status; it never resends.
   entry.statusReconcileAbort?.abort();
   if (entry.statusReconcileTimer) clearTimeout(entry.statusReconcileTimer);
   entry.statusReconcileTimer = null;
@@ -2107,9 +2296,6 @@ export function ensureWorkspaceSessionSync(input: SyncOptions) {
   if (existing) {
     existing.input = input;
     if (existing.openworkToken !== input.openworkToken) {
-      // Reattachment with a rotated token (or a restarted runtime's fresh
-      // credential) is a new connection generation: restart a stream parked
-      // in auth backoff instead of leaving the task streaming nowhere.
       existing.openworkToken = input.openworkToken;
       existing.notifyStreamGenerationChanged?.();
     }
@@ -2117,6 +2303,8 @@ export function ensureWorkspaceSessionSync(input: SyncOptions) {
       clearTimeout(existing.disposeTimer);
       existing.disposeTimer = null;
     }
+    existing.unsubscribeBackgroundWork?.();
+    existing.unsubscribeBackgroundWork = null;
     retainListener(existing.sessionCreatedListeners, input.onSessionCreated);
     retainListener(existing.sessionUpdatedListeners, input.onSessionUpdated);
     retainListener(existing.sessionDeletedListeners, input.onSessionDeleted);
@@ -2154,9 +2342,14 @@ export function ensureWorkspaceSessionSync(input: SyncOptions) {
     nativeSequenceRevision: 0,
     nativeTerminalSessions: new Set(),
     permissionReconciles: new Map(),
+    questionReconciles: new Map(),
+    messageReconciles: new Map(),
     titleRecovery: null,
     shellInfo: new Map(),
     backgroundShellReads: new Set(),
+    backgroundJobRead: null,
+    deletedSessions: new Set(),
+    unsubscribeBackgroundWork: null,
   };
   created.titleRecovery = createSessionTitleRecovery({
     fetch: async (sessionId) => {
@@ -2211,30 +2404,25 @@ function releaseWorkspaceSessionSync(input: SyncOptions) {
   releaseListener(existing.sessionStatusListeners, input.onSessionStatus);
   existing.refs = Math.max(0, existing.refs - 1);
   if (existing.refs > 0) return;
-  // A status fetch can discover work that no transcript owner ever mounted.
+  if (hasActiveOtherEngineSync(existing)) {
+    disposeWorkspaceSync(key, existing);
+    return;
+  }
   for (const sessionId of existing.liveSessionIds) {
     if (!isTrackedSession(existing, sessionId)) retainSession(input, existing, sessionId);
   }
-  if (existing.retainedSessionTimers.size > 0 || existing.disposeTimer) return;
-  existing.disposeTimer = setTimeout(() => {
-    existing.disposeTimer = null;
-    if (existing.refs === 0 && existing.retainedSessionTimers.size === 0) {
-      disposeWorkspaceSync(key, existing);
-    }
-  }, workspaceSyncDisposeGraceMs);
+  scheduleWorkspaceDisposal(existing);
 }
 
 export function seedSessionStatus(
   workspaceId: string,
   sessionId: string,
   incomingStatus: SessionStatus,
-  /** `engine` is the engine the status was read from; only its syncs adopt the run. */
   options: { snapshotStartedAt: number; engine?: SessionSyncEngine },
 ) {
   const queryClient = getReactQueryClient();
   const { snapshotStartedAt } = options;
   const record = useSessionActivityStore.getState().recordsByWorkspaceId[workspaceId]?.[sessionId];
-  // A read cannot supersede a live edge from the same clock tick either.
   if (record && snapshotStartedAt <= record.runStatusAt) return;
   const currentStatus = queryClient.getQueryData<SessionStatus>(statusKey(workspaceId, sessionId));
   const terminal = [...syncs.values()].some((entry) => entry.input.workspaceId === workspaceId
@@ -2249,8 +2437,6 @@ export function seedSessionStatus(
     { snapshotStartedAt },
   );
   if (!isLiveStatus(status)) {
-    // Run status is not an interaction snapshot. An idle read must not hide
-    // cached approvals/questions when their independent refresh fails or waits.
     const activity = useSessionActivityStore.getState();
     const permissions = queryClient.getQueryData<PendingPermission[]>(permissionKey(workspaceId, sessionId));
     const questions = queryClient.getQueryData<PendingQuestion[]>(questionKey(workspaceId, sessionId));
@@ -2261,9 +2447,6 @@ export function seedSessionStatus(
   if (isLiveStatus(status)) {
     for (const entry of syncs.values()) {
       if (entry.input.workspaceId !== workspaceId) continue;
-      // Another engine's sync cannot validate this run: its status read does
-      // not list it, so it would settle a live run as idle, invalidate the
-      // transcript, and adopt it again from the refetch on every poll.
       if (options.engine && syncEngine(entry.input.baseUrl) !== options.engine) continue;
       trackLiveSession(entry, sessionId, status, "snapshot");
     }
@@ -2279,7 +2462,6 @@ export function seedSessionTodos(
   const queryClient = getReactQueryClient();
   const key = todoKey(workspaceId, sessionId);
   const state = queryClient.getQueryState(key);
-  // Millisecond ties cannot establish that a snapshot is newer than live data.
   if (state?.data === undefined || options.snapshotStartedAt > state.dataUpdatedAt) {
     queryClient.setQueryData(key, todos, { updatedAt: options.snapshotStartedAt });
   }
@@ -2292,21 +2474,39 @@ async function refreshSessionTodos(workspaceId: string, sessionId: string) {
   await queryClient.invalidateQueries({ queryKey });
 }
 
+export function observeProviderCredentialMessages(workspaceId: string, messages: ReadonlyArray<{
+  info: { role: string; providerID?: string; time?: { created?: number; completed?: number }; finish?: string; error?: unknown };
+}>) {
+  for (const { info } of messages) {
+    if (info.role !== "assistant" || !info.providerID || !info.time?.created) continue;
+    const observedAt = info.time.completed ?? info.time.created;
+    if (info.error && isProviderCredentialRejection(info.error)) {
+      useProviderCredentialHealth.getState().observe(workspaceId, info.providerID, "rejected", info.time.created, observedAt);
+    } else if (!info.error && info.time.completed && info.finish && !["error", "aborted"].includes(info.finish)) {
+      useProviderCredentialHealth.getState().observe(workspaceId, info.providerID, "verified", info.time.created, observedAt);
+    }
+  }
+}
+
 export function seedSessionState(
   workspaceId: string,
   snapshot: OpenworkSessionHistory,
   options: { preview?: boolean; engine?: SessionSyncEngine } = {},
 ) {
-  // A reverted window cannot establish which messages are still visible.
   if (options.preview && snapshot.session.revert?.messageID) return;
   const queryClient = getReactQueryClient();
   const key = transcriptKey(workspaceId, snapshot.session.id);
+  observeProviderCredentialMessages(workspaceId, snapshot.messages);
   const projected = snapshotToUIMessages(snapshot);
   let incoming = projected;
-  // Commit against the old text before merging a cumulative snapshot, never
-  // append those same queued bytes to the snapshot afterwards.
   for (const entry of syncs.values()) {
     if (entry.input.workspaceId !== workspaceId) continue;
+    if (!options.preview && (!options.engine || syncEngine(entry.input.baseUrl) === options.engine)) {
+      observeTaskTurnSnapshot(entry.input.baseUrl, snapshot);
+      if (isCloudEngineBaseUrl(entry.input.baseUrl)) {
+        for (const { parts } of snapshot.messages) for (const part of parts) observeCloudDelegationOutcome(workspaceId, part);
+      }
+    }
     flushSessionDeltas(entry, workspaceId, snapshot.session.id);
     if (entry.pendingDeltas.size === 0) continue;
     for (let messageIndex = 0; messageIndex < incoming.length; messageIndex += 1) {
@@ -2319,8 +2519,6 @@ export function seedSessionState(
         const pendingKey = JSON.stringify([snapshot.session.id, message.id, partId]);
         const pending = entry.pendingDeltas.get(pendingKey);
         if (!pending || pending.messageId !== message.id) continue;
-        // Early deltas and the declaration are cumulative views, as with
-        // message.part.updated. Unrepresented parts remain pending.
         if (pending.text.length > part.text.length) {
           const parts = message.parts.slice();
           parts[partIndex] = { ...part, text: pending.text };
@@ -2335,8 +2533,6 @@ export function seedSessionState(
   const existing = queryClient.getQueryData<UIMessage[]>(key);
 
   if (options.preview) {
-    // Supply declaration baselines for live deltas, not whole-session truth.
-    // In particular, a partial turn must not settle admission or seed idle.
     queryClient.setQueryData(key, reconcileTranscriptMessages({
       currentMessages: existing ?? [],
       snapshotMessages: incoming,
@@ -2352,9 +2548,6 @@ export function seedSessionState(
     });
   }
 
-  // The snapshot's revert cursor is authoritative: messages at/after it are
-  // reverted server-side, so the cache must not keep them alive (a later
-  // merge would resurrect them once the server deletes them on next prompt).
   queryClient.setQueryData(key, applyRevertCursor(
     reconcileTranscriptMessages({
       currentMessages: existing ?? [],
@@ -2366,8 +2559,6 @@ export function seedSessionState(
   settleOrphanedInteractions(workspaceId, snapshot.session.id, terminalToolCallIds(snapshot.messages));
 
   if (snapshot.todos !== undefined) {
-    // Remember first observation for unmarked snapshots too, so reselecting a
-    // cached object never makes it newer than a subsequent todo.updated event.
     const todosStartedAt = snapshotStartedAt ?? todoSnapshotFirstSeen.get(snapshot) ?? Date.now();
     todoSnapshotFirstSeen.set(snapshot, todosStartedAt);
     seedSessionTodos(workspaceId, snapshot.session.id, snapshot.todos, { snapshotStartedAt: todosStartedAt });
@@ -2376,26 +2567,16 @@ export function seedSessionState(
   useSessionActivityStore.getState().observeTranscript(workspaceId, snapshot.session.id, transcript, true, {
     snapshotStartedAt,
   });
-  const backgroundShells = useBackgroundShellStore.getState().enabled;
-  if (backgroundShells) rememberHistoryBackgroundShells(workspaceId, snapshot);
+  rememberHistoryBackgroundShells(workspaceId, snapshot);
   for (const entry of syncs.values()) {
     if (entry.input.workspaceId !== workspaceId) continue;
     discoverTaskSessions(entry, snapshot.session.id);
-    // Opening a conversation (or refreshing it after a run) reads which of its
-    // background commands still run, now that its run state is seeded.
-    if (backgroundShells && (!options.engine || syncEngine(entry.input.baseUrl) === options.engine)) {
+    if (!options.engine || syncEngine(entry.input.baseUrl) === options.engine) {
       void reconcileBackgroundShells(entry, snapshot.session.id);
     }
   }
 }
 
-/**
- * A session the app just created has no history to load, so its surface must
- * not spend the first snapshot round trip in the "switching" state where the
- * composer refuses to send. Seed the cache from the create response and leave
- * it stale, so the first real fetch runs as a background refresh of a session
- * that is already on screen.
- */
 export function seedCreatedSessionSnapshot(workspaceId: string, session: Session) {
   getReactQueryClient().setQueryData<OpenworkSessionSnapshot>(
     snapshotKey(workspaceId, session.id),
@@ -2404,15 +2585,6 @@ export function seedCreatedSessionSnapshot(workspaceId: string, session: Session
   );
 }
 
-/**
- * Apply a server-confirmed revert to the local session caches.
- *
- * `session.revert` only reaches the renderer through the snapshot cache, so
- * after a successful `session.revert` call this stamps the returned revert
- * cursor into the cached snapshot, truncates the live transcript cache, and
- * refetches the snapshot to pick up the server's post-revert truth. Without
- * this the UI keeps rendering the old transcript until a full reload.
- */
 export function applySessionRevert(workspaceId: string, session: Session) {
   const queryClient = getReactQueryClient();
   const revertMessageId = session.revert?.messageID ?? null;
@@ -2428,11 +2600,9 @@ export function applySessionRevert(workspaceId: string, session: Session) {
   void queryClient.invalidateQueries({ queryKey: snapshotKey(workspaceId, session.id) });
 }
 
-/** Apply confirmed archive metadata for every caller, not only the transcript's Restore button. */
 export async function applySessionArchived(workspaceId: string, sessionId: string, archived: boolean) {
   const queryClient = getReactQueryClient();
   const queryKey = snapshotKey(workspaceId, sessionId);
-  // An older in-flight snapshot must not put the archived flag back after Restore.
   await queryClient.cancelQueries({ queryKey, exact: true });
   queryClient.setQueryData<OpenworkSessionHistory>(queryKey, current => current ? {
     ...current,
@@ -2441,7 +2611,6 @@ export async function applySessionArchived(workspaceId: string, sessionId: strin
   void queryClient.invalidateQueries({ queryKey, exact: true });
 }
 
-/** Clear a server-confirmed revert cursor without discarding cached history. */
 export function applySessionUnrevert(workspaceId: string, sessionId: string) {
   const queryClient = getReactQueryClient();
   void queryClient.cancelQueries({ queryKey: snapshotKey(workspaceId, sessionId) });
@@ -2469,6 +2638,7 @@ export function trackWorkspaceSessionSync(input: SyncOptions, sessionId: string 
     (entry.trackedSessionRefs.get(normalizedSessionId) ?? 0) + 1,
   );
   discoverTaskSessions(entry, normalizedSessionId);
+  if (entry.input.visibleSessionId === normalizedSessionId) void reconcileCloudChildren(entry, normalizedSessionId);
 
   return () => {
     const current = entry.trackedSessionRefs.get(normalizedSessionId) ?? 0;
@@ -2524,22 +2694,24 @@ export function __createWorkspaceSessionSyncForTest(input: SyncOptions) {
     nativeSequenceRevision: 0,
     nativeTerminalSessions: new Set(),
     permissionReconciles: new Map(),
+    questionReconciles: new Map(),
+    messageReconciles: new Map(),
     titleRecovery: null,
     shellInfo: new Map(),
     backgroundShellReads: new Set(),
+    backgroundJobRead: null,
+    deletedSessions: new Set(),
+    unsubscribeBackgroundWork: null,
   });
   return () => {
     const entry = syncs.get(key);
-    if (entry) {
-      for (const { timer } of entry.retainedSessionTimers.values()) clearTimeout(timer);
-      if (entry.statusReconcileTimer) clearTimeout(entry.statusReconcileTimer);
-      entry.statusReconcileAbort?.abort();
-      for (const controller of entry.permissionReconciles.values()) controller.abort();
-      for (const controller of entry.backgroundShellReads) controller.abort();
-    }
-    syncs.delete(key);
+    if (!entry) return;
+    entry.refs = 0;
+    disposeWorkspaceSync(key, entry);
   };
 }
+
+export { releaseWorkspaceSessionSync as __releaseWorkspaceSessionSyncForTest };
 
 export function __applySessionSyncEventForTest(input: SyncOptions, event: OpencodeEvent) {
   const entry = syncs.get(syncKey(input));

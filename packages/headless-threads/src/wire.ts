@@ -1,14 +1,8 @@
-/**
- * The wire boundary: schemas for native OpenCode session payloads, plus the
- * mapping into the headless thread types.
- *
- * Every schema is permissive about fields it does not name, so an engine or
- * server that grows a field does not break a benchmark run mid-campaign.
- */
 import { z } from "zod";
 
 import type {
   HeadlessThread,
+  HeadlessThreadFile,
   HeadlessThreadMessage,
   HeadlessThreadMessagePart,
   HeadlessThreadSnapshot,
@@ -20,7 +14,12 @@ const timeSchema = z
   .object({
     created: z.number().optional(),
     updated: z.number().optional(),
+    completed: z.number().optional(),
   })
+  .passthrough();
+
+const spanSchema = z
+  .object({ start: z.number().optional(), end: z.number().optional() })
   .passthrough();
 
 export const threadStatusSchema = z.discriminatedUnion("type", [
@@ -45,11 +44,14 @@ const partSchema = z
     text: z.string().optional(),
     tool: z.string().optional(),
     callID: z.string().optional(),
+    time: spanSchema.optional(),
     state: z.object({
       status: z.string().optional(),
       input: z.unknown().optional(),
       output: z.unknown().optional(),
       error: z.unknown().optional(),
+      title: z.string().optional(),
+      time: spanSchema.optional(),
     }).passthrough().optional(),
     synthetic: z.boolean().optional(),
     ignored: z.boolean().optional(),
@@ -78,8 +80,7 @@ const messageSchema = z
       })
       .passthrough(),
     parts: z.array(partSchema),
-  })
-  .passthrough();
+  });
 
 const todoSchema = z
   .object({
@@ -102,7 +103,7 @@ export const threadSnapshotSchema = z.object({
 });
 
 export type SessionWire = z.infer<typeof sessionSchema>;
-export type MessageWire = z.infer<typeof messageSchema>;
+export type MessageWire = z.infer<typeof messageSchema> & { files?: HeadlessThreadFile[] };
 type PartWire = z.infer<typeof partSchema>;
 type TodoWire = z.infer<typeof todoSchema>;
 
@@ -120,6 +121,10 @@ function toPart(part: PartWire): HeadlessThreadMessagePart {
   if (part.state?.input !== undefined) mapped.toolInput = part.state.input;
   if (typeof part.state?.output === "string") mapped.toolOutput = part.state.output;
   if (typeof part.state?.error === "string") mapped.toolError = part.state.error;
+  if (part.state?.title) mapped.toolTitle = part.state.title;
+  const span = part.state?.time ?? part.time;
+  if (span?.start !== undefined) mapped.startedAt = span.start;
+  if (span?.end !== undefined) mapped.endedAt = span.end;
   if (part.synthetic !== undefined) mapped.synthetic = part.synthetic;
   if (part.ignored !== undefined) mapped.ignored = part.ignored;
   return mapped;
@@ -160,6 +165,7 @@ export function toThreadMessage(message: MessageWire): HeadlessThreadMessage {
     role: message.info.role,
     parentId: message.info.parentID ?? null,
     createdAt: message.info.time?.created ?? null,
+    completedAt: message.info.time?.completed ?? null,
     error: toMessageError(message.info.error),
     usage: message.info.role === "assistant" && message.info.tokens ? {
       inputTokens: message.info.tokens?.input ?? 0,
@@ -170,6 +176,7 @@ export function toThreadMessage(message: MessageWire): HeadlessThreadMessage {
       cost: message.info.cost ?? 0,
     } : null,
     parts: message.parts.map(toPart),
+    ...(message.info.role === "user" && message.files?.length ? { files: message.files } : {}),
   };
 }
 

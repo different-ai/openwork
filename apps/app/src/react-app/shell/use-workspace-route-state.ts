@@ -1,10 +1,6 @@
-// The session route's data + navigation core: workspace/session loading
-// (refreshRouteState + background session fetch), endpoint and opencode
-// client resolution, URL-derived selection, redirects (fallback workspace,
-// welcome), desktop local-server reconnect, and the route inspector slice. Extracted verbatim from
-// session-route.tsx as the final step of its decomposition; the route keeps
-// composition, handlers, and JSX.
+import { useSessionManagementStore } from "@/react-app/domains/session/sidebar/session-management-store";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { isStandingChatSessionId } from "@/react-app/domains/agents/agent-chat-mode";
 import { useLocation, useNavigate, useParams } from "react-router";
 import type { Session } from "@opencode-ai/sdk/v2/client";
 import { denSessionUpdatedEvent, denSettingsChangedEvent } from "@/app/lib/den-session-events";
@@ -29,6 +25,7 @@ import {
   type OpenworkServerInfo,
   type WorkspaceList,
 } from "@/app/lib/desktop";
+import { readDenSettings } from "@/app/lib/den";
 import { createClient, unwrap } from "@/app/lib/opencode";
 import { createClientV2 } from "@/app/lib/opencode-v2-adapter";
 import { getNativeSession } from "@/app/lib/opencode-session-native";
@@ -44,12 +41,16 @@ import {
 import { useLocal } from "@/react-app/kernel/local-provider";
 import { useDenAuth } from "@/react-app/domains/cloud/den-auth-provider";
 import { useBootState } from "./boot-state";
+import { useChatProjects } from "./use-chat-projects";
 import {
   ensureDesktopLocalOpenworkConnection,
   shouldAttemptDesktopLocalReconnect,
 } from "./desktop-local-openwork";
+import { cloudWorkspaceConnection, engineChatRouting } from "./cloud-workspace-connection";
 import { resolveOpenworkConnection } from "./openwork-connection";
 import { createEngineRoutingPoller } from "./engine-routing-poller";
+import { createRouteArchiveReconciler, withArchiveTime } from "./route-session-archive";
+import { routeSessionUpdate } from "./route-session-update";
 import {
   commitRouteWorkspaceSelection,
   createRouteRefreshLifecycle,
@@ -74,10 +75,12 @@ import {
 } from "./route-workspaces";
 import {
   readActiveWorkspaceId,
+  readLastSessionFor,
   readWorkspaceOrderIds,
   writeActiveWorkspaceId,
   writeWorkspaceOrderIds,
 } from "./session-memory";
+import { remoteThreadKeyFromRouteId } from "@/lib/remote-session-route";
 import {
   legacySessionRoute,
   mergeWorkspaceRouteSession,
@@ -85,20 +88,16 @@ import {
   removeWorkspaceRouteSession,
   sessionIdForLegacyWorkspaceInference,
   automationsRoute,
-  calendarRoute,
   dashboardRoute,
   workspaceExtensionsRoute,
   workspaceSessionRoute,
 } from "./workspace-routes";
 
 export type UseWorkspaceRouteStateInput = {
-  /** A local first-send owner must survive workspace preparation until it has a real session. */
   preservePendingConversationRoute?: boolean;
   developerMode: boolean;
-  workspaceRoute?: "session" | "automations" | "calendar" | "dashboard" | "apps" | "activity";
-  /** Invoked when the openwork-server settings-changed event fires (the route bumps its settings version). */
+  workspaceRoute?: "session" | "automations" | "dashboard" | "apps" | "activity";
   onServerSettingsChanged: () => void;
-  /** Receives the local openwork-server host info discovered during refresh. */
   onHostInfo: (info: OpenworkServerInfo | null) => void;
 };
 
@@ -114,9 +113,6 @@ type ModernRouteSessionResolution =
   | { key: string; status: "loading" }
   | { key: string; status: "not-found" | "error"; message: string };
 
-/** Hard ceiling for each blocking await of a route refresh. A hung desktop
- * bridge or unresponsive server otherwise leaves `loading` true forever,
- * which the session pane renders as an indefinite loading state. */
 const ROUTE_REFRESH_STEP_TIMEOUT_MS = 15_000;
 const ROUTE_WORKSPACE_ACTIVATION_SETTLE_MS = 750;
 
@@ -147,7 +143,9 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
   const denAuth = useDenAuth();
   const params = useParams<{ workspaceId?: string; sessionId?: string }>();
   const routeWorkspaceId = params.workspaceId?.trim() || "";
-  const selectedSessionId = params.sessionId?.trim() || null;
+  const routeSessionId = params.sessionId?.trim() || null;
+  const remoteThreadKey = remoteThreadKeyFromRouteId(routeSessionId);
+  const explicitSessionId = remoteThreadKey ? null : routeSessionId;
   const extensionsRouteActive = /^\/(?:workspace\/[^/]+\/)?extensions(?:\/|$)/.test(location.pathname);
   const extensionsRoutePath = extensionsRouteActive
     ? location.pathname
@@ -155,7 +153,8 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
       .replace(/^\/extensions\/?/, "")
       .replace(/^\/+|\/+$/g, "")
     : "";
-  const workspaceInferenceSessionId = sessionIdForLegacyWorkspaceInference(routeWorkspaceId, selectedSessionId);
+  const agentThreadRoute = explicitSessionId !== null && isStandingChatSessionId(explicitSessionId);
+  const workspaceInferenceSessionId = sessionIdForLegacyWorkspaceInference(routeWorkspaceId, agentThreadRoute ? null : explicitSessionId);
   const legacyWorkspaceInferenceKey = routeWorkspaceId ? "" : workspaceInferenceSessionId;
   const routeWorkspaceIdRef = useRef(routeWorkspaceId);
   routeWorkspaceIdRef.current = routeWorkspaceId;
@@ -184,11 +183,6 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
       navigate(automationsRoute(), options);
       return;
     }
-    if (workspaceRoute === "calendar") {
-      if (/^\/calendar(?:\/|$)/.test(location.pathname)) return;
-      navigate(calendarRoute(), options);
-      return;
-    }
     if (workspaceRoute === "apps") {
       if (/^(?:\/apps|\/dashboard\/apps)(?:\/|$)/.test(location.pathname)) return;
       navigate("/apps", options);
@@ -211,6 +205,7 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
   const [client, setClient] = useState<OpenworkServerClient | null>(null);
   const [baseUrl, setBaseUrl] = useState("");
   const [token, setToken] = useState("");
+  const [cloudEngine, setCloudEngine] = useState(false);
   const [engineRoutingByServer, setEngineRoutingByServer] = useState<Record<string, boolean>>({});
   const engineRoutingByServerRef = useRef(engineRoutingByServer);
   const [engineRoutingPoller] = useState(() => createEngineRoutingPoller({
@@ -228,7 +223,15 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
   }));
   const [workspaces, setWorkspaces] = useState<RouteWorkspace[]>([]);
   const [workspaceOrderIds, setWorkspaceOrderIds] = useState<string[]>(() => readWorkspaceOrderIds());
-  const [sessionsByWorkspaceId, setSessionsByWorkspaceId] = useState<Record<string, RouteSession[]>>({});
+  const [sessionInventory, setSessionsByWorkspaceId] = useState<Record<string, RouteSession[]>>({});
+  const [archivePreview, setArchivePreview] = useState<{ workspaceId: string; sessionId: string; archived: number } | null>(null);
+  const sessionsByWorkspaceId = useMemo(() => {
+    if (!archivePreview) return sessionInventory;
+    const { workspaceId, sessionId, archived } = archivePreview;
+    const sessions = sessionInventory[workspaceId];
+    if (!sessions?.some((session) => session.id === sessionId)) return sessionInventory;
+    return { ...sessionInventory, [workspaceId]: sessions.map((session) => session.id === sessionId ? withArchiveTime(session, archived) : session) };
+  }, [sessionInventory, archivePreview]);
   const [errorsByWorkspaceId, setErrorsByWorkspaceId] = useState<Record<string, string | null>>({});
   const sessionReferenceLoadsRef = useRef(new Map<string, SessionReferenceLoad>());
   const [sessionReferenceRevision, setSessionReferenceRevision] = useState(0);
@@ -239,9 +242,6 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
   }, []);
   const [workspaceConnectionOverrides, setWorkspaceConnectionOverrides] = useState<Record<string, WorkspaceConnectionState>>({});
   const [routeError, setRouteError] = useState<string | null>(null);
-  // True while the desktop local server has not (re)published a usable base
-  // URL/token — a restart or boot gap. The route retains its last usable
-  // connection state during this window instead of clearing it.
   const [connectionPending, setConnectionPending] = useState(false);
   const [modernRouteSessionResolution, setModernRouteSessionResolution] = useState<ModernRouteSessionResolution | null>(null);
   const [routeRefreshVersion, setRouteRefreshVersion] = useState(0);
@@ -251,21 +251,17 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
     () => workspaces.find((workspace) => workspace.id === selectedWorkspaceId) ?? (selectedWorkspaceId ? null : workspaces[0] ?? null),
     [selectedWorkspaceId, workspaces],
   );
-  // Workspace-scoped API calls (sessions, events, activate, opencode/*) must
-  // hit the worker that owns the workspace, not the user's local server. The
-  // single source of truth for that routing is `resolveWorkspaceEndpoint`.
-  //
-  // We refresh the endpoint resolver behind a ref so the
-  // `endpointForWorkspace` callback stays permanently stable. Otherwise it
-  // would change on every `setBaseUrl`/`setToken`, which used to cascade up
-  // through `loadWorkspaceSessionsInBackground` and `refreshRouteState` and
-  // produce a tight render-refresh-setWorkspaces loop. Only connection
-  // resolution updates this ref: a render during refresh must not restore
-  // the old endpoint while the new workspace list is still being awaited.
+  const [startup, setStartup] = useState(() => {
+    if (!location.state?.desktopStartup || location.pathname !== "/session" || location.search || location.hash) return null;
+    const sessionId = readLastSessionFor(selectedWorkspaceId)?.trim();
+    if (!sessionId || remoteThreadKeyFromRouteId(sessionId) || isStandingChatSessionId(sessionId)) return null;
+    return { workspaceId: selectedWorkspaceId, sessionId, key: location.key };
+  });
+  const normalizedStartupWorkspace = useRef<string | null>(null);
   const workspaceServerClientResolverRef = useRef(
     createWorkspaceServerClientResolverState({ baseUrl: "", token: "" }),
   );
-  const updateLocalServer = useCallback((next: { baseUrl: string; token: string }) =>
+  const updateLocalServer = useCallback((next: { baseUrl: string; token: string; cloudEngine?: boolean }) =>
     workspaceServerClientResolverRef.current.update(next), []);
   const endpointForWorkspace = useCallback(
     (workspace: RouteWorkspace | null | undefined): ResolvedWorkspaceEndpoint | null =>
@@ -275,7 +271,7 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
   const endpointForSessionWorkspace = useCallback((workspace: RouteWorkspace | null | undefined): ResolvedWorkspaceEndpoint | null => {
     const endpoint = endpointForWorkspace(workspace);
     if (!endpoint) return null;
-    const routing = engineRoutingByServer[JSON.stringify([endpoint.baseUrl, endpoint.token])];
+    const routing = engineChatRouting(engineRoutingByServer, endpoint);
     if (routing === undefined) return null;
     return routing === true ? { ...endpoint, opencodeBaseUrl: `${endpoint.mountedBaseUrl}/opencode2` } : endpoint;
   }, [endpointForWorkspace, engineRoutingByServer]);
@@ -294,18 +290,33 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
   const loadedWorkspaceIdsRef = useRef(new Set<string>());
   const workspaceListAuthorizedRef = useRef(false);
   const runtimeSessionChangesRef = useRef(new Map<string, Map<string, RuntimeSessionChange>>());
+  const archiveChanges = useRef(createRouteArchiveReconciler());
+  const previewSessionArchive = useCallback((workspaceId: string, sessionId: string, archived: boolean) => {
+    const preview = { workspaceId, sessionId, archived: archived ? Date.now() : 0 };
+    setArchivePreview(preview);
+    return () => setArchivePreview((current) => current === preview ? null : current);
+  }, []);
+  const confirmSessionArchive = useCallback((workspaceId: string, sessionId: string, archived: boolean, saved: Pick<RouteSession, "time">) => {
+    const current = sessionsByWorkspaceIdRef.current;
+    const list = current[workspaceId];
+    if (!list) return;
+    const archivedAt = archived ? (saved.time.archived || Date.now()) : 0;
+    archiveChanges.current.confirm(workspaceId, sessionId, archivedAt, saved.time.updated);
+    const apply = (session: RouteSession) => withArchiveTime(session, archivedAt);
+    const next = { ...current, [workspaceId]: list.map((session) => session.id === sessionId ? apply(session) : session) };
+    sessionsByWorkspaceIdRef.current = next;
+    setSessionsByWorkspaceId(next);
+  }, []);
   const sessionMetadataGenerationsRef = useRef(new Map<string, number>());
   const sessionMetadataCallbacksRef = useRef(new Map<string, { key: string; callbacks: SessionMetadataCallbacks }>());
   const invalidateSessionInventory = useCallback((workspaceId: string) => {
     backgroundSessionLoadCoalescerRef.current.invalidate(workspaceId);
     loadedWorkspaceIdsRef.current.delete(workspaceId);
     delete pendingCreatedSessionIdsRef.current[workspaceId];
-    // Invalidate reference authority, not the open session's verified display
-    // metadata. A same-scope refresh can return an empty index; keep the direct
-    // session.get result until navigation, deletion, or an engine scope change.
     sessionMetadataGenerationsRef.current.set(workspaceId, (sessionMetadataGenerationsRef.current.get(workspaceId) ?? 0) + 1);
     sessionMetadataCallbacksRef.current.delete(workspaceId);
     runtimeSessionChangesRef.current.delete(workspaceId);
+    archiveChanges.current.clear(workspaceId);
     setSessionReferenceLoad(workspaceId);
     setSessionReferenceRevision((revision) => revision + 1);
   }, [setSessionReferenceLoad]);
@@ -386,7 +397,7 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
     return routeWorkspaceSessionLoadScope(
       workspace,
       endpoint,
-      engineRoutingByServerRef.current[JSON.stringify([endpoint?.baseUrl, endpoint?.token])],
+      engineChatRouting(engineRoutingByServerRef.current, endpoint),
     );
   }, [endpointForWorkspace]);
   const sessionReferenceWorkspaces = useMemo(() => new Map(workspaces.map((workspace) => [workspace.id, workspace])), [workspaces]);
@@ -398,7 +409,7 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
   });
   sessionReferenceAccessRef.current = {
     workspaces: sessionReferenceWorkspaces,
-    blocked: loading || connectionPending || Boolean(routeError) || !client,
+    blocked: loading || connectionPending || Boolean(routeError) || (!client && !cloudEngine),
     errors: errorsByWorkspaceId,
     connections: workspaceConnectionOverrides,
   };
@@ -412,6 +423,16 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
     if (connection && connection.status !== "connected") return false;
     return isSessionReferenceInventoryCurrent(sessionLoadScopeForWorkspace(workspace), loaded.scope);
   }, [endpointForWorkspace, sessionLoadScopeForWorkspace]);
+  const startupSelection = startup?.key === location.key
+    && startup.workspaceId === selectedWorkspaceId && !input.preservePendingConversationRoute
+    && !routeError && !cloudEngine && (!selectedWorkspace || selectedWorkspace.workspaceType === "local")
+    ? startup : null;
+  const startupSessionPending = Boolean(startupSelection && (loading || connectionPending
+    || (selectedWorkspace && retryingWorkspaceIds.includes(selectedWorkspaceId))));
+  const restoredSessionId = startupSelection && !startupSessionPending && isSessionReferenceWorkspaceCurrent(selectedWorkspaceId)
+    && sessionsByWorkspaceId[selectedWorkspaceId]?.some((session) => session.id === startupSelection.sessionId && !session.time.archived)
+    ? startupSelection.sessionId : null;
+  const selectedSessionId = explicitSessionId ?? restoredSessionId;
   const isSessionReferenceCurrent = useCallback((reference: SessionReferenceIdentity) => (
     isSessionReferenceWorkspaceCurrent(reference.workspaceId)
       && sessionReferenceLoadsRef.current.get(reference.workspaceId)?.sessionIds.has(reference.sessionId) === true
@@ -421,6 +442,7 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
     const loaded = sessionReferenceLoadsRef.current.get(workspace.id);
     return {
       workspaceId: workspace.id,
+      workspaceTitle: workspace.displayNameResolved,
       available,
       sessions: available
         ? (sessionsByWorkspaceId[workspace.id] ?? []).filter((session) => loaded?.sessionIds.has(session.id))
@@ -438,7 +460,7 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
         const scope = sessionLoadScopeForWorkspace(workspace);
         if (scope === null) return;
         const endpoint = endpointForWorkspace(workspace);
-        const engineV2ChatRouting = engineRoutingByServerRef.current[JSON.stringify([endpoint?.baseUrl, endpoint?.token])] === true;
+        const engineV2ChatRouting = engineChatRouting(engineRoutingByServerRef.current, endpoint) === true;
         await backgroundSessionLoadCoalescerRef.current.run(workspace.id, scope, async (isLoadCurrent) => {
           if (!isSessionReferenceInventoryCurrent(scope, sessionReferenceLoadsRef.current.get(workspace.id)?.scope)) {
             setSessionReferenceLoad(workspace.id);
@@ -453,7 +475,7 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
             if (!isCurrent()) return;
             if (!endpoint) return;
             try {
-              // The sidebar lists from whichever engine chat is routed to.
+              const listRevision = archiveChanges.current.revision();
               const fetchedItems = engineV2ChatRouting
                 ? await listRouteSessions(endpoint, v2RouteSessionList)
                 : await listRouteSessions(endpoint);
@@ -464,6 +486,7 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
                     normalizeDirectoryPath(session?.directory ?? "") === workspaceRoot,
                   )
                 : fetchedItems;
+              items = items.map((session) => archiveChanges.current.reconcile(workspace.id, session, { listRevision }));
               if (runtimeChanges.size > 0) {
                 const byId = new Map(items.map((session) => [session.id, session]));
                 for (const [sessionId, applyChange] of runtimeChanges) {
@@ -478,6 +501,8 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
               const next = { ...current, [workspace.id]: nextItems };
               sessionsByWorkspaceIdRef.current = next;
               setSessionsByWorkspaceId(next);
+              if (engineV2ChatRouting) useSessionManagementStore.getState().pruneSideChatPromotions(workspace.id,
+                new Set(nextItems.flatMap(session => session.openworkSessionLink?.owned ? [session.id] : [])));
               const verifiedCreatedIds = sessionReferenceLoadsRef.current.get(workspace.id)?.createdSessionIds;
               const itemIds = new Set(items.map((session) => session.id));
               const createdSessionIds = new Set(nextItems.flatMap((session) =>
@@ -494,7 +519,6 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
               setRetryingWorkspaceIds((current) =>
                 current.includes(workspace.id) ? current.filter((id) => id !== workspace.id) : current,
               );
-              // Retry an initially empty index once while the managed engine warms up.
               if (items.length === 0 && attempt === 0) {
                 window.setTimeout(() => {
                   if (!isCurrent()) return;
@@ -504,13 +528,15 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
               }
             } catch (error) {
               if (!isCurrent()) return;
-              // Cold index reads can time out. Keep startup quiet through backoff.
               if (attempt + 1 < MAX_ATTEMPTS && classifyRouteSessionReadError(error) === "retryable") {
                 await new Promise((r) => window.setTimeout(r, backoffMs(attempt)));
                 await fetchWithRetries(attempt + 1);
                 return;
               }
               invalidateSessionInventory(workspace.id);
+              if (error instanceof Error && "code" in error && error.code === "opencode_config_invalid") {
+                setErrorsByWorkspaceId((current) => ({ ...current, [workspace.id]: error.message }));
+              }
               setRetryingWorkspaceIds((current) =>
                 current.includes(workspace.id) ? current.filter((id) => id !== workspace.id) : current,
               );
@@ -550,20 +576,14 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
         const endpoint = endpointForWorkspace(workspace);
         if (!endpoint) throw new Error(`Workspace endpoint unavailable for ${selectedId}.`);
         if (workspace?.workspaceType === "local" && serverActiveWorkspaceIdRef.current === selectedId) return;
-        await endpoint.client.activateWorkspace(endpoint.workspaceId, { persist: true });
+        const registry = client?.baseUrl === endpoint.baseUrl ? client : endpoint.client;
+        await registry?.activateWorkspace(endpoint.workspaceId, { persist: true });
         if (workspace?.workspaceType === "local") serverActiveWorkspaceIdRef.current = selectedId;
       },
     });
   };
 
   const refreshRouteState = useCallback(async (options?: { supersede?: boolean }) => {
-    // Dedupe: if a refresh is already running, skip this call. Fast workspace
-    // switches used to fire 5-6 overlapping refreshRouteState() calls which
-    // each fetched workspaces + sessions for every workspace. That workload
-    // multiplied quickly on the event loop and caused the UI to freeze.
-    // Callers reacting to changed connection info pass `supersede` instead of
-    // resetting the in-flight guard: the running attempt goes stale (its
-    // remaining writes are discarded) rather than racing the new one.
     const attempt = refreshLifecycleRef.current.begin(options);
     if (!attempt) return;
     sessionReferenceAccessRef.current.blocked = true;
@@ -577,6 +597,13 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
         try {
           desktopList = await withRouteRefreshTimeout(workspaceBootstrap(), "Desktop workspace bootstrap") as WorkspaceList;
           desktopWorkspaces = (desktopList.workspaces ?? []).map(mapDesktopWorkspace);
+          if (attempt.isCurrent() && !workspacesRef.current.length) {
+            const localWorkspaces = desktopWorkspaces.filter((workspace) => workspace.workspaceType === "local");
+            if (localWorkspaces.length) {
+              setWorkspaces(orderRouteWorkspaces(localWorkspaces, workspaceOrderIdsRef.current));
+              setLegacySelectedWorkspaceId((current) => current || resolveWorkspaceListSelectedId(desktopList) || localWorkspaces[0].id);
+            }
+          }
         } catch (error) {
           const message = describeRouteError(error);
           console.error("[session-route] workspaceBootstrap failed", error);
@@ -590,31 +617,27 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
       }
       if (!attempt.isCurrent()) return;
 
-      const { normalizedBaseUrl, resolvedToken, resolvedHostToken, hostInfo } = await withRouteRefreshTimeout(
+      const connection = await withRouteRefreshTimeout(
         resolveOpenworkConnection(),
         "OpenWork server connection",
       );
       if (!attempt.isCurrent()) return;
+      const cloud = connection.source === "cloud-engine" ? cloudWorkspaceConnection(readDenSettings()) : null;
+      const { resolvedHostToken, hostInfo } = connection;
+      const normalizedBaseUrl = cloud?.server.baseUrl ?? connection.normalizedBaseUrl;
+      const resolvedToken = cloud?.server.token ?? connection.resolvedToken;
+      const localServer = { baseUrl: normalizedBaseUrl, token: resolvedToken, cloudEngine: Boolean(cloud) };
       if (!normalizedBaseUrl || !resolvedToken) {
         invalidateSessionInventories();
         const gapPlan = planRouteConnectionGap({ desktopRuntime: isDesktopRuntime() });
         routeReadyAfterRefresh = gapPlan.markRouteReady;
         if (gapPlan.retainExistingState) {
-          // Transient desktop gap: the local server is booting or restarting
-          // (app update, remote-access toggle, slow cold start) and has not
-          // republished its ephemeral base URL/tokens yet. Retain the
-          // workspaces, session lists, and host info as display state, but
-          // quarantine the live connection: the previous loopback port is no
-          // longer owned by our server, and a request there would hand the
-          // stale bearer token to whatever process binds the freed port.
-          // Boot or the reconnect effect publishes fresh info and supersedes
-          // this refresh. Only seed workspaces when the route has none so a
-          // fresh renderer still shows the sidebar under the boot overlay.
           setConnectionPending(true);
           updateLocalServer({ baseUrl: "", token: "" });
           setClient(null);
           setBaseUrl("");
           setToken("");
+          setCloudEngine(false);
           if (workspacesRef.current.length === 0 && desktopWorkspaces.length > 0) {
             const orderedDesktopWorkspaces = commitStableWorkspaceOrder(desktopWorkspaces);
             setWorkspaces(orderedDesktopWorkspaces);
@@ -625,13 +648,11 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
           return;
         }
         onHostInfo(hostInfo);
-        // Keep the workspace endpoint resolver in lockstep with the disconnected state.
-        // Otherwise a previously-cached baseUrl/token would still resolve a
-        // (now invalid) endpoint for any callback that consults the resolver ref.
         updateLocalServer({ baseUrl: "", token: "" });
         setClient(null);
         setBaseUrl("");
         setToken("");
+        setCloudEngine(false);
         const orderedDesktopWorkspaces = commitStableWorkspaceOrder(desktopWorkspaces);
         setWorkspaces(orderedDesktopWorkspaces);
         sessionsByWorkspaceIdRef.current = {};
@@ -641,19 +662,17 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
         setLegacySelectedWorkspaceId(resolveWorkspaceListSelectedId(desktopList) || orderedDesktopWorkspaces[0]?.id || "");
         return;
       }
-      // Update the local-server resolver synchronously, BEFORE we kick off any
-      // workspace-scoped requests below. `endpointForWorkspace` reads from
-      // this resolver synchronously, including while the workspace list below
-      // is awaited. Old inventory reads must immediately become stale.
-      updateLocalServer({ baseUrl: normalizedBaseUrl, token: resolvedToken });
+      updateLocalServer(localServer);
 
-      const openworkClient = createOpenworkServerClient({
+      const openworkClient = cloud ? null : createOpenworkServerClient({
         baseUrl: normalizedBaseUrl,
         token: resolvedToken,
         hostToken: resolvedHostToken || undefined,
       });
       const workspaceListState = await refreshRouteWorkspaceListState({
-        load: () => withRouteRefreshTimeout(openworkClient.listWorkspaces(), "Workspace list"),
+        load: openworkClient
+          ? () => withRouteRefreshTimeout(openworkClient.listWorkspaces(), "Workspace list")
+          : async () => ({ items: cloud ? [cloud.workspace] : [], activeId: cloud?.workspace.id }),
         desktopWorkspaces,
         previousWorkspaces: workspacesRef.current,
         orderIds: workspaceOrderIdsRef.current,
@@ -683,16 +702,11 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
       }
       serverActiveWorkspaceIdRef.current = workspaceListState.activeId ?? "";
 
-      // Preserve any sessions we already have cached so switching routes
-      // doesn't erase the sidebar while we refetch.
       const alreadyLoadedWorkspaceIds = new Set(loadedWorkspaceIdsRef.current);
       const cachedEntries = nextWorkspaces.map((workspace) => ({
         workspaceId: workspace.id,
         sessions: sessionsByWorkspaceIdRef.current[workspace.id] ?? [],
       }));
-      // Prefer, in order: the URL-selected workspace (if it owns the session),
-      // the user's last-active workspace from localStorage, the desktop's
-      // activeId, the server's activeId, then the first known workspace.
       const persistedActiveId = readActiveWorkspaceId();
       let nextWorkspaceId =
         (routeWorkspaceIdRef.current && nextWorkspaces.some((w) => w.id === routeWorkspaceIdRef.current)
@@ -717,14 +731,13 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
         alreadyLoadedWorkspaceIds,
       );
 
-      updateLocalServer({ baseUrl: normalizedBaseUrl, token: resolvedToken });
+      updateLocalServer(localServer);
 
       setConnectionPending(false);
       setClient(openworkClient);
       setBaseUrl(normalizedBaseUrl);
       setToken(resolvedToken);
-      // Publish host credentials/generation with their endpoint, never before
-      // the awaited workspace refresh while React still holds the old port.
+      setCloudEngine(localServer.cloudEngine);
       onHostInfo(hostInfo);
       workspacesRef.current = nextWorkspaces;
       setWorkspaces(nextWorkspaces);
@@ -747,10 +760,6 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
         errors: {},
       });
 
-      // Session list comes from OpenCode's index and can be slow on cold
-      // boot. Kick it off in the background instead of blocking the route
-      // so the UI is interactive immediately; the sidebar shows a
-      // loading state per-workspace until the list arrives.
       const backgroundWorkspaces = nextWorkspaces.filter((workspace) => backgroundWorkspaceIds.includes(workspace.id));
       if (backgroundWorkspaces.length > 0) {
         void loadWorkspaceSessionsInBackground(backgroundWorkspaces);
@@ -775,15 +784,9 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
       }
     } finally {
       attempt.finish();
-      // A superseded attempt changes nothing here: the newer attempt owns
-      // loading, the refresh version, and boot-overlay readiness.
       if (attempt.isCurrent()) {
         setLoading(false);
         setRouteRefreshVersion((current) => current + 1);
-        // Tell the boot overlay the first route data load has completed so
-        // the overlay dismisses after BOTH the desktop boot and the workspace
-        // list/sessions are ready. A transient desktop connection gap does
-        // not count: the overlay must outlast the restart recovery.
         if (routeReadyAfterRefresh) {
           markBootRouteReady();
         }
@@ -813,6 +816,7 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
     };
   }, [invalidateSessionInventories, refreshRouteState]);
 
+  const projects = useChatProjects(workspaces, client, refreshRouteState);
   const routeWorkspaceKnown = Boolean(
     routeWorkspaceId && workspaces.some((workspace) => workspace.id === routeWorkspaceId),
   );
@@ -823,8 +827,6 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
     }
     if (!routeWorkspaceId) return;
 
-    // The URL is the user's newest selection. Persist it synchronously so a
-    // slow refresh or activation can never leave storage on an older route.
     setLegacySelectedWorkspaceId(routeWorkspaceId);
     writeActiveWorkspaceId(routeWorkspaceId);
     if (!routeWorkspaceKnown) return;
@@ -836,15 +838,10 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
         (workspaceId) => workspaceSelectionCommitRef.current(workspaceId),
       );
     }, ROUTE_WORKSPACE_ACTIVATION_SETTLE_MS);
-    // On navigation only the routed workspace needs a load: boot already
-    // scheduled background loads for every other unloaded workspace. The
-    // routed one is refetched even when it loaded before — a non-selected
-    // workspace receives no engine events, so sessions created outside this
-    // window (agents, other clients) only reach its list through a refetch.
-    // A first load shows the loading indicator; a refresh stays silent so the
-    // existing rows and the New task control never flicker.
     const workspace = workspacesRef.current.find((item) => item.id === routeWorkspaceId);
-    if (workspace) {
+    const startupLoaded = normalizedStartupWorkspace.current === routeWorkspaceId && isSessionReferenceWorkspaceCurrent(routeWorkspaceId);
+    normalizedStartupWorkspace.current = null;
+    if (workspace && !startupLoaded) {
       if (!loadedWorkspaceIdsRef.current.has(workspace.id)) {
         setRetryingWorkspaceIds((current) => Array.from(new Set([...current, workspace.id])));
       }
@@ -855,7 +852,7 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
       window.clearTimeout(workspaceSelectionCommitTimerRef.current);
       workspaceSelectionCommitTimerRef.current = null;
     };
-  }, [loadWorkspaceSessionsInBackground, routeWorkspaceId, routeWorkspaceKnown]);
+  }, [isSessionReferenceWorkspaceCurrent, loadWorkspaceSessionsInBackground, routeWorkspaceId, routeWorkspaceKnown]);
   const createWorkspaceSessionMetadataCallbacks = useCallback((runtime: SessionMetadataRuntime): SessionMetadataCallbacks => {
     const { workspaceId, runtimeWorkspaceId, opencodeBaseUrl, openworkToken } = runtime;
     const workspace = sessionReferenceAccessRef.current.workspaces.get(workspaceId);
@@ -867,9 +864,6 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
     const isCurrent = (mode: "publish" | "journal" = "publish") => {
       const access = sessionReferenceAccessRef.current;
       const currentWorkspace = access.workspaces.get(workspaceId);
-      // A recovery retains its old access error until the list succeeds. Allow
-      // current-scope events into that pending list's journal, never into visible
-      // metadata or reference authorization while the error is unresolved.
       const journalOnly = mode === "journal" && runtimeSessionChangesRef.current.has(workspaceId);
       const accessFailed = access.errors[workspaceId] || access.connections[workspaceId]?.status === "error";
       if (!workspaceListAuthorizedRef.current || !currentWorkspace || (accessFailed && !journalOnly)
@@ -877,7 +871,7 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
         || scope === null || sessionLoadScopeForWorkspace(currentWorkspace) !== scope) return false;
       const endpoint = endpointForWorkspace(currentWorkspace);
       if (!endpoint || endpoint.workspaceId !== runtimeWorkspaceId || endpoint.token !== openworkToken) return false;
-      const v2 = engineRoutingByServerRef.current[JSON.stringify([endpoint.baseUrl, endpoint.token])] === true;
+      const v2 = engineChatRouting(engineRoutingByServerRef.current, endpoint) === true;
       return opencodeBaseUrl === (v2 ? `${endpoint.mountedBaseUrl}/opencode2` : endpoint.opencodeBaseUrl);
     };
     const directoryMatches = (directory: string) => {
@@ -910,11 +904,12 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
           callbacks.onSessionDeleted(update.sessionId);
           return;
         }
+        const apply = routeSessionUpdate(workspaceId, update.sessionId, info, archiveChanges.current);
         const changes = runtimeSessionChangesRef.current.get(workspaceId);
         const previousChange = changes?.get(update.sessionId);
         changes?.set(update.sessionId, (session) => {
           const current = previousChange ? previousChange(session) : session;
-          return current ? { ...current, ...info, id: update.sessionId } : undefined;
+          return current ? apply(current) : undefined;
         });
         if (!isCurrent()) return;
         const loaded = sessionReferenceLoadsRef.current.get(workspaceId);
@@ -922,12 +917,13 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
         const list = sessionsByWorkspaceIdRef.current[workspaceId] ?? [];
         const session = list.find((item) => item.id === update.sessionId);
         if (!session) return;
-        const nextSession = { ...session, ...info, id: update.sessionId };
+        const nextSession = apply(session);
         if (JSON.stringify(session) === JSON.stringify(nextSession)) return;
         publish(mergeWorkspaceRouteSession(list, nextSession));
       },
       onSessionDeleted: (sessionId) => {
         if (!isCurrent("journal") || !sessionId) return;
+        archiveChanges.current.remove(workspaceId, sessionId);
         runtimeSessionChangesRef.current.get(workspaceId)?.set(sessionId, () => undefined);
         if (!isCurrent()) return;
         delete pendingCreatedSessionIdsRef.current[workspaceId]?.[sessionId];
@@ -967,8 +963,8 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
   }, [workspaces]);
 
   useEffect(() => {
-    sessionsByWorkspaceIdRef.current = sessionsByWorkspaceId;
-  }, [sessionsByWorkspaceId]);
+    sessionsByWorkspaceIdRef.current = sessionInventory;
+  }, [sessionInventory]);
 
   useEffect(() => {
     let cancelled = false;
@@ -984,16 +980,10 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
 
     const handleSettingsChange = () => {
       onServerSettingsChanged();
-      // Fresh connection info was published (boot, restart, or reconnect).
-      // Supersede any in-flight refresh — including one stuck mid-flight
-      // (e.g. macOS backgrounded the webview and never let a fetch resolve) —
-      // so its stale resolution cannot overwrite the new connection state.
       void refreshRouteState({ supersede: true });
     };
     window.addEventListener("openwork-server-settings-changed", handleSettingsChange);
 
-    // Also retry on visibility flip independently — even when nobody else
-    // dispatches the settings event.
     const handleVisibility = () => {
       if (typeof document === "undefined") return;
       if (document.visibilityState !== "visible") return;
@@ -1019,10 +1009,6 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
     };
   }, [refreshRouteState]);
 
-  // Inspector wiring: publish the route's current state so an external
-  // operator (or an AI driver using browser tools) can call
-  // `window.__openwork.snapshot()` or `window.__openwork.slice("route")` and
-  // see workspaces / sessions / connection info without walking the DOM.
   useEffect(() => {
     const dispose = publishInspectorSlice("route", () => ({
       loading,
@@ -1071,14 +1057,20 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
     workspaces,
   ]);
 
-  // Once workspaces are loaded, normalize the URL onto the active workspace.
-  // Deliberately no last-session restore here: a fresh app load with no
-  // session in the URL lands on the empty "new task" state instead of
-  // jumping back into the previously opened session.
   useEffect(() => {
     if (input.preservePendingConversationRoute) return;
+    if (startupSessionPending) {
+      const cancel = () => setStartup(null);
+      const timer = window.setTimeout(cancel, ROUTE_REFRESH_STEP_TIMEOUT_MS);
+      document.addEventListener("beforeinput", cancel, true);
+      return () => {
+        window.clearTimeout(timer);
+        document.removeEventListener("beforeinput", cancel, true);
+      };
+    }
     if (loading) return;
     if (routeWorkspaceId && workspaces.length > 0 && !workspaces.some((workspace) => workspace.id === routeWorkspaceId)) {
+      if (projects.active && workspaceRoute === "session" && !extensionsRouteActive) return;
       const fallbackWorkspaceId = workspaces.some((workspace) => workspace.id === legacySelectedWorkspaceId)
         ? legacySelectedWorkspaceId
         : workspaces[0]?.id || "";
@@ -1088,10 +1080,15 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
       return;
     }
     if (!routeWorkspaceId && selectedWorkspaceId) {
+      if (startupSelection) normalizedStartupWorkspace.current = selectedWorkspaceId;
       normalizeWorkspaceRoute(selectedWorkspaceId, selectedSessionId, { replace: true });
     }
   }, [
     input.preservePendingConversationRoute,
+    startupSessionPending,
+    startupSelection,
+    projects.active,
+    workspaceRoute,
     extensionsRouteActive,
     extensionsRoutePath,
     loading,
@@ -1103,8 +1100,6 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
     workspaces,
   ]);
 
-  // Desktop starts in the normal task UI; deployment sign-in and activation
-  // gates are owned by the app root. Keep the non-desktop welcome path.
   useEffect(() => {
     if (isDesktopRuntime()) return;
     if (loading) return;
@@ -1115,13 +1110,6 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
     navigate("/welcome", { replace: true });
   }, [denAuth.isSignedIn, denAuth.status, input.preservePendingConversationRoute, loading, local.prefs.hasCompletedOnboarding, navigate, workspaces.length]);
 
-  // NOTE: Blueprint seeding was removed from the route.
-  // It was firing `materializeBlueprintSessions` + a session re-fetch on every
-  // workspace change, which cascaded setState updates and froze the UI after
-  // a few rapid switches. Empty workspaces now simply show "No tasks yet." and
-  // the user creates their first session explicitly via "New task". Seeding
-  // can be reintroduced later as a one-shot triggered from a button or from
-  // the onboarding flow, not from the route effect loop.
   useEffect(() => {
     if (client && !connectionPending) {
       reconnectAttemptedWorkspaceIdRef.current = "";
@@ -1151,23 +1139,18 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
     }).catch((error) => {
       const message = error instanceof Error ? error.message : describeRouteError(error);
       setRouteError(message);
-      // Recovery definitively failed. Release the boot overlay so the
-      // retained route (with this error surfaced) is visible instead of the
-      // overlay wedging forever.
       markBootRouteReady();
     });
   }, [bootPhase, bootRouteReady, client, connectionPending, loading, markBootRouteReady, selectedWorkspace, workspaces]);
 
   const selectedWorkspaceRoot = selectedWorkspace?.path?.trim() || "";
-  // Single source of truth for the selected workspace's server URL/token/id:
-  // the user's local OpenWork server.
-  const selectedWorkspaceEndpoint = useWorkspaceServerClient(selectedWorkspace, { baseUrl, token });
+  const selectedWorkspaceEndpoint = useWorkspaceServerClient(selectedWorkspace, { baseUrl, token, cloudEngine });
   const selectedWorkspaceServerToken = selectedWorkspaceEndpoint?.token ?? "";
   const defaultOpencodeBaseUrl = selectedWorkspaceEndpoint?.opencodeBaseUrl ?? "";
   const opencode2BaseUrl = selectedWorkspaceEndpoint ? `${selectedWorkspaceEndpoint.mountedBaseUrl}/opencode2` : "";
   const routingServerUrl = selectedWorkspaceEndpoint?.baseUrl ?? "";
   const routingServerToken = selectedWorkspaceEndpoint?.token ?? "";
-  const selectedEngineRouting = engineRoutingByServer[JSON.stringify([routingServerUrl, routingServerToken])];
+  const selectedEngineRouting = engineChatRouting(engineRoutingByServer, selectedWorkspaceEndpoint);
   const engineRoutingReady = Boolean(routingServerUrl) && selectedEngineRouting !== undefined;
   const engineV2ChatRouting = selectedEngineRouting === true;
   useEffect(() => {
@@ -1182,7 +1165,7 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
   useEffect(() => {
     const sources: Array<{ key: string; read: () => Promise<boolean> }> = [];
     const serverKeys = new Set<string>();
-    for (const server of [{ baseUrl, token }, { baseUrl: routingServerUrl, token: routingServerToken }]) {
+    for (const server of cloudEngine ? [] : [{ baseUrl, token }, { baseUrl: routingServerUrl, token: routingServerToken }]) {
       const key = JSON.stringify([server.baseUrl, server.token]);
       if (!server.baseUrl || serverKeys.has(key)) continue;
       serverKeys.add(key);
@@ -1192,14 +1175,11 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
           const status = await withRouteRefreshTimeout(openworkClient.getEngineV2PreviewStatus(), "Engine routing status");
           return status.enabled && status.chatRouting;
         } catch (error) {
-          // Only a legacy server's 404 establishes v1; transient failures stay unknown.
           if (error instanceof OpenworkServerError && error.status === 404) return false;
           throw error;
         }
       } });
     }
-    // A server that stopped being polled must revalidate when selected again.
-    // Keep the local server's readiness while it remains in the polling set.
     const knownRouting = Object.entries(engineRoutingByServerRef.current);
     if (knownRouting.some(([key]) => !serverKeys.has(key))) {
       const next = Object.fromEntries(knownRouting.filter(([key]) => serverKeys.has(key)));
@@ -1207,7 +1187,7 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
       setEngineRoutingByServer(next);
     }
     engineRoutingPoller.reconcile(sources);
-  }, [baseUrl, token, routingServerUrl, routingServerToken, engineRoutingPoller]);
+  }, [baseUrl, token, cloudEngine, routingServerUrl, routingServerToken, engineRoutingPoller]);
   useEffect(() => {
     const scopes = workspaceSessionLoadScopesRef.current;
     const changed: RouteWorkspace[] = [];
@@ -1218,8 +1198,6 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
         sessionMetadataGenerationsRef.current.set(workspace.id, (sessionMetadataGenerationsRef.current.get(workspace.id) ?? 0) + 1);
         sessionMetadataCallbacksRef.current.delete(workspace.id);
         setSessionReferenceRevision((revision) => revision + 1);
-        // A ready scope supersedes through run(), preserving any fresh load
-        // already started by a concurrent route refresh. Unknown scopes cannot run.
         if (scope === null) backgroundSessionLoadCoalescerRef.current.invalidate(workspace.id);
         delete pendingCreatedSessionIdsRef.current[workspace.id];
         delete hydratedRouteSessionIdsRef.current[workspace.id];
@@ -1240,14 +1218,14 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
     if (changed.length === 0) return;
     setRetryingWorkspaceIds((current) => Array.from(new Set([...current, ...changed.map((workspace) => workspace.id)])));
     void loadWorkspaceSessionsInBackground(orderRouteWorkspaces(changed, [selectedWorkspaceId]));
-  }, [baseUrl, token, engineRoutingByServer, workspaces, selectedWorkspaceId, invalidateSessionInventory, loadWorkspaceSessionsInBackground, sessionLoadScopeForWorkspace, setSessionReferenceLoad]);
+  }, [baseUrl, token, cloudEngine, engineRoutingByServer, workspaces, selectedWorkspaceId, invalidateSessionInventory, loadWorkspaceSessionsInBackground, sessionLoadScopeForWorkspace, setSessionReferenceLoad]);
   const opencodeBaseUrl = engineV2ChatRouting ? opencode2BaseUrl : defaultOpencodeBaseUrl;
   const selectedWorkspaceError = errorsByWorkspaceId[selectedWorkspaceId] ?? null;
   const selectedSessionKnown = Boolean(
     selectedSessionId &&
       (sessionsByWorkspaceId[selectedWorkspaceId] ?? []).some((session) => session?.id === selectedSessionId),
   );
-  const modernRouteSessionLoadKey = routeWorkspaceId && selectedSessionId && selectedWorkspace && selectedWorkspaceEndpoint
+  const modernRouteSessionLoadKey = !agentThreadRoute && routeWorkspaceId && selectedSessionId && selectedWorkspace && selectedWorkspaceEndpoint
     ? JSON.stringify([
         routeWorkspaceId,
         selectedSessionId,
@@ -1274,9 +1252,6 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
     );
     if (stale.length === 0) return;
     for (const [workspaceId] of stale) delete hydratedRouteSessionIdsRef.current[workspaceId];
-    // A direct read that settled just before its inventory is marked hydrated
-    // after that inventory merged, so the marker alone cannot prove the session
-    // is display-only. Sessions the fetched inventory knows stay listed.
     const displayOnly = stale.filter(([workspaceId, sessionId]) =>
       sessionReferenceLoadsRef.current.get(workspaceId)?.sessionIds.has(sessionId) !== true);
     if (displayOnly.length === 0) return;
@@ -1367,7 +1342,7 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
   }, [modernRouteSessionLoadKey, selectedSessionId, selectedSessionKnown, selectedWorkspaceId]);
   const routeNotFoundMessage = (() => {
     if (loading) return null;
-    if (routeWorkspaceId && !selectedWorkspace) {
+    if ((client || cloudEngine) && !connectionPending && !routeError && routeWorkspaceId && !selectedWorkspace) {
       return "Workspace was not found. Select a new workspace from the sidebar.";
     }
     if (selectedSessionId && !selectedSessionKnown && activeModernRouteSessionResolution?.status === "not-found") {
@@ -1378,8 +1353,6 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
     }
     return null;
   })();
-  // Boot-level loading blocks the whole UI. Session-list retries only fill the
-  // sidebar; they must not gate the composer/New task.
   const effectiveLoading = loading;
 
   const opencodeClient = useMemo(
@@ -1409,12 +1382,16 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
 
   return {
     navigateToWorkspaceSession,
+    projects,
     routeWorkspaceId,
     selectedSessionId,
+    startupSessionPending,
+    remoteThreadKey,
     loading,
     effectiveLoading,
     connectionPending,
     client,
+    cloudEngine,
     baseUrl,
     token,
     workspaces,
@@ -1427,6 +1404,8 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
     sessionReferenceInventories,
     isSessionReferenceCurrent,
     setSessionsByWorkspaceId,
+    previewSessionArchive,
+    confirmSessionArchive,
     sessionsByWorkspaceIdRef,
     errorsByWorkspaceId,
     setErrorsByWorkspaceId,
@@ -1444,6 +1423,7 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
     selectedWorkspaceEndpoint,
     selectedWorkspaceServerToken,
     opencodeBaseUrl,
+    engineRoutingReady,
     opencodeClient,
     selectedWorkspaceIsLoading,
     selectedWorkspaceError,

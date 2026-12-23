@@ -16,7 +16,6 @@ import {
   createDefaultPlatform,
   PlatformProvider,
 } from "./react-app/kernel/platform";
-import { AppProviders } from "./react-app/shell/providers";
 import { AppErrorBoundary } from "./react-app/shell/app-error-boundary";
 import { AppRoot } from "./react-app/shell/app-root";
 import { setWebNotificationHandler } from "./react-app/shell/desktop-notifications";
@@ -30,8 +29,6 @@ if (!root) {
   throw new Error("Root element not found");
 }
 
-// Keep one startup promise across StrictMode renders. Rejections now reach the
-// error boundary, and pending bootstrap IPC no longer leaves an empty root.
 const startup = Promise.resolve().then(async () => {
   startWebErrorMonitoring();
   bootstrapTheme();
@@ -49,11 +46,9 @@ const startup = Promise.resolve().then(async () => {
     <QueryClientProvider client={queryClient}>
       <TooltipProvider>
         <PlatformProvider value={platform}>
-          <AppProviders>
-            <Router>
-              <AppRoot />
-            </Router>
-          </AppProviders>
+          <Router>
+            <AppRoot />
+          </Router>
         </PlatformProvider>
       </TooltipProvider>
     </QueryClientProvider>

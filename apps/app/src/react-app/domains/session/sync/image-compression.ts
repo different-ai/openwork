@@ -2,26 +2,29 @@ const IMAGE_COMPRESS_MAX_PX = 2048;
 const IMAGE_COMPRESS_QUALITY = 0.82;
 const IMAGE_COMPRESS_TARGET_BYTES = 1_500_000;
 
-/**
- * Re-encode oversized images as JPEG before upload / prompt inlining.
- *
- * Runs at send time (inside the async send pipeline, while attachment chips
- * show their uploading state) instead of at attach time, so dropping a large
- * photo into the composer shows its chip immediately rather than blocking the
- * UI on canvas work (#attachment-upload-ux).
- */
 export async function compressImageFile(file: File): Promise<File> {
   if (!file.type.startsWith("image/")) return file;
   if (file.type === "image/gif" || file.size <= IMAGE_COMPRESS_TARGET_BYTES) {
     return file;
   }
 
-  const bitmap = await createImageBitmap(file);
+  let bitmap: ImageBitmap | undefined;
+  try {
+    bitmap = await createImageBitmap(file);
+    return await encodeSmallerImage(file, bitmap);
+  } catch {
+    return file;
+  } finally {
+    bitmap?.close();
+  }
+}
+
+async function encodeSmallerImage(file: File, bitmap: ImageBitmap): Promise<File> {
   const { width, height } = bitmap;
   const maxDim = Math.max(width, height);
   const scale = maxDim > IMAGE_COMPRESS_MAX_PX ? IMAGE_COMPRESS_MAX_PX / maxDim : 1;
-  const targetW = Math.round(width * scale);
-  const targetH = Math.round(height * scale);
+  const targetW = Math.max(1, Math.round(width * scale));
+  const targetH = Math.max(1, Math.round(height * scale));
 
   let blob: Blob | null = null;
 
@@ -49,8 +52,6 @@ export async function compressImageFile(file: File): Promise<File> {
       );
     }
   }
-
-  bitmap.close();
 
   if (!blob || blob.size >= file.size) {
     return file;

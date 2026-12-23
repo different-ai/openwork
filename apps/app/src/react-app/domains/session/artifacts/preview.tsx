@@ -1,9 +1,18 @@
 /** @jsxImportSource react */
+import { useMemo, useRef } from "react";
 import type * as React from "react";
 import { Loader2 } from "lucide-react";
 
+import { renderMarkdownHtml } from "@/components/markdown/markdown-primitive";
+import { useMermaidEnhancer } from "@/components/markdown/mermaid";
+import { MermaidZoomPortals } from "@/components/markdown/mermaid-zoom-viewport";
+import { useSelectionStableValue } from "@/components/markdown/selection-stability";
+import { Skeleton } from "@/components/ui/skeleton";
+import { t } from "@/i18n";
+import { useOfficeVisualReview } from "@/lib/target-provider";
 import { cn } from "@/lib/utils";
 import { MarkdownBlock } from "../surface/markdown";
+import "./markdown-preview.css";
 
 interface PreviewLoadingProps extends React.ComponentProps<"div"> {}
 
@@ -11,6 +20,16 @@ export function PreviewLoading({ className, ...props }: PreviewLoadingProps) {
   return (
     <div className={cn("flex h-full items-center justify-center text-muted-foreground", className)} {...props}>
       <Loader2 className="size-4 animate-spin" />
+    </div>
+  );
+}
+
+export function OfficePreviewLoading({ visual = false }: { visual?: boolean } = {}) {
+  return (
+    <div role="status" aria-label={visual ? "Opening preview" : t("artifact.office_loading")} className="space-y-3 p-4">
+      <Skeleton className="h-4 w-1/2" />
+      <Skeleton className="h-16 w-full" />
+      <Skeleton className="h-16 w-full" />
     </div>
   );
 }
@@ -47,10 +66,59 @@ function mermaidSourceMarkdown(content: string) {
   return `${fence}mermaid\n${content}\n${fence}`;
 }
 
-export function MarkdownPreview({ content, mermaidSource = false, className, ...props }: MarkdownPreviewProps) {
+const reportAttributes = new Set([
+  "checked", "class", "d", "disabled", "focusable", "height", "hidden", "rel", "role", "start", "target", "title",
+  "type", "viewBox", "width", "xmlns",
+]);
+
+function offlineReportHtml(html: string) {
+  if (!html || typeof document === "undefined") return "";
+  const template = document.createElement("template");
+  template.innerHTML = html;
+  for (const element of template.content.querySelectorAll("*")) {
+    if (element.matches("img")) {
+      element.replaceWith(element.getAttribute("alt") ?? "");
+    } else if (element.matches("audio, embed, form, iframe, link, meta, object, script, source, style, template, track, video")) {
+      element.remove();
+    } else {
+      for (const { name, value } of Array.from(element.attributes)) {
+        if (reportAttributes.has(name) || name.startsWith("aria-") || name.startsWith("data-openwork-")) continue;
+        if (name === "href" && element.tagName === "A") continue;
+        if (name === "style" && /^[\w\s#.,:%;+-]*$/.test(value)) continue;
+        element.removeAttribute(name);
+      }
+    }
+  }
+  return template.innerHTML;
+}
+
+function OfflineMarkdownReport({ content }: { content: string }) {
+  const rootRef = useRef<HTMLDivElement>(null);
+  const reportHtml = useMemo(() => offlineReportHtml(renderMarkdownHtml(content, "surface")), [content]);
+  const html = useSelectionStableValue(rootRef, reportHtml);
+  const innerHtml = useMemo(() => ({ __html: html }), [html]);
+  const diagrams = useMermaidEnhancer(rootRef, html, true);
   return (
-    <div data-openwork-markdown-preview="" data-openwork-mermaid-artifact={mermaidSource ? "" : undefined} className={cn("h-full overflow-auto p-4", className)} {...props}>
-      <MarkdownBlock text={mermaidSource ? mermaidSourceMarkdown(content) : content} />
+    <>
+      <div ref={rootRef} className="markdown-content select-text" dangerouslySetInnerHTML={innerHtml} />
+      <MermaidZoomPortals diagrams={diagrams} />
+    </>
+  );
+}
+
+export function MarkdownPreview({ content, mermaidSource = false, className, ...props }: MarkdownPreviewProps) {
+  const report = useOfficeVisualReview() && !mermaidSource;
+  const mayEmbedResources = content.includes("![") || content.includes("<");
+  return (
+    <div
+      data-openwork-markdown-preview=""
+      data-openwork-mermaid-artifact={mermaidSource ? "" : undefined}
+      className={cn("h-full overflow-auto", report ? "artifact-markdown-reader" : "p-4", className)}
+      {...props}
+    >
+      {report && mayEmbedResources
+        ? <OfflineMarkdownReport content={content} />
+        : <MarkdownBlock text={mermaidSource ? mermaidSourceMarkdown(content) : content} />}
     </div>
   );
 }
@@ -69,9 +137,6 @@ interface BinaryHTMLPreviewProps {
 
 type HTMLPreviewProps = { className?: string } & (TextHTMLPreviewProps | BinaryHTMLPreviewProps);
 
-// Workspace HTML is untrusted. srcdoc and app-created blob: URLs inherit the
-// app's origin, so the frame must never get allow-same-origin: it would run as
-// the main window and reach the desktop bridge. Scripts run in an opaque origin.
 export const HTML_PREVIEW_SANDBOX = "allow-scripts";
 
 export function HTMLPreview({ className, ...props }: HTMLPreviewProps) {
@@ -89,9 +154,6 @@ interface PdfPreviewProps {
 }
 
 export function PdfPreview({ url, title, className }: PdfPreviewProps) {
-  // Chromium's built-in PDF viewer (enabled via webPreferences.plugins) renders
-  // reliably through <embed>; <object>/sandboxed <iframe> show a blank frame.
-  // The blob URL comes from a trusted workspace file.
   return <embed src={url} type="application/pdf" title={title} data-testid="artifact-pdf-preview" className={cn("h-full w-full border-0", className)} />;
 }
 

@@ -1,12 +1,14 @@
+import { requestOutcome } from "./request-outcome.js"
 import { ManagedModelsPolicyError } from "@openwork/types/den/managed-models-policy"
 import { MEMBER_FREE_STATUS_PATH, MEMBER_FREE_RESPONSES_PATH } from "@openwork/free-auto"
 import { INFERENCE_FREE_MODEL_ID } from "@openwork/types/den/inference"
-import { createInferenceEgressFetch, validateInferenceUrl } from "@openwork-ee/utils/inference-egress"
+import { createInferenceEgressFetch, validateInferenceUrl, createGcpServiceAccountTokenMinter } from "@openwork-ee/gateway-upstreams"
 import { GATEWAY_BEARER_KEY_PREFIX } from "@openwork-ee/utils/gateway-bearer-key"
 import { Hono } from "hono"
 import type { Context } from "hono"
 import { createMiddleware } from "hono/factory"
 import { env } from "./env.js"
+import { gatewayLog } from "./log.js"
 import type { assertOrganizationManagedModelsAllowed as assertOrganizationManagedModelsAllowedFn, findActiveInferenceKey as findActiveInferenceKeyFn, getOpenRouterProviderKey as getOpenRouterProviderKeyFn } from "./keys.js"
 import type { ensureUsableBuckets as ensureUsableBucketsFn } from "./limits.js"
 import {
@@ -20,7 +22,7 @@ import {
 import type { InferenceReporter } from "./inference-reporting.js"
 import { inferenceAuth, readOpenWorkKey } from "./middleware/inference-auth.js"
 import { gatewayAuth } from "./middleware/gateway-auth.js"
-import type { findActiveGatewayKey } from "./keys.js"
+import type { findActiveGatewayKey, findActiveMemberGatewayKey } from "./keys.js"
 import type { InferenceAuthEnv, InferenceAuthVariables } from "./middleware/inference-auth.js"
 import { loadOrganizationFromDb, orgContext } from "./middleware/org-context.js"
 import type { LoadOrganization, OrganizationVariables } from "./middleware/org-context.js"
@@ -29,13 +31,21 @@ import type { AnalyticsObserver, beginModelAnalytics } from "./task-analytics.js
 import { respondBeforeUpstream } from "./early-response.js"
 import { completeChatResponse, inferenceError, readResponseJson, relayChatStream, upstreamError } from "./chat-response.js"
 import { gatewayModelEndpoints, gatewayModelsPath, registerGatewayRoutes } from "./gateway.js"
+import { cursorPathPrefix } from "./cursor.js"
+import { claudeCodePathPrefix } from "./claude-code.js"
+import { codexPathPrefix } from "./codex.js"
+import { loadProviderCatalogFromFile } from "./provider-catalog.js"
+import type { FundedModelGuard } from "./funded-model-access.js"
+import { gatewayProviderTestPath, registerProviderTestRoute } from "./provider-test.js"
 import type { GatewayDependencies } from "./gateway.js"
-import { isJsonContentType, readBoundedBody, RequestBodyLimitError } from "./relay.js"
+import { describeUpstreamFetchFailure, hasNoTransformCacheControl, isIdentityContentEncoding, isJsonContentType, readBoundedBody, RequestBodyLimitError } from "./relay.js"
 import { createRequestLogRecorder, insertRequestLogIntoDb, REQUEST_LOG_UNAVAILABLE_MESSAGE } from "./request-log.js"
+import { HEADLESS_SESSION_HEADER, parseHeadlessSessionHeader } from "@openwork/types/den/workbot-usage"
+import { openWorkModelsAllowanceResponse } from "./models-allowance.js"
 import type { InsertRequestLog, RequestLogRecorder, RequestLogRecorderDependencies } from "./request-log.js"
-import { createOpenAiChatSseUsageParser, parseOpenAiChatJsonUsage } from "./usage/openai-chat.js"
+import { createOpenAiChatSseUsageParser, parseOpenAiChatJsonUsage } from "@openwork-ee/gateway-protocols"
 import type { FreeMemberHandler } from "./free/member/handler.js"
-import type { ParsedUsage } from "./usage/shared.js"
+import type { ParsedUsage } from "@openwork-ee/gateway-protocols"
 
 type JsonObject = Record<string, unknown>
 type PreparedBody = {
@@ -58,10 +68,6 @@ export type InferenceEnv = { Variables: InferenceAuthVariables & OrganizationVar
 const chatCompletionsPath = "/api/v1/chat/completions"
 const modelsPath = "/api/v1/models"
 
-/**
- * Paths shared with OpenWork Models: GET /api/v1/models and the provider-less POST endpoints.
- * An ow_gw_ key there is handled by Gateway; any other key stays on OpenWork Models.
- */
 function isSharedGatewayRequest(request: Request, path: string) {
   const shared = (request.method === "GET" && path === gatewayModelsPath)
     || (request.method === "POST" && Object.hasOwn(gatewayModelEndpoints, path))
@@ -69,24 +75,16 @@ function isSharedGatewayRequest(request: Request, path: string) {
   try {
     return readOpenWorkKey(request)?.startsWith(GATEWAY_BEARER_KEY_PREFIX) === true
   } catch {
-    // Conflicting credentials are rejected by the Models authenticator.
     return false
   }
 }
 
-/**
- * Free Auto on a key whose organization pays for OpenWork Models: the Auto status check, or a request for the Auto
- * model that OpenWork Models do not serve. Those go to the free handler, which bills the member's free allowance,
- * never the organization.
- */
 async function isFreeAutoRequest(request: Request): Promise<boolean> {
   const path = new URL(request.url).pathname
   if (request.method === "GET" && path === MEMBER_FREE_STATUS_PATH) return true
   if (request.method !== "POST" || (path !== chatCompletionsPath && path !== MEMBER_FREE_RESPONSES_PATH)) return false
   try {
     const body: unknown = await request.clone().json()
-    // Once OpenWork Models list Auto's model, chat completions for it use the organization's own usage;
-    // free Auto still reaches it through the Responses API.
     return isJsonObject(body) && body.model === INFERENCE_FREE_MODEL_ID
       && (path === MEMBER_FREE_RESPONSES_PATH || !resolveModelAlias(INFERENCE_FREE_MODEL_ID))
   } catch { return false }
@@ -101,6 +99,14 @@ const blockedServerToolTypes = new Set([
 ])
 
 const defaultProxyDependencies: ProxyDependencies = {
+  gateway: {
+    async sponsoredTrialEnded(organizationId, credentialSetId) {
+      const { db } = await import("./db.js")
+      const { sandboxTrialEnded } = await import("@openwork-ee/den-db")
+      return sandboxTrialEnded(db.$primary, organizationId, credentialSetId)
+    },
+  },
+  fundedModelGuard: async (identity, route) => (await import("./funded-model-access.js")).checkFundedModelAccess(identity, route),
   async findActiveInferenceKey(key) {
     const keys = await import("./keys.js")
     return keys.findActiveInferenceKey(key)
@@ -133,7 +139,9 @@ const defaultProxyDependencies: ProxyDependencies = {
 let freeMemberHandler: FreeMemberHandler | undefined
 
 type ProxyDependencies = {
+  fundedModelGuard?: FundedModelGuard
   findActiveGatewayKey?: typeof findActiveGatewayKey
+  findActiveMemberGatewayKey?: typeof findActiveMemberGatewayKey
   findActiveInferenceKey: typeof findActiveInferenceKeyFn
   assertOrganizationManagedModelsAllowed: typeof assertOrganizationManagedModelsAllowedFn
   getOpenRouterProviderKey: typeof getOpenRouterProviderKeyFn
@@ -145,7 +153,6 @@ type ProxyDependencies = {
   reporter?: InferenceReporter
   analytics?: typeof beginModelAnalytics
   gateway?: Partial<GatewayDependencies>
-  /** Serves free Auto to members of organizations without an OpenWork Models subscription. */
   freeMember?: FreeMemberHandler
 }
 
@@ -269,10 +276,6 @@ async function logUpstreamError(input: {
     status: input.upstream.status,
     upstreamUrl: safeAccessUrl(input.upstreamUrl.toString()),
   })
-}
-
-function secondsUntil(date: Date) {
-  return Math.max(0, Math.ceil((date.getTime() - Date.now()) / 1000))
 }
 
 function upstreamRequestId(headers: Headers) {
@@ -580,7 +583,7 @@ export function registerProxyRoutes(app: Hono, dependencies: ProxyDependencies =
     const startedAt = new Date()
     const upstreamPath = c.req.path.replace(/^\/api\/v1/, "")
     const upstreamUrl = new URL(`${env.openRouterUpstreamUrl}${upstreamPath}`)
-    const recorder = createRequestLogRecorder({ insertRequestLog, updateRequestLog: dependencies.updateRequestLog, reporter })
+    const recorder = createRequestLogRecorder({ insertRequestLog, updateRequestLog: dependencies.updateRequestLog, reporter, request: c.req.raw })
     const startRecorder = (input: { incomingModel: string | null; upstreamModel: string | null; stream: boolean; requestBytes?: number }) => {
       recorder.start({
         identity: c.get("inference"),
@@ -596,6 +599,7 @@ export function registerProxyRoutes(app: Hono, dependencies: ProxyDependencies =
         stream: input.stream,
         requestBytes: input.requestBytes,
         startedAt,
+        headlessSession: parseHeadlessSessionHeader(c.req.header(HEADLESS_SESSION_HEADER)),
         signal: c.req.raw.signal,
       })
     }
@@ -663,26 +667,7 @@ export function registerProxyRoutes(app: Hono, dependencies: ProxyDependencies =
     }
 
     const limits = await dependencies.ensureUsableBuckets(inferenceKey.organization_id)
-    if (!limits.ok) {
-      c.header("x-openwork-limit-bucket-id", limits.limitedBy)
-      c.header("x-openwork-limit-window-type", limits.windowType)
-      const limitedBucket = "limitedBucket" in limits ? limits.limitedBucket : null
-      if (limitedBucket) {
-        const retryAfter = secondsUntil(limitedBucket.windowEndAt)
-        c.header("retry-after", String(retryAfter))
-        c.header("x-ratelimit-limit-tokens", String(limitedBucket.limitAmount))
-        c.header("x-ratelimit-remaining-tokens", "0")
-        c.header("x-ratelimit-reset-tokens", `${retryAfter}s`)
-      }
-      return reject(c.json({
-        error: {
-          message: `Rate limit reached for organization ${inferenceKey.organization_id}.`,
-          type: "tokens",
-          param: null,
-          code: "rate_limit_exceeded",
-        },
-      }, 429), "rate_limit_exceeded")
-    }
+    if (!limits.ok) return reject(openWorkModelsAllowanceResponse(limits), "rate_limit_exceeded")
 
     const providerKey = await dependencies.getOpenRouterProviderKey(inferenceKey.organization_id)
     if (!providerKey) {
@@ -709,11 +694,8 @@ export function registerProxyRoutes(app: Hono, dependencies: ProxyDependencies =
       return reject(c.json({ error: { message: "No active OpenRouter provider key configured for organization.", type: "invalid_request_error", code: "missing_provider_key" } }, 400), "missing_provider_key")
     }
 
-    // The provider validates n; only a valid requested cardinality constrains responses.
     const choiceCount = typeof prepared.body.n === "number" && Number.isSafeInteger(prepared.body.n) && prepared.body.n > 0 ? prepared.body.n : 1
     const analyticsStartedAt = Date.now()
-    // Fail closed and bound the optional analytics check; it cannot hold up
-    // inference when the analytics store is unavailable.
     let timer: ReturnType<typeof setTimeout> | undefined
     const analytics = await Promise.race([
       (async () => {
@@ -723,13 +705,12 @@ export function registerProxyRoutes(app: Hono, dependencies: ProxyDependencies =
       new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), 250) }),
     ]).finally(() => { if (timer) clearTimeout(timer) })
     const observeChunk = (bytes: Uint8Array) => {
-      try { analytics?.chunk(bytes) } catch { /* Optional analytics cannot interrupt inference. */ }
+      try { analytics?.chunk(bytes) } catch {}
     }
-    // Set when the client leaves a response committed before the provider answered.
     let clientGone = false
     const clientAborted = () => c.req.raw.signal.aborted || clientGone
     const finishAnalytics = (status: Parameters<AnalyticsObserver["finish"]>[0]) => {
-      try { analytics?.finish(clientAborted() ? "cancelled" : status) } catch { /* Optional analytics cannot interrupt inference. */ }
+      try { analytics?.finish(clientAborted() ? "cancelled" : status) } catch {}
     }
     const abort = new AbortController()
     const abortError = () => clientAborted()
@@ -752,7 +733,6 @@ export function registerProxyRoutes(app: Hono, dependencies: ProxyDependencies =
           signal: abort.signal,
           redirect: "error",
         }
-        // Re-read after every preparation await, immediately before the only dispatch.
         const dispatchRejection = await managedModelsRejection(inferenceKey.organization_id)
         if (dispatchRejection) {
           clearTimeout(headerTimeout)
@@ -762,36 +742,25 @@ export function registerProxyRoutes(app: Hono, dependencies: ProxyDependencies =
           return reject(dispatchRejection, "managed_models_policy_rejected")
         }
         upstream = await dependencies.fetch(upstreamUrl, upstreamInit)
-      } catch {
+      } catch (error) {
         clearTimeout(headerTimeout)
         c.req.raw.signal.removeEventListener("abort", cancel)
         finishAnalytics("failed")
-        const error = abortError() ?? inferenceError("upstream_unreachable", "The selected model could not be reached. Your work is preserved; retry when the provider recovers.")
-        logProxyError("Failed to reach OpenRouter upstream", {
-          openworkRequestId,
-          organizationId: inferenceKey.organization_id,
-          orgMembershipId: inferenceKey.org_membership_id,
-          inferenceKeyId: inferenceKey.id,
-          upstreamUrl: safeAccessUrl(upstreamUrl.toString()),
-          modelAlias: prepared.modelAlias,
-          upstreamModel: prepared.upstreamModel,
+        const failure = describeUpstreamFetchFailure(error, {
+          clientAborted: clientAborted(),
+          timedOut: abort.signal.aborted && !clientAborted(),
+          target: "the selected model's provider",
         })
-        reporter.handledError({
-          reason: error.error.code,
-          organizationId: inferenceKey.organization_id,
-          orgMembershipId: inferenceKey.org_membership_id,
-          inferenceKeyId: inferenceKey.id,
-          openworkRequestId,
-          route: c.req.path,
-          method: c.req.method,
-          headers: incomingHeaders,
-          incomingModel: prepared.incomingModel,
-          resolvedUpstreamModel: prepared.upstreamModel,
-          status: 502,
-          upstreamUrl: safeAccessUrl(upstreamUrl.toString()),
+        gatewayLog[failure.outcome === "client_aborted" ? "debug" : "warn"]("OpenRouter upstream not reached", {
+          request_id: openworkRequestId,
+          organization_id: inferenceKey.organization_id,
+          upstream_url: safeAccessUrl(upstreamUrl.toString()),
+          upstream_model: prepared.upstreamModel,
+          error_code: failure.code,
+          network_error: failure.cause,
         })
-        void recorder.finish({ status: 502, outcome: clientAborted() ? "client_aborted" : "upstream_unreachable", errorCode: error.error.code })
-        return c.json(error, 502)
+        void recorder.finish({ status: failure.status, outcome: failure.outcome, errorCode: failure.code })
+        return c.json(inferenceError(failure.code, failure.message), failure.status)
       }
       clearTimeout(headerTimeout)
 
@@ -814,14 +783,22 @@ export function registerProxyRoutes(app: Hono, dependencies: ProxyDependencies =
         })
       }
 
+      requestOutcome(c.req.raw).upstreamStatus = upstream.status
       const headers = new Headers({ "x-openwork-request-id": openworkRequestId, "cache-control": "no-store" })
+      if (hasNoTransformCacheControl(upstream.headers.get("cache-control"))) {
+        if (upstream.ok) finishAnalytics("failed")
+        c.req.raw.signal.removeEventListener("abort", cancel)
+        abort.abort()
+        await upstream.body?.cancel().catch(() => {})
+        void recorder.finish({ status: 502, outcome: "upstream_error", errorCode: "upstream_no_transform", upstreamRequestId: upstreamRequestId(upstream.headers) })
+        return Response.json(inferenceError("upstream_no_transform", "The provider does not allow the response to be transformed."), { status: 502, headers })
+      }
+      const identityEncoding = isIdentityContentEncoding(upstream.headers.get("content-encoding"))
       const retryAfter = upstream.headers.get("retry-after")
       if (retryAfter && (/^\d+$/.test(retryAfter) || Number.isFinite(Date.parse(retryAfter)))) headers.set("retry-after", retryAfter)
       if (!upstream.ok) {
         let error = upstreamError(upstream.status)
-        // Read only a bounded error envelope to classify context overflow. The
-        // provider's message and metadata never leave this scope or enter logs.
-        if (upstream.status === 400) {
+        if (upstream.status === 400 && identityEncoding) {
           const timeout = setTimeout(() => abort.abort(), Math.min(env.managedUpstreamTimeoutMs, 5000))
           try {
             const payload = await readResponseJson(upstream.body, abort.signal, 65536)
@@ -829,7 +806,7 @@ export function registerProxyRoutes(app: Hono, dependencies: ProxyDependencies =
               payload.error.code === "context_length_exceeded" ||
               (typeof payload.error.message === "string" && /maximum context length|context length.*exceed|too many tokens/i.test(payload.error.message))
             )) error = upstreamError(413)
-          } catch { /* The safe status category remains sufficient. */ }
+          } catch {}
           finally { clearTimeout(timeout) }
         }
         c.req.raw.signal.removeEventListener("abort", cancel)
@@ -840,7 +817,7 @@ export function registerProxyRoutes(app: Hono, dependencies: ProxyDependencies =
       }
       const contentType = upstream.headers.get("content-type")?.split(";")[0].trim().toLowerCase()
       if (prepared.stream) {
-        if (contentType !== "text/event-stream" || !upstream.body) {
+        if (!identityEncoding || contentType !== "text/event-stream" || !upstream.body) {
           finishAnalytics("failed")
           c.req.raw.signal.removeEventListener("abort", cancel)
           abort.abort()
@@ -866,14 +843,16 @@ export function registerProxyRoutes(app: Hono, dependencies: ProxyDependencies =
             void recorder.finish({ status: upstream.status, outcome: result.outcome === "completed" ? "ok" : result.outcome === "cancelled" ? "client_aborted" : "upstream_error", errorCode: result.code, responseBytes: result.responseBytes, upstreamRequestId: upstreamRequestId(upstream.headers) })
             try {
               reporter.completion?.({ ...result, openworkRequestId, organizationId: inferenceKey.organization_id, orgMembershipId: inferenceKey.org_membership_id, modelAlias: prepared.modelAlias })
-            } catch { /* Completion reporting must not interrupt stream cleanup. */ }
+            } catch {}
           },
         }), { headers })
       }
-      // Bound non-streaming bodies too. An HTTP 200 without a terminal choice is
-      // not a completed inference response.
       const bodyTimeout = setTimeout(() => abort.abort(), env.managedUpstreamTimeoutMs)
       try {
+        if (!identityEncoding) {
+          await upstream.body?.cancel().catch(() => {})
+          throw new Error("Unsupported upstream response encoding")
+        }
         const value = await readResponseJson(upstream.body, abort.signal)
         recorder.markFirstByte()
         recordUsage(recorder, parseOpenAiChatJsonUsage(value), "json")
@@ -906,8 +885,10 @@ export function registerProxyRoutes(app: Hono, dependencies: ProxyDependencies =
       heartbeatMs: env.responseHeartbeatMs,
       headers: { "x-openwork-request-id": openworkRequestId },
       onCommit() {
+        requestOutcome(c.req.raw).committedStatus = 200
         console.info("[gateway-proxy] Committed stream before upstream headers", { openworkRequestId, organizationId: inferenceKey.organization_id, modelAlias: prepared.modelAlias })
       },
+      onFailure() { requestOutcome(c.req.raw).outcome ??= "upstream_error" },
       onCancel() {
         clientGone = true
         abort.abort()
@@ -916,11 +897,43 @@ export function registerProxyRoutes(app: Hono, dependencies: ProxyDependencies =
   }
 
   const authenticateModels = inferenceAuth({ findActiveInferenceKey: dependencies.findActiveInferenceKey })
-  const authenticateGateway = gatewayAuth({ findActiveGatewayKey: dependencies.findActiveGatewayKey ?? (async (key) => (await import("./keys.js")).findActiveGatewayKey(key)) })
-  api.use("/api/v1/*", createMiddleware<InferenceAuthEnv>((c, next) => c.req.path.startsWith("/api/v1/providers/") || isSharedGatewayRequest(c.req.raw, c.req.path)
+  const gatewayNow = dependencies.gateway?.now
+  const authenticateGateway = gatewayAuth({
+    findActiveGatewayKey: dependencies.findActiveGatewayKey ?? (async (key) => (await import("./keys.js")).findActiveGatewayKey(key)),
+    cloudChatToken: {
+      signingSecret: env.dbEncryptionKey,
+      findActiveMemberGatewayKey: dependencies.findActiveMemberGatewayKey ?? (async (input) => (await import("./keys.js")).findActiveMemberGatewayKey(input)),
+      now: gatewayNow ? () => gatewayNow().getTime() : undefined,
+    },
+  })
+  api.use("/api/v1/*", createMiddleware<InferenceAuthEnv>((c, next) => c.req.path.startsWith("/api/v1/providers/") || c.req.path.startsWith(`${cursorPathPrefix}/`) || c.req.path.startsWith(`${claudeCodePathPrefix}/`) || c.req.path.startsWith(`${codexPathPrefix}/`) || c.req.path === gatewayProviderTestPath || isSharedGatewayRequest(c.req.raw, c.req.path)
     ? authenticateGateway(c, next) : authenticateModels(c, next)))
+  api.use("/api/v1/*", createMiddleware<InferenceAuthEnv>(async (c, next) => {
+    const identity = c.get("inference")
+    if (process.env.OPENWORK_RESTRICTED_ORGANIZATION_ID && (identity.kind !== "gateway" || c.req.path === gatewayProviderTestPath)) {
+      return c.json({ error: "restricted_processing" }, 403)
+    }
+    const route = identity.kind === "models" ? { kind: "managed" as const }
+      : c.req.path === gatewayProviderTestPath ? { kind: "sandbox" as const } : null
+    if (route && c.req.method !== "GET") {
+      const denied = await dependencies.fundedModelGuard?.(identity, route)
+      if (denied) return denied
+    }
+    await next()
+  }))
   api.use("/api/v1/*", orgContext({ loadOrganization: dependencies.loadOrganization ?? loadOrganizationFromDb }))
-  registerGatewayRoutes(api, { fetch: dependencies.fetch, insertRequestLog, updateRequestLog: dependencies.updateRequestLog, reporter, ...dependencies.gateway })
+  registerProviderTestRoute(api, {
+    fetch: dependencies.fetch,
+    signingSecret: env.dbEncryptionKey,
+    catalog: dependencies.gateway?.catalog ?? loadProviderCatalogFromFile(),
+    mintGcpAccessToken: dependencies.gateway?.mintGcpAccessToken ?? createGcpServiceAccountTokenMinter(),
+    now: dependencies.gateway?.now ?? (() => new Date()),
+  })
+  registerGatewayRoutes(api, { fetch: dependencies.fetch, fundedModelGuard: dependencies.fundedModelGuard, insertRequestLog, updateRequestLog: dependencies.updateRequestLog, reporter, ...dependencies.gateway })
+  api.get(modelsPath, handleApiRequest)
+  api.get("/api/v1/auto/status", handleApiRequest)
+  api.post(chatCompletionsPath, handleApiRequest)
+  api.post("/api/v1/responses", handleApiRequest)
   for (const path of ["/api/v1", "/api/v1/*"]) {
     api.all(path, handleApiRequest)
   }

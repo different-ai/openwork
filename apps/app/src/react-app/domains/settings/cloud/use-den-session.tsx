@@ -8,17 +8,21 @@ import {
   DEFAULT_DEN_BASE_URL,
   DenApiError,
   ensureDenActiveOrganization,
+  denOriginComparisonKey,
   initializeDenBootstrapConfig,
   isDenSessionRevokedError,
+  isDenSessionSnapshotCurrent,
   mergePassiveDenSettings,
   normalizeDenBaseUrl,
   readDenSettings,
   resolveDenBaseUrls,
+  selectDenActiveOrganization,
   writeDenSettings,
   type DenSettings,
   type DenOrgSummary,
 } from "@/app/lib/den";
-import { markDesktopSignInInitiated } from "@/app/lib/den-sign-in-intent";
+import { markDesktopSignInInitiated, readOrgSelectionPending } from "@/app/lib/den-sign-in-intent";
+import { clearSignInReturnTarget, recordSignInReturnTarget } from "@/app/lib/den-sign-in-return";
 import { clearDesktopBootstrapConfig } from "@/app/lib/desktop";
 import { exchangeHandoffAndSignIn } from "@/app/lib/den-handoff";
 import { parseManualAuthInput } from "@/app/lib/manual-auth-input";
@@ -30,6 +34,7 @@ import {
 import { t } from "@/i18n";
 import { useDenAuth } from "../../cloud/den-auth-provider";
 import { tryOpenBrowserAuthUrl } from "../../cloud/open-browser-auth";
+import { explainSignOutAfterDisconnect } from "../../devices/disconnected-sign-out";
 import {
   cloudSessionOrganizationFromSettings,
   useCloudSession,
@@ -63,7 +68,6 @@ async function runBeforeSignedOut(callback: UseDenSessionProps["onBeforeSignedOu
       }),
     ]);
   } catch {
-    // Best-effort cleanup must not trap the user in a signed-in state.
   } finally {
     if (timeout) clearTimeout(timeout);
   }
@@ -100,6 +104,8 @@ export function useDenSession({
 
   const [activeOrgId, setActiveOrgId] = React.useState(initial.activeOrgId?.trim() || "");
   const [orgsBusy, setOrgsBusy] = React.useState(false);
+  const [orgsLoadedFor, setOrgsLoadedFor] = React.useState<typeof client | null>(null);
+  const orgRefreshSequence = React.useRef(0);
   const [orgs, setOrgs] = React.useState<DenOrgSummary[]>([]);
   const [orgsError, setOrgsError] = React.useState<string | null>(null);
   const activeOrg = React.useMemo(
@@ -109,23 +115,17 @@ export function useDenSession({
 
   const isSignedIn = Boolean(authToken.trim()) && (Boolean(user) || denAuth.isSignedIn);
 
-  const summaryTone = React.useMemo<SettingsTone>(() => {
-    if (authError || orgsError) {
-      return "error";
-    }
-    if (sessionBusy || orgsBusy) {
-      return "warning";
-    }
-    if (isSignedIn) return "ready";
-    return "neutral";
-  }, [authError, isSignedIn, orgsBusy, orgsError, sessionBusy]);
+  const orgsLoaded = orgsLoadedFor === client;
+  const orgsPending = isSignedIn && !orgsLoaded && !authError && !orgsError;
+  const noOrganization = isSignedIn && orgsLoaded && !orgsBusy && !activeOrgId;
 
-  const summaryLabel = React.useMemo(() => {
-    if (authError) return t("den.needs_attention");
-    if (sessionBusy) return t("den.checking_session");
-    if (isSignedIn) return t("dashboard.connected");
-    return t("den.signed_out");
-  }, [authError, isSignedIn, sessionBusy]);
+  const summaryTone: SettingsTone = authError || orgsError ? "error"
+    : sessionBusy || orgsBusy || orgsPending || noOrganization ? "warning"
+    : isSignedIn ? "ready" : "neutral";
+  const summaryLabel = authError || orgsError ? t("den.needs_attention")
+    : sessionBusy || orgsBusy || orgsPending ? t("den.checking_session")
+    : noOrganization ? t("den.no_organization")
+    : isSignedIn ? t("dashboard.connected") : t("den.signed_out");
 
   const syncCurrentDenSettings = React.useCallback(() => {
     const resolved = resolveDenBaseUrls(baseUrl);
@@ -161,7 +161,10 @@ export function useDenSession({
   }, [activeOrg, activeOrgId, isSignedIn, setActiveOrganization, setIsSignedIn]);
 
   const clearSessionState = React.useCallback(() => {
+    orgRefreshSequence.current++;
     setUser(null);
+    setOrgsLoadedFor(null);
+    setOrgsBusy(false);
     setOrgs([]);
     setActiveOrgId("");
     setOrgsError(null);
@@ -186,11 +189,6 @@ export function useDenSession({
       setAuthError(null);
       setSigninFallbackUrl(null);
       setStatusMessage(message ?? null);
-      // Remove ONLY the cloud (lpr_*) provider IDs from the acknowledged
-      // list. Local providers (openai, opencode) stay acknowledged so they
-      // don't re-trigger the onboarding modal. When the user signs in
-      // again, fresh cloud providers will be detected as new and surface
-      // the toast (which is the intended behavior).
       try {
         const raw = window.localStorage.getItem("openwork.acknowledgedProviders");
         if (raw) {
@@ -220,9 +218,11 @@ export function useDenSession({
   }, [baseUrl, openLink]);
 
   const openBrowserAuth = React.useCallback(
-    (mode: "sign-in" | "sign-up") => {
+    (mode: "sign-in" | "sign-up", returnPath?: string) => {
       const url = buildDenAuthUrl(baseUrl, mode);
       const usesPasteHandoff = new URL(url).searchParams.get("desktopAuth") === "1";
+      if (returnPath) recordSignInReturnTarget({ path: returnPath });
+      else clearSignInReturnTarget();
       markDesktopSignInInitiated();
       setSigninFallbackUrl(url);
       setStatusMessage(
@@ -300,8 +300,6 @@ export function useDenSession({
     setBaseUrlError(null);
     setAuthError(null);
     try {
-      // Reset-to-default writes a default-pointing bootstrap file; clear removes
-      // bootstrap files entirely so an MDM-dropped config can win on next launch.
       await clearDesktopBootstrapConfig();
       const bootstrap = await initializeDenBootstrapConfig();
       const resolved = resolveDenBaseUrls(bootstrap);
@@ -348,10 +346,9 @@ export function useDenSession({
       .catch(async (error) => {
         if (cancelled) return;
         if (isDenSessionRevokedError(error)) {
+          explainSignOutAfterDisconnect();
           await clearSignedInState();
         }
-        // A timeout, offline state, or server failure does not invalidate the
-        // last confirmed session. Keep it available while surfacing the error.
         setAuthError(error instanceof Error ? error.message : t("den.error_no_session"));
       })
       .finally(() => {
@@ -371,11 +368,18 @@ export function useDenSession({
         return;
       }
 
+      const snapshot = readDenSettings();
+      if (snapshot.authToken !== authToken
+        || denOriginComparisonKey(snapshot.baseUrl) !== denOriginComparisonKey(baseUrl)) return;
+      const sequence = ++orgRefreshSequence.current;
       setOrgsBusy(true);
       if (!quiet) setOrgsError(null);
 
       try {
         const response = await client.listOrgs();
+        if (sequence !== orgRefreshSequence.current || !isDenSessionSnapshotCurrent(snapshot)) return;
+        setOrgsLoadedFor(client);
+        setOrgsError(null);
         setOrgs((currentOrgs) => (
           currentOrgs.length === response.orgs.length
           && currentOrgs.every((org, index) => {
@@ -388,19 +392,12 @@ export function useDenSession({
             ? currentOrgs
             : response.orgs
         ));
-        const current = activeOrgId.trim();
+        if (readOrgSelectionPending().pending) return;
+        const current = snapshot.activeOrgId?.trim() ?? "";
 
-        // Determine the next org to select:
-        // - If the user already had an org selected and it still exists, keep it.
-        // - If there's exactly one org, auto-select it (no choice needed).
-        // - Otherwise, leave blank so the user is prompted to choose.
-        let next = "";
-        if (current && response.orgs.some((org) => org.id === current)) {
-          next = current;
-        } else if (response.orgs.length === 1) {
-          next = response.orgs[0].id;
-        }
-        // else: leave next = "" so the org picker is shown
+        const next = response.orgs.find((org) => org.id === current)?.id
+          ?? response.orgs.find((org) => org.id === response.activeOrgId)?.id
+          ?? (response.orgs.length === 1 ? response.orgs[0].id : "");
 
         const nextOrg = next ? (response.orgs.find((org) => org.id === next) ?? null) : null;
         setActiveOrgId((currentId) => currentId === next ? currentId : next);
@@ -411,7 +408,6 @@ export function useDenSession({
           activeOrgSlug: nextOrg?.slug ?? null,
           activeOrgName: nextOrg?.name ?? null,
         });
-        // Push to context immediately so consumers see the new org
         if (nextOrg) {
           setActiveOrganization((currentOrg) => (
             currentOrg?.id === nextOrg.id
@@ -431,12 +427,14 @@ export function useDenSession({
           toast.info(t("den.status_loaded_orgs", { count: response.orgs.length }));
         }
       } catch (error) {
-        setOrgsError(error instanceof Error ? error.message : t("den.error_load_orgs"));
+        if (sequence === orgRefreshSequence.current && isDenSessionSnapshotCurrent(snapshot)) {
+          setOrgsError(error instanceof Error ? error.message : t("den.error_load_orgs"));
+        }
       } finally {
-        setOrgsBusy(false);
+        if (sequence === orgRefreshSequence.current) setOrgsBusy(false);
       }
     },
-    [activeOrgId, authToken, baseUrl, client, setActiveOrganization],
+    [authToken, baseUrl, client, setActiveOrganization],
   );
 
   const userId = user?.id ?? "";
@@ -453,9 +451,6 @@ export function useDenSession({
       const nextToken =
         event.detail?.token?.trim() || nextSettings.authToken?.trim() || "";
       if (event.detail?.status === "success") {
-        // Clear the pre-handoff snapshot before restoring the newly persisted
-        // organization. Clearing afterward used to erase activeOrgId and let
-        // the org refresh persist a blank selection for multi-org users.
         clearSessionState();
       }
       setBaseUrl(nextBaseUrl);
@@ -485,7 +480,7 @@ export function useDenSession({
     return () => window.removeEventListener(denSessionUpdatedEvent, handler);
   }, [clearSessionState, setActiveOrganization, setAuthToken, setBaseUrl, setStatusMessage, setUser]);
 
-  const submitManualAuth = React.useCallback(async (input: string) => {
+  const submitManualAuth = React.useCallback(async (input: string, returnPath?: string) => {
     const parsed = parseManualAuthInput(input);
     if (!parsed || authBusy) {
       if (!parsed) setAuthError(t("den.error_paste_valid_code"));
@@ -496,16 +491,17 @@ export function useDenSession({
     setAuthBusy(true);
     setAuthError(null);
     setStatusMessage(t("den.signing_in"));
+    if (returnPath) recordSignInReturnTarget({ path: returnPath });
+    else clearSignInReturnTarget();
 
     try {
-      // The helper exchanges, persists, and dispatches the success/error session events.
       const result = await exchangeHandoffAndSignIn(parsed.grant, {
         baseUrl: nextBaseUrl,
-        // Pasted one-time codes are desktop-initiated sign-ins.
         desktopInitiated: true,
         fallbackErrorMessage: t("den.error_no_token"),
       });
       if (!result.ok) {
+        if (returnPath) setAuthError(result.error);
         return false;
       }
 
@@ -553,31 +549,19 @@ export function useDenSession({
       setOrgsError(null);
 
       try {
-        // 1. Sync Den server-side (cookie/session)
-        await client.setActiveOrganization({ organizationId: nextOrg.id });
+        await selectDenActiveOrganization(nextOrg, {
+          ...readDenSettings(),
+          baseUrl,
+          authToken: authToken || null,
+        });
       } catch (error) {
         setOrgsError(error instanceof Error ? error.message : t("den.error_load_orgs"));
         setOrgsBusy(false);
         return;
       }
 
-      // 2. Persist to localStorage FIRST so any code that reads from settings
-      //    (e.g. refreshCloudOrgProviders which reads readDenSettings()) sees
-      //    the new org immediately.
-      writeDenSettings({
-        baseUrl,
-        authToken: authToken ? authToken : null,
-        activeOrgId: nextId ? nextId : null,
-        activeOrgSlug: nextOrg?.slug ?? null,
-        activeOrgName: nextOrg?.name ?? null,
-      });
-
-      // 3. Update local state
       setActiveOrgId(nextId);
 
-      // 4. Update CloudSessionProvider context IMMEDIATELY so consumers
-      //    (cloud providers / marketplace / workers views) re-fetch with
-      //    the new org without waiting for the sync effect to fire.
       setActiveOrganization({
         id: nextOrg.id,
         name: nextOrg.name,
@@ -585,21 +569,16 @@ export function useDenSession({
         slug: nextOrg.slug,
       });
 
-      // 5. Force a full server sync (Den + localStorage reconciliation)
       try {
         await ensureDenActiveOrganization({ forceServerSync: true });
       } catch {
-        // Best-effort; the explicit setActiveOrganization above already
-        // covered the critical path.
       }
 
       setOrgsBusy(false);
     },
-    [authToken, baseUrl, client, orgs, setActiveOrganization],
+    [authToken, baseUrl, orgs, setActiveOrganization],
   );
 
-  // User is signed in, orgs loaded, multiple orgs available, but none selected yet.
-  // The UI should prompt the user to pick an org before cloud features activate.
   const needsOrgSelection =
     !!authToken.trim() && !!user && !orgsBusy && orgs.length > 1 && !activeOrgId;
 
@@ -612,7 +591,7 @@ export function useDenSession({
     baseUrlError,
     needsOrgSelection,
     orgs,
-    orgsBusy,
+    orgsBusy: orgsBusy || orgsPending,
     orgsError,
     sessionBusy,
     signinFallbackUrl,

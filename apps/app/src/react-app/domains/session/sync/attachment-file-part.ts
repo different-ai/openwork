@@ -1,9 +1,16 @@
 import type { FilePartInput, TextPartInput } from "@opencode-ai/sdk/v2/client";
 
 import type { ComposerAttachment } from "../../../../app/types";
+import { markFeatureUsed } from "@/app/lib/den";
+import type { OpenworkServerClient } from "@/app/lib/openwork-server";
+import { canAnalyzeRecording, recordingFindings, type MediaAnalysisModel } from "./media-understanding";
 import { attachmentNoteText } from "../../../../app/lib/v2-prompt-context";
+import { AttachmentUploadError } from "./attachment-upload-error";
 import { compressImageFile } from "./image-compression";
 import { joinWorkspaceRelativePath, toFileUrl } from "./prompt-file-parts";
+import { WORKSPACE_INBOX_ROOT } from "@/components/ui/file-actions/chat-attachment-url";
+
+export { isChatAttachmentUrl } from "@/components/ui/file-actions/chat-attachment-url";
 
 type AttachmentKind = "image" | "file";
 
@@ -28,11 +35,16 @@ type InboxUploadResult = {
 
 type ChatAttachmentUploadClient = {
   uploadInbox: (workspaceId: string, file: File, options?: { path?: string }) => Promise<InboxUploadResult>;
+  analyzeMedia?: OpenworkServerClient["analyzeMedia"];
 };
 
 export type ChatAttachmentWorkspaceEndpoint = {
   client: ChatAttachmentUploadClient;
   workspaceId: string;
+};
+
+export type InlineAttachmentParts = {
+  inline: (attachments: ComposerAttachment[]) => Promise<FilePartInput[]>;
 };
 
 type UploadedChatAttachment = {
@@ -44,7 +56,6 @@ type UploadedChatAttachment = {
   file: AttachmentFile;
 };
 
-const WORKSPACE_INBOX_ROOT = ".opencode/openwork/inbox";
 const MAX_PATH_COMPONENT_BYTES = 255;
 const UTF8_ENCODER = new TextEncoder();
 
@@ -161,20 +172,6 @@ function isTextLikeAttachmentMime(mime: string) {
   return mime.endsWith("+json") || mime.endsWith("+xml");
 }
 
-/**
- * AI SDK provider adapters only accept `image/*`, `application/pdf`, and
- * `text/plain` file parts; anything else throws UnsupportedFunctionalityError
- * server-side and poisons the session history. So model-facing file parts are
- * routed by one rule:
- * - text-like mimes are re-mimed to `text/plain` so opencode inlines their
- *   content via the Read tool (the proven `@file` mention mechanism);
- * - images, PDFs, and Office mimes pass through (Office parts are rewritten
- *   to text by the OpenWorkOfficeAttachments plugin before the provider);
- * - everything else returns `null`: workspace (`file://`) attachments fall
- *   back to a `text/plain` part that opencode mediates through the Read tool,
- *   while data-URL attachments are dropped (inlining binary bytes as text is
- *   garbage); the synthetic workspace-path note gives tools the bytes.
- */
 export function modelFacingAttachmentMime(mimeType: string): string | null {
   const mime = normalizedMime(mimeType);
   if (isTextLikeAttachmentMime(mime)) return "text/plain";
@@ -283,13 +280,10 @@ export function buildChatAttachmentInboxPath(input: { sessionId: string; filenam
   return `chat-attachments/${session}/${prefix}${filename}`;
 }
 
-/** True for a file the person attached to a message, as opposed to a workspace file they mentioned. */
-export function isChatAttachmentUrl(url: string) {
-  return url.startsWith("file://") && url.includes(`/${WORKSPACE_INBOX_ROOT}/chat-attachments/`);
-}
-
 export function workspaceInboxPath(inboxRelativePath: string) {
-  return joinWorkspaceRelativePath(WORKSPACE_INBOX_ROOT, inboxRelativePath);
+  return inboxRelativePath.startsWith(`${WORKSPACE_INBOX_ROOT}/`)
+    ? inboxRelativePath
+    : joinWorkspaceRelativePath(WORKSPACE_INBOX_ROOT, inboxRelativePath);
 }
 
 function uploadErrorMessage(filename: string, error: unknown) {
@@ -298,31 +292,21 @@ function uploadErrorMessage(filename: string, error: unknown) {
 }
 
 function attachmentPathNotePart(uploaded: UploadedChatAttachment[]): TextPartInput {
-  // Synthetic: model/tools still see workspace paths, but the chat UI renders
-  // file parts as compact badges instead of this wall of path text.
+  const binaryFiles = uploaded.filter((item) => modelFacingAttachmentMime(item.mime) === null);
   return {
     type: "text",
     synthetic: true,
     metadata: {
-      openworkAttachments: uploaded
-        .filter((item) => modelFacingAttachmentMime(item.mime) === null)
-        .map((item) => ({ filename: item.filename, mime: item.mime, url: item.url, bytes: item.bytes })),
+      openworkAttachments: binaryFiles.map((item) => ({ filename: item.filename, mime: item.mime, url: item.url, bytes: item.bytes })),
     },
     text: attachmentNoteText(uploaded),
   };
 }
 
 async function uploadedAttachmentFilePart(item: UploadedChatAttachment): Promise<FilePartInput | null> {
-  // Binary/unknown mimes get no model-facing file part. A `text/plain`
-  // `file://` part would make opencode run the Read tool on the bytes, which
-  // refuses with "Cannot read binary file" as a session error and drops the
-  // part anyway; the synthetic workspace-path note already gives tools the file.
   const modelMime = modelFacingAttachmentMime(item.mime);
   if (!modelMime) return null;
 
-  // Images need a browser-displayable URL so the transcript can show the same
-  // expandable miniature preview as paste/composer attachments. Workspace
-  // `file://` paths stay in the synthetic note for tool access.
   if (modelMime.startsWith("image/")) {
     return {
       type: "file",
@@ -341,11 +325,10 @@ async function uploadedAttachmentFilePart(item: UploadedChatAttachment): Promise
 }
 
 export type WorkspaceAttachmentParts = {
-  /** Synthetic note listing every uploaded workspace path for tools. */
   note: TextPartInput;
-  /** One entry per attachment, in order; `null` when the model gets no file part. */
   files: Array<FilePartInput | null>;
   workspaceFiles?: Array<{ filename: string; mime: string; url: string }>;
+  mediaContext?: TextPartInput;
 };
 
 export async function composerAttachmentsToWorkspaceFileParts(input: {
@@ -355,6 +338,7 @@ export async function composerAttachmentsToWorkspaceFileParts(input: {
   workspaceRoot: string;
   createId?: () => string;
   preserveWorkspaceFiles?: boolean;
+  mediaAnalysis?: { model: MediaAnalysisModel; question: string; assertCurrent?: () => void };
 }): Promise<WorkspaceAttachmentParts | null> {
   if (input.attachments.length === 0) return null;
 
@@ -369,10 +353,8 @@ export async function composerAttachmentsToWorkspaceFileParts(input: {
   }
 
   const uploaded: UploadedChatAttachment[] = [];
+  const findings: Array<{ filename: string; analysis: string }> = [];
   for (const attachment of input.attachments) {
-    // Oversized images are re-encoded here, at send time, so the composer chip
-    // appears instantly at attach time and the canvas work happens while the
-    // chip already shows its uploading state.
     const file = await compressImageFile(attachment.file);
     const metadata = resolveAttachmentFileMetadata(file);
     const id = input.createId ? input.createId() : randomAttachmentId();
@@ -386,17 +368,18 @@ export async function composerAttachmentsToWorkspaceFileParts(input: {
     try {
       result = await input.endpoint.client.uploadInbox(workspaceId, file, { path: inboxPath });
     } catch (error) {
-      throw new Error(uploadErrorMessage(metadata.filename, error));
+      const status = error instanceof Error && "status" in error && typeof error.status === "number" ? error.status : undefined;
+      throw new AttachmentUploadError(uploadErrorMessage(metadata.filename, error), status);
     }
 
     if (result.ok === false) {
-      throw new Error(`Failed to copy attachment "${metadata.filename}" into this worker workspace: upload was rejected`);
+      throw new AttachmentUploadError(`Failed to copy attachment "${metadata.filename}" into this worker workspace: upload was rejected`);
     }
     if (!result.path.trim()) {
-      throw new Error(`Failed to copy attachment "${metadata.filename}" into this worker workspace: upload did not return a path`);
+      throw new AttachmentUploadError(`Failed to copy attachment "${metadata.filename}" into this worker workspace: upload did not return a path`);
     }
     if (result.bytes !== file.size) {
-      throw new Error(`Failed to copy attachment "${metadata.filename}" into this worker workspace: expected ${file.size} bytes, wrote ${result.bytes}`);
+      throw new AttachmentUploadError(`Failed to copy attachment "${metadata.filename}" into this worker workspace: expected ${file.size} bytes, wrote ${result.bytes}`);
     }
 
     const workspacePath = workspaceInboxPath(result.path);
@@ -409,10 +392,32 @@ export async function composerAttachmentsToWorkspaceFileParts(input: {
       url: toFileUrl(absolutePath),
       file,
     });
+
+    const media = input.mediaAnalysis;
+    if (media && canAnalyzeRecording(metadata.filename, media.model)) {
+      media.assertCurrent?.();
+      try {
+        const response = await input.endpoint.client.analyzeMedia?.(workspaceId, {
+          providerId: media.model.providerId,
+          model: media.model.model,
+          path: result.path,
+          question: media.question,
+        });
+        if (typeof response?.analysis !== "string" || !response.analysis.trim()) {
+          throw new Error("The workspace did not return any recording findings.");
+        }
+        findings.push({ filename: metadata.filename, analysis: response.analysis });
+      } catch (cause) {
+        throw new Error(`Could not analyze the recording "${metadata.filename}". Your message was not sent.`, { cause });
+      }
+      media.assertCurrent?.();
+      markFeatureUsed("mediaUnderstanding");
+    }
   }
 
   return {
     note: attachmentPathNotePart(uploaded),
+    ...(findings.length ? { mediaContext: { type: "text", synthetic: true, text: recordingFindings(findings) } } : {}),
     files: await Promise.all(uploaded.map(uploadedAttachmentFilePart)),
     ...(input.preserveWorkspaceFiles ? { workspaceFiles: uploaded.map(({ filename, mime, url }) => ({ filename, mime, url })) } : {}),
   };
