@@ -2880,8 +2880,14 @@ function createRoutes(
       throw new ApiError(400, "invalid_payload", "Only enabled is accepted.");
     }
     const preferences = await anonymousInference.setEnabled(body.enabled);
-    const refresh = await applyManagedProviderReload(resolveEngineRuntimeWorkspace(config));
-    return jsonResponse({ ...preferences, refresh });
+    try {
+      const refresh = await applyManagedProviderReload(resolveEngineRuntimeWorkspace(config));
+      return privateProviderResponse({ ...preferences, refresh });
+    } catch {
+      cloudProviderSync.markReloadPending();
+      logger.log("warn", "OpenWork Free preference saved; engine reload deferred.");
+      return privateProviderResponse({ ...preferences, refresh: "deferred" });
+    }
   });
   addRoute(routes, "PUT", "/anonymous-inference/analytics", "host-token", async (ctx) => {
     const body = await readJsonBody(ctx.request);
