@@ -426,7 +426,13 @@ export function createLocalSandboxRuntime(config: ServerConfig, deps: LocalSandb
 
   return {
     async status(directory: string): Promise<{ mode: "off" | "tools" | "only" }> {
-      const [permission, local] = await Promise.all([access(), settings()]);
+      const local = await settings();
+      // Prompt admission already checked the host policy. Availability (including the
+      // Windows rollout) cannot affect the tool list when nobody requested a sandbox.
+      if (!deps.access && !local.useSandbox && !local.forceSandbox && managedDesktopPolicy(config).sandboxOptionalForCurrentSession()) {
+        return { mode: "off" };
+      }
+      const permission = await access();
       if (local.forceSandbox || permission.hostDenied || permission.hostPolicyVerified === false) return { mode: "only" };
       const registered = config.workspaces.some(workspace => resolve(workspace.path) === resolve(directory));
       return { mode: registered && (local.useSandbox || permission.useRequired) && permission.enabled && !closed ? "tools" : "off" };

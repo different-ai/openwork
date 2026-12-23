@@ -497,6 +497,10 @@ class ManagedDesktopPolicy {
   cachedLocalSandboxAllowed(): boolean {
     return this.sandboxOrgVerified && !this.sandboxRulesRestrictive;
   }
+  sandboxOptionalForCurrentSession(): boolean {
+    return this.sandboxOrgVerified && this.desktopFresh() && !this.sandboxOrgUse
+      && !this.isolationTransition && this.sandboxDesktopRead?.generation !== this.generation;
+  }
   private freshSandboxAccess(revision: number): SandboxAccess | undefined {
     const fresh = this.sandboxFresh;
     return fresh && fresh.revision === revision && performance.now() < fresh.until

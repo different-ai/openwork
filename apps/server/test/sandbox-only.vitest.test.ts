@@ -125,6 +125,41 @@ test("a concurrent Use-only save cannot undo a Force save", async () => {
   } finally { await f.cleanup(); }
 });
 
+test("prompt and context hooks need no sandbox availability lookup after a fresh ordinary host check", async () => {
+  const f = await fixture();
+  const reads: string[] = [];
+  let force = false;
+  const den = await serve({ hostname: "127.0.0.1", port: 0, fetch: request => {
+    const path = new URL(request.url).pathname;
+    reads.push(path);
+    if (path === "/v1/org") return Response.json({ features: {} });
+    return Response.json({ agentPermissions: { rules: force
+      ? [{ action: "host_execution", resource: "*", effect: "deny", source: "Everyone" }]
+      : [] } });
+  } });
+  const now = performance.now.bind(performance);
+  let offset = 0;
+  const clock = vi.spyOn(performance, "now").mockImplementation(() => now() + offset);
+  const policy = managedDesktopPolicy(f.config, { sandboxFreshnessMs: 30_000 });
+  const runtime = createLocalSandboxRuntime(f.config);
+  const session = { baseUrl: `http://127.0.0.1:${den.port}`, orgId: "org_fixture", token: "fixture" };
+  try {
+    await policy.setSession(session);
+    await Promise.all([policy.current(), policy.mediaUnderstandingEnabled(session)]);
+    await policy.assertHostExecution();
+    reads.length = 0;
+    expect(await runtime.status(f.workspace)).toEqual({ mode: "off" });
+    expect(await runtime.status(f.workspace)).toEqual({ mode: "off" });
+    expect(reads).toEqual([]);
+
+    force = true;
+    offset += 30_000;
+    expect(await runtime.status(f.workspace)).toEqual({ mode: "only" });
+    expect(reads).toContain("/v1/me/desktop-config");
+    await expect(policy.assertHostExecution()).rejects.toMatchObject({ code: "sandbox_only" });
+  } finally { clock.mockRestore(); await runtime.close(); await policy.clearSession(); await den.stop(); await f.cleanup(); }
+});
+
 test("Den verification shares one read and expires without losing a restriction on failure", async () => {
   const f = await fixture();
   let desktopReads = 0;
