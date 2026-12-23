@@ -692,11 +692,14 @@ export function presentOpencodeSessionError(
   const openworkModelsLimit = gatewayUsage ? null : parseOpenWorkModelsLimitError(error);
   const providerBudget = fields.status === 429 && hasProviderBudgetMarker(error, fields.responseBody, failedModel?.providerID);
   const gatewayUsageLimit = openworkModelsLimit ? null : gatewayUsage ? { providerLimit: Boolean(gatewayUsage.details.provider) } : detectGatewayUsageLimitFromText(fields);
-  const kind = gatewayProviderAuth?.kind ?? (gatewayAuth ? "gateway-auth-required" : gatewaySelection ? "gateway-selection-required" : openworkModelsLimit ? "generic" : providerBudget ? "provider-budget-exceeded" : gatewayUsageLimit ? "gateway-usage-limit" : sessionErrorKind(fields.name, fields.message, fields.code, fields.responseBody, fields.status));
+  const classified = gatewayProviderAuth?.kind ?? (gatewayAuth ? "gateway-auth-required" : gatewaySelection ? "gateway-selection-required" : openworkModelsLimit ? "generic" : providerBudget ? "provider-budget-exceeded" : gatewayUsageLimit ? "gateway-usage-limit" : sessionErrorKind(fields.name, fields.message, fields.code, fields.responseBody, fields.status));
+  const credentialCopy = classified === "provider-credentials"
+    || (classified === "generic" && !openworkModelsLimit && (fields.status === null || fields.status === 401))
+    ? providerCredentialCopy(fields) : null;
+  const kind = credentialCopy ? "provider-credentials" : classified;
   const tooLarge = kind === "generic" && fields.status === 413;
   const dailyLimit = kind === "rate-limited" && dailyQuota(errorBody(fields.responseBody) ?? errorBody(fields.message));
   const fallbackTitle = normalizeSessionError(fields.message ?? defaultErrorMessage(fields.name, fallback));
-  const credentialCopy = kind === "provider-credentials" ? providerCredentialCopy(fields) : null;
   const canSignIn = kind === "gateway-auth-required" || (kind === "provider-credentials" && (!credentialCopy || credentialCopy.signIn));
   const unexpected = kind === "generic" && !openworkModelsLimit && looksLikeRawErrorText(fallbackTitle);
   const authorization = canSignIn
