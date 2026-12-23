@@ -47,6 +47,7 @@ import {
   readGlobalRuntimeOpencodeConfig,
   readEffectiveRuntimeOpencodeConfig,
   runtimeDisabledProviderList,
+  runtimeExternalDirectory,
   runtimeMcpMap,
   runtimeProviderMap,
 } from "./runtime-opencode-config-store.js";
@@ -1319,6 +1320,10 @@ export function createEngineV2Preview(options: {
       instanceId: engineInstanceId(),
       env: { ...systemProxyEnv, OPENCODE_MODELS_URL: opencodeModelsUrl },
       skills: [globalSkills.openwork, globalSkills.agentLegacy],
+      outsideFolders: async () => ({
+        workingFolders: Object.values(globalSkills),
+        authorized: runtimeExternalDirectory(await readGlobalRuntimeOpencodeConfig(config)),
+      }),
       agentPermissions: async () => {
         const runtime = await readGlobalRuntimeOpencodeConfig(config);
         const policy = runtime.managedPolicy;
