@@ -135,6 +135,7 @@ import type { ActivityResource } from "@/react-app/kernel/activity-types";
 import { encodeConnectSkillToken } from "@/react-app/domains/session/surface/composer/connect-skill-token";
 import { TextComposer } from "@/react-app/domains/session/surface/composer/text-composer";
 import { AutomationsPage } from "@/react-app/domains/automations/automations-page";
+import { AUTOMATION_CHAT_CARDS } from "@/react-app/domains/automations/automation-chat-extension";
 import { useDesktopRunSessions } from "@/react-app/domains/automations/use-desktop-run-sessions";
 import { useAutomationsDenContext } from "@/react-app/domains/automations/use-automations";
 import { agentPromptNoteParts } from "@/react-app/domains/agents/agent-prompt-note";
@@ -3210,6 +3211,7 @@ export function SessionRoute() {
   ), [agentsDen.client, agentsDen.ready, cloudCodingEnabled, cloudCodingWeb, personalAgentsScope]);
   const sessionExtensions = useMemo(() => ({
     ...agentExtensions,
+    automationCards: AUTOMATION_CHAT_CARDS,
     connectionAuthentication: cloudCodingSlots.authentication,
     renderChatApprovalDock: approvalsScope ? (completedAt: number, active: boolean, onContinue?: () => void | Promise<void>) => <>
       <ChatApprovalDock scope={approvalsScope} completedAt={completedAt} onAllowed={active ? onContinue : undefined} />

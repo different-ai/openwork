@@ -1,6 +1,7 @@
 "use memo";
 
 import { useSessionActivityStore } from "@/react-app/domains/session/status/session-activity-store"
+import type { AutomationSchedule } from "@openwork/types/automations"
 import type {
   ChatToolReconnectAction,
   ChatToolReconnectProgress,
@@ -10,7 +11,7 @@ import * as React from "react"
 import type { GatewayModelAuthorization } from "@/app/types"
 import type { MenuAction } from "@/components/ui/action-menu-model"
 import type { AttachmentFileActionController } from "@/components/ui/file-actions/types"
-import type { DynamicToolUIPart } from "ai"
+import type { DynamicToolUIPart, UIMessage } from "ai"
 import type { ConnectorToolIdentity } from "@/react-app/kernel/connector-tool-identity"
 import type { OpenworkServerClient } from "@/app/lib/openwork-server"
 import type { McpAppOrigin } from "./mcp-app-origin"
@@ -47,6 +48,51 @@ export type PortableReplyCopyAdapter = {
   onPortableCopy?: () => void
 }
 
+export type AutomationScheduleCardProps = {
+  name: string
+  schedule: AutomationSchedule
+  mode: string | null
+  state: "draft" | "scheduled"
+  blocked?: boolean
+  onOpen: () => void
+}
+
+export type AutomationReviewDialogProps = {
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  name: string
+  schedule: AutomationSchedule
+  instructions: string
+  where: string
+  details?: React.ReactNode
+  blockedReason: string | null
+  busy: boolean
+  canCreate: boolean
+  onCreate: () => void
+}
+
+export type AutomationPromptRef = { messageId: string; sessionTitle: string }
+
+export type AutomationRunPromptProps = {
+  workspaceId: string
+  sessionId: string
+  sessionTitle: string
+  message: UIMessage
+  children: React.ReactNode
+}
+
+type ProposalCreatedKey = { organizationId: string; sessionId: string; toolCallId: string }
+
+export type AutomationChatCards = {
+  ScheduleCard: React.ComponentType<AutomationScheduleCardProps>
+  ReviewDialog: React.ComponentType<AutomationReviewDialogProps>
+  CreatedCard: React.ComponentType<{ part: DynamicToolUIPart }>
+  RunPrompt: React.ComponentType<AutomationRunPromptProps>
+  createdId: (part: DynamicToolUIPart) => string | null
+  readCreated: (key: ProposalCreatedKey) => string | null
+  writeCreated: (key: ProposalCreatedKey, automationId: string) => void
+}
+
 interface MessageListContextValue {
   mcpAppOrigin: McpAppOrigin | null
   readOnly: boolean
@@ -74,6 +120,8 @@ interface MessageListContextValue {
   connectorIdentities: ConnectorToolIdentity[]
   syncDegraded: boolean
   renderAgentProposal?: (part: DynamicToolUIPart) => React.ReactNode
+  automationCards?: AutomationChatCards
+  automationPrompt?: AutomationPromptRef
   dispatchAction: (action: DispatchAction) => void
   setPrompt: (prompt: string) => void
   onRevertToUserMessage: (messageId: string) => void
@@ -142,6 +190,8 @@ interface MessageListProviderProps {
   connectorIdentities?: ConnectorToolIdentity[]
   syncDegraded?: boolean
   renderAgentProposal?: (part: DynamicToolUIPart) => React.ReactNode
+  automationCards?: AutomationChatCards
+  automationPrompt?: AutomationPromptRef
   dispatchAction: (action: DispatchAction) => void
   setPrompt: (prompt: string) => void
 }
@@ -184,6 +234,8 @@ export function MessageListProvider({
   connectorIdentities = [],
   syncDegraded = false,
   renderAgentProposal,
+  automationCards,
+  automationPrompt,
   dispatchAction,
   setPrompt,
   onRevertToUserMessage,
@@ -323,6 +375,8 @@ export function MessageListProvider({
       connectorIdentities,
       syncDegraded,
       renderAgentProposal,
+      automationCards,
+      automationPrompt,
       composerSubagentToolCallIds,
       ...stableHandlers,
       onForkAtMessage: canForkAtMessage ? stableHandlers.onForkAtMessage : undefined,
@@ -369,6 +423,8 @@ export function MessageListProvider({
       connectorIdentities,
       syncDegraded,
       renderAgentProposal,
+      automationCards,
+      automationPrompt,
       composerSubagentToolCallIds,
       stableHandlers,
       canForkAtMessage,
