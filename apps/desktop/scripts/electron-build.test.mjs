@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, join } from "node:path";
+import { basename, delimiter, dirname, join } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
+import { buildOpencodePluginDeps } from "../../server/scripts/build-opencode-plugin-deps.mjs";
 
 for (const disabled of [false, true]) {
   test(`desktop loads packaged Free model settings when Free is ${disabled ? "disabled" : "enabled"}`, async (t) => {
@@ -73,7 +74,9 @@ const staged = resolve(process.argv[process.argv.indexOf("--outdir") + 1], "@ope
 mkdirSync(dirname(staged), { recursive: true });
 copyFileSync(compiled, staged);
 `);
-    write("apps/server/scripts/build-opencode-plugin-deps.mjs");
+    write("apps/server/scripts/build-opencode-plugin-deps.mjs", `
+if (!process.argv.includes("--desktop")) throw new Error("Expected desktop plugin archive");
+`);
     const result = spawnSync(process.execPath, [build, ...(prebuilt ? ["--server-built"] : [])], {
       cwd: root,
       encoding: "utf8",
@@ -85,3 +88,39 @@ copyFileSync(compiled, staged);
     assert.ok(existsSync(join(root, "apps/desktop/.electron-runtime/node_modules/@openwork/computers/dist/index.js")));
   });
 }
+
+test("desktop plugin seeds omit debug files and redundant sources without stripping plugin APIs", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "plugin seed-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const server = join(root, "apps", "server");
+  writeFileSync(join(root, "constants.json"), JSON.stringify({ opencodeVersion: "v1.2.3" }));
+  const keep = [
+    "package.json", "package-lock.json", "node_modules/.package-lock.json",
+    "node_modules/@opencode-ai/plugin/dist/index.js", "node_modules/@opencode-ai/plugin/dist/index.d.ts",
+    "node_modules/effect/dist/index.js", "node_modules/effect/LICENSE", "node_modules/effect/package.json",
+    "node_modules/zod/src/index.ts", "node_modules/zod/index.cjs", "node_modules/other/src/index.ts",
+  ];
+  const redundant = [
+    "node_modules/effect/dist/index.js.map", "node_modules/effect/dist/index.d.ts.map",
+    "node_modules/effect/src/internal/array.ts", "node_modules/@ai-sdk/provider/src/index.ts",
+    "node_modules/zod/src/v4/classic/tests/check.test.ts", "node_modules/zod/src/v3/benchmarks/date.ts",
+  ];
+  function runCommand(command, args, cwd) {
+    if (args[0] === "install") {
+      for (const file of [...keep.slice(1), ...redundant]) {
+        const target = join(cwd, file);
+        mkdirSync(dirname(target), { recursive: true });
+        writeFileSync(target, "{}");
+      }
+      return;
+    }
+    execFileSync(command, args, { cwd });
+  }
+
+  for (const desktop of [true, false]) {
+    const archive = await buildOpencodePluginDeps(server, { desktop, runCommand });
+    const paths = execFileSync("tar", ["-tzf", basename(archive)], { cwd: dirname(archive), encoding: "utf8" })
+      .split(/\r?\n/).filter(file => file && !file.endsWith("/"));
+    assert.deepEqual(paths.sort(), [...keep, ...(desktop ? [] : redundant)].sort());
+  }
+});
