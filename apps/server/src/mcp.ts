@@ -686,7 +686,7 @@ export async function setMcpEnabled(
     if (!Object.prototype.hasOwnProperty.call(mcpMap, name)) return currentConfig;
     const current = mcpMap[name];
     if (!current || typeof current !== "object" || Array.isArray(current)) return currentConfig;
-    const nextEntry = { ...(current as Record<string, unknown>), enabled };
+    const nextEntry = { ...current, enabled };
     try {
       validateMcpConfig(nextEntry);
     } catch {
