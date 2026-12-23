@@ -158,6 +158,10 @@ test.each([
       sidebarSignIn: has('button[data-testid="account-status-menu"]:not([aria-haspopup])'),
     }).toEqual(expected);
 
+    expect([...container.querySelectorAll("[data-panel-titlebar] button")]
+      .filter((button) => !button.closest(".titlebar-no-drag"))
+      .map((button) => button.getAttribute("aria-label"))).toEqual([]);
+
     if (!serverless || mobile) return;
     await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Choose panel destination"]')?.click());
     const destinations = [...container.querySelectorAll("[data-panel-card] button")].map((button) => button.textContent);
