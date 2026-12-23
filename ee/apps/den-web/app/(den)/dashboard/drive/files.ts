@@ -11,6 +11,7 @@ const approval = z.object({
   id: z.string(), path: z.string(), action: z.enum(["list", "download", "upload", "mkdir"]),
   sizeBytes: z.number(), replacing: z.boolean(), expiresAt: z.string(),
 });
+const assets = z.object({ items: z.array(file), nextCursor: z.string().nullable() });
 const listing = z.object({
   nextCursor: z.string().nullable().default(null), items: z.array(file), approvals: z.array(approval), usedBytes: z.number(), reservedBytes: z.number(),
   quotaBytes: z.number(), maxFileBytes: z.number(), directUploads: z.boolean(),
@@ -49,7 +50,9 @@ export function driveClient(orgId: string) {
     async list(path: string, signal: AbortSignal, cursor?: string) {
       const { response, payload } = await requestJson("/v1/drive?" + new URLSearchParams({ path, limit: "100", ...(cursor && { cursor }) }), { headers, signal });
       if (!response.ok) throw getRequestError(payload, response, "Couldn’t open this folder. Try again.");
-      return listing.parse(payload);
+      const parsed = listing.safeParse(payload);
+      if (!parsed.success) throw new Error("Couldn’t open this folder. Refresh My Drive.");
+      return parsed.data;
     },
     async upload(folder: string, source: File, drive: Listing, version?: string) {
       if (source.size > drive.maxFileBytes) throw new Error("Choose a file up to " + formatBytes(drive.maxFileBytes) + ".");
@@ -73,8 +76,16 @@ export function driveClient(orgId: string) {
       }
       await change("uploads/" + staged.id + "/complete", "POST");
     },
-    async download(item: DriveItem) {
-      const response = await requestResponse("/v1/drive/files/" + item.id, { headers }, 90_000);
+    async assets(folderId: string, signal: AbortSignal, cursor: string) {
+      const params = new URLSearchParams({ limit: "100", ...(cursor && { cursor }) });
+      const { response, payload } = await requestJson("/v1/drive/packages/" + folderId + "?" + params, { headers, signal });
+      const parsed = assets.safeParse(payload);
+      if (!response.ok || !parsed.success) throw new Error("Couldn’t load saved files. Try again.");
+      return parsed.data;
+    },
+    async download(item: DriveItem, folderId?: string) {
+      const parent = folderId ? "packages/" + folderId + "/" : "";
+      const response = await requestResponse("/v1/drive/" + parent + "files/" + item.id, { headers }, 120_000);
       if (!response.ok) throw new Error("This file is unavailable. Refresh My Drive and try again.");
       const url = URL.createObjectURL(await response.blob());
       const anchor = document.createElement("a");

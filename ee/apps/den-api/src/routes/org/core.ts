@@ -2,7 +2,7 @@ import { BILLING_PLAN_SOURCES, BILLING_PLAN_TIERS } from "@openwork/types/den/bi
 import { memberSandboxStatusSchema } from "@openwork/types/den/sandbox-organizations"
 import { sandboxState } from "../../sandbox-organizations.js"
 import { createHash } from "node:crypto"
-import { readConnection } from "../../drives/connection.js"
+import { driveConnected } from "../../drives/connection.js"
 import { WorkspaceLimitReachedError, recordWorkspaceLimitReached, workspaceLimitReachedSchema } from "../../workspace-create-limit.js"
 import { deploymentCapabilitiesSchema } from "@openwork/types/den/deployment-capabilities"
 import { permissionKeySchema } from "@openwork/types/den/permissions"
@@ -838,7 +838,7 @@ export function registerOrgCoreRoutes<T extends { Variables: OrgRouteVariables }
         capabilities: {
           auditLogs: env.auditVisibilityEnabled,
           gatewayDashboard: true,
-          personalDrive: features.personalDrives && !!(await readConnection(currentOrganization.id))?.enabled,
+          personalDrive: features.personalDrives && await driveConnected(currentOrganization.id),
           orgManagedDashboards: false,
           mcpConnections: true,
           appMcpServers: env.appMcpServersEnabled,

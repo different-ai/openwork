@@ -114,7 +114,7 @@ export class SavedFiles {
   async add(sessionId: string, input: { name: string; mediaType?: string | null; bytes: Uint8Array<ArrayBuffer>; source: SavedFile["source"] }) {
     this.checkFits(sessionId, input.bytes.byteLength)
     const { file, storageKey } = this.newFile(sessionId, { ...input, size: input.bytes.byteLength })
-    await this.blobs.put(storageKey, input.bytes, file.mediaType)
+    await this.blobs.put(storageKey, input.bytes, file.mediaType, file.name)
     this.store.addSavedFile({ ...file, storageKey })
     return file
   }
@@ -125,7 +125,7 @@ export class SavedFiles {
     this.checkFits(sessionId, input.bytes.byteLength, entry.file.size)
     const mediaType = mediaTypeFor(entry.file.name, input.mediaType ?? entry.file.mediaType)
     await this.deletePreview(entry.storageKey)
-    await this.blobs.put(entry.storageKey, input.bytes, mediaType)
+    await this.blobs.put(entry.storageKey, input.bytes, mediaType, entry.file.name)
     const updatedAt = this.now()
     this.store.updateSavedFile(sessionId, id, { size: input.bytes.byteLength, mediaType, updatedAt })
     return { ...entry.file, size: input.bytes.byteLength, mediaType, updatedAt }
@@ -158,6 +158,7 @@ export class SavedFiles {
     const url = await link.call(blobs, "PUT", holding, input.expiresSeconds)
     const finish = async (): Promise<SavedFile | null> => {
       try {
+        if (this.store.getSession(sessionId)?.driveFolder || earlier()?.storageKey.startsWith(drivePrefix)) return null
         const size = await sizeOf.call(blobs, holding)
         if (size === null) return null
         const entry = earlier()

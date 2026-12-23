@@ -143,7 +143,7 @@ export function registerHeadlessRunnerRoutes<T extends Env>(app: Hono<T>) {
       ...auditServiceAttribution("headless-runner", null, { memberId: folder.memberId }),
     })
     if (!audited.ok) return audited.response
-    return serveDrive(c, () => runnerFile(folder, c.req.query("key") ?? "", c.req.query("operation") ?? "", c.req.raw.body))
+    return serveDrive(c, () => runnerFile(folder, c.req.query("key") ?? "", c.req.query("operation") ?? "", c.req.raw.body, c.req.header("x-drive-name")))
   })
 
   app.get(

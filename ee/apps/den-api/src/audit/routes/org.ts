@@ -106,6 +106,8 @@ export const orgAuditRoutes: readonly AuditRouteDeclaration[] = [
   member("PUT", "/v1/drive/files", "tenant_change", "drive.file.upload", "drive", "drive_entry", null),
   member("POST", "/v1/drive/uploads", "tenant_change", "drive.upload.reserve", "drive", "drive_entry", null),
   member("POST", "/v1/drive/uploads/:id/complete", "tenant_change", "drive.upload.complete", "drive", "drive_entry", "id"),
+  member("GET", "/v1/drive/packages/:id", "tenant_read", "drive.package.list", "drive", "drive_entry", "id"),
+  member("GET", "/v1/drive/packages/:id/files/:fileId", "tenant_read", "drive.package.download", "drive", "drive_entry", "fileId"),
   member("GET", "/v1/drive/files/:id", "tenant_read", "drive.file.download", "drive", "drive_entry", "id"),
   member("DELETE", "/v1/drive/files/:id", "tenant_change", "drive.file.delete", "drive", "drive_entry", "id"),
   member("POST", "/v1/drive/approvals/:id", "tenant_change", "drive.approval.decide", "drive", "drive_entry", "id"),

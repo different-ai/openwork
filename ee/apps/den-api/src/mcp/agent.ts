@@ -1,3 +1,4 @@
+import { driveFeatures } from "../drives/connection.js"
 import { resolveCloudCodingCaller } from "../cloud-coding/caller.js"
 import { registerNativeMcpEvents } from "../native-mcp-events/mcp.js"
 import { eventThreadForPrincipal } from "../mcp-events/context.js"
@@ -647,7 +648,7 @@ export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables
       cloudCodingCaller,
       redirectUriBase,
       generatedArtifactViewsEnabled: env.generatedArtifactViewsEnabled,
-      organizationFeatures,
+      organizationFeatures: await driveFeatures(organizationId, organizationFeatures),
       audit: auditPrincipal,
       browserApprovalUserId: thirdPartyMcpUserId(principal),
       usageSource: "agent",

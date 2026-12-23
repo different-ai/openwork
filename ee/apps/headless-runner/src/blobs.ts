@@ -4,7 +4,7 @@ import { AwsClient } from "aws4fetch"
 
 export type BlobStore = {
   kind: "disk" | "s3"
-  put(key: string, bytes: Uint8Array<ArrayBuffer>, contentType: string): Promise<void>
+  put(key: string, bytes: Uint8Array<ArrayBuffer>, contentType: string, name?: string): Promise<void>
   get(key: string): Promise<Uint8Array<ArrayBuffer> | null>
   delete(key: string): Promise<void>
   list?(prefix: string): Promise<Array<{ key: string; lastModified: number }>>

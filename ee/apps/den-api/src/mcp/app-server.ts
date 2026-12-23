@@ -1,3 +1,4 @@
+import { driveFeatures } from "../drives/connection.js"
 import { createHash } from "node:crypto"
 import { startMcpAppTiming } from "@openwork/types/mcp-app-timing";
 import { EXTENSION_ID, RESOURCE_MIME_TYPE } from "@modelcontextprotocol/ext-apps/server"
@@ -277,7 +278,7 @@ async function resolveMcpAppServer(input: {
     member,
     redirectUriBase: resolvePublicOrigin(input.request, env.apiPublicUrl),
     generatedArtifactViewsEnabled: env.generatedArtifactViewsEnabled,
-    organizationFeatures,
+    organizationFeatures: await driveFeatures(organizationId, organizationFeatures),
     audit: mcpAuditPrincipal({ organizationId, userId: principal.userId, memberId: member.orgMembershipId, credentialId: mcpPrincipalCredentialId(principal) }),
     usageSource: "app",
   })

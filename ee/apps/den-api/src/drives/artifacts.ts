@@ -9,6 +9,7 @@ import { type StorageDatabaseRef } from "../mcp-app-storage/backend.js"
 import { authorize, type Caller, type Tx } from "./connection.js"
 import { cleanDriveStorage, newEntry, packagePath, ready, rowAt, saveBytes, type Entry } from "./files.js"
 import { hash } from "./model.js"
+import { syncCloudFiles } from "./workspaces.js"
 import { expireApprovals } from "./approvals.js"
 import { automationUpdateChangedRows } from "../automations/update-result.js"
 
@@ -95,7 +96,7 @@ export function startDriveMaintenance() {
     if (running) return
     running = true
     try {
-      await syncArtifacts()
+      await Promise.all([syncArtifacts(), syncCloudFiles()])
       if (Date.now() >= cleanupAt) {
         await cleanDriveStorage()
         await expireApprovals()

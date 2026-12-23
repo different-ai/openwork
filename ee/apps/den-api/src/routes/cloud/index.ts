@@ -7,6 +7,8 @@ import { describeRoute } from "hono-openapi"
 import { z } from "zod"
 import { cloudHostingAvailable } from "../../capability-sources/cloud-hosting.js"
 import { db } from "../../db.js"
+import { callerOf } from "../../drives/connection.js"
+import { webWorkspace } from "../../drives/workspaces.js"
 import { env, type DenOrgMode } from "../../env.js"
 import { orgMemberRoute } from "../../middleware/index.js"
 import { jsonResponse, notFoundSchema, unauthorizedSchema } from "../../openapi.js"
@@ -566,6 +568,9 @@ async function resolveCloudInstanceForMember(input: {
     continueProvisioning: input.continueProvisioning,
     store: input.store,
   })
+  if (input.payload.features?.personalDrives) {
+    await webWorkspace(callerOf(input.payload), worker.id, worker.name).catch(() => logger.warn("drive_workspace_unavailable"))
+  }
   const instance = await resolveCloudRuntimeState({
     worker,
     organizationId: input.payload.organization.id,

@@ -1,3 +1,4 @@
+import { driveFeatures } from "../drives/connection.js"
 import { StreamableHTTPTransport } from "@hono/mcp"
 import { McpServer } from "@modelcontextprotocol/server"
 import { normalizeDenTypeId } from "@openwork-ee/utils/typeid"
@@ -92,7 +93,7 @@ export function registerAgentChatMcpRoutes<T extends { Variables: RequestIdVaria
       cloudCodingCaller,
       redirectUriBase,
       generatedArtifactViewsEnabled: env.generatedArtifactViewsEnabled,
-      organizationFeatures,
+      organizationFeatures: await driveFeatures(organizationId, organizationFeatures),
       audit: auditPrincipal,
       usageSource: "agent",
       sourceKinds,

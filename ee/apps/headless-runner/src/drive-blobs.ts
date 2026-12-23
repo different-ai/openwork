@@ -4,7 +4,7 @@ import type { DenCallbackConfig } from "./config.js"
 export const drivePrefix = "drive/"
 
 export function withDriveFiles(base: BlobStore, den?: DenCallbackConfig, send: typeof fetch = fetch): BlobStore {
-  async function request(operation: "read" | "write" | "delete", key: string, body?: Uint8Array<ArrayBuffer>) {
+  async function request(operation: "read" | "write" | "delete", key: string, body?: Uint8Array<ArrayBuffer>, name?: string) {
     if (!den) throw new Error("drive_callback_unavailable")
     const [, id, ...path] = key.split("/")
     const url = new URL("/v1/headless/drive/" + encodeURIComponent(id), den.denApiUrl)
@@ -12,7 +12,7 @@ export function withDriveFiles(base: BlobStore, den?: DenCallbackConfig, send: t
     url.searchParams.set("key", path.join("/"))
     const response = await send(url, {
       method: "POST", redirect: "error", signal: AbortSignal.timeout(90_000),
-      headers: { authorization: "Bearer " + den.callbackToken, "content-type": "application/octet-stream" },
+      headers: { authorization: "Bearer " + den.callbackToken, "content-type": "application/octet-stream", ...(name && { "x-drive-name": encodeURIComponent(name) }) },
       body,
     })
     if (!response.ok) {
@@ -23,9 +23,9 @@ export function withDriveFiles(base: BlobStore, den?: DenCallbackConfig, send: t
   }
   return {
     ...base,
-    async put(key, bytes, type) {
+    async put(key, bytes, type, name) {
       if (!key.startsWith(drivePrefix)) return base.put(key, bytes, type)
-      await request("write", key, bytes)
+      await request("write", key, bytes, name)
     },
     async get(key) {
       if (!key.startsWith(drivePrefix)) return base.get(key)

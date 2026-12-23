@@ -1722,7 +1722,9 @@ export async function createConfigObject(input: {
   const bindToDrive = driveOwner && await enabledConnection(driveOwner)
   await db.transaction(async (tx) => {
     if (driveOwner && bindToDrive) {
-      await bindArtifact(tx, driveOwner, configObjectId, projection.title ?? "Artifact", projection.description ?? null)
+      const fallback = normalizedPayloadJson && typeof normalizedPayloadJson === "object" && "textFallback" in normalizedPayloadJson
+        && typeof normalizedPayloadJson.textFallback === "string" ? normalizedPayloadJson.textFallback : null
+      await bindArtifact(tx, driveOwner, configObjectId, projection.title ?? "Artifact", projection.description || fallback)
     }
     await tx.insert(ConfigObjectTable).values({
       createdAt: now,

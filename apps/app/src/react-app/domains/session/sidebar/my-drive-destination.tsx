@@ -15,9 +15,9 @@ export function MyDriveDestination() {
   const enabled = auth.isSignedIn && !!activeOrgId && activeOrgId === auth.verifiedIdentity?.organizationId
   const client = useMemo(() => enabled && authToken ? createDenClient({ baseUrl, apiBaseUrl, token: authToken }) : null,
     [enabled, authToken, baseUrl, apiBaseUrl])
-  const features = useCurrentOrgFeatures({ client, organizationId: activeOrgId }, { enabled, poll: true })
+  const features = useCurrentOrgFeatures({ client, organizationId: activeOrgId ?? null }, { enabled, poll: true })
   const context = getOrganizationFeatureContext(features.data, settings)
-  if (!enabled || !features.data?.personalDrives || context?.capabilities.personalDrive !== true) return null
+  if (!enabled || !features.isSuccess || !features.data.personalDrives || !context || context.currentMember.userId !== auth.verifiedIdentity?.principalId || context.capabilities.personalDrive !== true) return null
   return <SidebarDestination active={false} icon={HardDrive} label="My Drive"
     onSelect={() => platform.openLink(denDashboardUrl(baseUrl, "drive"))} />
 }

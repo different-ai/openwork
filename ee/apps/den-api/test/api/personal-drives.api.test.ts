@@ -1,6 +1,8 @@
 import assert from "node:assert/strict"
 import { createServer } from "node:http"
-import { mkdtemp, rm } from "node:fs/promises"
+import { mkdtemp, rm, writeFile } from "node:fs/promises"
+import { DatabaseSync } from "node:sqlite"
+import { normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { after, test } from "node:test"
@@ -40,7 +42,14 @@ const address = s3.address()
 if (!address || typeof address === "string") throw new Error("No fixture address")
 const directory = await mkdtemp(join(tmpdir(), "personal-drive-"))
 const callback = "test-runner-drive-callback".repeat(2)
-const den = await bootDen({ env: { DEN_DEPLOYMENT: "cloud", DEN_ARTIFACT_STORAGE_BACKEND: "local", DEN_ARTIFACT_STORAGE_LOCAL_DIR: directory, DEN_HEADLESS_RUNNER_CALLBACK_TOKEN: callback } })
+const workerd = process.env.OPENWORK_ARTIFACT_STORAGE_CELLD_URL
+const storageToken = process.env.OPENWORK_ARTIFACT_STORAGE_CELLD_TOKEN
+const den = await bootDen({ env: {
+  DEN_DEPLOYMENT: "cloud", DEN_HEADLESS_RUNNER_CALLBACK_TOKEN: callback,
+  ...(workerd && storageToken ? {
+    DEN_ARTIFACT_STORAGE_BACKEND: "workerd", DEN_ARTIFACT_STORAGE_WORKERD_URL: workerd, DEN_ARTIFACT_STORAGE_WORKERD_TOKEN: storageToken,
+  } : { DEN_ARTIFACT_STORAGE_BACKEND: "local", DEN_ARTIFACT_STORAGE_LOCAL_DIR: directory }),
+} })
 after(async () => {
   s3.close()
   await den.close()
@@ -160,11 +169,129 @@ test("creating an artifact persists source and the live storage database in one 
   await syncArtifacts()
   const saved = [...files].filter(([key]) => key.includes("/.artifacts/" + appId + "/"))
   assert.ok(saved.find(([key]) => key.includes("/app.json/"))?.[1].includes("function View"))
-  assert.ok(saved.find(([key]) => key.includes("/database.sqlite/"))?.[1].includes("New project"))
+  const bytes = saved.find(([key]) => key.includes("/database.sqlite/"))?.[1]
+  assert.ok(bytes)
+  const exported = join(directory, "snapshot.sqlite")
+  await writeFile(exported, bytes)
+  const snapshot = new DatabaseSync(exported, { readOnly: true })
+  try {
+    assert.equal(snapshot.prepare("PRAGMA integrity_check").get()?.integrity_check, "ok")
+    assert.equal(snapshot.prepare("SELECT json_extract(data, '$.name') AS name FROM artifact_rows").get()?.name, "New project")
+  } finally {
+    snapshot.close()
+  }
   const cards = list(field(expect(await admin("GET", "/v1/drive")), "items"))
   assert.equal(cards.length, 1)
   assert.equal(cards[0].kind, "artifact")
   assert.equal(cards[0].path, null)
   assert.ok(!JSON.stringify(expect(await me("GET", "/v1/drive"))).includes(appId))
   assert.doesNotMatch(await den.auditStorageText(), /fixture-secret|fixture-access|X-Amz-Signature/)
+})
+
+test("each page stays inside the selected folder and a same-size replacement fits a full Drive", async () => {
+  const page = expect(await me("GET", "/v1/drive?limit=1"))
+  const cursor = text(field(page, "nextCursor"), "next page")
+  const next = expect(await me("GET", "/v1/drive?limit=1&cursor=" + cursor))
+  assert.notEqual(list(field(page, "items"))[0].id, list(field(next, "items"))[0].id)
+  assert.deepEqual(list(field(expect(await me("GET", "/v1/drive?path=Notes")), "items")).map(entry => entry.title), ["today.txt"])
+  const current = Number(field(page, "usedBytes"))
+  const size = 1024 ** 2 - current
+  const first = text(field(expect(await upload("large", "a".repeat(size))), "id"), "file")
+  const last = text(field(expect(await upload("large", "b".repeat(size), first)), "id"), "replacement")
+  expect(await upload("overflow", "z"), 409)
+  expect(await me("DELETE", "/v1/drive/files/" + last))
+})
+
+test("Workbot and each new agent get private, distinct file stores with authenticated transfers", async () => {
+  const { runnerDrive } = await import("../../src/drives/runner.js")
+  const caller = { organizationId: orgId, userId: member.userId, memberId: member.memberId }
+  const folder = await runnerDrive(caller)
+  assert.ok(folder)
+  assert.equal(await runnerDrive(caller), folder)
+  const key = "sessions/session-1/fl_" + "b".repeat(32)
+  const send = (operation: string, token = callback, fileKey = key, body = "") => den.request(token, "POST",
+    "/v1/headless/drive/" + folder + "?" + new URLSearchParams({ operation, key: fileKey }), {
+      headers: { "content-type": "application/octet-stream", "x-drive-name": encodeURIComponent("Plan.pdf") }, rawBody: body,
+    })
+  expect(await send("read", member.token), 401)
+  expect(await send("write", callback, "../file", "ab"), 400)
+  expect(await send("write", callback, key, "report"), 204)
+  assert.equal((await send("read")).text, "report")
+  expect(await admin("GET", "/v1/drive/packages/" + folder), 404)
+  const assets = list(field(expect(await me("GET", "/v1/drive/packages/" + folder)), "items"))
+  assert.equal(assets[0].title, "Plan.pdf")
+  const asset = text(assets[0].id, "asset")
+  const url = "/v1/drive/packages/" + folder + "/files/" + asset
+  expect(await admin("GET", url), 404)
+  assert.equal((await me("GET", url)).text, "report")
+  expect(await me("GET", "/v1/drive/files/" + asset), 404)
+  expect(await me("DELETE", "/v1/drive/files/" + asset), 404)
+  expect(await send("delete"), 204)
+  expect(await send("read"), 204)
+  expect(await den.setFeature(orgId, "personalAgents", true))
+  const created = expect(await me("POST", "/v1/personal-agents", { name: "Project planner", brief: "Keep a project plan." }), 201)
+  const agent = text(field(created, "agent", "id"), "agent")
+  const item = list(field(expect(await me("GET", "/v1/drive")), "items")).find(row => row.resourceId === agent)
+  assert.ok(item)
+  assert.equal(item.kind, "agent")
+  assert.notEqual(item.id, folder)
+  assert.equal(item.id, await runnerDrive(caller, agent))
+  assert.equal(JSON.stringify(expect(await admin("GET", "/v1/drive"))).includes(agent), false)
+})
+
+test("web workspace and cloud chat attachments keep the original across retries and block other members", async () => {
+  const { webWorkspace, queueCloudFiles, syncCloudFiles } = await import("../../src/drives/workspaces.js")
+  const caller = {
+    organizationId: normalizeDenTypeId("organization", orgId), memberId: normalizeDenTypeId("member", member.memberId),
+    userId: normalizeDenTypeId("user", member.userId),
+  }
+  const web = await webWorkspace(caller, "wkr_sample", "Notebook")
+  assert.ok(web)
+  assert.equal((await webWorkspace(caller, "wkr_sample", "Notebook"))?.id, web.id)
+  const input = {
+    sessionId: "ses_example", messageId: "msg_test",
+    files: [{ name: "notes.txt", mime: "text/plain", data: "YWJj" }],
+  }
+  await Promise.all([queueCloudFiles(caller, input), queueCloudFiles(caller, input)])
+  let reads = 0
+  const read = async (scope: { userId: string }, path: string) => {
+    assert.equal(scope.userId, member.userId)
+    assert.equal(path, "/files/ses_example/msg_test/0")
+    reads++
+    return new Response("abc")
+  }
+  await syncCloudFiles(read)
+  await queueCloudFiles(caller, input)
+  await syncCloudFiles(read)
+  assert.equal(reads, 1)
+  const listing = list(field(expect(await me("GET", "/v1/drive")), "items"))
+  const cloud = listing.find(entry => entry.resourceId === "cloud-chats")
+  assert.ok(cloud)
+  assert.equal(cloud.sizeBytes, 3)
+  const assets = "/v1/drive/packages/" + cloud.id
+  const [file] = list(field(expect(await me("GET", assets)), "items"))
+  assert.equal(file.title, "notes.txt")
+  assert.equal(file.path, null)
+  assert.equal((await me("GET", assets + "/files/" + file.id)).text, "abc")
+  expect(await admin("GET", assets + "/files/" + file.id), 404)
+  expect(await me("GET", "/v1/drive/packages/" + web.id + "/files/" + file.id), 404)
+})
+
+test("turning drives off prevents reads and writes without deleting existing data", async () => {
+  const item = list(field(expect(await me("GET", "/v1/drive")), "items")).find(entry => entry.title === "hello.txt")
+  assert.ok(item)
+  const get = () => me("GET", "/v1/drive/files/" + item.id)
+  const change = async (enabled: boolean) => {
+    const current = field(expect(await admin("GET", "/v1/org/drive")), "connection")
+    const revision = text(field(current, "revision"), "revision")
+    expect(await admin("PUT", "/v1/org/drive", { ...config, revision, enabled, accessKeyId: undefined, secretAccessKey: undefined }))
+  }
+  await change(false)
+  expect(await get(), 404)
+  expect(await upload("other.txt", "d"), 404)
+  await change(true)
+  assert.equal((await get()).text, "abc")
+  expect(await den.setFeature(orgId, "personalDrives", false))
+  expect(await get(), 404)
+  expect(await admin("GET", "/v1/org/drive"), 404)
 })

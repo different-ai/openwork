@@ -2,7 +2,7 @@ import type { Context, Hono, MiddlewareHandler } from "hono"
 import { describeRoute, validator, type DescribeRouteOptions } from "hono-openapi"
 import { z } from "zod"
 import { callerOf, connectionInput, publicConnection, readConnection, saveConnection } from "../../drives/connection.js"
-import { download, finishDirect, listDrive, mkdir, removeEntry, saveBytes, startDirect } from "../../drives/files.js"
+import { download, downloadAsset, finishDirect, listAssets, listDrive, mkdir, removeEntry, saveBytes, startDirect } from "../../drives/files.js"
 import { decide, pendingApprovals, toolInput, useDrive } from "../../drives/approvals.js"
 import { DriveError, nameOf, PROXY_LIMIT, publicItem } from "../../drives/model.js"
 import { readBytes } from "../../drives/s3.js"
@@ -52,6 +52,13 @@ export async function serveDrive(c: Context, respond: () => Promise<Response>) {
     if (error instanceof DriveError) return c.json({ error: "drive_error", message: error.message }, error.status)
     throw error
   }
+}
+
+function attachment(body: ReadableStream<Uint8Array> | null, name: string, size: number) {
+  return new Response(body, { headers: {
+    "Content-Type": "application/octet-stream", "X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store",
+    "Content-Length": String(size), "Content-Disposition": "attachment; filename*=UTF-8''" + encodeURIComponent(name).replaceAll("'", "%27"),
+  } })
 }
 
 export function registerDriveRoutes<T extends { Variables: OrgRouteVariables }>(app: Hono<T>) {
@@ -127,16 +134,31 @@ export function registerDriveRoutes<T extends { Variables: OrgRouteVariables }>(
   }), noStore, orgMemberRoute(), feature, userSessionRoute(), paramValidator(id), async c => serveDrive(c, async () =>
     c.json(await finishDirect(callerOf(c.get("organizationContext")), c.req.valid("param").id))))
 
+  app.get("/v1/drive/packages/:id", describe({
+    tags: ["Organizations"], "x-mcp": false, operationId: "listDriveAssets", summary: "List saved files in a managed folder",
+    description: "Returns named files belonging to this member's Workbot, agent or workspace. Previews and runtime state stay private.",
+    responses: { 200: jsonResponse("Saved files.", z.object({ items: z.array(item), nextCursor: nextCursorSchema })), ...errors },
+  }), noStore, orgMemberRoute(), feature, userSessionRoute(), paramValidator(id),
+  queryValidator(z.object({ cursor: keysetCursorQuerySchema.optional(), limit: z.coerce.number().int().min(1).max(200).optional() })),
+  async c => serveDrive(c, async () => c.json(await listAssets(callerOf(c.get("organizationContext")), c.req.valid("param").id, c.req.valid("query")))))
+
+  app.get("/v1/drive/packages/:id/files/:fileId", describe({
+    tags: ["Organizations"], "x-mcp": false, operationId: "downloadDriveAsset", summary: "Download a saved file from a managed folder",
+    description: "Downloads a named attachment or computer output from the signed-in member's package.",
+    responses: { 200: { description: "File contents.", content: { "application/octet-stream": { schema: { type: "string", format: "binary" } } } }, ...errors },
+  }), noStore, orgMemberRoute(), feature, userSessionRoute(), paramValidator(id.extend({ fileId: z.uuid() })), async c => serveDrive(c, async () => {
+    const { id, fileId } = c.req.valid("param")
+    const { row, body } = await downloadAsset(callerOf(c.get("organizationContext")), id, fileId)
+    return attachment(body, row.title ?? "Download", row.sizeBytes)
+  }))
+
   app.get("/v1/drive/files/:id", describe({
     tags: ["Organizations"], "x-mcp": false, operationId: "downloadDriveFile", summary: "Download a file from My Drive",
     description: "Streams the signed-in member's file as a download. Managed package internals cannot be downloaded by id.",
     responses: { 200: { description: "File contents.", content: { "application/octet-stream": { schema: { type: "string", format: "binary" } } } }, ...errors },
   }), noStore, orgMemberRoute(), feature, userSessionRoute(), paramValidator(id), async c => serveDrive(c, async () => {
     const { row, body } = await download(callerOf(c.get("organizationContext")), c.req.valid("param").id)
-    return new Response(body, { headers: {
-      "Content-Type": "application/octet-stream", "X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store",
-      "Content-Length": String(row.sizeBytes), "Content-Disposition": "attachment; filename*=UTF-8''" + encodeURIComponent(nameOf(row.path)).replaceAll("'", "%27"),
-    } })
+    return attachment(body, nameOf(row.path), row.sizeBytes)
   }))
 
   app.delete("/v1/drive/files/:id", describe({

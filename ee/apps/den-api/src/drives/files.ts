@@ -272,3 +272,33 @@ export async function cleanDriveStorage() {
     }
   }
 }
+
+async function assetFolder(owner: Owner, id: string) {
+  await authorize(owner)
+  const [folder] = await db.$primary.select().from(entries).where(and(ready(owner), eq(entries.id, id),
+    inArray(entries.kind, ["workbot", "agent", "workspace"]))).limit(1)
+  if (!folder) throw missing()
+  return folder
+}
+
+const namedAsset = (owner: Owner, folderId: string) => and(
+  ready(owner), eq(entries.kind, "data"), eq(entries.resourceId, folderId), sql`${entries.title} is not null`, sql`${entries.objectKey} is not null`,
+)
+
+export async function listAssets(owner: Owner, id: string, page: Page) {
+  await assetFolder(owner, id)
+  const limit = page.limit ?? 100
+  const rows = await db.$primary.select().from(entries).where(and(namedAsset(owner, id),
+    page.cursor && keysetAfter({ at: entries.updatedAt, id: entries.id }, page.cursor)))
+    .orderBy(desc(entries.updatedAt), desc(entries.id)).limit(limit + 1)
+  const { items, nextCursor } = keysetPage(rows, limit, row => ({ at: row.updatedAt, id: row.id }))
+  return { items: items.map(row => ({ ...publicItem(row), kind: "file", resourceId: null })), nextCursor }
+}
+
+export async function downloadAsset(owner: Owner, id: string, fileId: string) {
+  const folder = await assetFolder(owner, id)
+  const [asset] = await db.$primary.select({ id: entries.id }).from(entries)
+    .where(and(namedAsset(owner, id), eq(entries.id, fileId))).limit(1)
+  if (!asset) throw missing()
+  return download(owner, fileId, folder)
+}

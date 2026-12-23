@@ -41,6 +41,15 @@ export function publicConnection(row: Connection | null) {
   return { revision, enabled, endpoint, bucket, prefix, region, pathStyle, directUploads, quotaBytes }
 }
 
+export async function driveConnected(organizationId: Owner["organizationId"]) {
+  const [row] = await db.$primary.select({ enabled: connections.enabled }).from(connections).where(eq(connections.organizationId, organizationId)).limit(1)
+  return row?.enabled === true
+}
+
+export async function driveFeatures<T extends { personalDrives?: boolean }>(organizationId: Owner["organizationId"], features: T) {
+  return features.personalDrives && !await driveConnected(organizationId) ? { ...features, personalDrives: false } : features
+}
+
 export async function readConnection(organizationId: Owner["organizationId"], database: Tx | typeof db.$primary = db.$primary) {
   const [row] = await database.select().from(connections).where(eq(connections.organizationId, organizationId)).limit(1)
   return row ?? null

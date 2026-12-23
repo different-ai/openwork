@@ -2,6 +2,7 @@
 
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { AppWindow, ArrowUpRight, ChevronRight, Download, FileText, Folder, FolderPlus, Globe, HardDrive, MessagesSquare, RefreshCw, Trash2, Upload, UserRound } from "lucide-react";
+import { useSearchParams } from "next/navigation";
 import { useRef, useState } from "react";
 import { DenButton } from "../../_components/ui/button";
 import { DASHBOARD_PAGE_CLASS } from "../../_components/ui/dashboard-styles";
@@ -9,7 +10,7 @@ import { DenInput } from "../../_components/ui/input";
 import { DenNotice } from "../../_components/ui/notice";
 import { DenPageHeader } from "../../_components/ui/page-header";
 import { DenUsageMeter } from "../../_components/ui/usage-meter";
-import { getWebRoute, orgFeatureEnabled } from "../../_lib/den-org";
+import { getMyComputersRoute, orgFeatureEnabled } from "../../_lib/den-org";
 import { ConfirmDialog, ItemPanel, ItemRow, ItemRowsSkeleton, ItemSection } from "../_components/item-list";
 import { workbotEntryHref } from "../_lib/workbot-entry";
 import { useOrgDashboard } from "../_providers/org-dashboard-provider";
@@ -20,8 +21,6 @@ const rank = (item: DriveItem) => item.kind === "folder" ? 0 : item.kind === "fi
 function destination(item: DriveItem, orgId: string) {
   switch (item.kind) {
     case "artifact": return "/artifact?" + new URLSearchParams({ id: item.resourceId ?? "", org: orgId });
-    case "workbot": return workbotEntryHref(orgId);
-    case "workspace": return getWebRoute();
     default: return undefined;
   }
 }
@@ -38,6 +37,8 @@ export default function DrivePage() {
 
 function Browser({ scope, orgId }: { scope: string; orgId: string }) {
   const [folder, setFolder] = useState("");
+  const [managed, setManaged] = useState<DriveItem | null>(null);
+  const requested = useSearchParams().get("request");
   const [search, setSearch] = useState("");
   const [newName, setNewName] = useState<string | null>(null);
   const [error, setError] = useState("");
@@ -58,6 +59,7 @@ function Browser({ scope, orgId }: { scope: string; orgId: string }) {
     gcTime: 0,
   });
   const drive = query.data?.pages[0];
+  const approvals = drive?.approvals.filter(item => !requested || item.id === requested) ?? [];
   const loaded = query.data?.pages.flatMap(page => page.items) ?? [];
   const items = loaded.filter(item => item.title.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()))
     .sort((a, b) => rank(a) - rank(b) || a.title.localeCompare(b.title, undefined, { numeric: true })) ?? [];
@@ -99,6 +101,8 @@ function Browser({ scope, orgId }: { scope: string; orgId: string }) {
     newFolderButton.current?.querySelector("button")?.focus();
   }
 
+  if (managed) return <SavedFiles scope={scope} orgId={orgId} folder={managed} close={() => { setManaged(null); void query.refetch(); }} />;
+
   return (
     <div className={DASHBOARD_PAGE_CLASS + " grid gap-5"} data-testid="my-drive"
       onDragOver={event => event.preventDefault()} onDrop={event => {
@@ -114,14 +118,18 @@ function Browser({ scope, orgId }: { scope: string; orgId: string }) {
           <input ref={input} type="file" hidden aria-label="Upload file" onChange={event => { send(event.target.files?.[0]); event.target.value = ""; }} />
         </div>
       } />
-      {drive?.approvals.length ? <ItemSection variant="rule" title="Chat requests">
-        {drive.approvals.map(request => <ItemRow key={request.id} title={consentText(request)} wrapDescription wideAction
-          description={"Expires at " + new Date(request.expiresAt).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}
-          action={<div className="flex gap-2">
+      {requested && drive && !approvals.length && !notice ? <DenNotice tone="neutral" presentation="inline" message="This request is no longer pending in this organization." /> : null}
+      {approvals.length ? <ItemSection variant="rule" title="Chat requests">
+        {approvals.map(request => <div key={request.id} className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--den-list-line)] py-3">
+          <div className="min-w-0 flex-1 basis-60 text-[13px]">
+            <div className="wrap-anywhere font-medium">{consentText(request)}</div>
+            <div className="text-[12px] text-[var(--dls-text-secondary)]">Expires at {new Date(request.expiresAt).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}</div>
+          </div>
+          <div className="flex gap-2">
             <DenButton size="sm" variant="secondary" disabled={busy} onClick={() => void run(() => api.decide(request.id, false), "Request declined.")}>Decline</DenButton>
             <DenButton size="sm" disabled={busy} onClick={() => void run(() => api.decide(request.id, true), "Allowed once. Return to the chat to continue.")}>Allow once</DenButton>
-          </div>}
-        />)}
+          </div>
+        </div>)}
       </ItemSection> : null}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <nav aria-label="Folder path" className="flex min-w-0 flex-wrap items-center gap-1 text-[13px]">
@@ -156,15 +164,15 @@ function Browser({ scope, orgId }: { scope: string; orgId: string }) {
         {items.map(item => {
           const Icon = icons[item.kind];
           const href = destination(item, orgId);
-          const managed = item.path === null;
+          const packageItem = item.path === null;
           const label = item.sync === "retrying" ? "Backup delayed. Check available storage." : item.sync ? "Saving to Drive" : item.preview;
           return <ItemRow key={item.id} testId={"drive-" + item.kind} logo={<Icon size={18} strokeWidth={1.5} />}
-            title={managed ? item.title : <DenButton size="inline" variant="plain" disabled={busy}
-              onClick={() => item.kind === "folder" ? open(item.path ?? "") : void run(() => api.download(item))}>
+            title={href ? item.title : <DenButton size="inline" variant="plain" disabled={busy}
+              onClick={() => packageItem ? setManaged(item) : item.kind === "folder" ? open(item.path ?? "") : void run(() => api.download(item))}>
               <span className="max-w-60 truncate">{item.title}</span>
-            </DenButton>} href={href} description={managed ? label : undefined}
+            </DenButton>} href={href} description={packageItem ? label : undefined} wrapDescription
             status={item.kind !== "folder" ? formatBytes(item.sizeBytes) : undefined} statusOnNarrow
-            action={managed ? (href ? <ArrowUpRight size={16} aria-hidden /> : null) : <div className="flex gap-1">
+            action={packageItem ? (href ? <ArrowUpRight size={16} aria-hidden /> : <DenButton variant="ghost" size="sm" icon={ChevronRight} aria-label={"Open " + item.title} onClick={() => setManaged(item)} />) : <div className="flex gap-1">
               {item.kind === "file" ? <DenButton size="sm" variant="ghost" icon={Download} disabled={busy} aria-label={"Download " + item.title} onClick={() => void run(() => api.download(item))} /> : null}
               <DenButton size="sm" variant="ghost" icon={Trash2} disabled={busy} aria-label={"Delete " + item.title} onClick={() => setConfirm({ item })} />
             </div>} />;
@@ -186,4 +194,51 @@ function Browser({ scope, orgId }: { scope: string; orgId: string }) {
       }} />
     </div>
   );
+}
+
+function SavedFiles({ scope, orgId, folder, close }: { scope: string; orgId: string; folder: DriveItem; close: () => void }) {
+  const api = driveClient(orgId);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState("");
+  const query = useInfiniteQuery({
+    queryKey: ["drive-assets", scope, folder.id],
+    initialPageParam: "",
+    queryFn: ({ signal, pageParam }) => api.assets(folder.id, signal, pageParam),
+    getNextPageParam: last => last.nextCursor ?? undefined,
+    retry: false,
+    gcTime: 0,
+  });
+  const items = query.data?.pages.flatMap(page => page.items) ?? [];
+  async function download(item: DriveItem) {
+    setBusy(item.id);
+    setError("");
+    try { await api.download(item, folder.id); }
+    catch { setError("This file is unavailable. Refresh the folder and try again."); }
+    finally { setBusy(""); }
+  }
+  const Icon = icons[folder.kind];
+  return <div className={DASHBOARD_PAGE_CLASS + " grid gap-5"}>
+    <nav aria-label="Folder path" className="flex items-center gap-2 text-[13px]">
+      <DenButton variant="plain" size="inline" icon={HardDrive} onClick={close}>My Drive</DenButton>
+      <ChevronRight size={14} />
+      <Icon size={16} /><span className="truncate">{folder.title}</span>
+    </nav>
+    <DenPageHeader size="compact" title="Saved files" action={
+      <div className="flex items-center gap-2">
+        <DenButton size="sm" variant="ghost" aria-label="Refresh files" icon={RefreshCw} disabled={query.isFetching} onClick={() => void query.refetch()} />
+        {folder.kind === "workbot" ? <DenButton size="sm" href={workbotEntryHref(orgId)} icon={MessagesSquare}>Open Workbot</DenButton> : null}
+        {folder.kind !== "workspace" ? <DenButton size="sm" variant="secondary" href={getMyComputersRoute()}>My Computers</DenButton> : null}
+      </div>
+    } />
+    {error || query.error ? <DenNotice tone="error" presentation="inline" message={error || query.error?.message} /> : null}
+    {query.isPending ? <ItemRowsSkeleton label="Reading saved files" rows={3} /> : null}
+    {query.isSuccess && !items.length ? <DenNotice tone="neutral" presentation="inline" message="No saved files yet." /> : null}
+    {items.length ? <ItemPanel>
+      {items.map(item => <ItemRow key={item.id} logo={<FileText size={18} strokeWidth={1.5} />}
+        title={item.title} description={new Date(item.updatedAt).toLocaleString()} status={formatBytes(item.sizeBytes)} statusOnNarrow
+        action={<DenButton variant="ghost" size="sm" disabled={!!busy} loading={busy === item.id}
+          aria-label={"Download " + item.title} icon={Download} onClick={() => void download(item)} />} />)}
+    </ItemPanel> : null}
+    {query.hasNextPage ? <DenButton size="sm" variant="secondary" disabled={query.isFetching} onClick={() => void query.fetchNextPage()}>Show more</DenButton> : null}
+  </div>;
 }
