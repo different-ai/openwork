@@ -1,7 +1,7 @@
 /** @jsxImportSource react */
 import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { createPortal } from "react-dom";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, ChevronRight, Copy, Bug, GripHorizontal, RefreshCw, X } from "lucide-react";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { useDebugRailSlot } from "../panel/debug-rail-slot";
@@ -14,9 +14,10 @@ import { createClientV2, isOpencodeV2BaseUrl } from "@/app/lib/opencode-v2-adapt
 import { isDesktopRuntime } from "@/app/lib/runtime-env";
 import { toast } from "@/components/ui/sonner";
 import type { OpenworkServerClient } from "@/app/lib/openwork-server";
-import { useWorkspaceSyncStreamStore, workspaceSyncStreamKey } from "../sync/session-sync";
+import { sessionContextKey, useWorkspaceSyncStreamStore, workspaceSyncStreamKey } from "../sync/session-sync";
 import type { SessionRenderModel } from "../sync/transition-controller";
 import { DebugResources, useDebugResources, type DebugActivity } from "./debug-resources";
+import { DebugContext } from "./debug-context";
 import { DebugProviders, DebugWorkspaceProviders } from "./debug-providers";
 import type { ModelRef } from "@/app/types";
 import type { ModelAvailabilityResolver } from "./model-availability";
@@ -73,6 +74,9 @@ export function SessionDebugPanel(props: {
   const [dismissed, setDismissed] = useState(true);
   const [tab, setTab] = useState("overview");
   const thread = props.thread;
+  const queryClient = useQueryClient();
+  const contextSession = thread?.model.intendedSessionId === thread?.model.renderedSessionId
+    ? thread?.model.intendedSessionId : null;
   const hasRuntime = Boolean(props.client && props.opencodeBaseUrl && props.openworkToken);
   const slot = useDebugRailSlot();
   const panelRef = useRef<HTMLDivElement>(null);
@@ -243,9 +247,10 @@ export function SessionDebugPanel(props: {
         </Button>
         <Button variant="ghost" size="icon-xs" className="rounded-sm" aria-label="Dismiss session debug" title="Dismiss" onClick={() => setDismissed(true)}><X className="size-4" /></Button>
       </header>
-      <Tabs value={tab} onValueChange={value => setTab(value === "providers" ? "providers" : value === "resources" ? "resources" : "overview")} className="min-h-0 flex-1 gap-0 overflow-hidden">
+      <Tabs value={tab} onValueChange={value => setTab(String(value))} className="min-h-0 flex-1 gap-0 overflow-hidden">
         <TabsList aria-label="Session debug views" variant="line" className="h-7 w-full shrink-0 justify-start border-b border-dls-border px-2">
           <TabsTrigger value="overview" className="flex-none px-1.5 text-[11px]">Overview</TabsTrigger>
+          <TabsTrigger value="context" className="flex-none px-1.5 text-[11px]">Context</TabsTrigger>
           <TabsTrigger value="resources" className="flex-none px-1.5 text-[11px]">Resources</TabsTrigger>
           <TabsTrigger value="providers" className="flex-none px-1.5 text-[11px]">Providers</TabsTrigger>
         </TabsList>
@@ -257,6 +262,14 @@ export function SessionDebugPanel(props: {
             </CollapsibleTrigger>
             <CollapsibleContent><DiagnosticTable rows={details} /></CollapsibleContent>
           </Collapsible>
+        </TabsContent>
+        <TabsContent value="context" className="max-h-96 min-h-0 overflow-y-auto px-2 py-1 [overflow-anchor:none]">
+          {tab !== "context" || dismissed ? null
+            : !thread || !contextSession ? <div className="py-2">Open a conversation to inspect its context.</div>
+            : !hasRuntime || !isOpencodeV2BaseUrl(props.opencodeBaseUrl) ? <div className="py-2">Connect to OpenCode v2 to inspect context.</div>
+            : <DebugContext key={`${props.opencodeBaseUrl}:${props.workspaceId}:${contextSession}`}
+              workspaceId={props.workspaceId} sessionId={contextSession} workspaceRoot={props.workspaceRoot}
+              baseUrl={props.opencodeBaseUrl} token={props.openworkToken} status={thread.status} messageCount={thread.messageCount} />}
         </TabsContent>
         <TabsContent value="resources" className="max-h-96 min-h-0 overflow-y-auto px-2 py-1 [overflow-anchor:none]">
           <DebugResources resources={resources} activity={thread?.activity ?? []} waitingOn={thread?.waitingOn ?? "No thread selected"} />
@@ -274,7 +287,12 @@ export function SessionDebugPanel(props: {
       <footer className="flex shrink-0 items-center gap-2 border-t border-dls-border px-1 py-1 text-[11px]">
         <span className={data && !connected ? "pl-1 text-destructive" : "pl-1 text-dls-text"}>{connectionLabel}</span>
         <span className="ml-auto font-mono tabular-nums" title="Combined server and engine health round trip, including proxy overhead">Health RTT {latency}</span>
-        <Button variant="ghost" size="icon-xs" className="rounded-sm" aria-label="Refresh diagnostics" title="Refresh diagnostics" disabled={!hasRuntime || diagnostics.isFetching} onClick={() => void diagnostics.refetch()}><RefreshCw className="size-3" /></Button>
+        <Button variant="ghost" size="icon-xs" className="rounded-sm" aria-label="Refresh diagnostics" title="Refresh diagnostics" disabled={!hasRuntime || diagnostics.isFetching} onClick={() => {
+          void diagnostics.refetch();
+          if (tab === "context" && contextSession) {
+            void queryClient.invalidateQueries({ queryKey: sessionContextKey(props.workspaceId, contextSession) });
+          }
+        }}><RefreshCw className="size-3" /></Button>
         <Button variant="ghost" size="icon-sm" className="rounded-sm" aria-label="Hide session debug" title="Hide session debug" onClick={() => setDismissed(true)}><Bug className="size-4" /></Button>
       </footer>
       </PopoverContent>
