@@ -1,0 +1,46 @@
+name: Measure packaged Windows startup
+on:
+  push:
+    branches: [fix/windows-cold-start]
+    paths:
+      - .github/workflows/measure-windows-startup.yml
+      - .github/scripts/measure-windows-startup.mjs
+permissions:
+  contents: read
+jobs:
+  paired:
+    runs-on: windows-latest
+    timeout-minutes: 28
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/scripts
+            apps/desktop/electron
+            apps/desktop/test
+            apps/server/scripts
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 24.24.0
+      - name: Compare archive variants inside the same released desktop
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $env:T = Join-Path $env:RUNNER_TEMP 'paired'
+          New-Item $env:T -ItemType Directory | Out-Null
+          $installer = Join-Path $env:T 'desktop.exe'
+          curl.exe -fsSL --retry 3 "https://github.com/different-ai/openwork/releases/download/v0.18.82/openwork-win-x64-0.18.82.exe" -o $installer
+          if ((Get-FileHash $installer).Hash -ne "274a3506f1085eee730de5601afa360750f99f47eb236db6cb1cb0c19079ebb3") {throw "Wrong package"}
+          7z x $installer "-o$env:T/nsis" -y | Out-Null
+          $archive = (Get-ChildItem "$env:T/nsis" -Recurse -Filter 'app-64.7z').FullName
+          if (!$archive) {throw "No x64 payload"}
+          7z x $archive "-o$env:T/app" -y | Out-Null
+          if ($LASTEXITCODE) { throw "Could not unpack" }
+          node .github/scripts/measure-windows-startup.mjs "$env:T/app" 10
+          if ($LASTEXITCODE) {throw "Launch comparison failed"}
+          $env:ELECTRON_RUN_AS_NODE = '1'
+          $env:OPENWORK_TEST_ENGINE_BIN = "$env:T/app/resources/sidecars/opencode.exe"
+          $env:OPENWORK_TEST_EMBEDDED_MODULE_URL = ([System.Uri](Join-Path $env:T 'app/resources/app.asar/server/dist/embedded.js')).AbsoluteUri
+          & "$env:T/app/OpenWork.exe" --test apps/desktop/test/engine-cold-start.test.mjs | Out-Host
+          if ($LASTEXITCODE) {throw "Offline plugin check failed"}
