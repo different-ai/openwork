@@ -119,7 +119,7 @@ type EditorProps = {
 };
 
 export type LexicalPromptEditorHandle = {
-  focus: () => void;
+  focus: (defaultSelection?: "rootEnd") => void;
   replaceSlashAtSelection: (trigger: SlashTrigger, choice: { kind: "command"; name: string } | { kind: "skill"; name: string; token?: string }) => boolean;
   insertSkillAtSelection: (skillName: string, skillToken?: string) => void;
   insertMentionAtSelection: (kind: ComposerMentionKind, value: string, inline?: boolean) => string | null;
@@ -1824,8 +1824,9 @@ function ImperativeHandlePlugin(props: { editorRef: ForwardedRef<LexicalPromptEd
   const [editor] = useLexicalComposerContext();
 
   useImperativeHandle(props.editorRef, () => ({
-    focus() {
-      editor.getRootElement()?.focus();
+    focus(defaultSelection) {
+      if (defaultSelection) editor.focus(undefined, { defaultSelection });
+      else editor.getRootElement()?.focus();
     },
     replaceSlashAtSelection(trigger, choice) {
       let replaced = false;

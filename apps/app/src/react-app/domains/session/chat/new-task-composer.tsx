@@ -762,6 +762,7 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
         selectedId: computerTarget.selectedId,
         onSelect: computerTarget.select,
       } : undefined}
+      draftFocusKey={context?.destination && !context.destination.parent ? context.workspaceId ?? undefined : undefined}
       inlineSuggestions={inCloud || context?.inlineSuggestions}
       contextControl={!inCloud && context?.destination?.workspaceId && context.workspaceOptions ? <NewTaskDestinationMenu
         destination={context.destination}
