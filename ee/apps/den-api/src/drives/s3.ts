@@ -13,7 +13,6 @@ export type StorageTarget = {
 
 const unavailable = () => new DriveError(503, "Drive couldn't reach storage. Check the connection and try again.")
 
-// Resolve at connect time. Never pass an admin-supplied hostname to a second, unchecked lookup.
 const publicOnly = new Agent({
   connect: {
     lookup(host, options, done) {
@@ -45,7 +44,7 @@ const segment = (part: string) => encodeURIComponent(part).replace(/[!'()*]/g, c
 const encodeKey = (key: string) => key.split("/").map(segment).join("/")
 
 export async function readBytes(body: ReadableStream<Uint8Array> | null, limit: number) {
-  if (!body) throw unavailable()
+  if (!body) return new Uint8Array(0)
   const reader = body.getReader()
   const chunks: Uint8Array[] = []
   let length = 0
@@ -102,7 +101,6 @@ export function storage(target: StorageTarget, privateNetwork: boolean) {
       const head = await request("HEAD", staged)
       const etag = head.headers.get("etag")
       if (!etag || head.headers.get("content-length") !== String(size)) throw new DriveError(409, "The upload size changed. Upload the file again.")
-      // A signed PUT remains reusable. Publish an immutable server-owned copy only.
       const copy = await request("PUT", destination, {
         "x-amz-copy-source": "/" + target.bucket + "/" + encodeKey(staged),
         "x-amz-copy-source-if-match": etag,

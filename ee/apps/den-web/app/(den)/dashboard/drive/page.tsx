@@ -1,6 +1,6 @@
 "use client";
 
-import { useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery } from "@tanstack/react-query";
 import { AppWindow, ArrowUpRight, ChevronRight, Download, FileText, Folder, FolderPlus, Globe, HardDrive, MessagesSquare, RefreshCw, Trash2, Upload, UserRound } from "lucide-react";
 import { useRef, useState } from "react";
 import { DenButton } from "../../_components/ui/button";
@@ -47,16 +47,19 @@ function Browser({ scope, orgId }: { scope: string; orgId: string }) {
   const input = useRef<HTMLInputElement>(null);
   const newFolderButton = useRef<HTMLSpanElement>(null);
   const api = driveClient(orgId);
-  const query = useQuery({
+  const query = useInfiniteQuery({
     queryKey: ["personal-drive", scope, folder],
-    queryFn: ({ signal }) => api.list(folder, signal),
+    initialPageParam: "",
+    queryFn: ({ signal, pageParam }) => api.list(folder, signal, pageParam),
+    getNextPageParam: last => last.nextCursor ?? undefined,
     refetchOnWindowFocus: "always",
-    refetchInterval: state => state.state.data?.items.some(item => item.sync === "saving") ? 5000 : 30_000,
+    refetchInterval: state => state.state.data?.pages.some(page => page.items.some(item => item.sync === "saving")) ? 5000 : 30_000,
     retry: false,
     gcTime: 0,
   });
-  const drive = query.data;
-  const items = drive?.items.filter(item => item.title.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()))
+  const drive = query.data?.pages[0];
+  const loaded = query.data?.pages.flatMap(page => page.items) ?? [];
+  const items = loaded.filter(item => item.title.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()))
     .sort((a, b) => rank(a) - rank(b) || a.title.localeCompare(b.title, undefined, { numeric: true })) ?? [];
   const parts = folder ? folder.split("/") : [];
 
@@ -86,7 +89,7 @@ function Browser({ scope, orgId }: { scope: string; orgId: string }) {
 
   function send(source?: File) {
     if (!source || !drive || busy) return;
-    const current = drive.items.find(item => item.kind === "file" && item.title === source.name.normalize("NFC"));
+    const current = loaded.find(item => item.kind === "file" && item.title === source.name.normalize("NFC"));
     if (current) setConfirm({ item: current, source });
     else void run(() => api.upload(folder, source, drive), "Uploaded " + source.name);
   }
@@ -157,7 +160,7 @@ function Browser({ scope, orgId }: { scope: string; orgId: string }) {
           const label = item.sync === "retrying" ? "Backup delayed. Check available storage." : item.sync ? "Saving to Drive" : item.preview;
           return <ItemRow key={item.id} testId={"drive-" + item.kind} logo={<Icon size={18} strokeWidth={1.5} />}
             title={managed ? item.title : <DenButton size="inline" variant="plain" disabled={busy}
-              onClick={() => item.kind === "folder" ? open(item.path!) : void run(() => api.download(item))}>
+              onClick={() => item.kind === "folder" ? open(item.path ?? "") : void run(() => api.download(item))}>
               <span className="max-w-60 truncate">{item.title}</span>
             </DenButton>} href={href} description={managed ? label : undefined}
             status={item.kind !== "folder" ? formatBytes(item.sizeBytes) : undefined} statusOnNarrow
@@ -167,6 +170,7 @@ function Browser({ scope, orgId }: { scope: string; orgId: string }) {
             </div>} />;
         })}
       </ItemPanel> : null}
+      {query.hasNextPage ? <DenButton size="sm" variant="secondary" disabled={busy || query.isFetching} onClick={() => void query.fetchNextPage()}>Show more</DenButton> : null}
       {drive ? <DenUsageMeter className="max-w-sm" label="Storage" used={Math.ceil(40 * (drive.usedBytes + drive.reservedBytes) / drive.quotaBytes)} total={40}
         readout={formatBytes(drive.usedBytes) + " of " + formatBytes(drive.quotaBytes)}
         caption={drive.reservedBytes ? formatBytes(drive.reservedBytes) + " reserved for transfers" : undefined} /> : null}

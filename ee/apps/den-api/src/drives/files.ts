@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto"
-import { and, eq, inArray, lt, sql } from "@openwork-ee/den-db/drizzle"
+import { and, desc, eq, inArray, lt, or, sql } from "@openwork-ee/den-db/drizzle"
 import { DriveEntryTable as entries } from "@openwork-ee/den-db/schema"
+import { keysetAfter, keysetPage, type KeysetCursor } from "../list-pagination.js"
 import { db } from "../db.js"
 import { authorize, provider, readConnection, root, type Connection, type Owner, type Tx } from "./connection.js"
-import { checkChange, DIRECT_LIMIT, DriveError, drivePath, hash, ordinary, parentOf, PROXY_LIMIT, publicItem, UPLOAD_TTL } from "./model.js"
+import { checkChange, DIRECT_LIMIT, DriveError, drivePath, hash, ordinary, MANAGED_LIMIT, parentOf, PROXY_LIMIT, publicItem, UPLOAD_TTL } from "./model.js"
 import { readBytes } from "./s3.js"
 
 export type Entry = typeof entries.$inferSelect
@@ -27,27 +28,48 @@ export async function rowAt(owner: Owner, path: string, database: Tx | typeof db
 async function usage(owner: Owner, database: Tx | typeof db.$primary) {
   const [result] = await database.select({
     used: sql<number>`coalesce(sum(case when ${entries.state} = 'ready' then ${entries.sizeBytes} else 0 end), 0)`,
-    reserved: sql<number>`coalesce(sum(case when ${entries.state} <> 'ready' then ${entries.sizeBytes} else 0 end), 0)`,
+    reserved: sql<number>`coalesce(sum(case when ${entries.state} = 'pending' then ${entries.sizeBytes} else 0 end), 0)`,
     count: sql<number>`count(*)`,
-  }).from(entries).where(scope(owner))
-  return { usedBytes: Number(result.used), reservedBytes: Number(result.reserved), count: Number(result.count) }
+  }).from(entries).where(and(scope(owner), inArray(entries.state, ["ready", "pending"])))
+  let reservedBytes = Number(result.reserved)
+  if (reservedBytes) {
+    const replacements = await database.select({ previous: entries.previousId, size: entries.sizeBytes }).from(entries)
+      .where(and(scope(owner), eq(entries.state, "pending"), sql`${entries.previousId} is not null`))
+    const sizes = new Map(replacements.map(row => [row.previous, row.size]))
+    const previous = replacements.flatMap(row => row.previous ? [row.previous] : [])
+    if (previous.length) {
+      const live = await database.select({ id: entries.id, size: entries.sizeBytes }).from(entries)
+        .where(and(ready(owner), inArray(entries.id, previous)))
+      for (const row of live) reservedBytes -= Math.min(row.size, sizes.get(row.id) ?? 0)
+    }
+  }
+  return { usedBytes: Number(result.used), reservedBytes, count: Number(result.count) }
 }
 
-export async function listDrive(owner: Owner, raw: string, packages = true) {
+type Page = { cursor?: KeysetCursor; limit?: number }
+export async function listDrive(owner: Owner, raw: string, packages = true, page: Page = {}) {
   const path = drivePath(raw, true)
   const config = await authorize(owner)
   if (path && (await rowAt(owner, path))?.kind !== "folder") throw missing()
-  const [items, stats] = await Promise.all([
-    db.$primary.select().from(entries).where(and(ready(owner), sql`${entries.kind} <> 'data'`)),
+  const prefix = path ? path + "/" : ""
+  const limit = page.limit ?? 100
+  const files = and(inArray(entries.kind, ["file", "folder"]),
+    sql`left(binary ${entries.path}, ${Buffer.byteLength(prefix)}) = binary ${prefix}`,
+    sql`locate('/', binary ${entries.path}, ${1 + Buffer.byteLength(prefix)}) = 0`)
+  const filter = packages && !path ? or(files, inArray(entries.kind, ["artifact", "agent", "workbot", "workspace"])) : files
+  const [rows, stats] = await Promise.all([
+    db.$primary.select().from(entries).where(and(ready(owner), filter,
+      page.cursor && keysetAfter({ at: entries.updatedAt, id: entries.id }, page.cursor)))
+      .orderBy(desc(entries.updatedAt), desc(entries.id)).limit(limit + 1),
     usage(owner, db.$primary),
   ])
-  const children = items.filter(row => ordinary(row.kind) ? parentOf(row.path) === path : packages && !path)
+  const { items: children, nextCursor } = keysetPage(rows, limit, row => ({ at: row.updatedAt, id: row.id }))
   const sizes = packages && !path ? await db.$primary.select({
     resource: entries.resourceId, size: sql<number>`sum(${entries.sizeBytes})`,
   }).from(entries).where(and(ready(owner), eq(entries.kind, "data"))).groupBy(entries.resourceId) : []
   const bytes = new Map(sizes.map(r => [r.resource, Number(r.size)]))
   return {
-    items: children.map(row => publicItem(ordinary(row.kind) ? row : { ...row, sizeBytes: bytes.get(row.id) ?? 0 })),
+    nextCursor, items: children.map(row => publicItem(ordinary(row.kind) ? row : { ...row, sizeBytes: bytes.get(row.id) ?? 0 })),
     usedBytes: stats.usedBytes, reservedBytes: stats.reservedBytes, quotaBytes: config.quotaBytes,
     directUploads: config.directUploads, maxFileBytes: config.directUploads ? DIRECT_LIMIT : PROXY_LIMIT,
   }
@@ -57,7 +79,7 @@ async function validateTarget(owner: Owner, tx: Tx, path: string, expected: stri
   const nearby = await tx.select().from(entries).where(and(scope(owner),
     inArray(entries.pathHash, [hash(path), hash(parentOf(path))]), inArray(entries.state, ["pending", "ready"])))
   if (nearby.some(row => row.state === "pending" && row.path === path)) throw conflict()
-  checkChange(nearby.filter(row => row.state === "ready"), path, expected)
+  return checkChange(nearby.filter(row => row.state === "ready"), path, expected)
 }
 
 export async function mkdir(owner: Owner, raw: string) {
@@ -95,35 +117,40 @@ export async function managedFolder(owner: Owner, kind: PackageKind, resourceId:
   })
 }
 
-type Change = { path: string; expected: string | null; size: number; folder?: Entry; direct?: boolean; digest?: string }
+type Change = { title?: string; path: string; expected: string | null; size: number; folder?: Entry; direct?: boolean; digest?: string }
 async function reserve(owner: Owner, change: Change) {
   const { size, expected, folder, direct } = change
   const path = folder ? folder.path + "/" + change.path : drivePath(change.path)
   return db.transaction(async tx => {
-    // All writers lock this membership before checking versions and totals. No network I/O under the lock.
     const config = await authorize(owner, tx)
     if (direct && !config.directUploads) throw new DriveError(403, "Use the connection through OpenWork.")
-    if (!Number.isSafeInteger(size) || size < 0 || size > (direct ? DIRECT_LIMIT : PROXY_LIMIT)) throw new DriveError(413, "Choose a smaller file.")
+    if (!Number.isSafeInteger(size) || size < 0 || size > (direct ? DIRECT_LIMIT : folder ? MANAGED_LIMIT : PROXY_LIMIT)) throw new DriveError(413, "Choose a smaller file.")
+    if (folder && (await rowAt(owner, folder.path, tx))?.id !== folder.id) throw missing()
+    if (!folder) await validateTarget(owner, tx, path, expected)
+    const current = folder || expected ? await rowAt(owner, path, tx) : null
+    if ((current?.id ?? null) !== expected) throw conflict()
     if (folder) {
-      if ((await rowAt(owner, folder.path, tx))?.id !== folder.id) throw missing()
-      const current = await rowAt(owner, path, tx)
-      if ((current?.id ?? null) !== expected) throw conflict()
-    } else await validateTarget(owner, tx, path, expected)
+      const [pending] = await tx.select({ id: entries.id }).from(entries).where(and(scope(owner),
+        eq(entries.state, "pending"), eq(entries.pathHash, hash(path)))).limit(1)
+      if (pending) throw conflict()
+    }
     const stats = await usage(owner, tx)
-    if (stats.usedBytes + stats.reservedBytes + size > config.quotaBytes) throw new DriveError(409, "There isn't enough space in My Drive. Free up space and try again.")
-    if (stats.count >= 10000) throw new DriveError(409, "Drive has reached its item limit.")
+    const growth = Math.max(0, size - (current?.sizeBytes ?? 0))
+    if (growth && stats.usedBytes + stats.reservedBytes + growth > config.quotaBytes) throw new DriveError(409, "There isn't enough space in My Drive. Free up space and try again.")
+    if (!current && stats.count >= 10000) throw new DriveError(409, "Drive has reached its item limit.")
     const entry = newEntry(owner, path, folder ? "data" : "file")
     const key = [root(config), owner.memberId, folder ? path : "files/" + path, entry.id].join("/")
     if (Buffer.byteLength(key) > 1024) throw new DriveError(400, "Use a shorter path.")
     entry.state = "pending"
     entry.previousId = expected
     entry.resourceId = folder?.id ?? null
+    entry.title = change.title?.slice(0, 255) ?? null
     entry.sizeBytes = size
     entry.sha256 = change.digest ?? null
     entry.objectKey = key
     entry.expiresAt = new Date(Date.now() + UPLOAD_TTL)
     await tx.insert(entries).values(entry)
-    return { entry, config }
+    return { entry, config, key }
   })
 }
 
@@ -152,14 +179,13 @@ async function publish(owner: Owner, entry: Entry, config: Connection, direct = 
   if (prior) await dispose(config, prior).catch(() => {})
 }
 
-export async function saveBytes(owner: Owner, path: string, bytes: Uint8Array<ArrayBuffer>, expected: string | null, folder?: Entry) {
-  const { entry, config } = await reserve(owner, { path, size: bytes.byteLength, digest: hash(bytes), expected, folder })
+export async function saveBytes(owner: Owner, path: string, bytes: Uint8Array<ArrayBuffer>, expected: string | null, folder?: Entry, title?: string) {
+  const { entry, config, key } = await reserve(owner, { path, size: bytes.byteLength, digest: hash(bytes), expected, folder, title })
   try {
-    await provider(config).put(entry.objectKey!, bytes)
+    await provider(config).put(key, bytes)
     await publish(owner, entry, config, false, folder)
     return entry
   } catch (error) {
-    // A lost response can mean COMMIT succeeded. Only retire an uncommitted reservation.
     await db.update(entries).set({ state: "retired", expiresAt: new Date() }).where(and(eq(entries.id, entry.id), eq(entries.state, "pending"))).catch(() => {})
     throw error
   }
@@ -174,11 +200,10 @@ export async function finishDirect(owner: Owner, id: string) {
   const config = await authorize(owner)
   if (!config.directUploads) throw new DriveError(403, "Direct uploads are disabled.")
   const [row] = await db.$primary.select().from(entries).where(and(scope(owner), eq(entries.id, id), eq(entries.kind, "file"))).limit(1)
-  if (!row || row.sha256 || row.state === "retired") throw missing()
+  if (!row?.objectKey || row.sha256 || row.state === "retired") throw missing()
   if (row.state === "ready") return publicItem(row)
   if (!row.expiresAt || row.expiresAt.getTime() <= Date.now()) throw conflict()
-  // Each finalize has a different destination. A late retry can never overwrite the winner.
-  const target = row.objectKey! + "-" + randomUUID()
+  const target = row.objectKey + "-" + randomUUID()
   const storage = provider(config)
   try {
     await storage.promote(stagedKey(config, row), target, row.sizeBytes)

@@ -6,6 +6,7 @@ export const DEN_DASHBOARD_LINKS = {
   billing: "/dashboard/billing",
   myUsage: "/dashboard/my-usage",
   library: "/dashboard/library",
+  drive: "/dashboard/drive",
   automations: "/dashboard/automations",
   computers: "/dashboard/my-computers",
 } as const;

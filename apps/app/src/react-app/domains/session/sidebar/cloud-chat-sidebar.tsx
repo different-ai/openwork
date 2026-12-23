@@ -8,6 +8,7 @@ import { t } from "@/i18n"
 import { usePlatform } from "@/react-app/kernel/platform"
 import { CloudChats } from "./cloud-chats"
 import { SidebarActions, SidebarBrand, SidebarNewSession, SidebarTitlebar } from "../../../shell/sidebar-chrome"
+import { MyDriveDestination } from "./my-drive-destination"
 import { SidebarDestination } from "./sidebar-destination"
 
 type Props = {
@@ -34,6 +35,7 @@ export function CloudChatSidebar({ threadKey, onOpen, onNew, signOut, searchOpen
     <SidebarHeader className="mb-0 mt-2">
       <SidebarMenu>
         <SidebarNewSession onCreate={onNew} />
+        <MyDriveDestination />
         {automations && <SidebarDestination active={false} icon={Clock3} label="Automations" onSelect={() => destination("automations")} />}
         <SidebarDestination active={false} icon={LayoutGrid} label={t("settings.tab_extensions")} onSelect={() => destination("library")} />
       </SidebarMenu>

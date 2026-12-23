@@ -12,7 +12,7 @@ const approval = z.object({
   sizeBytes: z.number(), replacing: z.boolean(), expiresAt: z.string(),
 });
 const listing = z.object({
-  items: z.array(file), approvals: z.array(approval), usedBytes: z.number(), reservedBytes: z.number(),
+  nextCursor: z.string().nullable().default(null), items: z.array(file), approvals: z.array(approval), usedBytes: z.number(), reservedBytes: z.number(),
   quotaBytes: z.number(), maxFileBytes: z.number(), directUploads: z.boolean(),
 });
 export type DriveItem = z.infer<typeof file>;
@@ -40,14 +40,14 @@ export function driveClient(orgId: string) {
   const headers = { [ORG_SCOPE_HEADER]: orgId };
   async function change(path: string, method: string, body?: unknown) {
     const { payload, response } = await requestJson("/v1/drive/" + path, {
-      method, headers, ...(body && { body: JSON.stringify(body) }),
+      method, headers, body: body === undefined ? undefined : JSON.stringify(body),
     }, 90_000);
     if (!response.ok) throw getRequestError(payload, response, "Couldn’t save changes. Refresh My Drive and try again.");
     return payload;
   }
   return {
-    async list(path: string, signal: AbortSignal) {
-      const { response, payload } = await requestJson("/v1/drive?" + new URLSearchParams({ path }), { headers, signal });
+    async list(path: string, signal: AbortSignal, cursor?: string) {
+      const { response, payload } = await requestJson("/v1/drive?" + new URLSearchParams({ path, limit: "100", ...(cursor && { cursor }) }), { headers, signal });
       if (!response.ok) throw getRequestError(payload, response, "Couldn’t open this folder. Try again.");
       return listing.parse(payload);
     },

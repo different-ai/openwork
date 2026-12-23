@@ -61,7 +61,6 @@ export async function saveConnection(caller: Caller, input: z.infer<typeof conne
   storageOrigin(next, privateNetwork)
   next.endpoint = new URL(next.endpoint).origin
   const changed = prior && (["endpoint", "bucket", "prefix", "region", "pathStyle"] as const).some(k => next[k] !== prior[k])
-  // Never send previously stored credentials to a different host.
   if (changed && !input.accessKeyId) throw new DriveError(400, "Re-enter both keys for the new storage location.")
   if (!prior || changed || next.enabled || input.accessKeyId) await provider(next).probe(root(next), next.directUploads)
   return db.transaction(async tx => {

@@ -14,8 +14,6 @@ import { automationUpdateChangedRows } from "../automations/update-result.js"
 
 const dirty = () => ({ syncToken: randomUUID(), syncAt: new Date() })
 
-// The binding and first snapshot request commit with the artifact. Edits by a collaborator
-// never transfer the folder to that collaborator or create a second copy in their Drive.
 export async function bindArtifact(tx: Tx, caller: Caller, id: string, title: string, preview: string | null) {
   await authorize(caller, tx)
   await tx.insert(entries).values({
@@ -51,7 +49,8 @@ async function snapshotFile(folder: Entry, name: string, bytes: Uint8Array<Array
 
 async function snapshot(folder: Entry) {
   const organizationId = folder.organizationId
-  const appId = normalizeDenTypeId("configObject", folder.resourceId!)
+  if (!folder.resourceId) throw new Error("Missing artifact binding")
+  const appId = normalizeDenTypeId("configObject", folder.resourceId)
   await authorize(folder)
   const [version] = await db.$primary.select().from(versions).where(and(
     eq(versions.organizationId, organizationId), eq(versions.configObjectId, appId),
@@ -71,8 +70,6 @@ async function snapshot(folder: Entry) {
   }
 }
 
-// Coalesce rapid workerd mutations. The token is compared again inside each file publish,
-// so an export superseded by another revision or database write can't win a late race.
 export async function syncArtifacts(limit = 10) {
   const due = await db.$primary.select().from(entries).where(and(
     eq(entries.state, "ready"), eq(entries.kind, "artifact"), lt(entries.syncAt, new Date()),

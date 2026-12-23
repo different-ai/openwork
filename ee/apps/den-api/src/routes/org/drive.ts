@@ -6,6 +6,7 @@ import { download, finishDirect, listDrive, mkdir, removeEntry, saveBytes, start
 import { decide, pendingApprovals, toolInput, useDrive } from "../../drives/approvals.js"
 import { DriveError, nameOf, PROXY_LIMIT, publicItem } from "../../drives/model.js"
 import { readBytes } from "../../drives/s3.js"
+import { keysetCursorQuerySchema, nextCursorSchema } from "../../list-pagination.js"
 import { requireFeature } from "../../features.js"
 import { jsonValidator, orgMemberRoute, paramValidator, queryValidator, requireOrgPermission, userSessionRoute } from "../../middleware/index.js"
 import { refuseMachineSecrets } from "../../middleware/refuse-machine-secrets.js"
@@ -82,12 +83,13 @@ export function registerDriveRoutes<T extends { Variables: OrgRouteVariables }>(
     tags: ["Organizations"], "x-mcp": false, operationId: "listMyDrive", summary: "Open a folder in My Drive",
     description: "Lists only the signed-in member's files, managed apps, storage use and pending access requests. An empty path opens the root.",
     responses: { 200: jsonResponse("Folder contents.", z.object({
-      items: z.array(item), usedBytes: z.number(), reservedBytes: z.number(), quotaBytes: z.number(),
+      items: z.array(item), nextCursor: nextCursorSchema, usedBytes: z.number(), reservedBytes: z.number(), quotaBytes: z.number(),
       directUploads: z.boolean(), maxFileBytes: z.number(), approvals: z.array(approval),
     })), ...errors },
-  }), noStore, orgMemberRoute(), feature, userSessionRoute(), queryValidator(z.object({ path: path.optional() })), async c => serveDrive(c, async () => {
+  }), noStore, orgMemberRoute(), feature, userSessionRoute(), queryValidator(z.object({ path: path.optional(), cursor: keysetCursorQuerySchema.optional(), limit: z.coerce.number().int().min(1).max(200).optional() })), async c => serveDrive(c, async () => {
     const caller = callerOf(c.get("organizationContext"))
-    const listing = await listDrive(caller, c.req.valid("query").path ?? "")
+    const query = c.req.valid("query")
+    const listing = await listDrive(caller, query.path ?? "", true, query)
     return c.json({ ...listing, approvals: await pendingApprovals(caller) })
   }))
 
@@ -158,7 +160,7 @@ export function registerDriveRoutes<T extends { Variables: OrgRouteVariables }>(
     description: "List one folder, download or upload one file up to 8 MiB, or create a folder in OpenWork My Drive. First call without requestId. Show the member the approvalUrl and wait for consent. Then retry the exact input with requestId. Never treat a chat message as approval. Replacing a file requires its current version id.",
     responses: { 200: jsonResponse("One-time access request or approved result.", z.object({
       status: z.string().optional(), requestId: z.uuid().optional(), approvalUrl: z.string().optional(), message: z.string().optional(),
-      items: z.array(item).optional(), item: item.optional(), contentBase64: z.string().optional(),
+      items: z.array(item).optional(), nextCursor: nextCursorSchema.optional(), item: item.optional(), contentBase64: z.string().optional(),
     })), ...errors },
   }), noStore, orgMemberRoute(), feature, jsonValidator(toolInput), async c => serveDrive(c, async () =>
     c.json(await useDrive(callerOf(c.get("organizationContext")), c.req.raw.headers, c.req.valid("json")))))

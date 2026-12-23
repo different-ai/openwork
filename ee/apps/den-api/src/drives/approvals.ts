@@ -4,6 +4,7 @@ import { DriveApprovalTable as requests, McpEventTurnTable } from "@openwork-ee/
 import { normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import { z } from "zod"
 import { db } from "../db.js"
+import { decodeKeysetCursor } from "../list-pagination.js"
 import { env } from "../env.js"
 import { readInternalMcpPrincipalCredentialId, readInternalMcpRunAgentId } from "../session.js"
 import { automationUpdateChangedRows } from "../automations/update-result.js"
@@ -13,6 +14,7 @@ import { DriveError, drivePath, hash, publicItem, TOOL_LIMIT } from "./model.js"
 
 export const toolInput = z.strictObject({
   action: z.enum(["list", "download", "upload", "mkdir"]),
+  cursor: z.string().max(200).optional().describe("List only. The nextCursor of the previous page."),
   path: z.string().max(512).describe("Path relative to My Drive. Use an empty string for the root folder."),
   contentBase64: z.base64().max(Math.ceil(TOOL_LIMIT / 3) * 4).optional().describe("File bytes for upload only."),
   expectedVersion: z.uuid().optional().describe("For replacement only, the current file id returned by list."),
@@ -61,8 +63,10 @@ export async function useDrive(caller: Caller, headers: Headers, input: z.infer<
   if (bytes.length > TOOL_LIMIT) throw new DriveError(413, "Use My Drive to send files larger than 8 MiB.")
   await authorize(caller)
   const callerHash = await callerIdentity(caller, headers)
+  const cursor = input.cursor ? decodeKeysetCursor(input.cursor) : undefined
+  if (input.cursor && (!cursor || action !== "list")) throw new DriveError(400, "Invalid list cursor.")
   const file = action === "download" ? await rowAt(caller, path) : null
-  const requestHash = hash(JSON.stringify([action, path, expectedVersion, hash(bytes), file?.id]))
+  const requestHash = hash(JSON.stringify([action, path, expectedVersion, hash(bytes), file?.id, input.cursor]))
   const pending = (id: string) => ({
     status: "approval_required", requestId: id,
     approvalUrl: new URL("/dashboard/drive?request=" + id, env.webUrl).toString(),
@@ -84,7 +88,10 @@ export async function useDrive(caller: Caller, headers: Headers, input: z.infer<
     if (waiting) return pending(requestId)
     throw refused()
   }
-  if (action === "list") return { items: (await listDrive(caller, path, false)).items }
+  if (action === "list") {
+    const { items, nextCursor } = await listDrive(caller, path, false, { cursor: cursor ?? undefined })
+    return { items, nextCursor }
+  }
   if (action === "mkdir") return { item: await mkdir(caller, path) }
   if (action === "upload") return { item: publicItem(await saveBytes(caller, path, bytes, expectedVersion ?? null)) }
   if (!file || file.kind !== "file") throw new DriveError(404, "File not found.")

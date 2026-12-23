@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto"
 
+export const MANAGED_LIMIT = 100 * 1024 ** 2
 export const PROXY_LIMIT = 32 * 1024 ** 2
 export const DIRECT_LIMIT = 512 * 1024 ** 2
 export const TOOL_LIMIT = 8 * 1024 ** 2

@@ -3,7 +3,6 @@ import type { DenCallbackConfig } from "./config.js"
 
 export const drivePrefix = "drive/"
 
-// Persist the choice on each file, so enabling Drive never changes how older files are read.
 export function withDriveFiles(base: BlobStore, den?: DenCallbackConfig, send: typeof fetch = fetch): BlobStore {
   async function request(operation: "read" | "write" | "delete", key: string, body?: Uint8Array<ArrayBuffer>) {
     if (!den) throw new Error("drive_callback_unavailable")
