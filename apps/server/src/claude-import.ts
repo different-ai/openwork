@@ -313,15 +313,10 @@ function isMachineText(text: string): boolean {
   return /^<(command-name|command-message|command-args|local-command-stdout|local-command-caveat|system-reminder|bash-input|bash-stdout|bash-stderr)>/.test(trimmed);
 }
 
-// Compacting a session starts a new chain: the boundary row has no parentUuid
-// and points at the last earlier message with logicalParentUuid instead.
 function parentOf(row: JsonRecord): string | undefined {
   return str(row.parentUuid) ?? (row.subtype === "compact_boundary" ? str(row.logicalParentUuid) : undefined);
 }
 
-// A prompt sent while Claude is working is saved only as an attachment, never
-// as a user row. Task notifications and messages from other agents use the
-// same attachment.
 function queuedPrompt(row: JsonRecord): unknown {
   const attachment = row.type === "attachment" && isRecord(row.attachment) ? row.attachment : undefined;
   if (attachment?.type !== "queued_command" || attachment.commandMode !== "prompt" || attachment.isMeta === true) return undefined;
