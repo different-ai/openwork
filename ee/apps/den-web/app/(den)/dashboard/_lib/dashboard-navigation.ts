@@ -6,6 +6,7 @@ import {
   Radar,
   Globe,
   GitPullRequest,
+  HardDrive,
   House,
   KeyRound,
   Laptop,
@@ -152,6 +153,9 @@ export function buildDashboardNavSections({
             : {}),
         }]
       : []),
+    ...(orgSlug && capabilities.personalDrive
+      ? [{ href: "/dashboard/drive", label: "My Drive", icon: HardDrive, testId: "dashboard-nav-drive" }]
+      : []),
     ...(capabilities.workbot && !workbotOff
       ? [{ href: workbotHref, label: "Workbot", icon: MessageCircle, testId: "dashboard-nav-workbot", ...workbotNavMarker(workbotEntry) }]
       : []),
@@ -292,6 +296,7 @@ const PAGE_KEYWORDS: Record<string, string[]> = {
   Dashboards: ["boards", "apps"],
   Diagnostics: ["health", "status", "services", "readiness", "debug", "troubleshooting", "desktop startup"],
   General: ["organization", "workspace", "org settings", "organization name", "organization ID", "allowed email domains", "desktop updates", "approved web origins"],
+  "My Drive": ["files", "storage", "folders", "artifacts"],
   Home: ["dashboard", "start", "download", "api keys", "spend"],
   Members: ["people", "users", "seat assignment", "invite", "teams", "roles", "agent permissions", "commands", "websites", "allow list", "block list", "desktop", "prompt suggestions"],
   Models: ["llm", "provider", "byok", "api key"],

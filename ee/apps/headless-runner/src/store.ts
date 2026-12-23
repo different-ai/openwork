@@ -68,6 +68,7 @@ const sessionOptions = z.object({
   tasks: z.boolean().optional(),
   documentNavigation: z.boolean().optional(),
   teachingNavigation: z.boolean().optional(),
+  driveFolder: z.string().uuid().optional(),
   officeVisualReview: z.boolean().optional(),
   browserRecovery: z.boolean().optional(),
   timeZone: z.string().optional(),
@@ -130,6 +131,7 @@ export type Session = {
   tasks: boolean
   documentNavigation: boolean
   teachingNavigation: boolean
+  driveFolder?: string
   officeVisualReview?: boolean
   browserRecovery: boolean
   owner: string | null
@@ -157,6 +159,7 @@ export type SessionInput = {
   tasks?: boolean
   documentNavigation?: boolean
   teachingNavigation?: boolean
+  driveFolder?: string
   officeVisualReview?: boolean
   browserRecovery?: boolean
   owner?: string
@@ -180,6 +183,7 @@ function optionsOf(input: {
   tasks?: boolean
   documentNavigation?: boolean
   teachingNavigation?: boolean
+  driveFolder?: string
   officeVisualReview?: boolean
   browserRecovery?: boolean
   timeZone?: string | null
@@ -199,6 +203,7 @@ function optionsOf(input: {
     ...(input.tasks !== undefined ? { tasks: input.tasks } : {}),
     ...(input.documentNavigation !== undefined ? { documentNavigation: input.documentNavigation } : {}),
     ...(input.teachingNavigation !== undefined ? { teachingNavigation: input.teachingNavigation } : {}),
+    ...(input.driveFolder ? { driveFolder: input.driveFolder } : {}),
     ...(input.officeVisualReview !== undefined ? { officeVisualReview: input.officeVisualReview } : {}),
     ...(input.browserRecovery !== undefined ? { browserRecovery: input.browserRecovery } : {}),
     ...(input.timeZone ? { timeZone: input.timeZone } : {}),
@@ -224,6 +229,7 @@ function serializeOptions(options: SessionOptions) {
     ...(options.tasks ? { tasks: true } : {}),
     ...(options.documentNavigation ? { documentNavigation: true } : {}),
     ...(options.teachingNavigation ? { teachingNavigation: true } : {}),
+    ...(options.driveFolder ? { driveFolder: options.driveFolder } : {}),
     ...(options.officeVisualReview ? { officeVisualReview: true } : {}),
     ...(options.browserRecovery ? { browserRecovery: true } : {}),
     ...(options.timeZone ? { timeZone: options.timeZone } : {}),
@@ -542,6 +548,7 @@ export class Store {
       this.sessionCreated(id)
     } else {
       const options = { ...optionsOf(existing), ...optionsOf(input) }
+      if (input.owner !== undefined && input.files !== undefined) options.driveFolder = input.driveFolder
       if (input.instructions !== undefined && input.computer !== undefined) options.officeVisualReview = input.officeVisualReview === true
       const changed =
         (input.title !== undefined && input.title !== existing.title) ||
@@ -600,6 +607,7 @@ export class Store {
       tasks: !isolated && options.tasks === true,
       documentNavigation: !isolated && options.documentNavigation === true,
       teachingNavigation: !isolated && options.teachingNavigation === true,
+      ...(options.driveFolder ? { driveFolder: options.driveFolder } : {}),
       ...(!isolated && options.officeVisualReview ? { officeVisualReview: true } : {}),
       browserRecovery: !isolated && options.browserRecovery === true,
       owner: value.owner ?? null,

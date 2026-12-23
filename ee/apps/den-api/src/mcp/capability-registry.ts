@@ -194,7 +194,7 @@ export type CapabilityRegistryContextInput = {
   cloudCodingCaller?: CloudCodingTaskOrigin | null
   redirectUriBase: string
   generatedArtifactViewsEnabled: boolean
-  organizationFeatures: Partial<Pick<FeatureMap, "managedDeployments" | "gmailThreadRead" | "teamsMessaging" | "personalAgents" | "slackRichMessages" | "slackFileUploads" | "conversationMentions" | "cloudCoding" | "orgSecrets">>
+  organizationFeatures: Partial<Pick<FeatureMap, "managedDeployments" | "gmailThreadRead" | "teamsMessaging" | "personalAgents" | "slackRichMessages" | "slackFileUploads" | "conversationMentions" | "cloudCoding" | "orgSecrets" | "personalDrives">>
   audit?: McpAuditPrincipal | null
   browserApprovalUserId?: string
   usageSource: CapabilityUsageSource
@@ -232,7 +232,10 @@ export function createCapabilityRegistryContext(input: CapabilityRegistryContext
     env: input.env,
     catalog: filterOrgSecrets(
       filterPersonalAgents(
-        filterGmailThreadRead(catalog, input.organizationFeatures.gmailThreadRead),
+        filterGmailThreadRead(
+          input.organizationFeatures.personalDrives ? catalog : catalog.filter(op => op.path !== "/v1/drive/access"),
+          input.organizationFeatures.gmailThreadRead,
+        ),
         input.organizationFeatures.personalAgents,
       ),
       input.organizationFeatures.orgSecrets,

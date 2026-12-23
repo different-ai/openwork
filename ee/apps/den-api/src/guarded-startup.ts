@@ -10,6 +10,7 @@ import { startWorkbotProactiveWorker } from "./workbot-proactive/worker.js"
 import { startHarnessFeedbackWorker } from "./harness-feedback/worker.js"
 import { startSupportTriageWorker } from "./support-triage/worker.js"
 import { startScimMaintenanceLoop } from "./scim-maintenance.js"
+import { startDriveMaintenance } from "./drives/artifacts.js"
 import { startArtifactMigration } from "./mcp-app-storage/migration.js"
 import { startMcpAppStorageDeleteRetries } from "./mcp-app-storage/lifecycle.js"
 import { startBillingInvitationExpiryLoop } from "./billing-invitation-expiry.js"
@@ -73,6 +74,7 @@ export function startBackgroundWork() {
     startHarnessFeedbackWorker,
     startSupportTriageWorker,
     startScimMaintenanceLoop,
+    startDriveMaintenance,
     startArtifactMigration,
     startMcpAppStorageDeleteRetries,
     startBillingInvitationExpiryLoop,

@@ -32,6 +32,7 @@ import {
 } from "@openwork/types/mcp-app"
 import { db } from "./db.js"
 import { env } from "./env.js"
+import { scheduleArtifact } from "./drives/artifacts.js"
 import { artifactStorageSupported } from "./mcp-app-storage/index.js"
 import { withPrimaryReads } from "./read-routing.js"
 import { buildGeneratedMcpApp, type GeneratedArtifactViewBuildResult } from "./generated-artifact-view-builder.js"
@@ -457,6 +458,9 @@ async function updateMcpAppOnPrimary({ context, resolveTools, ...source }: McpAp
       searchText: [compiled.payload.title, compiled.payload.description].filter(Boolean).join("\n"),
       updatedAt: now,
     }).where(and(eq(ConfigObjectTable.organizationId, organizationId), eq(ConfigObjectTable.id, id)))
+    await scheduleArtifact({ organizationId, appId: id }, tx, {
+      title: compiled.payload.title, preview: compiled.payload.description || compiled.payload.textFallback,
+    })
     return summarizeMcpAppRevision({ appId: id, revisionId: newRevisionId, payload: compiled.payload })
   })
   if (input.publicName) await savePublicName(organizationId, id, input.publicName)
@@ -540,6 +544,7 @@ export function changeMcpAppPublicSharing(input: {
         eq(ConfigObjectTable.organizationId, organizationId),
         eq(ConfigObjectTable.id, id),
       ))
+      await scheduleArtifact({ organizationId, appId: id }, tx)
       return publicSharingState(nextId, id, next)
     })
   })

@@ -1,0 +1,185 @@
+"use client";
+
+import { useQuery } from "@tanstack/react-query";
+import { AppWindow, ArrowUpRight, ChevronRight, Download, FileText, Folder, FolderPlus, Globe, HardDrive, MessagesSquare, RefreshCw, Trash2, Upload, UserRound } from "lucide-react";
+import { useRef, useState } from "react";
+import { DenButton } from "../../_components/ui/button";
+import { DASHBOARD_PAGE_CLASS } from "../../_components/ui/dashboard-styles";
+import { DenInput } from "../../_components/ui/input";
+import { DenNotice } from "../../_components/ui/notice";
+import { DenPageHeader } from "../../_components/ui/page-header";
+import { DenUsageMeter } from "../../_components/ui/usage-meter";
+import { getWebRoute, orgFeatureEnabled } from "../../_lib/den-org";
+import { ConfirmDialog, ItemPanel, ItemRow, ItemRowsSkeleton, ItemSection } from "../_components/item-list";
+import { workbotEntryHref } from "../_lib/workbot-entry";
+import { useOrgDashboard } from "../_providers/org-dashboard-provider";
+import { consentText, driveClient, formatBytes, type DriveItem } from "./files";
+
+const icons = { file: FileText, folder: Folder, artifact: AppWindow, workbot: MessagesSquare, agent: UserRound, workspace: Globe };
+const rank = (item: DriveItem) => item.kind === "folder" ? 0 : item.kind === "file" ? 2 : 1;
+function destination(item: DriveItem, orgId: string) {
+  switch (item.kind) {
+    case "artifact": return "/artifact?" + new URLSearchParams({ id: item.resourceId ?? "", org: orgId });
+    case "workbot": return workbotEntryHref(orgId);
+    case "workspace": return getWebRoute();
+    default: return undefined;
+  }
+}
+
+export default function DrivePage() {
+  const { orgContext } = useOrgDashboard();
+  if (!orgContext) return <ItemRowsSkeleton label="Opening My Drive" />;
+  if (!orgFeatureEnabled(orgContext, "personalDrives") || !orgContext.capabilities.personalDrive) {
+    return <DenNotice tone="neutral" message="My Drive is off. An administrator can enable it in organization settings." />;
+  }
+  const key = orgContext.organization.id + "/" + orgContext.currentMember.id;
+  return <Browser key={key} scope={key} orgId={orgContext.organization.id} />;
+}
+
+function Browser({ scope, orgId }: { scope: string; orgId: string }) {
+  const [folder, setFolder] = useState("");
+  const [search, setSearch] = useState("");
+  const [newName, setNewName] = useState<string | null>(null);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [confirm, setConfirm] = useState<{ item: DriveItem; source?: File } | null>(null);
+  const input = useRef<HTMLInputElement>(null);
+  const newFolderButton = useRef<HTMLSpanElement>(null);
+  const api = driveClient(orgId);
+  const query = useQuery({
+    queryKey: ["personal-drive", scope, folder],
+    queryFn: ({ signal }) => api.list(folder, signal),
+    refetchOnWindowFocus: "always",
+    refetchInterval: state => state.state.data?.items.some(item => item.sync === "saving") ? 5000 : 30_000,
+    retry: false,
+    gcTime: 0,
+  });
+  const drive = query.data;
+  const items = drive?.items.filter(item => item.title.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()))
+    .sort((a, b) => rank(a) - rank(b) || a.title.localeCompare(b.title, undefined, { numeric: true })) ?? [];
+  const parts = folder ? folder.split("/") : [];
+
+  function open(path: string) {
+    setFolder(path);
+    setSearch("");
+    setNewName(null);
+    setNotice("");
+    setError("");
+  }
+
+  async function run(operation: () => Promise<unknown>, message = "") {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      await operation();
+      setNotice(message);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Couldn’t save the change. Try again.");
+    } finally {
+      await query.refetch();
+      setBusy(false);
+    }
+  }
+
+  function send(source?: File) {
+    if (!source || !drive || busy) return;
+    const current = drive.items.find(item => item.kind === "file" && item.title === source.name.normalize("NFC"));
+    if (current) setConfirm({ item: current, source });
+    else void run(() => api.upload(folder, source, drive), "Uploaded " + source.name);
+  }
+
+  function dismissFolder() {
+    setNewName(null);
+    newFolderButton.current?.querySelector("button")?.focus();
+  }
+
+  return (
+    <div className={DASHBOARD_PAGE_CLASS + " grid gap-5"} data-testid="my-drive"
+      onDragOver={event => event.preventDefault()} onDrop={event => {
+        event.preventDefault();
+        if (event.dataTransfer.files.length > 1) setError("Drop one file at a time.");
+        else send(event.dataTransfer.files[0]);
+      }}>
+      <DenPageHeader size="compact" title="My Drive" action={
+        <div className="flex items-center gap-2">
+          <DenButton size="sm" variant="ghost" aria-label="Refresh My Drive" icon={RefreshCw} disabled={busy || query.isFetching} onClick={() => void query.refetch()} />
+          <span ref={newFolderButton}><DenButton size="sm" variant="secondary" icon={FolderPlus} disabled={!drive || busy} onClick={() => setNewName("")}>New folder</DenButton></span>
+          <DenButton size="sm" icon={Upload} disabled={!drive || busy} onClick={() => input.current?.click()}>Upload</DenButton>
+          <input ref={input} type="file" hidden aria-label="Upload file" onChange={event => { send(event.target.files?.[0]); event.target.value = ""; }} />
+        </div>
+      } />
+      {drive?.approvals.length ? <ItemSection variant="rule" title="Chat requests">
+        {drive.approvals.map(request => <ItemRow key={request.id} title={consentText(request)} wrapDescription wideAction
+          description={"Expires at " + new Date(request.expiresAt).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}
+          action={<div className="flex gap-2">
+            <DenButton size="sm" variant="secondary" disabled={busy} onClick={() => void run(() => api.decide(request.id, false), "Request declined.")}>Decline</DenButton>
+            <DenButton size="sm" disabled={busy} onClick={() => void run(() => api.decide(request.id, true), "Allowed once. Return to the chat to continue.")}>Allow once</DenButton>
+          </div>}
+        />)}
+      </ItemSection> : null}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <nav aria-label="Folder path" className="flex min-w-0 flex-wrap items-center gap-1 text-[13px]">
+          <DenButton variant="plain" size="inline" disabled={busy} icon={HardDrive} onClick={() => open("")}>My Drive</DenButton>
+          {parts.map((name, index) => <span key={index} className="flex min-w-0 items-center gap-1">
+            <ChevronRight size={14} className="text-[var(--dls-text-secondary)]" />
+            <DenButton variant="plain" size="inline" onClick={() => open(parts.slice(0, index + 1).join("/"))} disabled={busy}><span className="max-w-40 truncate">{name}</span></DenButton>
+          </span>)}
+        </nav>
+        <DenInput aria-label="Find in this folder" type="search" placeholder="Find in this folder" value={search} onChange={e => setSearch(e.target.value)} className="!h-8 !w-48 !px-3 !text-[13px]" />
+      </div>
+      {newName !== null ? <form className="flex items-center gap-2" onSubmit={e => {
+        e.preventDefault();
+        if (newName.includes("/")) { setError("Use a folder name without slashes."); return; }
+        void run(async () => { await api.mkdir([...parts, newName].join("/")); dismissFolder(); }, "Folder created.");
+      }}>
+        <DenInput autoFocus aria-label="Folder name" placeholder="Folder name" required value={newName} disabled={busy} onChange={e => setNewName(e.target.value)}
+          onKeyDown={e => { if (e.key === "Escape") dismissFolder(); }} className="!h-9 !px-3 !text-[13px]" />
+        <DenButton type="button" size="sm" variant="ghost" onClick={dismissFolder} disabled={busy}>Cancel</DenButton>
+        <DenButton type="submit" size="sm" disabled={busy || !newName.trim()}>Create folder</DenButton>
+      </form> : null}
+      {error || query.error ? <DenNotice presentation="inline" tone="error" message={error || query.error?.message} action={
+        <DenButton variant="secondary" size="sm" onClick={() => { setError(""); void query.refetch(); }}>Refresh</DenButton>
+      } /> : null}
+      {notice && !error ? <DenNotice tone="success" presentation="inline" message={notice} /> : null}
+      {query.isPending ? <ItemRowsSkeleton label="Opening folder" rows={4} /> : null}
+      {drive && !items.length ? <div className="grid justify-items-center gap-3 py-12 text-[13px] text-[var(--dls-text-secondary)]">
+        <Folder size={28} strokeWidth={1.5} />
+        <span>{search ? "No matching files" : "This folder is empty. Drop a file here or choose Upload."}</span>
+      </div> : null}
+      {items.length ? <ItemPanel>
+        {items.map(item => {
+          const Icon = icons[item.kind];
+          const href = destination(item, orgId);
+          const managed = item.path === null;
+          const label = item.sync === "retrying" ? "Backup delayed. Check available storage." : item.sync ? "Saving to Drive" : item.preview;
+          return <ItemRow key={item.id} testId={"drive-" + item.kind} logo={<Icon size={18} strokeWidth={1.5} />}
+            title={managed ? item.title : <DenButton size="inline" variant="plain" disabled={busy}
+              onClick={() => item.kind === "folder" ? open(item.path!) : void run(() => api.download(item))}>
+              <span className="max-w-60 truncate">{item.title}</span>
+            </DenButton>} href={href} description={managed ? label : undefined}
+            status={item.kind !== "folder" ? formatBytes(item.sizeBytes) : undefined} statusOnNarrow
+            action={managed ? (href ? <ArrowUpRight size={16} aria-hidden /> : null) : <div className="flex gap-1">
+              {item.kind === "file" ? <DenButton size="sm" variant="ghost" icon={Download} disabled={busy} aria-label={"Download " + item.title} onClick={() => void run(() => api.download(item))} /> : null}
+              <DenButton size="sm" variant="ghost" icon={Trash2} disabled={busy} aria-label={"Delete " + item.title} onClick={() => setConfirm({ item })} />
+            </div>} />;
+        })}
+      </ItemPanel> : null}
+      {drive ? <DenUsageMeter className="max-w-sm" label="Storage" used={Math.ceil(40 * (drive.usedBytes + drive.reservedBytes) / drive.quotaBytes)} total={40}
+        readout={formatBytes(drive.usedBytes) + " of " + formatBytes(drive.quotaBytes)}
+        caption={drive.reservedBytes ? formatBytes(drive.reservedBytes) + " reserved for transfers" : undefined} /> : null}
+      <ConfirmDialog destructive confirm={confirm && {
+        title: (confirm.source ? "Replace " : "Delete ") + confirm.item.title + "?",
+        description: "The current version will be permanently removed.", action: confirm.source ? "Replace file" : "Delete",
+      }} onClose={() => setConfirm(null)} onConfirm={async () => {
+        if (!confirm || !drive) return;
+        if (confirm.source) await api.upload(folder, confirm.source, drive, confirm.item.id);
+        else await api.remove(confirm.item.id);
+        setConfirm(null);
+        await query.refetch();
+      }} />
+    </div>
+  );
+}

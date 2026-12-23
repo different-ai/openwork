@@ -1,5 +1,6 @@
 import { and, eq, isNotNull, isNull } from "@openwork-ee/den-db/drizzle"
 import { McpAppStorageTable, OrganizationTable } from "@openwork-ee/den-db/schema"
+import { scheduleArtifact } from "../drives/artifacts.js"
 import { automationAffectedRows } from "../automations/update-result.js"
 import { ORGANIZATION_DELETION_METADATA_KEY } from "../organization-metadata.js"
 import { readOrganizationMetadata } from "@openwork/types/den/managed-models-policy"
@@ -72,6 +73,7 @@ export async function claimMcpAppStorage(ref: StorageDatabaseRef, backend: McpAp
 }
 
 export async function recordMcpAppStorageUsage(ref: StorageDatabaseRef, usage: { rowCount: number; sizeBytes: number }): Promise<void> {
+  await scheduleArtifact(ref)
   await db.update(McpAppStorageTable).set(usage)
     .where(and(eq(McpAppStorageTable.configObjectId, appId(ref)), isNull(McpAppStorageTable.deletedAt)))
 }

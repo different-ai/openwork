@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto"
 import { z } from "zod"
+import { drivePrefix } from "./drive-blobs.js"
 import type { BlobStore } from "./blobs.js"
 import { normalizePath } from "./files.js"
 import type { SavedFile, Store } from "./store.js"
@@ -105,7 +106,9 @@ export class SavedFiles {
       createdAt: this.now(),
       updatedAt: this.now(),
     }
-    return { file, storageKey: `sessions/${sessionId}/${id}` }
+    const folder = this.store.getSession(sessionId)?.driveFolder
+    const prefix = folder ? `${drivePrefix}${folder}/` : ""
+    return { file, storageKey: `${prefix}sessions/${sessionId}/${id}` }
   }
 
   async add(sessionId: string, input: { name: string; mediaType?: string | null; bytes: Uint8Array<ArrayBuffer>; source: SavedFile["source"] }) {
@@ -141,7 +144,7 @@ export class SavedFiles {
 
   async downloadUrl(sessionId: string, id: string, expiresSeconds: number): Promise<string | null> {
     const entry = this.blobs.link ? this.store.getSavedFile(sessionId, id) : null
-    return entry && this.blobs.link ? this.blobs.link("GET", entry.storageKey, expiresSeconds) : null
+    return entry && !entry.storageKey.startsWith(drivePrefix) && this.blobs.link ? this.blobs.link("GET", entry.storageKey, expiresSeconds) : null
   }
 
   async receive(sessionId: string, input: { name: string; size: number; source: SavedFile["source"]; replaces?: string; expiresSeconds: number }) {
@@ -149,6 +152,7 @@ export class SavedFiles {
     const { link, size: sizeOf, copy } = blobs
     if (!link || !sizeOf || !copy) return null
     const earlier = () => (input.replaces ? this.store.getSavedFile(sessionId, input.replaces) : null)
+    if (this.store.getSession(sessionId)?.driveFolder || earlier()?.storageKey.startsWith(drivePrefix)) return null
     this.checkFits(sessionId, input.size, earlier()?.file.size ?? 0)
     const holding = `sessions/${sessionId}/incoming-${randomUUID().replaceAll("-", "")}`
     const url = await link.call(blobs, "PUT", holding, input.expiresSeconds)

@@ -174,6 +174,7 @@ export function registerWorkbotRoutes(app: Hono<AppEnv>, input: { config: Config
       guidedNavigation: async () => member.den.guidedNavigation && member.den.documents === true,
       teachingNavigation: async () => member.den.browser === true && member.den.browserDemonstrations === true,
       conversationMentions: member.den.conversationMentions === true,
+      driveFolder: member.den.driveFolder,
       officeVisualReview: member.den.officeVisualReview === true,
       connectors: () => connectors(`${member.den.organization.id}:${member.den.memberId}`, member.accessToken),
       browserRecovery: member.den.browserRecovery,

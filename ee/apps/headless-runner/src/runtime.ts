@@ -2,6 +2,7 @@ import { MAX_COMPRESSED_BYTES, reviewPresentation } from "@openwork/workbook"
 import { createApp } from "./app.js"
 import { BackgroundJobs } from "./background.js"
 import { SessionEvents } from "./events.js"
+import { withDriveFiles } from "./drive-blobs.js"
 import { diskBlobStore, s3BlobStore } from "./blobs.js"
 import { denResumeClient } from "./den-resume.js"
 import { denIndexClient, denIndexJob, type IndexOutbox } from "./den-index.js"
@@ -93,7 +94,7 @@ export async function createRuntime(config: Config, store: Store, stepHost?: Ste
     background.register(denIndexJob({ outbox, send: denIndexClient({ url: config.selfResume.denApiUrl, token: config.selfResume.callbackToken }), errors }))
   }
   const blobs = config.files.kind === "disk" ? diskBlobStore(config.files.directory) : config.files.kind === "s3" ? s3BlobStore(config.files) : null
-  const files = blobs ? new SavedFiles(store, blobs, config.fileLimits) : undefined
+  const files = blobs ? new SavedFiles(store, withDriveFiles(blobs, config.denCallback), config.fileLimits) : undefined
   const storage = new SessionStorage(store, blobs, { ...config.storage, contextCharBudget: config.limits.contextCharBudget }, errors)
   for (const job of storage.jobs()) background.register(job)
   let computer: SessionComputer | undefined

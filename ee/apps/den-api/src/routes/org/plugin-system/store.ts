@@ -131,6 +131,8 @@ import {
   upsertPluginMcpRequirementBinding,
   type PluginMcpRequirementBindingRow,
 } from "../../../mcp/plugin-mcp-requirement-bindings.js"
+import { bindArtifact } from "../../../drives/artifacts.js"
+import { callerOf, enabledConnection } from "../../../drives/connection.js"
 import { deleteMcpAppStorage } from "../../../mcp-app-storage/lifecycle.js"
 import { openworkYourConnectionsUrl } from "../../../mcp/connection-navigation.js"
 import {
@@ -1715,7 +1717,13 @@ export async function createConfigObject(input: {
     ? await skillVersionPayload({ organizationId, value: input.value, allowStoredFileRefs: input.allowStoredFileRefs })
     : input.value.normalizedPayloadJson ?? null
 
+  const driveOwner = input.objectType === "app" && internal === INTERNAL_MCP_APP_WRITE
+    ? callerOf(input.context.organizationContext) : null
+  const bindToDrive = driveOwner && await enabledConnection(driveOwner)
   await db.transaction(async (tx) => {
+    if (driveOwner && bindToDrive) {
+      await bindArtifact(tx, driveOwner, configObjectId, projection.title ?? "Artifact", projection.description ?? null)
+    }
     await tx.insert(ConfigObjectTable).values({
       createdAt: now,
       createdByOrgMembershipId,

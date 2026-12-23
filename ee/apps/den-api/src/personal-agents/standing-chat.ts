@@ -13,6 +13,7 @@ import type {
 import { personalAgentImageSchema } from "@openwork/types/den/personal-agents"
 import { readStandingChatInput, storeStandingChatInput } from "./standing-chat-input.js"
 import { db } from "../db.js"
+import { runnerDrive } from "../drives/runner.js"
 import { markFeaturesUsed } from "../feature-usage.js"
 import { getOrganizationFeatures, organizationFeatureEnabled } from "../features.js"
 import { createHeadlessRunnerClient, defaultHeadlessRunnerDeps, type RunnerResult } from "../headless-runner/client.js"
@@ -124,7 +125,7 @@ export async function uploadStandingChatImage(actor: Actor, agent: PersonalAgent
   if (!client || !await organizationFeatureEnabled(actor.organizationId, "personalAgents", { userId: actor.userId })) return null
   const session = await ensureStandingChatConversation(actor, agent)
   if (!session) return null
-  const prepared = await client.putSession(session, { profile: "agent_chat", owner: runnerOwner(actor), files: true, strict: true })
+  const prepared = await client.putSession(session, { profile: "agent_chat", owner: runnerOwner(actor), driveFolder: await runnerDrive(actor, agent.agentId), files: true, strict: true })
   if (!prepared.ok) return null
   const uploaded = await client.uploadFile(session, input)
   if (!uploaded.ok) return null
@@ -210,6 +211,7 @@ export async function openStandingChatDesktopViewer(
     profile: "agent_chat",
     ...(personalAgents && runnerDurableEngine ? { engine: "pi-durable" } : {}),
     owner: runnerOwner(actor),
+    driveFolder: await runnerDrive(actor, agent.agentId),
     computer: true,
     desktop: true,
     desktopViews: [...DESKTOP_VIEWS],
@@ -373,6 +375,7 @@ export async function sendStandingChat(actor: Actor, agent: PersonalAgentAccess,
       computer: computerOn,
       ...(desktopOn ? { desktop: true, desktopViews: [...DESKTOP_VIEWS] } : {}),
       owner: runnerOwner(actor),
+      driveFolder: await runnerDrive(actor, agent.agentId),
       strict: true,
     })
     const context = prepared.ok && await personalAgentChatDispatchContext(turn.id, actor.organizationId, actor.memberId, actor.userId)
