@@ -1,4 +1,4 @@
-import { useRef, type KeyboardEvent } from "react";
+import { useEffect, useEffectEvent, useRef } from "react";
 import { ChevronLeftIcon, ChevronRightIcon, DownloadIcon, XIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog";
@@ -18,7 +18,7 @@ export function MediaViewer({ items, index, onIndexChange }: {
   const popupRef = useRef<HTMLDivElement>(null);
   const item = index === null ? undefined : items[index];
 
-  function handleKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+  const handleKeyDown = useEffectEvent((event: KeyboardEvent) => {
     if (
       index === null || event.defaultPrevented ||
       event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
@@ -31,16 +31,25 @@ export function MediaViewer({ items, index, onIndexChange }: {
 
     event.preventDefault();
     onIndexChange(nextIndex);
-  }
+  });
+
+  // Focus reaches the viewer a moment after it opens. Listen on the page, before the dialog
+  // stops the event, so an early arrow key still counts.
+  const open = item !== undefined;
+  useEffect(() => {
+    if (!open) return;
+    const listener = (event: KeyboardEvent) => handleKeyDown(event);
+    document.addEventListener("keydown", listener, true);
+    return () => document.removeEventListener("keydown", listener, true);
+  }, [open]);
 
   return (
-    <Dialog open={item !== undefined} onOpenChange={(open) => { if (!open) onIndexChange(null); }}>
+    <Dialog open={open} onOpenChange={(next) => { if (!next) onIndexChange(null); }}>
       <DialogContent
         ref={popupRef}
         tabIndex={-1}
         initialFocus={popupRef}
         showCloseButton={false}
-        onKeyDown={handleKeyDown}
         data-openwork-media-viewer=""
         className="flex max-h-[95dvh] w-auto max-w-[95vw] flex-col gap-3 overflow-y-auto p-4 max-lg:mx-auto lg:w-max lg:max-w-[95vw]"
       >
