@@ -21,6 +21,9 @@ Only owners and admins can add connectors under **Manage**.
 
 ## Add a connector
 
+Setting up a service you don't use yourself? If you see **Assign without
+signing in**, [hand off the first sign-in](#assign-without-signing-in) to a teammate.
+
 <Frame caption="Add Notion for your organization, then use it from the desktop app (2 min, no sound). Recorded on the real product.">
   <video
     controls
@@ -89,7 +92,7 @@ the list. Click **Finish** to pick up where you stopped.
 
 The **Add a connector** list has more than 30 apps, including Google
 Workspace, Microsoft 365, GitHub, Notion, Linear, Stripe, Sentry, Granola,
-Slack, Exa, Context7, Airtable, Figma, PostHog and Vercel. Apps marked
+Slack, Exa, Context7, Airtable, [Ashby](#ashby), Figma, PostHog and Vercel. Apps marked
 **Approved apps only** (GitHub, Slack, Render, Figma) need an OAuth app you
 register with the provider first.
 
@@ -103,6 +106,66 @@ register with the provider first.
 Members who aren't admins can add some apps for themselves from **My Library ›
 Add to your Library › Connector**. Apps that need an API key, an OAuth app, or
 one shared account need an admin.
+
+## Assign without signing in
+
+For example, IT can add Ashby for recruiting without an Ashby account.
+This option is available for custom OAuth servers and supported presets
+where each person signs in. A shared account still needs its own credentials.
+
+1. In **Manage › Connectors › Add a connector**, choose the service or paste its MCP URL.
+2. Keep **Sign in** selected. Review the permissions, then choose **Assign without signing in**.
+   If you have a provider account and want to check the tools first, choose **Sign in and test** instead.
+3. Choose **Add person** or **Add team**, select who needs access, then click **Save and assign**.
+4. Ask an assigned teammate to open the connector in **Library** and sign in.
+   **Pending first sign-in** means the assignment is saved, but nobody has connected an account yet.
+
+### Choose OAuth scopes
+
+Scopes are permissions OpenWork asks the provider for. Keep the suggested
+scopes unless the provider documents a smaller set. To change the request,
+turn on **Request only these scopes** and select permissions or enter their
+names separated by spaces. For example, if a server supports `read` and
+`write` separately, you can request just `read`.
+
+Removing a required scope can block sign-in. OpenWork keeps `offline_access`
+when the provider requests it to renew sessions. Review the actual grant on
+the provider's consent screen. Changing the request doesn't revoke existing
+grants or change which tools OpenWork allows.
+
+## Ashby
+
+<Steps>
+  <Step title="Enable MCP in Ashby">
+    Ask an Ashby admin to turn on **Admin › Organization Setup › Opt-In Features › MCP Server**.
+    The person signing in needs **Elevated Access** in Ashby.
+    [Check Ashby's requirements](https://docs.ashbyhq.com/ashby-mcp-server-beta).
+  </Step>
+  <Step title="Add Ashby in OpenWork">
+    Choose **Ashby** in **Manage › Connectors › Add a connector**. If it isn't listed,
+    paste `https://mcp.ashbyhq.com/mcp/v1`. Leave `openid`, `mcp`, and
+    `offline_access` selected. Ashby doesn't advertise separate read and write
+    scopes here.
+
+    <Frame caption="Review Ashby’s requested permissions before anyone signs in.">
+      ![Ashby setup with the provider scopes selected and separate actions to test or assign](/images/add-a-connector/ashby-permissions.png)
+    </Frame>
+  </Step>
+  <Step title="Start with one recruiter">
+    Choose **Assign without signing in**, add a recruiter with Elevated Access,
+    then click **Save and assign**. Ask them to open **Library › Ashby** and
+    sign in with their own Ashby account.
+
+    <Frame caption="Only Maya gets access. Everyone else stays off.">
+      ![Ashby assigned to Maya Chen with organization-wide access turned off](/images/add-a-connector/ashby-assignment.png)
+    </Frame>
+  </Step>
+</Steps>
+
+Try **“List my open jobs in Ashby, grouped by department.”** If sign-in says
+**insufficient permissions**, check the organization's MCP opt-in and the
+signing user's access level with the Ashby admin first. Assigning access in
+OpenWork doesn't change permissions in Ashby.
 
 ## Change a connector
 

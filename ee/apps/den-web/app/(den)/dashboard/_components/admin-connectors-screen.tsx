@@ -141,7 +141,9 @@ export function AdminConnectorsScreen() {
 
   function compactRow(connection: ExternalMcpConnection) {
     const row = rowFor(connection);
-    const note = row.attention
+    const pending = connection.credentialMode === "per_member" && connection.authType === "oauth"
+      && !connection.connected && !connection.setupRequired && !connection.nativeProviderKey;
+    const note = pending && !row.attention ? "Pending first sign-in" : row.attention
       ? (connectorReadinessNote(connection, row.readinessView) ?? (row.readinessState === "Sign in" ? "The shared account was signed out." : row.status))
       : row.personalSignInPending ? "Each person signs in (you haven't yet)" : row.signInNote;
     return (

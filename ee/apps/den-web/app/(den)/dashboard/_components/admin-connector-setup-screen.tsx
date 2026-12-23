@@ -13,7 +13,8 @@ import type { ConnectorRoute } from "./connector-route";
 import { ConnectorRouteStep } from "./connector-route-step";
 import { ConnectorConnectionProgress } from "./connector-connection-progress";
 import { connectorAccountReady } from "./connector-detail";
-import { useConnectorSetup } from "./connector-setup";
+import { reviewedOAuthFields, type ReviewedOAuth, useConnectorSetup } from "./connector-setup";
+import { oauthRequestFieldsForTarget } from "./connector-sign-in-method";
 import { ApiKeyFields, ApiKeySchemeAdvanced, OAuthAppFields, createOAuthAppDraft } from "./connector-setup-fields";
 import { useConnectorTarget } from "./connector-setup-screen";
 import { useDenToast } from "./den-toast";
@@ -21,7 +22,7 @@ import { ItemHeader, ItemPage, SectionTitle, StepFooter } from "./item-header";
 import { ConfirmDialog } from "./item-list";
 import { ConnectorLogo } from "./item-logo";
 import { useSaveConnectionAccess } from "./item-sharing";
-import { DEFAULT_API_KEY_AUTH_SCHEME, type ExternalMcpApiKeyAuthScheme, type ExternalMcpCredentialMode, useUpdateMcpConnection, useCheckMcpConnection, useMcpConnectionPresets } from "./mcp-connections-data";
+import { DEFAULT_API_KEY_AUTH_SCHEME, type ExternalMcpApiKeyAuthScheme, type ExternalMcpCredentialMode, useCreateMcpConnection, useUpdateMcpConnection, useCheckMcpConnection, useMcpConnectionPresets } from "./mcp-connections-data";
 import { usesMemberApiKey } from "./member-api-key";
 import { SetupChecks } from "./setup-checks";
 import { SLACK_ASSISTANT_SECTION_ID } from "./slack-assistant-setup";
@@ -102,7 +103,9 @@ function AdminConnectorSetupFlow({ catalogId }: { catalogId: string }) {
   const [error, setError] = useState<string | null>(null);
   const [confirmSwitch, setConfirmSwitch] = useState(false);
   const [showOAuthApp, setShowOAuthApp] = useState(false);
-  const isCustom = catalogId === "custom";
+  const useRouteStep = catalogId === "custom" || (target?.preset?.authType === "oauth" && !target.preset.requiresOAuthClient && !target.preset.defaultOAuthClientId);
+  const [assignment, setAssignment] = useState<ReviewedOAuth | null>(null);
+  const create = useCreateMcpConnection();
   const presets = useMcpConnectionPresets();
   const callbackUrl = presets.data?.find((preset) => preset.oauthCallbackUrl)?.oauthCallbackUrl ?? undefined;
   const [oauthDraft, setOAuthDraft] = useState(createOAuthAppDraft);
@@ -113,8 +116,8 @@ function AdminConnectorSetupFlow({ catalogId }: { catalogId: string }) {
     mode: "admin",
     target,
     route,
-    routeRequired: isCustom && !initialConnectionId,
-    liveDiscovery: isCustom,
+    routeRequired: useRouteStep && !initialConnectionId,
+    liveDiscovery: useRouteStep,
     initialConnectionId,
     onConnectionCreated: (connectionId) => {
       const params = new URLSearchParams(searchParams.toString());
@@ -255,9 +258,54 @@ function AdminConnectorSetupFlow({ catalogId }: { catalogId: string }) {
     }
   }
 
-  if (isCustom && route === null && !setup.connectionId && !initialConnectionId) {
+  if (assignment) {
+    const audience = draft ?? { orgWide: false, memberIds: [], teamIds: [] };
+    const hasAudience = audience.orgWide || audience.memberIds.length > 0 || audience.teamIds.length > 0;
+    const scopes = assignment.route.requestedScopes ?? [];
+    const save = async () => {
+      if (busy || !hasAudience) return;
+      setBusy(true);
+      setError(null);
+      try {
+        const created = await create.mutateAsync({
+          name, url: target.url, authType: "oauth", credentialMode: "per_member",
+          ...oauthRequestFieldsForTarget(setup.discovery, target),
+          ...reviewedOAuthFields(assignment),
+          access: audience,
+        });
+        toast({ title: `${name} assigned`, description: "Pending first sign-in. Each person connects their own account in Library." });
+        router.replace(getMcpConnectionRoute(orgSlug, created.id));
+      } catch (cause) {
+        setError(cause instanceof Error ? cause.message : "Could not save the connector.");
+        setBusy(false);
+      }
+    };
+    return (
+      <ItemPage testId="connector-assignment">
+        <ItemHeader title={`Assign ${name}`} logo={<ConnectorLogo name={name} url={target.url} size="md" />} />
+        <section className="flex flex-col gap-2.5">
+          <SectionTitle title="Each person signs in" />
+          <p className="text-[13px] leading-5 text-gray-600">People you choose will find {name} in Library. They sign in with their own accounts. You don’t need one.</p>
+          <p className="break-words text-[13px] text-gray-600">{assignment.route.requestSelectedScopesOnly ? "Selected scopes" : "Requested scopes"}: <code>{scopes.join(" ") || "Provider defaults"}</code></p>
+        </section>
+        <section className="flex flex-col gap-2.5">
+          <SectionTitle title="Who can use it" />
+          <WhoCanUseIt value={audience} onChange={setDraft} owner={null} members={orgContext.members} teams={orgContext.teams}
+            canShareWithEveryone={canShareWithEveryone} everyoneOffDescription="Off. Only the people and teams below get access." disabled={busy} />
+        </section>
+        {error ? <p role="alert" className="text-[13px] text-red-600">{error}</p> : null}
+        <StepFooter note={hasAudience ? "Tools can be verified after sign-in." : "Choose a person or team first."}>
+          <DenButton variant="secondary" disabled={busy} onClick={() => { setPreviousRoute(assignment.route); setAssignment(null); setError(null); }}>Back</DenButton>
+          <DenButton disabled={!hasAudience || busy} loading={busy} onClick={() => void save()}>Save and assign</DenButton>
+        </StepFooter>
+      </ItemPage>
+    );
+  }
+
+  if (useRouteStep && route === null && !setup.connectionId && !initialConnectionId) {
     return (
       <ConnectorRouteStep
+        provisioning
         name={name}
         url={target.url}
         back={back}
@@ -271,7 +319,12 @@ function AdminConnectorSetupFlow({ catalogId }: { catalogId: string }) {
         onOAuthDraftChange={setOAuthDraft}
         liveChecks={{ checks: setup.discoveryChecks, failed: setup.discoveryFailed, onRetry: setup.retryDiscovery }}
         onCancel={() => router.push(getAddConnectorRoute(orgSlug))}
-        onContinue={(chosen, oauthApp) => {
+        onContinue={(chosen, oauthApp, assign) => {
+          if (assign && chosen.auth === "oauth") {
+            setAssignment({ route: chosen, oauthApp });
+            return;
+          }
+          setDraft(null);
           setRoute(chosen);
           if (chosen.auth === "oauth") void setup.startSignIn({ route: chosen, oauthApp });
         }}
@@ -288,7 +341,7 @@ function AdminConnectorSetupFlow({ catalogId }: { catalogId: string }) {
     router.replace(`?${params.toString()}`, { scroll: false });
   }
 
-  if (isCustom && (route || initialConnectionId) && !ready) {
+  if (useRouteStep && (route || initialConnectionId) && !ready) {
     const needsKey = setup.method === "api_key" && setup.needsInput;
     const keyFields = needsKey ? checks.find((check) => check.id === "sign-in-method")?.body : undefined;
     const toolFailure = setup.checks.find((check) => check.id === "tools" && check.status === "failed")?.description ?? null;
@@ -333,7 +386,7 @@ function AdminConnectorSetupFlow({ catalogId }: { catalogId: string }) {
         ) : <SetupChecks checks={checks} />}
         {setup.skipError ? <p className="text-[13px] text-red-600" role="alert">{setup.skipError}</p> : null}
         <StepFooter note={setup.canSkip ? "You can add it anyway and finish its settings on its page." : `Step ${stepNumber} of ${stepTotal}`}>
-          {isCustom && route && !setup.connectionId && !setup.saving ? (
+          {useRouteStep && route && !setup.connectionId && !setup.saving ? (
             <DenButton variant="secondary" disabled={busy || setup.skipping || setup.signingIn} onClick={() => { setPreviousRoute(route); setRoute(null); }} data-testid="connector-setup-change-route">Back</DenButton>
           ) : (
             <DenButton variant="secondary" loading={busy} disabled={setup.skipping} onClick={() => void cancel()}>Cancel</DenButton>
@@ -351,9 +404,9 @@ function AdminConnectorSetupFlow({ catalogId }: { catalogId: string }) {
       <ItemHeader
         back={back}
         logo={<ConnectorLogo name={name} url={target.url} size="md" />}
-        title={isCustom ? name : usesIndividualKeys ? `${name} is set up` : setup.allDone ? `${name} passed all ${stepTotal} checks` : `Add ${name} anyway`}
-        actions={isCustom ? <DenBadge>{usesIndividualKeys ? "Set up" : "Connected"}</DenBadge> : undefined}
-        description={isCustom || setup.allDone ? undefined : `Some checks did not pass. Finish its settings, like its OAuth app, on its page after you add it.`}
+        title={useRouteStep ? name : usesIndividualKeys ? `${name} is set up` : setup.allDone ? `${name} passed all ${stepTotal} checks` : `Add ${name} anyway`}
+        actions={useRouteStep ? <DenBadge>{usesIndividualKeys ? "Set up" : "Connected"}</DenBadge> : undefined}
+        description={useRouteStep || setup.allDone ? undefined : `Some checks did not pass. Finish its settings, like its OAuth app, on its page after you add it.`}
       />
       {signsIn || usesKey ? (
         <section className="flex flex-col gap-2.5">

@@ -185,8 +185,11 @@ export function AdminConnectorPageScreen({ connection, confirmRemove = false }: 
     : connection.issuerReviewRequired ? <DenButton variant="secondary" size="xs" onClick={() => setSettingsOpen(true)}>Review sign-in server</DenButton>
     : <DenButton variant="secondary" size="xs" loading={signIn.pendingId === connectionId} onClick={() => void signIn.signIn(connection)}>Sign in</DenButton>;
 
+  const provisioned = !native
+    && connection.authType === "oauth" && connection.credentialMode === "per_member" && !connection.setupRequired;
   const details = [
-    ...(connection.authType === "oauth"
+    ...(provisioned && !connection.connected ? [{ label: "Status", value: "Pending first sign-in" }] : []),
+    ...(connection.authType === "oauth" && (!provisioned || assignedConnection)
       ? [{ label: connection.credentialMode === "shared" ? "Organization account" : "Your account", value: accountValue }]
       : []),
     ...(addedBy ? [{ label: "Added by", value: addedBy }] : []),
