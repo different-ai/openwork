@@ -16,6 +16,8 @@ import { captureChatFocus } from "../infra/organization-return-focus"
 import { organizationReturn } from "../infra/organization-history"
 import { useBootState } from "./boot-state"
 import { useCommandPaletteShortcut } from "./use-shell-shortcuts"
+import { HistoryArrows } from "./sidebar-chrome"
+import { useViewHistory } from "./view-history"
 
 const loadWorkspace = () => import("@openwork-ee/organization-settings/workspace")
 const Workspace = lazy(async () => ({ default: (await loadWorkspace()).Workspace }))
@@ -56,6 +58,7 @@ function DesktopServices() {
 }
 
 function OrganizationPage({ children, durable }: { children?: ReactNode; durable: boolean }) {
+  const history = useViewHistory()
   const location = useLocation()
   const navigate = useNavigate()
   const platform = usePlatform()
@@ -135,7 +138,14 @@ function OrganizationPage({ children, durable }: { children?: ReactNode; durable
           ? <div ref={node => { if (node) go(path === "/dashboard" || path === "/dashboard/" ? access.home : path, true) }} />
           : <Workspace desktop={isDesktopRuntime()} key={session.scopeKey} invitationVisit={known ? visitDraft(known.drafts, session.invitationVisit) : directLinkDraft} session={session} access={access} path={path} entry={location.key} title={title}
             href={href} navigate={go} external={url => platform.openLink(url)} close={leave} refresh={refresh}
-            traverse={n => navigate(n)} palette={commandPaletteOpen} setPalette={setCommandPaletteOpen}
+            traverse={n => {
+              setDrawer(false)
+              history?.onNavigate(n < 0 ? "back" : "forward")
+            }}
+            historyControls={nav => history && <HistoryArrows history={{
+              ...history, onNavigate: direction => nav[direction](),
+            }} />}
+            palette={commandPaletteOpen} setPalette={setCommandPaletteOpen}
             drawer={(rail, icon) => <Sheet open={drawer} onOpenChange={setDrawer}>
               <SheetTrigger aria-label="Organization menu" className="rounded p-2 hover:bg-muted md:hidden">{icon}</SheetTrigger>
               <SheetContent side="left" className="w-[min(280px,85vw)] p-0" data-organization-settings="">

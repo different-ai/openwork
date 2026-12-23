@@ -17,7 +17,8 @@ import { SidebarInset, SidebarProvider, useSidebar } from "@/components/ui/sideb
 import { SessionHistoryLoading } from "../domains/session/surface/session-history"
 import { OwDotTicker } from "./dot-ticker"
 import { CloudChatSidebar } from "../domains/session/sidebar/cloud-chat-sidebar"
-import { SidebarToggle } from "./sidebar-chrome"
+import { SidebarToggle, HistoryArrows } from "./sidebar-chrome"
+import { useViewHistory } from "./view-history"
 import { isMacPlatform } from "@/app/utils"
 import { remoteThreadKey, type RemoteThreadStart } from "@/lib/remote-session-thread"
 import { useDenAuth } from "@/react-app/kernel/den-auth-context"
@@ -287,6 +288,7 @@ function CloudChatLayout({ org, scope, client, signOut }: { org: string; scope: 
   const automations = useAutomationDeploymentEnabled()
   const [params, setParams] = useSearchParams()
   const { isMobile, open, setOpenMobile } = useSidebar()
+  const history = useViewHistory()
   const taskParam = params.get("task")
   const chatParam = params.get("chat")
   const commandRoute = taskParam !== null
@@ -356,7 +358,7 @@ function CloudChatLayout({ org, scope, client, signOut }: { org: string; scope: 
 
   return (
     <ComputerHeaderProvider slot={slot}>
-      <CloudChatSidebar scope={scope} threadKey={threadKey} onNew={newChat} onOpen={openChat} signOut={signOut} automations={automations}
+      <CloudChatSidebar threadKey={threadKey} onNew={newChat} onOpen={openChat} signOut={signOut} automations={automations}
         searchOpen={commandPaletteOpen} setSearchOpen={setCommandPaletteOpen} />
       <SidebarInset className="min-h-0 min-w-0 overflow-hidden pt-[env(safe-area-inset-top)]" onKeyDown={event => {
         if (event.defaultPrevented || event.repeat || event.altKey || !(isMacPlatform() ? event.metaKey : event.ctrlKey)) return
@@ -370,7 +372,7 @@ function CloudChatLayout({ org, scope, client, signOut }: { org: string; scope: 
         }
       }}>
         <header className="flex h-12 shrink-0 items-center gap-2 border-b border-border px-3 sm:px-4">
-          {isMobile || !open ? <SidebarToggle surface="main" /> : null}
+          {isMobile || !open ? <><SidebarToggle surface="main" /><HistoryArrows history={history} /></> : null}
           {opened ? <RemoteSessionHeader key={opened} threadKey={opened} navigation={navigation} />
             : selected === null ? <span className="min-w-0 flex-1 truncate text-sm font-medium">New chat</span>
               : unavailable || failed ? <h1 className="min-w-0 flex-1 truncate text-sm font-medium">{commandRoute ? "Remote task" : "Cloud chat"}</h1>

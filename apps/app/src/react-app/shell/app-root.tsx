@@ -476,11 +476,11 @@ function AppViewport({ runtime }: { runtime: AppRuntime }) {
   useDesktopFontZoomBehavior();
   useVisualViewportInset();
   const location = useLocation();
-  if (runtime === "durable") return <AppControls>
+  if (runtime === "durable") return <ViewHistoryProvider><AppControls>
     {organizationPath(location.pathname)
       ? <DenSigninGate><OpenWorkWebAccessGate><OrganizationSurface durable /></OpenWorkWebAccessGate></DenSigninGate>
       : <OrganizationSurface durable><CloudChatWeb /></OrganizationSurface>}
-  </AppControls>;
+  </AppControls></ViewHistoryProvider>;
   return <ViewHistoryProvider><WorkspaceAppRoot /></ViewHistoryProvider>;
 }
 

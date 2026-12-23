@@ -54,6 +54,10 @@ test("an owner edits their organization in OpenWork and finds the change in Den"
     const field = { role: "textbox", label: "Name" } as const;
     await owner.see(field, { ...wait, editable: true });
     await owner.type(field, renamed, { replace: true });
+    await owner.click({ role: "button", label: /^Back$/ });
+    await owner.see({ testId: "workbot-draft-dialog" }, wait);
+    await owner.click({ role: "button", label: "Stay" });
+    await owner.see({ testId: "org-settings-save-bar" }, wait);
     await owner.click({ role: "button", label: "Save changes" });
     await probe.eventually(async () => (await app.dom('[data-testid="org-settings-save-bar"]')).elements.length, {
       within: 30_000, label: "The server confirms the save", until: n => n === 0,
@@ -73,6 +77,32 @@ test("an owner edits their organization in OpenWork and finds the change in Den"
     evidence.recordAssertionEvidence("The dashboard independently loaded the new name", count + " matching name field", count === 1);
     await dashboard.screenshot();
     expect(count).toBe(1);
+  });
+
+  await step("the owner retraces Members, General and the original chat in both directions", async () => {
+    const back = { role: "button", label: /^Back$/ } as const;
+    const forward = { role: "button", label: /^Forward$/ } as const;
+    const general = { role: "textbox", label: "Name" } as const;
+    await owner.click({ role: "link", label: "Members" });
+    await owner.see({ text: "Studio Teammate" }, wait);
+    await owner.click(back);
+    await owner.see(general, wait);
+    await owner.screenshot();
+    await owner.click(back);
+    await owner.see("composer", wait);
+    await owner.click(forward);
+    await owner.see(general, wait);
+    await owner.resizeViewport({ width: 680, height: 820, deviceScaleFactor: 1 });
+    await owner.click(forward);
+    await owner.see({ text: "Studio Teammate" }, wait);
+    const current = await app.url();
+    const ok = current.includes("/settings/organization/members");
+    evidence.recordAssertionEvidence("Forward returns to Members in a narrow window", current.split("/settings/").at(-1) ?? "", ok);
+    await owner.screenshot();
+    expect(ok).toBe(true);
+    await owner.click(back);
+    await owner.see(general, wait);
+    await owner.resizeViewport({ width: 1280, height: 900, deviceScaleFactor: 1 });
   });
 
   await step("the owner checks membership and returns to the unsent message", async () => {
