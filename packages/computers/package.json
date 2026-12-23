@@ -12,6 +12,15 @@
       "bun": "./src/index.ts",
       "development": "./src/index.ts",
       "default": "./dist/index.js"
+    },
+    "./picker": {
+      "types": {
+        "openwork-build": "./dist/picker.d.ts",
+        "default": "./src/picker.ts"
+      },
+      "bun": "./src/picker.ts",
+      "development": "./src/picker.ts",
+      "default": "./dist/picker.js"
     }
   },
   "files": ["dist", "src", "README.md"],

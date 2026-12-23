@@ -54,14 +54,14 @@ test("signed-out desktop features and the deployment feature share one request, 
   const fetchSpy = spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     expect(new URL(String(input)).pathname.endsWith("/v1/features")).toBe(true);
     featureCalls++;
-    return Response.json({ features: { sideQuestions: true, composerPasteLinks: false, remoteDesktopDeviceLogin: true } });
+    return Response.json({ features: { inlineQuestionFlow: true, composerPasteLinks: false, remoteDesktopDeviceLogin: true } });
   });
   restoreFetch = () => fetchSpy.mockRestore();
   function Probe() {
-    const sideQuestions = useDesktopFeature("sideQuestions");
+    const inlineQuestionFlow = useDesktopFeature("inlineQuestionFlow");
     const pasteLinks = useDesktopFeature("composerPasteLinks");
     const deviceLogin = useDeploymentFeature("remoteDesktopDeviceLogin");
-    return <output>{`${sideQuestions} ${pasteLinks} ${deviceLogin.enabled}`}</output>;
+    return <output>{`${inlineQuestionFlow} ${pasteLinks} ${deviceLogin.enabled}`}</output>;
   }
   await act(async () => {
     root?.render(<QueryClientProvider client={queryClient}><DenAuthContext.Provider value={signedOut}><Probe /></DenAuthContext.Provider></QueryClientProvider>);

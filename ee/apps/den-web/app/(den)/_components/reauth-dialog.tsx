@@ -60,6 +60,7 @@ export function ReauthDialog({
   user,
   orgContext,
   organizationId,
+  ssoSlug,
   onCancel,
   onVerified,
   title = "Confirm your identity to change workspace settings",
@@ -69,6 +70,7 @@ export function ReauthDialog({
   user: AuthUser | null;
   orgContext: DenOrgContext | null;
   organizationId?: string | null;
+  ssoSlug?: string | null;
   onCancel: () => void;
   onVerified: () => Promise<void>;
   title?: string;
@@ -108,8 +110,8 @@ export function ReauthDialog({
         }
       : null,
   });
-  const ssoUrl = ssoTarget?.signInUrl ?? null;
-  const ssoOnly = ssoTarget?.ssoOnly ?? false;
+  const ssoUrl = ssoSlug && ssoSlug !== "." && ssoSlug !== ".." ? "/sso/" + encodeURIComponent(ssoSlug) : ssoTarget?.signInUrl ?? null;
+  const ssoOnly = Boolean(ssoSlug || ssoTarget?.ssoOnly);
   const hasManagedOrgSignIn = Boolean(
     ssoUrl ||
       ssoPolicy.requireSso ||
@@ -220,7 +222,7 @@ export function ReauthDialog({
       }
 
       const popup = popupRef.current;
-      if (!popup) return;
+      if (!popup || event.source !== popup) return;
       stopPopupWatcher();
       popup?.close();
 
@@ -364,7 +366,7 @@ export function ReauthDialog({
     return null;
   }
 
-  return createPortal(
+  const backdrop = (
     <div className="fixed inset-0 z-[90] flex items-center justify-center bg-slate-950/35 px-4 py-6 backdrop-blur-[2px]">
       <div
         role="dialog"
@@ -483,7 +485,7 @@ export function ReauthDialog({
           </button>
         </div>
       </div>
-    </div>,
-    document.body,
+    </div>
   );
+  return createPortal(<div data-den-portal="" className="contents">{backdrop}</div>, document.body);
 }

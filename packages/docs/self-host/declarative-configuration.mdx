@@ -3,6 +3,8 @@ title: "Provision organization configuration"
 description: "Apply teams, providers, MCP connections, desktop policies, and marketplace metadata from a repeatable script."
 ---
 
+For a mounted JSON file, see [Plan and apply a file](/self-host/export-import-configuration#plan-and-apply-a-file). The examples below use the individual resource APIs.
+
 Use stable keys when a script owns a resource across repeated deployments. A key
 identifies the resource within its organization and resource type; its display
 name can change without creating another resource.
@@ -15,6 +17,8 @@ need for a separate ID mapping for newly provisioned resources.
 To copy a whole organization's configuration, review changes as a plan before they
 are written, or move from OpenWork Cloud to a self-hosted Den, see
 [Export and import organization configuration](/self-host/export-import-configuration).
+
+To manage [where sandboxes run](/self-host/sandbox-link) with `openwork config`, start with the [sandbox link config blob example](https://github.com/different-ai/openwork/blob/dev/examples/declarative-org/sandbox-link.config.json).
 
 ## Apply by key
 

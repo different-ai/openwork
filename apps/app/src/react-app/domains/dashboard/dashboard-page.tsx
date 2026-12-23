@@ -16,7 +16,8 @@ import type { CreateDashboardApp } from "./dashboard-apps";
 import { useSavedApps } from "../apps/use-apps";
 import { ArtifactsPage } from "./artifacts-page";
 
-export function DashboardPage({ fallbackEndpoints, onCreateApp, headerActionsTarget, onSignIn, active = true }: {
+export function DashboardPage({ fallbackEndpoints, onCreateApp, headerActionsTarget, onSignIn, active = true, showSavedTrackers = false }: {
+  showSavedTrackers?: boolean;
   onCreateApp: CreateDashboardApp;
   active?: boolean;
   onSignIn?: () => void;
@@ -58,7 +59,7 @@ export function DashboardPage({ fallbackEndpoints, onCreateApp, headerActionsTar
       data-dashboard-cache-scope={cacheScopeKey}
     >
       {openworkServerClient ? <McpAppWarmSandbox client={openworkServerClient} /> : null}
-      <ArtifactsPage key={cacheScopeKey} active={active} onCreateApp={onCreateApp} fallbackEndpoints={fallbackEndpoints} headerActionsTarget={headerActionsTarget} />
+      <ArtifactsPage showSavedTrackers={showSavedTrackers} key={cacheScopeKey} active={active} onCreateApp={onCreateApp} fallbackEndpoints={fallbackEndpoints} headerActionsTarget={headerActionsTarget} />
     </div>
   );
 }

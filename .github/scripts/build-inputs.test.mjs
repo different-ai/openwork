@@ -60,6 +60,16 @@ test("shared types and dependency configuration fan out to every consumer", () =
   }
 });
 
+test("agent rules changes select the builds that ship them", () => {
+  const files = ["packages/agent-rules/src/models/compatibility.ts"];
+  for (const target of ["den-api", "native-den-api", "den-api-tests", "desktop", "desktop-smoke", "runtime", "headless-runner"]) {
+    assert.equal(isBuildAffected(target, files), true, target);
+  }
+  for (const target of ["den-web", "client-web", "inference", "workbot"]) {
+    assert.equal(isBuildAffected(target, files), false, target);
+  }
+});
+
 test("native Render scopes do not accidentally include unrelated Docker recipes", () => {
   for (const target of ["native-den-api", "native-inference", "native-workbot"]) {
     assert.equal(isBuildAffected(target, ["packaging/docker/Dockerfile.den"]), false, target);
@@ -110,7 +120,7 @@ test("the artifact storage Worker deploys on its own and is in nothing an instal
   }
   assert.equal(isBuildAffected("artifact-storage-cell", [".github/workflows/workerd-artifact-deploy.yml"]), true);
   // Den calls the Worker over HTTP and shares no source with it: a Den change is not a Worker deploy.
-  for (const file of ["ee/apps/den-api/src/mcp-app-storage/celld.ts", "ee/apps/den-api/src/routes/org/mcp-apps.ts", "packages/types/src/den/workers.ts", ".github/workflows/celld-runner-deploy.yml"]) {
+  for (const file of ["ee/apps/den-api/src/mcp-app-storage/celld.ts", "ee/apps/den-api/src/routes/org/mcp-apps.ts", "packages/types/src/den/workers.ts", ".github/workflows/workerd-runner-deploy.yml"]) {
     assert.equal(isBuildAffected("artifact-storage-cell", [file]), false, file);
   }
   // The Den image is built from selective copies; the Worker's package is not one of them.

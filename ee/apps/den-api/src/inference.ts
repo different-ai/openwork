@@ -84,7 +84,7 @@ export async function getMemberInferenceAccess(input: FreeMemberInput): Promise<
       eq(InferenceFreeUsageBucketTable.identity_hash, identity), eq(InferenceFreeUsageBucketTable.window_start_at, freeInferenceWindow(now).start))).limit(1)
     return { ...freeInferenceAccess({ config: env.inferenceFree, now, bucket }), defaultPinned }
   } catch (error) {
-    return unavailable(error instanceof ManagedModelsPolicyError && error.code === "managed_models_disabled_for_dpa" ? "admin_disabled" : "accounting_unavailable")
+    return unavailable(error instanceof ManagedModelsPolicyError && error.status === 403 ? "admin_disabled" : "accounting_unavailable")
   }
 }
 
@@ -101,7 +101,7 @@ export async function getFreeInferenceProviderSummary(organizationId: OrgId): Pr
   const identities = [...new Set(members.flatMap((member) => member.userId ? [freeHash("member", member.userId)] : []))]
   let reason: InferenceAccess["reason"] = env.inferenceFree.enabled ? null : "free_disabled"
   try { assertManagedModelsAllowed(organization.metadata) } catch (error) {
-    if (!(error instanceof ManagedModelsPolicyError) || error.code !== "managed_models_disabled_for_dpa") throw error
+    if (!(error instanceof ManagedModelsPolicyError) || error.status !== 403) throw error
     reason = "admin_disabled"
   }
   if (!freeInferenceOrganizationAllowed(organization.metadata)) reason = "admin_disabled"

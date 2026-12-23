@@ -1,4 +1,4 @@
-import type { BillingPlanSource, BillingPlanTier, OrganizationPlanState, PlanPaidBy } from "@openwork/types/den/billing-plans"
+import { planName, type BillingPlanSource, type BillingPlanTier, type OrganizationPlanState, type PlanPaidBy } from "@openwork/types/den/billing-plans"
 import { FREE_ORG_SEAT_COUNT, additionalFreeSeatCountFromMetadata, normalizeUserCount } from "./billing-quantities.js"
 import type { DenOrgMode } from "./env.js"
 
@@ -45,7 +45,7 @@ export function isSeatBillingGateEnabled(input: {
 }
 
 export function isAdminSetPlan(plan: { tier: BillingPlanTier; source: BillingPlanSource }) {
-  return (plan.tier === "team" || plan.tier === "enterprise") && (plan.source === "manual" || plan.source === "grandfathered")
+  return plan.tier !== "free" && (plan.source === "manual" || plan.source === "grandfathered")
 }
 
 export function readStoredPlanDetails(metadata: MetadataRecord) {
@@ -59,7 +59,7 @@ export function readStoredPlanDetails(metadata: MetadataRecord) {
 }
 
 export function planPaidBy(input: { seat: { status: string } | null }): PlanPaidBy {
-  return input.seat && SEAT_PLAN_PAID_STATUSES.has(input.seat.status) ? "stripe_team" : "none"
+  return input.seat && SEAT_PLAN_PAID_STATUSES.has(input.seat.status) ? "stripe" : "none"
 }
 
 export type OrganizationPlanInput = {
@@ -73,7 +73,9 @@ export type OrganizationPlanInput = {
 
 export function resolveOrganizationPlanState(input: OrganizationPlanInput): OrganizationPlanState {
   const users = normalizeUserCount(input.users)
-  const adminSet = isAdminSetPlan(input.plan)
+  const suspended = input.plan.source === "stripe" && input.plan.tier === "free" && isRecord(input.metadata.plan) && input.metadata.plan.paymentSuspended === true
+  const contracted = input.plan.source === "stripe" && input.plan.tier === "enterprise" && isRecord(input.metadata.plan) && typeof input.metadata.plan.contractRef === "string"
+  const adminSet = contracted || isAdminSetPlan(input.plan)
   const details = readStoredPlanDetails(input.metadata)
   const seats = adminSet ? Math.max(details.seats, FREE_PLAN_USER_LIMIT) : null
   const endsAt = adminSet ? details.endsAt : null
@@ -83,6 +85,7 @@ export function resolveOrganizationPlanState(input: OrganizationPlanInput): Orga
   return {
     tier: input.plan.tier,
     source: input.plan.source,
+    ...(contracted || suspended ? { contracted: true } : {}),
     paidBy: input.paidBy,
     users,
     userLimit,
@@ -106,8 +109,7 @@ export function freePlanLimitReachedMessage(freeSeatCount: number, billingUrl: s
 }
 
 export function planLimitReachedMessage(state: Pick<OrganizationPlanState, "tier" | "userLimit">) {
-  const plan = state.tier === "enterprise" ? "Enterprise" : "Team"
-  return `Your ${plan} plan includes ${state.userLimit ?? 0} users, counting pending invitations. Ask your OpenWork contact to add seats.`
+  return `Your ${planName(state.tier)} plan includes ${state.userLimit ?? 0} users, counting pending invitations. Ask your OpenWork contact to add seats.`
 }
 
 export type AdminPlanInput = {
@@ -118,7 +120,7 @@ export type AdminPlanInput = {
 
 export function applyAdminPlan(current: MetadataRecord, input: AdminPlanInput, now: Date): MetadataRecord {
   const users = Math.min(MAX_PLAN_USERS, Math.max(FREE_PLAN_USER_LIMIT, Math.floor(input.seatLimit)))
-  const stored = isRecord(current.plan) ? current.plan : {}
+  const stored = isRecord(current.plan) ? without(current.plan, ["paymentGrace", "paymentSuspended", "contractRef"]) : {}
   const limits = isRecord(current.limits) ? current.limits : {}
   const next: MetadataRecord = { ...current, limits: { ...limits, members: users } }
   if (input.tier === "free") {

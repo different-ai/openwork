@@ -1,17 +1,17 @@
 import { APICallError } from "@ai-sdk/provider";
-import { GATEWAY_USAGE_LIMIT_ERROR_CODE } from "@openwork/types/den/gateway-usage-limits";
 import { OPENWORK_MODELS_ALLOWANCE_MESSAGE, openWorkModelsAllowanceErrorBody } from "@openwork/types/den/inference";
-import { gatewayBase, GATEWAY_QUOTA_MESSAGE, isGatewayQuotaResponse, isOpenWorkModelsAllowanceResponse, openWorkModelsBase, record } from "../gateway-quota.js";
+import { gatewayBase, gatewayQuotaBody, gatewayQuotaHeaders, gatewayQuotaResponse, isOpenWorkModelsAllowanceResponse, openWorkModelsBase, record } from "../gateway-quota.js";
 
 type Fetch = (input: Parameters<typeof fetch>[0], init?: RequestInit) => Promise<Response>;
 
-function noRetryFetch(base: URL, matches: (base: URL, url: URL, response: Response) => Promise<boolean>, error: (url: URL, response: Response) => APICallError): Fetch {
+function noRetryFetch<T>(base: URL, matches: (base: URL, url: URL, response: Response, signal?: AbortSignal) => Promise<T | null>, error: (url: URL, response: Response, match: T) => APICallError): Fetch {
   return async (input, init) => {
     const response = await globalThis.fetch(input, init);
     const url = new URL(input instanceof Request ? input.url : input.toString());
-    if (!await matches(base, url, response)) return response;
+    const match = await matches(base, url, response, init?.signal ?? (input instanceof Request ? input.signal : undefined));
+    if (!match) return response;
     void response.body?.cancel().catch(() => undefined);
-    throw error(url, response);
+    throw error(url, response, match);
   };
 }
 
@@ -39,18 +39,13 @@ export const OpenWorkGatewayQuota = async () => ({
       const options = provider.options;
       const base = gatewayBase(id, options.baseURL);
       if (!base || options.fetch !== undefined) continue;
-      options.fetch = noRetryFetch(base, isGatewayQuotaResponse, (url, response) => new APICallError({
-        message: GATEWAY_QUOTA_MESSAGE,
+      options.fetch = noRetryFetch(base, gatewayQuotaResponse, (url, response, quota) => new APICallError({
+        message: quota.message,
         url: `${url.origin}${url.pathname}`,
         requestBodyValues: undefined,
-        statusCode: response.status,
-        responseHeaders: Object.fromEntries(response.headers),
-        responseBody: JSON.stringify({ error: {
-          type: "usage_limit_error",
-          code: GATEWAY_USAGE_LIMIT_ERROR_CODE,
-          source: "openwork_gateway",
-          message: GATEWAY_QUOTA_MESSAGE,
-        } }),
+        statusCode: 429,
+        responseHeaders: Object.fromEntries(gatewayQuotaHeaders(response.headers, quota)),
+        responseBody: JSON.stringify(gatewayQuotaBody(quota, id)),
         isRetryable: false,
       }));
     }

@@ -9,6 +9,7 @@ import { isDesktopRuntime } from "@/app/utils";
 import { ConnectLinkProvider } from "@/react-app/domains/cloud/connect-link-provider";
 import { useOrgFeature } from "@/react-app/domains/cloud/use-org-feature";
 import { DenAuthProvider } from "@/react-app/domains/cloud/den-auth-provider";
+import { CloudEngineRegistration } from "@/react-app/kernel/cloud-engine-registration";
 import { AutoRejectedTurnRecoveryBridge } from "@/react-app/domains/cloud/auto-access-ui";
 import { FreeAutoAnalyticsBridge } from "@/react-app/domains/cloud/free-auto-analytics-bridge";
 import { AutomationRunnerBridge } from "@/react-app/domains/automations/automation-runner-bridge";
@@ -19,15 +20,22 @@ import { RestrictionNoticeProvider } from "@/react-app/domains/cloud/restriction
 import { LocalProvider } from "@/react-app/kernel/local-provider";
 import { KeepAwakeBridge } from "@/react-app/domains/session/status/keep-awake-bridge";
 import { useDesktopFeature } from "@/react-app/domains/session/status/use-desktop-feature";
+import { FileListPresentation, OfficeVisualReviewEnabled } from "@/lib/target-provider";
+import { presentFileLists } from "@/react-app/domains/session/artifacts/file-list";
 import { ClientlessFileActionsEnabled } from "@/react-app/design-system/clientless-file-action-provider";
 import { ServerProvider } from "@/react-app/kernel/server-provider";
 import { ArchitectureMismatchGate } from "./architecture-mismatch-gate";
 import { BootStateProvider } from "./boot-state";
 import { DesktopRuntimeBoot } from "./desktop-runtime-boot";
 import { startDebugLogger, stopDebugLogger } from "./debug-logger";
+import { installHostedWebRuntimeSource } from "./hosted-web-runtime-source";
+import { CloudRuntimeEndedNotice } from "./cloud-runtime-ended-notice";
 import { resolveOpenworkConnection } from "./openwork-connection";
 import { ReloadCoordinatorProvider } from "./reload-coordinator";
 import { LinkOpenDialog } from "./link-open-dialog";
+import { ShellConfigProvider } from "./shell-config";
+
+installHostedWebRuntimeSource();
 
 export function resolveDefaultServerUrl(): string {
   if (isDesktopRuntime()) return "http://127.0.0.1:4096";
@@ -65,36 +73,59 @@ function RunnerBridge() {
 
 function FileActionFeatureProvider({ children }: AppProvidersProps) {
   const enabled = useDesktopFeature("unifiedFileActions");
-  return <ClientlessFileActionsEnabled.Provider value={enabled}>{children}</ClientlessFileActionsEnabled.Provider>;
+  const officeVisualReview = useDesktopFeature("officeVisualReview");
+  return (
+    <OfficeVisualReviewEnabled.Provider value={officeVisualReview}>
+      <FileListPresentation.Provider value={officeVisualReview ? presentFileLists : null}>
+        <ClientlessFileActionsEnabled.Provider value={enabled}>{children}</ClientlessFileActionsEnabled.Provider>
+      </FileListPresentation.Provider>
+    </OfficeVisualReviewEnabled.Provider>
+  );
 }
 
-export function EnterpriseAwareAppProviders({ children }: AppProvidersProps) {
+export type AppRuntime = "workspace" | "durable";
+
+function MemberAppProviders({ children }: AppProvidersProps) {
+  return (
+    <LocalProvider>
+      <ShellConfigProvider>{children}</ShellConfigProvider>
+      <Toaster />
+    </LocalProvider>
+  );
+}
+
+function WorkspaceBridges({ children }: AppProvidersProps) {
   return (
     <>
-      <DesktopRuntimeBoot />
-      <ConnectLinkProvider>
-        <DesktopConfigProvider>
-          <BrandThemeProvider>
-            <RestrictionNoticeProvider>
-              <LocalProvider>
-                <RunnerBridge />
-                <GlobalQueueDrainerBridge />
-                <AutoRejectedTurnRecoveryBridge />
-                <FreeAutoAnalyticsBridge />
-                <KeepAwakeBridge />
-                <ReloadCoordinatorProvider><FileActionFeatureProvider>{children}</FileActionFeatureProvider></ReloadCoordinatorProvider>
-                <LinkOpenDialog />
-                <Toaster />
-              </LocalProvider>
-            </RestrictionNoticeProvider>
-          </BrandThemeProvider>
-        </DesktopConfigProvider>
-      </ConnectLinkProvider>
+      <RunnerBridge />
+      <GlobalQueueDrainerBridge />
+      <AutoRejectedTurnRecoveryBridge />
+      <FreeAutoAnalyticsBridge />
+      <KeepAwakeBridge />
+      <ReloadCoordinatorProvider><FileActionFeatureProvider>{children}</FileActionFeatureProvider></ReloadCoordinatorProvider>
+      <LinkOpenDialog />
     </>
   );
 }
 
-export function AppProviders({ children }: AppProvidersProps) {
+export function AppProviders({ children, runtime }: AppProvidersProps & { runtime: AppRuntime }) {
+  const workspace = runtime === "workspace";
+  const app = <MemberAppProviders>{workspace ? <WorkspaceBridges>{children}</WorkspaceBridges> : children}</MemberAppProviders>;
+  const configured = <DesktopConfigProvider>{workspace ? (
+    <BrandThemeProvider><RestrictionNoticeProvider>{app}</RestrictionNoticeProvider></BrandThemeProvider>
+  ) : app}</DesktopConfigProvider>;
+  const member = <DenAuthProvider>
+    <CloudEngineRegistration />
+    <CloudRuntimeEndedNotice />
+    {workspace ? <>
+      <DesktopRuntimeBoot />
+      <ConnectLinkProvider>{configured}</ConnectLinkProvider>
+    </> : configured}
+  </DenAuthProvider>;
+  return <BootStateProvider>{workspace ? <WorkspaceAppProviders>{member}</WorkspaceAppProviders> : member}</BootStateProvider>;
+}
+
+function WorkspaceAppProviders({ children }: AppProvidersProps) {
   hydrateOpenworkServerSettingsFromEnv();
 
   useEffect(() => {
@@ -108,14 +139,8 @@ export function AppProviders({ children }: AppProvidersProps) {
 
   const defaultUrl = resolveDefaultServerUrl();
   return (
-    <BootStateProvider>
-      <ServerProvider defaultUrl={defaultUrl}>
-        <ArchitectureMismatchGate>
-          <DenAuthProvider>
-            <EnterpriseAwareAppProviders>{children}</EnterpriseAwareAppProviders>
-          </DenAuthProvider>
-        </ArchitectureMismatchGate>
-      </ServerProvider>
-    </BootStateProvider>
+    <ServerProvider defaultUrl={defaultUrl}>
+      <ArchitectureMismatchGate>{children}</ArchitectureMismatchGate>
+    </ServerProvider>
   );
 }

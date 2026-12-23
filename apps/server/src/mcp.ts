@@ -680,17 +680,21 @@ export async function setMcpEnabled(
   enabled: boolean,
 ): Promise<boolean> {
   validateMcpName(name);
-  const runtimeConfig = await readRuntimeOpencodeConfig(serverConfig, workspaceId);
-  const mcpMap = { ...runtimeMcpMap(runtimeConfig) };
-  if (!Object.prototype.hasOwnProperty.call(mcpMap, name)) return false;
-  const current = mcpMap[name];
-  if (!current || typeof current !== "object" || Array.isArray(current)) return false;
-  try {
-    validateMcpConfig({ ...(current as Record<string, unknown>), enabled });
-  } catch {
-    return false;
-  }
-  mcpMap[name] = { ...(current as Record<string, unknown>), enabled };
-  await writeRuntimeOpencodeConfig(serverConfig, workspaceId, (currentConfig) => ({ ...currentConfig, mcp: mcpMap }));
-  return true;
+  let updated = false;
+  await writeRuntimeOpencodeConfig(serverConfig, workspaceId, (currentConfig) => {
+    const mcpMap = { ...runtimeMcpMap(currentConfig) };
+    if (!Object.prototype.hasOwnProperty.call(mcpMap, name)) return currentConfig;
+    const current = mcpMap[name];
+    if (!current || typeof current !== "object" || Array.isArray(current)) return currentConfig;
+    const nextEntry = { ...current, enabled };
+    try {
+      validateMcpConfig(nextEntry);
+    } catch {
+      return currentConfig;
+    }
+    mcpMap[name] = nextEntry;
+    updated = true;
+    return { ...currentConfig, mcp: mcpMap };
+  });
+  return updated;
 }

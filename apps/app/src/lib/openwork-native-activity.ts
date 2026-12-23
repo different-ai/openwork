@@ -46,7 +46,7 @@ function sentence(present: string, past: string, failure: string): CapabilityCal
   return { service: null, present, past, failure }
 }
 
-export function openWorkNativeSentence(part: DynamicToolUIPart): CapabilityCallSentence | null {
+export function openWorkNativeSentence(part: DynamicToolUIPart, options?: { includeQuery?: boolean }): CapabilityCallSentence | null {
   const tool = OPENWORK_NATIVE_TOOL.exec(part.toolName)?.[1]
   if (!tool) return null
   if (tool === "context") return sentence("Checking what OpenWork can do here", "Checked what OpenWork can do here", "Couldn't check what OpenWork can do here")
@@ -57,8 +57,8 @@ export function openWorkNativeSentence(part: DynamicToolUIPart): CapabilityCallS
   const result = resultRecord(part)
 
   if (id === "session.search") {
-    const query = quoted(text(args.query))
-    return sentence(`Searching your chats${query ? ` for${query}` : ""}`, `Searched your chats${query ? ` for${query}` : ""}`, "Couldn't search your chats")
+    const query = options?.includeQuery === false ? "" : quoted(text(args.query), " for ")
+    return sentence(`Searching your chats${query}`, `Searched your chats${query}`, "Couldn't search your chats")
   }
   if (id === "session.read") {
     const title = label(result?.title) ?? (isRecord(result?.session) ? label(result.session.title) : null)

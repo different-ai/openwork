@@ -298,7 +298,7 @@ export function ssoRequiredErrorBody(block: SsoAccessBlock) {
   }
 }
 
-async function providerOrganization(providerId: string) {
+export async function providerOrganization(providerId: string) {
   const [provider] = await db
     .select({ organizationId: SsoProviderTable.organizationId, providerId: SsoProviderTable.providerId })
     .from(SsoProviderTable)

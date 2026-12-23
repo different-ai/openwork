@@ -61,3 +61,27 @@ paragraph. Normal model sections keep their measured period but drop UI
 explainers. Shared diagram typography remains a separate follow-up.
 
 Design: P5, P10, P11, S2, S3, C5, C6, V2, V5.
+
+## Desktop resource pressure
+
+After desktop analytics consent, Electron samples its own processes every
+30 seconds. Every 30 valid intervals, `desktop_resource_summary` reports
+bucketed peaks for CPU and renderer CPU (10 percentage points), summed
+working sets (256 MiB), renderer and live browser tab counts (powers of two).
+Buckets round down. Working sets can count shared pages more than once.
+Separate engine processes may be absent. The event uses the existing analytics
+identity and launch ID. No raw samples, page addresses or process names are sent.
+
+Signed-in sessions with Sentry reporting enabled also send a warning after
+six consecutive intervals at 50% or more of machine CPU or ten at 40% or more
+of installed RAM. Each resource has a one-hour cooldown per running monitor.
+Warnings keep the existing Sentry user ID. The fingerprint groups by desktop
+version and resource, independent of user, platform and measurement.
+
+To notify engineering, create an issue alert in the desktop Sentry project
+for production events tagged `surface=desktop_resources`. Select **more than
+4 unique users affected by the issue in one hour**, including warning-level
+events. Choose the existing engineering notification destination and a one-hour
+action interval. Five events from one user must stay below the threshold.
+A different version or resource starts a separate count. The rule is configured
+in Sentry separately from the desktop release.

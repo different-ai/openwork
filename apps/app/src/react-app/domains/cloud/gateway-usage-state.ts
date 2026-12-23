@@ -100,8 +100,9 @@ export function gatewayUsageNoticeCoverage(notice: ReturnType<typeof gatewayUsag
   };
 }
 
-export function allGatewayUsageBuckets(status: Pick<GatewayUsageStatus, "buckets" | "providers">): GatewayUsageBucket[] {
-  return [...status.buckets, ...(status.providers ?? []).flatMap((provider) => provider.buckets)];
+export function allGatewayUsageBuckets(status: Pick<GatewayUsageStatus, "buckets" | "providers" | "externalBudgets">): GatewayUsageBucket[] {
+  const excluded = new Set(status.externalBudgets?.filter((budget) => !budget.partial).map(({ providerId }) => providerId));
+  return [...status.buckets, ...(status.providers ?? []).filter((provider) => !excluded.has(provider.providerId)).flatMap((provider) => provider.buckets)];
 }
 
 export type GatewayUsageScopeView = {
@@ -110,6 +111,8 @@ export type GatewayUsageScopeView = {
 };
 
 export function gatewayUsageForProvider(status: GatewayUsageStatus, gatewayProviderId: string | null | undefined): GatewayUsageScopeView {
+  const external = status.externalBudgets?.find((entry) => entry.providerId === gatewayProviderId && !entry.partial);
+  if (external) return { status: { ...status, state: "unlimited", buckets: [] }, providerName: external.providerName };
   const provider = gatewayProviderId ? status.providers?.find((entry) => entry.providerId === gatewayProviderId) : undefined;
   if (!provider) return { status, providerName: null };
   return { status: { ...status, state: provider.state, buckets: provider.buckets }, providerName: provider.providerName };

@@ -470,6 +470,14 @@ test("lowering the ceiling detaches every attach at once and leaves sessions sta
   }
   assert.equal(await requestCount(attachCommandId), requests, "nothing reached the laptop")
   assert.deepEqual(await statusOf(attachCommandId), ["error", "detached"], "status keeps answering for the old command")
+  const progressPath = `/v1/remote-session-commands/${attachCommandId}/session`
+  const progress = { status: "running", observedAt: Date.now() }
+  const retired = await laptop.call("POST", progressPath, progress)
+  assert.deepEqual([retired.status, retired.body], [409, { error: "command_session_retired" }])
+  const otherRunner = await oldMac.call("POST", progressPath, progress)
+  assert.deepEqual([otherRunner.status, otherRunner.body], [409, { error: "command_session_conflict" }])
+  const otherMember = await olivesLaptop.call("POST", progressPath, progress)
+  assert.deepEqual([otherMember.status, otherMember.body], [404, { error: "command_not_found" }])
 
   const listed = sessionsOf(await asMilo("GET", "/v1/sessions"))
   assert.equal(listed.ceiling, "created")

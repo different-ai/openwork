@@ -24,6 +24,8 @@ const { ReactSessionComposer } = await import("../src/react-app/domains/session/
 const { SessionReferenceProvider } = await import("../src/components/chat/session-reference-context");
 const { SessionReferenceChip } = await import("../src/components/chat/composer-pill");
 const { SessionExtensionsProvider } = await import("../src/react-app/kernel/session-extensions");
+const { CloudEngineCatalogContext } = await import("../src/react-app/kernel/cloud-catalog-state");
+type EngineCatalog = import("../src/react-app/kernel/cloud-catalog-state").CloudCatalogControls;
 type Inventory = import("../src/components/chat/session-reference").SessionReferenceInventory;
 type ComposerProps = Parameters<typeof ReactSessionComposer>[0];
 type SessionExtensions = Parameters<typeof SessionExtensionsProvider>[0]["value"];
@@ -94,7 +96,7 @@ function composerProps(draft: string, onDraftChange: (value: string) => void, on
   };
 }
 
-async function mountComposer(initial = "", overrides: Partial<ComposerProps> = {}, mentionableAgents?: SessionExtensions["mentionableAgents"]) {
+async function mountComposer(initial = "", overrides: Partial<ComposerProps> = {}, mentionableAgents?: SessionExtensions["mentionableAgents"], engineCatalog: EngineCatalog | null = null) {
   const host = document.createElement("div");
   document.body.append(host);
   const drafts: string[] = [];
@@ -124,7 +126,9 @@ async function mountComposer(initial = "", overrides: Partial<ComposerProps> = {
       <QueryClientProvider client={new QueryClient()}>
         <SessionExtensionsProvider value={extensions}>
           <SessionReferenceProvider inventories={inventories} onOpenReference={(reference) => opened.push(reference.sessionId)}>
-            <ReactSessionComposer {...composerProps(draft, (value) => { current = value; drafts.push(value); setDraft(value); }, () => sent.push(current))} {...overrides} />
+            <CloudEngineCatalogContext.Provider value={engineCatalog}>
+              <ReactSessionComposer {...composerProps(draft, (value) => { current = value; drafts.push(value); setDraft(value); }, () => sent.push(current))} {...overrides} />
+            </CloudEngineCatalogContext.Provider>
           </SessionReferenceProvider>
         </SessionExtensionsProvider>
       </QueryClientProvider>
@@ -347,6 +351,27 @@ test("model and effort edits wait for a session's bound model instead of editing
     expect(edits).toEqual(pending ? [] : ["effort:low", "model:launch-model"]);
     await act(async () => mounted.root.unmount());
     mounted.host.remove();
+  }
+});
+
+test.each([false, true])("passes the Cloud engine's model failure to the picker (existing chat: %s) without hiding computers", async (existing) => {
+  const catalog = {
+    cloudCatalogState: "error",
+    cloudCatalogMessage: "Couldn’t load models. Try again.",
+    onRetryCloudCatalog: noop,
+  } satisfies EngineCatalog;
+  const view = await mountComposer("Retained draft", {
+    sessionId: existing ? "ses_current" : undefined,
+    cloudModelCatalog: existing,
+    runModeControl: <button type="button" data-fixture-computer>Choose computer</button>,
+  }, undefined, catalog);
+  try {
+    expect(capturedModelControls).toMatchObject({ cloudCatalog: existing, ...catalog });
+    expect(view.host.querySelector("[data-fixture-computer]")).not.toBeNull();
+    expect(view.editor.textContent).toContain("Retained draft");
+  } finally {
+    await act(async () => { view.root.unmount(); });
+    view.host.remove();
   }
 });
 

@@ -18,6 +18,7 @@ import { hasNoNewActivity } from "@/react-app/domains/session/status/session-pro
 import { statusKey } from "@/react-app/domains/session/sync/session-sync"
 import { useQueryCacheSelection, useQueryCacheState } from "@/react-app/infra/query-cache-state"
 import type { SessionStatus } from "@opencode-ai/sdk/v2/client"
+import { NO_RUNNING_JOBS, type RunningJob } from "@/app/lib/background-shell-tasks"
 
 type SubagentRunLineProps = {
   part: TaskToolPart
@@ -65,7 +66,12 @@ export function subagentChildRunning(runActive: boolean | undefined, status: Ses
   return runActive === true || status?.type === "busy" || status?.type === "retry"
 }
 
-export function useRunningSubagentIds(workspaceId: string, childSessionIds: readonly string[]): string[] {
+export function useRunningSubagentIds(
+  workspaceId: string,
+  childSessionIds: readonly string[],
+  jobs: readonly RunningJob[] = NO_RUNNING_JOBS,
+): string[] {
+  const jobChildIds = useMemo(() => new Set(jobs.flatMap((job) => job.kind === "subagent" ? [job.childSessionId] : [])), [jobs])
   const runningByRecord = useSessionActivityStore((state) => {
     const records = state.recordsByWorkspaceId[workspaceId]
     return childSessionIds.filter((id) => records?.[id]?.runActive).join("\n")
@@ -75,8 +81,8 @@ export function useRunningSubagentIds(workspaceId: string, childSessionIds: read
     .join("\n"), "")
   return useMemo(() => {
     const running = new Set([...runningByRecord.split("\n"), ...runningByEngineStatus.split("\n")])
-    return childSessionIds.filter((id) => running.has(id))
-  }, [runningByRecord, runningByEngineStatus, childSessionIds])
+    return [...new Set([...childSessionIds, ...jobChildIds])].filter((id) => jobChildIds.has(id) || running.has(id))
+  }, [runningByRecord, runningByEngineStatus, childSessionIds, jobChildIds])
 }
 
 export function useSubagentRunState(part: TaskToolPart, parentActive: boolean, workspaceId: string, syncDegraded: boolean, jobStartedAt?: number) {
@@ -103,13 +109,13 @@ export function useSubagentRunState(part: TaskToolPart, parentActive: boolean, w
     permissionPending, questionPending, retrying: childStatus?.type === "retry" || child?.retrying, noNewActivity,
     timingUnknown: startedAt === null,
     syncDegraded, inFlight, failed: isFailed,
-    childFailed: child?.errorActive,
+    childFailed: child?.errorActive || child?.delegationOutcome === "failed",
     resultPending: !childRunning && (Boolean(child && !child.runActive && child.runStatusAt > 0) || !parentActive),
   })
   const errorText = part.state === "output-error" ? part.errorText : undefined
   return {
     childSessionId, child, childRunning, inFlight, isFailed, permissionPending, questionPending,
-    startedAt, activity, stoppedByError: isFailed && isStoppedTaskError(errorText),
+    startedAt, activity, stoppedByError: child?.delegationOutcome === "stopped" || (isFailed && isStoppedTaskError(errorText)),
   }
 }
 
@@ -158,21 +164,18 @@ export function SubagentRunLine({ part, className, parentActive = true }: Subage
       ? "Task failed"
       : "Completed"
 
+  const latest = inFlight && child?.latestActivity
+    ? `${child.latestActivity}${child.lastProgressAt > 0 ? ` · ${formatElapsedSeconds(Math.max(0, Math.floor((Date.now() - child.lastProgressAt) / 1000)))} ago` : ""}`
+    : null
+  const summary = `${status}${!inFlight && !isFailed && duration ? ` · ${duration}` : ""}`
+  const details = [`${agent} agent`, title, summary, latest].filter(Boolean).join(" · ")
+  const rowClass = "group flex w-full min-w-0 cursor-pointer items-baseline gap-3 text-start text-sm text-muted-foreground transition-colors hover:text-foreground"
   const lines = (
     <>
-      <span className="flex min-w-0 items-center gap-2">
-        <span className={cn("min-w-0 truncate", activity === "shimmer" && "ow-text-shimmer")}>
-          {title}
-          <span className="text-muted-foreground/70"> · {agent} agent</span>
-        </span>
+      <span className="min-w-0 truncate">{title}</span>
+      <span role={stopError ? "alert" : undefined} className={cn("max-w-[55%] text-end tabular-nums", status === "Completed" && "sr-only", (permissionPending || questionPending) && "font-medium text-amber-11", activity === "shimmer" && "ow-text-shimmer")}>
+        {summary}
       </span>
-      <span role={stopError ? "alert" : undefined} className={cn("min-w-0 truncate text-xs", permissionPending ? "font-medium text-amber-11" : "text-muted-foreground/70")}>
-        {status}
-        {!inFlight && !isFailed && duration ? ` · ${duration}` : ""}
-      </span>
-      {inFlight && child?.latestActivity ? (
-        <span className="text-xs text-muted-foreground/70">Last activity: {child.latestActivity}{child.lastProgressAt > 0 ? ` · ${formatElapsedSeconds(Math.max(0, Math.floor((Date.now() - child.lastProgressAt) / 1000)))} ago` : ""}</span>
-      ) : null}
     </>
   )
 
@@ -187,7 +190,7 @@ export function SubagentRunLine({ part, className, parentActive = true }: Subage
       >
         <button
           type="button"
-          className="group flex min-w-0 max-w-full cursor-pointer flex-col gap-0.5 text-start text-sm text-muted-foreground transition-colors hover:text-foreground"
+          className={rowClass} title={details} aria-description={details}
           aria-label={`${title}. Open sub-agent chat`}
           onClick={() => onOpenSubagentSession(childSessionId)}
         >
@@ -225,7 +228,7 @@ export function SubagentRunLine({ part, className, parentActive = true }: Subage
       className={cn("min-w-0 max-w-full", className)}
     >
       <CollapsibleTrigger
-        className="group flex min-w-0 max-w-full cursor-pointer flex-col gap-0.5 text-start text-sm text-muted-foreground transition-colors hover:text-foreground"
+        className={rowClass} title={details} aria-description={details}
         aria-label={open ? `${title}. Hide details` : `${title}. Show details`}
       >
         {lines}

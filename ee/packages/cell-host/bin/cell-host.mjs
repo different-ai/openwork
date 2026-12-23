@@ -12,19 +12,19 @@ import { binary, run, writeConfig } from "../src/workerd-process.mjs"
 const commands = {
   version: [], config: ["kind", "out", "service", "outbound"],
   dev: ["host", "port", "data-dir", "clean", "logs", "outbound"],
-  deploy: ["bucket", "endpoint", "region", "json", "dry-run"],
-  node: ["service", "bucket", "listen", "cluster-addr", "advertise", "data-dir", "outbound", "logs"],
+  deploy: ["shared", "bucket", "endpoint", "region", "json", "dry-run"],
+  node: ["artifact-listen", "chat-listen", "service", "bucket", "listen", "cluster-addr", "advertise", "data-dir", "outbound", "logs"],
   ready: ["cluster-addr", "url", "timeout-ms"], ids: ["script", "class", "names-file"],
   cells: ["bucket", "script", "class", "endpoint", "json"], nodes: ["bucket", "endpoint", "json"],
 }
-const bools = ["clean", "logs", "json", "dry-run"]
+const bools = ["shared", "clean", "logs", "json", "dry-run"]
 function required(o, flag) {
   if (!o[flag]) throw new Error(`missing --${flag}`)
   return o[flag]
 }
 function namespace(o) { return celldNamespaceKey(required(o, "script"), required(o, "class")) }
 function render(path, kind, bundleDir, bundle, o) {
-  return renderConfig({ kind, bundle, indexPath: relative(dirname(path), join(bundleDir, "index.js")), service: o.service, outbound: o.outbound })
+  return renderConfig({ kind, bundle, shared: o.shared, indexPath: relative(dirname(path), join(bundleDir, "index.js")), service: o.service, outbound: o.outbound })
 }
 
 async function ready(o) {
@@ -87,7 +87,10 @@ async function serve(kind, dir, o) {
     if (env.WORKERD_CLUSTER_KEY && env.WORKERD_CLUSTER_KEY_FILE) throw new Error("set only one of WORKERD_CLUSTER_KEY and WORKERD_CLUSTER_KEY_FILE")
     const key = env.WORKERD_CLUSTER_KEY ?? (env.WORKERD_CLUSTER_KEY_FILE && await readFile(env.WORKERD_CLUSTER_KEY_FILE, "utf8"))
     if (Buffer.byteLength(key?.trimEnd() ?? "") < 32) throw new Error("set a cluster key of at least 32 bytes in WORKERD_CLUSTER_KEY or WORKERD_CLUSTER_KEY_FILE")
-    config = renderConfig({ kind, service: required(o, "service"), outbound: o.outbound })
+    config = renderConfig({ kind, service: required(o, "service"), outbound: o.outbound,
+      artifacts: Boolean(o["artifact-listen"]), chat: Boolean(o["chat-listen"]) })
+    if (o["artifact-listen"]) args.push("-s", `artifacts=${o["artifact-listen"]}`)
+    if (o["chat-listen"]) args.push("-s", `chat=${o["chat-listen"]}`)
     listen = required(o, "listen")
     args.push("--experimental", "--cluster-addr", required(o, "cluster-addr"))
     if (o.advertise) args.push("--cluster-advertise", o.advertise)
@@ -129,7 +132,7 @@ async function main([command, ...args]) {
   switch (command) {
     case "version": {
       const bin = await binary()
-      if (!(await run(bin, ["serve", "--help"])).includes("--cluster-addr")) throw new Error("workerd lacks cluster mode; set WORKERD_BIN to workerd 1.20261202.1")
+      if (!(await run(bin, ["serve", "--help"])).includes("--cluster-addr")) throw new Error("workerd lacks cluster mode; set WORKERD_BIN to workerd 1.20261205.1")
       return console.log(await run(bin, ["--version"]))
     }
     case "config": {

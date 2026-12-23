@@ -204,7 +204,5 @@ Evals turn features on per organization through the admin API:
 Name the feature and its deployments under "How is this implemented?", e.g.
 "Behind `newThing` (cloud and self-hosted, off), safe to kill: falls back to
 the old flow." Link its internal doc. Run `pnpm features:check` before
-pushing: it fails when a feature has no author, when a new feature has no
-`docs`, or when the doc or an image it shows does not exist. Features declared
-before docs were required are listed in `FEATURES_WITHOUT_DOCS` in
-`scripts/features-sync.mjs`; when you add docs for one, remove it there.
+pushing: it fails when a feature has no author or `docs`, or when the doc or
+an image it shows does not exist.

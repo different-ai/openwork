@@ -1,16 +1,21 @@
 import { createHash } from "node:crypto";
+import { mkdir, realpath } from "node:fs/promises";
+import { join } from "node:path";
 import { sandboxErrorCode, sandboxName, type SandboxHandle, type SandboxProvider } from "@openwork/sandbox";
 import type { MicrosandboxMount } from "@openwork/sandbox-microsandbox";
 import type { ComputerSharingSettings } from "@openwork/types/computer-sharing";
-import type { ComputerToolCall } from "@openwork/types/den/computers";
+import { COMPUTER_FILE_MAX_BYTES, type ComputerToolCall } from "@openwork/types/den/computers";
 import { loadSandboxImageSdk, prepareSandboxGuestImage } from "../packaged-sandbox-assets.js";
-import { runtimeDbPath } from "../runtime-db.js";
+import { runtimeDbPath, runtimeStorageDir } from "../runtime-db.js";
+import { cloudWorkspace, conflictsWithCloudWorkspace } from "./sharing-settings.js";
 import { protectedMountPaths, resolveSandboxMounts, sandboxMountFingerprint } from "../sandbox-mounts.js";
 import { checkSandboxPlatform, sandboxFailure, type SandboxStepId } from "../sandbox-preparation.js";
 import { createSandboxToolHost } from "../sandbox-tool-host.js";
+import { sandboxResources } from "../sandbox-resources.js";
 import type { ServerConfig } from "../types.js";
 
 export class IncomingSandboxUnavailable extends Error {}
+export class PreviewTooLarge extends Error {}
 type Entry = { provider: SandboxProvider; handle: SandboxHandle; fingerprint: string };
 const operationTimeout = { timeoutMs: 120_000 };
 function mountAccess(access: ComputerSharingSettings["folders"][number]["access"]): MicrosandboxMount["access"] {
@@ -47,14 +52,25 @@ export function createIncomingSandbox(config: ServerConfig, deps: {
     finally { if (destroying === pending) destroying = undefined; }
   }
 
-  async function acquire(folders: ComputerSharingSettings["folders"], signal: AbortSignal) {
+  async function acquire(folders: ComputerSharingSettings["folders"], signal: AbortSignal, workspaceKey?: string) {
     let step: SandboxStepId = "folders";
     try {
       signal.throwIfAborted();
       if (!await deps.admit()) throw new IncomingSandboxUnavailable("This computer isn't allowed to start its sandbox.");
       const mounts = await resolveSandboxMounts(folders.map(({ path, access }) => ({ hostPath: path, guestPath: path, access: mountAccess(access) })), protectedMountPaths(config));
-      if (!mounts.length || mounts.some(mount => mount.hostPath !== mount.guestPath)) {
+      if ((!mounts.length && !workspaceKey) || mounts.some(mount => mount.hostPath !== mount.guestPath)) {
         throw new IncomingSandboxUnavailable("The shared folders changed; choose them again in Settings > Devices.");
+      }
+      if (workspaceKey) {
+        if (!/^[a-f0-9]{64}$/.test(workspaceKey) || mounts.some(({ guestPath }) => conflictsWithCloudWorkspace(guestPath))) {
+          throw new IncomingSandboxUnavailable("The sandbox workspace conflicts with a shared folder.");
+        }
+        const storage = runtimeStorageDir(config);
+        await mkdir(storage, { recursive: true, mode: 0o700 });
+        const hostPath = join(await realpath(storage), `cloud-workspace-${workspaceKey}`);
+        await mkdir(hostPath, { recursive: true, mode: 0o700 });
+        if (await realpath(hostPath) !== hostPath) throw new IncomingSandboxUnavailable("The sandbox workspace changed.");
+        mounts.unshift({ hostPath, guestPath: cloudWorkspace, access: "rw" });
       }
       signal.throwIfAborted();
       const fingerprint = sandboxMountFingerprint(mounts);
@@ -73,7 +89,7 @@ export function createIncomingSandbox(config: ServerConfig, deps: {
           const image = await prepareSandboxGuestImage(await loadSandboxImageSdk());
           const adapter = "@openwork/sandbox-microsandbox";
           const { createMicrosandboxProvider }: typeof import("@openwork/sandbox-microsandbox") = await import(adapter);
-          provider = createMicrosandboxProvider({ image, mounts, network: { egress: "none" } });
+          provider = createMicrosandboxProvider({ image, mounts, network: { egress: workspaceKey ? "all" : "none" } });
         }
         step = "start";
         signal.throwIfAborted();
@@ -85,7 +101,7 @@ export function createIncomingSandbox(config: ServerConfig, deps: {
         signal.throwIfAborted();
         const handle = await provider.create({
           idempotencyKey: name, image: provider.currentImage(), labels: { "openwork.sandbox.scope": scope, "openwork.sandbox.mounts": fingerprint },
-          env: {}, storage: [], exposePorts: [], lifecycle: { autoStopMinutes: 15 },
+          env: {}, storage: [], exposePorts: [], resources: sandboxResources(), lifecycle: { autoStopMinutes: 15 },
         }, operationTimeout);
         entry = { provider, handle, fingerprint };
       }
@@ -108,7 +124,30 @@ export function createIncomingSandbox(config: ServerConfig, deps: {
     return serialize(() => destroy());
   }
   return {
-    run(call: ComputerToolCall, folders: ComputerSharingSettings["folders"], signal: AbortSignal) {
+    readPreview(path: string, folders: ComputerSharingSettings["folders"], signal: AbortSignal, workspaceKey: string) {
+      return serialize(async () => {
+        if (closed || !path.startsWith(`${cloudWorkspace}/`)) throw new IncomingSandboxUnavailable("The workspace is unavailable.");
+        const controller = active = new AbortController();
+        const session = AbortSignal.any([signal, controller.signal]);
+        try {
+          const { provider, handle } = await acquire(folders, session, workspaceKey);
+          const files = provider.blocks?.files;
+          if (!files || !await deps.admit()) throw new IncomingSandboxUnavailable("The sandbox is unavailable.");
+          session.throwIfAborted();
+          const stat = await files.stat(handle, path, operationTimeout);
+          if (stat?.kind !== "file") throw new Error("Missing file");
+          if (stat.size > COMPUTER_FILE_MAX_BYTES) throw new PreviewTooLarge();
+          session.throwIfAborted();
+          const bytes = await files.read(handle, path, operationTimeout);
+          session.throwIfAborted();
+          if (bytes.byteLength !== stat.size || !await deps.admit()) throw new Error("File or access changed");
+          return new Uint8Array(bytes).buffer;
+        } finally {
+          active = undefined;
+        }
+      });
+    },
+    run(call: ComputerToolCall, folders: ComputerSharingSettings["folders"], signal: AbortSignal, workspaceKey?: string) {
       return serialize(async () => {
         signal.throwIfAborted();
         if (closed) throw new IncomingSandboxUnavailable("This computer is shutting down.");
@@ -118,10 +157,10 @@ export function createIncomingSandbox(config: ServerConfig, deps: {
         const cancel = () => { if (dispatched) void destroy().catch(() => undefined); };
         session.addEventListener("abort", cancel, { once: true });
         try {
-          const current = await acquire(folders, session);
+          const current = await acquire(folders, session, workspaceKey);
           if (!await deps.admit()) throw new IncomingSandboxUnavailable("This computer isn't allowed to start its sandbox.");
           session.throwIfAborted();
-          const host = createSandboxToolHost({ provider: current.provider, acquire: async () => current.handle, cwd: folders[0]?.path ?? "/", computerTools: true });
+          const host = createSandboxToolHost({ provider: current.provider, acquire: async () => current.handle, cwd: workspaceKey ? cloudWorkspace : folders[0].path });
           dispatched = true;
           return await host.execute(call.tool, call.input, { sessionID: "", signal: session });
         } finally {

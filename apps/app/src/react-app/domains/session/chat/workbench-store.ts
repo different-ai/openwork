@@ -270,10 +270,7 @@ export function setWorkbenchSideChat(
 }
 
 export type OpenSideChatOptions = {
-  singleSlot?: boolean;
   activateOwner?: boolean;
-  additionalPane?: boolean;
-  preservePane?: (pane: WorkbenchSessionTab) => boolean;
 };
 
 export function openWorkbenchSideChatForOwner(
@@ -283,17 +280,10 @@ export function openWorkbenchSideChatForOwner(
   options: OpenSideChatOptions = {},
 ): WorkbenchSnapshot {
   if (isSameWorkbenchSession(owner, sideChat)) return current;
-  const chats = workbenchSideChatsOf(current, owner);
-  const active = (isSameWorkbenchSession(current.primary, owner) && current.focusedPane === "secondary" && current.secondary
-    ? findTab(chats, current.secondary) : undefined) ?? chats.at(-1);
   const activated = options.activateOwner && !isSameWorkbenchSession(current.primary, owner)
     ? { ...current, primary: owner, secondary: null, focusedPane: "primary" as const } : current;
   const withTabs = openWorkbenchTab(openWorkbenchTab(activated, owner), sideChat);
-  if (!options.singleSlot || findTab(chats, sideChat) || !active || options.additionalPane || options.preservePane?.(active)) {
-    return setWorkbenchSideChat(withTabs, owner, sideChat);
-  }
-  const replaced = replaceWorkbenchSideChat(withTabs, active, sideChat);
-  return isSameWorkbenchSession(replaced.primary, owner) ? focusWorkbenchSideChat(replaced, sideChat) : replaced;
+  return setWorkbenchSideChat(withTabs, owner, sideChat);
 }
 
 export function replaceWorkbenchSideChat(

@@ -50,16 +50,6 @@ export async function artifactStorageWorld(seed: Seed) {
   if (!organizationId) throw new Error("Could not resolve the seeded organization.");
   type Member = typeof owner;
 
-  async function setArtifactFeature(feature: "artifactStorage", enabled: boolean) {
-    const result = await seed.api(den.admin, `/v1/admin/organizations/${organizationId}/capabilities`, {
-      method: "PUT",
-      body: JSON.stringify({ capabilities: { [feature]: enabled } }),
-    });
-    if (!result.response.ok) throw new Error(`Setting ${feature} failed: HTTP ${result.response.status} ${result.text.slice(0, 500)}`);
-  }
-
-  const setSavedData = (enabled: boolean) => setArtifactFeature("artifactStorage", enabled);
-
   async function token(member: Member) {
     const response = await seed.api(member, "/v1/mcp/token", {
       method: "POST", headers: { "x-openwork-org-id": organizationId },
@@ -98,7 +88,6 @@ export async function artifactStorageWorld(seed: Seed) {
     };
   }
 
-  await setSavedData(true);
   const ownerToken = await token(owner);
   const title = "Equipment requests";
   const description = "Ask for equipment and see what the team has asked for.";
@@ -123,7 +112,6 @@ export async function artifactStorageWorld(seed: Seed) {
     body: JSON.stringify({ orgMembershipId: await readCurrentOrganizationMemberId(teammate), role: "viewer" }),
   });
   if (!shared.response.ok) throw new Error(`Sharing the artifact failed: HTTP ${shared.response.status} ${shared.text.slice(0, 300)}`);
-  await setSavedData(false);
 
   const ownerApp = await signedInAppWeb(seed, { den, webPort, as: "owner", workspacePath: seed.tmpPath("storage-owner") });
   const teammateApp = await signedInAppWeb(seed, { den, webPort: teammatePort, as: "teammate", workspacePath: seed.tmpPath("storage-teammate") });
@@ -133,8 +121,6 @@ export async function artifactStorageWorld(seed: Seed) {
     owner: ownerApp.app, teammate: teammateApp.app,
     ownerName: "Sam Owner", teammateName: "Riley Teammate",
     title, resourceUri,
-    setSavedData,
-    setFastOpen: async (_enabled: boolean) => {},
     async advertisesFastOpen() {
       const { experimental } = await rpc(ownerToken, appPath, "initialize", {
         protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "artifact-storage-proof", version: "1" },

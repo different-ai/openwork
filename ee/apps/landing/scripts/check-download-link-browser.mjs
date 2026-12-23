@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Drives the phone "email me the download link" flow in an already running headless Chrome,
-// against a landing dev server whose DEN_API_URL points at a local development Den with the feature on.
+// against a landing dev server whose DEN_API_URL points at a local development Den with DEN_DEPLOYMENT=cloud.
 // node scripts/check-download-link-browser.mjs --base-url http://127.0.0.1:3077 --den http://127.0.0.1:8795 --cdp http://127.0.0.1:9377 --screenshots /absolute/output/path
 import assert from "node:assert/strict";
 import { mkdir, writeFile } from "node:fs/promises";
@@ -121,6 +121,15 @@ try {
   assert.equal(await evaluate(`Boolean(document.querySelector('main header a[href="/enterprise"]'))`), true, "buyers get a way to the enterprise page");
   await shot("cowork-desktop");
   console.log("PASS computer: the download button is unchanged and the enterprise link is there");
+
+  for (const path of ["/alternatives/claude-desktop", "/alternatives/open-source-claude"]) {
+    await device("phone");
+    await navigate(path);
+    await waitFor(`Boolean(document.querySelector('main input[type="email"]'))`, `the email field on a phone at ${path}`);
+    await device("desktop");
+    await navigate(path);
+    assert.equal(await evaluate(`document.querySelectorAll('main input[type="email"]').length`), 0, `no email field on a computer at ${path}`);
+  }
 
   for (const kind of ["desktop", "phone"]) {
     await device(kind);

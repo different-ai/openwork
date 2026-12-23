@@ -13,6 +13,7 @@ export type ProviderPlacement = "in-sandbox" | "host-machine" | "client-machine"
 export type LogFormat = "pretty" | "json";
 
 export interface WorkspaceConfig {
+  chatHome?: boolean;
   id?: string;
   path: string;
   name?: string;
@@ -29,6 +30,7 @@ export interface WorkspaceConfig {
 }
 
 export interface WorkspaceInfo {
+  chatHome?: boolean;
   id: string;
   name: string;
   path: string;

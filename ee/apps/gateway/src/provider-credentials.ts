@@ -34,7 +34,7 @@ type CredentialId = GatewayCredential["id"]
 
 type MaterializedCredential =
   | { kind: "secret"; credentialId: CredentialId; credentialKind: GatewayProviderCredentialKind; secret: string }
-  | { kind: "aws_keys"; credentialId: CredentialId; credentialKind: "aws_keys" | "aws_sso" | "aws_assume_role"; awsKeys: GatewayAwsKeysSecret }
+  | { kind: "aws_keys"; credentialId: CredentialId; credentialKind: "aws_keys" | "aws_sso" | "aws_assume_role"; awsKeys: GatewayAwsKeysSecret; attributionEmail?: string }
   | { kind: "auth_required"; credentialId: CredentialId | null; reason: "missing" | "expired" | "inactive" | "refresh_failed"; googleReason?: GoogleRenewalReason }
   | { kind: "configuration_required"; credentialId: CredentialId }
   | { kind: "org_credential_missing" }
@@ -107,7 +107,7 @@ async function materialize(
       if (input.set.credential_mode !== "org") return { kind: "invalid_secret", credentialId: credential.id, message: "Federation requires an organization credential set." }
       const lease = await mintFederatedCredential(parsed, input.identity, vertexOAuthScope(input.vertexAiScope))
       if (lease.kind === "error") return { kind: "token_mint_failed", credentialId: credential.id, message: lease.message }
-      if (lease.kind === "aws_keys") return { kind: "aws_keys", credentialId: credential.id, credentialKind: "aws_assume_role", awsKeys: lease.awsKeys }
+      if (lease.kind === "aws_keys") return { kind: "aws_keys", credentialId: credential.id, credentialKind: "aws_assume_role", awsKeys: lease.awsKeys, attributionEmail: lease.attributionEmail }
       return { kind: "secret", credentialId: credential.id, credentialKind: "gcp_workload_identity", secret: lease.secret }
     }
     case "aws_keys":

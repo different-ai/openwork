@@ -71,6 +71,7 @@ export type S3Options = {
   accessKeyId: string
   secretAccessKey: string
   forcePathStyle: boolean
+  createOnly?: boolean
   fetch?: typeof fetch
 }
 
@@ -104,7 +105,7 @@ export function s3BlobStore(options: S3Options): BlobStore {
   return {
     kind: "s3",
     async put(key, bytes, contentType) {
-      const response = await send("PUT", key, { body: bytes, contentType })
+      const response = await send("PUT", key, { body: bytes, contentType, ...(options.createOnly ? { headers: { "if-none-match": "*" } } : {}) })
       if (!response.ok) throw await fail("put", response)
       await response.body?.cancel()
     },

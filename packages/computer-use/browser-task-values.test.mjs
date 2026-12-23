@@ -601,6 +601,17 @@ test("a page that moves while the person pastes gets nothing", async () => {
   assert.deepEqual(focusing.typed(), []);
 });
 
+test("a one-time code in a plain text field asks once, stays out of observations and is not reusable", async () => {
+  const code = "427951";
+  const { page, act, typed, state, observe, core } = world({ approve: async () => pasting([code]) });
+  page.input("Verification code", "text");
+  const result = await act([{ type: "fill_from", ref: "e1", ask: "Verification code" }]);
+  assert.equal(result.ok, true);
+  assert.deepEqual([typed(), state.asked.length], [[code], 1]);
+  assertClean([result, await observe({ mode: "full" })], [code]);
+  assert.deepEqual([core.list(SESSION), core.listKept(SESSION)], [[], []]);
+});
+
 test("a replayed request types the pasted value once and asks once", async () => {
   const { page, request, observe, typed, state } = world({ approve: async () => pasting([PASTED]) });
   page.input("Password", "password");

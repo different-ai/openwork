@@ -23,7 +23,7 @@ const DAY_MS = 86_400_000
 const ENDPOINT = "https://notes.example.test/mcp"
 const run = (now = new Date(), budget = 25) => habitNudgeCampaign.run({ now, budget })
 
-async function workspace(name: string, options: { feature?: boolean; ownerAgeDays?: number; verified?: boolean } = {}) {
+async function workspace(name: string, options: { ownerAgeDays?: number; verified?: boolean } = {}) {
   const ownerSession = await den.signUp(`${name} Owner`)
   const { orgId, owner } = await den.createOrg(ownerSession, name)
   const organizationId = normalizeDenTypeId("organization", orgId)
@@ -31,7 +31,6 @@ async function workspace(name: string, options: { feature?: boolean; ownerAgeDay
     emailVerified: options.verified ?? true,
     createdAt: new Date(Date.now() - (options.ownerAgeDays ?? 21) * DAY_MS),
   }).where(eq(AuthUserTable.id, normalizeDenTypeId("user", owner.userId)))
-  assert.equal((await den.setFeature(orgId, "usageAlertEmails", options.feature ?? true)).status, 200)
   const members = []
   for (const nameSuffix of ["One", "Two", "Three"]) members.push(await den.newMember(owner, orgId, `${name} ${nameSuffix}`))
 
@@ -115,13 +114,12 @@ test("repeat sign-ins, a different endpoint, and stale registrations do not coun
   assert.equal(await run(), 0)
 })
 
-test("the feature flag, topic opt-out, verified-email requirement and onboarding window are respected", async () => {
-  const off = await workspace("Flag Off", { feature: false })
+test("topic opt-out, verified-email requirement and onboarding window are respected", async () => {
   const silent = await workspace("Opted Out")
   const newOrg = await workspace("Still Onboarding", { ownerAgeDays: 2 })
   const unverified = await workspace("Not Verified", { verified: false })
   await recordLifecycleUnsubscribe(silent.owner.email, "onboarding")
-  for (const org of [off, silent, newOrg, unverified]) await org.qualify()
+  for (const org of [silent, newOrg, unverified]) await org.qualify()
   assert.equal(await run(), 0)
 })
 

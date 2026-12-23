@@ -51,7 +51,7 @@ const production = den.production
 assert.ok(production, "booted production-like")
 
 const SECRETS = { gateway: "sk-first-pass-gateway-SECRET-1", oidc: "first-pass-oidc-client-SECRET-1" }
-const FEATURE = "administratorRecovery"
+const FEATURE = "orgGraph"
 const BLOCKING = ["needs_mapping", "ref_unresolved", "drift", "collision.unique", "conflict.identity", "blocked", "needs_input"]
 const skillMarkdown = (name: string, body: string) => `---\nname: ${name}\ndescription: A skill of the first-pass import.\n---\n\n${body}\n`
 
@@ -278,7 +278,7 @@ const people = { ada: ada.email, cal: cal.email, dee: deeEmail, eve: eve.email, 
 
 test("the export holds what the import has to deal with", () => {
   assert.deepEqual(areaItems(exportedA, "members.people").map((entry) => entry.spec.email), [people.ada, people.cal, people.eve, people.dee, people.zoe])
-  assert.deepEqual(areaItems(exportedA, "settings.features").map((entry) => entry.name).length, 1, "one feature on")
+  assert.deepEqual(areaItems(exportedA, "settings.features").map((entry) => entry.id), [FEATURE], "export the enabled flag, not standard Cloud features")
   const workbot = areaItems(exportedA, "workbot.settings")[0]
   assert.equal(workbot?.spec.model, orgModelA)
   // The alias is three row ids of A; what it names travels beside it.

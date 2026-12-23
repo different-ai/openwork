@@ -267,9 +267,14 @@ test("an agent can use its own grant independently of its owner, but still respe
     assertEmpty(await release(run.token))
     assert.equal((await asDana("DELETE", `${secretPath}/rules/member/${sam.memberId}`)).status, 200)
 
+    assert.equal((await asDana("POST", `${secretPath}/blind-use`, { everyone: true })).status, 200)
+    assert.equal((await asDana("PUT", `${secretPath}/rules`, { subjectKind: "organization", subjectId: "everyone", rule: "allow" })).status, 200)
     assert.equal((await asDana("POST", `${secretPath}/blind-use/revoke`, { agentIds: [agentId] })).status, 200)
-    assert.deepEqual((await listed(run.token)).body, { logins: [] })
     assertEmpty(await release(run.token))
+    assert.deepEqual((await listed(run.token)).body, { logins: [] })
+    assert.deepEqual((await listed(samToken)).body, { logins: [{ name, origin, username, version: 1, usable: true }] })
+    assert.equal((await asDana("DELETE", `${secretPath}/rules/organization/everyone`)).status, 200)
+    assert.equal((await asDana("POST", `${secretPath}/blind-use/revoke`, { everyone: true })).status, 200)
   } finally {
     await run.finish()
   }

@@ -11,6 +11,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { t } from "@/i18n";
 import { JumpToLatestOverlay } from "@/react-app/design-system/jump-to-latest-overlay";
 import { RemoteTranscriptView } from "@/react-app/design-system/readonly-transcript-view";
+import { readOrgFeatureSnapshot } from "@/react-app/infra/org-feature-query";
 import { useLocal } from "@/react-app/kernel/local-provider";
 import type { TextComposerConversationMentions } from "@/react-app/kernel/text-composer-slot";
 
@@ -70,7 +71,7 @@ function StandingThread({ runtime, agentId, sessionId, name, threadKey }: { runt
   const hadRunning = useRef(false);
   const features = useQuery({
     queryKey: agentFeatureSnapshotKey(runtime),
-    queryFn: () => runtime.client.getOrgFeatures(runtime.organizationId),
+    queryFn: () => readOrgFeatureSnapshot(runtime.client, runtime.organizationId),
     staleTime: 30_000,
     retry: false,
   });

@@ -54,11 +54,11 @@ function CellSquare({ cell, now, unnamed }: { cell: RunnerFleetCell; now: number
       />
       <TooltipContent className="!max-w-[300px] !px-3.5 !py-3" data-testid="runner-fleet-cell-popover">
         <p className="text-[13px] font-medium leading-5 text-white">{cellName(cell)}</p>
-        {note ? <p className="mt-0.5 text-[12px] leading-[18px] text-gray-300">{note}</p> : null}
+        {note ? <p className="mt-0.5 text-[12px] leading-[18px]">{note}</p> : null}
         <dl className="mt-2 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-[12px] leading-[18px]">
           {cellFacts(cell, now).map((fact) => (
             <div key={fact.name} className="contents">
-              <dt className="text-gray-400">{fact.name}</dt>
+              <dt>{fact.name}</dt>
               <dd className={`min-w-0 break-words text-white ${fact.name === "Cell" ? "font-mono" : ""}`}>{fact.value}</dd>
             </div>
           ))}

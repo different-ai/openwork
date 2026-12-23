@@ -163,10 +163,14 @@ resource "aws_ecs_task_definition" "api_v1" {
       image        = local.den_api_image
       essential    = true
       portMappings = [{ containerPort = 8788, protocol = "tcp" }]
-      environment  = concat(local.environment_list, [{ name = "PORT", value = "8788" }])
-      secrets      = local.api_secrets_list
-      entryPoint   = ["/bin/sh", "-ec"]
-      command      = ["${local.tls_setup}exec node /app/ee/apps/den-api/dist/main.js"]
+      stopTimeout  = 120
+      environment = concat(local.environment_list, [
+        { name = "PORT", value = "8788" },
+        { name = "DEN_SHUTDOWN_DRAIN_MS", value = "105000" },
+      ])
+      secrets    = local.api_secrets_list
+      entryPoint = ["/bin/sh", "-ec"]
+      command    = ["${local.tls_setup}exec node /app/ee/apps/den-api/dist/main.js"]
       logConfiguration = {
         logDriver = "awslogs"
         options   = merge(local.log_options.api, { "awslogs-stream-prefix" = "den-api" })

@@ -1,7 +1,7 @@
 # Hold to dictate (`dictationPushToTalk`)
 
 - **Feature key:** `dictationPushToTalk`
-- **Deployments:** cloud and self-hosted (`everywhere`), off by default
+- **Deployments:** Included on Cloud, opt-in on self-hosted deployments
 - **Author:** @yomgui
 
 ## What changes
@@ -25,7 +25,7 @@ Adds a binding-agnostic **hold-to-dictate** (foreground push-to-talk) lifecycle 
 
 ## How to try it
 
-1. Enable `dictationPushToTalk` for your organization or member in `/admin`.
+1. On self-hosted deployments, enable `dictationPushToTalk` for your organization or member in `/admin`.
 2. Open **Settings › Keyboard shortcuts** and click **Set key** on **Hold to dictate**:
    - Press and release **Right ⌥**, **Left ⌥**, **Right ⌘**, **Left ⌃**, or **Right ⌃** on macOS (**Right Ctrl** on Windows/Linux), or
    - Press an ordinary chord (for example, `⌥⌘D` / `Ctrl+Alt+D`). Keys reserved for editing/navigation (`Escape`, `Enter`, `Tab`, `Backspace`, `Delete`) are rejected even with `Alt`/`Shift`.
@@ -40,7 +40,7 @@ Adds a binding-agnostic **hold-to-dictate** (foreground push-to-talk) lifecycle 
 5. Hold `Right ⌥` for > 180 ms, speak a sentence, and release, then verify the finalized transcript lands in the composer draft without submitting.
 6. Re-bind **Hold to dictate** to **Right ⌘** and confirm holding `Right ⌘` starts dictation without showing sidebar `1–9` hints while `Left ⌘` still shows them; also test pressing `Right ⌥ + ⌘ + D` to verify fallback chord recording and `Escape` cancellation.
 
-## Kill-switch safety
+## Self-hosted kill switch
 
 Turning `dictationPushToTalk` off at any time is safe without a deploy:
 

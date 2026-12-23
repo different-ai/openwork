@@ -393,6 +393,9 @@ export function registerUpdaterIpc({
 }) {
   let autoUpdaterInstance = null;
   let autoUpdaterLoadPromise = null;
+  let lastDownloadTarget = null;
+  let retryIndex = 0;
+  let transferred = 0;
   let checkedUpdateVersion = null;
   let checkedUpdateTargetVersion = null;
   let checkedUpdateChannel = null;
@@ -587,6 +590,7 @@ export function registerUpdaterIpc({
             // Forward download progress to the renderer so the UI can show
             // incremental bytes instead of staying stuck at 0.
             autoUpdaterInstance.on("download-progress", (info) => {
+              if (Number.isSafeInteger(info.transferred) && info.transferred >= 0) transferred = info.transferred;
               sendToRenderer("openwork:updater:download-progress", {
                 bytesPerSecond: info.bytesPerSecond ?? 0,
                 percent: info.percent ?? 0,
@@ -1155,8 +1159,12 @@ export function registerUpdaterIpc({
       // download applies cleanly on quit.
       await cleanStaleUpdaterState(app, shipItDefaultsDomain, env, platform);
       stage = "download";
+      retryIndex = lastDownloadTarget === checkedUpdateVersion ? Math.min(100, retryIndex + 1) : 0;
+      lastDownloadTarget = checkedUpdateVersion;
+      transferred = 0;
       const stagingBlock = await downloadAndStageUpdate(updater, checkedUpdateVersion);
       if (stagingBlock) return { ok: false, ...stagingBlock };
+      lastDownloadTarget = null;
       stagedUpdate = { version: checkedUpdateVersion, channel: channelState.channel };
       stagedUpdateInfo = checkedUpdateInfo;
       updateDownloaded = true;
@@ -1169,9 +1177,18 @@ export function registerUpdaterIpc({
       return {
         ok: false,
         reason: String(error?.message ?? error),
-        telemetry: classifyUpdateError(error?.updateStage ?? stage, error?.updateStage ? error.cause : error, candidate),
+        telemetry: {
+          ...classifyUpdateError(error?.updateStage ?? stage, error?.updateStage ? error.cause : error, candidate),
+          statusCode: (error?.updateStage ? error.cause : error)?.statusCode,
+          ...(stage === "download" ? { transferred, retryIndex } : {}),
+        },
       };
     }
+  }));
+
+  ipcMain.handle("openwork:updater:discardStaged", async (_event, version) => queueUpdaterOperation(async () => {
+    if (!stagedUpdate || stagedUpdate.version !== version) return;
+    await disarmManagedUpdater();
   }));
 
   ipcMain.handle("openwork:updater:installAndRestart", async () => queueUpdaterOperation(async () => {

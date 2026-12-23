@@ -195,6 +195,7 @@ import {
   visibleReadiness,
 } from "../../capability-sources/external-mcp-readiness.js"
 import type { VisibleReadiness } from "../../capability-sources/external-mcp-readiness-identity.js"
+import { sandboxConnectionToolCatalog } from "../../sandbox-connection-catalog.js"
 
 const connectionParamsSchema = idParamSchema("connectionId", "externalMcpConnection")
 const logger = appLogger.child({ component: "mcp_connections" })
@@ -643,10 +644,19 @@ const connectionToolPolicyResponseSchema = z.object({
   policy: connectionToolPolicySchema,
 }).meta({ ref: "ExternalMcpConnectionToolPolicyResponse" })
 
+const connectionToolListQuerySchema = z.object({
+  fallback: z.literal("catalog").optional(),
+})
+
 const connectionToolListResponseSchema = z.object({
   tools: z.array(connectionToolSchema),
   policy: connectionToolPolicySchema,
+  source: z.enum(["live", "catalog"]).optional(),
 }).meta({ ref: "ExternalMcpConnectionToolListResponse" })
+
+const connectionToolListBadRequestSchema = invalidRequestSchema.extend({
+  details: invalidRequestSchema.shape.details.optional(),
+}).meta({ ref: "ExternalMcpConnectionToolListBadRequest" })
 
 const connectionMcpAppSchema = z.object({
   serverName: z.string(),
@@ -3108,9 +3118,10 @@ export function registerMcpConnectionRoutes<T extends { Variables: OrgRouteVaria
       "x-mcp": true,
       tags: ["Capability Sources"],
       summary: "List tools exposed by an External MCP Connection",
-      description: "Uses the Den-managed credential available to the calling member to read the live MCP tools/list catalog. Granted members can inspect connections available under Your Connections; workspace owners and admins can also inspect connections they manage. Credentials and tool calls are never returned.",
+      description: "Uses the Den-managed credential available to the calling member to read the live MCP tools/list catalog. Granted members can inspect connections available under Your Connections; workspace owners and admins can also inspect connections they manage. Credentials and tool calls are never returned. Use fallback=catalog to see the built-in tool list for a sandbox sample connection you have not connected yet.",
       responses: {
         200: jsonResponse("External MCP tool catalog.", connectionToolListResponseSchema),
+        400: jsonResponse("The request is invalid or the connection is a native provider.", connectionToolListBadRequestSchema),
         401: jsonResponse("The caller must be signed in.", unauthorizedSchema),
         403: jsonResponse("The caller has not been granted access to this connection.", forbiddenSchema),
         404: jsonResponse("Unknown connection.", connectionNotFoundSchema),
@@ -3121,14 +3132,16 @@ export function registerMcpConnectionRoutes<T extends { Variables: OrgRouteVaria
     orgMemberRoute(),
     resolveMemberTeamsMiddleware,
     paramValidator(connectionParamsSchema),
+    queryValidator(connectionToolListQuerySchema),
     async (c) => {
       const payload = c.get("organizationContext")
+      const { fallback } = c.req.valid("query")
       const { connectionId } = c.req.valid("param")
       const externalMcpConnectionId = normalizeDenTypeId("externalMcpConnection", connectionId)
       const connection = await getExternalMcpConnection({
         organizationId: payload.organization.id,
         connectionId: externalMcpConnectionId,
-      })
+      }, fallback === "catalog" ? db.$primary : undefined)
       if (!connection) {
         return c.json({ error: "connection_not_found", message: "Unknown connection." }, 404)
       }
@@ -3151,6 +3164,31 @@ export function registerMcpConnectionRoutes<T extends { Variables: OrgRouteVaria
 
       const credential = await resolveExternalMcpToolCredential(connection, payload.currentMember.id)
       if (!credential.ok) {
+        if (
+          fallback === "catalog"
+          && connection.credentialMode === "per_member"
+          && !connection.oauthIssuerReviewRequiredAt
+          && credential.connectionStatus.state === "needs_connection"
+        ) {
+          const catalog = await sandboxConnectionToolCatalog({
+            organizationId: payload.organization.id,
+            externalKey: connection.externalKey,
+            url: connection.url,
+          })
+          if (catalog) {
+            return c.json({
+              tools: catalog.map((tool) => ({
+                name: tool.name,
+                ...(tool.title ? { title: tool.title } : {}),
+                ...(tool.description ? { description: tool.description } : {}),
+                inputSchema: { type: "object" },
+                annotations: { readOnlyHint: tool.readOnly },
+              })),
+              policy: toToolPolicyResponse(connection.toolPolicy, { includeAttribution: canViewAnyConnection }),
+              source: "catalog",
+            })
+          }
+        }
         return c.json({
           error: "connection_not_ready",
           message: credential.message,
@@ -3183,6 +3221,7 @@ export function registerMcpConnectionRoutes<T extends { Variables: OrgRouteVaria
             } : {}),
           })),
           policy: toToolPolicyResponse(connection.toolPolicy, { includeAttribution: canViewAnyConnection }),
+          ...(fallback === "catalog" ? { source: "live" } : {}),
         })
       } catch (error) {
         const diagnostic = externalMcpDiagnosticForResponse(error, c.get("requestId"), "MCP_TOOL_DISCOVERY")

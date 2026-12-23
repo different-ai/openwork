@@ -7,7 +7,7 @@ const test = spec.world(gatewayProviderEditorSaveWorld, { timeout: 600_000, reso
 const WITHIN = 60_000;
 const CLIENT_ID = "example-oauth-client-id";
 const RENAMED = `${VERTEX_PILOT_NAME} rollout`;
-const PICKER_ROWS = 'input[type="checkbox"][data-testid^="gateway-model-"]';
+const PICKER_ROWS = '[role="checkbox"][data-testid^="gateway-model-"]';
 const ERROR_NOTICE = '[role="alert"][data-notice-tone="error"]';
 
 function records(value: unknown): Record<string, unknown>[] {
@@ -102,12 +102,12 @@ test("an owner can share all supported Vertex models with everyone using member 
   await step("when the owner selects member sign-in and shares all models with everyone", async () => {
     await user.click({ testId: "gateway-models-all" });
     await user.wheelAt({ x: 700, y: 420, deltaY: -1200 });
-    await user.click({ role: "radio", name: "Shared API key" });
+    await user.click({ role: "radio", label: "Shared API key" });
     await user.press("Tab");
     await user.press("Enter");
     await user.type({ testId: "gateway-oauth-client-id" }, CLIENT_ID);
     await user.type({ testId: "gateway-oauth-client-secret" }, "example-oauth-client-secret", { sensitive: true });
-    await user.click({ role: "switch", name: "Everyone in the organization" });
+    await user.click({ role: "switch", label: "Everyone in the organization" });
     const allModels = (await probe.dom('[data-testid="gateway-models-all"]:checked')).elements.length === 1;
     const everyone = (await probe.dom('[role="switch"][aria-label="Everyone in the organization"][aria-checked="true"]')).elements.length === 1;
     expect(allModels && everyone).toBe(true);

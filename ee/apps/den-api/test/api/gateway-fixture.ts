@@ -9,7 +9,7 @@ export const gatewayFixtureEnv = {
   GATEWAY_PUBLIC_BASE_URL: GATEWAY_FIXTURE_BASE_URL,
 }
 
-export function stubPublicModelCatalog(): () => void {
+export function stubPublicModelCatalog(extraOpenAiModels: Record<string, Record<string, unknown>> = {}): () => void {
   const realFetch = globalThis.fetch
   globalThis.fetch = async (input, init) => {
     const url = input instanceof Request ? input.url : String(input)
@@ -18,6 +18,7 @@ export function stubPublicModelCatalog(): () => void {
       openai: { id: "openai", name: "Fixture OpenAI", npm: "@ai-sdk/openai", env: ["OPENAI_API_KEY"], api: "https://api.openai.com/v1", models: {
         "gpt-6-luna": { id: "gpt-6-luna", name: "Fixture Luna", limit: { context: 100000, output: 1000 } },
         "gpt-fixture-other": { id: "gpt-fixture-other", name: "Fixture Other", limit: { context: 100000, output: 1000 } },
+        ...extraOpenAiModels,
       } },
     })
   }

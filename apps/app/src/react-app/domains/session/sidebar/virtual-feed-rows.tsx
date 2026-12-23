@@ -5,11 +5,11 @@ import { workbenchSessionKey } from "../chat/workbench-store";
 import { useDraggedSession } from "./session-reorder";
 import type { VisibleFeedRow } from "./session-feed";
 
-export function feedRowSizing(rows: readonly VisibleFeedRow[]) {
+export function feedRowSizing(rows: readonly VisibleFeedRow[], compact = false) {
   return {
     count: rows.length,
     getItemKey: (index: number) => rows[index]?.key ?? index,
-    estimateSize: (index: number) => rows[index]?.kind === "side-chat" ? 28 : 48,
+    estimateSize: (index: number) => compact ? 32 : rows[index]?.kind === "side-chat" ? 28 : 48,
     gap: 2,
   };
 }
@@ -29,8 +29,9 @@ export function feedListOffset(scrollerTop: number, listTop: number): number {
 
 type FeedVirtualizer = Virtualizer<HTMLDivElement, Element>;
 
-export function VirtualFeedRows({ rows, children }: {
+export function VirtualFeedRows({ rows, children, measureRows = false }: {
   rows: readonly VisibleFeedRow[];
+  measureRows?: boolean;
   children: (row: VisibleFeedRow) => React.ReactNode;
 }) {
   const root = React.useRef<HTMLUListElement>(null);
@@ -38,7 +39,7 @@ export function VirtualFeedRows({ rows, children }: {
   const [focusedId, setFocusedId] = React.useState<string | null>(null);
   const syncOffset = React.useRef<() => void>(() => undefined);
   const getScrollElement = React.useCallback(() => root.current?.closest<HTMLDivElement>('[data-sidebar="content"]') ?? null, []);
-  const sizing = React.useMemo(() => feedRowSizing(rows), [rows]);
+  const sizing = React.useMemo(() => feedRowSizing(rows, measureRows), [rows, measureRows]);
   const draggedKey = drag.session ? workbenchSessionKey({ workspaceId: drag.session.workspaceId, sessionId: drag.session.id }) : null;
   const draggedIndex = draggedKey ? rows.findIndex((row) => row.key === draggedKey) : -1;
   const focusedIndex = focusedId ? rows.findIndex((row) => row.key === focusedId) : -1;
@@ -116,7 +117,9 @@ export function VirtualFeedRows({ rows, children }: {
         const row = rows[item.index];
         if (!row) return null;
         return (
-          <li key={item.key} role="presentation" data-feed-row-key={row.key} className="absolute inset-x-0 top-0" style={{ transform: `translateY(${item.start}px)` }}>
+          <li key={item.key} role="presentation" data-feed-row-key={row.key} data-index={item.index}
+            ref={measureRows ? virtualizer.measureElement : undefined}
+            className="absolute inset-x-0 top-0" style={{ transform: `translateY(${item.start}px)` }}>
             <ul role="presentation">{children(row)}</ul>
           </li>
         );

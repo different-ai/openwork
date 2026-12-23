@@ -17,10 +17,9 @@ import { SiteNav } from "./site-nav";
 
 type Props = {
   stars: string;
-  emailDownloadLink: boolean;
 };
 
-export function ClaudeDesktopAlternativePage({ stars, emailDownloadLink }: Props) {
+export function ClaudeDesktopAlternativePage({ stars }: Props) {
   const download = <DownloadLink className="lp-pill-primary">Download OpenWork free</DownloadLink>;
 
   return (
@@ -38,9 +37,7 @@ export function ClaudeDesktopAlternativePage({ stars, emailDownloadLink }: Props
             </>
           }
         >
-          {emailDownloadLink ? (
-            <DownloadLinkEmailForm align="center" fallback={download} />
-          ) : download}
+          <DownloadLinkEmailForm align="center" fallback={download} />
         </CompareHero>
 
         <CompareSection id="compare-heading" heading="OpenWork vs Claude Desktop">

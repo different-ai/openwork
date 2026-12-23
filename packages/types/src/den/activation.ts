@@ -16,6 +16,7 @@ export const activationStepSchema = z.object({
   detail: z.string().max(200).optional(),
   lockedReason: z.string().max(200).optional(),
   optional: z.boolean().optional(),
+  applicable: z.boolean().optional(),
 })
 export type ActivationStep = z.infer<typeof activationStepSchema>
 

@@ -20,6 +20,7 @@ import {
   lineCount,
   pastedTextBadge,
   sessionReferenceBadge,
+  shortenAttachmentPath,
   type ChipIcon,
   type ComposerBadge,
 } from "@/react-app/domains/session/surface/composer/composer-chips"
@@ -183,6 +184,7 @@ export function AttachmentFileChip(props: {
   actions?: React.ReactNode
   className?: string
   contextActions?: Pick<React.ComponentProps<"span">, "onContextMenu" | "onKeyDown">
+  path?: string
 }) {
   const content = (
     <>
@@ -190,13 +192,13 @@ export function AttachmentFileChip(props: {
         <ChipIconSvg icon={attachmentChipIcon(props.filename, props.mime)} className="size-4" />
       </span>
       <span className="min-w-0">
-        <span className={ATTACHMENT_CHIP_NAME_CLASS}>{props.filename}</span>
+        <span className={ATTACHMENT_CHIP_NAME_CLASS}>{props.path ? shortenAttachmentPath(props.path) : props.filename}</span>
         <span className={ATTACHMENT_CHIP_META_CLASS}>{attachmentChipMeta(props)}</span>
       </span>
     </>
   )
   return (
-    <span className={cn(ATTACHMENT_CHIP_CLASS, props.actions ? "pr-1" : null, props.className)} title={props.filename} data-attachment-chip {...props.contextActions}>
+    <span className={cn(ATTACHMENT_CHIP_CLASS, props.actions ? "pr-1" : null, props.className)} title={props.path ?? props.filename} data-attachment-chip {...props.contextActions}>
       {props.onOpen ? (
         <button
           type="button"

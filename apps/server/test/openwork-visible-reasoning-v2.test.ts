@@ -16,6 +16,9 @@ const claude = {
 test("reads the choice from prompt metadata", () => {
   assert.equal(promptShowReasoning({ openwork: { showReasoning: true } }), true);
   assert.equal(promptShowReasoning({ openwork: { showReasoning: false } }), false);
+  assert.equal(promptShowReasoning({ openwork: { showReasoning: false, activitySummary: true } }), true);
+  assert.equal(promptShowReasoning({ openwork: { showReasoning: false, activitySummary: false } }), false);
+  assert.equal(promptShowReasoning({ openwork: { activitySummary: true } }), undefined);
   assert.equal(promptShowReasoning({ openwork: {} }), undefined);
   assert.equal(promptShowReasoning(undefined), undefined);
 });

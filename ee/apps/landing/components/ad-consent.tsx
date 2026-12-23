@@ -45,16 +45,23 @@ function startStoringAnalytics(fromMemory: boolean) {
   const previous = fromMemory
     ? parseStoredPosthogIdentity(readCookie(document.cookie, name) ?? window.localStorage.getItem(name))
     : null;
-  const posthog = window.posthog;
-  posthog?.set_config?.({ persistence: POSTHOG_STORED_PERSISTENCE });
-  if (!previous) return;
-  posthog?.reset?.({ bootstrap: { distinctID: previous.distinctId, isIdentifiedID: previous.identified } });
-  posthog?.unregister?.("$last_posthog_reset");
-  if (previous.deviceId) posthog?.register?.({ $device_id: previous.deviceId });
+  try {
+    const posthog = window.posthog;
+    posthog?.set_config?.({ persistence: POSTHOG_STORED_PERSISTENCE });
+    if (!previous) return;
+    posthog?.reset?.({ bootstrap: { distinctID: previous.distinctId, isIdentifiedID: previous.identified } });
+    posthog?.unregister?.("$last_posthog_reset");
+    if (previous.deviceId) posthog?.register?.({ $device_id: previous.deviceId });
+  } catch {
+    return;
+  }
 }
 
 function stopStoringAnalytics(removeStored: boolean) {
-  window.posthog?.set_config?.({ persistence: POSTHOG_MEMORY_PERSISTENCE });
+  try {
+    window.posthog?.set_config?.({ persistence: POSTHOG_MEMORY_PERSISTENCE });
+  } catch {
+  }
   if (!removeStored) return;
   for (const name of cookieNames(document.cookie).filter(isPosthogStorageKey)) {
     for (const expired of expiredCookies(name, window.location.hostname)) document.cookie = expired;
@@ -64,12 +71,7 @@ function stopStoringAnalytics(removeStored: boolean) {
   }
 }
 
-export function AdConsentProvider({ enabled, children }: { enabled: boolean; children: ReactNode }) {
-  if (!enabled) return <>{children}</>;
-  return <AdConsent>{children}</AdConsent>;
-}
-
-function AdConsent({ children }: { children: ReactNode }) {
+export function AdConsentProvider({ children }: { children: ReactNode }) {
   const [choice, setChoice] = useState<AdConsentChoice | null>(null);
   const [region, setRegion] = useState<Region>("pending");
   const [reopened, setReopened] = useState(false);

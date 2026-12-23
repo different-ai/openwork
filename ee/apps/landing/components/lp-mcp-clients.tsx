@@ -37,14 +37,14 @@ export const MCP_CLIENTS: McpClient[] = [
     name: "Claude Code",
     mark: <BrandLogo name="claude" className={`${markClass} text-[#D97757]`} />,
     command: CLAUDE_CODE_COMMAND,
-    next: "Then run /mcp, pick openwork, and sign up in the browser."
+    next: "Then run /mcp, pick openwork, and sign in or create an account."
   },
   {
     id: "codex",
     name: "Codex",
     mark: <TerminalMark className={markClass} />,
     command: CODEX_COMMAND,
-    next: "Then run codex mcp login openwork and sign up in the browser."
+    next: "Then run codex mcp login openwork and sign in or create an account."
   },
   {
     id: "cursor",
@@ -80,6 +80,6 @@ export const MCP_CLIENTS: McpClient[] = [
     name: "ChatGPT",
     mark: <BrandLogo name="openai" className={`${markClass} text-[#10A37F]`} />,
     link: { href: CHATGPT_SETTINGS_URL, label: "Open ChatGPT settings" },
-    next: "Paste the URL under MCP servers and sign in."
+    next: "If your plan allows custom MCP servers, add one with the URL above and sign in."
   }
 ];

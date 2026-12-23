@@ -2,6 +2,7 @@ import { libraryConnectorLink, myAgentLink } from "../agent-links.js"
 import { markFeaturesUsed } from "../feature-usage.js"
 import { assertFundedUserAllowed } from "../openai-safety/account-suspensions.js"
 import { env } from "../env.js"
+import { resolveExperiencePreference } from "../model-preferences/resolve.js"
 import { appLogger } from "../observability/logger.js"
 import { readMemberGmailArrivals, readMemberGoogleCalendar } from "../routes/org/google-workspace.js"
 import { organizationCloudModel } from "../workbot/model.js"
@@ -51,7 +52,7 @@ export function defaultAgentWakeDeps(): AgentBriefWakeDeps {
     teamPolicy: async (member) => teamAgentPolicy(await resolveMemberTeamAgent(member)),
     user: activeMemberUser,
     calendar: readMemberGoogleCalendar,
-    model: (actor) => organizationCloudModel(actor),
+    model: async (actor) => (await resolveExperiencePreference(actor, "workbot"))?.model ?? organizationCloudModel(actor),
     sessionId: agentSessionId,
     messageId: agentMessageId,
     told: toldAgentItems,

@@ -24,7 +24,6 @@ const northstar = await den.createOrg(await den.signUp("Noor Haddad", "noor-setu
 const asNoor = den.as(northstar.owner, northstar.orgId)
 
 const path = "/v1/org/computers"
-const feature = "adminComputerSetup"
 
 type Result = { memberId: string; result: string; reason?: string; computerId?: string; status?: string; email?: string }
 
@@ -46,13 +45,7 @@ async function complimentaryWeb(organizationId: string, enabled: boolean) {
   assert.equal(granted.status, 200, summary(granted))
 }
 
-test("the route does not exist until the feature is on", async () => {
-  setCloudComputersAvailableForTest(() => true)
-  const off = await asLee("POST", path, { memberIds: [sam.memberId] })
-  assert.deepEqual([off.status, field(off.body, "error"), field(off.body, "feature")], [404, "feature_disabled", feature], summary(off))
-  assert.equal((await cloudComputersOf(orgId)).length, 0)
-  assert.equal((await den.setFeature(orgId, feature, true)).status, 200)
-})
+setCloudComputersAvailableForTest(() => true)
 
 test("only someone with Set up cloud computers and a recent sign-in may use it", async () => {
   const member = await asSam("POST", path, { memberIds: [sam.memberId] })
@@ -127,7 +120,6 @@ test("someone who was invited and has not accepted yet gets no computer", async 
 })
 
 test("members of another organization are never touched", async () => {
-  assert.equal((await den.setFeature(northstar.orgId, feature, true)).status, 200)
   await complimentaryWeb(northstar.orgId, true)
 
   const crossed = await asLee("POST", path, { memberIds: [northstar.owner.memberId, lee.memberId] })

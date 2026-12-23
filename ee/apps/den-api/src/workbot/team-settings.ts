@@ -1,3 +1,4 @@
+import { permitsStandardProcessing } from "@openwork/types/den/managed-models-policy"
 import { and, asc, eq, inArray, sql } from "@openwork-ee/den-db/drizzle"
 import { OrganizationTable, TeamMemberTable, TeamTable, WorkbotTeamSettingTable } from "@openwork-ee/den-db/schema"
 import { createDenTypeId, isDenTypeId, normalizeDenTypeId, type DenTypeId } from "@openwork-ee/utils/typeid"
@@ -261,7 +262,7 @@ export type MemberWorkbotSettingsDeps = {
 
 const liveDeps: MemberWorkbotSettingsDeps = {
   metadata: async (organizationId) => {
-    const [organization] = await db.select({ metadata: OrganizationTable.metadata }).from(OrganizationTable).where(eq(OrganizationTable.id, organizationId)).limit(1)
+    const [organization] = await db.$primary.select({ metadata: OrganizationTable.metadata }).from(OrganizationTable).where(eq(OrganizationTable.id, organizationId)).limit(1)
     return organization?.metadata
   },
   memberId: async (organizationId, userId) => (await cache.org.membership({ organizationId, userId: normalizeDenTypeId("user", userId) }))?.id ?? null,
@@ -294,7 +295,8 @@ export async function resolveMemberWorkbotSettings(
 ): Promise<MemberWorkbotSettings> {
   const deps = { ...liveDeps, ...suppliedDeps }
   const organizationId = normalizeDenTypeId("organization", input.organizationId)
-  const organization = organizationWorkbotSettings(input.organization ? input.organization.metadata : await deps.metadata(organizationId))
+  const metadata = input.organization ? input.organization.metadata : await deps.metadata(organizationId)
+  const organization = organizationWorkbotSettings(metadata)
   const fromOrganization: MemberWorkbotSettings = {
     ...organization,
     modelFrom: { kind: "organization", teamConflict: false },
@@ -302,6 +304,9 @@ export async function resolveMemberWorkbotSettings(
     enabledFrom: { kind: "organization", teamConflict: false },
     agent: null,
     agentFrom: { kind: "organization", teamConflict: false },
+  }
+  if (!permitsStandardProcessing(metadata) || process.env.OPENWORK_RESTRICTED_ORGANIZATION_ID) {
+    return { ...fromOrganization, enabled: false, model: null }
   }
   try {
     const { teams } = await readMemberTeams(organizationId, input, deps)

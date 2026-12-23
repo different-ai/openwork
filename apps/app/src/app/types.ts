@@ -119,6 +119,7 @@ export type ComposerAttachment = {
   kind: "image" | "file";
   file: File;
   previewUrl?: string;
+  path?: string;
 };
 
 export type SlashCommandOption = {

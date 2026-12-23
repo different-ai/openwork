@@ -1,5 +1,6 @@
 import * as crypto from "node:crypto"
-import { and, eq, inArray, isNull, lt, sql } from "@openwork-ee/den-db/drizzle"
+import { z } from "zod"
+import { and, eq, inArray, isNotNull, isNull, lt, sql } from "@openwork-ee/den-db/drizzle"
 import { HeadlessResumeGrantTable, HeadlessResumeRevocationTable, MemberTable, RateLimitTable } from "@openwork-ee/den-db/schema"
 import { createDenTypeId, normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import { db } from "../db.js"
@@ -8,11 +9,13 @@ import { isWorkbotTurnLimitScope, personalAgentExecution } from "../mcp/workbot-
 import { appLogger } from "../observability/logger.js"
 import { checkRateLimit } from "../utils/rate-limit.js"
 import type { HeadlessModelAccess } from "@openwork-ee/headless-protocol"
+import { workbotOwner } from "@openwork-ee/headless-protocol/workbot-routing"
 import { organizationCloudModelSelection } from "../workbot/model.js"
 import { cloudAgentGatewayAccess } from "../workbot/gateway-model.js"
 import { isWorkbotManagedLuna } from "@openwork/types/den/workbot-settings"
 import { workbotManagedLunaAccess } from "../workbot/managed-luna.js"
 import { indexCapabilityForTurn, type HeadlessIndexKind } from "./session-index.js"
+import { createHeadlessRunnerClient, defaultHeadlessRunnerDeps } from "./client.js"
 
 export const HEADLESS_RESUME_GRANT_TTL_MS = 12 * 60 * 60 * 1000
 export const HEADLESS_RESUME_GRANT_PREFIX = "hrg_"
@@ -26,6 +29,36 @@ const PRUNE_BATCH = 500
 const logger = appLogger.child({ component: "headless_resume_grants" })
 
 type GrantRow = typeof HeadlessResumeGrantTable.$inferSelect
+const grantBindingSchema = z.strictObject({
+  memberId: z.string().min(1),
+  selection: z.strictObject({ model: z.string().min(1), authorizedModel: z.string().min(1) }).optional(),
+})
+type GrantBinding = z.infer<typeof grantBindingSchema>
+type GrantModelInput = { model?: string; authorizedModel?: string; memberId?: string }
+
+const BINDING_PREFIX = "openwork:resume-binding:"
+
+function readGrantBinding(scopes: GrantRow["scopes"]): GrantBinding | undefined {
+  const entry = scopes?.find((scope) => scope.startsWith(BINDING_PREFIX))
+  if (!entry) return undefined
+  return grantBindingSchema.parse(JSON.parse(entry.slice(BINDING_PREFIX.length)))
+}
+
+async function savedGrantModel(row: GrantRow, memberId: string): Promise<{ model?: string } | null> {
+  const deps = defaultHeadlessRunnerDeps()
+  if (!deps) return null
+  const owner = /^hs_wbs?_/.test(row.sessionId) ? workbotOwner(row.organizationId, memberId) : undefined
+  const runner = createHeadlessRunnerClient(owner ? { ...deps, config: { ...deps.config, owner } } : deps)
+  const result = await runner.readSession(row.sessionId, { messageId: row.messageId, limit: 1, outputs: "none", expectedOwner: owner })
+  if (!result.ok) {
+    if (result.status === 404) return null
+    throw new Error("headless_resume_turn_unverified")
+  }
+  const turn = result.value.turns.find((turn) => turn.messageId === row.messageId)
+  if (!turn) return null
+  if (turn.model) return { model: turn.model }
+  return turn.modelAccessRequired ? null : {}
+}
 
 export function hashHeadlessResumeGrant(grant: string) {
   return crypto.createHash("sha256").update(grant).digest("hex")
@@ -56,20 +89,31 @@ export async function mintHeadlessResumeGrant(input: {
   scopes?: readonly string[]
   ttlMs?: number
   now?: Date
-}): Promise<{ grant: string; grantId: string; expiresAt: Date }> {
+} & GrantModelInput): Promise<{ grant: string; grantId: string; expiresAt: Date }> {
   const now = input.now ?? new Date()
+  const actor = {
+    organizationId: normalizeDenTypeId("organization", input.organizationId),
+    userId: normalizeDenTypeId("user", input.userId),
+  }
+  const memberId = await activeHeadlessResumeGrantMember(actor)
+  if (!memberId || (input.memberId && normalizeDenTypeId("member", input.memberId) !== memberId)) {
+    throw new Error("headless_resume_member_inactive")
+  }
+  const binding: GrantBinding = {
+    memberId,
+    ...(input.model ? { selection: { model: input.model, authorizedModel: input.authorizedModel ?? input.model } } : {}),
+  }
   await pruneExpiredHeadlessResumeGrants(now)
   const grant = `${HEADLESS_RESUME_GRANT_PREFIX}${crypto.randomBytes(32).toString("base64url")}`
   const grantId = createDenTypeId("headlessResumeGrant")
   const expiresAt = new Date(now.getTime() + Math.min(input.ttlMs ?? HEADLESS_RESUME_GRANT_TTL_MS, HEADLESS_RESUME_GRANT_TTL_MS))
   await db.insert(HeadlessResumeGrantTable).values({
     id: grantId,
-    organizationId: normalizeDenTypeId("organization", input.organizationId),
-    userId: normalizeDenTypeId("user", input.userId),
+    ...actor,
     sessionId: input.sessionId,
     messageId: input.messageId,
     readOnly: input.readOnly === true,
-    scopes: grantScopes(input),
+    scopes: [...grantScopes(input), `${BINDING_PREFIX}${JSON.stringify(binding)}`],
     tokenHash: hashHeadlessResumeGrant(grant),
     expiresAt,
     createdAt: now,
@@ -78,9 +122,8 @@ export async function mintHeadlessResumeGrant(input: {
   return { grant, grantId, expiresAt }
 }
 
-function grantScopes(input: { readOnly?: boolean; scopes?: readonly string[] }): string[] | null {
-  const scopes = input.readOnly === true ? [...(input.scopes ?? [])] : (input.scopes ?? []).filter(isWorkbotTurnLimitScope)
-  return scopes.length ? scopes : null
+function grantScopes(input: { readOnly?: boolean; scopes?: readonly string[] }): string[] {
+  return (input.scopes ?? []).filter((scope) => !scope.startsWith(BINDING_PREFIX) && (input.readOnly === true || isWorkbotTurnLimitScope(scope)))
 }
 
 function boundId(value: string | undefined): value is string {
@@ -96,7 +139,7 @@ export async function resumeGrantForTurn(input: {
   scopes?: readonly string[]
   ttlMs?: number
   authorizedAt: Date
-}): Promise<Awaited<ReturnType<typeof mintHeadlessResumeGrant>> | undefined> {
+} & GrantModelInput): Promise<Awaited<ReturnType<typeof mintHeadlessResumeGrant>> | undefined> {
   const { sessionId, messageId } = input
   if (!boundId(sessionId) || !boundId(messageId)) return undefined
   try {
@@ -120,11 +163,12 @@ export async function mintHeadlessTurnCredentials(input: {
   memberId?: string
 }): Promise<{ token: string; tokenId: string; expiresAt: Date; resumeGrant?: string; modelAccess?: HeadlessModelAccess; indexCapability?: string }> {
   const authorizedAt = new Date()
-  const modelAccess = input.indexKind === "workbot" && input.model && isWorkbotManagedLuna(input.model)
-    ? await workbotManagedLunaAccess(input, input.model)
-    : await cloudAgentGatewayAccess(input, input.model ?? await organizationCloudModelSelection(input) ?? "")
+  const model = input.model ?? await organizationCloudModelSelection(input) ?? ""
+  const modelAccess = input.indexKind === "workbot" && input.model && isWorkbotManagedLuna(model)
+    ? await workbotManagedLunaAccess(input, model)
+    : await cloudAgentGatewayAccess(input, model)
   const minted = await mintHeadlessRunMcpToken(input)
-  const resumeGrant = await resumeGrantForTurn({ ...input, authorizedAt })
+  const resumeGrant = await resumeGrantForTurn({ ...input, authorizedAt, model, authorizedModel: modelAccess.model ?? model })
   const indexCapability = await indexCapabilityForTurn(input)
   if (input.indexKind === "workbot") {
     await (await import("../mcp-events/context.js")).bindEventTurn({ ...input, tokenId: minted.tokenId, resumeGrantId: resumeGrant?.grantId, expiresAt: resumeGrant?.expiresAt ?? minted.expiresAt })
@@ -159,7 +203,7 @@ export async function activeHeadlessResumeGrantMember(row: Pick<GrantRow, "userI
   const [member] = await db.$primary
     .select({ id: MemberTable.id })
     .from(MemberTable)
-    .where(and(eq(MemberTable.organizationId, row.organizationId), eq(MemberTable.userId, row.userId), isNull(MemberTable.removedAt)))
+    .where(and(eq(MemberTable.organizationId, row.organizationId), eq(MemberTable.userId, row.userId), isNull(MemberTable.removedAt), isNotNull(MemberTable.joinedAt)))
     .limit(1)
   return member?.id ?? null
 }
@@ -212,7 +256,8 @@ export async function exchangeHeadlessResumeGrant(
   if (row.revokedAt || (await headlessResumeGrantAuthorizedBeforeRevocation(row))) return { ok: false, status: 403, error: "grant_revoked" }
   if (row.expiresAt.getTime() <= now.getTime()) return { ok: false, status: 403, error: "grant_expired" }
   if (!headlessResumeGrantCovers(row, input)) return { ok: false, status: 403, error: "grant_mismatch" }
-  if (!input.memberId) return { ok: false, status: 403, error: "membership_inactive" }
+  const binding = readGrantBinding(row.scopes)
+  if (!input.memberId || (binding && binding.memberId !== input.memberId)) return { ok: false, status: 403, error: "membership_inactive" }
   if (!(await agentChatTurnStillRunning(row, input.memberId))) return { ok: false, status: 403, error: "grant_revoked" }
   const retryAfterSeconds = await checkRateLimit(
     headlessResumeGrantRateLimitKey(row.id),
@@ -221,7 +266,25 @@ export async function exchangeHeadlessResumeGrant(
     now.getTime(),
   )
   if (retryAfterSeconds !== null) return { ok: false, status: 429, error: "rate_limited", retryAfterMs: retryAfterSeconds * 1000 }
-  if (!input.modelAccessRequired) {
+  const saved = binding?.selection ?? await savedGrantModel(row, input.memberId)
+  if (!saved) return { ok: false, status: 403, error: "model_unavailable" }
+  const { model } = saved
+  if ((input.model !== undefined && input.model !== model) || (input.modelAccessRequired && !model)) {
+    return { ok: false, status: 403, error: "model_unavailable" }
+  }
+
+  const actor = { userId: row.userId, organizationId: row.organizationId }
+  let modelAccess: HeadlessModelAccess | undefined
+  if (model) {
+    try {
+      modelAccess = await (isWorkbotManagedLuna(model) ? workbotManagedLunaAccess : cloudAgentGatewayAccess)(actor, model)
+      if (binding?.selection && (modelAccess.model ?? model) !== binding.selection.authorizedModel) {
+        return { ok: false, status: 403, error: "model_unavailable" }
+      }
+    } catch {
+      return { ok: false, status: 403, error: "model_unavailable" }
+    }
+  } else {
     const { assertFundedUserAllowed } = await import("../openai-safety/account-suspensions.js")
     try { await assertFundedUserAllowed(row.userId) }
     catch (error) {
@@ -229,20 +292,16 @@ export async function exchangeHeadlessResumeGrant(
       throw error
     }
   }
-  let modelAccess: HeadlessModelAccess | undefined
-  if (input.modelAccessRequired) {
-    if (!input.model) return { ok: false, status: 403, error: "model_unavailable" }
-    try {
-      modelAccess = await (isWorkbotManagedLuna(input.model) ? workbotManagedLunaAccess : cloudAgentGatewayAccess)(row, input.model)
-    } catch {
-      return { ok: false, status: 403, error: "model_unavailable" }
-    }
-  }
-  const minted = await mintHeadlessRunMcpToken({ userId: row.userId, organizationId: row.organizationId, readOnly: row.readOnly, ...(row.scopes?.length ? { scopes: row.scopes } : {}) })
+  const scopes = grantScopes({ scopes: row.scopes ?? [], readOnly: row.readOnly })
+  const minted = await mintHeadlessRunMcpToken({ ...actor, readOnly: row.readOnly, ...(scopes.length ? { scopes } : {}) })
   await input.afterMint?.()
   if (await headlessResumeGrantRevokedNow(row)) {
     await revokeHeadlessRunMcpToken(minted.tokenId)
     return { ok: false, status: 403, error: "grant_revoked" }
+  }
+  if (await activeHeadlessResumeGrantMember(row) !== input.memberId) {
+    await revokeHeadlessRunMcpToken(minted.tokenId)
+    return { ok: false, status: 403, error: "membership_inactive" }
   }
   if (!row.readOnly) {
     await (await import("../mcp-events/context.js")).rebindEventTurn({

@@ -15,8 +15,8 @@ export function createRunnerDen(credential: RunnerCredential, fetch = externalFe
     signal.throwIfAborted();
     const response = await fetch(`${credential.baseUrl}${path}`, {
       method, redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]),
-      headers: { Accept: "application/json", Authorization: `Bearer ${credential.token}`, "Content-Type": "application/json" },
-      ...(body ? { body: JSON.stringify(body) } : {}),
+      headers: { Accept: "application/json", Authorization: `Bearer ${credential.token}`, "Content-Type": body instanceof ArrayBuffer ? "application/octet-stream" : "application/json" },
+      ...(body ? { body: body instanceof ArrayBuffer ? body : JSON.stringify(body) } : {}),
     });
     const payload: unknown = await response.json().catch(() => undefined);
     if (response.ok) return payload;

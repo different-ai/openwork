@@ -1,5 +1,4 @@
-import { legacyExecutionPermissions } from "./managed-policy-rules.js";
-import { DESKTOP_POLICY_ENFORCEMENT_ENABLED, LOCAL_MODEL_PROVIDER_IDS, desktopCapabilityConfig } from "@openwork/types/den/desktop-policies-runtime";
+import { LOCAL_MODEL_PROVIDER_IDS } from "@openwork/types/den/desktop-policies-runtime";
 import { materializeLegacyFastProviders } from "@openwork/types/cloud-model-fast";
 import { isManagedPolicyPlugin } from "./managed-policy-plugin.js";
 import { isLegacyBrowserPlugin } from "./workspace-init.js";
@@ -46,25 +45,20 @@ export async function buildOpenworkRuntimeConfigObject(
 export function buildOpenworkRuntimeConfigObjectFromSnapshot(
   runtimeConfig: RuntimeOpencodeConfig,
 ): Record<string, unknown> {
-  if (!DESKTOP_POLICY_ENFORCEMENT_ENABLED) {
-    const { managedPolicy, ...localConfig } = runtimeConfig;
-    runtimeConfig = managedPolicy ? { ...localConfig, managedPolicy: desktopCapabilityConfig(managedPolicy) } : localConfig;
-  }
   const disabledProviders = runtimeDisabledProviderList(runtimeConfig);
-  const permissions = legacyExecutionPermissions(runtimeConfig.managedPolicy?.execution);
-  const { managedPolicy: _managedPolicy, managedPrompt, ...engineConfig } = runtimeConfig;
+  const { managedPolicy, managedPrompt, ...engineConfig } = runtimeConfig;
   const provider = materializeLegacyFastProviders(runtimeProviderMap(runtimeConfig));
-  const allowsProvider = organizationProviderGate(runtimeConfig.managedPolicy);
-  const allowlist = allowsProvider && organizationAllowlistsProviders(runtimeConfig.managedPolicy);
+  const allowsProvider = organizationProviderGate(managedPolicy);
+  const allowlist = allowsProvider && organizationAllowlistsProviders(managedPolicy);
   const blockedLocal = allowsProvider && !allowlist ? LOCAL_MODEL_PROVIDER_IDS.filter((id) => !allowsProvider(id)) : [];
   return {
     ...engineConfig,
     ...(allowlist ? { enabled_providers: [
       ...Object.keys(provider).filter((id) => ORGANIZATION_PROVIDER_ID.test(id)),
-      ...(allowsProvider("opencode") ? ["opencode"] : []),
+      "opencode",
       ...LOCAL_MODEL_PROVIDER_IDS.filter((id) => allowsProvider(id)),
     ] } : {}),
-    permission: { ...engineConfig.permission, ...permissions },
+    permission: { ...engineConfig.permission },
     default_agent: runtimeConfig.default_agent ?? "openwork",
     agent: {
       openwork: {
@@ -73,7 +67,6 @@ export function buildOpenworkRuntimeConfigObjectFromSnapshot(
         temperature: 0.2,
         prompt: appendOrganizationPrompts(OPENWORK_AGENT_PROMPT, managedPrompt),
         permission: {
-          ...permissions,
           skill: {
             "customize-opencode": "deny",
             "get-started": "deny",

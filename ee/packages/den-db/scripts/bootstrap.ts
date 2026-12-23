@@ -3,14 +3,15 @@ import { readFileSync } from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { readMigrationFiles } from "drizzle-orm/migrator"
-import { parseMySqlConnectionConfig } from "../src/mysql-config.ts"
-import { ensureSchemaRepairs } from "../src/schema-repairs.ts"
+import { mysqlConnectionConfigFromEnv } from "../src/mysql-config.ts"
+import { ensureSchemaRepairs, preflightSupplementaryTextRepair } from "../src/schema-repairs.ts"
+import { supplementaryTextRepairOptionsFromEnv } from "./supplementary-text-options.ts"
+import { ensureFreshDatabaseUsesUtf8mb4 } from "./fresh-database-charset.ts"
 import { withMigrationLock } from "../src/resumable-migrate.ts"
-import { createExecutor, createMysqlExecutor, type Executor } from "./db-executor.ts"
+import { createMysqlExecutor, type Executor } from "./db-executor.ts"
 import { migrateWith0097Compatibility } from "./migration-0097-compat.ts"
 import { reconcilePermissionsFromEnv } from "./permission-reconciliation.ts"
 import { rejectMatrix } from "./migration-0097-schema.ts"
-import { AdministratorRecoveryRefusedError, administratorRecoveryRequestedFromEnv, recoverAdministratorsFromEnv } from "./administrator-recovery.ts"
 
 export { migrateWith0097Compatibility }
 
@@ -20,37 +21,6 @@ const scriptPath = fileURLToPath(import.meta.url)
 const distDir = path.resolve(path.dirname(scriptPath), "..")
 const migrationsFolder = path.join(distDir, "drizzle")
 const currentSchemaPath = path.join(distDir, "current-schema.sql")
-
-function mysqlConnectionConfigFromEnv(): ReturnType<typeof parseMySqlConnectionConfig> {
-  const databaseUrl = process.env.DATABASE_URL?.trim()
-  if (databaseUrl) {
-    return parseMySqlConnectionConfig(databaseUrl)
-  }
-
-  const host = process.env.DATABASE_HOST?.trim()
-  const user = process.env.DATABASE_USERNAME?.trim()
-  const password = process.env.DATABASE_PASSWORD ?? ""
-  const database = process.env.DATABASE_NAME?.trim()
-  const portValue = process.env.DATABASE_PORT?.trim()
-  const port = portValue ? Number(portValue) : 3306
-
-  if (!host || !user || !database) {
-    throw new Error("Provide DATABASE_URL, or DATABASE_HOST/DATABASE_USERNAME/DATABASE_PASSWORD/DATABASE_NAME.")
-  }
-
-  if (!Number.isInteger(port) || port <= 0) {
-    throw new Error("DATABASE_PORT must be a positive integer")
-  }
-
-  return {
-    host,
-    port,
-    user,
-    password,
-    database,
-    ssl: { rejectUnauthorized: true },
-  }
-}
 
 function splitSqlStatements(sql: string) {
   return sql
@@ -124,6 +94,7 @@ export async function initializeDenDb(executor: Executor) {
     if (tables.includes(MIGRATIONS_TABLE) && (await executor.query(`SELECT 1 FROM \`${MIGRATIONS_TABLE}\` LIMIT 1`)).length) {
       rejectMatrix("migration receipts exist but application tables are missing")
     }
+    await ensureFreshDatabaseUsesUtf8mb4(executor)
     console.log("[den-db] empty database detected; applying current schema snapshot")
     await applyCurrentSchema(executor)
     await baselineCommittedMigrations(executor)
@@ -132,32 +103,23 @@ export async function initializeDenDb(executor: Executor) {
   }
 }
 
+/** Trusted historical migration files 0007, 0010, and 0011 contain multiple statements without breakpoints. */
+export const bootstrapMigrationSqlOptions = { multipleStatements: true }
+
 export async function bootstrapDenDb() {
-  if (await administratorRecoveryRequestedFromEnv()) {
-    const check = await createExecutor()
-    try {
-      if (!(await listTables(check)).includes(MIGRATIONS_TABLE)) {
-        throw new Error("Admin recovery requires a bootstrapped database; upgrade once with recovery disabled first")
-      }
-      const latest = latestMigrationMillis(await check.query(`SELECT MAX(created_at) AS latest FROM \`${MIGRATIONS_TABLE}\``))
-      if (readMigrationFiles({ migrationsFolder }).some((migration) => migration.folderMillis > latest)) {
-        throw new Error("Admin recovery refuses pending database migrations; upgrade once with recovery disabled first")
-      }
-    } finally { await check.close() }
-    await recoverAdministratorsFromEnv()
-    return
-  }
-  const executor = await createMysqlExecutor(mysqlConnectionConfigFromEnv())
+  const executor = await createMysqlExecutor({ ...mysqlConnectionConfigFromEnv(process.env), ...bootstrapMigrationSqlOptions })
   const log = console.log
   try {
     await withMigrationLock(executor, { advisoryLock: true, log }, async () => {
+      const supplementaryTextOptions = supplementaryTextRepairOptionsFromEnv()
       await initializeDenDb(executor)
+      await preflightSupplementaryTextRepair(executor, supplementaryTextOptions, "preflight-and-import-legacy")
       log("[den-db] running committed migrations")
       await migrateWith0097Compatibility(executor, migrationsFolder, {
         writersStoppedFor0097: process.env.DEN_DB_0097_WRITERS_STOPPED === "1",
       })
       log("[den-db] ensuring schema repairs")
-      await ensureSchemaRepairs(executor)
+      await ensureSchemaRepairs(executor, supplementaryTextOptions)
     })
   } finally {
     await executor.close()
@@ -173,7 +135,7 @@ export async function bootstrapDenDb() {
 
 if (process.argv[1] && path.resolve(process.argv[1]) === scriptPath) {
   bootstrapDenDb().catch((error) => {
-    if (!(error instanceof AdministratorRecoveryRefusedError)) console.error(error instanceof Error ? error.message : error)
+    console.error(error instanceof Error ? error.message : error)
     process.exit(1)
   })
 }

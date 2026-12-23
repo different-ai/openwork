@@ -1,0 +1,1 @@
+ALTER TABLE `gateway_model_groups` ADD `profile` json;

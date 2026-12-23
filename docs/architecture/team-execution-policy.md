@@ -1,5 +1,10 @@
 # Team execution policy
 
+**Historical design.** Den stores and resolves the settings below. Desktop
+enforces model access only from this policy. Commands and websites are governed
+by [Agent permissions](../../packages/docs/cloud/share-with-your-team/agent-permissions.mdx).
+See [current desktop behavior](../desktop-app-policies.md).
+
 Den's existing Team → Access editor owns team restrictions. The desktop shows
 those same restrictions in Account → App permissions. Engine versions are an
 implementation detail; administrators edit one document.
@@ -23,10 +28,6 @@ remain unchanged.
 | Create more workspaces | Existing workspace visibility | Local workspace creation routes |
 | Alpha updates / welcome page | Existing desktop controls | UI behavior, not engine permissions |
 | Token accounting | Existing inference usage records and engine message usage | No new budget or spending policy |
-
-`managed-policy-rules.ts` lists a target for every existing desktop control and
-every execution setting. The exhaustive TypeScript objects fail compilation when
-a new key has no mapping. Both engine adapters read this representation.
 
 `writeManagedDesktopPolicy` accepts a validated response from the signed-in Den
 session. Ordinary runtime writes preserve that managed value, and all writes are

@@ -58,8 +58,8 @@ export function AgentTrackerRow(props: AgentTrackerRowProps) {
   const attention = status.kind === "attention"
   const settled = status.kind === "done" || status.kind === "stopped"
   const review = attention ? props.onReview ?? props.onOpen : undefined
-  const nameClass = cn("min-w-0 max-w-1/2 shrink-0 truncate font-medium", settled ? "text-gray-11" : "text-gray-12")
-  const taskClass = cn("min-w-0 truncate", settled ? "text-gray-8" : "text-gray-9")
+  const nameClass = cn("min-w-0 max-w-1/2 shrink-0 truncate font-medium", props.name === "General" && "sr-only", settled ? "text-gray-11" : "text-gray-12")
+  const taskClass = cn("min-w-0 truncate", settled ? "text-gray-9" : "text-muted-foreground")
   const identity = (
     <>
       <span className={nameClass} data-subagent-tracker-agent="" title={props.name}>{props.name}</span>
@@ -72,7 +72,7 @@ export function AgentTrackerRow(props: AgentTrackerRowProps) {
       {...props.rowAttributes}
       data-subagent-tracker-row={props.id}
       data-subagent-tracker-kind={status.kind}
-      className="group/row mx-2 flex h-9 min-w-0 items-center gap-3 rounded-lg px-2 text-[13px] transition-colors hover:bg-gray-2 focus-within:bg-gray-2"
+      className="group/row @container/agent mx-2 flex min-h-9 min-w-0 flex-wrap items-center gap-x-3 gap-y-1 rounded-lg px-2 py-1 text-sm transition-colors hover:bg-gray-2 focus-within:bg-gray-2"
     >
       {props.onOpen ? (
         <button
@@ -81,12 +81,12 @@ export function AgentTrackerRow(props: AgentTrackerRowProps) {
           aria-hidden="true"
           data-subagent-tracker-name-open=""
           onClick={props.onOpen}
-          className="flex min-w-0 flex-1 cursor-pointer items-baseline gap-2 text-start"
+          className="flex min-w-0 flex-1 @max-md/agent:w-full @max-md/agent:flex-none cursor-pointer items-baseline gap-2 text-start"
         >
           {identity}
         </button>
       ) : (
-        <span className="flex min-w-0 flex-1 items-baseline gap-2">
+        <span className="flex min-w-0 flex-1 @max-md/agent:w-full @max-md/agent:flex-none items-baseline gap-2">
           {identity}
         </span>
       )}
@@ -106,13 +106,13 @@ export function AgentTrackerRow(props: AgentTrackerRowProps) {
         {status.elapsed ? <span data-subagent-tracker-elapsed="">{status.elapsed}</span> : null}
         {status.lastChecked ? <span className="sr-only">{status.lastChecked}</span> : null}
       </span>
-      <span className="flex w-[92px] shrink-0 items-center justify-end gap-0.5 max-sm:w-auto">
+      <span className="ms-auto flex shrink-0 items-center justify-end gap-0.5 @md/agent:w-[92px]">
         {review ? (
           <Button type="button" variant="outline" size="xs" className="bg-background text-gray-12" data-subagent-tracker-review="" data-testid="subagent-tracker-review" onClick={review}>
             {t("session.subagent_tracker_review")}
           </Button>
         ) : null}
-        <span className={cn("flex items-center gap-0.5", review ? "hidden" : "opacity-0 transition-opacity group-hover/row:opacity-100 group-focus-within/row:opacity-100 [@media(hover:none)]:opacity-100")}>
+        <span className={cn("flex items-center gap-0.5", review && "hidden")}>
           {props.onStop ? (
             <Button
               type="button"

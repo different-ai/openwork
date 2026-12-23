@@ -29,9 +29,8 @@ const lastWarning = () => {
 const POLICIES = "/v1/gateway/usage-limit-policies"
 const emailsTo = (person: Member) => listDevEmails("gatewayLimitWarning").filter(email => email.to === person.email)
 
-async function workspace(name: string, now: Date, enabled = true) {
+async function workspace(name: string, now: Date) {
   const { owner, orgId } = await den.createOrg(await den.signUp(`${name} owner`), `${name} Labs`)
-  if (enabled) assert.equal((await den.setFeature(orgId, "usageAlertEmails", true)).status, 200)
   const call = den.as(owner, orgId)
   return {
     owner, orgId, call,
@@ -101,6 +100,14 @@ test("warns a new member at 80% despite a recent lifecycle email, once per perio
     kind: "onboarding_first_task", subjectKey: member.userId, recipient: member.email, status: "sent", createdAt: now, sentAt: now,
   })
   await spend(org.orgId, member, 40_000_000, now)
+  const deployment = env.features.deployment
+  env.features.deployment = "self_hosted"
+  try {
+    assert.equal(await campaign.run({ now, budget: 1 }), 0)
+    assert.equal(emailsTo(member).length, 0)
+  } finally {
+    env.features.deployment = deployment
+  }
   assert.equal(await campaign.run({ now, budget: 0 }), 0)
   assert.equal(await campaign.run({ now, budget: 1 }), 1)
   const email = lastWarning()
@@ -144,7 +151,7 @@ test("warns a new member at 80% despite a recent lifecycle email, once per perio
   assert.equal(lastWarning().subject, "You’ve used 88% of your AI Gateway limit")
 })
 
-test("skips below threshold, exhausted, opted-out, unverified, feature-off, and stale usage", async () => {
+test("skips below threshold, exhausted, opted-out, unverified, and stale usage", async () => {
   const now = new Date("2027-01-20T12:00:00Z")
   const org = await workspace("Quiet", now)
   await org.limit("Everyone", { organization: true })
@@ -161,10 +168,6 @@ test("skips below threshold, exhausted, opted-out, unverified, feature-off, and 
     if (item.optedOut) await recordLifecycleUnsubscribe(member.email, "usage_alerts")
     await spend(org.orgId, member, item.cost, item.at ?? now)
   }
-  const off = await workspace("Disabled", now, false)
-  const blocked = await off.member("would get warning")
-  await off.limit("Assigned limit", { memberId: blocked.memberId })
-  await spend(off.orgId, blocked, 40_000_000, now)
   assert.equal(await campaign.run({ now, budget: 25 }), 0)
 })
 

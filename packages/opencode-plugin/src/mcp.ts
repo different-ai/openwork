@@ -150,7 +150,7 @@ async function readResourceText(fetcher: Fetch, url: string, token: string, uri:
     method: "initialize",
     params: {
       capabilities: {},
-      clientInfo: { name: "opencode-openwork", version: "0.1.0" },
+      clientInfo: { name: "opencode-openwork", version: "0.2.0" },
       protocolVersion: "2025-06-18",
     },
   })

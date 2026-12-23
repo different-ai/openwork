@@ -18,7 +18,8 @@ export type ComputerRunnerEnv = { Variables: { computerRunner: {
 export const authorizeComputerRunner = (requiresSandbox: boolean) => createMiddleware<ComputerRunnerEnv>(async (c, next) => {
   const identity = await authenticateRunner(c)
   if (!identity) return c.json({ error: "unauthorized" }, 401)
-  attributeRunner(c, identity)
+  const audited = await attributeRunner(c, identity)
+  if (!audited.ok) return audited.response
   const organizationId = normalizeDenTypeId("organization", identity.organizationId)
   const memberId = normalizeDenTypeId("member", identity.ownerMemberId)
   const [owner] = await db.$primary.select({ userId: MemberTable.userId }).from(MemberTable).where(and(

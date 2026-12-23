@@ -2,6 +2,7 @@
 // /api/v1/claude-code, and every model answers as Anthropic Messages under a name a person can set.
 import assert from "node:assert/strict"
 import { test } from "node:test"
+import { assertRewrittenHeaders, invalidGzipBodies, noTransformResponse, opaqueResponse, representationHeaders, withEncodingUpstream } from "./fixtures/encoding-http.js"
 import { Hono } from "hono"
 import { createDenTypeId } from "@openwork-ee/utils/typeid"
 import { claudeCodeBaseUrl, claudeCodeModelName, claudeDesktopListsModel, parseClaudeCodeModelName } from "@openwork/types/den/gateway-cursor"
@@ -9,6 +10,7 @@ import type { GatewayCredential, GatewayProvider } from "../src/gateway.js"
 import type { InferenceAuthVariables } from "../src/middleware/inference-auth.js"
 import type { OrganizationVariables } from "../src/middleware/org-context.js"
 import type { GatewayMemberAccessRow } from "../src/provider-access.js"
+import type { GatewayRequestLogRow } from "../src/request-log.js"
 
 process.env.DATABASE_URL ??= "mysql://fixture:fixture@127.0.0.1:1/fixture"
 process.env.DEN_DB_ENCRYPTION_KEY ??= "fixture-encryption-key-0000000000000000"
@@ -56,8 +58,10 @@ const CHAT_STREAM = [
   { id: "c1", object: "chat.completion.chunk", choices: [], usage: { prompt_tokens: 12, completion_tokens: 5, total_tokens: 17 } },
 ].map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`).join("") + "data: [DONE]\n\n"
 
-function app(rows: GatewayMemberAccessRow[]) {
+function app(rows: GatewayMemberAccessRow[], respond?: () => Response | Promise<Response>) {
   const sent: Request[] = []
+  const insertedLogs: GatewayRequestLogRow[] = []
+  const completedLog = Promise.withResolvers<GatewayRequestLogRow>()
   const api = new Hono<{ Variables: InferenceAuthVariables & OrganizationVariables }>()
   api.use("*", async (c, next) => {
     c.set("inference", { kind: "gateway", organizationId, orgMembershipId, keySource: "api_key", gatewayKeyId: createDenTypeId("gatewayApiKey") })
@@ -69,6 +73,7 @@ function app(rows: GatewayMemberAccessRow[]) {
     fetch: async (input, init) => {
       const request = new Request(input, init)
       sent.push(request)
+      if (respond) return respond()
       const body: unknown = await request.clone().json()
       const stream = typeof body === "object" && body !== null && Reflect.get(body, "stream") === true
       if (request.url.includes("anthropic.com")) {
@@ -77,8 +82,11 @@ function app(rows: GatewayMemberAccessRow[]) {
       if (stream) return new Response(CHAT_STREAM, { headers: { "content-type": "text/event-stream" } })
       return Response.json({ id: "c1", object: "chat.completion", choices: [{ index: 0, message: { role: "assistant", content: "From DeepSeek", tool_calls: [{ id: "call_9", type: "function", function: { name: "Bash", arguments: "{\"command\":\"ls\"}" } }] }, finish_reason: "tool_calls" }], usage: { prompt_tokens: 10, completion_tokens: 4, total_tokens: 14 } })
     },
-    insertRequestLog: async () => {},
-    updateRequestLog: async () => true,
+    insertRequestLog: async (row) => { insertedLogs.push(row) },
+    updateRequestLog: async (row) => {
+      if (row.completed_at) completedLog.resolve(row)
+      return true
+    },
     reporter: { request: () => {}, handledError: () => {} },
     checkUsage: async () => null,
     loadGatewayProvider: async ({ inferenceProviderId }) => providers[inferenceProviderId] ?? null,
@@ -89,10 +97,10 @@ function app(rows: GatewayMemberAccessRow[]) {
     autoRouterReasoning: createMemoryReasoningStore(),
     now: () => now,
   })
-  const messages = (body: Record<string, unknown>, headers: Record<string, string> = {}) => api.request("/api/v1/claude-code/v1/messages", {
-    method: "POST", headers: { "content-type": "application/json", "anthropic-version": "2023-06-01", ...headers }, body: JSON.stringify(body),
+  const messages = (body: Record<string, unknown>, headers: Record<string, string> = {}, signal?: AbortSignal) => api.request("/api/v1/claude-code/v1/messages", {
+    method: "POST", headers: { "content-type": "application/json", "anthropic-version": "2023-06-01", ...headers }, body: JSON.stringify(body), signal,
   })
-  return { api, sent, messages }
+  return { api, sent, messages, insertedLogs, completedLog: completedLog.promise }
 }
 
 const name = (row: GatewayMemberAccessRow) => {
@@ -184,6 +192,105 @@ test("a streamed answer from another provider comes back as Messages events", as
   assert.match(text, /"type":"tool_use","id":"call_1","name":"Read"/)
   assert.match(text, /"stop_reason":"tool_use"/)
   assert.match(text, /"output_tokens":5/)
+})
+
+test("translated Messages drop representation metadata from plaintext JSON and SSE", async () => {
+  const model = accessRow(deepseekId, { modelId: "deepseek-v4", name: "DeepSeek V4" })
+  for (const stream of [false, true]) {
+    const { messages } = app([model], () => stream
+      ? new Response(CHAT_STREAM, { headers: { ...representationHeaders, "content-type": "text/event-stream" } })
+      : Response.json({ choices: [{ message: { content: "fixture reply" }, finish_reason: "stop" }] }, { headers: representationHeaders }))
+    const response = await messages({ model: name(model), stream, max_tokens: 512, messages: [{ role: "user", content: "hi" }] })
+    assert.equal(response.status, 200)
+    assertRewrittenHeaders(response)
+    assert.match(await response.text(), stream ? /event: message_stop/ : /fixture reply/)
+  }
+})
+
+test("opaque responses are cancelled for translation but preserved for native Messages", async () => {
+  const translated = accessRow(deepseekId, { modelId: "deepseek-v4", name: "DeepSeek V4" })
+  const native = accessRow(anthropicId, { modelId: "claude-opus-5-5", name: "Claude Opus 5.5" })
+  const opaque = opaqueResponse("application/json")
+  const payload = { max_tokens: 512, messages: [{ role: "user", content: "hi" }] }
+  const failure = await app([translated], () => opaque.response).messages({ ...payload, model: name(translated) })
+  assert.equal(failure.status, 502)
+  assertRewrittenHeaders(failure)
+  assert.equal((await failure.json()).type, "error")
+  assert.equal(opaque.cancelled(), true)
+
+  const response = await app([native], () => new Response(opaque.bytes, { headers: { "content-type": "application/json", "content-encoding": "GZip", etag: '"opaque"' } }))
+    .messages({ ...payload, model: name(native) })
+  assert.equal(response.status, 200)
+  assert.equal(response.headers.get("content-encoding"), "GZip")
+  assert.equal(response.headers.get("etag"), '"opaque"')
+  assert.deepEqual(new Uint8Array(await response.arrayBuffer()), opaque.bytes)
+})
+
+test("Gateway records mandatory translation rejections as upstream 502 errors", { timeout: 5000 }, async () => {
+  const model = accessRow(deepseekId, { modelId: "fixture-chat", name: "Fixture Chat" })
+  for (const stream of [false, true]) {
+    const contentType = stream ? "text/event-stream" : "application/json"
+    const cases = {
+      upstream_no_transform: noTransformResponse("fixture", contentType),
+      upstream_unsupported_content_encoding: opaqueResponse(contentType),
+    }
+    for (const [errorCode, upstream] of Object.entries(cases)) {
+      const controller = new AbortController()
+      const gateway = app([model], () => upstream.response)
+      const response = await gateway.messages({ model: name(model), stream, max_tokens: 512, messages: [{ role: "user", content: "hi" }] }, {}, controller.signal)
+      assert.equal(response.status, 502, errorCode)
+      assert.equal((await response.json()).type, "error")
+      assert.equal(controller.signal.aborted, false)
+      assert.equal(upstream.cancelled(), true)
+      const log = await gateway.completedLog
+      assert.equal(gateway.insertedLogs.length, 1)
+      assert.equal(log.id, gateway.insertedLogs[0]?.id)
+      assert.equal(log.status, 502, errorCode)
+      assert.equal(log.outcome, "upstream_error")
+      assert.equal(log.error_code, errorCode)
+    }
+  }
+})
+
+test("no-transform rejects Messages conversions but preserves native Messages bytes and headers", async () => {
+  const translated = accessRow(deepseekId, { modelId: "fixture-chat", name: "Fixture Chat" })
+  const native = accessRow(anthropicId, { modelId: "fixture-messages", name: "Fixture Messages" })
+  const payload = { max_tokens: 512, messages: [{ role: "user", content: "hi" }] }
+  const cases: [string, number, boolean][] = [["application/json", 200, false], ["text/event-stream", 200, true], ["application/json", 422, false]]
+  for (const [contentType, status, stream] of cases) {
+    const { response, cancelled } = noTransformResponse("fixture", contentType, status)
+    const upstream = status === 200 ? response : new Response('{ "error": { "message": "fixture" } }', { status, headers: response.headers })
+    const failure = await app([translated], () => upstream).messages({ ...payload, model: name(translated), stream })
+    assert.equal(failure.status, 502)
+    assert.equal(failure.headers.get("x-openwork-request-id"), "owr_fixture")
+    assertRewrittenHeaders(failure)
+    assert.equal((await failure.json()).type, "error")
+    if (status === 200) assert.equal(cancelled(), true)
+  }
+  const nativeBodies: [number, string][] = [
+    [200, '{ "type": "message", "content": [] }'],
+    [422, '{ "type": "error", "error": { "type": "invalid_request_error", "message": "fixture" } }'],
+  ]
+  for (const [status, body] of nativeBodies) {
+    const headers = { ...representationHeaders, "content-type": "application/json", "content-length": String(body.length), "cache-control": "no-transform" }
+    const response = await app([native], () => new Response(body, { status, headers })).messages({ ...payload, model: name(native) })
+    assert.equal(response.status, status)
+    for (const [key, value] of Object.entries(headers)) assert.equal(response.headers.get(key), value, key)
+    assert.equal(await response.text(), body)
+  }
+})
+
+test("Messages translation returns 502 when compressed upstream JSON fails to decode", async () => {
+  const model = accessRow(deepseekId, { modelId: "fixture-chat", name: "Fixture Chat" })
+  for (const [label, wire] of invalidGzipBodies('{"choices":[]}')) {
+    await withEncodingUpstream((_req, res) => res.writeHead(200, { "content-type": "application/json", "content-encoding": "gzip" }).end(wire), async (origin, fetch) => {
+      const response = await app([model], () => fetch(origin)).messages({ model: name(model), max_tokens: 512, messages: [{ role: "user", content: "hi" }] })
+      assert.equal(response.status, 502, label)
+      assert.equal(response.headers.get("x-openwork-request-id"), "owr_fixture")
+      assertRewrittenHeaders(response)
+      assert.equal((await response.json()).type, "error")
+    })
+  }
 })
 
 test("a Claude Code conversation with tool results becomes the same chat conversation", () => {

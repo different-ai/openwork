@@ -2,6 +2,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js"
 import { and, eq, isNull, or, sql, type SQL } from "@openwork-ee/den-db/drizzle"
 import { MemberTable, OrganizationTable } from "@openwork-ee/den-db/schema"
 import { z } from "zod"
+import { BILLING_PLAN_TIERS } from "@openwork/types/den/billing-plans"
 import { db } from "../db.js"
 import { getDesktopReleaseMetadata } from "../desktop-releases.js"
 import { env } from "../env.js"
@@ -11,7 +12,7 @@ import { updateFeatureRollout, updateMemberFeatureOverrides, updateOrganizationF
 import { isDenTypeId, normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import { SANDBOX_MAX_CREDIT_USD, SANDBOX_MAX_DAYS, SANDBOX_MAX_MEMBERS, SANDBOX_MAX_MODELS, sandboxCreateInputSchema } from "@openwork/types/den/sandbox-organizations"
 import { closeSandbox, createSandbox, extendSandbox, listSandboxes, sandboxDefaults, setSandboxCredit } from "../sandbox-organizations.js"
-import { FEATURE_KEYS, featureAvailableOn, featureDefinition, featureDocsUrl, featureKeySchema, featureRollout, resolveFeature } from "@openwork/features"
+import { rolloutCatalogKeys, featureConfigurableOn, featureDefinition, featureDocsUrl, featureKeySchema, featureRollout, resolveFeature } from "@openwork/features"
 import { runPlatformAdminPlatformAction, runPlatformAdminServiceAction, type PlatformAdminAuditActor } from "../audit/mcp-service-audit.js"
 import { readWorkbotAdoptionReport, workbotAdoptionInputSchema } from "../workbot/adoption-report.js"
 import {
@@ -32,7 +33,9 @@ import { readLifecycleEmailReport } from "../admin-metrics/lifecycle-email-repor
 import { readTaskUserWindows } from "../admin-metrics/metrics.js"
 import { normalizeRows } from "../admin-metrics/sql.js"
 
-export const DEN_ADMIN_MCP_VERSION = "0.13.0"
+import { setAdminWebAccess, webAccessInput } from "../admin-web-access.js"
+
+export const DEN_ADMIN_MCP_VERSION = "0.14.0"
 
 const QUERY_TIMEOUT_MS = 15_000
 const DATABASE_TIME_LIMIT_MS = QUERY_TIMEOUT_MS - 1_000
@@ -388,7 +391,7 @@ export function registerAdminMcpTools(server: McpServer, admin: AdminToolCaller 
         "Admin write tool: set an organization's plan (free, team or enterprise) and how many users it allows, counting pending invitations, the same control as /admin › Billing. Invitations, SSO sign-up and SCIM all enforce it unless a paid Stripe plan bills every user. Team and Enterprise may carry a display-only end date (endsAt, YYYY-MM-DD; null clears it). Never changes Stripe. Returns the resolved plan.",
       inputSchema: z.object({
         organizationId: z.string().min(1).describe("Organization id, e.g. org_..."),
-        tier: z.enum(["free", "team", "enterprise"]).describe("Plan tier to set"),
+        tier: z.enum(BILLING_PLAN_TIERS).describe("Plan tier to set"),
         seatLimit: z.number().int().min(1).max(100000).describe("Users allowed, counting pending invitations (at least 5; smaller values are raised to 5)"),
         endsAt: z.string().nullable().optional().describe("Optional end date for team or enterprise, YYYY-MM-DD; display only. null clears it. Not allowed on free."),
       }),
@@ -430,6 +433,31 @@ export function registerAdminMcpTools(server: McpServer, admin: AdminToolCaller 
   )
 
   server.registerTool(
+    "den_set_org_web_access",
+    {
+      description: "Admin write tool: grant or revoke complimentary OpenWork Web access for one organization. Requires an audit reason. No automatic expiry. Cannot grant during an ongoing Web subscription. Does not change Stripe, the plan, or individual member settings. Returns resolved organization access.",
+      inputSchema: webAccessInput.extend({ organizationId: z.string().min(1).describe("Exact organization id, e.g. org_...") }),
+    },
+    async ({ organizationId, enabled, reason }) =>
+      writeScopeMissing("den_set_org_web_access") ?? run(async () => {
+        const actor = requireAdmin()
+        if (!isOrganizationId(organizationId)) throw new Error("Invalid organization id")
+        const [organization] = await db
+          .select({ id: OrganizationTable.id, name: OrganizationTable.name, slug: OrganizationTable.slug })
+          .from(OrganizationTable)
+          .where(eq(OrganizationTable.id, organizationId))
+          .limit(1)
+        if (!organization) throw new Error(`No organization found for ${organizationId}`)
+        return runPlatformAdminServiceAction("organization.web.complimentary.set", actor, organization, async (capture) => {
+          const access = await setAdminWebAccess(organization.id, { enabled, reason }, normalizeDenTypeId("user", actor.userId), capture)
+          if (access === "subscription_exists") throw new Error("Cannot grant complimentary access during an ongoing OpenWork Web subscription.")
+          if (access === "not_found") throw new Error("Organization not found")
+          return { ok: true, organization: { ...organization, openworkWebAccess: access } }
+        })
+      }),
+  )
+
+  server.registerTool(
     "den_set_org_capability",
     {
       description:
@@ -454,8 +482,8 @@ export function registerAdminMcpTools(server: McpServer, admin: AdminToolCaller 
         if (!organization) {
           throw new Error(`No organization found for ${organizationId}`)
         }
-        if (!featureAvailableOn(capability, env.features.deployment)) {
-          throw new Error(`${capability} is not part of this deployment.`)
+        if (!featureConfigurableOn(capability, env.features.deployment)) {
+          throw new Error(`${capability} rollout is not part of this deployment.`)
         }
         const overrides = await runPlatformAdminServiceAction("organization.capability.set", requireAdmin(), organization, () => updateOrganizationFeatureOverrides({
           organizationId,
@@ -480,7 +508,7 @@ export function registerAdminMcpTools(server: McpServer, admin: AdminToolCaller 
     "den_set_member_capability",
     {
       description:
-        "Admin write tool: turn one feature on or off for one active organization member, without changing the organization or other members. enabled=null clears the member override to inherit the organization state, including for unavailable features. Deployment restrictions, kill switches and operator locks still win. bedrockGuardrails and toolPermissions are organization policies: use den_set_org_capability for non-null settings. Returns the effective state, member override and inherited organization state.",
+        "Admin write tool: turn one feature on or off for one active organization member, without changing the organization or other members. enabled=null clears the member override to inherit the organization state, including for unavailable features. Deployment restrictions, kill switches and operator locks still win. bedrockGuardrails is standard on Cloud. On self-hosted deployments only, use den_set_org_capability for its organization-wide rollout. Returns the effective state, member override and inherited organization state.",
       inputSchema: z.object({
         organizationId: z.string().refine((value) => isDenTypeId("organization", value), "Invalid organization id").describe("Organization id, e.g. org_..."),
         memberId: z.string().refine((value) => isDenTypeId("member", value), "Invalid member id").describe("Active organization membership id, e.g. om_... (not a user id)"),
@@ -491,10 +519,10 @@ export function registerAdminMcpTools(server: McpServer, admin: AdminToolCaller 
     async ({ organizationId, memberId, capability, enabled }) =>
       writeScopeMissing("den_set_member_capability") ?? run(async () => {
         const actor = requireAdmin()
-        if (enabled !== null && !featureAvailableOn(capability, env.features.deployment)) {
-          throw new Error(`${capability} is not part of this deployment.`)
+        if (enabled !== null && !featureConfigurableOn(capability, env.features.deployment)) {
+          throw new Error(`${capability} rollout is not part of this deployment.`)
         }
-        const organizationOnly = capability === "bedrockGuardrails" || capability === "toolPermissions"
+        const organizationOnly = capability === "bedrockGuardrails"
         if (enabled !== null && organizationOnly) {
           throw new Error(`${capability} is an organization policy. Use den_set_org_capability.`)
         }
@@ -537,7 +565,7 @@ export function registerAdminMcpTools(server: McpServer, admin: AdminToolCaller 
     "den_list_features",
     {
       description:
-        "Admin read tool: every feature in the registry with its author, internal docs link, the deployments it exists on and this deployment's state (on or off for everyone, kill switch, operator lock).",
+        "Admin read tool: every remaining rollout in the registry with its author, internal docs link, the deployments it exists on and this deployment's state (on or off for everyone, kill switch, operator lock).",
       inputSchema: z.object({}),
     },
     async () =>
@@ -545,7 +573,7 @@ export function registerAdminMcpTools(server: McpServer, admin: AdminToolCaller 
         const rollouts = await readFeatureRollouts(db)
         return {
           deployment: env.features.deployment,
-          features: FEATURE_KEYS.map((key) => {
+          features: rolloutCatalogKeys(env.features.deployment).map((key) => {
             const definition = featureDefinition(key)
             return {
               key,
@@ -555,7 +583,7 @@ export function registerAdminMcpTools(server: McpServer, admin: AdminToolCaller 
               author: definition.author,
               docsUrl: featureDocsUrl(key),
               deployments: definition.deployments,
-              available: featureAvailableOn(key, env.features.deployment),
+              available: featureConfigurableOn(key, env.features.deployment),
               ...featureRollout(key, rollouts),
               lock: env.features.locks[key] ?? null,
             }
@@ -578,7 +606,7 @@ export function registerAdminMcpTools(server: McpServer, admin: AdminToolCaller 
     async ({ feature, enabled, killed }) =>
       writeScopeMissing("den_set_feature_rollout") ?? run(async () => {
         if (enabled === undefined && killed === undefined) throw new Error("Set enabled, killed, or both.")
-        if (!featureAvailableOn(feature, env.features.deployment)) throw new Error(`${feature} is not part of this deployment.`)
+        if (!featureConfigurableOn(feature, env.features.deployment)) throw new Error(`${feature} rollout is not part of this deployment.`)
         const rollouts = await runPlatformAdminPlatformAction("feature.rollout.set", requireAdmin(), { type: "feature", id: feature }, () =>
           updateFeatureRollout({ key: feature, enabled, killed, defaultEnabled: featureDefinition(feature).default, updatedByUserId: requireAdmin().userId }))
         return { ok: true, feature, ...featureRollout(feature, rollouts) }
@@ -925,13 +953,15 @@ export function registerAdminMcpTools(server: McpServer, admin: AdminToolCaller 
         joinRole: z.enum(["member", "admin", "super-admin"]).optional().describe("What people who join become; default super-admin"),
         withConnectors: z.boolean().optional().describe("Add the fictional workplace connectors (default true)"),
         modelIds: z.array(z.string()).min(1).max(SANDBOX_MAX_MODELS).optional().describe("AI Gateway models this sandbox gets, as ids from the sandbox provider's catalog; omitted uses the deployment's list (defaults.gatewayModels). Needs a sandbox model key on the deployment: den_sandbox_list returns defaults.modelChoice true."),
+        demoFeatures: z.boolean().optional().describe("Enable available demo features (default true)"),
+        starterData: z.boolean().optional().describe("Add sample teams, a spend limit and a sample agent when available (default true)"),
       }),
     },
-    async ({ name, days, memberLimit, creditUsd, allowedEmailDomains, joinRole, withConnectors, modelIds }) =>
+    async ({ name, days, memberLimit, creditUsd, allowedEmailDomains, joinRole, withConnectors, modelIds, demoFeatures, starterData }) =>
       writeScopeMissing("den_sandbox_create") ?? run(async () => {
         await sandboxesOn()
         const input = sandboxCreateInputSchema.safeParse({
-          name, days, memberLimit, allowedEmailDomains: allowedEmailDomains ?? [], joinRole,
+          name, days, memberLimit, allowedEmailDomains: allowedEmailDomains ?? [], joinRole, demoFeatures, starterData,
           connectorBaseUrl: withConnectors === false ? null : (await sandboxDefaults()).workplaceUrl,
           ...(creditUsd === undefined ? {} : { creditUsd }),
           ...(modelIds === undefined ? {} : { modelIds }),
