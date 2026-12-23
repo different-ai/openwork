@@ -1,4 +1,4 @@
-import { useRef, type KeyboardEvent } from "react";
+import { useRef } from "react";
 import { ChevronLeftIcon, ChevronRightIcon, DownloadIcon, XIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog";
@@ -18,7 +18,7 @@ export function MediaViewer({ items, index, onIndexChange }: {
   const popupRef = useRef<HTMLDivElement>(null);
   const item = index === null ? undefined : items[index];
 
-  function handleKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+  function handleKeyDown(event: KeyboardEvent) {
     if (
       index === null || event.defaultPrevented ||
       event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
@@ -33,14 +33,23 @@ export function MediaViewer({ items, index, onIndexChange }: {
     onIndexChange(nextIndex);
   }
 
+  const open = item !== undefined;
+  const listenBeforeFocusArrives = (popup: HTMLDivElement | null) => {
+    popupRef.current = popup;
+    document.addEventListener("keydown", handleKeyDown, true);
+    return () => {
+      popupRef.current = null;
+      document.removeEventListener("keydown", handleKeyDown, true);
+    };
+  };
+
   return (
-    <Dialog open={item !== undefined} onOpenChange={(open) => { if (!open) onIndexChange(null); }}>
+    <Dialog open={open} onOpenChange={(next) => { if (!next) onIndexChange(null); }}>
       <DialogContent
-        ref={popupRef}
+        ref={listenBeforeFocusArrives}
         tabIndex={-1}
         initialFocus={popupRef}
         showCloseButton={false}
-        onKeyDown={handleKeyDown}
         data-openwork-media-viewer=""
         className="flex max-h-[95dvh] w-auto max-w-[95vw] flex-col gap-3 overflow-y-auto p-4 max-lg:mx-auto lg:w-max lg:max-w-[95vw]"
       >
