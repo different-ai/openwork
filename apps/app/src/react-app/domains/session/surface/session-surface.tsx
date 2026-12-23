@@ -208,6 +208,7 @@ import type {
   ChatToolReconnectResult,
 } from "@/components/tools/error-attribution";
 import { MarkdownTableExpand } from "@/components/markdown/markdown";
+import { ChatMedia } from "./chat-media/chat-media";
 import {
   isChatMcpReconnectScopeCurrent,
   isCurrentChatConnectionDecision,
@@ -3394,22 +3395,24 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
                         active={!archived && archiveStateKnown && !archiveHeld && Boolean(props.onOpenLibraryDetail)}
                       >
                         <SandboxActivityContext.Provider value={sandboxActivity}>
-                        <ActivityLayoutContext.Provider value={compactActivity ? compactActivityLayout : null}>
-                        <MessageList
-                          messageIdReplacements={pendingReconciliation.messageIdReplacements}
-                          viewport={messageViewport}
-                          messages={visibleMessages}
-                          runningJobs={archived ? NO_RUNNING_JOBS : runningJobs}
-                          hideBackgroundAgentsBanner={showLocalSubagentTracker}
-                          sessionErrorHandled={hideGatewayError || hideDirectGatewayError || showDirectErrorAboveTranscript}
-                          status={status}
-                          activityStatus={effectiveActivityStatus}
-                          retryStatus={liveStatus.type === "retry" ? liveStatus : null}
-                          syncHealth={runSyncHealth}
-                          trailing={threadQuestionCard}
-                          trailingWaitsForPerson={Boolean(threadQuestion?.tool)}
-                        />
-                        </ActivityLayoutContext.Provider>
+                          <ActivityLayoutContext.Provider value={compactActivity ? compactActivityLayout : null}>
+                            <ChatMedia>
+                              <MessageList
+                                messageIdReplacements={pendingReconciliation.messageIdReplacements}
+                                viewport={messageViewport}
+                                messages={visibleMessages}
+                                runningJobs={archived ? NO_RUNNING_JOBS : runningJobs}
+                                hideBackgroundAgentsBanner={showLocalSubagentTracker}
+                                sessionErrorHandled={hideGatewayError || hideDirectGatewayError || showDirectErrorAboveTranscript}
+                                status={status}
+                                activityStatus={effectiveActivityStatus}
+                                retryStatus={liveStatus.type === "retry" ? liveStatus : null}
+                                syncHealth={runSyncHealth}
+                                trailing={threadQuestionCard}
+                                trailingWaitsForPerson={Boolean(threadQuestion?.tool)}
+                              />
+                            </ChatMedia>
+                          </ActivityLayoutContext.Provider>
                         </SandboxActivityContext.Provider>
                       </SkillSharingProvider>
                     </MessageListProvider>
