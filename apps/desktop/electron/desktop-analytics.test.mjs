@@ -134,8 +134,7 @@ test("eligible builds need consent but no rollout lookup, and excluded builds pu
 test("reports an early hard exit once, without reusing the recovery launch ID or version", { timeout: 10_000 }, async (t) => {
   const f = fixture(t);
   const child = spawn(process.execPath, ["--input-type=module", "-e", `
-    import { createResourceMonitor } from "./resource-monitor.mjs";
-import { createDesktopAnalytics } from ${JSON.stringify(new URL("./desktop-analytics.mjs", import.meta.url).href)};
+    import { createDesktopAnalytics } from ${JSON.stringify(new URL("./desktop-analytics.mjs", import.meta.url).href)};
     const analytics = createDesktopAnalytics({ directory: process.argv[1], version: "1.0.0", allowed: true });
     analytics.configure(JSON.parse(process.argv[2]), "project");
     analytics.enqueue("before_kill", {});
