@@ -356,7 +356,7 @@ export function QuestionPanel(props: QuestionPanelProps) {
     };
     return (
       <section
-        className="my-2 flex w-full min-w-0 flex-col gap-3 rounded-2xl border border-foreground/15 bg-background px-4 py-3.5 text-foreground shadow-xs"
+        className="my-2 flex w-full min-w-0 flex-col gap-2 rounded-2xl border border-foreground/15 bg-background px-4 py-2.5 text-foreground shadow-xs"
         data-question-variant="thread"
         aria-label={currentQuestion.header || t("common.question")}
       >
@@ -412,7 +412,7 @@ export function QuestionPanel(props: QuestionPanelProps) {
                   <span className="min-w-0 wrap-anywhere">
                     <span className={described ? "font-medium" : undefined} data-option-label="">{recommendation ? recommendation[1] : option.label}</span>
                     {recommendation && <>{" "}<span className="ms-1 text-xs font-medium text-green-11">({recommendation[2]})</span></>}
-                    {description ? <>{" "}<span className="mt-0.5 block text-xs leading-relaxed text-muted-foreground" data-option-description="">{description}</span></> : null}
+                    {description ? <>{" "}<span className="block text-xs leading-4 text-muted-foreground" data-option-description="">{description}</span></> : null}
                   </span>
                 </button>
               );
@@ -433,7 +433,7 @@ export function QuestionPanel(props: QuestionPanelProps) {
             ) : null}
           </div>
         )}
-        <div className="flex flex-wrap items-center gap-2 border-t border-foreground/10 pt-3" data-question-actions="">
+        <div className="flex flex-wrap items-center gap-2 border-t border-foreground/10 pt-2" data-question-actions="">
           {customAnswerVisible ? (
             <Input
               ref={(input) => {
