@@ -104,7 +104,8 @@ export function OAuthAppFields({ secretRequired, saving, error, onSave, url, dis
           return;
         }
         setValidationError(null);
-        onSave(result.input, (event.nativeEvent as SubmitEvent).submitter?.getAttribute("value") === "assign");
+        const submission = event.nativeEvent;
+        onSave(result.input, submission instanceof SubmitEvent && submission.submitter?.getAttribute("value") === "assign");
       }}
     >
       {callbackUrl ? <div className="flex min-h-10 items-center gap-3 border-b border-gray-100 py-1.5" data-testid="oauth-app-callback">
