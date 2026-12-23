@@ -1,7 +1,7 @@
 import { importMode, markerKey, nextMarker, readMarker, readOnly, migrationAction } from "./migration.js"
 import { cellTransfer, dropUserObjects } from "@openwork-ee/cell-host/transfer"
 import { DurableObject } from "cloudflare:workers"
-import { createHash, timingSafeEqual } from "node:crypto"
+import { createHash, randomUUID, timingSafeEqual } from "node:crypto"
 import { z } from "zod"
 
 type Env = { ARTIFACT_STORAGE_TOKEN?: string; CELL_TRANSFER_TOKEN?: string; ARTIFACT_DATABASE: CellNamespace }
@@ -16,7 +16,7 @@ const WRITTEN = "written"
 const value = z.union([z.string(), z.number(), z.null()])
 const schema = z.object({ version: z.int().nonnegative(), statements: z.array(z.string().min(1)).max(MAX_STATEMENTS) })
 const statement = z.object({ sql: z.string().min(1), params: z.array(value).optional() })
-const queryBody = z.object({ schema, statement })
+const queryBody = z.object({ schema, statement, trackRevision: z.boolean().optional() })
 const writeBody = z.object({ schema, statements: z.array(statement).max(MAX_STATEMENTS) })
 
 function error(status: number, code: string, message: string): Response {
@@ -99,10 +99,12 @@ export default {
 
 export class ArtifactDatabase extends DurableObject<Env> {
   private appliedVersion = -1
+  private exportRevision?: string
 
   private applySchema(next: z.infer<typeof schema>) {
     if (next.version > this.appliedVersion) {
       for (const ddl of next.statements) this.ctx.storage.sql.exec(ddl).toArray()
+      this.exportRevision = undefined
     }
   }
 
@@ -112,7 +114,10 @@ export class ArtifactDatabase extends DurableObject<Env> {
         token: this.env.CELL_TRANSFER_TOKEN,
         maxBytes: MAX_TRANSFER_BYTES,
         migrationImport: (kv, attempt) => importMode(readMarker(this.ctx.storage.kv.get(markerKey)), kv.get(markerKey), attempt),
-        afterImport: () => { this.appliedVersion = -1 },
+        afterImport: () => {
+          this.appliedVersion = -1
+          this.exportRevision = undefined
+        },
       })
     }
     const storage = this.ctx.storage
@@ -137,6 +142,7 @@ export class ArtifactDatabase extends DurableObject<Env> {
           dropUserObjects(storage.sql)
           for (const [key] of Array.from(storage.kv.list())) storage.kv.delete(key)
           this.appliedVersion = -1
+          this.exportRevision = undefined
         }
         storage.kv.put(markerKey, next)
         return Response.json({ id: this.ctx.id.toString() })
@@ -154,6 +160,7 @@ export class ArtifactDatabase extends DurableObject<Env> {
             })
           } else await storage.deleteAll()
           this.appliedVersion = -1
+          this.exportRevision = undefined
           return new Response(null, { status: 204 })
         } catch {
           return error(503, "unavailable", "The artifact database could not be deleted.")
@@ -184,7 +191,9 @@ export class ArtifactDatabase extends DurableObject<Env> {
           if (!parsedRow.success) return error(400, "invalid_value", "Query values must be strings, numbers or null.")
           rows.push(parsedRow.data)
         }
-        return Response.json({ rows })
+        if (!input.trackRevision) return Response.json({ rows })
+        this.exportRevision ??= randomUUID()
+        return Response.json({ rows }, { headers: { "X-OpenWork-Storage-Revision": this.exportRevision } })
       }
       const parsed = writeBody.safeParse(body)
       if (!parsed.success) return error(400, "invalid_body", "Invalid write body.")
@@ -203,6 +212,7 @@ export class ArtifactDatabase extends DurableObject<Env> {
         if (storage.kv.get(WRITTEN) !== true) storage.kv.put(WRITTEN, true)
         return counts
       })
+      this.exportRevision = undefined
       this.appliedVersion = Math.max(this.appliedVersion, input.schema.version)
       return Response.json({ changes, sizeBytes: storage.sql.databaseSize })
     } catch (cause) {

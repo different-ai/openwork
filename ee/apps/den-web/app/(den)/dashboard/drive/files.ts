@@ -12,6 +12,15 @@ const approval = z.object({
   sizeBytes: z.number(), replacing: z.boolean(), expiresAt: z.string(),
 });
 const assets = z.object({ items: z.array(file), nextCursor: z.string().nullable() });
+const artifactPreview = z.object({
+  title: z.string(), description: z.string().nullable(), text: z.string(), collections: z.array(z.string()),
+  appBytes: z.number(), databaseBytes: z.number(), savedAt: z.string().nullable(), sync: z.string().nullable(),
+});
+const workspaceFile = z.object({
+  path: z.string(), mtimeMs: z.number(), size: z.number(), expectedVersion: z.string().nullable(),
+});
+const workspace = z.object({ workspaceId: z.string(), incomplete: z.boolean(), items: z.array(workspaceFile) });
+export type WorkspaceFile = z.infer<typeof workspaceFile>;
 const listing = z.object({
   nextCursor: z.string().nullable().default(null), items: z.array(file), approvals: z.array(approval), usedBytes: z.number(), reservedBytes: z.number(),
   quotaBytes: z.number(), maxFileBytes: z.number(), directUploads: z.boolean(),
@@ -47,8 +56,8 @@ export function driveClient(orgId: string) {
     return payload;
   }
   return {
-    async list(path: string, signal: AbortSignal, cursor?: string) {
-      const { response, payload } = await requestJson("/v1/drive?" + new URLSearchParams({ path, limit: "100", ...(cursor && { cursor }) }), { headers, signal });
+    async list(path: string, signal: AbortSignal, cursor?: string, q?: string) {
+      const { response, payload } = await requestJson("/v1/drive?" + new URLSearchParams({ path, limit: "100", ...(cursor && { cursor }), ...(q && { q }) }), { headers, signal });
       if (!response.ok) throw getRequestError(payload, response, "Couldn’t open this folder. Try again.");
       const parsed = listing.safeParse(payload);
       if (!parsed.success) throw new Error("Couldn’t open this folder. Refresh My Drive.");
@@ -72,9 +81,15 @@ export function driveClient(orgId: string) {
         });
         if (!response.ok) throw new Error();
       } catch {
-        throw new Error("Direct upload failed. Check the bucket’s CORS rules or ask an admin to turn off direct uploads. The reservation expires in 15 minutes.");
+        await change("uploads/" + staged.id, "DELETE").catch(() => undefined);
+        throw new Error("Direct upload failed. Check the bucket’s CORS rules or ask an admin to turn off direct uploads.");
       }
-      await change("uploads/" + staged.id + "/complete", "POST");
+      try {
+        await change("uploads/" + staged.id + "/complete", "POST");
+      } catch (error) {
+        await change("uploads/" + staged.id, "DELETE").catch(() => undefined);
+        throw error;
+      }
     },
     async assets(folderId: string, signal: AbortSignal, cursor: string) {
       const params = new URLSearchParams({ limit: "100", ...(cursor && { cursor }) });
@@ -83,6 +98,23 @@ export function driveClient(orgId: string) {
       if (!response.ok || !parsed.success) throw new Error("Couldn’t load saved files. Try again.");
       return parsed.data;
     },
+    async artifact(folderId: string, signal: AbortSignal) {
+      const { response, payload } = await requestJson("/v1/drive/packages/" + folderId + "/artifact", { headers, signal });
+      if (!response.ok) throw getRequestError(payload, response, "Couldn’t open this artifact.");
+      const parsed = artifactPreview.safeParse(payload);
+      if (!parsed.success) throw new Error("Couldn’t load the artifact preview.");
+      return parsed.data;
+    },
+    async workspace(folderId: string, signal: AbortSignal) {
+      const { response, payload } = await requestJson("/v1/drive/packages/" + folderId + "/workspace", { headers, signal }, 50_000);
+      if (!response.ok) throw getRequestError(payload, response, "Open your web workspace and try again.");
+      const parsed = workspace.safeParse(payload);
+      if (!parsed.success) throw new Error("Couldn’t load files from the workspace.");
+      return parsed.data;
+    },
+    saveCopy: (folderId: string, workspaceId: string, file: WorkspaceFile) =>
+      change("packages/" + folderId + "/workspace", "POST", { workspaceId, ...file }),
+    removeCopy: (folderId: string, fileId: string) => change("packages/" + folderId + "/workspace/" + fileId, "DELETE"),
     async download(item: DriveItem, folderId?: string) {
       const parent = folderId ? "packages/" + folderId + "/" : "";
       const response = await requestResponse("/v1/drive/" + parent + "files/" + item.id, { headers }, 120_000);

@@ -1,11 +1,13 @@
 import type { Context, Hono, MiddlewareHandler } from "hono"
 import { describeRoute, validator, type DescribeRouteOptions } from "hono-openapi"
 import { z } from "zod"
+import { artifactPreview } from "../../drives/artifacts.js"
 import { callerOf, connectionInput, publicConnection, readConnection, saveConnection } from "../../drives/connection.js"
-import { download, downloadAsset, finishDirect, listAssets, listDrive, mkdir, removeEntry, saveBytes, startDirect } from "../../drives/files.js"
+import { cancelDirect, download, downloadAsset, finishDirect, listAssets, listDrive, mkdir, removeEntry, saveBytes, startDirect } from "../../drives/files.js"
 import { decide, pendingApprovals, toolInput, useDrive } from "../../drives/approvals.js"
 import { DriveError, nameOf, PROXY_LIMIT, publicItem } from "../../drives/model.js"
 import { readBytes } from "../../drives/s3.js"
+import { removeWorkspaceFile, saveWorkspaceFile, workspaceChoice, workspaceFiles, workspaceSelection } from "../../drives/web-files.js"
 import { keysetCursorQuerySchema, nextCursorSchema } from "../../list-pagination.js"
 import { requireFeature } from "../../features.js"
 import { jsonValidator, orgMemberRoute, paramValidator, queryValidator, requireOrgPermission, userSessionRoute } from "../../middleware/index.js"
@@ -93,7 +95,7 @@ export function registerDriveRoutes<T extends { Variables: OrgRouteVariables }>(
       items: z.array(item), nextCursor: nextCursorSchema, usedBytes: z.number(), reservedBytes: z.number(), quotaBytes: z.number(),
       directUploads: z.boolean(), maxFileBytes: z.number(), approvals: z.array(approval),
     })), ...errors },
-  }), noStore, orgMemberRoute(), feature, userSessionRoute(), queryValidator(z.object({ path: path.optional(), cursor: keysetCursorQuerySchema.optional(), limit: z.coerce.number().int().min(1).max(200).optional() })), async c => serveDrive(c, async () => {
+  }), noStore, orgMemberRoute(), feature, userSessionRoute(), queryValidator(z.object({ path: path.optional(), q: z.string().max(255).optional().describe("Match names in the entire folder."), cursor: keysetCursorQuerySchema.optional(), limit: z.coerce.number().int().min(1).max(200).optional() })), async c => serveDrive(c, async () => {
     const caller = callerOf(c.get("organizationContext"))
     const query = c.req.valid("query")
     const listing = await listDrive(caller, query.path ?? "", true, query)
@@ -127,6 +129,13 @@ export function registerDriveRoutes<T extends { Variables: OrgRouteVariables }>(
     return c.json(await startDirect(callerOf(c.get("organizationContext")), input.path, input.sizeBytes, input.expectedVersion ?? null))
   }))
 
+  app.delete("/v1/drive/uploads/:id", describe({
+    tags: ["Organizations"], "x-mcp": false, operationId: "cancelDriveUpload", summary: "Cancel an unfinished direct upload",
+    description: "Releases the signed-in member's reservation. Staging objects are cleaned up after the upload URL expires.",
+    responses: { 200: ok, ...errors },
+  }), noStore, orgMemberRoute(), feature, userSessionRoute(), paramValidator(id), async c => serveDrive(c, async () =>
+    c.json(await cancelDirect(callerOf(c.get("organizationContext")), c.req.valid("param").id))))
+
   app.post("/v1/drive/uploads/:id/complete", describe({
     tags: ["Organizations"], "x-mcp": false, operationId: "finishDriveUpload", summary: "Finish a direct upload",
     description: "Verifies the staged object and publishes a private copy if the version is still current.",
@@ -141,6 +150,41 @@ export function registerDriveRoutes<T extends { Variables: OrgRouteVariables }>(
   }), noStore, orgMemberRoute(), feature, userSessionRoute(), paramValidator(id),
   queryValidator(z.object({ cursor: keysetCursorQuerySchema.optional(), limit: z.coerce.number().int().min(1).max(200).optional() })),
   async c => serveDrive(c, async () => c.json(await listAssets(callerOf(c.get("organizationContext")), c.req.valid("param").id, c.req.valid("query")))))
+
+  app.get("/v1/drive/packages/:id/artifact", describe({
+    tags: ["Organizations"], "x-mcp": false, operationId: "previewDriveArtifact", summary: "Preview an artifact in My Drive",
+    description: "Checks current artifact access and returns its text preview and storage use without returning code or database contents.",
+    responses: { 200: jsonResponse("Artifact preview.", z.object({
+      title: z.string(), description: z.string().nullable(), text: z.string(), collections: z.array(z.string()),
+      appBytes: z.number(), databaseBytes: z.number(), savedAt: z.iso.datetime().nullable(), sync: z.string().nullable(),
+    })), ...errors },
+  }), noStore, orgMemberRoute(), feature, userSessionRoute(), paramValidator(id), async c => serveDrive(c, async () =>
+    c.json(await artifactPreview(callerOf(c.get("organizationContext")), c.req.valid("param").id))))
+
+  app.get("/v1/drive/packages/:id/workspace", describe({
+    tags: ["Organizations"], "x-mcp": false, operationId: "listDriveWorkspaceFiles", summary: "Choose a web workspace file",
+    description: "Lists regular files from the current member's active web workspace and any saved copy's current version.",
+    responses: { 200: jsonResponse("Available files.", z.object({
+      workspaceId: z.string(), incomplete: z.boolean(), items: z.array(workspaceChoice),
+    })), ...errors },
+  }), noStore, orgMemberRoute(), feature, userSessionRoute(), paramValidator(id), async c => serveDrive(c, async () =>
+    c.json(await workspaceFiles(callerOf(c.get("organizationContext")), c.req.valid("param").id))))
+
+  app.post("/v1/drive/packages/:id/workspace", describe({
+    tags: ["Organizations"], "x-mcp": false, operationId: "saveDriveWorkspaceFile", summary: "Save a web workspace file in My Drive",
+    description: "Copies one member-selected file after checking the workspace, modification time, byte length and previous saved version.",
+    responses: { 200: ok, ...errors },
+  }), noStore, orgMemberRoute(), feature, userSessionRoute(), paramValidator(id), jsonValidator(workspaceSelection), async c => serveDrive(c, async () =>
+    c.json(await saveWorkspaceFile(callerOf(c.get("organizationContext")), c.req.valid("param").id, c.req.valid("json")))))
+
+  app.delete("/v1/drive/packages/:id/workspace/:fileId", describe({
+    tags: ["Organizations"], "x-mcp": false, operationId: "removeDriveWorkspaceFile", summary: "Remove a saved workspace copy",
+    description: "Removes just the selected version from My Drive. The original file in the web workspace stays in place.",
+    responses: { 200: ok, ...errors },
+  }), noStore, orgMemberRoute(), feature, userSessionRoute(), paramValidator(id.extend({ fileId: z.uuid() })), async c => serveDrive(c, async () => {
+    const { id, fileId } = c.req.valid("param")
+    return c.json(await removeWorkspaceFile(callerOf(c.get("organizationContext")), id, fileId))
+  }))
 
   app.get("/v1/drive/packages/:id/files/:fileId", describe({
     tags: ["Organizations"], "x-mcp": false, operationId: "downloadDriveAsset", summary: "Download a saved file from a managed folder",

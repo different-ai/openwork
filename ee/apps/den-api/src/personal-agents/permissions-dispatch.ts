@@ -36,7 +36,7 @@ export async function personalAgentChatDispatchContext(turnId: string, organizat
   if (!isDenTypeId("personalAgentChatTurn", turnId)) return null
   const conversation = PersonalAgentConversationTable
   const turn = PersonalAgentChatTurnTable
-  const [context] = await db.$primary.select({ agentId: PersonalAgentTable.id, agentName: PersonalAgentTable.name, memberId: MemberTable.id, userId: MemberTable.userId })
+  const [context] = await db.$primary.select({ conversationId: conversation.id, agentId: PersonalAgentTable.id, agentName: PersonalAgentTable.name, memberId: MemberTable.id, userId: MemberTable.userId })
     .from(turn).innerJoin(conversation, eq(conversation.id, turn.conversation_id))
     .innerJoin(PersonalAgentTable, and(eq(PersonalAgentTable.id, conversation.agent_id), eq(PersonalAgentTable.organization_id, conversation.organization_id)))
     .innerJoin(MemberTable, and(eq(MemberTable.id, conversation.member_id), eq(MemberTable.organizationId, conversation.organization_id), activePersonalAgentMember()))

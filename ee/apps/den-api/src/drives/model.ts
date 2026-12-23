@@ -54,12 +54,12 @@ export function checkChange(files: Entry[], path: string, expected: string | nul
 }
 
 export function publicItem(row: Entry & {
-  sizeBytes: number; updatedAt: Date; title: string | null; preview: string | null; resourceId: string | null; syncToken?: string | null; syncAt?: Date | null
+  sizeBytes: number; updatedAt: Date; title: string | null; preview: string | null; resourceId: string | null; syncToken?: string | null; syncAt?: Date | null; expiresAt?: Date | null
 }) {
   return {
     id: row.id, kind: row.kind, title: row.title ?? nameOf(row.path),
     path: ordinary(row.kind) ? row.path : null, preview: row.preview, resourceId: row.resourceId,
-    sync: row.syncToken ? (row.syncAt && row.syncAt.getTime() > Date.now() + 30_000 ? "retrying" : "saving") : null,
+    sync: row.syncToken ? (!row.expiresAt && row.syncAt && row.syncAt.getTime() > Date.now() ? "retrying" : "saving") : null,
     sizeBytes: row.sizeBytes, updatedAt: row.updatedAt.toISOString(),
   }
 }

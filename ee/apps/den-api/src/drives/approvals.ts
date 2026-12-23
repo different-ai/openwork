@@ -46,7 +46,7 @@ async function callerIdentity(caller: Caller, headers: Headers) {
     const token = normalizeDenTypeId("oauthAccessToken", credential.slice("run_token:".length))
     const [thread] = await db.$primary.select({ id: McpEventTurnTable.sessionId }).from(McpEventTurnTable).where(and(
       eq(McpEventTurnTable.tokenId, token), eq(McpEventTurnTable.organizationId, caller.organizationId),
-      eq(McpEventTurnTable.memberId, caller.memberId), gt(McpEventTurnTable.expiresAt, new Date()),
+      eq(McpEventTurnTable.userId, caller.userId), eq(McpEventTurnTable.memberId, caller.memberId), gt(McpEventTurnTable.expiresAt, new Date()),
     )).limit(1)
     if (thread) return hash(JSON.stringify([agent, "thread", thread.id]))
   }
@@ -70,7 +70,7 @@ export async function useDrive(caller: Caller, headers: Headers, input: z.infer<
   const pending = (id: string) => ({
     status: "approval_required", requestId: id,
     approvalUrl: new URL("/dashboard/drive?request=" + id, env.webUrl).toString(),
-    message: "Ask the person to review this request in My Drive. Retry the same call with requestId only after approval.",
+    message: `Ask the person to review request ${id.slice(0, 8)} in My Drive. Send them the approval link. Retry the same call with requestId only after approval.`,
   })
   if (!requestId) {
     const id = randomUUID()

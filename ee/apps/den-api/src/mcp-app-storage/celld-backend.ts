@@ -5,6 +5,7 @@ import {
   type McpAppStorageBackend,
   type McpAppStorageSchema,
   type StorageDatabaseRef,
+  type StorageStatement,
 } from "./backend.js"
 import { rebuildSqliteFile } from "./sqlite-file.js"
 
@@ -41,14 +42,20 @@ export function createCelldStorageBackend(input: { kind?: "celld" | "workerd"; u
     }
   }
 
+  function query(ref: StorageDatabaseRef, statement: StorageStatement, onRevision?: (revision: string | null) => void) {
+    const trackRevision = input.kind === "workerd" && onRevision ? true : undefined
+    const body = JSON.stringify({ schema: input.schema, statement, trackRevision })
+    return request(ref, "query", { method: "POST", body }, async response => {
+      if (response.status !== 200) throw new Error("Unexpected status")
+      const result = queryResult.parse(await response.json())
+      if (trackRevision) onRevision?.(response.headers.get("X-OpenWork-Storage-Revision"))
+      return result
+    })
+  }
+
   const backend: McpAppStorageBackend = {
     kind: input.kind ?? "celld",
-    async query(ref, statement) {
-      return request(ref, "query", { method: "POST", body: JSON.stringify({ schema: input.schema, statement }) }, async (response) => {
-        if (response.status !== 200) throw new Error("Unexpected status")
-        return queryResult.parse(await response.json())
-      })
-    },
+    query,
     async write(ref, statements) {
       return request(ref, "write", { method: "POST", body: JSON.stringify({ schema: input.schema, statements }) }, async (response) => {
         if (response.status !== 200) throw new Error("Unexpected status")
@@ -60,7 +67,11 @@ export function createCelldStorageBackend(input: { kind?: "celld" | "workerd"; u
     async export(ref) {
       pathFor(ref)
       try {
-        return await rebuildSqliteFile((statement) => backend.query(ref, statement))
+        let revision: string | null | undefined
+        return await rebuildSqliteFile(statement => query(ref, statement, current => {
+          if (revision !== undefined && current !== revision) throw new Error("Artifact changed during export")
+          revision = current
+        }))
       } catch {
         throw new McpAppStorageBackendError("The artifact database export failed.")
       }

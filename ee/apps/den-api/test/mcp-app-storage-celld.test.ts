@@ -43,6 +43,24 @@ test("celld adapter sanitizes transport errors, upstream 5xx and malformed respo
   await assert.rejects(unavailable.export(ref), noSecrets)
 })
 
+test("workerd export rejects pages from different database revisions and accepts a stable retry", async () => {
+  let changed = true
+  let reads = 0
+  const backend = createCelldStorageBackend({
+    kind: "workerd", url, token, schema: MCP_APP_STORAGE_SCHEMA,
+    fetch: async () => {
+      const catalog = ++reads % 2 === 1
+      const rows = catalog ? [{ type: "table", name: "notes", sql: "CREATE TABLE notes (value TEXT)" }] : [{ value: "draft" }]
+      return Response.json({ rows }, { headers: { "X-OpenWork-Storage-Revision": catalog || !changed ? "a" : "b" } })
+    },
+  })
+  await assert.rejects(backend.export(ref), noSecrets)
+  changed = false
+  const bytes = await backend.export(ref)
+  assert.ok(bytes && bytes.length > 0)
+  assert.equal(reads, 4)
+})
+
 test("celld adapter accepts delete 404 as idempotent success", async () => {
   await createBackend(async () => new Response(null, { status: 404 })).delete(ref)
 })

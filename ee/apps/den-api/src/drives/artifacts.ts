@@ -7,13 +7,13 @@ import { getMcpAppStorageHosts } from "../mcp-app-storage/index.js"
 import { resolveStorageBackend } from "../mcp-app-storage/placement.js"
 import { type StorageDatabaseRef } from "../mcp-app-storage/backend.js"
 import { authorize, type Caller, type Tx } from "./connection.js"
-import { cleanDriveStorage, newEntry, packagePath, ready, rowAt, saveBytes, type Entry } from "./files.js"
-import { hash } from "./model.js"
+import { cleanDriveStorage, newEntry, packagePath, ready, rowAt, saveSnapshot, type Entry } from "./files.js"
+import { DriveError, hash, publicItem } from "./model.js"
 import { syncCloudFiles } from "./workspaces.js"
 import { expireApprovals } from "./approvals.js"
 import { automationUpdateChangedRows } from "../automations/update-result.js"
 
-const dirty = () => ({ syncToken: randomUUID(), syncAt: new Date() })
+const dirty = () => ({ syncToken: randomUUID(), syncAt: new Date(), expiresAt: null })
 
 export async function bindArtifact(tx: Tx, caller: Caller, id: string, title: string, preview: string | null) {
   await authorize(caller, tx)
@@ -43,9 +43,30 @@ export async function removeArtifact(ref: StorageDatabaseRef) {
   })
 }
 
-async function snapshotFile(folder: Entry, name: string, bytes: Uint8Array<ArrayBuffer>) {
-  const existing = await rowAt(folder, folder.path + "/" + name)
-  if (existing?.sha256 !== hash(bytes)) await saveBytes(folder, name, bytes, existing?.id ?? null, folder)
+export async function artifactPreview(caller: Caller, id: string) {
+  await authorize(caller)
+  const missing = () => new DriveError(404, "This artifact is no longer available.")
+  const [folder] = await db.$primary.select().from(entries).where(and(
+    ready(caller), eq(entries.id, id), eq(entries.kind, "artifact"),
+  )).limit(1)
+  if (!folder?.resourceId || !caller.userId) throw missing()
+  const { resolveMcpMemberIdentity } = await import("../mcp/external-capabilities.js")
+  const { loadMcpAppServerDefinition, McpAppError } = await import("../mcp-apps.js")
+  const member = await resolveMcpMemberIdentity(caller)
+  if (!member || member.orgMembershipId !== caller.memberId) throw missing()
+  const definition = await loadMcpAppServerDefinition({
+    organizationId: caller.organizationId, member, appId: folder.resourceId,
+  }).catch(error => {
+    if (error instanceof McpAppError) throw missing()
+    throw error
+  })
+  const [source, database] = await Promise.all(["app.json", "database.sqlite"].map(name => rowAt(caller, folder.path + "/" + name)))
+  return {
+    title: definition.app.title, description: definition.app.description, text: definition.app.textFallback,
+    collections: definition.storage?.collections.map(item => item.name) ?? [],
+    appBytes: source?.sizeBytes ?? 0, databaseBytes: database?.sizeBytes ?? 0,
+    savedAt: source?.updatedAt.toISOString() ?? null, sync: publicItem(folder).sync,
+  }
 }
 
 async function snapshot(folder: Entry) {
@@ -57,18 +78,24 @@ async function snapshot(folder: Entry) {
     eq(versions.organizationId, organizationId), eq(versions.configObjectId, appId),
   )).orderBy(desc(versions.createdAt), desc(versions.id)).limit(1)
   if (!version || version.isDeletedVersion) return removeArtifact({ organizationId, appId })
-  const manifest = { appId, revisionId: version.id, schema: version.schemaVersion,
-    source: JSON.parse(version.rawSourceText ?? "{}"), app: version.normalizedPayloadJson }
-  await snapshotFile(folder, "app.json", new TextEncoder().encode(JSON.stringify(manifest)))
   const [claim] = await db.$primary.select().from(McpAppStorageTable).where(and(
     eq(McpAppStorageTable.organizationId, organizationId), eq(McpAppStorageTable.configObjectId, appId), isNull(McpAppStorageTable.deletedAt),
   )).limit(1)
+  let database: Uint8Array<ArrayBuffer> | null = null
   if (claim) {
     const ref = { organizationId, appId }
     const backend = resolveStorageBackend(getMcpAppStorageHosts(), ref, claim.backend)
     const bytes = await backend.export(ref)
-    if (bytes) await snapshotFile(folder, "database.sqlite", new Uint8Array(bytes))
+    if (bytes) database = new Uint8Array(bytes)
+    else if (claim.rowCount > 0 || await rowAt(folder, folder.path + "/database.sqlite")) throw new Error("Artifact export incomplete")
   }
+  const manifest = { appId, revisionId: version.id, schema: version.schemaVersion,
+    source: JSON.parse(version.rawSourceText ?? "{}"), app: version.normalizedPayloadJson,
+    database: database ? { name: "database.sqlite", sizeBytes: database.length, sha256: hash(database) } : null }
+  await saveSnapshot(folder, [
+    { path: "app.json", bytes: new TextEncoder().encode(JSON.stringify(manifest)) },
+    ...(database ? [{ path: "database.sqlite", bytes: database }] : []),
+  ])
 }
 
 export async function syncArtifacts(limit = 10) {
@@ -78,13 +105,14 @@ export async function syncArtifacts(limit = 10) {
   for (const folder of due) {
     if (!folder.syncToken) continue
     const match = and(eq(entries.id, folder.id), eq(entries.syncToken, folder.syncToken))
-    const claimed = await db.update(entries).set({ syncAt: new Date(Date.now() + 120_000) }).where(and(match, lt(entries.syncAt, new Date())))
+    const lease = new Date(Date.now() + 120_000)
+    const claimed = await db.update(entries).set({ syncAt: lease, expiresAt: lease }).where(and(match, lt(entries.syncAt, new Date())))
     if (!automationUpdateChangedRows(claimed)) continue
     try {
       await snapshot(folder)
-      await db.update(entries).set({ syncToken: null, syncAt: null }).where(match)
+      await db.update(entries).set({ syncToken: null, syncAt: null, expiresAt: null }).where(match)
     } catch {
-      await db.update(entries).set({ syncAt: new Date(Date.now() + 60_000) }).where(match)
+      await db.update(entries).set({ syncAt: new Date(Date.now() + 60_000), expiresAt: null }).where(match)
     }
   }
 }

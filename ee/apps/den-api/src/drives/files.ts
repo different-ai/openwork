@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto"
 import { and, desc, eq, inArray, lt, or, sql } from "@openwork-ee/den-db/drizzle"
 import { DriveEntryTable as entries } from "@openwork-ee/den-db/schema"
 import { keysetAfter, keysetPage, type KeysetCursor } from "../list-pagination.js"
+import { automationUpdateChangedRows } from "../automations/update-result.js"
 import { db } from "../db.js"
 import { authorize, provider, readConnection, root, type Connection, type Owner, type Tx } from "./connection.js"
 import { checkChange, DIRECT_LIMIT, DriveError, drivePath, hash, ordinary, MANAGED_LIMIT, parentOf, PROXY_LIMIT, publicItem, UPLOAD_TTL } from "./model.js"
@@ -13,7 +14,7 @@ export const scope = (owner: Owner) => and(eq(entries.organizationId, owner.orga
 export const ready = (owner: Owner) => and(scope(owner), eq(entries.state, "ready"))
 const missing = () => new DriveError(404, "This file is no longer available. Refresh Drive.")
 const conflict = () => new DriveError(409, "Another change is in progress. Refresh Drive and try again.")
-const stagedKey = (config: Connection, entry: Entry) => [root(config), entry.memberId, ".staging", entry.id].join("/")
+const stagedKey = (config: Connection, entry: Entry) => [root(config), ".staging", entry.memberId, entry.id].join("/")
 export const newEntry = (owner: Owner, path: string, kind: Entry["kind"]): Entry => ({
   id: randomUUID(), organizationId: owner.organizationId, memberId: owner.memberId, path, pathHash: hash(path), kind,
   state: "ready", syncToken: null, syncAt: null, objectKey: null, previousId: null, sizeBytes: 0, sha256: null, title: null, preview: null,
@@ -46,7 +47,7 @@ async function usage(owner: Owner, database: Tx | typeof db.$primary) {
   return { usedBytes: Number(result.used), reservedBytes, count: Number(result.count) }
 }
 
-type Page = { cursor?: KeysetCursor; limit?: number }
+type Page = { cursor?: KeysetCursor; limit?: number; q?: string }
 export async function listDrive(owner: Owner, raw: string, packages = true, page: Page = {}) {
   const path = drivePath(raw, true)
   const config = await authorize(owner)
@@ -57,8 +58,10 @@ export async function listDrive(owner: Owner, raw: string, packages = true, page
     sql`left(binary ${entries.path}, ${Buffer.byteLength(prefix)}) = binary ${prefix}`,
     sql`locate('/', binary ${entries.path}, ${1 + Buffer.byteLength(prefix)}) = 0`)
   const filter = packages && !path ? or(files, inArray(entries.kind, ["artifact", "agent", "workbot", "workspace"])) : files
+  const search = page.q?.trim().normalize("NFC")
   const [rows, stats] = await Promise.all([
     db.$primary.select().from(entries).where(and(ready(owner), filter,
+      search ? sql`locate(lower(${search}), lower(coalesce(${entries.title}, substring_index(${entries.path}, '/', -1)))) > 0` : undefined,
       page.cursor && keysetAfter({ at: entries.updatedAt, id: entries.id }, page.cursor)))
       .orderBy(desc(entries.updatedAt), desc(entries.id)).limit(limit + 1),
     usage(owner, db.$primary),
@@ -159,7 +162,7 @@ async function dispose(config: Connection, row: Entry) {
   await db.delete(entries).where(and(eq(entries.id, row.id), eq(entries.state, "retired")))
 }
 
-async function publish(owner: Owner, entry: Entry, config: Connection, direct = false, folder?: Entry) {
+async function publish(owner: Owner, batch: Entry[], config: Connection, direct = false, folder?: Entry) {
   const prior = await db.transaction(async tx => {
     const active = await authorize(owner, tx)
     if (folder) {
@@ -167,33 +170,76 @@ async function publish(owner: Owner, entry: Entry, config: Connection, direct = 
       if (!bound || bound.syncToken !== folder.syncToken) throw conflict()
     }
     if (direct && !active.directUploads) throw new DriveError(403, "Direct uploads are disabled.")
-    const [reservation] = await tx.select().from(entries).where(and(scope(owner), eq(entries.id, entry.id), eq(entries.state, "pending"))).for("update")
-    if (!reservation?.expiresAt || reservation.expiresAt.getTime() <= Date.now()) throw conflict()
-    const current = await rowAt(owner, entry.path, tx)
-    if ((current?.id ?? null) !== entry.previousId) throw conflict()
-    if (current) await tx.update(entries).set({ state: "retired", expiresAt: new Date() }).where(eq(entries.id, current.id))
-    await tx.update(entries).set({ state: "ready", objectKey: entry.objectKey, expiresAt: null, updatedAt: new Date() }).where(eq(entries.id, entry.id))
-    if (entry.resourceId) await tx.update(entries).set({ updatedAt: new Date() }).where(and(ready(owner), eq(entries.id, entry.resourceId)))
-    return current
+    if (config.quotaBytes > active.quotaBytes) {
+      const { usedBytes, reservedBytes } = await usage(owner, tx)
+      if (usedBytes + reservedBytes > active.quotaBytes) throw conflict()
+    }
+    const previous: Entry[] = []
+    const now = new Date()
+    for (const entry of batch) {
+      const [reservation] = await tx.select().from(entries).where(and(scope(owner), eq(entries.id, entry.id), eq(entries.state, "pending"))).for("update")
+      if (!reservation?.expiresAt || reservation.expiresAt <= now) throw conflict()
+      const current = await rowAt(owner, entry.path, tx)
+      if ((current?.id ?? null) !== entry.previousId) throw conflict()
+      if (current) {
+        await tx.update(entries).set({ state: "retired", expiresAt: now }).where(eq(entries.id, current.id))
+        previous.push(current)
+      }
+      await tx.update(entries).set({ state: "ready", objectKey: entry.objectKey, expiresAt: null, updatedAt: now }).where(eq(entries.id, entry.id))
+    }
+    if (folder) await tx.update(entries).set({ updatedAt: now }).where(and(ready(owner), eq(entries.id, folder.id)))
+    return previous
   })
-  if (prior) await dispose(config, prior).catch(() => {})
+  for (const item of prior) await dispose(config, item).catch(() => {})
+}
+
+type FileChange = { path: string; bytes: Uint8Array<ArrayBuffer>; expected: string | null; title?: string }
+async function saveBatch(owner: Owner, changes: FileChange[], folder?: Entry) {
+  const staged: Awaited<ReturnType<typeof reserve>>[] = []
+  try {
+    for (const { path, bytes, expected, title } of changes) {
+      staged.push(await reserve(owner, { path, size: bytes.byteLength, digest: hash(bytes), expected, folder, title }))
+    }
+    const batch = staged.map(item => item.entry)
+    for (const [index, { config, key }] of staged.entries()) await provider(config).put(key, changes[index].bytes)
+    await publish(owner, batch, staged[0].config, false, folder)
+    return batch
+  } catch (error) {
+    if (staged.length) await db.update(entries).set({ state: "retired", expiresAt: new Date() }).where(and(
+      inArray(entries.id, staged.map(item => item.entry.id)), eq(entries.state, "pending"),
+    )).catch(() => {})
+    throw error
+  }
+}
+
+export async function saveSnapshot(folder: Entry, files: { path: string; bytes: Uint8Array<ArrayBuffer> }[]) {
+  const changes: FileChange[] = []
+  for (const file of files) {
+    const current = await rowAt(folder, folder.path + "/" + file.path)
+    if (current?.sha256 !== hash(file.bytes)) changes.push({ ...file, expected: current?.id ?? null })
+  }
+  if (changes.length) await saveBatch(folder, changes, folder)
 }
 
 export async function saveBytes(owner: Owner, path: string, bytes: Uint8Array<ArrayBuffer>, expected: string | null, folder?: Entry, title?: string) {
-  const { entry, config, key } = await reserve(owner, { path, size: bytes.byteLength, digest: hash(bytes), expected, folder, title })
-  try {
-    await provider(config).put(key, bytes)
-    await publish(owner, entry, config, false, folder)
-    return entry
-  } catch (error) {
-    await db.update(entries).set({ state: "retired", expiresAt: new Date() }).where(and(eq(entries.id, entry.id), eq(entries.state, "pending"))).catch(() => {})
-    throw error
-  }
+  const [saved] = await saveBatch(owner, [{ path, bytes, expected, title }], folder)
+  return saved
 }
 
 export async function startDirect(owner: Owner, path: string, size: number, expected: string | null) {
   const { config, entry } = await reserve(owner, { path, size, expected, direct: true })
   return { id: entry.id, url: await provider(config).signUpload(stagedKey(config, entry), size) }
+}
+
+export async function cancelDirect(owner: Owner, id: string) {
+  await db.transaction(async tx => {
+    await authorize(owner, tx)
+    const canceled = await tx.update(entries).set({ state: "retired" }).where(and(
+      scope(owner), eq(entries.id, id), eq(entries.kind, "file"), eq(entries.state, "pending"), sql`${entries.sha256} is null`,
+    ))
+    if (!automationUpdateChangedRows(canceled)) throw missing()
+  })
+  return { ok: true }
 }
 
 export async function finishDirect(owner: Owner, id: string) {
@@ -207,7 +253,7 @@ export async function finishDirect(owner: Owner, id: string) {
   const storage = provider(config)
   try {
     await storage.promote(stagedKey(config, row), target, row.sizeBytes)
-    await publish(owner, { ...row, objectKey: target }, config, true)
+    await publish(owner, [{ ...row, objectKey: target }], config, true)
   } catch (error) {
     const [saved] = await db.$primary.select().from(entries).where(eq(entries.id, id)).limit(1)
     if (saved?.objectKey !== target) await storage.remove(target).catch(() => {})
@@ -258,7 +304,10 @@ export async function cleanDriveStorage() {
   const stale = await db.$primary.select().from(entries).where(and(inArray(entries.state, ["pending", "retired"]), lt(entries.expiresAt, now))).limit(50)
   for (const row of stale) {
     const config = await readConnection(row.organizationId)
-    if (!config) continue
+    if (!config?.enabled) {
+      await db.update(entries).set({ expiresAt: new Date(Date.now() + 600_000) }).where(and(eq(entries.id, row.id), eq(entries.state, row.state)))
+      continue
+    }
     try {
       if (row.state === "pending") {
         await db.update(entries).set({ state: "retired" }).where(and(eq(entries.id, row.id), eq(entries.state, "pending"), lt(entries.expiresAt, now)))
@@ -273,7 +322,7 @@ export async function cleanDriveStorage() {
   }
 }
 
-async function assetFolder(owner: Owner, id: string) {
+export async function assetFolder(owner: Owner, id: string) {
   await authorize(owner)
   const [folder] = await db.$primary.select().from(entries).where(and(ready(owner), eq(entries.id, id),
     inArray(entries.kind, ["workbot", "agent", "workspace"]))).limit(1)

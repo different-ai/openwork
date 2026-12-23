@@ -816,6 +816,7 @@ export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables
     const listsSkillsNatively = nativeSkills && supportsConnectNativeSkills(c.req.header(CONNECT_MCP_APP_HOST_CAPABILITY_HEADER))
     const harnessFeedback = await harnessFeedbackAvailable(principal)
     const server = createAgentMcpServer({
+      personalDrive: Boolean(memberIdentity && principal.scopes.has(DEN_MCP_WRITE_SCOPE) && capabilityContext.catalog.some(op => op.path === "/v1/drive/access")),
       harnessFeedbackInstructions: harnessFeedback ? HARNESS_FEEDBACK_INSTRUCTIONS : undefined,
       appServers: appServersEnabled,
       cloudCoding: cloudCodingCaller !== null,

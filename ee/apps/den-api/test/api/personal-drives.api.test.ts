@@ -2,13 +2,14 @@ import assert from "node:assert/strict"
 import { createServer } from "node:http"
 import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import { DatabaseSync } from "node:sqlite"
-import { normalizeDenTypeId } from "@openwork-ee/utils/typeid"
+import { createDenTypeId, normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { after, test } from "node:test"
 import { bootDen, field, list, summary, text, type Call } from "./harness.js"
 
 const files = new Map<string, Buffer>()
+let rejectDatabase = false
 const s3 = createServer(async (req, res) => {
   const url = new URL(req.url!, "http://127.0.0.1")
   if (!req.headers.authorization?.startsWith("AWS4-HMAC-SHA256 ") && !url.searchParams.has("X-Amz-Signature")) {
@@ -16,6 +17,7 @@ const s3 = createServer(async (req, res) => {
   }
   const key = decodeURIComponent(url.pathname)
   if (req.method === "PUT") {
+    if (rejectDatabase && key.includes("/database.sqlite/")) return res.writeHead(503).end()
     const source = req.headers["x-amz-copy-source"]
     if (typeof source === "string") {
       const bytes = files.get(decodeURIComponent(source))
@@ -91,11 +93,27 @@ test("Drive is opt-in, verifies the connection, keeps credentials private and en
   expect(await me("DELETE", "/v1/drive/files/" + folder), 409)
   assert.equal(field(expect(await admin("GET", "/v1/drive")), "usedBytes"), 0)
   assert.equal(field(expect(await me("GET", "/v1/drive")), "usedBytes"), 5)
+  assert.equal(list(field(expect(await me("GET", "/v1/drive?path=Notes&q=TODAY")), "items")).length, 1)
+  assert.equal(list(field(expect(await me("GET", "/v1/drive?q=TODAY")), "items")).length, 0)
   const versions = await Promise.all(["dog", "cat"].map(value => upload("Notes/today.txt", value, first)))
   assert.deepEqual(versions.map(v => v.status).sort(), [200, 409])
   expect(await me("DELETE", "/v1/drive/files/" + first), 404)
   assert.equal(field(expect(await me("GET", "/v1/drive")), "usedBytes"), 3)
   assert.ok([...files.keys()].every(key => key.startsWith("/test-drive/team/" + orgId + "/" + member.memberId + "/files/")))
+})
+
+test("canceling a direct upload releases the name and quota without removing the current version", async () => {
+  const id = text(field(expect(await upload("draft.txt", "old")), "id"), "current file")
+  const start = { path: "draft.txt", expectedVersion: id, sizeBytes: 90 }
+  const pending = text(field(expect(await me("POST", "/v1/drive/uploads", start)), "id"), "upload")
+  const url = "/v1/drive/uploads/" + pending
+  expect(await admin("DELETE", url), 404)
+  expect(await me("DELETE", "/v1/drive/uploads/" + id), 404)
+  expect(await me("DELETE", url))
+  assert.equal(field(expect(await me("GET", "/v1/drive")), "reservedBytes"), 0)
+  expect(await me("POST", url + "/complete"), 404)
+  assert.equal((await me("GET", "/v1/drive/files/" + id)).text, "old")
+  expect(await upload("draft.txt", "retry", id))
 })
 
 test("two concurrent reservations cannot exceed quota and a signed URL cannot mutate a published file", async () => {
@@ -151,6 +169,86 @@ test("MCP asks before listing or writing, cannot approve itself, reuse approval,
   assert.equal((await call({ action: "list", path: "", requestId: listId })).isError, true)
 })
 
+test("Drive grants follow a Workbot conversation across turns and stop at a different conversation or file version", async () => {
+  const { bindEventTurn } = await import("../../src/mcp-events/context.js")
+  const { mintHeadlessRunMcpToken } = await import("../../src/mcp/headless-run-token-mint.js")
+  async function invoke(sessionId: string, requestId?: string) {
+    const identity = { organizationId: orgId, userId: member.userId, memberId: member.memberId }
+    const run = await mintHeadlessRunMcpToken(identity)
+    await bindEventTurn({ ...identity, ...run, sessionId, model: "test" })
+    return den.callMcpTool(run.token, "execute_capability", {
+      name: "usePersonalDrive", body: { action: "download", path: "chat.txt", requestId },
+    })
+  }
+  const fileId = text(field(expect(await upload("chat.txt", "abc")), "id"), "version")
+  const request = async () => {
+    const result = await invoke("chat-a")
+    assert.equal(result.isError, false, result.text.slice(0, 300))
+    const id = text(field(result.body, "requestId"), "id")
+    expect(await me("POST", "/v1/drive/approvals/" + id, { allow: true }))
+    return id
+  }
+  const accepted = await request()
+  assert.equal((await invoke("chat-b", accepted)).isError, true)
+  assert.equal(field((await invoke("chat-a", accepted)).body, "contentBase64"), "YWJj")
+  const stale = await request()
+  expect(await upload("chat.txt", "changed", fileId))
+  assert.equal((await invoke("chat-a", stale)).isError, true)
+})
+
+test("a personal agent with OpenWork permissions still needs consent and can continue on the next turn", async () => {
+  const { db } = await import("../../src/db.js")
+  const { PersonalAgentConversationTable, PersonalAgentChatTurnTable } = await import("@openwork-ee/den-db/schema")
+  const { mintHeadlessRunMcpToken } = await import("../../src/mcp/headless-run-token-mint.js")
+  const { personalAgentChatTurnScope } = await import("../../src/mcp/workbot-turn-limits.js")
+  expect(await den.setFeature(orgId, "personalAgents", true))
+  const agent = expect(await me("POST", "/v1/personal-agents", {
+    name: "Drive reader", brief: "Read files I choose.",
+  }), 201)
+  const id = text(field(agent, "agent", "id"), "agent")
+  const chatId = createDenTypeId("personalAgentChat")
+  const now = new Date()
+  await db.insert(PersonalAgentConversationTable).values({
+    id: chatId, organization_id: normalizeDenTypeId("organization", orgId), agent_id: normalizeDenTypeId("personalAgent", id),
+    member_id: normalizeDenTypeId("member", member.memberId), created_at: now, updated_at: now,
+  })
+  async function invoke(requestId?: string) {
+    const turnId = createDenTypeId("personalAgentChatTurn")
+    await db.insert(PersonalAgentChatTurnTable).values({
+      id: turnId, conversation_id: chatId, client_message_id: turnId, message: "List files", status: "running", created_at: now, updated_at: now,
+    })
+    const run = await mintHeadlessRunMcpToken({
+      userId: member.userId, organizationId: orgId, scopes: [personalAgentChatTurnScope(turnId)],
+    })
+    const reply = await den.callMcpTool(run.token, "execute_capability", {
+      name: "usePersonalDrive", body: { action: "list", path: "", requestId },
+    }, "/mcp/agent-chat")
+    const { eq } = await import("@openwork-ee/den-db/drizzle")
+    await db.update(PersonalAgentChatTurnTable).set({ status: "succeeded", finished_at: new Date() }).where(eq(PersonalAgentChatTurnTable.id, turnId))
+    return reply
+  }
+  const blocked = await invoke()
+  assert.equal(blocked.isError, true)
+  assert.match(blocked.text, /OpenWork is off/)
+  expect(await me("PATCH", "/v1/personal-agents/" + id, { toolPolicy: { connections: { openwork: "allow" }, tools: {} } }))
+  const restricted = await invoke()
+  assert.equal(field(restricted.body, "error"), "needs_approval")
+  expect(await me("PATCH", "/v1/personal-agents/" + id, {
+    toolPolicy: { connections: { openwork: "allow" }, tools: { openwork: { usePersonalDrive: "allow" } } },
+  }))
+  const ask = await invoke()
+  assert.equal(ask.status, 200)
+  assert.equal(ask.isError, false, ask.text.slice(0, 400))
+  assert.equal(field(ask.body, "status"), "approval_required")
+  const granted = text(field(ask.body, "requestId"), "id")
+  expect(await me("POST", "/v1/drive/approvals/" + granted, { allow: true }))
+  const result = await invoke(granted)
+  assert.equal(result.isError, false, result.text.slice(0, 400))
+  const items = list(field(result.body, "items"))
+  assert.ok(items.length)
+  assert.ok(items.every(item => item.kind === "file" || item.kind === "folder"))
+})
+
 test("creating an artifact persists source and the live storage database in one private package", async () => {
   const token = await den.mintMcpToken(owner, orgId)
   const created = await den.callMcpTool(token, "create_app", {
@@ -159,12 +257,12 @@ test("creating an artifact persists source and the live storage database in one 
   })
   assert.equal(created.isError, false, created.text.slice(0, 300))
   const appId = text(field(created.structured, "app", "appId"), "app")
-  const reply = await den.request(token, "POST", "/mcp/agent/connections/" + appId, {
+  const saveProject = (name: string) => den.request(token, "POST", "/mcp/agent/connections/" + appId, {
     headers: { accept: "application/json, text/event-stream" },
     body: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "storage_write",
-      arguments: { collection: "projects", action: "insert", values: { name: "New project" } } } },
+      arguments: { collection: "projects", action: "insert", values: { name } } } },
   })
-  assert.equal(reply.status, 200)
+  assert.equal((await saveProject("New project")).status, 200)
   const { syncArtifacts } = await import("../../src/drives/artifacts.js")
   await syncArtifacts()
   const saved = [...files].filter(([key]) => key.includes("/.artifacts/" + appId + "/"))
@@ -184,6 +282,31 @@ test("creating an artifact persists source and the live storage database in one 
   assert.equal(cards.length, 1)
   assert.equal(cards[0].kind, "artifact")
   assert.equal(cards[0].path, null)
+  const preview = "/v1/drive/packages/" + cards[0].id + "/artifact"
+  const artifact = expect(await admin("GET", preview))
+  assert.equal(field(artifact, "text"), "Track projects")
+  assert.deepEqual(field(artifact, "collections"), ["projects"])
+  assert.equal(field(artifact, "databaseBytes"), bytes.length)
+  assert.doesNotMatch(JSON.stringify(artifact), /function View|New project|<html|\.sqlite/)
+  expect(await me("GET", preview), 404)
+  const { rowAt } = await import("../../src/drives/files.js")
+  const drive = { organizationId: normalizeDenTypeId("organization", orgId), memberId: normalizeDenTypeId("member", owner.memberId) }
+  const ids = async () => Promise.all(["app.json", "database.sqlite"].map(async name =>
+    (await rowAt(drive, ".artifacts/" + appId + "/" + name))?.id))
+  const before = await ids()
+  assert.ok(before.every(Boolean))
+  assert.equal((await saveProject("Second project")).status, 200)
+  rejectDatabase = true
+  try { await syncArtifacts() } finally { rejectDatabase = false }
+  assert.deepEqual(await ids(), before)
+  assert.equal(field(expect(await admin("GET", preview)), "sync"), "retrying")
+  const { scheduleArtifact } = await import("../../src/drives/artifacts.js")
+  await scheduleArtifact({ organizationId: orgId, appId })
+  await syncArtifacts()
+  const after = await ids()
+  assert.notEqual(after[0], before[0])
+  assert.notEqual(after[1], before[1])
+  assert.equal(field(expect(await admin("GET", preview)), "sync"), null)
   assert.ok(!JSON.stringify(expect(await me("GET", "/v1/drive"))).includes(appId))
   assert.doesNotMatch(await den.auditStorageText(), /fixture-secret|fixture-access|X-Amz-Signature/)
 })
@@ -275,6 +398,62 @@ test("web workspace and cloud chat attachments keep the original across retries 
   assert.equal((await me("GET", assets + "/files/" + file.id)).text, "abc")
   expect(await admin("GET", assets + "/files/" + file.id), 404)
   expect(await me("GET", "/v1/drive/packages/" + web.id + "/files/" + file.id), 404)
+})
+
+test("web workspace imports remain scoped, skip dot files and reject a changed source or destination", async () => {
+  const { webWorkspace } = await import("../../src/drives/workspaces.js")
+  const { workspaceFiles, saveWorkspaceFile } = await import("../../src/drives/web-files.js")
+  const caller = {
+    organizationId: normalizeDenTypeId("organization", orgId), memberId: normalizeDenTypeId("member", member.memberId),
+    userId: normalizeDenTypeId("user", member.userId),
+  }
+  const web = await webWorkspace(caller, "wkr_web", "My computer")
+  assert.ok(web)
+  const url = "/v1/drive/packages/" + web.id
+  expect(await admin("GET", url + "/workspace"), 404)
+  const path = "Reports/notes.txt"
+  let version = 42
+  let alter = false
+  let closed = 0
+  const connect = async () => ({
+    workspaceId: "ws_notes",
+    async request(route: string, method?: string) {
+      if (route === "/workspace/ws_notes/files/sessions" && method === "POST") return Response.json({ session: { id: "fs_1" } })
+      if (route.startsWith("/files/sessions/fs_1/catalog/snapshot")) {
+        return Response.json({ items: [path, ".env", "Reports/.private/key", "../outside"].map(path =>
+          ({ path, kind: "file", size: 3, mtimeMs: version })), truncated: false })
+      }
+      if (route === "/files/sessions/fs_1" && method === "DELETE") { closed++; return Response.json({ ok: true }) }
+      assert.equal(new URL(route, "https://example.test").searchParams.get("path"), path)
+      if (route.includes("/files/stat?")) return Response.json({ kind: "file", size: 3, updatedAt: version })
+      assert.ok(route.startsWith("/workspace/ws_notes/files/raw?"))
+      if (alter) version++
+      return new Response("abc")
+    },
+  })
+  const listing = await workspaceFiles(caller, web.id, connect)
+  assert.equal(closed, 1)
+  assert.deepEqual(listing.items.map(item => item.path), [path])
+  const source = { ...listing.items[0], workspaceId: listing.workspaceId }
+  await assert.rejects(saveWorkspaceFile(caller, web.id, { ...source, path: "../foo" }, connect), /shorter name/)
+  await assert.rejects(saveWorkspaceFile(caller, web.id, { ...source, workspaceId: "ws_other" }, connect), /changed/)
+  alter = true
+  await assert.rejects(saveWorkspaceFile(caller, web.id, source, connect), /changed/)
+  alter = false
+  const latest = { ...source, mtimeMs: version }
+  await saveWorkspaceFile(caller, web.id, latest, connect)
+  await assert.rejects(saveWorkspaceFile(caller, web.id, latest, connect), /changed|progress/)
+  const [saved] = list(field(expect(await me("GET", url)), "items"))
+  assert.equal(saved.title, path)
+  assert.equal((await me("GET", url + "/files/" + saved.id)).text, "abc")
+  const current = await workspaceFiles(caller, web.id, connect)
+  assert.equal(current.items[0].expectedVersion, saved.id)
+  await saveWorkspaceFile(caller, web.id, { ...current.items[0], workspaceId: current.workspaceId }, connect)
+  expect(await me("GET", url + "/files/" + saved.id), 404)
+  const [latestFile] = list(field(expect(await me("GET", url)), "items"))
+  expect(await admin("DELETE", url + "/workspace/" + latestFile.id), 404)
+  expect(await me("DELETE", url + "/workspace/" + latestFile.id))
+  assert.equal(list(field(expect(await me("GET", url)), "items")).length, 0)
 })
 
 test("turning drives off prevents reads and writes without deleting existing data", async () => {

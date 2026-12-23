@@ -3,7 +3,7 @@
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { AppWindow, ArrowUpRight, ChevronRight, Download, FileText, Folder, FolderPlus, Globe, HardDrive, MessagesSquare, RefreshCw, Trash2, Upload, UserRound } from "lucide-react";
 import { useSearchParams } from "next/navigation";
-import { useRef, useState } from "react";
+import { useDeferredValue, useRef, useState } from "react";
 import { DenButton } from "../../_components/ui/button";
 import { DASHBOARD_PAGE_CLASS } from "../../_components/ui/dashboard-styles";
 import { DenInput } from "../../_components/ui/input";
@@ -15,6 +15,8 @@ import { ConfirmDialog, ItemPanel, ItemRow, ItemRowsSkeleton, ItemSection } from
 import { workbotEntryHref } from "../_lib/workbot-entry";
 import { useOrgDashboard } from "../_providers/org-dashboard-provider";
 import { consentText, driveClient, formatBytes, type DriveItem } from "./files";
+import { ArtifactPreview } from "./artifact-preview";
+import { WorkspacePicker } from "./workspace-picker";
 
 const icons = { file: FileText, folder: Folder, artifact: AppWindow, workbot: MessagesSquare, agent: UserRound, workspace: Globe };
 const rank = (item: DriveItem) => item.kind === "folder" ? 0 : item.kind === "file" ? 2 : 1;
@@ -40,6 +42,7 @@ function Browser({ scope, orgId }: { scope: string; orgId: string }) {
   const [managed, setManaged] = useState<DriveItem | null>(null);
   const requested = useSearchParams().get("request");
   const [search, setSearch] = useState("");
+  const filter = useDeferredValue(search.trim());
   const [newName, setNewName] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -49,9 +52,9 @@ function Browser({ scope, orgId }: { scope: string; orgId: string }) {
   const newFolderButton = useRef<HTMLSpanElement>(null);
   const api = driveClient(orgId);
   const query = useInfiniteQuery({
-    queryKey: ["personal-drive", scope, folder],
+    queryKey: ["personal-drive", scope, folder, filter],
     initialPageParam: "",
-    queryFn: ({ signal, pageParam }) => api.list(folder, signal, pageParam),
+    queryFn: ({ signal, pageParam }) => api.list(folder, signal, pageParam, filter),
     getNextPageParam: last => last.nextCursor ?? undefined,
     refetchOnWindowFocus: "always",
     refetchInterval: state => state.state.data?.pages.some(page => page.items.some(item => item.sync === "saving")) ? 5000 : 30_000,
@@ -61,8 +64,8 @@ function Browser({ scope, orgId }: { scope: string; orgId: string }) {
   const drive = query.data?.pages[0];
   const approvals = drive?.approvals.filter(item => !requested || item.id === requested) ?? [];
   const loaded = query.data?.pages.flatMap(page => page.items) ?? [];
-  const items = loaded.filter(item => item.title.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()))
-    .sort((a, b) => rank(a) - rank(b) || a.title.localeCompare(b.title, undefined, { numeric: true })) ?? [];
+  const items = loaded.slice()
+    .sort((a, b) => rank(a) - rank(b) || a.title.localeCompare(b.title, undefined, { numeric: true }));
   const parts = folder ? folder.split("/") : [];
 
   function open(path: string) {
@@ -101,7 +104,12 @@ function Browser({ scope, orgId }: { scope: string; orgId: string }) {
     newFolderButton.current?.querySelector("button")?.focus();
   }
 
-  if (managed) return <SavedFiles scope={scope} orgId={orgId} folder={managed} close={() => { setManaged(null); void query.refetch(); }} />;
+  if (managed) {
+    const close = () => { setManaged(null); void query.refetch(); };
+    const href = destination(managed, orgId);
+    if (href) return <ArtifactPreview scope={scope} orgId={orgId} folder={managed} href={href} close={close} />;
+    return <SavedFiles scope={scope} orgId={orgId} folder={managed} close={close} />;
+  }
 
   return (
     <div className={DASHBOARD_PAGE_CLASS + " grid gap-5"} data-testid="my-drive"
@@ -110,7 +118,7 @@ function Browser({ scope, orgId }: { scope: string; orgId: string }) {
         if (event.dataTransfer.files.length > 1) setError("Drop one file at a time.");
         else send(event.dataTransfer.files[0]);
       }}>
-      <DenPageHeader size="compact" title="My Drive" action={
+      <DenPageHeader size="compact" className="max-sm:flex-col max-sm:gap-3 max-sm:[&>div]:ml-0" title="My Drive" action={
         <div className="flex items-center gap-2">
           <DenButton size="sm" variant="ghost" aria-label="Refresh My Drive" icon={RefreshCw} disabled={busy || query.isFetching} onClick={() => void query.refetch()} />
           <span ref={newFolderButton}><DenButton size="sm" variant="secondary" icon={FolderPlus} disabled={!drive || busy} onClick={() => setNewName("")}>New folder</DenButton></span>
@@ -123,7 +131,7 @@ function Browser({ scope, orgId }: { scope: string; orgId: string }) {
         {approvals.map(request => <div key={request.id} className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--den-list-line)] py-3">
           <div className="min-w-0 flex-1 basis-60 text-[13px]">
             <div className="wrap-anywhere font-medium">{consentText(request)}</div>
-            <div className="text-[12px] text-[var(--dls-text-secondary)]">Expires at {new Date(request.expiresAt).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}</div>
+            <div className="text-[12px] text-[var(--dls-text-secondary)]">Request {request.id.slice(0, 8)} · Expires at {new Date(request.expiresAt).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}</div>
           </div>
           <div className="flex gap-2">
             <DenButton size="sm" variant="secondary" disabled={busy} onClick={() => void run(() => api.decide(request.id, false), "Request declined.")}>Decline</DenButton>
@@ -139,7 +147,7 @@ function Browser({ scope, orgId }: { scope: string; orgId: string }) {
             <DenButton variant="plain" size="inline" onClick={() => open(parts.slice(0, index + 1).join("/"))} disabled={busy}><span className="max-w-40 truncate">{name}</span></DenButton>
           </span>)}
         </nav>
-        <DenInput aria-label="Find in this folder" type="search" placeholder="Find in this folder" value={search} onChange={e => setSearch(e.target.value)} className="!h-8 !w-48 !px-3 !text-[13px]" />
+        <DenInput aria-label="Find in this folder" type="search" maxLength={255} placeholder="Find in this folder" value={search} onChange={e => setSearch(e.target.value)} className="!h-8 !w-48 !px-3 !text-[13px]" />
       </div>
       {newName !== null ? <form className="flex items-center gap-2" onSubmit={e => {
         e.preventDefault();
@@ -167,12 +175,12 @@ function Browser({ scope, orgId }: { scope: string; orgId: string }) {
           const packageItem = item.path === null;
           const label = item.sync === "retrying" ? "Backup delayed. Check available storage." : item.sync ? "Saving to Drive" : item.preview;
           return <ItemRow key={item.id} testId={"drive-" + item.kind} logo={<Icon size={18} strokeWidth={1.5} />}
-            title={href ? item.title : <DenButton size="inline" variant="plain" disabled={busy}
+            title={<DenButton size="inline" variant="plain" disabled={busy}
               onClick={() => packageItem ? setManaged(item) : item.kind === "folder" ? open(item.path ?? "") : void run(() => api.download(item))}>
               <span className="max-w-60 truncate">{item.title}</span>
-            </DenButton>} href={href} description={packageItem ? label : undefined} wrapDescription
+            </DenButton>} description={packageItem ? label : undefined} wrapDescription
             status={item.kind !== "folder" ? formatBytes(item.sizeBytes) : undefined} statusOnNarrow
-            action={packageItem ? (href ? <ArrowUpRight size={16} aria-hidden /> : <DenButton variant="ghost" size="sm" icon={ChevronRight} aria-label={"Open " + item.title} onClick={() => setManaged(item)} />) : <div className="flex gap-1">
+            action={packageItem ? (href ? <DenButton variant="ghost" size="sm" icon={ArrowUpRight} aria-label={"Open " + item.title} href={href} /> : <DenButton variant="ghost" size="sm" icon={ChevronRight} aria-label={"Open " + item.title} onClick={() => setManaged(item)} />) : <div className="flex gap-1">
               {item.kind === "file" ? <DenButton size="sm" variant="ghost" icon={Download} disabled={busy} aria-label={"Download " + item.title} onClick={() => void run(() => api.download(item))} /> : null}
               <DenButton size="sm" variant="ghost" icon={Trash2} disabled={busy} aria-label={"Delete " + item.title} onClick={() => setConfirm({ item })} />
             </div>} />;
@@ -200,6 +208,9 @@ function SavedFiles({ scope, orgId, folder, close }: { scope: string; orgId: str
   const api = driveClient(orgId);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState("");
+  const [picking, setPicking] = useState(false);
+  const [removing, setRemoving] = useState<DriveItem | null>(null);
+  const workspace = folder.kind === "workspace" && folder.resourceId !== "cloud-chats";
   const query = useInfiniteQuery({
     queryKey: ["drive-assets", scope, folder.id],
     initialPageParam: "",
@@ -223,9 +234,12 @@ function SavedFiles({ scope, orgId, folder, close }: { scope: string; orgId: str
       <ChevronRight size={14} />
       <Icon size={16} /><span className="truncate">{folder.title}</span>
     </nav>
-    <DenPageHeader size="compact" title="Saved files" action={
+    {workspace && picking ? <WorkspacePicker folderId={folder.id} scope={scope} api={api}
+      close={() => { setPicking(false); void query.refetch(); }} /> : <>
+    <DenPageHeader size="compact" className="max-sm:flex-col max-sm:gap-3 max-sm:[&>div]:ml-0" title="Saved files" action={
       <div className="flex items-center gap-2">
         <DenButton size="sm" variant="ghost" aria-label="Refresh files" icon={RefreshCw} disabled={query.isFetching} onClick={() => void query.refetch()} />
+        {workspace ? <DenButton size="sm" icon={Globe} onClick={() => setPicking(true)}>Add from workspace</DenButton> : null}
         {folder.kind === "workbot" ? <DenButton size="sm" href={workbotEntryHref(orgId)} icon={MessagesSquare}>Open Workbot</DenButton> : null}
         {folder.kind !== "workspace" ? <DenButton size="sm" variant="secondary" href={getMyComputersRoute()}>My Computers</DenButton> : null}
       </div>
@@ -236,9 +250,22 @@ function SavedFiles({ scope, orgId, folder, close }: { scope: string; orgId: str
     {items.length ? <ItemPanel>
       {items.map(item => <ItemRow key={item.id} logo={<FileText size={18} strokeWidth={1.5} />}
         title={item.title} description={new Date(item.updatedAt).toLocaleString()} status={formatBytes(item.sizeBytes)} statusOnNarrow
-        action={<DenButton variant="ghost" size="sm" disabled={!!busy} loading={busy === item.id}
-          aria-label={"Download " + item.title} icon={Download} onClick={() => void download(item)} />} />)}
+        action={<div className="flex gap-1">
+          <DenButton variant="ghost" size="sm" disabled={!!busy} loading={busy === item.id}
+            aria-label={"Download " + item.title} icon={Download} onClick={() => void download(item)} />
+          {workspace ? <DenButton variant="ghost" size="sm" disabled={!!busy} icon={Trash2}
+            aria-label={"Remove copy of " + item.title} onClick={() => setRemoving(item)} /> : null}
+        </div>} />)}
     </ItemPanel> : null}
     {query.hasNextPage ? <DenButton size="sm" variant="secondary" disabled={query.isFetching} onClick={() => void query.fetchNextPage()}>Show more</DenButton> : null}
+    <ConfirmDialog destructive confirm={removing && {
+      title: "Remove " + removing.title + " from My Drive?", description: "The original file will stay in your workspace.", action: "Remove copy",
+    }} onClose={() => setRemoving(null)} onConfirm={async () => {
+      if (!removing) return;
+      await api.removeCopy(folder.id, removing.id);
+      setRemoving(null);
+      await query.refetch();
+    }} />
+    </>}
   </div>;
 }
