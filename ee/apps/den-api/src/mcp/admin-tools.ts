@@ -33,7 +33,9 @@ import { readLifecycleEmailReport } from "../admin-metrics/lifecycle-email-repor
 import { readTaskUserWindows } from "../admin-metrics/metrics.js"
 import { normalizeRows } from "../admin-metrics/sql.js"
 
-export const DEN_ADMIN_MCP_VERSION = "0.13.0"
+import { setAdminWebAccess, webAccessInput } from "../admin-web-access.js"
+
+export const DEN_ADMIN_MCP_VERSION = "0.14.0"
 
 const QUERY_TIMEOUT_MS = 15_000
 const DATABASE_TIME_LIMIT_MS = QUERY_TIMEOUT_MS - 1_000
@@ -427,6 +429,31 @@ export function registerAdminMcpTools(server: McpServer, admin: AdminToolCaller 
             seatLimit: plan.seats ?? plan.userLimit ?? input.data.seatLimit,
           },
         }
+      }),
+  )
+
+  server.registerTool(
+    "den_set_org_web_access",
+    {
+      description: "Admin write tool: grant or revoke complimentary OpenWork Web access for one organization. Requires an audit reason. No automatic expiry. Cannot grant during an ongoing Web subscription. Does not change Stripe, the plan, or individual member settings. Returns resolved organization access.",
+      inputSchema: webAccessInput.extend({ organizationId: z.string().min(1).describe("Exact organization id, e.g. org_...") }),
+    },
+    async ({ organizationId, enabled, reason }) =>
+      writeScopeMissing("den_set_org_web_access") ?? run(async () => {
+        const actor = requireAdmin()
+        if (!isOrganizationId(organizationId)) throw new Error("Invalid organization id")
+        const [organization] = await db
+          .select({ id: OrganizationTable.id, name: OrganizationTable.name, slug: OrganizationTable.slug })
+          .from(OrganizationTable)
+          .where(eq(OrganizationTable.id, organizationId))
+          .limit(1)
+        if (!organization) throw new Error(`No organization found for ${organizationId}`)
+        return runPlatformAdminServiceAction("organization.web.complimentary.set", actor, organization, async (capture) => {
+          const access = await setAdminWebAccess(organization.id, { enabled, reason }, normalizeDenTypeId("user", actor.userId), capture)
+          if (access === "subscription_exists") throw new Error("Cannot grant complimentary access during an ongoing OpenWork Web subscription.")
+          if (access === "not_found") throw new Error("Organization not found")
+          return { ok: true, organization: { ...organization, openworkWebAccess: access } }
+        })
       }),
   )
 
