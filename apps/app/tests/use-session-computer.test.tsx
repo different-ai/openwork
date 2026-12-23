@@ -1,15 +1,16 @@
 /** @jsxImportSource react */
+import "./dom-preload";
 import { afterAll, afterEach, beforeEach, expect, mock, test } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { LOCAL_SANDBOX_ID, LOCAL_SANDBOX_PROVIDER, THIS_COMPUTER_ID, type PickerComputer, type SessionComputerSelectResponse, type SessionComputerState } from "@openwork/types/computer-picker";
 import { notifyManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act } from "react";
-import { createRoot } from "react-dom/client";
 import type { OpenworkServerClient } from "../src/app/lib/openwork-server";
 import { t } from "../src/i18n";
 
 const ownedDom = typeof window === "undefined";
 if (ownedDom) GlobalRegistrator.register({ url: "https://web.example/" });
+const { createRoot } = await import("react-dom/client");
 const previousAct = Reflect.get(globalThis, "IS_REACT_ACT_ENVIRONMENT");
 Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
 
@@ -18,7 +19,8 @@ const useDesktopFeature = mock((key: string) => key === "computers" && featureEn
 const markFeatureUsed = mock((_key: string) => {});
 const toastError = mock((_message: string) => {});
 mock.module("../src/react-app/domains/session/status/use-desktop-feature", () => ({ useDesktopFeature }));
-mock.module("../src/app/lib/den", () => ({ markFeatureUsed }));
+const realDen = await import("../src/app/lib/den");
+mock.module("../src/app/lib/den", () => ({ ...realDen, markFeatureUsed }));
 mock.module("../src/components/ui/sonner", () => ({ toast: { error: toastError } }));
 
 const { applyPendingSessionComputer, useSessionComputer } = await import("../src/react-app/domains/session/surface/composer/use-session-computer");

@@ -1,3 +1,4 @@
+import "./dom-preload";
 import { afterEach, expect, mock, test } from "bun:test";
 import type { Session } from "@opencode-ai/sdk/v2/client";
 import type { SessionComputerSelectResponse } from "@openwork/types/computer-picker";
