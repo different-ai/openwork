@@ -1,6 +1,7 @@
 import { formatAutomationSchedule } from "@openwork/types/automation-schedule";
 import type { AutomationRun, AutomationRunEvent } from "@openwork/types/automations";
 import { denYourConnectionUrl } from "@/app/lib/den-dashboard-links";
+import { currentLocale } from "@/i18n";
 
 type RunReceiptState = Pick<AutomationRun, "status" | "error" | "attemptCount" | "startedAt">;
 
@@ -75,7 +76,7 @@ export function automationRunConnectionFix(
 }
 
 export function formatAutomationTime(value: number | null | undefined) {
-  return typeof value === "number" ? new Date(value).toLocaleString() : "—";
+  return typeof value === "number" ? new Date(value).toLocaleString(currentLocale()) : "—";
 }
 
 export { formatAutomationSchedule };

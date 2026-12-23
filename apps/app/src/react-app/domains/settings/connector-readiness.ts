@@ -1,5 +1,6 @@
 import type { DenExternalMcpConnection } from "../../../app/lib/den";
 import { providerSetupProblem } from "../connections/connection-sign-in-problem";
+import { currentLocale } from "@/i18n";
 
 export type RecordedConnectorState = "Set up" | "Change setting" | "Sign in" | "Checking…" | "Ready" | "Couldn't verify" | "Not checked";
 
@@ -27,7 +28,7 @@ export function recordedConnectorState(connection: DenExternalMcpConnection, vie
 }
 
 function formatTime(value: string) {
-  return new Date(value).toLocaleString(undefined, { dateStyle: "short", timeStyle: "short" });
+  return new Date(value).toLocaleString(currentLocale(), { dateStyle: "short", timeStyle: "short" });
 }
 
 export function recordedConnectorNote(connection: DenExternalMcpConnection, view: RecordedConnectorView = {}) {
