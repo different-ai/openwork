@@ -257,8 +257,11 @@ async function verifySes(transport: SesTransport, from: string | undefined, opti
       const account = await client.send(new GetAccountCommand({}), { abortSignal: controller.signal })
       const sender = emailSender(from)
       if (!sender) return "sender_unverified"
-      const verified = await sesIdentityVerified(client, sender.address, controller.signal)
-        || await sesIdentityVerified(client, sender.domain, controller.signal)
+      let verified = await sesIdentityVerified(client, sender.address, controller.signal)
+      const labels = sender.domain.split(".")
+      for (let index = 0; !verified && index < labels.length - 1; index += 1) {
+        verified = await sesIdentityVerified(client, labels.slice(index).join("."), controller.signal)
+      }
       if (!verified) return "sender_unverified"
       if (property(account, "SendingEnabled") === false || property(account, "ProductionAccessEnabled") === false) return "sending_restricted"
       return "verified"
