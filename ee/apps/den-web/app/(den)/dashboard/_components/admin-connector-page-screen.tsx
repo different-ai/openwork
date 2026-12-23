@@ -4,7 +4,7 @@ import { ChevronDown, Lock } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { type ReactNode, useRef, useState } from "react";
 import { DenButton } from "../../_components/ui/button";
-import { getLibraryConnectorRoute, getMcpConnectionRoute, getMcpConnectionsRoute, getOrgAccessFlags, getToolTesterRoute, orgFeatureEnabled, permissionLockReason } from "../../_lib/den-org";
+import { getLibraryConnectorRoute, getMcpConnectionRoute, getMcpConnectionsRoute, getOrgAccessFlags, getToolTesterRoute, permissionLockReason } from "../../_lib/den-org";
 import { useDenFlow } from "../../_providers/den-flow-provider";
 import { useOrgDashboard } from "../_providers/org-dashboard-provider";
 import { type AccessDraft, accessAddedToast } from "./access-summary";
@@ -185,8 +185,11 @@ export function AdminConnectorPageScreen({ connection, confirmRemove = false }: 
     : connection.issuerReviewRequired ? <DenButton variant="secondary" size="xs" onClick={() => setSettingsOpen(true)}>Review sign-in server</DenButton>
     : <DenButton variant="secondary" size="xs" loading={signIn.pendingId === connectionId} onClick={() => void signIn.signIn(connection)}>Sign in</DenButton>;
 
+  const provisioned = !native
+    && connection.authType === "oauth" && connection.credentialMode === "per_member" && !connection.setupRequired;
   const details = [
-    ...(connection.authType === "oauth"
+    ...(provisioned && !connection.connected ? [{ label: "Status", value: "Pending first sign-in" }] : []),
+    ...(connection.authType === "oauth" && (!provisioned || assignedConnection)
       ? [{ label: connection.credentialMode === "shared" ? "Organization account" : "Your account", value: accountValue }]
       : []),
     ...(addedBy ? [{ label: "Added by", value: addedBy }] : []),
@@ -268,7 +271,7 @@ export function AdminConnectorPageScreen({ connection, confirmRemove = false }: 
 
       {native ? null : <WhatYourAiCanDo tools={tools.data?.tools ?? []} loading={tools.isLoading} signedIn={signedIn} error={Boolean(tools.error)} />}
 
-      {orgContext && memberAccess?.isAdmin && !native && !aliasOnly && orgFeatureEnabled(orgContext, "toolPermissions") ? (
+      {orgContext && orgContext.deploymentCapabilities.deployment === "cloud" && memberAccess?.isAdmin && !native && !aliasOnly ? (
         <ToolPermissionsSection key={`${orgContext.organization.id}:${connectionId}`} org={orgContext} connectionId={connectionId}
           signedIn={signedIn} catalog={tools} signingIn={signIn.pendingId === connectionId}
           signInLabel={connection.authType === "oauth" && !connection.issuerReviewRequired ? "Sign in" : "Open settings"}

@@ -1,11 +1,21 @@
 import assert from "node:assert/strict"
 import { after, test } from "node:test"
-import { inArray } from "@openwork-ee/den-db/drizzle"
-import { PlatformAuditEventTable } from "@openwork-ee/den-db/schema"
-import { createDenTypeId } from "@openwork-ee/utils/typeid"
+import { FEATURE_KEYS, featureGraduatedOn } from "@openwork/features"
+import { and, eq, inArray } from "@openwork-ee/den-db/drizzle"
+import { FeatureRolloutTable, MemberFeatureTable, OrganizationFeatureTable, PlatformAuditEventTable } from "@openwork-ee/den-db/schema"
+import { createDenTypeId, normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import { bootDen, field, summary, text } from "./harness.js"
 
-const den = await bootDen({ env: { DEN_DEPLOYMENT: "cloud" } })
+const retiredCloudFeatures = [
+  "adminComputerSetup", "agentSlackDm", "browserToolApprovals", "clientAccessControls",
+  "computerGrants", "durableDesktopAnalytics", "toolActivityHistory",
+  "artifactStorage", "landingAdConsent", "landingDownloadLinkEmail", "mcpLibrary",
+  "onboardingEmails", "poppyDiscovery", "toolPermissions", "usageAlertEmails",
+]
+const oldLocks = Object.fromEntries(retiredCloudFeatures.map((key) => [
+  `DEN_FEATURE_${key.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toUpperCase()}`, "false",
+]))
+const den = await bootDen({ env: { DEN_DEPLOYMENT: "cloud", ...oldLocks } })
 after(() => den.close())
 const { db } = await import("../../src/db.js")
 const org = await den.createOrg(await den.signUp("Feature Owner"), "Member feature workspace")
@@ -32,6 +42,73 @@ test("published clients still receive fixed values for graduated features", asyn
     assert.equal(field(signedOut.body, "features", key), true, key)
     assert.equal(field(signedIn.body, "features", key), true, key)
     assert.equal(field(admin.body, "featureStates", key), undefined, key)
+  }
+})
+
+test("cloud-only graduated features stay on for old clients but cannot be configured", async () => {
+  const signedOut = await den.request(null, "GET", "/v1/features")
+  const signedIn = await den.request(target.token, "GET", "/v1/org", { orgId: org.orgId })
+  const admin = await den.request(adminToken, "GET", path())
+  for (const result of [signedOut, signedIn, admin]) assert.equal(result.status, 200, summary(result))
+  for (const key of retiredCloudFeatures) {
+    assert.equal(field(signedOut.body, "features", key), true, key)
+    assert.equal(field(signedIn.body, "features", key), true, key)
+    assert.equal(field(admin.body, "featureStates", key), undefined, key)
+    const update = await den.request(adminToken, "PUT", `/v1/admin/features/${key}`, { body: { killed: true } })
+    assert.equal(update.status, 400, summary(update))
+    assert.equal(field(update.body, "message"), "Unknown feature.", key)
+  }
+})
+
+test("retired administrator recovery inputs and historical rows do not enable recovery", async () => {
+  const key = "administratorRecovery"
+  const organizationId = normalizeDenTypeId("organization", org.orgId)
+  const memberId = normalizeDenTypeId("member", target.memberId)
+  await db.insert(FeatureRolloutTable).values({ feature_key: key, enabled: true })
+  await db.insert(OrganizationFeatureTable).values({ organization_id: organizationId, feature_key: key, enabled: true, source: "platform" })
+  await db.insert(MemberFeatureTable).values({ member_id: memberId, feature_key: key, enabled: true })
+
+  const readRows = () => Promise.all([
+    db.$primary.select().from(FeatureRolloutTable).where(eq(FeatureRolloutTable.feature_key, key)),
+    db.$primary.select().from(OrganizationFeatureTable).where(and(
+      eq(OrganizationFeatureTable.organization_id, organizationId), eq(OrganizationFeatureTable.feature_key, key),
+    )),
+    db.$primary.select().from(MemberFeatureTable).where(and(
+      eq(MemberFeatureTable.member_id, memberId), eq(MemberFeatureTable.feature_key, key),
+    )),
+  ])
+  const before = await readRows()
+  assert.deepEqual(before.map(([row]) => row?.enabled), [true, true, true])
+  for (const enabled of [false, true]) {
+    const oldInput = await den.setFeature(org.orgId, key, enabled)
+    assert.equal(oldInput.status, 200, summary(oldInput))
+    assert.equal(field(oldInput.body, "capabilities", key), undefined)
+    assert.equal(field(oldInput.body, "featureStates", key), undefined)
+    assert.deepEqual(await readRows(), before)
+  }
+
+  const signedOut = await den.request(null, "GET", "/v1/features")
+  const signedIn = await den.request(target.token, "GET", "/v1/org", { orgId: org.orgId })
+  const memberState = await den.request(adminToken, "GET", path())
+  for (const result of [signedOut, signedIn, memberState]) assert.equal(result.status, 200, summary(result))
+  for (const result of [signedOut, signedIn]) assert.equal(field(result.body, "features", key), undefined)
+  assert.equal(field(memberState.body, "featureStates", key), undefined)
+  assert.deepEqual(await readRows(), before)
+})
+
+test("Cloud graduations stay on without deployment, organization or member controls", async () => {
+  const catalog = await den.request(adminToken, "GET", "/v1/admin/features")
+  const items = field(catalog.body, "features")
+  assert.ok(Array.isArray(items), summary(catalog))
+  const publicState = await den.request(null, "GET", "/v1/features")
+  const memberState = await den.request(target.token, "GET", "/v1/org", { orgId: org.orgId })
+  for (const key of FEATURE_KEYS.filter((key) => featureGraduatedOn(key, "cloud"))) {
+    assert.equal(items.some((item) => field(item, "key") === key), false)
+    assert.equal(field(publicState.body, "features", key), true)
+    assert.equal(field(memberState.body, "features", key), true)
+    assert.equal((await den.request(adminToken, "PUT", `/v1/admin/features/${key}`, { body: { killed: true } })).status, 400)
+    assert.equal((await den.setFeature(org.orgId, key, false)).status, 400)
+    assert.equal((await den.request(adminToken, "PUT", path(), { body: { capabilities: { [key]: false } } })).status, 400)
   }
 })
 

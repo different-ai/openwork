@@ -111,7 +111,7 @@ export function dropUserObjects(sql: Sql) {
   }
 }
 
-export function columnsOf(sql: Sql, name: string): string[] {
+function layout(sql: Sql, name: string) {
   const info = [...sql.exec(`PRAGMA table_xinfo(${ident(name)})`)]
   const names = info.map((r) => {
     if (typeof r.name !== "string") invalid("Invalid column name.")
@@ -120,10 +120,18 @@ export function columnsOf(sql: Sql, name: string): string[] {
   })
   const table = [...sql.exec("PRAGMA table_list")].find((r) => r.name === name && r.schema === "main")
   if (!table || table.type !== "table") unsupported(name, "expected ordinary table")
-  if (table.wr === 1) return names
+  const keys = info.filter((r) => typeof r.pk === "number" && r.pk > 0)
+  const prefix = keys.length > 0 && keys.every((r, i) => r === info[i] && r.notnull === 1)
+  const keyLength = prefix ? keys.length : undefined
+  if (table.wr === 1) return { names, keyLength }
   const rowid = ["_rowid_", "rowid", "oid"].find((n) => !names.some((c) => c.toLowerCase() === n))
   if (!rowid) unsupported(name, "all hidden rowid aliases are shadowed")
-  return [...names, rowid]
+  names.push(rowid)
+  return { names, keyLength }
+}
+
+export function columnsOf(sql: Sql, name: string): string[] {
+  return layout(sql, name).names
 }
 
 function encode(type: unknown, value: unknown, label: string): Value {
@@ -137,13 +145,13 @@ function encode(type: unknown, value: unknown, label: string): Value {
 }
 
 export function* rowsOf(sql: Sql, name: string): Generator<Row> {
-  const names = columnsOf(sql, name)
+  const { names, keyLength } = layout(sql, name)
   const cols = names.map(ident)
   const projection = cols.map(
     (c) =>
       `typeof(${c}), CASE typeof(${c}) WHEN 'integer' THEN CAST(${c} AS TEXT) WHEN 'text' THEN CAST(${c} AS BLOB) ELSE ${c} END`,
   )
-  const order = cols.map((c) => `${c} COLLATE BINARY, typeof(${c})`)
+  const order = cols.slice(0, keyLength).map((c) => `${c} COLLATE BINARY, typeof(${c})`)
   let cursor
   try {
     cursor = sql.exec(`SELECT ${projection.join(",")} FROM ${ident(name)} ORDER BY ${order.join(",")}`)

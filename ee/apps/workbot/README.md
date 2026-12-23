@@ -1,12 +1,16 @@
 # Workbot
 
-One ongoing chat per member, on its own address (`chat.openworklabs.com`). People sign in with their OpenWork
-account through Den; the conversation runs on the [headless runner](../headless-runner) with kept files and a
-Linux computer.
+Workbot is the web chat. Members sign in through Den, and the [headless runner](../headless-runner/README.md)
+runs their conversations. Chat and connected apps do not require a Linux computer; the runner opens one
+only when needed for computer tasks and a provider is configured.
+
+For self-hosting, see the [Helm setup guide](../../../packages/docs/self-host/workbot-kubernetes.mdx).
+To run Workbot computers on your own server, see the [sandbox-link guide](../../../packages/docs/self-host/sandbox-link.mdx).
 
 ```
-browser ── chat.openworklabs.com (this app: page + API) ──┬── Den (sign-in, who you are, turn tokens)
-                                                          └── headless runner (the conversation)
+browser ── Workbot (web page + API) ──┬── Den (sign-in and turn tokens)
+                                      └── headless runner (chat)
+                                          └── Linux computer (optional)
 ```
 
 - **The page** is [`@openwork-ee/workbot-ui`](../../packages/workbot-ui), built with Vite and served by this app.

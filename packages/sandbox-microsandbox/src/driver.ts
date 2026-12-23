@@ -16,6 +16,7 @@ export type MicrosandboxMount = {
  */
 export type MicrosandboxNetwork =
   | { egress: "none" }
+  | { egress: "all" }
   | { egress: "allow-list"; domains: readonly string[] }
 
 export type GuestIdentity = {

@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import { mkdtemp, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { promisify } from "node:util";
 import { createMacAppIconResolver } from "./open-with-app-icons.mjs";
 
 // Solid red and blue 32x32 PNGs.
@@ -11,6 +13,10 @@ const BLUE = "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAAKklEQVR4nO3OIQEAAA
 const URL_PREFIX = "data:image/png;base64,";
 const ALPHA = "/Applications/Alpha.app";
 const BETA = "/Applications/Beta.app";
+
+const execFileAsync = promisify(execFile);
+// The app gives AppKit 750 ms, which it can miss while the pre-push hook runs every check at once.
+const runWithoutRush = (file, argv, options) => execFileAsync(file, argv, { ...options, timeout: 30_000 });
 
 function mockResolver(output, options = {}) {
   const calls = [];
@@ -146,7 +152,7 @@ test("overlapping concurrent requests reuse the first batch and load only new mi
 test("AppKit renders different 32x32 PNGs for real macOS bundles", { skip: process.platform !== "darwin" }, async () => {
   const paths = ["/System/Applications/TextEdit.app", "/System/Applications/Calculator.app"];
   const missing = "/System/Applications/OpenWork-Missing-Test-Bundle.app";
-  const resolve = createMacAppIconResolver();
+  const resolve = createMacAppIconResolver({ run: runWithoutRush });
   const icons = await resolve([paths[0], missing, paths[1]]);
   const pngs = paths.map((path) => {
     const url = icons.get(path);
@@ -170,7 +176,7 @@ test("AppKit renders the same icon for a symlink and its bundle, but none for a 
   await symlink(target, linked);
   await symlink(join(temp, "Missing.app"), broken);
 
-  const icons = await createMacAppIconResolver()([linked, broken, target]);
+  const icons = await createMacAppIconResolver({ run: runWithoutRush })([linked, broken, target]);
   assert.ok(icons.get(target)?.startsWith(URL_PREFIX));
   assert.equal(icons.get(linked), icons.get(target));
   assert.equal(icons.get(broken), null);

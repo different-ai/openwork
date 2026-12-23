@@ -13,7 +13,7 @@ import type { OAuthAppInput } from "./connector-setup";
 import { ConnectorDiscoveryChecks } from "./connector-discovery-checks";
 import type { DiscoveryCheck } from "./connector-discovery-stream";
 import { OAuthAppFields, createOAuthAppDraft, type OAuthAppDraft } from "./connector-setup-fields";
-import { connectorOAuthAccess, requestedScopeSelection } from "./connector-oauth-access";
+import { connectorOAuthAccess, parseRequestedScopes, requestedScopeSelection } from "./connector-oauth-access";
 import {
   type ConnectorRoute,
   type ConnectorRouteAuth,
@@ -97,7 +97,8 @@ function newHeaderRow(): RequestHeaderDraft {
   return { id: `header-${nextHeaderId}`, name: "", value: "" };
 }
 
-export function ConnectorRouteStep({ name, url, back, initial = null, discovery, discovering, unreachable, secretRequired, liveChecks, callbackUrl, oauthDraft, onOAuthDraftChange, onCancel, onContinue }: {
+export function ConnectorRouteStep({ name, url, back, initial = null, discovery, discovering, unreachable, secretRequired, liveChecks, callbackUrl, oauthDraft, onOAuthDraftChange, onCancel, onContinue, provisioning = false }: {
+  provisioning?: boolean;
   name: string;
   initial?: ConnectorRoute | null;
   url: string;
@@ -111,7 +112,7 @@ export function ConnectorRouteStep({ name, url, back, initial = null, discovery,
   onOAuthDraftChange?: (draft: OAuthAppDraft) => void;
   liveChecks?: { checks: DiscoveryCheck[]; failed: boolean; onRetry: (headers: McpRequestHeaderInput[]) => void };
   onCancel: () => void;
-  onContinue: (route: ConnectorRoute, oauthApp: OAuthAppInput | null) => void;
+  onContinue: (route: ConnectorRoute, oauthApp: OAuthAppInput | null, assign: boolean) => void;
 }) {
   const detected = detectedRoute(discovery);
   const [auth, setAuth] = useState<ConnectorRouteAuth | null>(initial?.auth ?? null);
@@ -120,10 +121,15 @@ export function ConnectorRouteStep({ name, url, back, initial = null, discovery,
   const [showProblems, setShowProblems] = useState(false);
   const [oauthError, setOauthError] = useState<string | null>(null);
   const [localOAuthDraft, setLocalOAuthDraft] = useState(createOAuthAppDraft);
-  const [scopeSelection, setScopeSelection] = useState<string[] | null>(initial?.requestedScopes ?? null);
+  const [scopeSelection, setScopeSelection] = useState<string[] | null>(initial?.requestSelectedScopesOnly ? null : initial?.requestedScopes ?? null);
   const [scopeReviewedKey, setScopeReviewedKey] = useState<string | null>(null);
   const access = connectorOAuthAccess(discovery);
-  const selectedScopes = requestedScopeSelection(discovery, scopeSelection ?? access.selectedDefault);
+  const [override, setOverride] = useState(initial?.requestSelectedScopesOnly === true);
+  const [customScopes, setCustomScopes] = useState<string | null>(initial?.requestSelectedScopesOnly ? initial.requestedScopes?.join(" ") ?? null : null);
+  const defaults = requestedScopeSelection(discovery, scopeSelection ?? access.selectedDefault);
+  const overriding = provisioning && override;
+  const selectedScopes = overriding ? parseRequestedScopes(customScopes ?? (scopeSelection ?? defaults).join(" ")) : defaults;
+  const ashby = url === "https://mcp.ashbyhq.com/mcp/v1";
   const scopeReviewKey = JSON.stringify([discovery?.authentication.resource, discovery?.authentication.authorizationServers.map((server) => server.issuer), access.conflictingScopes, selectedScopes]);
   const scopeReviewed = scopeReviewedKey === scopeReviewKey;
   const [accessError, setAccessError] = useState<string | null>(null);
@@ -137,6 +143,9 @@ export function ConnectorRouteStep({ name, url, back, initial = null, discovery,
   const { headers: requestHeaders, problems } = requestHeadersFromDrafts(headers, chosenAuth);
   const hasProblems = Object.keys(problems).length > 0;
   const usesOwnApp = chosenAuth === "oauth" && chosenClient === "own";
+  const guidedAshby = provisioning && ashby && chosenAuth === "oauth" && !usesOwnApp && !unreachable && !headers.length;
+  const [advanced, setAdvanced] = useState(false);
+  const showConfiguration = !guidedAshby || advanced;
 
   const automaticDescription = detected.automaticRegistration === "dynamic"
     ? `OpenWork registers itself with ${name}.`
@@ -144,19 +153,19 @@ export function ConnectorRouteStep({ name, url, back, initial = null, discovery,
       ? `${name} reads OpenWork's published app details.`
       : `OpenWork registers itself with ${name} when people first sign in.`;
 
-  const route: ConnectorRoute = { auth: chosenAuth, client: chosenClient, requestHeaders, ...(chosenAuth === "oauth" ? { requestedScopes: selectedScopes } : {}) };
+  const route: ConnectorRoute = { auth: chosenAuth, client: chosenClient, requestHeaders, ...(chosenAuth === "oauth" ? { requestedScopes: selectedScopes, ...(overriding ? { requestSelectedScopesOnly: true } : {}) } : {}) };
 
-  function submit(oauthApp: OAuthAppInput | null) {
+  function submit(oauthApp: OAuthAppInput | null, assign = false) {
     if (hasProblems) {
       setShowProblems(true);
       return;
     }
     if (chosenAuth === "oauth") {
-      if (access.requiresScopeChoice && selectedScopes.length === 0) { setAccessError("Choose the permissions to request before connecting."); return; }
+      if ((overriding || access.requiresScopeChoice) && selectedScopes.length === 0) { setAccessError("Choose at least one scope or use the provider defaults."); return; }
       if (access.conflictingScopes.length > 0 && !scopeReviewed) { setAccessError("Review the conflicting permission information before connecting."); return; }
     }
     setAccessError(null);
-    onContinue(route, oauthApp);
+    onContinue(route, oauthApp, assign);
   }
 
   const note = discovering
@@ -192,7 +201,15 @@ export function ConnectorRouteStep({ name, url, back, initial = null, discovery,
         />
       ) : null}
 
-      <section className="flex flex-col gap-2.5">
+      {guidedAshby ? (
+        <div className="flex items-center justify-between gap-3 text-[13px] text-gray-700">
+          <span>Each person signs in with Ashby</span>
+          <DenButton variant="secondary" size="sm" aria-expanded={advanced} onClick={() => setAdvanced(!advanced)}>
+            {advanced ? "Hide advanced settings" : "Advanced settings"}
+          </DenButton>
+        </div>
+      ) : null}
+      {showConfiguration ? <section className="flex flex-col gap-2.5">
         <SectionTitle title="Authentication" />
         <OptionPanel label="Authentication">
           <RouteOption
@@ -229,9 +246,9 @@ export function ConnectorRouteStep({ name, url, back, initial = null, discovery,
             detecting={false}
           />
         </OptionPanel>
-      </section>
+      </section> : null}
 
-      {chosenAuth === "oauth" ? (
+      {showConfiguration && chosenAuth === "oauth" ? (
         <section className="flex flex-col gap-2.5">
           <SectionTitle title="OAuth app" />
           <OptionPanel label="OAuth app">
@@ -270,7 +287,7 @@ export function ConnectorRouteStep({ name, url, back, initial = null, discovery,
                 error={oauthError}
                 formId={OAUTH_APP_FORM_ID}
                 hideSubmit
-                onSave={(input) => {
+                onSave={(input, assign) => {
                   if (!input.clientId.trim()) {
                     setOauthError("Paste the client ID first.");
                     return;
@@ -280,7 +297,7 @@ export function ConnectorRouteStep({ name, url, back, initial = null, discovery,
                     return;
                   }
                   setOauthError(null);
-                  submit(input);
+                  submit(input, assign);
                 }}
               />
             </RouteOption>
@@ -290,26 +307,54 @@ export function ConnectorRouteStep({ name, url, back, initial = null, discovery,
 
       {chosenAuth === "oauth" ? (
         <section className="flex flex-col gap-2.5" data-testid="connector-permissions">
-          <details className="group/permissions" open={access.requiresScopeChoice || access.conflictingScopes.length > 0}>
+          {provisioning && ashby ? (
+            <p className="text-[13px] leading-5 text-gray-600">
+              An Ashby admin must enable <strong>MCP Server</strong> in Organization Setup → Opt-In Features.
+              Assign this connector to people with Elevated Access.{" "}
+              <a className="underline" href="https://docs.ashbyhq.com/ashby-mcp-server-beta" target="_blank" rel="noreferrer">Ashby setup guide</a>
+            </p>
+          ) : null}
+          <details className="group/permissions" open={provisioning || access.requiresScopeChoice || access.conflictingScopes.length > 0}>
             <summary className="flex cursor-pointer list-none items-center gap-1.5 text-[13px] font-medium text-gray-700 [&::-webkit-details-marker]:hidden" data-testid="connector-permissions-summary"><ChevronRight className="h-3.5 w-3.5 transition-transform group-open/permissions:rotate-90 motion-reduce:transition-none" aria-hidden />Permissions requested{selectedScopes.length ? ` (${selectedScopes.length})` : ""}</summary>
             <div className="mt-3 flex flex-col gap-3">
-              <p className="text-[13px] leading-5 text-gray-600">Review the provider’s consent screen. A read-only tool endpoint does not make the OAuth grant read-only; the provider can require additional permissions or refresh access.</p>
+              {provisioning ? (
+                <label className="flex items-start gap-2 text-[13px] text-gray-700">
+                  <DenCheckbox className="mt-0.5" checked={overriding} onCheckedChange={(checked) => { setOverride(checked); setAccessError(null); }} data-testid="connector-scope-override" />
+                  <span>Request only these scopes
+                    <span className="block text-[12px] leading-5 text-gray-500">
+                      {overriding ? "Removing a scope can prevent sign-in. OpenWork keeps offline_access when requested for renewal." : "Use the provider’s defaults, or turn this on to edit the list before anyone signs in."}
+                    </span>
+                  </span>
+                </label>
+              ) : <p className="text-[13px] leading-5 text-gray-600">Review the provider’s consent screen. A read-only tool endpoint does not make the OAuth grant read-only; the provider can require additional permissions or refresh access.</p>}
               {access.conflictingScopes.length > 0 ? (
                 <label className="flex items-start gap-2 text-[13px] leading-5 text-gray-700">
                   <DenCheckbox checked={scopeReviewed} onCheckedChange={(checked) => setScopeReviewedKey(checked ? scopeReviewKey : null)} className="mt-1" />
                   I reviewed the permission conflict: the sign-in challenge requires {access.conflictingScopes.join(", ")}, but the resource metadata does not list it. Check with the server owner before approving access.
                 </label>
               ) : null}
+              {overriding ? (
+                <label className="flex flex-col gap-1 text-[12px] font-medium text-gray-700">
+                  Requested OAuth scopes
+                  <DenInput value={customScopes ?? selectedScopes.join(" ")} onChange={(event) => { setCustomScopes(event.target.value); setAccessError(null); }} placeholder="Enter scopes separated by spaces" data-testid="connector-scope-input" />
+                </label>
+              ) : null}
               <div className="flex flex-col divide-y divide-gray-100">
                 {[...access.requiredScopes, ...access.optionalScopes].map((scope) => {
                   const required = access.requiredScopes.includes(scope);
                   return <label key={scope} className="flex min-h-10 items-center gap-2 text-[13px] text-gray-700">
-                    <DenCheckbox aria-label={`Request ${scope}`} checked={selectedScopes.includes(scope)} disabled={required} onCheckedChange={(checked) => { setScopeSelection(checked ? [...selectedScopes, scope] : selectedScopes.filter((entry) => entry !== scope)); setAccessError(null); }} />
-                    <code className="break-all">{scope}</code><span className="ml-auto text-[12px] text-gray-500">{required ? "Required by provider" : "Optional"}</span>
+                    <DenCheckbox aria-label={`Request ${scope}`} checked={selectedScopes.includes(scope)} disabled={required && !overriding} onCheckedChange={(checked) => {
+                      const next = checked ? [...selectedScopes, scope] : selectedScopes.filter((entry) => entry !== scope);
+                      if (overriding) setCustomScopes(next.join(" "));
+                      else setScopeSelection(next);
+                      setAccessError(null);
+                    }} />
+                    <code className="break-all">{scope}</code><span className="ml-auto text-[12px] text-gray-500">{required ? provisioning ? "Requested by provider" : "Required by provider" : "Optional"}</span>
                   </label>;
                 })}
               </div>
               {!access.requiredScopes.length && !access.optionalScopes.length ? <p className="text-[12px] text-gray-500">The server did not advertise specific permissions. Its sign-in page will show the access it requests.</p> : null}
+              {provisioning ? <p className="text-[12px] text-gray-500">Check the final permissions on the provider’s consent screen. Tool rules in OpenWork are separate.</p> : null}
               <details className="text-[12px] text-gray-500"><summary className="cursor-pointer font-medium">Client registration details</summary><p className="mt-2">{automaticDescription} OpenWork chooses the supported registration method automatically; your own OAuth app remains an alternative.</p></details>
             </div>
           </details>
@@ -317,7 +362,7 @@ export function ConnectorRouteStep({ name, url, back, initial = null, discovery,
         </section>
       ) : null}
 
-      <section className="flex flex-col gap-2.5" data-testid="connector-route-headers">
+      {showConfiguration ? <section className="flex flex-col gap-2.5" data-testid="connector-route-headers">
         <SectionTitle
           title="Request headers"
           meta={headers.length < MAX_REQUEST_HEADERS ? (
@@ -372,11 +417,16 @@ export function ConnectorRouteStep({ name, url, back, initial = null, discovery,
             })}
           </div>
         ) : null}
-      </section>
+      </section> : null}
 
       <StepFooter note={note}>
         <DenButton variant="secondary" onClick={onCancel}>Cancel</DenButton>
-        {usesOwnApp ? (
+        {provisioning && chosenAuth === "oauth" ? (
+          <>
+            <DenButton variant="secondary" type={usesOwnApp ? "submit" : "button"} form={usesOwnApp ? OAUTH_APP_FORM_ID : undefined} disabled={discovering} onClick={usesOwnApp ? undefined : () => submit(null)} data-testid="connector-route-continue">Sign in and test</DenButton>
+            <DenButton type={usesOwnApp ? "submit" : "button"} value="assign" form={usesOwnApp ? OAUTH_APP_FORM_ID : undefined} disabled={discovering} onClick={usesOwnApp ? undefined : () => submit(null, true)} data-testid="connector-route-assign">Assign without signing in</DenButton>
+          </>
+        ) : usesOwnApp ? (
           <DenButton type="submit" form={OAUTH_APP_FORM_ID} disabled={discovering} data-testid="connector-route-continue">{chosenAuth === "oauth" ? "Connect" : chosenAuth === "none" ? "Check connection" : "Continue"}</DenButton>
         ) : (
           <DenButton disabled={discovering} onClick={() => submit(null)} data-testid="connector-route-continue">{chosenAuth === "oauth" ? "Connect" : chosenAuth === "none" ? "Check connection" : "Continue"}</DenButton>

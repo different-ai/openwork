@@ -6,7 +6,7 @@ export const enterpriseInstallerVersion = "0.18.0";
 
 export async function enterpriseInstallHeading(seed: Seed) {
   if (process.env.OPENWORK_EVAL_DEN_API_URL?.trim()) throw new Error("This proof requires its own single-organization Den.");
-  const owner = personDefaults("install-owner", { name: "Test owner" });
+  const owner = personDefaults("install-owner", { name: "Test owner" }, crypto.randomUUID());
   const code = crypto.randomUUID();
   const den = await seed.den({ provision: false, env: {
     DEN_ORG_MODE: "single_org",

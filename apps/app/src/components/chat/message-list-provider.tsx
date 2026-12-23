@@ -62,6 +62,7 @@ interface MessageListContextValue {
   getConnectionDecision?: (toolCallId: string) => ChatConnectionDecisionBinding | null
   continueAfterConnection?: (toolCallId: string, prompt?: string) => void
   connectionQuestionToolCallId?: string | null
+  inlineQuestionFlow?: boolean
   showThinking: boolean
   highlightQuery?: string
   developerMode: boolean
@@ -115,6 +116,7 @@ interface MessageListProviderProps {
   getConnectionDecision?: (toolCallId: string) => ChatConnectionDecisionBinding | null
   continueAfterConnection?: (toolCallId: string, prompt?: string) => void
   connectionQuestionToolCallId?: string | null
+  inlineQuestionFlow?: boolean
   showThinking: boolean
   highlightQuery?: string
   developerMode: boolean
@@ -173,6 +175,7 @@ export function MessageListProvider({
   getConnectionDecision,
   continueAfterConnection,
   connectionQuestionToolCallId,
+  inlineQuestionFlow,
   showThinking,
   highlightQuery,
   developerMode,
@@ -307,6 +310,7 @@ export function MessageListProvider({
       getConnectionDecision,
       continueAfterConnection,
       connectionQuestionToolCallId,
+      inlineQuestionFlow,
       showThinking,
       highlightQuery,
       forkingMessageId,
@@ -352,6 +356,7 @@ export function MessageListProvider({
       getConnectionDecision,
       continueAfterConnection,
       connectionQuestionToolCallId,
+      inlineQuestionFlow,
       showThinking,
       highlightQuery,
       forkingMessageId,

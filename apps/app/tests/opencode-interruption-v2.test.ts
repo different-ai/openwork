@@ -14,7 +14,7 @@ test.each([200, 404])("V2 Stop withdraws only the interrupted tree's requests (c
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
     const path = new URL(request.url).pathname;
     requests.push(`${request.method} ${path}`);
-    if (path === "/opencode2/api/info") return Response.json({ version: "2.4.3" });
+    if (path === "/opencode2/api/info") return Response.json({ version: "2.4.6" });
     if (path === "/opencode2/api/session/active") return Response.json({});
     const [, sessionID, resource, requestID] = path.match(/^\/opencode2\/api\/session\/([^/]+)(?:\/([^/]+))?(?:\/([^/]+)(?:\/reply)?)?$/) ?? [];
     if (ids.includes(sessionID)) {
@@ -29,7 +29,7 @@ test.each([200, 404])("V2 Stop withdraws only the interrupted tree's requests (c
         }] },
       ] : []);
       if (resource === "interrupt") return Response.json({ interrupted: true });
-      if (resource === "form" && !requestID) return Response.json([{
+      if (resource === "form" && !requestID) return Response.json(rejected.includes(questionID) ? [] : [{
         id: questionID, sessionID, metadata: { kind: "question" }, fields: [{ type: "string", key: "answer" }],
       }]);
       if (resource === "form" && requestID === questionID && request.method === "DELETE") {
@@ -51,10 +51,17 @@ test.each([200, 404])("V2 Stop withdraws only the interrupted tree's requests (c
   try {
     const baseUrl = `http://127.0.0.1:${server.port}/opencode2`;
     const client = createClientV2(baseUrl, directory, {});
-    await interruptSessionTurn(baseUrl, client, rootID, directory);
+    const dismissed = new Map<string, string[]>();
+    await interruptSessionTurn(baseUrl, client, rootID, directory, {
+      onStoppedQuestions: (id, withdrawn, remaining) => {
+        expect([...remaining]).toEqual([]);
+        dismissed.set(id, [...withdrawn]);
+      },
+    });
+    expect([...dismissed].sort()).toEqual(ids.map(id => [id, [`form_${id}`]]).sort());
     expect(sessionNeedsStop(baseUrl, rootID)).toBe(false);
     expect(requests.filter(request => /^GET .*\/(form|permission)$/.test(request)).sort()).toEqual(
-      ids.flatMap(id => ["form", "permission"].map(resource => `GET /opencode2/api/session/${id}/${resource}`)).sort(),
+      ids.flatMap(id => ["form", "form", "permission"].map(resource => `GET /opencode2/api/session/${id}/${resource}`)).sort(),
     );
     expect(requests).not.toContain("GET /opencode2/api/session");
     expect(requests).not.toContain("GET /opencode2/api/form");
@@ -73,7 +80,7 @@ function serveStoppableSession(inbox: { status: number; items: unknown[]; cancel
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
     const path = new URL(request.url).pathname;
     requests.push(`${request.method} ${path}`);
-    if (path === "/opencode2/api/info") return Response.json({ version: "2.4.3" });
+    if (path === "/opencode2/api/info") return Response.json({ version: "2.4.6" });
     if (path === "/opencode2/api/session/active") return Response.json({});
     if (path === `/opencode2/api/session/${sessionID}`) return Response.json({ id: sessionID, location: { directory } });
     if (path === `/opencode2/api/session/${sessionID}/message`) return Response.json([]);

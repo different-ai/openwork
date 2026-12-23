@@ -118,7 +118,7 @@ export async function patchWord(bytes: Uint8Array, save: Extract<DocumentSave, {
   return patchPackage(bytes, new Map([["word/document.xml", updated]]))
 }
 
-export { cellInputFromText, unsafeFormulaReason, columnLetters }
+export { cellInputFromText, unsafeFormulaReason, columnLetters, extractOfficeText }
 
 /** The same bounded text extraction used by Workbot attachments, without an Office session. */
 export async function openOfficeTextPreview(bytes: Uint8Array, type: string) {

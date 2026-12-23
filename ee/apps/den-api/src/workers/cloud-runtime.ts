@@ -7,6 +7,7 @@ import {
 } from "@openwork-ee/cloud-runtime/orchestrator"
 import type { ProviderEndpointKind, SandboxProvider } from "@openwork/sandbox"
 import { createDaytonaProvider, DAYTONA_PROVIDER_ID } from "@openwork/sandbox-daytona"
+import { createFreestyleProvider } from "@openwork/sandbox-freestyle"
 import { COMPUTER_SIZES, type ComputerSize } from "@openwork/types/den/computer-sizes"
 import { env } from "../env.js"
 import { appLogger } from "../observability/logger.js"
@@ -49,7 +50,8 @@ const providers: Record<string, {
       apiUrl: env.daytona.apiUrl,
       target: env.daytona.target,
       snapshot: env.daytona.snapshot ?? null,
-      ...(env.daytona.sandboxClass === "linux-vm" ? { platform: { os: "linux", isolation: "microvm" }, supportsPause: true } : {}),
+      platform: { os: "linux", isolation: env.daytona.sandboxClass === "linux-vm" ? "microvm" : "container" },
+      ...(env.daytona.sandboxClass === "linux-vm" ? { supportsPause: true } : {}),
       ...(env.daytona.sandboxClass === "linux-vm" && env.daytona.autoDeleteInterval > 0 ? { idleRetentionMinutes: env.daytona.autoDeleteInterval } : {}),
       image: env.daytona.image,
       resources: {
@@ -147,6 +149,14 @@ export function cloudRuntimeEndpointKind(): ProviderEndpointKind {
 export function endpointKindForProvider(providerId: string): ProviderEndpointKind {
   const entry = providers[providerId]
   return entry ? entry.endpointKind : "stable"
+}
+
+export function cloudToolProvider(providerId: string) {
+  if (providerId === "freestyle" && env.cloudChatFreestyleApiKey) {
+    return createFreestyleProvider({ apiKey: env.cloudChatFreestyleApiKey, snapshot: "", firewall: { rules: [] } })
+  }
+  if (providerId !== env.provisionerMode || !cloudRuntimeAvailable()) return null
+  return providers[providerId].create()
 }
 
 export function getCloudRuntime(): CloudRuntimeOrchestrator {

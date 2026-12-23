@@ -129,3 +129,18 @@ test("non-portable SQL features and multi-statement DDL are refused by name", ()
     db.close()
   }
 })
+
+test("nullable and nonleading primary keys retain the full canonical order", () => {
+  const { db, sql } = database()
+  try {
+    db.exec(`CREATE TABLE nullable(k TEXT PRIMARY KEY, v TEXT);
+      INSERT INTO nullable VALUES(NULL,'b'),(NULL,'a'),(NULL,'a');
+      CREATE TABLE trailing(v TEXT, k TEXT NOT NULL PRIMARY KEY);
+      INSERT INTO trailing VALUES('b','a'),('a','b');`)
+    const rowids = (name) => [...rowsOf(sql, name)].map((row) => row.values.at(-1)[1])
+    assert.deepEqual(rowids("nullable"), ["2", "3", "1"])
+    assert.deepEqual(rowids("trailing"), ["2", "1"])
+  } finally {
+    db.close()
+  }
+})

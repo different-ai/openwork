@@ -1,5 +1,6 @@
 "use client";
 
+import { isAppDashboard, openDashboardAuthorization, openDashboardPopup } from "../../../_lib/dashboard-host";
 import { Dialog } from "@base-ui/react/dialog";
 import type { CloudCodingOverview } from "@openwork/types/den/cloud-coding";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -77,12 +78,12 @@ export function CloudCodingScreen({ orgId }: { orgId: string }) {
   const { refetch } = overviewQuery;
 
   useEffect(() => {
-    if (github !== "connected" || handledCallback.current) return;
+    if (github !== "connected" || handledCallback.current || (isAppDashboard() && !overview?.connection)) return;
     handledCallback.current = true;
     toast({ title: "GitHub connected" });
     router.replace(getCloudCodingRoute(), { scroll: false });
     void refetch();
-  }, [github, refetch, router, toast]);
+  }, [github, overview?.connection, refetch, router, toast]);
 
   useEffect(() => {
     if (overview?.connection && finishConnecting) setSession(installKey, null);
@@ -103,7 +104,7 @@ export function CloudCodingScreen({ orgId }: { orgId: string }) {
   function openGithub() {
     if (!overview?.connection) return;
     if (overview.canManage) awaitingGithubFocus.current = true;
-    window.open(overview.connection.settingsUrl, "_blank", "noopener,noreferrer");
+    openDashboardPopup(overview.connection.settingsUrl);
   }
 
   function install(existing: boolean) {
@@ -112,7 +113,7 @@ export function CloudCodingScreen({ orgId }: { orgId: string }) {
     installStart.mutate(existing, {
       onSuccess: ({ redirectUrl }) => {
         setSession(installKey, "1");
-        window.location.assign(redirectUrl);
+        openDashboardAuthorization(redirectUrl, refetch);
       },
       onError: () => setActionError("Couldn't open GitHub. Try again."),
     });
@@ -195,7 +196,7 @@ export function CloudCodingScreen({ orgId }: { orgId: string }) {
           setActionError(undefined);
           markFeatureUsed("cloudCoding");
           link.mutate(undefined, {
-            onSuccess: ({ redirectUrl }) => window.location.assign(redirectUrl),
+            onSuccess: ({ redirectUrl }) => openDashboardAuthorization(redirectUrl, refetch),
             onError: () => setActionError("Couldn't open GitHub. Try again."),
           });
         }}

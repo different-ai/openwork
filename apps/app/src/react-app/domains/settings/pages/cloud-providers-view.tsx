@@ -80,6 +80,7 @@ export type CloudProvidersViewProps = {
   cloudOrgProviders: DenOrgLlmProvider[];
   connectCloudProvider: (cloudProviderId: string) => Promise<string | void>;
   embedded?: boolean;
+  audience?: boolean;
   importedCloudProviders: Record<string, CloudImportedProvider>;
   importsUnavailable: boolean;
   lastSyncError: Record<string, CloudProviderSyncError>;
@@ -95,6 +96,8 @@ export type CloudProvidersViewProps = {
   onConnectGatewayProvider?: (provider: GatewayConnectProvider) => void | Promise<void>;
   onCancelGatewayConnect?: () => void;
   onOpenDen?: () => void;
+  onManageGateway?: () => void;
+  onManageProvider?: (id: string) => void;
   onOpenModelConnections?: () => void;
   shareEmptyState?: OrganizationShareEmptyState;
   openWorkModelsToggle?: OpenWorkModelsToggle;
@@ -106,6 +109,7 @@ export function CloudProvidersView({
   cloudOrgProviders,
   connectCloudProvider,
   embedded = false,
+  audience = false,
   importedCloudProviders,
   importsUnavailable,
   lastSyncError,
@@ -121,6 +125,8 @@ export function CloudProvidersView({
   onConnectGatewayProvider,
   onCancelGatewayConnect,
   onOpenDen,
+  onManageGateway,
+  onManageProvider,
   onOpenModelConnections,
   shareEmptyState,
   openWorkModelsToggle,
@@ -311,6 +317,10 @@ export function CloudProvidersView({
   }, [actionId, connectCloudProvider]);
 
   if (!isSignedIn) {
+    if (audience) return <section className="space-y-3" aria-labelledby="ai-providers-organization">
+      <h2 id="ai-providers-organization" className="text-base font-medium">My organization</h2>
+      <Button variant="outline" onClick={onOpenAccount}>Sign in to see your organization’s providers</Button>
+    </section>;
     const notice = (
       <section className="flex flex-col gap-3" aria-labelledby="ai-providers-organization">
         <div className="space-y-1">
@@ -342,6 +352,7 @@ export function CloudProvidersView({
     && (liveGatewayProviders === null || rows.some((row) => row.status !== "blocked" && row.imported?.source !== "openwork_gateway"));
   const section = (
     <CloudProvidersSection
+      audience={audience}
       actionError={actionError ?? (hasLegacyServerFailure ? "Could not verify providers with Den. Sync again to retry." : null)}
       actionId={actionId}
       busy={busy}
@@ -350,6 +361,8 @@ export function CloudProvidersView({
       onRefresh={syncNow}
       onRetry={retryProvider}
       onOpenDen={onOpenDen}
+      onManageGateway={onManageGateway}
+      onManageProvider={onManageProvider}
       onOpenModelConnections={onOpenModelConnections}
       shareEmptyState={shareEmptyState}
       lastVerifiedAt={liveGatewaySyncedAt ?? serverSync?.lastVerifiedAt}

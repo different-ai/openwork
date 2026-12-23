@@ -18,7 +18,7 @@ export function RemoteFollowUpComposer({
   onDraftChange: (draft: string) => void
   onSend: () => void
   onStop: () => void
-  computer: string
+  computer?: string | null
   running: boolean
   disabled: boolean
   sending: boolean
@@ -28,6 +28,7 @@ export function RemoteFollowUpComposer({
 }) {
   const canSend = !disabled && !sending && Boolean(draft.trim())
   const showStop = running
+  const computerDescription = computer ? t("composer.computer_picker_locked_remote", { computer }) : undefined
 
   return (
     <form
@@ -54,9 +55,18 @@ export function RemoteFollowUpComposer({
           }}
         />
         <div className="flex items-center gap-2 px-3 pb-2">
-          <span className="min-w-0 truncate rounded-md px-1.5 text-[12px] font-medium text-gray-10" data-remote-follow-up-computer="">
-            {computer}
-          </span>
+          {computer ? (
+            <>
+              <span
+                className="min-w-0 truncate rounded-md px-1.5 text-[12px] font-medium text-gray-10"
+                data-remote-follow-up-computer=""
+                title={computerDescription}
+              >
+                {computer}
+              </span>
+              <span className="sr-only">{computerDescription}</span>
+            </>
+          ) : null}
           <div className="ml-auto flex shrink-0 items-center">
             <ComposerSendButton
               mode={stopping ? "stopping" : showStop ? "stop" : sending ? "preparing" : "send"}

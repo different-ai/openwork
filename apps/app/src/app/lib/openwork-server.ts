@@ -1,7 +1,13 @@
 import { z } from "zod";
 import { claudeCodeSignInSchema, parseClaudeAgentIntegrationList } from "./claude-agent";
 import type { McpStatusMap } from "../types";
-import { computerSharingStateSchema, type ComputerSharingSettings } from "@openwork/types/computer-sharing";
+import {
+  sessionComputerSelectResponseSchema,
+  sessionComputerStateSchema,
+  type SessionComputerSelectResponse,
+  type SessionComputerState,
+} from "@openwork/types/computer-picker";
+import { computerSharingStateSchema, type ComputerSharingUpdate } from "@openwork/types/computer-sharing";
 import type { ConnectionActionIntent } from "@openwork/types/connection-action-app";
 import type { Message, Part, Session, Todo } from "@opencode-ai/sdk/v2/client";
 import type { GatewayDesktopOauthStartRequest, GatewayDesktopOauthStartResponse, GatewayUsableModel } from "@openwork/types/den/gateway";
@@ -657,6 +663,25 @@ export type OpenworkMcpAppSandbox = {
 
 export function normalizeMcpAppHostOrigin(hostOrigin: string): string {
   return hostOrigin === "file://" ? "null" : hostOrigin;
+}
+
+export function mcpAppSandbox(baseUrl: string, app: OpenworkMcpAppResource, hostOrigin: string, separateLoopback = true): OpenworkMcpAppSandbox {
+  const messageOrigin = normalizeMcpAppHostOrigin(hostOrigin);
+  const url = new URL(`${baseUrl}/mcp-apps/sandbox.html`);
+  if (separateLoopback && url.origin === hostOrigin) {
+    if (url.hostname === "localhost") url.hostname = "127.0.0.1";
+    else if (url.hostname === "127.0.0.1") url.hostname = "localhost";
+  }
+  const version = String(import.meta.env.VITE_OPENWORK_MCP_APP_SANDBOX_VERSION ?? "").trim();
+  if (version) url.searchParams.set("v", version);
+  url.searchParams.set("csp", JSON.stringify(app.csp));
+  url.searchParams.set("hostOrigin", messageOrigin);
+  const sameOrigin = url.origin === messageOrigin;
+  return {
+    url: url.toString(),
+    expectedOrigin: sameOrigin ? "null" : url.origin,
+    sandbox: sameOrigin ? "allow-scripts" : "allow-scripts allow-same-origin",
+  };
 }
 
 export type OpenworkManagedMcpConnection = {
@@ -1699,7 +1724,7 @@ export function createOpenworkServerClient(options: { baseUrl: string; token?: s
     },
     getComputerSharingAvailability: async (signal?: AbortSignal) => computerSharingStateSchema.pick({ availability: true }).parse(await requestJson<unknown>(baseUrl, "/computers/sharing/availability", { hostToken, signal, redirect: "error", timeoutMs: timeouts.config })),
     getComputerSharing: async (signal?: AbortSignal) => computerSharingStateSchema.parse(await requestJson<unknown>(baseUrl, "/computers/sharing", { token, hostToken, signal, redirect: "error", timeoutMs: timeouts.config })),
-    putComputerSharing: async (body: ComputerSharingSettings) => computerSharingStateSchema.parse(await requestJson<unknown>(baseUrl, "/computers/sharing", { token, hostToken, method: "PUT", body, redirect: "error", errorFieldIsMessage: true, timeoutMs: timeouts.config })),
+    putComputerSharing: async (body: ComputerSharingUpdate) => computerSharingStateSchema.parse(await requestJson<unknown>(baseUrl, "/computers/sharing", { token, hostToken, method: "PUT", body, redirect: "error", errorFieldIsMessage: true, timeoutMs: timeouts.config })),
     putComputerRunner: async (body: { baseUrl: string; token: string }) => {
       await requestJson<unknown>(baseUrl, "/computers/runner", { hostToken, method: "PUT", body, redirect: "error", timeoutMs: timeouts.config });
     },
@@ -1790,7 +1815,7 @@ export function createOpenworkServerClient(options: { baseUrl: string; token?: s
         timeoutMs: timeouts.binary,
       }),
     listWorkspaces: () => requestJson<OpenworkWorkspaceList>(baseUrl, "/workspaces", { token, hostToken, timeoutMs: timeouts.listWorkspaces }),
-    createLocalWorkspace: (payload: { folderPath: string; name: string; preset: string }) =>
+    createLocalWorkspace: (payload: { folderPath: string; name: string; preset: string } | { chatHome: true }) =>
       requestJson<WorkspaceList>(baseUrl, "/workspaces/local", {
         token,
         hostToken,
@@ -1899,6 +1924,18 @@ export function createOpenworkServerClient(options: { baseUrl: string; token?: s
       requestJson<WorkspaceRunModeUpdate>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/permissions/mode`, {
         token, hostToken, method: "PUT", body: { mode }, timeoutMs: 60_000,
       }),
+    getSessionComputers: async (workspaceId: string, sessionId?: string | null): Promise<SessionComputerState> => {
+      const query = sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : "";
+      return sessionComputerStateSchema.parse(await requestJson<unknown>(
+        baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/computers${query}`,
+        { token, hostToken, redirect: "error", timeoutMs: timeouts.status },
+      ));
+    },
+    setSessionComputer: async (workspaceId: string, sessionId: string, computerId: string): Promise<SessionComputerSelectResponse> =>
+      sessionComputerSelectResponseSchema.parse(await requestJson<unknown>(
+        baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/session/${encodeURIComponent(sessionId)}/computer`,
+        { token, hostToken, method: "PUT", body: { computerId }, redirect: "error", timeoutMs: timeouts.config },
+      )),
     getEffectivePermissions: (workspaceId: string) =>
       requestJson<OpenworkEffectivePermissionsResponse>(
         baseUrl,
@@ -2145,22 +2182,7 @@ export function createOpenworkServerClient(options: { baseUrl: string; token?: s
           signal: options?.signal,
         },
       ),
-    mcpAppSandbox: (app: OpenworkMcpAppResource, hostOrigin: string): OpenworkMcpAppSandbox => {
-      const messageOrigin = normalizeMcpAppHostOrigin(hostOrigin);
-      const url = new URL(`${baseUrl}/mcp-apps/sandbox.html`);
-      if (url.origin === hostOrigin && url.hostname === "localhost") url.hostname = "127.0.0.1";
-      else if (url.origin === hostOrigin && url.hostname === "127.0.0.1") url.hostname = "localhost";
-      const version = String(import.meta.env.VITE_OPENWORK_MCP_APP_SANDBOX_VERSION ?? "").trim();
-      if (version) url.searchParams.set("v", version);
-      url.searchParams.set("csp", JSON.stringify(app.csp));
-      url.searchParams.set("hostOrigin", messageOrigin);
-      const sameOrigin = url.origin === messageOrigin;
-      return {
-        url: url.toString(),
-        expectedOrigin: sameOrigin ? "null" : url.origin,
-        sandbox: sameOrigin ? "allow-scripts" : "allow-scripts allow-same-origin",
-      };
-    },
+    mcpAppSandbox: (app: OpenworkMcpAppResource, hostOrigin: string) => mcpAppSandbox(baseUrl, app, hostOrigin),
     callMcpAppTool: (
       workspaceId: string,
       payload: {
@@ -2465,6 +2487,15 @@ export function createOpenworkServerClient(options: { baseUrl: string; token?: s
         bytes: file.size,
       } satisfies OpenworkInboxUploadResult;
     },
+
+    analyzeMedia: (workspaceId: string, body: { path: string; providerId: string; model: string; question: string }) =>
+      requestJson<{ analysis: string }>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/media/analyze`, {
+        token,
+        hostToken,
+        method: "POST",
+        body,
+        timeoutMs: 185_000,
+      }),
 
     listInbox: (workspaceId: string) =>
       requestJson<OpenworkInboxList>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/inbox`, {

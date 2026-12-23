@@ -5,7 +5,7 @@ import { headlessRunnerConfig } from "@openwork-ee/headless-protocol"
 import { gatewayOrigin } from "@openwork-ee/utils/gateway-env"
 import { headlessServiceHealthSchema, workbotServiceHealthSchema } from "@openwork/types/den/service-health"
 import { serviceIdSchema, type DeploymentServiceReadiness, type DeploymentServiceStatus, type OrganizationServiceReadiness, type ServiceId, type ServiceNote, type ServiceReadinessReason, type ServiceReadinessState } from "@openwork/types/den/service-readiness"
-import type { EmailTransportCheck } from "@openwork/email"
+import { parseEmailUrl, type EmailTransport, type EmailTransportCheck } from "@openwork/email"
 import { z } from "zod"
 import { isPrivateAddress } from "./capability-sources/url-guard.js"
 
@@ -102,7 +102,7 @@ const readinessConfigurationSettings = [
   "DATABASE_READ_USERNAME", "DATABASE_READ_PASSWORD",
   "GATEWAY_ENABLED", "GATEWAY_PROXY_BASE_URL", "INFERENCE_PROXY_BASE_URL", "GATEWAY_PUBLIC_BASE_URL",
   "DEN_HEADLESS_RUNNER_URL", "DEN_HEADLESS_RUNNER_TOKEN", "DEN_HEADLESS_RUNNER_CALLBACK_TOKEN", "DEN_WORKBOT_URL",
-  "DEN_API_PUBLIC_URL", "EMAIL_FROM", "RESEND_API_KEY", "SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASS", "SMTP_SECURE", "OPENWORK_DEV_MODE",
+  "DEN_API_PUBLIC_URL", "EMAIL_FROM", "EMAIL_URL", "RESEND_API_KEY", "SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASS", "SMTP_SECURE", "OPENWORK_DEV_MODE",
 ]
 export function readinessConfigurationFingerprint(source: Environment, denOrigin?: string): string {
   const inputs = readinessConfigurationSettings.map((name) => [name, source[name] ?? null])
@@ -195,34 +195,47 @@ async function timed(clock: () => number, probe: (begin: () => void) => Promise<
 const gatewayHealth = z.object({ ok: z.literal(true), service: z.literal("gateway") })
 const gatewayReady = z.object({ ok: z.literal(true), service: z.literal("gateway"), checks: z.object({ database: z.literal("ok") }) })
 
+const transportNotes = { smtp: "email_smtp", ses: "email_ses", resend: "email_resend" } satisfies Record<EmailTransport["kind"], ServiceNote>
 function emailNotes(source: Environment): ServiceNote[] {
   if (source.SMTP_HOST?.trim()) return ["email_smtp"]
   return source.RESEND_API_KEY?.trim() ? ["email_resend"] : []
 }
+function emailUrlReadiness(raw: string, hasSender: boolean): Fact {
+  const parsed = parseEmailUrl(raw)
+  if (!parsed.ok) return fact("misconfigured", "invalid_configuration", false)
+  const notes = [transportNotes[parsed.transport.kind]]
+  return hasSender ? fact("unknown", "not_checked", true, [], notes) : fact("misconfigured", "missing_configuration", false, ["EMAIL_FROM"], notes)
+}
 const SMTP_CREDENTIAL_SETTINGS = ["SMTP_USER", "SMTP_PASS"]
 export function emailReadiness(source: Environment): Fact {
-  const present = (name: string) => Boolean(source[name]?.trim())
+  const value = (name: string) => source[name]?.trim() || undefined
+  const present = (name: string) => Boolean(value(name))
+  const url = value("EMAIL_URL")
+  if (url) return emailUrlReadiness(url, present("EMAIL_FROM"))
   const notes = emailNotes(source)
   if (present("SMTP_HOST")) {
     const missing = ["EMAIL_FROM", ...(present("SMTP_USER") ? ["SMTP_PASS"] : []), ...(present("SMTP_PASS") ? ["SMTP_USER"] : [])].filter((name) => !present(name))
     if (missing.length) return fact("misconfigured", "missing_configuration", false, missing, notes)
-    const port = source.SMTP_PORT ?? "587"
-    if (!/^\d+$/.test(port) || Number(port) < 1 || Number(port) > 65535 || (source.SMTP_SECURE !== undefined && !/^(true|false)$/i.test(source.SMTP_SECURE))) return fact("misconfigured", "invalid_configuration", false, [], notes)
+    const port = value("SMTP_PORT") ?? "587"
+    const secure = value("SMTP_SECURE")
+    if (!/^\d+$/.test(port) || Number(port) < 1 || Number(port) > 65535 || (secure !== undefined && !/^(true|false)$/i.test(secure))) return fact("misconfigured", "invalid_configuration", false, [], notes)
     return fact("unknown", "not_checked", true, [], notes)
   }
   if (present("RESEND_API_KEY")) return present("EMAIL_FROM") ? fact("unknown", "not_checked", true, [], notes) : fact("misconfigured", "missing_configuration", false, ["EMAIL_FROM"], notes)
   if (SMTP_CREDENTIAL_SETTINGS.some(present)) return fact("misconfigured", "missing_configuration", false, ["SMTP_HOST"])
   if (source.OPENWORK_DEV_MODE === "1") return fact("not_configured", "not_configured", false)
-  if (present("EMAIL_FROM")) return fact("misconfigured", "missing_configuration", false, ["SMTP_HOST", "RESEND_API_KEY"])
+  if (present("EMAIL_FROM")) return fact("misconfigured", "missing_configuration", false, ["EMAIL_URL", "SMTP_HOST", "RESEND_API_KEY"])
   return fact("not_configured", "not_configured", false)
 }
 function emailFact(check: EmailTransportCheck, notes: ServiceNote[]): Fact {
+  if (check.provider === "invalid") return fact("misconfigured", "invalid_configuration", false, [], notes)
   if (check.provider === "dev" || check.provider === "none") return fact("unknown", "configuration_only", true, [], notes)
-  const live: ServiceNote[] = check.provider === "smtp" ? ["email_smtp"] : ["email_resend"]
+  const live: ServiceNote[] = [transportNotes[check.provider]]
   switch (check.outcome) {
     case "verified": return fact("ready", "email_verified", true, [], live)
     case "key_accepted": return fact("ready", "email_key_verified", true, [], live)
     case "sender_unverified": return fact("misconfigured", "email_sender_unverified", true, [], live)
+    case "sending_restricted": return fact("misconfigured", "email_sending_restricted", true, [], live)
     case "auth_failed": return fact("misconfigured", "authentication_failed", true, [], live)
     case "unreachable": return fact("unreachable", "request_failed", true, [], live)
     case "timeout": return fact("unreachable", "timeout", true, [], live)

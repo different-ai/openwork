@@ -1,6 +1,7 @@
 /** @jsxImportSource react */
 import {
   useCallback,
+  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -8,8 +9,10 @@ import {
   type ReactNode,
 } from "react";
 
+import { QueryClientContext } from "@tanstack/react-query";
 import {
   clearDenSession,
+  isDenSessionSnapshotCurrent,
   createDenClient,
   ensureDenActiveOrganization,
   denOriginComparisonKey,
@@ -179,13 +182,14 @@ function pendingServerSwitchForDeepLink(input: {
 }
 
 export function DenAuthProvider({ children }: DenAuthProviderProps) {
+  const queryClient = useContext(QueryClientContext);
   const [status, setStatus] = useState<DenAuthStatus>("checking");
   const [user, setUser] = useState<DenUser | null>(null);
   const [verifiedIdentity, setVerifiedIdentity] = useState<{
     principalId: string;
     organizationId: string;
   } | null>(null);
-  const verifiedCredentialRef = useRef<{ token: string; organizationId: string } | null>(null);
+  const verifiedCredentialRef = useRef<{ token: string; organizationId: string; baseUrl: string; apiBaseUrl?: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const refreshTokenRef = useRef(0);
   const statusRef = useRef<DenAuthStatus>("checking");
@@ -231,6 +235,8 @@ export function DenAuthProvider({ children }: DenAuthProviderProps) {
     if (
       !verifiedCredential
       || verifiedCredential.token !== token
+      || verifiedCredential.baseUrl !== settings.baseUrl
+      || verifiedCredential.apiBaseUrl !== settings.apiBaseUrl
       || verifiedCredential.organizationId !== organizationId
     ) {
       verifiedCredentialRef.current = null;
@@ -267,8 +273,9 @@ export function DenAuthProvider({ children }: DenAuthProviderProps) {
       const confirmedToken = confirmedSettings.authToken?.trim() ?? "";
       const confirmedOrganizationId = confirmedSettings.activeOrgId?.trim() ?? "";
       const principalId = nextUser.id.trim();
-      if (confirmedToken === token && principalId && confirmedOrganizationId) {
-        verifiedCredentialRef.current = { token, organizationId: confirmedOrganizationId };
+      if (confirmedToken === token && principalId && confirmedOrganizationId
+        && settings.baseUrl === confirmedSettings.baseUrl && settings.apiBaseUrl === confirmedSettings.apiBaseUrl) {
+        verifiedCredentialRef.current = { token, organizationId: confirmedOrganizationId, baseUrl: settings.baseUrl, apiBaseUrl: settings.apiBaseUrl };
         updateVerifiedIdentity({ principalId, organizationId: confirmedOrganizationId });
       } else {
         verifiedCredentialRef.current = null;
@@ -330,20 +337,34 @@ export function DenAuthProvider({ children }: DenAuthProviderProps) {
 
     if (typeof window === "undefined") return () => diagnosticsRef.current?.dispose();
 
+    let observed = readDenSettings();
     const handleSessionUpdated = () => {
+      observed = readDenSettings();
       resetDiagnostics();
       void refresh();
     };
 
+    const checkSharedSession = () => {
+      if (isDenSessionSnapshotCurrent(observed)) return;
+      updateStatus("checking");
+      setUser(null);
+      updateVerifiedIdentity(null);
+      queryClient?.removeQueries({ queryKey: ["den"] });
+      handleSessionUpdated();
+    };
+    window.addEventListener("storage", checkSharedSession, true);
+    window.addEventListener("focus", checkSharedSession);
     window.addEventListener(denSessionUpdatedEvent, handleSessionUpdated);
     window.addEventListener(denSettingsChangedEvent, handleSessionUpdated);
     return () => {
+      window.removeEventListener("storage", checkSharedSession, true);
+      window.removeEventListener("focus", checkSharedSession);
       window.removeEventListener(denSessionUpdatedEvent, handleSessionUpdated);
       window.removeEventListener(denSettingsChangedEvent, handleSessionUpdated);
       diagnosticsRef.current?.dispose();
       diagnosticsRef.current = null;
     };
-  }, [refresh]);
+  }, [queryClient, refresh, updateStatus, updateVerifiedIdentity]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;

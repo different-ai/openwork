@@ -33,6 +33,7 @@ export function buildWorkspaceInfos(
         name,
         path: resolvedPath,
         preset: workspace.preset?.trim() || "starter",
+        ...(workspace.chatHome === true ? { chatHome: true } : {}),
         workspaceType: "local",
         baseUrl: workspace.baseUrl,
         directory: workspace.directory,

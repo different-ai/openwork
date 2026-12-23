@@ -8,6 +8,7 @@ import { Check, ChevronDown, Plus, Search, X } from "lucide-react";
 import { DenPageHeader } from "../../_components/ui/page-header";
 import { DenButton } from "../../_components/ui/button";
 import { getNewPluginRoute, getPluginRoute } from "../../_lib/den-org";
+import { standaloneDashboardPrefetch } from "../../_lib/dashboard-host";
 import { useOrgDashboard } from "../_providers/org-dashboard-provider";
 import { managedAccessStatus } from "./access-summary";
 import { useDenToast } from "./den-toast";
@@ -52,9 +53,9 @@ function PluginRow({ plugin }: { plugin: DenPluginSummary }) {
     toast({ title: `${plugin.name} is removed`, description: "Nobody can use it anymore." });
   }
 
-  function prefetch() {
+  const prefetch = standaloneDashboardPrefetch(() => {
     void queryClient.prefetchQuery(pluginDetailQueryOptions(plugin.id));
-  }
+  });
 
   return (
     <div data-plugin-row={plugin.name} data-plugin-access={sharing} onPointerEnter={prefetch} onFocus={prefetch}>

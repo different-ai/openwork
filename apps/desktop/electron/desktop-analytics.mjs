@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { startupSummaryPhases } from "./startup-log.mjs";
 
 const BATCH_SIZE = 50;
 const MAX_EVENTS = 500;
@@ -41,6 +42,7 @@ const validMarker = (marker) => marker && uuidPattern.test(marker.id) && typeof 
 export function createDesktopAnalytics({
   directory, version, allowed, fetchBatch, now = Date.now,
   random = Math.random, maxEvents = MAX_EVENTS, maxAgeMs = MAX_AGE_MS,
+  summarizeStartup, resourceMonitor = undefined,
 }) {
   const file = join(directory, "analytics.v1.json");
   const temporary = `${file}.tmp`;
@@ -59,8 +61,35 @@ export function createDesktopAnalytics({
   let inFlight = null;
   /** @type {ReturnType<typeof setTimeout> | undefined} */
   let timer;
-  let rolloutEnabled = false;
   let dirty = false;
+  let startupSummary = null;
+  let startupSummaryQueued = false;
+
+  function queueStartupSummary() {
+    if (!store.anonymousId || !startupSummary || startupSummaryQueued || closed) return;
+    startupSummaryQueued = true;
+    append(entry("startup_phase_summary", startupSummary.properties, store.anonymousId,
+      undefined, startupSummary.timestamp));
+    startupSummary = null;
+  }
+
+  function finishStartup(outcome) {
+    if (!allowed || closed || !summarizeStartup || startupSummary || startupSummaryQueued) return;
+    const summary = summarizeStartup(outcome);
+    const properties = {
+      launch_id: launchId, app_version: version, outcome, stalled: summary.stalled === true,
+      failed_phase: outcome === "failed" && startupSummaryPhases.includes(summary.failed_phase) ? summary.failed_phase : null,
+    };
+    for (const phase of startupSummaryPhases) {
+      for (const prefix of ["phase_ms.", "phase_open_ms."]) {
+        const key = prefix + phase;
+        const ms = summary[key];
+        if (Number.isSafeInteger(ms) && ms >= 0) properties[key] = ms;
+      }
+    }
+    startupSummary = { properties, timestamp: new Date(now()).toISOString() };
+    queueStartupSummary();
+  }
 
   function commit(/** @type {Store} */ next) {
     store = next;
@@ -76,6 +105,7 @@ export function createDesktopAnalytics({
   }
 
   function clear() {
+    resourceMonitor?.configure(null);
     destination = null;
     store = empty();
     dirty = false;
@@ -117,8 +147,7 @@ export function createDesktopAnalytics({
     commit({ ...store, events: bound(events), marker: { id: launchId, version, checkpoint } });
   }
 
-  // A stored state only exists after a positive deployment flag AND a renderer
-  // consent check. Carry that state across offline restarts, but don't deliver
+  // A stored state only exists after a renderer consent check. Carry that state across offline restarts, but don't deliver
   // anything until this renderer confirms consent and the destination again.
   if (allowed) {
     try {
@@ -131,7 +160,6 @@ export function createDesktopAnalytics({
           events: bound(loaded.events.filter((event) => validEntry(event) && !seen.has(event.uuid) && seen.add(event.uuid))),
           marker: validMarker(loaded.marker) ? loaded.marker : null,
         };
-        rolloutEnabled = true;
         beginLaunch();
       }
     } catch { }
@@ -190,24 +218,26 @@ export function createDesktopAnalytics({
 
   return {
     launchId,
-    setRollout(enabled) {
-      rolloutEnabled = allowed && enabled === true;
-      if (!rolloutEnabled) clear();
-    },
     configure(/** @type {Destination | null} */ config, /** @type {string} */ destinationFingerprint) {
       if (!allowed || !config || !uuidPattern.test(config.distinctId)) {
+        startupSummary = null;
+        startupSummaryQueued = true;
         clear();
         return false;
       }
-      if (!rolloutEnabled || closed) return false;
+      if (closed) return false;
       if (store.destination && (store.destination !== destinationFingerprint || store.anonymousId !== config.distinctId)) clear();
       destination = config;
+      resourceMonitor?.configure(config.distinctId);
       store = { ...store, anonymousId: config.distinctId, destination: destinationFingerprint };
       beginLaunch();
+      queueStartupSummary();
       schedule();
       return true;
     },
     enqueue(event, /** @type {Properties} */ properties) {
+      if (event === "startup_phase_summary") return true; // Main owns this event and its fields.
+      if (event === "startup_ready" || event === "startup_failed") finishStartup(event === "startup_ready" ? "ready" : "failed");
       if (!destination || closed) return false;
       if (typeof event === "string" && properties && typeof properties === "object" && !Array.isArray(properties)) {
         const who = typeof properties.distinct_id === "string" ? properties.distinct_id : store.anonymousId;
@@ -215,6 +245,7 @@ export function createDesktopAnalytics({
       }
       return true;
     },
+    startupFailed() { finishStartup("failed"); },
     rendererGone(reason) {
       if (!store.marker || closed) return;
       append(entry("desktop_renderer_crashed", {
@@ -230,6 +261,7 @@ export function createDesktopAnalytics({
       if (store.marker) commit({ ...store, marker: { ...store.marker, checkpoint } });
     },
     close({ clean = true } = {}) {
+      resourceMonitor?.configure(null);
       closed = true;
       clearTimeout(timer);
       inFlight?.abort();

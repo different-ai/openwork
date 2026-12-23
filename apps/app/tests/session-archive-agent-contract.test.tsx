@@ -851,7 +851,7 @@ describe("session.archive", () => {
         url.pathname = url.pathname.replace(/^\/opencode2/, "");
         requests.push({ method: request.method, url });
         const pathname = url.pathname;
-        if (pathname === "/api/info") return NativeResponse.json({ version: "2.4.3" });
+        if (pathname === "/api/info") return NativeResponse.json({ version: "2.4.6" });
         if (pathname === path && request.method === "PATCH") {
           const body = await request.json() as { archived: boolean };
           return NativeResponse.json({ ...root, time: { ...root.time, archived: body.archived ? 3 : undefined } });

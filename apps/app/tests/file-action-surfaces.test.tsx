@@ -17,7 +17,10 @@ const { TooltipProvider } = await import("../src/components/ui/tooltip");
 const { FileMessage } = await import("../src/components/chat/message-list");
 const { MessageListProvider } = await import("../src/components/chat/message-list-provider");
 const { MarkdownBlock } = await import("../src/components/markdown/markdown");
-const { OpenTargetProvider } = await import("../src/lib/target-provider");
+const { OpenTargetProvider, OfficeVisualReviewEnabled } = await import("../src/lib/target-provider");
+const { ArtifactSpreadsheetEditor } = await import("../src/react-app/domains/session/artifacts/artifact-spreadsheet-editor");
+const { serializeSpreadsheet } = await import("../src/react-app/domains/session/artifacts/artifact-spreadsheet-model");
+const den = await import("../src/app/lib/den");
 const { PlatformProvider, createDefaultPlatform } = await import("../src/react-app/kernel/platform");
 const { ArtifactPanel } = await import("../src/react-app/domains/session/artifacts/artifact-panel");
 const { WorkspaceFileTree } = await import("../src/react-app/domains/session/artifacts/workspace-file-tree");
@@ -154,6 +157,55 @@ test("Markdown chip context and chevron keep the legacy popover when disabled, a
   expect(f.loadCompatibleApps).toHaveBeenCalledWith(`${workspaceRoot}/${path}`);
 });
 
+test("Office review is gated independently of unified file actions and falls back on unreadable files", async () => {
+  const f = fixture();
+  const used = spyOn(den, "markFeatureUsed").mockImplementation(() => {});
+  try {
+    for (const extension of ["pptx", "POTX", "docx", "xlsx"]) {
+      const target = required(openTargetFromWorkspaceFile(`reports/Notes.${extension}`));
+      const panel = (enabled: boolean) => <OfficeVisualReviewEnabled.Provider value={enabled}>
+        <ArtifactPanel client={f.client} workspaceId="work" workspaceRoot={workspaceRoot} sessionId="chat" onClose={() => {}}
+          tab={{ id: target.id, type: "artifact", label: target.name, preview: target.preview, target }} />
+      </OfficeVisualReviewEnabled.Provider>;
+      used.mockClear();
+      await f.render(panel(false));
+      await eventually(() => expect(f.client.downloadWorkspaceFile).toHaveBeenCalledWith("work", target.value, expect.anything()));
+      await settle();
+      expect(container.querySelector(".oa-office")).toBeNull();
+      expect(used).not.toHaveBeenCalled();
+      await f.render(panel(true));
+      await eventually(() => expect(query(".oa-office").getAttribute("aria-label")).toBe(target.name));
+      await eventually(() => expect(container.textContent).toContain("Visual preview unavailable"));
+      expect(used).toHaveBeenCalledWith("officeVisualReview");
+    }
+  } finally {
+    used.mockRestore();
+  }
+});
+
+test("switching between the saved workbook preview and editor retains unsaved cells and dirty state", async () => {
+  const f = fixture();
+  const content = await serializeSpreadsheet("report.xlsx", [["Original"]]);
+  const save = mock(async () => {});
+  const state = mock(() => {});
+  const render = (preview: boolean) => f.render(<ArtifactSpreadsheetEditor name="report.xlsx" content={content} onSave={save}
+    onSaveStateChange={state} renderPreview={editor => preview ? <span>Saved preview</span> : editor} />);
+  await render(true);
+  expect(container.querySelector("input")).toBeNull();
+  await render(false);
+  await eventually(() => expect(query<HTMLInputElement>("input").value).toBe("Original"));
+  await click(button("Row"));
+  expect(container.querySelectorAll("input")).toHaveLength(2);
+  await render(true);
+  expect(container.querySelector("input")).toBeNull();
+  expect(state).toHaveBeenLastCalledWith({ editor: "spreadsheet", status: "dirty" });
+  await render(false);
+  expect(container.querySelectorAll("input")).toHaveLength(2);
+  expect(query<HTMLInputElement>("input").value).toBe("Original");
+  expect(button("Save").disabled).toBe(false);
+  expect(save).not.toHaveBeenCalled();
+});
+
 test("the viewer header retains legacy actions off and shares file and URL actions on", async () => {
   const f = fixture();
   const panel = (target: typeof url, flag: boolean) => <ArtifactPanel client={f.client} workspaceId="work" workspaceRoot={workspaceRoot} sessionId="chat" onClose={() => {}}
@@ -169,6 +221,80 @@ test("the viewer header retains legacy actions off and shares file and URL actio
     expect(labels()).toEqual([...current]);
     await press(item(current[0]), "Escape");
   }
+});
+
+test("a read-only viewer shows files without Edit, editors, Save or any write, and hides the file list only when it cannot be listed", async () => {
+  const f = fixture();
+  const writeWorkspaceFile = mock<typeof f.client.writeWorkspaceFile>(async (_workspace, payload) => ({ ok: true, path: payload.path, bytes: 5, updatedAt: 11 }));
+  const writeWorkspaceBinaryFile = mock<typeof f.client.writeWorkspaceBinaryFile>(async (_workspace, payload) => ({ ok: true, path: payload.path, bytes: 5, updatedAt: 11 }));
+  const client = { ...f.client, writeWorkspaceFile, writeWorkspaceBinaryFile };
+  const { listWorkspaceFiles, ...unlisted } = client;
+  const names = () => Array.from(container.querySelectorAll("button")).map(node => node.getAttribute("aria-label") ?? node.textContent?.trim());
+  const panel = (target: OpenTarget, readOnly: boolean, service: typeof unlisted = client) => <ArtifactPanel key={`${target.id}:${readOnly}`} readOnly={readOnly} client={service}
+    workspaceId="work" workspaceRoot={workspaceRoot} sessionId="chat" onClose={() => {}} tab={{ id: target.id, type: "artifact", label: target.name, preview: target.preview, target }} />;
+  const notes = required(openTargetFromWorkspaceFile("notes.md"));
+  const sheet = required(openTargetFromWorkspaceFile("table.csv"));
+
+  await f.render(panel(notes, false));
+  await eventually(() => expect(names()).toEqual(["Show workspace files", "Edit", "Artifact actions", "Close artifact"]));
+  await f.render(panel(notes, true));
+  await eventually(() => expect(container.querySelector(".markdown-content")?.textContent).toContain("hello"));
+  expect(names()).toEqual(["Show workspace files", "Preview", "Code", "Reload file", "Artifact actions", "Close artifact"]);
+  await f.render(panel(notes, true, unlisted));
+  await eventually(() => expect(container.querySelector(".markdown-content")?.textContent).toContain("hello"));
+  expect(names()).toEqual(["Preview", "Code", "Reload file", "Artifact actions", "Close artifact"]);
+
+  await f.render(panel(file, false));
+  await eventually(() => expect(container.textContent).toContain("Saved"));
+  expect(container.querySelector("pre")).toBeNull();
+  await f.render(panel(file, true));
+  await eventually(() => expect(container.querySelector("pre")?.textContent).toBe("hello"));
+  expect(container.textContent).not.toContain("Saved");
+
+  await f.render(panel(sheet, false));
+  await eventually(() => expect(query<HTMLInputElement>("td input", container).value).toBe("hello"));
+  expect(names()).toContain("Save");
+  expect(query<HTMLInputElement>("td input", container).readOnly).toBe(false);
+  await f.render(panel(sheet, true));
+  await eventually(() => expect(query<HTMLInputElement>("td input", container).value).toBe("hello"));
+  expect(query<HTMLInputElement>("td input", container).readOnly).toBe(true);
+  expect(names()).toEqual(["Show workspace files", "Reload file", "Artifact actions", "Close artifact"]);
+
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 700)); });
+  expect(listWorkspaceFiles).not.toHaveBeenCalled();
+  expect(writeWorkspaceFile).not.toHaveBeenCalled();
+  expect(writeWorkspaceBinaryFile).not.toHaveBeenCalled();
+});
+
+test("only a read-only viewer offers the Preview and Code switch and Reload file, and an editable one keeps Edit as the way to the source", async () => {
+  const f = fixture();
+  const disk = { content: "<h1>First</h1>" };
+  const readWorkspaceFile = mock<typeof f.client.readWorkspaceFile>(async (_workspace, path) => ({ path, content: disk.content, bytes: disk.content.length, updatedAt: 10 }));
+  const client = { ...f.client, readWorkspaceFile };
+  const names = () => Array.from(container.querySelectorAll("button")).map(node => node.getAttribute("aria-label") ?? node.textContent?.trim());
+  const source = () => container.querySelector("diffs-container")?.shadowRoot?.textContent ?? "";
+  const panel = (target: OpenTarget, readOnly: boolean) => <ArtifactPanel key={`${target.id}:${readOnly}`} readOnly={readOnly} client={client}
+    workspaceId="work" workspaceRoot={workspaceRoot} sessionId="chat" onClose={() => {}} tab={{ id: target.id, type: "artifact", label: target.name, preview: target.preview, target }} />;
+  for (const target of [required(openTargetFromWorkspaceFile("site/index.html")), required(openTargetFromWorkspaceFile("notes.md"))]) {
+    await f.render(panel(target, false));
+    await eventually(() => expect(names()).toEqual(["Show workspace files", "Edit", "Artifact actions", "Close artifact"]));
+    expect(container.querySelector('[data-testid^="file-view-"]')).toBeNull();
+  }
+  const page = required(openTargetFromWorkspaceFile("site/index.html"));
+  readWorkspaceFile.mockClear();
+  await f.render(panel(page, true));
+  await eventually(() => expect(query("iframe", container).getAttribute("srcdoc")).toBe("<h1>First</h1>"));
+  expect(names()).toEqual(["Show workspace files", "Preview", "Code", "Reload file", "Artifact actions", "Close artifact"]);
+  expect(readWorkspaceFile).toHaveBeenCalledTimes(1);
+  await click(query('[data-testid="file-view-code"]', container));
+  await eventually(() => expect(source()).toContain("<h1>First</h1>"));
+  expect(container.querySelector("iframe")).toBeNull();
+  disk.content = "<h1>Second</h1>";
+  await click(button("Reload file", container));
+  await eventually(() => expect(source()).toContain("<h1>Second</h1>"));
+  expect(readWorkspaceFile).toHaveBeenCalledTimes(2);
+  await click(query('[data-testid="file-view-preview"]', container));
+  await eventually(() => expect(query("iframe", container).getAttribute("srcdoc")).toBe("<h1>Second</h1>"));
 });
 
 test("compact file and URL rows keep their primary actions and have sibling overflow buttons only with the flag on", async () => {
@@ -364,7 +490,8 @@ test("tree menu ignores opening scroll and releases its capturing listener on ev
     for (const exit of ["scroll", "escape", "target", "workspace", "unmount"] as const) {
       add.mockClear();
       remove.mockClear();
-      const openedAt = performance.now();
+      // Subtracting this fractional start from its 100 ms deadline rounds below 100.
+      const openedAt = 950.000001;
       clock.mockReturnValue(openedAt);
       await rightClick(row());
       await eventually(() => expect(labels()).toContain("Download"));

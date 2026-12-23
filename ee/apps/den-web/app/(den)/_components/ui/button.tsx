@@ -6,7 +6,7 @@ export type ButtonVariant = "primary" | "secondary" | "destructive" | "ghost" | 
 export type ButtonSize = "md" | "sm" | "xs" | "compact" | "inline";
 
 const variantClasses: Record<ButtonVariant, string> = {
-    primary: "bg-[#0f172a] text-white hover:bg-[#111c33]",
+    primary: "bg-[var(--den-ink)] text-white hover:bg-[var(--den-ink-hover)]",
     secondary:
         "border border-gray-200 bg-white text-gray-700 hover:bg-gray-50 hover:border-gray-300 hover:text-gray-900",
     destructive:

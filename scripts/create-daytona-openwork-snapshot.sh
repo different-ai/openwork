@@ -10,19 +10,19 @@ if ! command -v docker >/dev/null 2>&1; then
   exit 1
 fi
 
-if ! command -v daytona >/dev/null 2>&1; then
+if [ "${1:-}" != "--build-only" ] && ! command -v daytona >/dev/null 2>&1; then
   echo "daytona CLI is required" >&2
   exit 1
 fi
 
-if [ -f "$DAYTONA_ENV_FILE" ]; then
+if [ "${1:-}" != "--build-only" ] && [ -f "$DAYTONA_ENV_FILE" ]; then
   set -a
   # shellcheck disable=SC1090
   source "$DAYTONA_ENV_FILE"
   set +a
 fi
 
-if [ -n "${DAYTONA_API_KEY:-}" ]; then
+if [ "${1:-}" != "--build-only" ] && [ -n "${DAYTONA_API_KEY:-}" ]; then
   echo "Authenticating Daytona CLI" >&2
   daytona login --api-key "$DAYTONA_API_KEY" >/dev/null
 fi
@@ -33,6 +33,9 @@ SNAPSHOT_CPU="${DAYTONA_SNAPSHOT_CPU:-1}"
 SNAPSHOT_MEMORY="${DAYTONA_SNAPSHOT_MEMORY:-2}"
 SNAPSHOT_DISK="${DAYTONA_SNAPSHOT_DISK:-8}"
 LOCAL_IMAGE_TAG="${DAYTONA_LOCAL_IMAGE_TAG:-openwork-daytona-snapshot:${SNAPSHOT_NAME//[^a-zA-Z0-9_.-]/-}}"
+if [ "${1:-}" = "--build-only" ]; then
+  LOCAL_IMAGE_TAG="openwork-daytona-snapshot:preview"
+fi
 
 OPENWORK_SERVER_VERSION="${OPENWORK_SERVER_VERSION:-$(node -e 'const fs=require("fs"); const pkg=JSON.parse(fs.readFileSync(process.argv[1], "utf8")); process.stdout.write(String(pkg.version));' "$ROOT_DIR/apps/server/package.json")}"
 OPENCODE_VERSION="$(node -e 'const fs=require("fs"); const parsed=JSON.parse(fs.readFileSync(process.argv[1], "utf8")); process.stdout.write(String(parsed.opencodeVersion || "").trim().replace(/^v/, ""));' "$ROOT_DIR/constants.json")"
@@ -63,6 +66,11 @@ docker buildx build \
   --build-arg "RUNTIME_ASSERTS=$RUNTIME_ASSERTS" \
   --load \
   "$ROOT_DIR"
+
+if [ "${1:-}" = "--build-only" ]; then
+  echo "Built $LOCAL_IMAGE_TAG locally."
+  exit 0
+fi
 
 args=(snapshot push "$LOCAL_IMAGE_TAG" --name "$SNAPSHOT_NAME" --cpu "$SNAPSHOT_CPU" --memory "$SNAPSHOT_MEMORY" --disk "$SNAPSHOT_DISK")
 if [ -n "$SNAPSHOT_REGION" ]; then

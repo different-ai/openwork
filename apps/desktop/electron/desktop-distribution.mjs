@@ -94,6 +94,7 @@ const ENTERPRISE_PREACTIVATION_COMMANDS = new Set([
   "connectLinkVerify",
   "getDesktopBootstrapConfig",
   "setDesktopBootstrapConfig",
+  "resolveEnterpriseActivationTarget",
 ]);
 
 export function enterprisePreactivationCommandAllowed(command) {

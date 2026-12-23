@@ -83,6 +83,21 @@ test("each choice is recorded for the member who made it, with its kind, a targe
   }
 })
 
+test("each layered choice records its label, setting and audit category", async () => {
+  await enableFeature(true)
+  for (const kind of ["hands_off_enabled", "hands_off_disabled", "ask_setting_changed", "ask_anyway_set", "ask_anyway_cleared", "access_requested", "access_request_withdrawn"]) {
+    const report = choice(kind, { secret: "DEPLOY_TOKEN", setting: "per_chat" })
+    const result = await den.as(member, orgId)("POST", PRIVATE_VALUE_EVENTS_ROUTE, report)
+    assert.equal(result.status, 200, summary(result))
+    assert.deepEqual(result.body, { recorded: true })
+    const [event] = await eventsWith(`private_value.${kind}`)
+    assert.equal(event?.category, kind === "access_requested" ? "security" : "access")
+    assert.deepEqual(field(event, "changes", "after"), {
+      target: report.target, field: report.field, program: report.program, secretName: "DEPLOY_TOKEN", setting: "per_chat",
+    })
+  }
+})
+
 test("a fill reports how long the member's approval held", async () => {
   await enableFeature(true)
   const report = { id: randomUUID(), at: new Date().toISOString(), site: "https://login.example.test", field: "Password", source: "command", program: "example-cli", result: "filled", approval: "always" }

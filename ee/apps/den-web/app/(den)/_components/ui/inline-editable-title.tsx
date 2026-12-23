@@ -56,7 +56,7 @@ export function DenInlineEditableTitle({
                 setEditing(false);
               }
             }}
-            className="-my-1 min-w-[4ch] max-w-full rounded-[8px] border-0 bg-white px-2 py-1 shadow-[inset_0_0_0_1px_var(--color-gray-300)] outline-none transition placeholder:text-gray-300 focus:shadow-[inset_0_0_0_1px_var(--color-gray-900),0_0_0_3px_var(--color-gray-200)] [field-sizing:content]"
+            className="-my-1 min-w-[4ch] max-w-full rounded-[8px] border-0 bg-white px-2 py-1 shadow-[inset_0_0_0_1px_var(--color-gray-300)] outline-none transition placeholder:text-[color:var(--dls-text-secondary)] focus:shadow-[inset_0_0_0_1px_var(--color-gray-900),0_0_0_3px_var(--color-gray-200)] [field-sizing:content]"
           />
         ) : (
           <button
@@ -74,7 +74,7 @@ export function DenInlineEditableTitle({
         aria-label={editing ? "Done renaming" : "Rename"}
         onMouseDown={(event) => event.preventDefault()}
         onClick={editing ? () => setEditing(false) : startEditing}
-        className="flex size-7 shrink-0 items-center justify-center rounded-full text-gray-400 transition hover:bg-gray-100 hover:text-gray-900"
+        className="flex size-7 shrink-0 items-center justify-center rounded-full text-[color:var(--dls-text-secondary)] transition hover:bg-gray-100 hover:text-gray-900"
       >
         {editing ? <Check className="size-4" aria-hidden="true" /> : <Pencil className="size-3.5" aria-hidden="true" />}
       </button>

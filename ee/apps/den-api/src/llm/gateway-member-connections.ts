@@ -1,6 +1,6 @@
 import { and, eq, inArray, isNull } from "@openwork-ee/den-db/drizzle"
 import { GatewayCredentialSetTable, GatewayModelGroupTable, GatewayProviderAccessTable, GatewayProviderCredentialTable, GatewayProviderTable, MemberTable } from "@openwork-ee/den-db/schema"
-import { parseInferenceProviderSecret, vertexGrantMatches, type GatewayMemberConnectionsResponse, type InferenceProviderSecret } from "@openwork/types/den/inference"
+import { parseInferenceProviderSecret, vertexGrantMatches, vertexScopeSetting, type GatewayMemberConnectionsResponse, type InferenceProviderSecret } from "@openwork/types/den/inference"
 import { db } from "../db.js"
 import { organizationFeatureEnabled } from "../features.js"
 import { GatewayWriteError, type GatewayMemberId, type GatewayProvider } from "./gateway-matrix.js"
@@ -32,7 +32,7 @@ export async function gatewayMemberConnections(input: { organizationId: GatewayP
     const grants = await tx.select().from(GatewayProviderAccessTable).where(inArray(GatewayProviderAccessTable.gateway_provider_id, providerIds))
     const teams = await memberGatewayTeams(tx, input.organizationId, input.memberId)
     const now = Date.now()
-    const vertexAiScope = await organizationFeatureEnabled(input.organizationId, "vertexAiScope")
+    const organizationVertexAiScope = await organizationFeatureEnabled(input.organizationId, "vertexAiScope")
     const connections: GatewayMemberConnectionsResponse["connections"] = []
     for (const provider of providers) {
       const accessible = effectiveGatewayGrants(grants.filter((grant) => grant.gateway_provider_id === provider.id
@@ -40,6 +40,7 @@ export async function gatewayMemberConnections(input: { organizationId: GatewayP
         && sets.some((set) => set.id === grant.credential_set_id && set.gateway_provider_id === provider.id && set.status === "active")), input.memberId, teams.map((team) => team.id))
       const method = providerMemberSignInMethod(provider)
       if (!method) continue
+      const vertexAiScope = vertexScopeSetting(provider.settings) ?? organizationVertexAiScope
       for (const set of sets.filter((set) => set.gateway_provider_id === provider.id)) {
         const credential = credentials.find((row) => row.credential_set_id === set.id && row.gateway_provider_id === provider.id && row.kind === memberSignInCredentialKind(method))
         const hasCredential = Boolean(credential)

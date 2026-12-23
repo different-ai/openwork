@@ -220,7 +220,12 @@ export async function resolveAutomationModelAccessWithStore(
 
   if (!isDenAuthorizedAutomationProvider(input.providerId)) {
     if (input.executionTarget !== "desktop") {
-      return { ok: false, code: "provider_unavailable", message: "This model is only available on a desktop. Choose a model your organization provides to run this Automation in the cloud." }
+      const { providerId, modelId } = AUTOMATION_CLOUD_DEFAULT_MODEL
+      return {
+        ok: false,
+        code: "provider_unavailable",
+        message: `This model is only available on a desktop. For a cloud Automation, use the providerId and modelId from a cloud model, or use the cloud default: ${JSON.stringify({ providerId, modelId })}.`,
+      }
     }
     return {
       ok: true,

@@ -1,7 +1,11 @@
 import type { FilePartInput, TextPartInput } from "@opencode-ai/sdk/v2/client";
 
 import type { ComposerAttachment } from "../../../../app/types";
+import { markFeatureUsed } from "@/app/lib/den";
+import type { OpenworkServerClient } from "@/app/lib/openwork-server";
+import { canAnalyzeRecording, recordingFindings, type MediaAnalysisModel } from "./media-understanding";
 import { attachmentNoteText } from "../../../../app/lib/v2-prompt-context";
+import { AttachmentUploadError } from "./attachment-upload-error";
 import { compressImageFile } from "./image-compression";
 import { joinWorkspaceRelativePath, toFileUrl } from "./prompt-file-parts";
 import { WORKSPACE_INBOX_ROOT } from "@/components/ui/file-actions/chat-attachment-url";
@@ -31,11 +35,16 @@ type InboxUploadResult = {
 
 type ChatAttachmentUploadClient = {
   uploadInbox: (workspaceId: string, file: File, options?: { path?: string }) => Promise<InboxUploadResult>;
+  analyzeMedia?: OpenworkServerClient["analyzeMedia"];
 };
 
 export type ChatAttachmentWorkspaceEndpoint = {
   client: ChatAttachmentUploadClient;
   workspaceId: string;
+};
+
+export type InlineAttachmentParts = {
+  inline: (attachments: ComposerAttachment[]) => Promise<FilePartInput[]>;
 };
 
 type UploadedChatAttachment = {
@@ -272,7 +281,9 @@ export function buildChatAttachmentInboxPath(input: { sessionId: string; filenam
 }
 
 export function workspaceInboxPath(inboxRelativePath: string) {
-  return joinWorkspaceRelativePath(WORKSPACE_INBOX_ROOT, inboxRelativePath);
+  return inboxRelativePath.startsWith(`${WORKSPACE_INBOX_ROOT}/`)
+    ? inboxRelativePath
+    : joinWorkspaceRelativePath(WORKSPACE_INBOX_ROOT, inboxRelativePath);
 }
 
 function uploadErrorMessage(filename: string, error: unknown) {
@@ -288,7 +299,7 @@ function attachmentPathNotePart(uploaded: UploadedChatAttachment[]): TextPartInp
     metadata: {
       openworkAttachments: binaryFiles.map((item) => ({ filename: item.filename, mime: item.mime, url: item.url, bytes: item.bytes })),
     },
-    text: attachmentNoteText(uploaded, { hasBinaryFiles: binaryFiles.length > 0 }),
+    text: attachmentNoteText(uploaded),
   };
 }
 
@@ -317,6 +328,7 @@ export type WorkspaceAttachmentParts = {
   note: TextPartInput;
   files: Array<FilePartInput | null>;
   workspaceFiles?: Array<{ filename: string; mime: string; url: string }>;
+  mediaContext?: TextPartInput;
 };
 
 export async function composerAttachmentsToWorkspaceFileParts(input: {
@@ -326,6 +338,7 @@ export async function composerAttachmentsToWorkspaceFileParts(input: {
   workspaceRoot: string;
   createId?: () => string;
   preserveWorkspaceFiles?: boolean;
+  mediaAnalysis?: { model: MediaAnalysisModel; question: string; assertCurrent?: () => void };
 }): Promise<WorkspaceAttachmentParts | null> {
   if (input.attachments.length === 0) return null;
 
@@ -340,6 +353,7 @@ export async function composerAttachmentsToWorkspaceFileParts(input: {
   }
 
   const uploaded: UploadedChatAttachment[] = [];
+  const findings: Array<{ filename: string; analysis: string }> = [];
   for (const attachment of input.attachments) {
     const file = await compressImageFile(attachment.file);
     const metadata = resolveAttachmentFileMetadata(file);
@@ -354,17 +368,18 @@ export async function composerAttachmentsToWorkspaceFileParts(input: {
     try {
       result = await input.endpoint.client.uploadInbox(workspaceId, file, { path: inboxPath });
     } catch (error) {
-      throw new Error(uploadErrorMessage(metadata.filename, error));
+      const status = error instanceof Error && "status" in error && typeof error.status === "number" ? error.status : undefined;
+      throw new AttachmentUploadError(uploadErrorMessage(metadata.filename, error), status);
     }
 
     if (result.ok === false) {
-      throw new Error(`Failed to copy attachment "${metadata.filename}" into this worker workspace: upload was rejected`);
+      throw new AttachmentUploadError(`Failed to copy attachment "${metadata.filename}" into this worker workspace: upload was rejected`);
     }
     if (!result.path.trim()) {
-      throw new Error(`Failed to copy attachment "${metadata.filename}" into this worker workspace: upload did not return a path`);
+      throw new AttachmentUploadError(`Failed to copy attachment "${metadata.filename}" into this worker workspace: upload did not return a path`);
     }
     if (result.bytes !== file.size) {
-      throw new Error(`Failed to copy attachment "${metadata.filename}" into this worker workspace: expected ${file.size} bytes, wrote ${result.bytes}`);
+      throw new AttachmentUploadError(`Failed to copy attachment "${metadata.filename}" into this worker workspace: expected ${file.size} bytes, wrote ${result.bytes}`);
     }
 
     const workspacePath = workspaceInboxPath(result.path);
@@ -377,10 +392,32 @@ export async function composerAttachmentsToWorkspaceFileParts(input: {
       url: toFileUrl(absolutePath),
       file,
     });
+
+    const media = input.mediaAnalysis;
+    if (media && canAnalyzeRecording(metadata.filename, media.model)) {
+      media.assertCurrent?.();
+      try {
+        const response = await input.endpoint.client.analyzeMedia?.(workspaceId, {
+          providerId: media.model.providerId,
+          model: media.model.model,
+          path: result.path,
+          question: media.question,
+        });
+        if (typeof response?.analysis !== "string" || !response.analysis.trim()) {
+          throw new Error("The workspace did not return any recording findings.");
+        }
+        findings.push({ filename: metadata.filename, analysis: response.analysis });
+      } catch (cause) {
+        throw new Error(`Could not analyze the recording "${metadata.filename}". Your message was not sent.`, { cause });
+      }
+      media.assertCurrent?.();
+      markFeatureUsed("mediaUnderstanding");
+    }
   }
 
   return {
     note: attachmentPathNotePart(uploaded),
+    ...(findings.length ? { mediaContext: { type: "text", synthetic: true, text: recordingFindings(findings) } } : {}),
     files: await Promise.all(uploaded.map(uploadedAttachmentFilePart)),
     ...(input.preserveWorkspaceFiles ? { workspaceFiles: uploaded.map(({ filename, mime, url }) => ({ filename, mime, url })) } : {}),
   };

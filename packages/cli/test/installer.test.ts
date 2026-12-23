@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
@@ -36,10 +36,13 @@ function runInstall(
       chmodSync(path, 0o755)
     }
     executable(join(shims, "node"), systemVersion === null ? "#!/bin/sh\nexit 127\n" : wrapper(systemVersion))
-    executable(join(tree, "node/bin/node"), wrapper("24.22.1"))
-    if (options.preShadow) executable(join(shims, "openwork"), "#!/bin/sh\necho old-binary\n")
+    executable(join(tree, "node/bin/node"), wrapper("24.24.0"))
+    const decoyMarker = join(dir, "decoy-invocations")
+    if (options.preShadow) {
+      executable(join(shims, "openwork"), `#!/bin/sh\necho invoked >> ${quote(decoyMarker)}\necho old-binary\n`)
+    }
     const os = process.platform === "darwin" ? "darwin" : "linux"
-    const tarball = `node-v24.22.1-${os}-${process.arch}.tar.gz`
+    const tarball = `node-v24.24.0-${os}-${process.arch}.tar.gz`
     const nodeArchive = join(dir, tarball)
     const packed = spawnSync("tar", ["-czf", nodeArchive, "-C", tree, "node"], { encoding: "utf8" })
     assert.equal(packed.status, 0, packed.stderr)
@@ -49,7 +52,7 @@ function runInstall(
     const cliArchive = join(dir, "openwork-cli.tar.gz")
     writeFileSync(cliArchive, realArchive)
     const trace = join(dir, "requests")
-    const dist = "https://nodejs.org/dist/v24.22.1"
+    const dist = "https://nodejs.org/dist/v24.24.0"
     executable(
       join(shims, "curl"),
       `#!/bin/sh
@@ -90,14 +93,14 @@ esac
       helpOut = help.stdout
     }
     const requests = readFileSync(trace, "utf8").trim().split("\n").filter(Boolean)
-    return { ...result, requests, dist, tarball, versionOut, helpOut }
+    return { ...result, requests, dist, tarball, versionOut, helpOut, decoyInvoked: existsSync(decoyMarker) }
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
 }
 
-installerTest("installer reuses supported system Node 24.22.1 and installs a working openwork command", () => {
-  const result = runInstall("24.22.1")
+installerTest("installer reuses supported system Node 24.24.0 and installs a working openwork command", () => {
+  const result = runInstall("24.24.0")
   assert.equal(result.status, 0, result.stderr)
   assert.deepEqual(result.requests, ["https://openworklabs.com/openwork-cli.tar.gz"])
   assert.equal(result.versionOut, "0.1.0")
@@ -105,7 +108,7 @@ installerTest("installer reuses supported system Node 24.22.1 and installs a wor
   assert.match(result.helpOut, /openwork agents channel/)
 })
 
-installerTest("installer downloads checksum-verified Node 24.22.1 when system Node is unsupported", () => {
+installerTest("installer downloads checksum-verified Node 24.24.0 when system Node is unsupported", () => {
   const result = runInstall("24.15.0")
   assert.equal(result.status, 0, result.stderr)
   assert.deepEqual(result.requests, [
@@ -124,7 +127,22 @@ installerTest("installer aborts on a Node checksum mismatch before downloading t
 })
 
 installerTest("installer warns when an older openwork binary appears earlier on PATH", () => {
-  const result = runInstall("24.22.1", { preShadow: true })
+  const result = runInstall("24.24.0", { preShadow: true })
   assert.equal(result.status, 0, result.stderr)
   assert.match(result.stdout, /appears earlier on your PATH/)
+})
+
+installerTest("installer prints openwork literally without invoking the binary found on PATH", () => {
+  const result = runInstall("24.24.0", { preShadow: true })
+  assert.equal(result.status, 0, result.stderr)
+  assert.equal(result.decoyInvoked, false, "the installer invoked the PATH decoy")
+  assert.match(result.stdout, /^Installing the OpenWork CLI \('openwork'\)\.$/m)
+  assert.match(result.stdout, /^Installed 'openwork' into .+\/openwork$/m)
+  assert.match(result.stdout, /^Put .+ first on your PATH \(or remove the older binary\) so 'openwork' runs this install:$/m)
+})
+
+test("installer script contains no backticks outside comments or command substitutions in echo messages", () => {
+  const commands = script.split("\n").filter((line) => !line.trimStart().startsWith("#"))
+  assert.deepEqual(commands.filter((line) => line.includes("`")), [])
+  assert.deepEqual(commands.filter((line) => line.trimStart().startsWith("echo ") && line.includes("$(")), [])
 })

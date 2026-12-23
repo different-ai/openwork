@@ -73,7 +73,6 @@ async function statusOf(id: string): Promise<Status | undefined> {
 setCloudComputersAvailableForTest(() => true)
 setCloudComputerStopForTest(stubRuntime)
 for (const organizationId of [orgId, northstar.orgId]) {
-  assert.equal((await den.setFeature(organizationId, "adminComputerSetup", true)).status, 200)
   await complimentaryWeb(organizationId)
 }
 const samsComputer = await cloudComputerFor(asLee, orgId, sam.memberId)

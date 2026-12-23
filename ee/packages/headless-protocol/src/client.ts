@@ -66,7 +66,7 @@ export type HeadlessRunnerDeps = {
   fetch: typeof fetch
   mintToken: (
     input: HeadlessRunnerActor & { ttlMs?: number; sessionId?: string; messageId?: string; readOnly?: boolean; scopes?: readonly string[]; model?: string; modelAccessRequired?: boolean },
-  ) => Promise<{ token: string; resumeGrant?: string; modelAccess?: HeadlessModelAccess; indexCapability?: string }>
+  ) => Promise<{ token: string; resumeGrant?: string; model?: string; modelAccess?: HeadlessModelAccess; indexCapability?: string }>
   modelAccessRequired?: (actor: HeadlessRunnerActor) => Promise<boolean> | boolean
   modelAccess?: (actor: HeadlessRunnerActor, selection?: { model?: string; modelAccessRequired?: boolean }) => Promise<HeadlessModelAccess | undefined>
   maxTokenTtlMs: number
@@ -322,6 +322,7 @@ export type RunnerCapabilities = {
   tasks?: boolean
   documentNavigation?: boolean
   teachingNavigation?: boolean
+  officeVisualReview?: boolean
   browserRecovery?: boolean
 }
 export const RUNNER_DESKTOP_VIEWS = ["browser", "computer"] as const
@@ -344,6 +345,7 @@ const capabilityFields = (input: RunnerCapabilities & RunnerSessionSettings) => 
   ...(input.tasks !== undefined ? { tasks: input.tasks } : {}),
   ...(input.documentNavigation !== undefined ? { documentNavigation: input.documentNavigation } : {}),
   ...(input.teachingNavigation !== undefined ? { teachingNavigation: input.teachingNavigation } : {}),
+  ...(input.officeVisualReview !== undefined ? { officeVisualReview: input.officeVisualReview } : {}),
   ...(input.browserRecovery !== undefined ? { browserRecovery: input.browserRecovery } : {}),
   ...(input.owner ? { owner: input.owner } : {}),
   ...(input.differentlyUserId ? { differentlyUserId: input.differentlyUserId } : {}),
@@ -432,6 +434,11 @@ export function createHeadlessRunnerClient(deps: HeadlessRunnerDeps) {
       }
       let { status, payload } = await request(deps, "PUT", sessionPath(id), { ...base, ...extras })
       let compatible: Record<string, unknown> = extras
+      if (unknownSetting(status, payload) && input.officeVisualReview !== undefined) {
+        const { officeVisualReview: _review, ...rest } = compatible
+        compatible = rest
+        ;({ status, payload } = await request(deps, "PUT", sessionPath(id), { ...base, ...compatible }))
+      }
       if (unknownSetting(status, payload) && input.differentlyOrganizationId !== undefined) {
         const { differentlyOrganizationId: _organization, differentlyUserId: _user, ...rest } = compatible
         compatible = rest
@@ -602,6 +609,8 @@ export function createHeadlessRunnerClient(deps: HeadlessRunnerDeps) {
         }
       }
       const { token, resumeGrant, modelAccess, indexCapability } = issued
+      if (model && issued.model && issued.model !== model) return { ok: false, status: 409, error: "headless_saved_model_unavailable" }
+      model ??= issued.model
       const { status, payload } = await request(deps, "POST", `${sessionPath(input.sessionId)}/turns`, {
         messageId: input.messageId,
         prompt: input.prompt,

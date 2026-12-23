@@ -5,6 +5,6 @@ import { runPreview } from "./lib/preview.ts";
  * desktop from a pushed commit.
  */
 export const summary = "The desktop app alone, signed out: no Den, organization, or account (source build or exact published release).";
-export const supportedTargets = ["local/host", "daytona/linux", "daytona/windows", "freestyle/linux"];
+export const supportedTargets = ["local/host", "daytona/linux", "daytona/windows", "freestyle/linux", "cua/linux"];
 export async function main(): Promise<void> { await runPreview("desktop"); }
 if (import.meta.main) await main();

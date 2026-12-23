@@ -23,7 +23,7 @@ export const homeFaq: FaqEntry[] = [
   {
     question: "What is OpenWork?",
     answer:
-      "OpenWork is a free, open-source desktop app for macOS, Windows, and Linux that lets you do work with AI agents on your own files. It is built on OpenCode and is an open-source alternative to Claude Cowork and Codex."
+      "OpenWork is an open-source alternative to Claude Cowork. Its desktop app, built on OpenCode for macOS, Windows and Linux, lets people run AI agents on files and connected tools. Teams can choose their model providers, use an existing gateway and manage access in the cloud or on their own infrastructure."
   },
   {
     question: "Is OpenWork free?",
@@ -33,7 +33,8 @@ export const homeFaq: FaqEntry[] = [
   {
     question: "How is OpenWork different from Claude Cowork?",
     answer:
-      "OpenWork is open source and works with 50+ LLMs from any provider instead of a single vendor. Teams can package skills, MCP servers, plugins, and configs into a single link that teammates import in one click."
+      "OpenWork Desktop is MIT-licensed and supports 50+ model providers. Teams can share skills and connectors, route requests through their own gateway and switch between supported models without moving to another workspace. Model capabilities and costs vary.",
+    links: [{ label: "Compare Claude Cowork alternatives", href: "/alternatives/claude-cowork" }]
   },
   {
     question: "Which AI models does OpenWork support?",
@@ -43,7 +44,8 @@ export const homeFaq: FaqEntry[] = [
   {
     question: "Does OpenWork send my files to the cloud?",
     answer:
-      "No. In desktop mode your files stay on your machine, and prompts are sent directly to the LLM provider you choose. Hosted cloud workers are optional and run on sandboxed infrastructure."
+      "In desktop mode, files stay in your workspace. The model you choose receives the prompt and any file contents included as context. If you use a hosted model, that context goes to the provider. Connected tools and optional cloud workers can also receive data.",
+    links: [{ label: "Review enterprise data flows", href: "/enterprise" }]
   },
   {
     question: "Do I need to be technical to use OpenWork?",

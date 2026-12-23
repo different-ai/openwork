@@ -49,6 +49,18 @@ test("a use names one to six values with a source each, and either one program t
   for (const use of bad) assert.equal(validValueUse(use), false, JSON.stringify(use));
 });
 
+test("a run command may occupy 16,384 characters including the spaces between arguments", () => {
+  const values = [{ name: "T", ask: "Token" }];
+  const prefix = ["node", "-e", "/*" + "x".repeat(8_000) + "*/", "--"];
+  const tail = "x".repeat(16_384 - prefix.join(" ").length - 1);
+  const atLimit = [...prefix, tail];
+  const overLimit = [...prefix, `${tail}x`];
+  assert.equal(atLimit.join(" ").length, 16_384);
+  assert.equal(overLimit.join(" ").length, 16_385);
+  assert.equal(validValueUse({ values, run: { command: atLimit } }), true);
+  assert.equal(validValueUse({ values, run: { command: overLimit } }), false);
+});
+
 test("the card and the audit log name where each value goes and what it goes to, never the value", () => {
   const run = { values: [{ name: "GH_TOKEN", command: op }, { name: "KEY", ask: "Key", as: "file" }], run: { command: ["gh", "api", "user"] } };
   assert.equal(valueDestination(run, run.values[0]), "$GH_TOKEN");
@@ -99,6 +111,19 @@ test("a run gets each value in its environment or in a private file, and prints 
   assert.equal(mode, "600");
   assert.equal(result.errors.trim(), "err [secret]");
   assert.equal(existsSync(file), false, "the file is removed once the run ends");
+});
+
+test("a long run script executes unchanged and redacts private values from both streams", async () => {
+  const script = `/* ${"padding ".repeat(256)}*/ console.log(process.argv[1]); console.log(process.env.T); console.error('err ' + process.env.T);`;
+  const command = [...node(script), "--", "literal argument with spaces"];
+  const use = { values: [{ name: "T", ask: "Token" }], run: { command } };
+  assert.equal(validValueUse(use), true);
+  assert.deepEqual(useTarget(use), { kind: "run", command });
+  const result = await runWithValues(use.run, [{ name: "T", value: TOKEN }]);
+  assert.equal(result.ok, true);
+  assert.equal(result.exitCode, 0);
+  assert.equal(result.output.trim(), "literal argument with spaces\n[secret]");
+  assert.equal(result.errors.trim(), "err [secret]");
 });
 
 test("a run that fails says so with its exit code, and one that cannot start or runs too long says why", async () => {

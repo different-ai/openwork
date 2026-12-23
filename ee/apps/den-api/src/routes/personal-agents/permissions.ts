@@ -34,7 +34,7 @@ const describe = (options: DescribeRouteOptions & { "x-mcp"?: true }) => describ
 
 function caller(c: { get(name: "organizationContext"): OrganizationContextVariables["organizationContext"] }) {
   const context = c.get("organizationContext")
-  return { organizationId: context.organization.id, memberId: context.currentMember.id }
+  return { organizationId: context.organization.id, memberId: context.currentMember.id, teamsMessagingEnabled: context.features.teamsMessaging }
 }
 
 function failure(error: unknown) {

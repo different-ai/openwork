@@ -21,13 +21,12 @@ const template = "autoAllowanceWarning"
 const limit = env.inferenceFree.weeklyLimitAmount
 const run = (budget = 25, now = new Date()) => autoAllowanceWarningCampaign.run({ now, budget })
 
-async function person(name: string, { enabled = true, verified = true } = {}) {
+async function person(name: string, { verified = true } = {}) {
   const session = await den.signUp(name)
   const userId = normalizeDenTypeId("user", session.userId)
   await db.update(AuthUserTable).set({ emailVerified: verified }).where(eq(AuthUserTable.id, userId))
-  async function workspace(label: string, flag: boolean) {
+  async function workspace(label: string) {
     const { orgId, owner } = await den.createOrg(session, label)
-    if (flag) assert.equal((await den.setFeature(orgId, "usageAlertEmails", true)).status, 200)
     const organizationId = normalizeDenTypeId("organization", orgId)
     const memberId = normalizeDenTypeId("member", owner.memberId)
     const issued = await issueMemberFreeInferenceCredential({ organizationId, memberId, userId })
@@ -38,7 +37,7 @@ async function person(name: string, { enabled = true, verified = true } = {}) {
       inference_key_id: normalizeDenTypeId("inferenceKey", issued.credential.keyId),
     }
   }
-  return { ...session, userId, workspace, first: await workspace(`${name} workspace`, enabled) }
+  return { ...session, userId, workspace, first: await workspace(`${name} workspace`) }
 }
 
 type Person = Awaited<ReturnType<typeof person>>
@@ -65,7 +64,7 @@ function sentTo(viewer: Person) {
 
 test("warns once for the person-wide allowance across workspaces, even during onboarding and after a recent email", async () => {
   const viewer = await person("Allowance due")
-  const second = await viewer.workspace("Second workspace", true)
+  const second = await viewer.workspace("Second workspace")
   const now = new Date()
   const { start, end } = freeInferenceWindow(now)
   await recordUse(viewer, [{ amount: 0.4 * limit }, { amount: 0.45 * limit, org: second }], now)
@@ -88,22 +87,21 @@ test("warns once for the person-wide allowance across workspaces, even during on
   assert.equal(sentTo(viewer), 1)
 })
 
-test("skips used-up, below-threshold and previous-week allowances, feature-off, opt-outs and unverified addresses", async () => {
+test("skips used-up, below-threshold and previous-week allowances, opt-outs and unverified addresses", async () => {
   const exhausted = await person("Allowance exhausted")
   const below = await person("Allowance below threshold")
   const stale = await person("Allowance previous week")
-  const flagOff = await person("Allowance flag off", { enabled: false })
   const unsubscribed = await person("Allowance topic opt out")
   const unverified = await person("Allowance not verified", { verified: false })
   const now = new Date()
   await recordUse(exhausted, [{ amount: limit }], now)
   await recordUse(below, [{ amount: 0.8 * limit - 1 }], now)
   await recordUse(stale, [{ amount: 0.9 * limit }], new Date(freeInferenceWindow(now).start.getTime() - 1))
-  for (const viewer of [flagOff, unsubscribed, unverified]) await recordUse(viewer, [{ amount: 0.9 * limit }], now)
+  for (const viewer of [unsubscribed, unverified]) await recordUse(viewer, [{ amount: 0.9 * limit }], now)
   await recordLifecycleUnsubscribe(unsubscribed.email, "usage_alerts")
 
   assert.equal(await run(25, now), 0)
-  for (const viewer of [exhausted, below, stale, flagOff, unsubscribed, unverified]) assert.equal(sentTo(viewer), 0)
+  for (const viewer of [exhausted, below, stale, unsubscribed, unverified]) assert.equal(sentTo(viewer), 0)
 })
 
 test("includes exactly 80% and spends no more than the sweep's send budget", async () => {

@@ -234,6 +234,48 @@ describe("chat file activation", () => {
   });
 });
 
+test("video mentions show only the original reference until a video frame loads", async () => {
+  const pending = markdownRoot("See `clips/missing.mp4` and [the cut](clips/cut.mov)");
+  expect(pending.querySelectorAll("[hidden] video")).toHaveLength(2);
+  expect([...pending.querySelectorAll("[data-openwork-video-fallback]")].map((node) =>
+    node.closest("[hidden]") ? null : node.textContent)).toEqual(["clips/missing.mp4", "the cut"]);
+
+  await render("[the cut](https://example.com/cut.mp4)", mock());
+  const video = required(host.querySelector("video"));
+  const fallback = required(host.querySelector<HTMLElement>("[data-openwork-video-fallback]"));
+  expect(video.closest("[hidden]")).not.toBeNull();
+  Object.defineProperties(video, { videoWidth: { value: 640 }, videoHeight: { value: 360 } });
+  video.dispatchEvent(new window.Event("loadedmetadata"));
+  expect(video.closest("[hidden]")).not.toBeNull();
+  video.dispatchEvent(new window.Event("loadeddata"));
+  expect(video.closest("[hidden]")).toBeNull();
+  expect(fallback.hidden).toBe(true);
+  video.dispatchEvent(new window.Event("error"));
+  expect(host.querySelector("video")).toBeNull();
+  expect(host.textContent?.trim()).toBe("the cut");
+});
+
+test("streaming video references do not expand while the message is changing", async () => {
+  await render("See [clip](https://example.com/clip.mp4) for", mock(), true);
+  const video = required(host.querySelector("video"));
+  Object.defineProperties(video, { videoWidth: { value: 640 }, videoHeight: { value: 360 } });
+  video.dispatchEvent(new window.Event("loadeddata"));
+  expect(video.closest("[hidden]")).not.toBeNull();
+  expect(required(host.querySelector("[data-openwork-video-fallback] a")).closest("[hidden]")).toBeNull();
+});
+
+test("failed or audio-only videos leave the original link in place", async () => {
+  for (const event of ["error", "loadeddata"]) {
+    await render(`[clip](https://example.com/${event}.mp4)`, mock());
+    const video = required(host.querySelector("video"));
+    const link = required(host.querySelector("[data-openwork-video-fallback] a"));
+    video.dispatchEvent(new window.Event(event));
+    expect(host.querySelector("video")).toBeNull();
+    expect(host.querySelector("a")).toBe(link);
+    expect(link.closest("[hidden]")).toBeNull();
+  }
+});
+
 test("an outside-workspace video falls back to a contextual clickable reference without decoding literal code", async () => {
   const opened = mock((_target: OpenTarget) => {});
   await render(`Files are in \`${DIRECTORY}\`:\n\n- \`open-model-benchmark-full.mp4\`\n- \`literal%20video.mp4\`\n- [encoded video](clip%20full.mp4)`, opened);

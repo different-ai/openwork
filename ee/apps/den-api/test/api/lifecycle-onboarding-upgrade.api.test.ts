@@ -3,7 +3,7 @@ import { after, test } from "node:test"
 import { eq, inArray } from "@openwork-ee/den-db/drizzle"
 import { AuthUserTable, LifecycleEmailTable, MemberTable, OrganizationTable, OrgSubscriptionTable, SandboxOrganizationTable, TelemetryEventTable } from "@openwork-ee/den-db/schema"
 import { createDenTypeId, normalizeDenTypeId } from "@openwork-ee/utils/typeid"
-import { bootDen, summary, type Member } from "./harness.js"
+import { bootDen, type Member } from "./harness.js"
 
 const den = await bootDen({ env: { DEN_DEPLOYMENT: "cloud" } })
 after(() => den.close())
@@ -20,7 +20,7 @@ const daysAgo = (days: number) => new Date(now.getTime() - days * DAY_MS)
 const run = (at = now, budget = 25) => onboardingUpgradeCampaign.run({ now: at, budget })
 const sentTo = (member: Member) => listDevEmails("onboardingUpgrade").filter(email => email.to === member.email).length
 
-async function team(label: string, { age = 10, enabled = true, recordTasks = true }: { age?: number; enabled?: boolean; recordTasks?: boolean } = {}) {
+async function team(label: string, { age = 10, recordTasks = true }: { age?: number; recordTasks?: boolean } = {}) {
   const name = `${label} Workspace`
   const creator = await den.signUp(`${label} Owner`)
   const { orgId, owner } = await den.createOrg(creator, name)
@@ -30,8 +30,6 @@ async function team(label: string, { age = 10, enabled = true, recordTasks = tru
   await db.update(MemberTable).set({ joinedAt: daysAgo(age) }).where(eq(MemberTable.organizationId, id))
   await db.update(AuthUserTable).set({ emailVerified: true })
     .where(inArray(AuthUserTable.id, [owner, teammate].map(member => normalizeDenTypeId("user", member.userId))))
-  const feature = await den.setFeature(orgId, "onboardingEmails", enabled)
-  assert.equal(feature.status, 200, summary(feature))
 
   const event = async (member: Member, overrides: Partial<Pick<typeof TelemetryEventTable.$inferInsert, "event_type" | "event_timestamp" | "source" | "session_id">> = {}) => {
     const idOfEvent = createDenTypeId("telemetryEvent")
@@ -145,8 +143,12 @@ test("the owner must be verified and the workspace must be 7 to 60 days old", as
   await db.update(OrganizationTable).set({ createdAt: now }).where(eq(OrganizationTable.id, young.id))
 })
 
-test("a bounded sweep advances past disabled organizations without counting them as sends", async () => {
-  const off = await team("First Page Off", { age: 42, enabled: false })
+test("a bounded sweep advances past capped owners without counting them as sends", async () => {
+  const capped = await team("First Page Capped", { age: 42 })
+  await db.insert(LifecycleEmailTable).values({
+    kind: LIFECYCLE_EMAIL_KINDS.teamNudge, subjectKey: capped.id,
+    recipient: capped.owner.email, status: "sent", sentAt: now, createdAt: now,
+  })
   const first = await team("Second Page", { age: 32 })
   const second = await team("Third Page", { age: 22 })
   assert.equal(await run(now, 0), 0)
@@ -156,16 +158,15 @@ test("a bounded sweep advances past disabled organizations without counting them
   assert.equal(sentTo(second.owner), 0)
   assert.equal(await run(now, 1), 1)
   assert.equal(sentTo(second.owner), 1)
-  assert.equal(sentTo(off.owner), 0)
+  assert.equal(sentTo(capped.owner), 0)
   assert.equal(await run(), 0)
 })
 
-test("the feature gate and the onboarding opt-out both suppress delivery", async () => {
-  const off = await team("Flag Off", { enabled: false })
+test("the onboarding opt-out suppresses delivery", async () => {
   const quiet = await team("Opted Out")
   await recordLifecycleUnsubscribe(quiet.owner.email, "onboarding")
   assert.equal(await run(), 0)
-  assert.equal(sentTo(off.owner) + sentTo(quiet.owner), 0)
+  assert.equal(sentTo(quiet.owner), 0)
 })
 
 test("a different lifecycle email delays this onboarding step for two days", async () => {

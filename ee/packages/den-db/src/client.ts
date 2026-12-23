@@ -3,9 +3,10 @@ import { createRetryingPlanetScaleFetch } from "./transient-retry"
 import { drizzle } from "drizzle-orm/mysql2"
 import { drizzle as drizzlePlanetScale } from "drizzle-orm/planetscale-serverless"
 import { withReplicas, type MySQLWithReplicas } from "drizzle-orm/mysql-core"
-import type { FieldPacket, QueryOptions, QueryResult } from "mysql2"
+import type { FieldPacket, QueryOptions, QueryResult, RowDataPacket } from "mysql2"
 import mysql from "mysql2/promise"
 import { parseMySqlConnectionConfig } from "./mysql-config"
+import { supplementaryTextColumnsWithoutUtf8mb4, supplementaryTextRepairPending, type Executor } from "./schema-repairs"
 import * as schema from "./schema"
 import type { Logger } from "drizzle-orm/logger"
 
@@ -218,6 +219,7 @@ export function readReplicaCredentialsFromEnv(source: { DATABASE_READ_USERNAME?:
 
 const TRANSIENT_DB_ERROR_CODES = new Set([
   "ECONNRESET",
+  "ECONNABORTED",
   "EPIPE",
   "ETIMEDOUT",
   "PROTOCOL_CONNECTION_LOST",
@@ -441,4 +443,88 @@ export function createDenDb(input: {
     ? (drizzle(readClient, { schema, mode: "default", logger: input.logger }) as unknown as DenPrimaryDb)
     : primary
   return { client, readClient, db: route(primary, replica) }
+}
+
+type ProbePool = Pick<mysql.Pool, "getConnection">
+type ProbeAcquisitionResult = { connection?: mysql.PoolConnection } | { error: unknown }
+type ProbeWaiter = (result: ProbeAcquisitionResult) => void
+const pendingProbeAcquisitions = new WeakMap<ProbePool, Set<ProbeWaiter>>()
+
+function pendingProbeAcquisition(pool: ProbePool) {
+  const existing = pendingProbeAcquisitions.get(pool)
+  if (existing) return existing
+  const waiters = new Set<ProbeWaiter>()
+  pendingProbeAcquisitions.set(pool, waiters)
+  void Promise.resolve().then(() => pool.getConnection()).then((connection) => {
+    pendingProbeAcquisitions.delete(pool)
+    const [claimant, ...remaining] = waiters
+    if (claimant) claimant({ connection })
+    else connection.release()
+    for (const waiter of remaining) waiter({})
+  }, (error: unknown) => {
+    pendingProbeAcquisitions.delete(pool)
+    for (const waiter of waiters) waiter({ error })
+  })
+  return waiters
+}
+
+async function acquireProbeConnection(pool: ProbePool, signal?: AbortSignal) {
+  for (;;) {
+    signal?.throwIfAborted()
+    const pending = pendingProbeAcquisition(pool)
+    const connection = await new Promise<mysql.PoolConnection | undefined>((resolve, reject) => {
+      function detach() {
+        pending.delete(settle)
+        signal?.removeEventListener("abort", abort)
+      }
+      function abort() {
+        detach()
+        reject(signal?.reason)
+      }
+      function settle(result: ProbeAcquisitionResult) {
+        detach()
+        if ("error" in result) reject(result.error)
+        else resolve(result.connection)
+      }
+      pending.add(settle)
+      signal?.addEventListener("abort", abort, { once: true })
+    })
+    if (connection) return connection
+  }
+}
+
+/** Read-only startup probe. Timed-out attempts share a queued acquisition and cancel only a leased connection. */
+export async function probeSupplementaryTextStorage(client: Client | ProbePool, signal?: AbortSignal) {
+  if (client instanceof Client) return []
+  const connection = await acquireProbeConnection(client, signal)
+  if (signal?.aborted) {
+    connection.release()
+    signal.throwIfAborted()
+  }
+  let destroyed = false
+  const cancel = () => {
+    if (destroyed) return
+    destroyed = true
+    connection.destroy()
+  }
+  signal?.addEventListener("abort", cancel, { once: true })
+  try {
+    const executor: Executor = {
+      query: async (sql, args) => {
+        signal?.throwIfAborted()
+        const [rows] = await connection.query<RowDataPacket[]>(sql, args)
+        return rows
+      },
+    }
+    if (await supplementaryTextRepairPending(executor)) {
+      throw Object.assign(new Error("A supplementary text repair is unfinished; rerun the database migration job before starting Den."), {
+        code: "SUPPLEMENTARY_TEXT_REPAIR_INCOMPLETE",
+      })
+    }
+    return await supplementaryTextColumnsWithoutUtf8mb4(executor)
+  } finally {
+    signal?.removeEventListener("abort", cancel)
+    if (!signal?.aborted) connection.release()
+    else cancel()
+  }
 }

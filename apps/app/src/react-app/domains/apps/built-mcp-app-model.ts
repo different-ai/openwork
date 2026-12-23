@@ -5,6 +5,7 @@ import {
 } from "@openwork/types/mcp-app";
 import {
   builtMcpAppId,
+  cloudArtifactReference,
   hasPreservedMcpAppResult,
 } from "@/components/chat/mcp-app-frame";
 
@@ -54,13 +55,22 @@ export function builtAppSummary(part: DynamicToolUIPart) {
     : null;
 }
 
+export function builtAppPreview(part: DynamicToolUIPart) {
+  const summary = builtAppSummary(part);
+  if (summary) return summary;
+  const cloud = cloudArtifactReference(part);
+  if (!cloud) return null;
+  const title = part.input && typeof part.input === "object" ? Reflect.get(part.input, "title") : null;
+  return { ...cloud, title: typeof title === "string" && title.trim() ? title.trim().slice(0, 120) : "Artifact" };
+}
+
 export function latestBuiltAppParts(messages: UIMessage[]) {
   const apps = new Map<string, DynamicToolUIPart>();
   for (const message of messages) {
     if (message.role !== "assistant") continue;
     for (const part of message.parts) {
       if (part.type !== "dynamic-tool") continue;
-      const app = builtAppSummary(part);
+      const app = builtAppPreview(part);
       if (app) apps.set(app.appId, part);
     }
   }

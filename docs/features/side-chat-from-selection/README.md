@@ -1,7 +1,6 @@
-# Start a side chat from selected text (`sideChatFromSelection`)
+# Start a side chat from selected text
 
-- **Feature key:** `sideChatFromSelection`
-- **Deployments:** cloud and self-hosted (`everywhere`), off by default
+- **Deployments:** cloud and self-hosted, generally available
 - **Author:** @reachjalil
 
 ## What people get
@@ -21,16 +20,9 @@ person sends it.
 
 ## Which side chat opens
 
-The bar only decides whether the action is offered. What opens depends on the
-other side chat features:
-
-- With [`sideQuestions`](../side-questions/README.md) on, the quote is attached
-  to the **Side chat** tab in the side panel and answered from the
-  conversation.
-- Otherwise a side chat session opens in the split pane with the quote in its
-  draft. Text already typed in an open side chat draft is kept, with the quote
-  added under it. With [`sessionTree`](../session-tree/README.md) also on,
-  that side chat is listed under the session it came from.
+The selection opens a draft in split view. With [parent-owned side chats](../parent-side-chats/README.md),
+the draft opens in a new pane beside the original main chat, even if the selection
+was made in a full-screen side chat.
 
 ## How it works
 
@@ -38,17 +30,9 @@ other side chat features:
   draws the bar as a Popover anchored to the selection.
 - `selection-quote.ts` next to it decides which selections count and turns
   the text into a quote.
-- `session-route.tsx` passes the start handler to the chat only while this
-  feature is on, and marks the feature used when the bar is chosen.
-
-## Turning it off
-
-The bar is no longer shown. Side chats already open, their drafts and quotes
-are unchanged, and **Open side chat**, `/btw` and session nesting keep
-following their own features.
+- `session-route.tsx` uses the same draft creation handler as the header and command palette.
 
 ## How to try it
 
-1. Turn `sideChatFromSelection` on for an organization in `/admin` › Features.
-2. In a session, select a few words of a reply. The bar appears above them.
-3. Choose **Start a side chat**: a side chat opens with the words quoted.
+1. In a session, select a few words of a reply. The bar appears above them.
+2. Choose **Start a side chat**: a side chat opens with the words quoted.

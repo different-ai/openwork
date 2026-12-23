@@ -53,7 +53,12 @@ jobs:
             echo 'Virtual display bootstrap requires Ubuntu 22.04/jammy amd64 and its archive keyring.' >&2
             exit 1
           fi
-          if command -v xvfb-run >/dev/null && command -v xdpyinfo >/dev/null; then
+          packages=(xvfb x11-utils)
+          if [[ '${{ matrix.flavor }}' == enterprise ]]; then
+            echo '127.0.0.1 den.openwork.test' | sudo tee -a /etc/hosts >/dev/null
+            packages+=(libnss3-tools)
+          fi
+          if command -v xvfb-run >/dev/null && command -v xdpyinfo >/dev/null && { [[ '${{ matrix.flavor }}' != enterprise ]] || command -v certutil >/dev/null; }; then
             echo 'Virtual display commands already installed; skipping APT.'
             exit 0
           fi
@@ -139,7 +144,7 @@ jobs:
           for attempt in 1 2 3; do
             if [[ "$attempt" != 1 ]]; then sleep $(( attempt * 5 )); fi
             echo "APT install attempt $attempt/3"
-            if sudo /usr/bin/timeout --signal=TERM --kill-after=5s 90s /usr/bin/apt-get "${apt_options[@]}" install -y xvfb x11-utils > "$apt_dir/install.log" 2>&1; then
+            if sudo /usr/bin/timeout --signal=TERM --kill-after=5s 90s /usr/bin/apt-get "${apt_options[@]}" install -y "${packages[@]}" > "$apt_dir/install.log" 2>&1; then
               status=0
             else
               status=$?

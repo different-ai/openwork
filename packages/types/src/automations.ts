@@ -1113,11 +1113,31 @@ const actionCreateAutomationSchema = z.object({
 })
 
 /** Cloud Chat/Web creation cannot express Desktop placement. */
+const createCloudAutomationActionSchema = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("agent"),
+    instructions: z.string().trim().min(1).max(100_000),
+    model: automationModelSchema.optional().describe(
+      "Leave out to run on the organization's cloud model. Set it only when the person names a model.",
+    ),
+  }).strict(),
+  z.object({
+    kind: z.literal("saved_script"),
+    script: automationSavedScriptReferenceSchema,
+    input: z.unknown().optional(),
+  }).strict(),
+])
+
 export const createCloudAutomationSchema = z.object({
   name: z.string().trim().min(1).max(120),
   schedule: automationScheduleSchema,
-  action: automationActionSchema,
-}).strict().transform((value) => ({ ...value, executionTarget: "cloud" as const }))
+  action: createCloudAutomationActionSchema,
+}).strict().transform((value) => {
+  const action: AutomationAction = value.action.kind === "agent"
+    ? { ...value.action, model: value.action.model ?? { providerId: AUTOMATION_CLOUD_DEFAULT_MODEL.providerId, modelId: AUTOMATION_CLOUD_DEFAULT_MODEL.modelId, variant: null } }
+    : value.action
+  return { ...value, action, executionTarget: "cloud" as const }
+})
 export type CreateCloudAutomation = z.input<typeof createCloudAutomationSchema>
 
 export const createAutomationSchema = z.union([actionCreateAutomationSchema, legacyCreateAutomationSchema])
@@ -1185,7 +1205,7 @@ export const automationProposalSchema = z.object({
 export type AutomationProposal = z.infer<typeof automationProposalSchema>
 
 export const updateAutomationSchema = z.object({
-  maximumRuntimeMs: automationRevisionSchema.shape.maximumRuntimeMs.optional().describe("Maximum Cloud agent run time in milliseconds, from 10 seconds to 60 minutes. Requires automationHourRuntime. Omitting it preserves the saved limit."),
+  maximumRuntimeMs: automationRevisionSchema.shape.maximumRuntimeMs.optional().describe("Maximum Cloud agent run time in milliseconds, from 10 seconds to 60 minutes. Available by default on OpenWork Cloud and self-hosted deployments. Self-hosted deployments can disable runtime edits with automationHourRuntime. Omitting it preserves the saved limit."),
   name: z.string().trim().min(1).max(120).optional(),
   instructions: z.string().trim().min(1).max(100_000).optional(),
   schedule: automationScheduleSchema.optional(),

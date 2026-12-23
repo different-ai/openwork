@@ -48,13 +48,14 @@ function packageDesktop() {
   { CSC_IDENTITY_AUTO_DISCOVERY: "false" });
 }
 
-async function bootPackagedDesktop(name, binary, timeout) {
+async function bootPackagedDesktop(name, binary, timeout, proxy = false) {
   const phaseStarted = performance.now();
   const result = await runCommand("xvfb-run", ["-a", "pnpm", "evals:e2e", target.journey, "--local"], {
     cwd: repo, stdio: "inherit", timeout,
     env: {
       ...process.env,
       OPENWORK_EVAL_ELECTRON_BINARY: binary,
+      OPENWORK_EVAL_DEN_PROXY: proxy ? "1" : "",
       OPENWORK_EVAL_ENTERPRISE_ACTIVATION_SMOKE: flavor === "enterprise" ? "1" : "",
       ...(flavor === "enterprise" ? { OPENWORK_ENTERPRISE_ACTIVATION_AUTO_CONFIRM: "1" } : {}),
       OPENWORK_EVAL_ELECTRON_RESOURCES_PREPARED: "1",
@@ -98,6 +99,7 @@ try {
       OPENWORK_TEST_ENGINE_BIN: sidecar,
     }, output);
   await bootPackagedDesktop("desktop-boot", binary, 135_000);
+  if (flavor === "enterprise") await bootPackagedDesktop("proxy-boot", binary, 135_000, true);
   report.passed = true;
 } finally {
   report.totalMilliseconds = Math.round(performance.now() - started);

@@ -7,6 +7,7 @@ import {
   orderedActivationSteps,
   type ActivationClientEvent,
   type ActivationState,
+  type ActivationStep,
   type ActivationStepId,
 } from "@openwork/types/den/activation";
 
@@ -32,9 +33,53 @@ export type ActivationCardModel =
   | { presentation: "hidden" }
   | { presentation: "next" | "full"; done: number; total: number; next: string | null; rows: ActivationRow[]; dismissed: boolean };
 
-export function activationCardModel(state: ActivationState | null | undefined, options: { hidden?: boolean } = {}): ActivationCardModel {
+function activationRow(step: ActivationStep): ActivationRow {
+  const state = step.done ? "done" : step.lockedReason ? "locked" : "open";
+  return {
+    id: step.id,
+    title: ACTIVATION_STEP_TITLES[step.id],
+    state,
+    line: step.done ? step.detail ?? null : step.lockedReason ?? (step.optional ? ACTIVATION_OPTIONAL_DETAIL : null),
+    action: state === "open" ? ACTIONS[step.id] ?? null : null,
+  };
+}
+
+function focusedActivationSteps(state: ActivationState): ActivationStep[] {
+  const steps = orderedActivationSteps(state);
+  const step = (id: ActivationStepId): ActivationStep => steps.find((entry) => entry.id === id) ?? { id, done: false };
+  const invite = step("invite_teammate");
+  const ownProvider = step("own_provider");
+  const gateway = step("gateway_provider");
+  return [
+    step("first_response"),
+    ...(invite.applicable === true ? [invite] : []),
+    step("connector"),
+    ...(gateway.done && (!ownProvider.done || ownProvider.applicable === false)
+      ? [{ id: ownProvider.id, done: true, detail: "Models from your organization" }]
+      : ownProvider.applicable !== false ? [ownProvider] : []),
+  ];
+}
+
+export function activationCardModel(state: ActivationState | null | undefined, options: { hidden?: boolean; onboardingImprovement?: boolean } = {}): ActivationCardModel {
+  if (!state || options.hidden) return { presentation: "hidden" };
+  if (options.onboardingImprovement) {
+    const steps = focusedActivationSteps(state);
+    if (!steps[0]?.done) return { presentation: "hidden" };
+    const required = steps.filter((step) => step.done || !step.optional);
+    const done = required.filter((step) => step.done).length;
+    const next = required.find((step) => !step.done && !step.lockedReason);
+    if (done === required.length) return { presentation: "hidden" };
+    return {
+      presentation: state.dismissed ? "next" : "full",
+      done,
+      total: required.length,
+      next: next ? ACTIVATION_STEP_TITLES[next.id] : null,
+      dismissed: state.dismissed,
+      rows: steps.map(activationRow),
+    };
+  }
   const presentation = activationChecklistPresentation(state);
-  if (presentation === "hidden" || !state || options.hidden) return { presentation: "hidden" };
+  if (presentation === "hidden") return { presentation: "hidden" };
   const progress = activationProgress(state);
   const next = nextActivationStep(state);
   return {
@@ -43,16 +88,7 @@ export function activationCardModel(state: ActivationState | null | undefined, o
     total: progress.total,
     next: next ? ACTIVATION_STEP_TITLES[next.id] : null,
     dismissed: state.dismissed,
-    rows: orderedActivationSteps(state).map((step) => {
-      const rowState = step.done ? "done" : step.lockedReason ? "locked" : "open";
-      return {
-        id: step.id,
-        title: ACTIVATION_STEP_TITLES[step.id],
-        state: rowState,
-        line: step.done ? step.detail ?? null : step.lockedReason ?? (step.optional ? ACTIVATION_OPTIONAL_DETAIL : null),
-        action: rowState === "open" ? ACTIONS[step.id] ?? null : null,
-      };
-    }),
+    rows: orderedActivationSteps(state).map(activationRow),
   };
 }
 

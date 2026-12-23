@@ -1,5 +1,6 @@
+import { PROVIDER_BUDGET_ERROR_CODE, GATEWAY_EARLY_BUDGET_HEADER, GATEWAY_EARLY_UPSTREAM_READY } from "@openwork/types/den/inference"
 import type { GatewayRequestProtocol } from "@openwork/types/den/gateway"
-import { isEventStreamContentType, readBoundedBody } from "./relay.js"
+import { isEventStreamContentType, readBoundedBody, responseTransformationError } from "./relay.js"
 
 export type EarlyStreamProtocol = Extract<GatewayRequestProtocol, "openai_chat" | "openai_responses" | "anthropic_messages" | "google_generate_content">
 
@@ -60,14 +61,24 @@ function heldStream(options: EarlyResponseOptions): ReadableStream<Uint8Array> {
         return
       }
       try {
-        if (response?.ok && response.body && isEventStreamContentType(response.headers.get("content-type"))) {
+        const canTransform = response !== null && !responseTransformationError(response.headers)
+        if (response?.ok && response.body && canTransform && isEventStreamContentType(response.headers.get("content-type"))) {
+          if (options.headers[GATEWAY_EARLY_BUDGET_HEADER] === "1") controller.enqueue(encoder.encode(`${GATEWAY_EARLY_UPSTREAM_READY}\n\n`))
           reader = response.body.getReader()
           return
         }
         try { options.onFailure?.() } catch {}
         const status = response === null ? 502 : response.ok ? 502 : response.status
-        const payload = response === null ? null : response.ok ? (await response.body?.cancel().catch(() => {}), null) : await readErrorPayload(response)
-        controller.enqueue(encoder.encode(earlyErrorEvent(options.protocol, status, payload)))
+        let payload: unknown = null
+        if (response?.body) {
+          if (response.ok || !canTransform) await response.body.cancel().catch(() => {})
+          else payload = await readErrorPayload(response)
+        }
+        const providerBudgetDenial = canTransform && response?.headers.get("x-openwork-error-code") === PROVIDER_BUDGET_ERROR_CODE
+          && response.headers.get("x-openwork-usage-state") === "blocked"
+        controller.enqueue(encoder.encode(providerBudgetDenial
+          ? earlyBudgetErrorEvent(options.protocol, payload)
+          : earlyErrorEvent(options.protocol, status, payload)))
         controller.close()
       } catch {
         try { controller.close() } catch {}
@@ -100,6 +111,14 @@ async function readErrorPayload(response: Response): Promise<unknown> {
     await response.body?.cancel().catch(() => {})
     return null
   }
+}
+
+function earlyBudgetErrorEvent(protocol: EarlyStreamProtocol, payload: unknown): string {
+  const error = isRecord(payload) && isRecord(payload.error) ? payload.error : {}
+  const event = protocol === "openai_responses"
+    ? { type: "error", code: error.code, message: error.message, param: null, sequence_number: 0, error }
+    : { type: "error", error }
+  return `event: error\ndata: ${JSON.stringify(event)}\n\n`
 }
 
 function anthropicErrorType(status: number) {

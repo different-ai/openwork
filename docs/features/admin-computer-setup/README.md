@@ -1,6 +1,6 @@
 # Admin computer setup
 
-`adminComputerSetup` is off by default and exists on cloud deployments only. Owner: `benjaminshafii`.
+Available on OpenWork Cloud. Owner: `benjaminshafii`.
 
 Without it, a member's cloud computer is created the first time that member opens OpenWork Web or sends work to the cloud. With it, an admin can create those computers ahead of time so the team is ready on day one.
 

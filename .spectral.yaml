@@ -103,8 +103,8 @@ rules:
     message: "{{property}} ends in `At` but is not a string with format date-time (see docs/api-style.md#timestamps)."
     severity: warn
     given:
-      - "$..properties[?(@ && @property.match(/At$/) && !@.anyOf && !@.oneOf && !@.$ref)]"
-      - "$..properties[?(@property.match(/At$/))].anyOf[?(@ && @.type != 'null')]"
+      - "$..properties[?(@ && /At$/.test(@property) && !@.anyOf && !@.oneOf && !@.$ref)]"
+      - "$..properties[?(/At$/.test(@property))].anyOf[?(@ && @.type != 'null')]"
     then:
       function: schema
       functionOptions:

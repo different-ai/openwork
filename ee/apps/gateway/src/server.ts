@@ -1,6 +1,5 @@
-import "./instrumentation.js"
+import { flushSentryForShutdown } from "./instrumentation.js"
 import { Server } from "node:http"
-import { flush } from "@sentry/node"
 import app from "./app.js"
 import { closeUsageWriteDatabase } from "./db.js"
 import { env } from "./env.js"
@@ -20,6 +19,6 @@ installGracefulShutdown(server, {
   async afterDrain() {
     await waitForQueueIdle(() => gatewayUsageWrites.state())
     await closeUsageWriteDatabase()
-    await flush(2_000)
+    await flushSentryForShutdown(2_000)
   },
 })

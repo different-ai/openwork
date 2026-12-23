@@ -295,6 +295,7 @@ export async function buildExternalMcpToolTree(input: {
   organizationId: string
   member: McpMemberIdentity | null
   scopes: ReadonlySet<string>
+  browserApprovalUserId?: string
   redirectUriBase: string
   namespaceContext?: CodemodeConnectionNamespaceContext
   required?: readonly RequiredCapability[]
@@ -355,6 +356,7 @@ export async function buildExternalMcpToolTree(input: {
         organizationId: input.organizationId,
         member: memberIdentity,
         scopes: input.scopes,
+        browserApprovalUserId: input.browserApprovalUserId,
         connectionId: connection.id,
         toolName: tool.name,
         args: stripUndefinedEntries(args),

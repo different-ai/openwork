@@ -26,8 +26,6 @@ const asKim = den.as(kim, orgId)
 const northstar = await den.createOrg(await den.signUp("Noor Haddad", "noor-team-grants@northstar.test"), "Northstar team grants fixture")
 const asNoor = den.as(northstar.owner, northstar.orgId)
 
-const feature = "computerGrants"
-const off = "Shared computer grants are not turned on for this organization."
 const shared = "/v1/org/computers/shared"
 
 type Call = Awaited<ReturnType<typeof asLee>>
@@ -98,18 +96,8 @@ const northstarTeam = await den.createTeam(northstar.owner, northstar.orgId, "No
 let dataBox = ""
 let northstarBox = ""
 
-test("with the feature off, team grants do not exist and nothing is stored", async () => {
-  const anyComputer = "wrk_00000000000000000000000000"
-  const calls = [
-    await asLee("POST", `${shared}/${anyComputer}/team-grants`, { teamId: dataTeam }),
-    await asLee("DELETE", `${shared}/${anyComputer}/team-grants/${dataTeam}`),
-  ]
-  for (const call of calls) {
-    assert.deepEqual([call.status, field(call.body, "error"), field(call.body, "feature"), field(call.body, "message")], [404, "feature_disabled", feature, off], summary(call))
-  }
+test("Cloud organizations start with separate ungranted computers", async () => {
   assert.deepEqual(await teamGrantRows(orgId), [])
-  for (const organization of [orgId, northstar.orgId]) assert.equal((await den.setFeature(organization, feature, true)).status, 200)
-
   const created = await asLee("POST", shared, { name: "data-box" })
   assert.equal(created.status, 200, summary(created))
   assert.deepEqual([computer(created).grants, computer(created).teamGrants], [0, 0])
@@ -151,14 +139,10 @@ test("an admin grants a shared computer to a team, and everyone in the team pass
   assert.deepEqual((field(listed.body, "computers") as Array<{ name: string; grants: number; teamGrants: number }>).map((entry) => [entry.name, entry.grants, entry.teamGrants]), [["data-box", 0, 1]])
 })
 
-test("a member can be off while a peer uses the same team grant", async () => {
+test("a retired member switch cannot override a team grant", async () => {
   const path = `/v1/admin/organizations/${orgId}/members/${sam.memberId}/capabilities`
-  const set = (value: boolean | null) => den.asPlatformAdmin("PUT", path, { capabilities: { computerGrants: value } })
-  assert.equal((await set(false)).status, 200)
-  assert.equal(await access(orgId, dataBox, sam.memberId), "missing")
-  assert.deepEqual(refusal(await asSam("GET", `${shared}/granted`)), [404, "feature_disabled"])
+  assert.equal((await den.asPlatformAdmin("PUT", path, { capabilities: { computerGrants: false } })).status, 400)
   assert.equal(await access(orgId, dataBox, priya.memberId), "waking")
-  assert.equal((await set(null)).status, 200)
   assert.equal(await access(orgId, dataBox, sam.memberId), "waking")
 })
 
@@ -220,12 +204,8 @@ test("a team grant and a member's own grant are separate, and each revoke ends o
   assert.equal(field((await asLee("DELETE", `${shared}/${dataBox}/grants/${sam.memberId}`)).body, "result"), "revoked")
 })
 
-test("turning the feature off, or removing someone from the organization, ends team access", async () => {
+test("removing someone from the organization ends team access", async () => {
   assert.equal(field((await asLee("POST", `${shared}/${dataBox}/team-grants`, { teamId: dataTeam })).body, "result"), "granted")
-  assert.equal(await access(orgId, dataBox, priya.memberId), "waking")
-  assert.equal((await den.setFeature(orgId, feature, false)).status, 200)
-  assert.equal(await access(orgId, dataBox, priya.memberId), "missing")
-  assert.equal((await den.setFeature(orgId, feature, true)).status, 200)
   assert.equal(await access(orgId, dataBox, priya.memberId), "waking")
 
   const removed = await asDana("DELETE", `/v1/members/${priya.memberId}`)
@@ -237,10 +217,8 @@ test("turning the feature off, or removing someone from the organization, ends t
 test("deleting a team takes its grants with it", async () => {
   assert.equal(field((await asLee("POST", `${shared}/${dataBox}/team-grants`, { teamId: designTeam })).body, "result"), "granted")
   assert.equal(await access(orgId, dataBox, kim.memberId), "waking")
-  assert.equal((await den.setFeature(orgId, feature, false)).status, 200)
   const deleted = await asDana("DELETE", `/v1/teams/${designTeam}`)
   assert.equal(deleted.status, 204, summary(deleted))
-  assert.equal((await den.setFeature(orgId, feature, true)).status, 200)
   assert.equal(await access(orgId, dataBox, kim.memberId), "missing")
   assert.deepEqual((await teamGrantRows(orgId)).map((row) => row.split(":")[1]), [normalizeDenTypeId("team", dataTeam)])
   assert.deepEqual((await teamsOf(dataBox)).map((entry) => entry.name), ["Data"])
@@ -257,7 +235,6 @@ test("deleting an organization takes its team grants with it", async () => {
   assert.equal(field((await asNoor("POST", `${shared}/${northstarBox}/team-grants`, { teamId: northstarTeam })).body, "result"), "granted")
   assert.equal((await teamGrantRows(northstar.orgId)).length, 1)
   const ours = await teamGrantRows(orgId)
-  assert.equal((await den.setFeature(northstar.orgId, feature, false)).status, 200)
   const deleted = await asNoor("DELETE", "/v1/org", { confirmation: "Northstar team grants fixture" })
   assert.ok(deleted.status < 300, summary(deleted))
   assert.deepEqual(await teamGrantRows(northstar.orgId), [])
@@ -265,10 +242,11 @@ test("deleting an organization takes its team grants with it", async () => {
 })
 
 test("before the team grant migration, teams and organizations with workers can still be deleted", async () => {
-  assert.equal((await den.setFeature(orgId, feature, false)).status, 200)
+  const revoke = await asLee("DELETE", `${shared}/${dataBox}/team-grants/${dataTeam}`)
+  assert.equal(revoke.status, 200, summary(revoke))
+  assert.equal(await access(orgId, dataBox, sam.memberId), "missing")
   await db.execute(sql`RENAME TABLE cloud_computer_team_grant TO fixture_future_team_grants`)
   try {
-    assert.equal(await access(orgId, dataBox, sam.memberId), "missing")
     const team = await asDana("DELETE", `/v1/teams/${dataTeam}`)
     assert.equal(team.status, 204, summary(team))
     const org = await asDana("DELETE", "/v1/org", { confirmation: "Computer team grants fixture" })

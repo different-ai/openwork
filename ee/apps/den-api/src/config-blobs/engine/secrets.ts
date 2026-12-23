@@ -106,6 +106,22 @@ export type SecretFieldProblems = {
   invalidKeys: string[]
 }
 
+export function expandSecretEnv(fields: readonly string[], spec: ConfigSpec, prefix: string) {
+  const walk = (value: unknown, path: SchemaSegment[], position: (string | number)[]) => {
+    if (isConfigSecret(value) || isConfigRef(value)) return
+    if (Array.isArray(value)) {
+      value.forEach((element, i) => walk(element, enterElement(path), [...position, i]))
+    } else if (isPlainObject(value)) {
+      if (typeof value.env === "string" && Object.keys(value).length === 1 && fields.some(pattern => matchesSecretField(pattern, path))) {
+        value.$secret = `${prefix}/${JSON.stringify(position)}`
+        return
+      }
+      for (const [key, child] of Object.entries(value)) walk(child, enterKey(path, key), [...position, key])
+    }
+  }
+  walk(spec, [], [])
+}
+
 export function checkSecretFields(secretFields: readonly string[], spec: unknown): SecretFieldProblems {
   const problems: SecretFieldProblems = { undeclared: [], raw: [], invalidKeys: [] }
   const declared = (path: readonly SchemaSegment[]) => secretFields.some((pattern) => matchesSecretField(pattern, path))
@@ -164,10 +180,13 @@ export function redactRawSecrets(secretFields: readonly string[], spec: ConfigSp
   return { spec: isPlainObject(out) ? out : {}, redacted }
 }
 
-export function replacesSecretValue(layout: ArrayLayout, spec: ConfigSpec, inputs: ReadonlyMap<string, ConfigSecretInput>): boolean {
+export type EnvSecretInPlace = (field: string, env: string) => boolean
+
+export function replacesSecretValue(layout: ArrayLayout, spec: ConfigSpec, inputs: ReadonlyMap<string, ConfigSecretInput>, envInPlace?: EnvSecretInPlace): boolean {
   return findSecrets(layout, spec).some((occurrence) => {
     const chosen = decisionFor(occurrence.placeholder, inputs.get(occurrence.path), false)
-    return chosen?.decision === "value" || chosen?.decision === "env"
+    if (chosen?.decision === "env") return !(chosen.env && envInPlace?.(occurrence.field, chosen.env))
+    return chosen?.decision === "value"
   })
 }
 
@@ -181,6 +200,7 @@ export type PlanSecretsInput = {
   targetSpec: ConfigSpec | null
   inputs: ReadonlyMap<string, ConfigSecretInput>
   allowEnv: (name: string) => boolean
+  envInPlace?: EnvSecretInPlace
   required: boolean
 }
 
@@ -200,7 +220,10 @@ export function planSecrets(input: PlanSecretsInput): PlannedSecrets {
   let missing = false
   for (const occurrence of findSecrets(input.layout, input.blobSpec)) {
     const targetHasValue = targetSet.get(occurrence.field) ?? false
-    const chosen = decisionFor(occurrence.placeholder, input.inputs.get(occurrence.path), targetHasValue)
+    const asked = decisionFor(occurrence.placeholder, input.inputs.get(occurrence.path), targetHasValue)
+    const chosen = asked?.decision === "env" && asked.env && targetHasValue && input.allowEnv(asked.env) && input.envInPlace?.(occurrence.field, asked.env)
+      ? { decision: "keep" as const }
+      : asked
     const planned: ConfigPlanSecret = {
       path: occurrence.path,
       field: occurrence.field,

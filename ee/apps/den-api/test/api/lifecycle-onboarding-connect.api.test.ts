@@ -30,7 +30,7 @@ const ago = (ms: number) => new Date(now.getTime() - ms)
 const run = (at = now, budget = 25) => onboardingConnectCampaign.run({ now: at, budget })
 const sentTo = (email: string) => listDevEmails("onboardingConnect").filter(entry => entry.to === email).length
 
-async function fixture(name: string, options: { flag?: boolean; verified?: boolean; signup?: Date } = {}) {
+async function fixture(name: string, options: { verified?: boolean; signup?: Date } = {}) {
   const person = await den.signUp(name)
   const { orgId, owner } = await den.createOrg(person, `${name} Workspace`)
   const userId = normalizeDenTypeId("user", person.userId)
@@ -40,8 +40,7 @@ async function fixture(name: string, options: { flag?: boolean; verified?: boole
   await db.update(AuthUserTable).set({ createdAt: signup, emailVerified: options.verified ?? true })
     .where(eq(AuthUserTable.id, userId))
   await db.update(MemberTable).set({ joinedAt: signup, createdAt: signup }).where(eq(MemberTable.id, memberId))
-  if (options.flag !== false) assert.equal((await den.setFeature(orgId, "onboardingEmails", true)).status, 200)
-  return { person, userId, memberId, organizationId, orgId }
+  return { person, userId, memberId, organizationId }
 }
 
 type Fixture = Awaited<ReturnType<typeof fixture>>
@@ -128,22 +127,19 @@ test("skips people who already connected an app or authorized a third-party MCP 
   await db.update(MemberTable).set({ removedAt: now }).where(eq(MemberTable.id, signedIn.memberId))
   const memberId = normalizeDenTypeId("member", current.owner.memberId)
   await db.update(MemberTable).set({ joinedAt: ago(2 * DAY_MS) }).where(eq(MemberTable.id, memberId))
-  assert.equal((await den.setFeature(current.orgId, "onboardingEmails", true)).status, 200)
   await task({ memberId, organizationId: normalizeDenTypeId("organization", current.orgId) })
   assert.equal(await run(), 0)
 })
 
-test("the oldest active membership sets the flag even when the task was in another workspace", async () => {
-  const candidate = await fixture("Oldest workspace flag", { flag: false })
+test("links to the oldest active workspace even when the task was in a different one", async () => {
+  const candidate = await fixture("Oldest workspace link")
   const second = await den.createOrg(candidate.person, "Newer Workspace")
-  assert.equal((await den.setFeature(second.orgId, "onboardingEmails", true)).status, 200)
   const memberId = normalizeDenTypeId("member", second.owner.memberId)
   await db.update(MemberTable).set({ createdAt: ago(2 * DAY_MS), joinedAt: ago(2 * DAY_MS) }).where(eq(MemberTable.id, memberId))
   await task({ memberId, organizationId: normalizeDenTypeId("organization", second.orgId) })
-  assert.equal(await run(), 0)
-  assert.equal((await den.setFeature(candidate.orgId, "onboardingEmails", true)).status, 200)
   assert.equal(await run(), 1)
   assert.equal(sentTo(candidate.person.email), 1)
+  assert.ok(getLastDevEmail("onboardingConnect")?.html.includes(`workbotOrganizationId=${candidate.organizationId}`))
 })
 
 test("honors topic opt-out and delays a send for the two-day frequency cap", async () => {
@@ -163,16 +159,20 @@ test("honors topic opt-out and delays a send for the two-day frequency cap", asy
   assert.equal(sentTo(optedOut.person.email), 0)
 })
 
-test("a full flag-off page does not block later candidates when the budget is small", async () => {
-  const off = await fixture("Flag off earlier", { flag: false, signup: ago(4 * DAY_MS) })
-  const eligible = await fixture("Flag on later")
-  await task(off)
+test("a full capped page does not block later candidates when the budget is small", async () => {
+  const capped = await fixture("Capped earlier", { signup: ago(4 * DAY_MS) })
+  const eligible = await fixture("Eligible later")
+  await task(capped)
+  await db.insert(LifecycleEmailTable).values({
+    kind: LIFECYCLE_EMAIL_KINDS.onboardingFirstTask, subjectKey: capped.userId, recipient: capped.person.email,
+    status: "sent", createdAt: now, sentAt: now,
+  })
   await task(eligible)
 
   assert.equal(await run(now, 1), 0)
   assert.equal(await run(now, 1), 1)
   assert.equal(sentTo(eligible.person.email), 1)
-  assert.equal(sentTo(off.person.email), 0)
+  assert.equal(sentTo(capped.person.email), 0)
 })
 
 test("an already delivered later step does not send the owner backwards in that workspace", async () => {

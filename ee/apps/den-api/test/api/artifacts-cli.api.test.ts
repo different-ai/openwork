@@ -5,7 +5,7 @@ import { ConfigObjectTable, PluginTable } from "@openwork-ee/den-db/schema"
 import { normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import { bootDen, field, list, summary, text } from "./harness.js"
 
-const den = await bootDen({ env: { DEN_DEPLOYMENT: "cloud", DEN_APP_MCP_SERVERS_ENABLED: "true", DEN_AUDIT_CAPTURE_ENABLED: "true", DEN_AUDIT_SELF_HOSTED_ENABLED: "true" } })
+const den = await bootDen({ env: { DEN_DEPLOYMENT: "self_hosted", DEN_APP_MCP_SERVERS_ENABLED: "true", DEN_AUDIT_CAPTURE_ENABLED: "true", DEN_AUDIT_SELF_HOSTED_ENABLED: "true" } })
 after(() => den.close())
 
 const { db } = await import("../../src/db.js")

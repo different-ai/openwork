@@ -48,6 +48,7 @@ import { revokeMembershipSessionCredentials } from "./credential-revocation.js"
 import { revokeUpstreamCredentials, revokeInferenceCredentialsForMembers } from "./llm/inference-provider-lifecycle.js"
 import { ensureMemberGatewayKey } from "./gateway-keys.js"
 import { db } from "./db.js"
+import { isDeploymentPrincipalEmail } from "./deployment-principal.js"
 import { env } from "./env.js"
 import { parseOrganizationPlan, type PlanTier } from "./entitlements.js"
 import { getOrganizationFeatures, readOrganizationForAuthorization, type FeatureMap } from "./features.js"
@@ -90,6 +91,7 @@ import type { PermissionDatabase } from "@openwork-ee/den-db/permissions"
 import type { PermissionKey } from "@openwork/types/den/permissions"
 import { appLogger } from "./observability/logger.js"
 import { captureProductEvent, inviteRoleForAnalytics, type ProductEvents } from "./product-analytics.js"
+import { isPreclaimAgentEmail } from "./preclaim-identity.js"
 import { isSingleOrgOwnerEmailEligible, resolveSingleOrgMembershipRole } from "./single-org-policy.js"
 import type { AdminReauthMinutes, MaxSessionLengthDays, SessionLengthHours } from "./session-security-settings.js"
 
@@ -425,10 +427,10 @@ function serializeMetadataRecord(metadata: Record<string, unknown>) {
 
 export function serializeMemberFacingOrganizationMetadata(input: OrganizationMetadataInput) {
   const metadata = parseMetadataRecord(input)
-  if (!("capabilities" in metadata) && !(ORGANIZATION_DELETION_METADATA_KEY in metadata)) {
+  if (!("capabilities" in metadata) && !("gatewayIpContacts" in metadata) && !(ORGANIZATION_DELETION_METADATA_KEY in metadata)) {
     return serializeOrganizationMetadata(input)
   }
-  const { capabilities: _platformOnly, [ORGANIZATION_DELETION_METADATA_KEY]: _deletionProgress, ...memberFacing } = metadata
+  const { capabilities: _platformOnly, gatewayIpContacts: _contacts, [ORGANIZATION_DELETION_METADATA_KEY]: _deletionProgress, ...memberFacing } = metadata
   return serializeMetadataRecord(memberFacing)
 }
 
@@ -501,6 +503,7 @@ async function insertMemberIfMissing(input: {
   userId: UserId
   role: string
   email?: string | null
+  inviteToken?: string | null
 }) {
   const findActiveMember = async (reader: Pick<typeof db.$primary, "select">) => (await reader
     .select()
@@ -518,6 +521,7 @@ async function insertMemberIfMissing(input: {
     organizationId: input.organizationId,
     userId: input.userId,
     email: input.email ?? null,
+    inviteToken: input.inviteToken,
     defaultRole: input.role,
   })
   if (invitedMember) {
@@ -580,6 +584,7 @@ export async function ensureBootstrapMembershipForOrganization(input: {
   userId: UserId
   role: string
   email?: string | null
+  inviteToken?: string | null
 }) {
   return insertMemberIfMissing(input)
 }
@@ -588,6 +593,7 @@ export async function acceptPendingInvitationForBootstrapMembership(input: {
   organizationId: OrgId
   userId: UserId
   email: string | null
+  inviteToken?: string | null
   defaultRole: string
 }) {
   const email = input.email?.trim().toLowerCase()
@@ -603,6 +609,7 @@ export async function acceptPendingInvitationForBootstrapMembership(input: {
       eq(InvitationTable.status, "pending"),
       gt(InvitationTable.expiresAt, new Date()),
       sql`lower(${InvitationTable.email}) = ${email}`,
+      input.inviteToken ? eq(InvitationTable.inviteToken, input.inviteToken) : undefined,
     ))
     .limit(1)
 
@@ -696,9 +703,17 @@ export async function claimPendingInvitationForScimUser(input: {
     .map((row) => row.id))
 }
 
-export async function reconcilePendingInvitationsForUser(userId: UserId) {
+export type InvitationProof = { inviteToken: string | null; ssoOrganizationId: OrgId | null }
+
+function invitationProven(input: { emailVerified: boolean; proof?: InvitationProof; invitation: Pick<InvitationRow, "organizationId" | "inviteToken"> }) {
+  return input.emailVerified
+    || input.proof?.ssoOrganizationId === input.invitation.organizationId
+    || Boolean(input.proof?.inviteToken && input.proof.inviteToken === input.invitation.inviteToken)
+}
+
+export async function reconcilePendingInvitationsForUser(userId: UserId, proof?: InvitationProof) {
   const userRows = await db.$primary
-    .select({ email: AuthUserTable.email })
+    .select({ email: AuthUserTable.email, emailVerified: AuthUserTable.emailVerified })
     .from(AuthUserTable)
     .where(eq(AuthUserTable.id, userId))
     .limit(1)
@@ -721,6 +736,9 @@ export async function reconcilePendingInvitationsForUser(userId: UserId) {
   let acceptedCount = 0
   for (const invitation of invitations) {
     if (invitation.status !== "pending" || invitation.expiresAt <= now || invitation.email.trim().toLowerCase() !== email) {
+      continue
+    }
+    if (!invitationProven({ emailVerified: userRows[0].emailVerified, proof, invitation })) {
       continue
     }
 
@@ -974,6 +992,7 @@ async function acceptInvitationRecord(invitation: InvitationRow, userId: UserId,
 export async function acceptInvitationForUser(input: {
   userId: UserId
   email: string
+  emailVerified: boolean
   invitationId: string | null
   beforeEffect?: (invitation: InvitationRow) => Promise<boolean>
 }): Promise<AcceptInvitationForUserResult | null> {
@@ -988,6 +1007,10 @@ export async function acceptInvitationForUser(input: {
   }
 
   if (invitation.email.trim().toLowerCase() !== input.email.trim().toLowerCase()) {
+    return null
+  }
+
+  if (!invitationProven({ emailVerified: input.emailVerified, proof: { inviteToken: input.invitationId, ssoOrganizationId: null }, invitation })) {
     return null
   }
 
@@ -1184,6 +1207,11 @@ export async function getSingletonOrganization(reader: Pick<typeof db.$primary, 
   return rows[0] ?? null
 }
 
+export async function singletonHasActiveOwner() {
+  const organization = await getSingletonOrganization(db.$primary)
+  return organization !== null && await countActiveOwners(organization.id) > 0
+}
+
 export async function getSingletonSsoStatus() {
   const organization = await getSingletonOrganization()
   const organizationSlug = organization?.slug || env.singleOrg.slug
@@ -1221,22 +1249,27 @@ export async function getSingletonSsoStatus() {
 
 async function countActiveOwners(organizationId: OrgId) {
   const rows = await db
-    .select({ role: MemberTable.role })
+    .select({ role: MemberTable.role, email: AuthUserTable.email })
     .from(MemberTable)
+    .leftJoin(AuthUserTable, eq(AuthUserTable.id, MemberTable.userId))
     .where(and(eq(MemberTable.organizationId, organizationId), isNull(MemberTable.removedAt)))
 
-  return rows.filter((row) => roleIncludesOwner(row.role)).length
+  return rows.filter((row) => roleIncludesOwner(row.role) && !isDeploymentPrincipalEmail(row.email)).length
 }
 
-export async function ensureSingletonOrganizationForUser(userId: UserId, options?: { forceOwner?: boolean }) {
-  const readUserEmail = async (reader: Pick<typeof db.$primary, "select">) => (await reader
+export async function ensureSingletonOrganizationForUser(userId: UserId, options?: { forceOwner?: boolean; invitationProof?: InvitationProof }) {
+  const readUser = async (reader: Pick<typeof db.$primary, "select">) => (await reader
     .select({
       email: AuthUserTable.email,
+      emailVerified: AuthUserTable.emailVerified,
     })
     .from(AuthUserTable)
     .where(eq(AuthUserTable.id, userId))
-    .limit(1))[0]?.email ?? null
-  const userEmail = await readUserEmail(db) ?? await readUserEmail(db.$primary)
+    .limit(1))[0] ?? null
+  const replicaUser = await readUser(db)
+  const user = replicaUser?.emailVerified ? replicaUser : await readUser(db.$primary)
+  const userEmail = user?.email
+  if (!userEmail?.trim() || isPreclaimAgentEmail(userEmail)) return null
 
   let organization = await getSingletonOrganization() ?? await getSingletonOrganization(db.$primary)
   if (!organization) {
@@ -1279,11 +1312,14 @@ export async function ensureSingletonOrganizationForUser(userId: UserId, options
     return null
   }
 
+  const emailProven = user.emailVerified || options?.invitationProof?.ssoOrganizationId === organization.id
+  const inviteToken = emailProven ? null : options?.invitationProof?.inviteToken ?? null
   const member = await ensureBootstrapMembershipForOrganization({
     organizationId: organization.id,
     userId,
     role,
-    email: userEmail,
+    email: emailProven || inviteToken ? userEmail : null,
+    inviteToken,
   })
   if (!member) {
     return null
@@ -1299,9 +1335,10 @@ export async function ensureSingletonOrganizationForUser(userId: UserId, options
 
 export async function ensureUserOrgAccess(input: {
   userId: UserId
+  invitationProof?: InvitationProof
 }) {
   if (env.orgMode === "single_org") {
-    return ensureSingletonOrganizationForUser(input.userId)
+    return ensureSingletonOrganizationForUser(input.userId, { invitationProof: input.invitationProof })
   }
 
   const memberships = await listMembershipRows(input.userId)
@@ -1612,8 +1649,6 @@ export async function resolveUserOrganizations(input: {
   userId: UserId
   reader?: Pick<typeof db.$primary, "select">
 }) {
-  await ensureUserOrgAccess({ userId: input.userId })
-
   const visibleOrgs = await listUserOrgs(input.userId, input.reader)
   const orgs = env.orgMode === "single_org"
     ? visibleOrgs.filter((org) => org.slug === env.singleOrg.slug)

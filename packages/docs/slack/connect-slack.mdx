@@ -107,7 +107,11 @@ In Slack, open the app whose client ID you saved, go to **Agents**, and turn on 
 Your OpenWork may not have guided setup turned on yet (for example, a self-hosted install). Follow the [manual Slack steps](/cloud/share-with-your-team/shared-mcp-connections#slack) instead.
 
 **Which scopes does OpenWork ask for?**
-**Read and act** asks for all 30 user scopes Slack's MCP server offers. **Read only** asks for the same list without any `:write` scope. See [Slack scopes](/cloud/share-with-your-team/shared-mcp-connections#slack-scopes).
+**Read and act** includes sending messages and uploading local files. **Read only** excludes write permissions. See [Slack scopes](/cloud/share-with-your-team/shared-mcp-connections#slack-scopes) for the permissions each action needs and [Slack's current list](https://docs.slack.dev/ai/slack-mcp-server/#oauth-scopes-needed-on-user-token-for-different-tools) for the full reference.
+
+**Can I attach a file if I can already send messages?**
+
+Sending text uses `chat:write`. Attaching a local file from OpenWork Desktop also needs `files:write` on your Slack account. Review the files and destination before you approve the upload. Files are shared under your name. If Slack is already connected and uploads fail, [upgrade the existing connection](/cloud/share-with-your-team/shared-mcp-connections#upgrade-slack-file-uploads).
 
 ## Next
 

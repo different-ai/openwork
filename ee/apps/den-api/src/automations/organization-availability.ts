@@ -1,3 +1,4 @@
+import { permitsStandardProcessing } from "@openwork/types/den/managed-models-policy"
 import { eq } from "@openwork-ee/den-db/drizzle"
 import { OrganizationTable } from "@openwork-ee/den-db/schema"
 import { normalizeDenTypeId } from "@openwork-ee/utils/typeid"
@@ -23,6 +24,9 @@ export function automationAvailabilityFor(input: {
   headlessRunnerConfigured: boolean
 }): OrganizationAutomationAvailability {
   const settings = readOrganizationAutomationSettings(input.metadata)
+  if (!permitsStandardProcessing(input.metadata)) {
+    return { settings: { ...settings, desktop: false, cloud: false }, headlessRunnerConfigured: false, desktop: false, cloud: false }
+  }
   return {
     settings,
     headlessRunnerConfigured: input.headlessRunnerConfigured,
@@ -33,8 +37,8 @@ export function automationAvailabilityFor(input: {
 
 export async function organizationAutomationAvailability(organizationId: string): Promise<OrganizationAutomationAvailability> {
   const id = normalizeDenTypeId("organization", organizationId)
-  const [organization] = await db.select({ metadata: OrganizationTable.metadata }).from(OrganizationTable).where(eq(OrganizationTable.id, id)).limit(1)
-  return automationAvailabilityFor({ metadata: organization?.metadata ?? null, headlessRunnerConfigured: headlessAutomationsConfigured() })
+  const [organization] = await db.$primary.select({ metadata: OrganizationTable.metadata }).from(OrganizationTable).where(eq(OrganizationTable.id, id)).limit(1)
+  return automationAvailabilityFor({ metadata: organization?.metadata, headlessRunnerConfigured: headlessAutomationsConfigured() })
 }
 
 export async function automationTargetAllowed(organizationId: string, target: AutomationExecutionTarget) {

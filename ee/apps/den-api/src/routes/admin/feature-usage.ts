@@ -2,7 +2,7 @@ import { and, eq, isNull, isNotNull } from "@openwork-ee/den-db/drizzle"
 import { AuthUserTable, MemberTable, OrganizationTable } from "@openwork-ee/den-db/schema"
 import { readFeatureRollouts, readLatestFeatureChanges, readOrganizationFeatureOverrides, readOrganizationFeatureUsage, readOrganizationMemberFeatureOverrides } from "@openwork-ee/den-db/organization-features"
 import { isDenTypeId, type DenTypeId } from "@openwork-ee/utils/typeid"
-import { availableFeatureKeys, featureAvailableOn, featureKeySchema, resolveFeature, type FeatureKey } from "@openwork/features"
+import { availableFeatureKeys, featureConfigurableOn, featureKeySchema, resolveFeature, type FeatureKey } from "@openwork/features"
 import type { Hono } from "hono"
 import { describeRoute } from "hono-openapi"
 import { z } from "zod"
@@ -230,7 +230,7 @@ export function registerAdminFeatureUsageRoutes<T extends { Variables: AuthConte
         400: jsonResponse("Unknown feature or invalid range.", invalidRequestSchema),
         401: jsonResponse("Sign in required.", unauthorizedSchema),
         403: jsonResponse("Platform administrator required.", forbiddenSchema),
-        404: jsonResponse("The feature is not part of this deployment.", notFoundSchema),
+        404: jsonResponse("The feature rollout is not part of this deployment.", notFoundSchema),
       },
     }),
     adminRoute(),
@@ -238,7 +238,7 @@ export function registerAdminFeatureUsageRoutes<T extends { Variables: AuthConte
     async (c) => {
       const key = featureKeySchema.safeParse(c.req.param("key"))
       if (!key.success) return c.json({ error: "invalid_request", message: "Unknown feature." }, 400)
-      if (!featureAvailableOn(key.data, env.features.deployment)) return c.json({ error: "not_found", message: "The feature is not part of this deployment." }, 404)
+      if (!featureConfigurableOn(key.data, env.features.deployment)) return c.json({ error: "not_found", message: "The feature rollout is not part of this deployment." }, 404)
       const { range } = c.req.valid("query")
       const report = await readFeatureReport(key.data, range)
       const { feature } = report

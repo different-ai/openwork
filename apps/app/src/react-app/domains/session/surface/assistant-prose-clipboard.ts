@@ -220,6 +220,7 @@ export function serializeAssistantProseRange(root: HTMLElement, range: Range): A
       if (node.matches('svg[data-github-reference-glyph][aria-hidden="true"]') && node.parentElement?.matches("a[data-openwork-link-href]")) return [];
       if (node.matches("button[data-openwork-table-expand]") && node.parentElement?.matches("div[data-openwork-table]")) return [];
       if (node.matches("button[data-openwork-quote-copy]") && node.parentElement?.matches("blockquote[data-openwork-quote]")) return [];
+      if (node.matches("[data-openwork-video-container] > [hidden]:is([data-openwork-video-loaded], [data-openwork-video-fallback])")) return [];
       if (node.matches(ATOMIC) || isHiddenElement(node)) return fail();
       if (node.matches("span[data-openwork-video]")) return serializeVideoLink(node, range, literal, walk);
       if (node.matches("div[data-openwork-code-block]")) {

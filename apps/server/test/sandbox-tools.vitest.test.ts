@@ -79,14 +79,24 @@ test("shell calls only run block with explicit guest cwd and bounded results", a
 
 test("glob and grep quote every model-controlled argument for guest sh", async () => {
   const { host, commands } = await hostFixture();
-  await host.execute("glob", { path: "/workspace/it's $guest", pattern: "**/*.ts" });
-  await host.execute("grep", { path: "/workspace", pattern: "'; touch /pwned; #", literal: true, include: "*.ts" });
-  assert.match(commands[0]?.command ?? "", /find '\/workspace\/it'"'"'s \$guest'/);
-  assert.match(commands[1]?.command ?? "", /-e ''"'"'; touch \/pwned; #'/);
-  assert.match(commands[1]?.command ?? "", /-name '\*\.ts'/);
-  for (const spec of commands) { assert.equal(spec.shell, "sh"); assert.match(spec.command, /head -c 32001/); }
+  const path = "/workspace/it's $guest";
+  await host.execute("glob", { path, pattern: "**/it's $guest*.ts" });
+  await host.execute("grep", { path, pattern: "'; printf unexpected; #", literal: true, include: "it's $guest*.ts" });
+  const [glob, grep] = commands;
+  assert.ok(glob && grep);
+  assert.match(glob.command, /^export search_root='\/workspace\/it'"'"'s \$guest' search_pattern='\*\*\/it'"'"'s \$guest\*\.ts'$/m);
+  assert.match(glob.command, /matches_glob .* "\$search_pattern"/);
+  assert.match(grep.command, /^export search_root='\/workspace\/it'"'"'s \$guest' search_pattern=''"'"'; printf unexpected; #'$/m);
+  assert.match(grep.command, /grep -F -nH -e "\$search_pattern" "\$@"/);
+  assert.match(grep.command, /-name 'it'"'"'s \$guest\*\.ts'/);
+  for (const spec of commands) {
+    assert.equal(spec.shell, "sh");
+    assert.match(spec.command, /find "\$search_root"/);
+    assert.match(spec.command, /head -c 32001/);
+  }
   await assert.rejects(host.execute("glob", { pattern: "../secret" }), /relative guest glob/);
   await assert.rejects(host.execute("grep", { pattern: "a\nb" }), /single-line/);
+  assert.equal(commands.length, 2, "invalid patterns must not run a guest command");
 });
 
 test("wrong-provider, stopped and aborted handles never execute guest effects", async () => {
@@ -242,28 +252,32 @@ test("default bridge uses trusted envelopes, checks status per call and never fa
     bodies.push(body); authorizations.push(request.headers.authorization);
     response.setHeader("Content-Type", "application/json");
     if (failing) { response.writeHead(503); response.end("{}"); return; }
-    response.end(JSON.stringify(typeof body === "object" && body !== null && "operation" in body && body.operation === "status"
-      ? { mode } : { content: [{ type: "text", text: "guest bridge result" }] }));
+    const operation = typeof body === "object" && body !== null && "operation" in body ? body.operation : undefined;
+    if (operation === "status") response.end(JSON.stringify({ mode }));
+    else if (operation === "office-review-enabled") response.end(JSON.stringify({ enabled: false }));
+    else if (operation === "execute") response.end(JSON.stringify({ content: [{ type: "text", text: "guest bridge result" }] }));
+    else { response.writeHead(400); response.end("{}"); }
   });
   server.listen(0, "127.0.0.1"); await once(server, "listening");
   const address = server.address(); assert.ok(address && typeof address !== "string");
   const fixture = await pluginFixture("off");
   let stop: (() => Promise<void>) | undefined;
   try {
-    stop = await sandboxPlugin.setup({ ...fixture.context, options: { url: `http://127.0.0.1:${address.port}/sandbox`, token: "test-token" }, location: { directory: "/trusted/engine-directory" } });
+    const directory = "/trusted/engine-directory";
+    const status = { operation: "status", directory };
+    const execute = { operation: "execute", directory, name: "shell", input: { command: "pwd" }, sessionId: "session-test", callId: "call-test" };
+    stop = await sandboxPlugin.setup({ ...fixture.context, options: { url: `http://127.0.0.1:${address.port}/sandbox`, token: "test-token" }, location: { directory } });
     const tool = fixture.tools.get("sandbox_shell"); assert.ok(tool);
-    await tool.execute({ command: "pwd" }, call());
-    assert.deepEqual(bodies, [
-      { operation: "status", directory: "/trusted/engine-directory" },
-      { operation: "status", directory: "/trusted/engine-directory" },
-      { operation: "execute", directory: "/trusted/engine-directory", name: "shell", input: { command: "pwd" }, sessionId: "session-test", callId: "call-test" },
-    ]);
-    assert.ok(authorizations.every(value => value === "Bearer test-token"));
+    const result = await tool.execute({ command: "pwd" }, call());
+    assert.deepEqual(result.content, [{ type: "text", text: "guest bridge result" }]);
+    assert.deepEqual(bodies, [status, { operation: "office-review-enabled", directory }, status, execute]);
     failing = true;
     await assert.rejects(tool.execute({ command: "pwd" }, call()), /The sandbox request failed/);
-    assert.equal(bodies.length, 4, "failed status must not send an execute request");
+    assert.deepEqual(bodies.slice(4), [status], "failed status must not send an execute request");
     failing = false; mode = "off";
     await tool.execute({ command: "pwd" }, call());
+    assert.deepEqual(bodies.slice(5), [status, execute]);
+    assert.ok(authorizations.every(value => value === "Bearer test-token"));
   } finally {
     await stop?.(); await fixture.stop();
     server.close(); await once(server, "close");

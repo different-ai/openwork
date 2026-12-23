@@ -383,6 +383,7 @@ async function listAgentOrgSecrets(organizationId: OrganizationId, actingMemberI
   for (const row of rows.sort((a, b) => a.name.localeCompare(b.name))) {
     if (row.secretType === "mcp_header" || row.secretType === "ssh_key") continue
     const evaluated = await evaluateOrgSecretAccess({ organizationId, secretId: row.id, actingMemberId, agentId, agentVerified: true })
+    if (!evaluated.ok && evaluated.denial === "not_allowed") continue
     listed.push({
       secret: usableSecret(row),
       access: {

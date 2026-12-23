@@ -44,23 +44,23 @@ const isOwnRegisteredVm = (device: RemoteDevice) => device.kind === "vm" && devi
 type DeviceAction = { kind: "register" } | { kind: "rename" | "disconnect" | "remove"; device: RemoteDevice };
 
 type DevicesSharingSlot = ComponentType<{
-  scope: readonly unknown[]; devices: RemoteDevice[] | undefined; organizationId: string | null; thisDeviceId: string | null;
+  scope: readonly unknown[]; devices: RemoteDevice[] | undefined; organizationId: string | null; thisDeviceId: string | null; cloudChatsEnabled: boolean;
 }>;
 
-export function DevicesView({ computersEnabled, SharingSection }: { computersEnabled: boolean; SharingSection: DevicesSharingSlot }) {
+export function DevicesView({ computersEnabled, cloudChatsEnabled, SharingSection }: { computersEnabled: boolean; cloudChatsEnabled: boolean; SharingSection: DevicesSharingSlot }) {
   const context = useAutomationsDenContext();
   const { signOut } = useCloudWorkspaceStatus();
-  return <DevicesContent key={`${remoteDevicesContextQueryKey(context).join(":")}:${context.ready}`} context={context} computersEnabled={computersEnabled} SharingSection={SharingSection} organizationName={readDenSettings().activeOrgName?.trim() || null} onSignOut={signOut} />;
+  return <DevicesContent key={`${remoteDevicesContextQueryKey(context).join(":")}:${context.ready}`} context={context} computersEnabled={computersEnabled} cloudChatsEnabled={cloudChatsEnabled} SharingSection={SharingSection} organizationName={readDenSettings().activeOrgName?.trim() || null} onSignOut={signOut} />;
 }
 
-export function DevicesContent({ context, computersEnabled, SharingSection, organizationName = null, onSignOut }: { context: AutomationsDenContext; computersEnabled: boolean; SharingSection: DevicesSharingSlot; organizationName?: string | null; onSignOut?: () => void }) {
+export function DevicesContent({ context, computersEnabled, cloudChatsEnabled = false, SharingSection, organizationName = null, onSignOut }: { context: AutomationsDenContext; computersEnabled: boolean; cloudChatsEnabled?: boolean; SharingSection: DevicesSharingSlot; organizationName?: string | null; onSignOut?: () => void }) {
   const query = useRemoteDevicesQuery(context);
   const thisDeviceId = useThisDeviceId(context.organizationId);
   const disconnected = useThisComputerDisconnected();
   const [action, setAction] = useState<DeviceAction | null>(null);
   const [outcome, setOutcome] = useState<string | null>(null);
   const begin = (next: DeviceAction) => { setOutcome(null); setAction(next); };
-  const computerSharingSection = computersEnabled ? <SharingSection scope={remoteDevicesContextQueryKey(context)} devices={query.data} organizationId={context.organizationId} thisDeviceId={thisDeviceId} /> : null;
+  const computerSharingSection = computersEnabled ? <SharingSection scope={remoteDevicesContextQueryKey(context)} devices={query.data} organizationId={context.organizationId} thisDeviceId={thisDeviceId} cloudChatsEnabled={context.ready && cloudChatsEnabled} /> : null;
   const sessionAccessSection = <SessionAccessSection />;
   if (!context.ready) return <LayoutStack><p role="status" className="text-sm text-muted-foreground">Sign in and select an organization in Cloud account to see your devices.</p>{computerSharingSection}{sessionAccessSection}</LayoutStack>;
   const devices = query.data ?? [];
@@ -113,7 +113,7 @@ function DeviceRow({ device, context, thisDevice, computersEnabled, onAction }: 
   </div>;
 }
 
-function DeviceDialog({ action, context, computersEnabled, onClose }: { action: DeviceAction; context: AutomationsDenContext; computersEnabled: boolean; onClose: (result?: string) => void }) {
+export function DeviceDialog({ action, context, computersEnabled, onClose, onRegistered }: { action: DeviceAction; context: AutomationsDenContext; computersEnabled: boolean; onClose: (result?: string) => void; onRegistered?: (device: RemoteDevice) => void }) {
   const mutations = useRemoteDeviceMutations(context);
   const editAccess = computersEnabled && action.kind === "rename" && isOwnRegisteredVm(action.device);
   const computers = useComputersQuery(context, editAccess);
@@ -129,7 +129,7 @@ function DeviceDialog({ action, context, computersEnabled, onClose }: { action: 
   const folder = folderDraft ?? savedFolder;
   const accessChanged = choice !== savedChoice || (choice === "allow" && folder !== savedFolder);
   const [label, setLabel] = useState(action.kind === "register" ? "" : action.device.label);
-  const [provider, setProvider] = useState<RemoteDeviceRegisterableProvider>("freestyle");
+  const [provider, setProvider] = useState<RemoteDeviceRegisterableProvider>(onRegistered ? "daytona" : "freestyle");
   const [platform, setPlatform] = useState<RemoteDevicePlatform>("linux");
   const [externalId, setExternalId] = useState("");
   const [shared, setShared] = useState(false);
@@ -161,7 +161,8 @@ function DeviceDialog({ action, context, computersEnabled, onClose }: { action: 
       if (action.kind === "register") {
         const parsed = remoteDeviceRegisterRequestSchema.safeParse({ label, provider, platform, externalId, shared });
         if (!parsed.success) { setError(parsed.error.issues[0]?.message ?? "Check the VM details."); return; }
-        await mutations.register.mutateAsync(parsed.data);
+        const registered = await mutations.register.mutateAsync(parsed.data);
+        if (onRegistered) return onRegistered(registered);
       } else if (action.kind === "rename") {
         if (!label.trim() || label.trim().length > 80) { setError("Use a name between 1 and 80 characters."); return; }
         await mutations.rename.mutateAsync({ deviceId: action.device.id, label: label.trim() });
@@ -178,6 +179,7 @@ function DeviceDialog({ action, context, computersEnabled, onClose }: { action: 
     <form onSubmit={event => void save(event)} className="grid gap-4">
       {!confirming ? <div className="grid gap-2"><Label htmlFor="device-label">Name</Label><Input id="device-label" value={label} onChange={event => setLabel(event.target.value)} required maxLength={80} disabled={busy} /></div> : null}
       {action.kind === "register" ? <>
+        {onRegistered ? <p className="text-sm text-muted-foreground">Cloud chats can use private Linux sandboxes in connected Daytona or Freestyle accounts. For Freestyle, enter the VM slug. Other registrations are inventory only.</p> : null}
         <div className="grid gap-2"><Label htmlFor="device-provider">Provider</Label><Select items={providers} value={provider} disabled={busy} onValueChange={value => { if (value) { setProvider(value); if (value === "mac_host") setPlatform("darwin"); else if (value !== "other") setPlatform("linux"); } }}><SelectTrigger id="device-provider" aria-label="Provider"><SelectValue /></SelectTrigger><SelectContent>{providers.map(item => <SelectItem key={item.value} value={item.value}>{item.label}</SelectItem>)}</SelectContent></Select></div>
         <div className="grid gap-2"><Label htmlFor="device-external-id">ID from the provider</Label><Input id="device-external-id" value={externalId} onChange={event => setExternalId(event.target.value)} required maxLength={160} disabled={busy} autoComplete="off" /></div>
         <div className="grid gap-2"><Label htmlFor="device-platform">Platform</Label><Select items={platforms} value={platform} disabled={busy} onValueChange={value => { if (value) setPlatform(value); }}><SelectTrigger id="device-platform" aria-label="Platform"><SelectValue /></SelectTrigger><SelectContent>{platforms.map(item => <SelectItem key={item.value} value={item.value}>{item.label}</SelectItem>)}</SelectContent></Select></div>
@@ -187,6 +189,7 @@ function DeviceDialog({ action, context, computersEnabled, onClose }: { action: 
       <DialogFooter><Button type="button" variant="outline" disabled={busy} onClick={() => onClose()}>Cancel</Button><Button type="submit" variant={confirming ? "destructive" : "default"} disabled={busy} aria-busy={busy}>{action.kind === "register" ? "Add computer" : action.kind === "rename" ? editAccess ? t("settings.devices.save_name") : "Save changes" : action.kind === "disconnect" ? "Disconnect" : "Remove device"}</Button></DialogFooter>
     </form>
       {editAccess && access ? <div className="grid gap-4 border-t border-border pt-4">
+        {onRegistered && action.kind === "rename" ? <p className="text-sm text-muted-foreground">Set {action.device.provider === "daytona" ? "the Daytona label" : "Freestyle metadata"} <code className="break-all select-all">openwork-cloud-chat={action.device.id}</code>. Allow access below and save. Commands can run on the whole sandbox.</p> : null}
         <div className="grid gap-2">
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-1">

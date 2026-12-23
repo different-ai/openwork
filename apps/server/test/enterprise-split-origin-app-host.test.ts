@@ -12,6 +12,8 @@ import {
   writeOpenWorkConnectMcpAppHostAuthorization,
 } from "../src/connect-mcp-server-catalog.js";
 import { readActivatedEnterpriseDenOrigins } from "../src/enterprise-den-origin.js";
+import { createDesktopBootstrapSetter } from "../../desktop/electron/desktop-bootstrap-ipc.mjs";
+import { desktopActivationRequired } from "../../desktop/electron/desktop-distribution.mjs";
 import { writeGlobalRuntimeOpencodeConfig } from "../src/runtime-opencode-config-store.js";
 import type { ServerConfig } from "../src/types.js";
 
@@ -106,6 +108,20 @@ describe("Enterprise trust follows the configured base URL", () => {
 });
 
 describe("self-hosted Enterprise with separate web and API origins", () => {
+  test.each(["https://api-portal.example.com", WEB])(
+    "reads a catalog from the explicitly approved custom or same-origin API %s",
+    async (apiOrigin) => {
+      activatedSplitOrigin({ enterpriseActivation: { ...activation, denApiBaseUrl: apiOrigin } });
+      expect(await readActivatedEnterpriseDenOrigins()).toEqual({ webOrigin: WEB, apiOrigin: apiOrigin === WEB ? null : apiOrigin });
+      expect(await trustedAppHostCloudEndpoint({ url: `${apiOrigin}/mcp/agent` })).toBe(true);
+      const result = await readOpenWorkConnectMcpServerIndexWithDiagnostics(
+        { type: "remote", url: `${apiOrigin}/mcp/agent` }, "Bearer fixture-token", catalogDen([server(apiOrigin)]),
+      );
+      expect(result.diagnostic).toBe("ready");
+      expect(result.index?.servers[0]?.url).toBe(`${apiOrigin}/mcp/agent/connections/conn-1`);
+    },
+  );
+
   test("reads the API origin recorded for the activated Den", async () => {
     activatedSplitOrigin();
     expect(await readActivatedEnterpriseDenOrigins()).toEqual({ webOrigin: WEB, apiOrigin: API });
@@ -158,6 +174,28 @@ describe("self-hosted Enterprise with separate web and API origins", () => {
     writeBootstrap({ baseUrl: WEB, apiBaseUrl: API, requireSignin: true });
     expect(await trustedAppHostCloudEndpoint({ url: `${API}/mcp/agent` })).toBe(false);
     expect(await isTrustedCloudMcpEndpointForGlobalPersist(`${API}/mcp/agent`)).toBe(false);
+  });
+
+  test("non-interactive preflight cannot grant App Host trust to a changed API", async () => {
+    activatedSplitOrigin();
+    const distribution = { flavor: "enterprise", requireActivation: true };
+    let prompts = 0;
+    const set = createDesktopBootstrapSetter({
+      distribution, desktopActivationRequired, isDevMode: false, now: () => new Date(), onActivated: () => {},
+      store: {
+        readDesktopBootstrapConfigSync: () => ({ baseUrl: WEB, apiBaseUrl: API, enterpriseActivation: { ...activation, denApiBaseUrl: API } }),
+        setDesktopBootstrapConfig: () => { throw new Error("Preflight must not write settings"); },
+      },
+      fetcher: async () => Response.json({ denApiUrl: OTHER }),
+      confirmActivation: async () => { prompts++; return { status: "approved" }; },
+    });
+    expect(await set.resolveEnterpriseActivationTarget({ baseUrl: WEB, allowPrompt: false })).toMatchObject({
+      status: "confirmation_required", reason: "desktop_confirmation_required", webOrigin: WEB, apiOrigin: OTHER,
+    });
+    expect(prompts).toBe(0);
+    expect(await readActivatedEnterpriseDenOrigins()).toEqual({ webOrigin: WEB, apiOrigin: API });
+    expect(await trustedAppHostCloudEndpoint({ url: `${OTHER}/mcp/agent` })).toBe(false);
+    expect(await trustedAppHostCloudEndpoint({ url: `${API}/mcp/agent` })).toBe(true);
   });
 
   test("reads the Connect catalog from the API origin", async () => {

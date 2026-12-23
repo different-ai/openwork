@@ -69,6 +69,9 @@
     --den-shell-sidebar-hover: var(--color-gray-100);
     /* Hairlines between the rows of a flat list drawn straight on the canvas. */
     --den-list-line: var(--dls-border);
+    /* Solid buttons, selected tabs and avatars. */
+    --den-ink: #0f172a;
+    --den-ink-hover: #111c33;
 }
 
 /*

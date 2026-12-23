@@ -207,7 +207,6 @@ export async function sendTeamNudges(now: Date, budget = BATCH_SIZE) {
       topic,
       subjectKey: row.organizationId,
       recipient: row.ownerEmail,
-      organizationId: row.organizationId,
       now,
       send: ({ unsubscribeLink, headers }) => sendEmail({
         to: row.ownerEmail,

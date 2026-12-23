@@ -104,7 +104,7 @@ organization admins read them in regular Den's Manage › Computers
 ## Prepare the headless runner
 
 Build `ee/packages/headless-computer/Dockerfile.desktop` using its digest-pinned
-`node:24.22.1-bookworm-slim` default (or an explicitly verified pinned override),
+`node:24.24.0-bookworm-slim` default (or an explicitly verified pinned override),
 push it to your registry, and create a Daytona Linux VM snapshot from the
 resulting image digest.
 The **Daytona Eval Image** workflow offers a manual `computer-desktop` target:
@@ -232,7 +232,7 @@ single-use, origin-bound viewer tickets still gate every connection. Freestyle
 pauses a computer with its memory after the runner's idle period, and resumes it
 for the next turn. The builder installs the desktop on Freestyle's Ubuntu base,
 with Chromium for Testing in place of Debian's package and patched Node 24.x
-(24.22.1 or newer). A runtime change is an image change: deploying it builds a
+(24.24.0 or newer). A runtime change is an image change: deploying it builds a
 new snapshot, and existing computers move to it as described above.
 
 ## Transport and rollout

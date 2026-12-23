@@ -5,7 +5,7 @@ export type ParsedSkillMarkdown = {
   hasFrontmatter: boolean
 }
 
-const SKILL_FRONTMATTER_PATTERN = /^---\n([\s\S]*?)\n---\n?/
+const SKILL_FRONTMATTER_PATTERN = /^---[ \t]*\n(?:([\s\S]*?)\n)?---[ \t]*(?:\n|$)/
 
 function normalizeSkillText(content: string): string {
   return String(content ?? "").replace(/^\uFEFF/, "").replace(/\r\n/g, "\n")
@@ -137,26 +137,23 @@ export function yamlValue(value: string): string {
   return JSON.stringify(normalized)
 }
 
-export function parseSkillMarkdown(content: string): ParsedSkillMarkdown {
+export function parseMarkdownFrontmatter(content: string) {
   const text = normalizeSkillText(content)
   const match = text.match(SKILL_FRONTMATTER_PATTERN)
-  if (!match) {
-    return {
-      name: "",
-      description: "",
-      body: text,
-      hasFrontmatter: false,
-    }
+  return {
+    data: parseFrontmatter(match?.[1] ?? ""),
+    body: match ? text.slice(match[0].length) : text,
+    hasFrontmatter: Boolean(match),
   }
+}
 
-  const header = match[1] ?? ""
-  const data = parseFrontmatter(header)
-
+export function parseSkillMarkdown(content: string): ParsedSkillMarkdown {
+  const { data, body, hasFrontmatter } = parseMarkdownFrontmatter(content)
   return {
     name: normalizeFrontmatterValue(data.name),
     description: normalizeFrontmatterValue(data.description),
-    body: text.slice(match[0].length),
-    hasFrontmatter: true,
+    body,
+    hasFrontmatter,
   }
 }
 

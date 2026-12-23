@@ -1,5 +1,7 @@
 import type { CompareCard } from "./compare";
+import { coworkWorkflows } from "./cowork-workflows";
 import { capabilityMarkdown } from "./cowork-capabilities";
+import { claudeWorkSources } from "./claude-work-sources";
 import { faqMarkdown, type FaqEntry } from "./faq";
 
 export const CLAUDE_COWORK_ALTERNATIVE_PATH = "/alternatives/claude-cowork";
@@ -163,10 +165,9 @@ export const recentWorkIntro =
 
 export const recentWork: RecentWork[] = [
   {
-    title: "Artifacts that keep their own data",
+    title: "Artifacts and live dashboards",
     detail:
-      "An artifact can save what people add to it, so it works as an intake form, a tracker, or an approval queue.",
-    preview: true,
+      "Build a dashboard that reads current data from connected tools. On OpenWork Cloud, forms and trackers can also save their own rows between visits.",
     href: "/guides/claude-artifacts-alternative"
   },
   {
@@ -178,8 +179,8 @@ export const recentWork: RecentWork[] = [
   },
   {
     title: "Run a chat on your other computers",
-    detail: "Use a chat's file and shell tools on another laptop or on your cloud computer.",
-    preview: true
+    detail: "Use a chat's file and shell tools on another connected laptop or on your cloud computer.",
+    href: "/roadmap#across-apps"
   },
   {
     title: "Passwords the agent never sees",
@@ -209,7 +210,37 @@ export const recentWork: RecentWork[] = [
   }
 ];
 
+export const monitoring = {
+  heading: "Which Claude Cowork alternative can monitor competitors every week?",
+  answer: "Use OpenWork if you want a scheduled report you can check against saved evidence. Keep dated snapshots of public pricing pages and release notes in an approved folder. Start with this two-week example before giving the agent web access.",
+  steps: [
+    "Create week-1.csv with the header source,seats,price and the row example.org/team,10,50. Copy it to week-2.csv and change 10 to 20. These are sample values, not a live offer.",
+    "Run the prompt below in that folder. Expect one change: example.org/team, seats, 10 → 20. The price stayed at 50. Repeat with identical rows to check that the agent reports no change.",
+    "For a live report, replace the samples with approved URLs and dated captures. Schedule a weekly Automation with access to the sources and previous snapshots. Keep the desktop app running for a desktop schedule, or give a cloud worker its own accessible storage. Review the draft before sharing."
+  ],
+  prompt: "Compare the two latest snapshots by source. Draft a report with source, dates, field, previous value, new value and supporting quotes. Ignore formatting changes. Mark missing sources as “not checked” and retain the last good snapshot. If nothing changed, say so. Save the draft without sending it."
+};
+
 export const claudeCoworkAlternativeFaq: FaqEntry[] = [
+  {
+    question: "What is the OpenWork alternative to Claude Duet?",
+    answer: "Use Workbot for an ongoing conversation. Where My bot is enabled, it can check your calendar, email and team chat and send meeting prep or reminders in Slack. Custom agents with their own routines are a separate private alpha.",
+    links: [{ label: "My bot", href: "/docs/workbot/my-bot" }, { label: "Claude Duet availability", href: claudeWorkSources.duet }]
+  },
+  {
+    question: "Can I start a remote session from my phone like I could with Claude Dispatch?",
+    answer: "Yes. Open Workbot in your phone’s browser and ask it to run a task on a connected computer you can access. For example, ask it to draft a weekly update from notes on your laptop. The laptop must be online. The native iPhone app is a separate project in development. Anthropic retired Dispatch, but Claude Mobile can still start a Cowork task on a computer selected under Devices when computer access is enabled.",
+    links: [{ label: "Remote sessions and iPhone progress", href: "/roadmap#across-apps" }, { label: "Claude Mobile after Dispatch", href: claudeWorkSources.dispatch }]
+  },
+  {
+    question: "What is the OpenWork alternative to Claude Tag in Slack?",
+    answer: "Once your organization enables OpenWork in Slack and you link your account, mention @openwork in a channel or send it a direct message. It uses your connected tools and permissions. For example, ask it to summarize the decisions in a thread and draft next steps. Claude Tag is available on Claude Team and Enterprise plans.",
+    links: [{ label: "OpenWork in Slack", href: "/docs/slack/overview" }, { label: "Claude Tag", href: claudeWorkSources.tag }]
+  },
+  {
+    question: "What should I budget for when switching from Cowork?",
+    answer: "OpenWork Desktop is free and MIT-licensed. Model usage may cost extra. The team control plane is source-available with a five-user free limit and separate Enterprise features. Plan time to reconnect accounts and recreate schedules: saved credentials, Cowork tasks and schedules do not transfer automatically."
+  },
   {
     question: "What are the best Claude Cowork alternatives?",
     answer: `OpenWork, ${otherAlternatives.map((item) => item.name).join(", ")}. OpenWork, Eigent, and CoWork OS are open-source desktop apps; Copilot Cowork, ChatGPT Work, and Gemini Spark come with a suite you may already pay for; Dust and Lindy are hosted assistants.`
@@ -261,6 +292,10 @@ export const claudeCoworkAlternativeMarkdown = `# ${claudeCoworkAlternativeHeadi
 
 > ${claudeCoworkAlternativeAnswer}
 
+## Coming from Claude?
+
+${coworkWorkflows.map(({ from, task, to, href }) => `- ${from}: ${task} [${to}](https://openworklabs.com${href})`).join("\n")}
+
 ## ${comparisonHeading}
 
 ${alternativeGroups
@@ -275,6 +310,16 @@ ${allAlternatives
   .join("\n")}`
   )
   .join("\n\n")}
+
+## ${monitoring.heading}
+
+${monitoring.answer}
+
+${monitoring.steps.map((step, index) => `${index + 1}. ${step}`).join("\n")}
+
+Prompt: ${monitoring.prompt}
+
+[Schedule recurring work](https://openworklabs.com/guides/persistent-ai-agents)
 
 ## OpenWork vs Claude Cowork
 

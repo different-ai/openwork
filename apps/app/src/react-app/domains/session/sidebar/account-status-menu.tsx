@@ -3,18 +3,21 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowRight,
   ArrowUpRight,
+  Building2,
   BookOpen,
   ChevronDown,
   ChevronUp,
   KeyRound,
   LogOut,
   MessageCircleMore,
+  Monitor,
   MoreHorizontal,
   Settings,
   Sparkles,
   Stethoscope,
   UserRound,
 } from "lucide-react";
+import { useOrganizationNavigation } from "@/react-app/infra/organization-navigation";
 import { useNavigate } from "react-router";
 import { COMPACT_MENU_CONTENT_CLASS } from "./compact-menu-style";
 
@@ -187,6 +190,7 @@ export type AccountStatusMenuProps = {
   openworkServerStatus: OpenworkServerStatus;
   developerMode: boolean;
   showConnectionStatus: boolean;
+  showWorkspaceStatus?: boolean;
   providerConnectedIds: string[];
   mcpConnectedCount: number;
   reloadBusy?: boolean;
@@ -194,12 +198,15 @@ export type AccountStatusMenuProps = {
   openWorkConnectState?: SessionCloudMcpMaintenanceState;
   showSettingsButton?: boolean;
   onOpenAccountSettings?: () => void;
+  onOpenComputers?: () => void;
+  onSignOut?: () => void;
   onOpenDiagnostics?: () => void;
   onSendFeedback?: () => void;
   directSignIn?: boolean;
 };
 
 export function AccountStatusMenu(props: AccountStatusMenuProps) {
+  const organization = useOrganizationNavigation();
   const denAuth = useDenAuth();
   const display = useControlPlaneDisplay({ brandAppName: useOrgRestrictions().brandAppName });
   const platform = usePlatform();
@@ -289,7 +296,7 @@ export function AccountStatusMenu(props: AccountStatusMenuProps) {
       reloadError: props.reloadError,
     })
     : null;
-  const connectStatus = resolveOpenWorkConnectStatus(
+  const connectStatus = props.showWorkspaceStatus === false ? null : resolveOpenWorkConnectStatus(
     denAuth.isSignedIn
       || (denAuth.status === "checking" && Boolean(readDenSettings().authToken?.trim())),
     props.openWorkConnectState,
@@ -488,10 +495,17 @@ export function AccountStatusMenu(props: AccountStatusMenuProps) {
         ) : null}
         {(connectNeedsAttention && !controlSettingsBlocked) || promoVisible ? <DropdownMenuSeparator /> : null}
 
+        {props.onOpenComputers ? <DropdownMenuItem onClick={props.onOpenComputers}><Monitor className="size-3.5" />My Computers</DropdownMenuItem> : null}
         {props.showSettingsButton !== false ? (
           <DropdownMenuItem onClick={openSettings}>
             <Settings className="size-3.5" />
             {controlSettingsBlocked ? t("settings.tab_cloud_account") : t("status.settings")}
+          </DropdownMenuItem>
+        ) : null}
+        {organization && !controlSettingsBlocked ? (
+          <DropdownMenuItem onClick={() => organization.open()} onPointerEnter={organization.warm} onPointerLeave={organization.cancel} onFocus={organization.warm} onBlur={organization.cancel}>
+            <Building2 className="size-3.5" />
+            {t("status.organization_setting")}
           </DropdownMenuItem>
         ) : null}
         {shellConfig.docsButton ? (
@@ -507,7 +521,7 @@ export function AccountStatusMenu(props: AccountStatusMenuProps) {
           </DropdownMenuItem>
         ) : null}
         {signedIn ? (
-          <DropdownMenuItem onClick={logOut}>
+          <DropdownMenuItem onClick={props.onSignOut ?? logOut}>
             <LogOut className="size-3.5" />
             Log out
           </DropdownMenuItem>
