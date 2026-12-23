@@ -25,12 +25,12 @@ export function createCelldStorageBackend(input: { kind?: "celld" | "workerd"; u
     return `${base}/v1/databases/${ref.organizationId}/${ref.appId}`
   }
 
-  async function request<T>(ref: StorageDatabaseRef, action: "query" | "write" | "delete", init: RequestInit, parse: (response: Response) => Promise<T>): Promise<T> {
+  async function request<T>(ref: StorageDatabaseRef, action: "query" | "write" | "delete" | "drive" | `drive-app/${string}`, init: RequestInit, parse: (response: Response) => Promise<T>): Promise<T> {
     const resource = pathFor(ref)
     try {
       const response = await fetchRequest(action === "delete" ? resource : `${resource}/${action}`, {
         ...init,
-        headers: { authorization: `Bearer ${input.token}`, ...(init.body !== undefined ? { "content-type": "application/json" } : {}) },
+        headers: { authorization: `Bearer ${input.token}`, ...(init.body !== undefined ? { "content-type": action.startsWith("drive-app/") ? "application/octet-stream" : "application/json" } : {}) },
         redirect: "error",
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       })
@@ -56,6 +56,22 @@ export function createCelldStorageBackend(input: { kind?: "celld" | "workerd"; u
   const backend: McpAppStorageBackend = {
     kind: input.kind ?? "celld",
     query,
+    async driveApp(ref, sha256, bytes) {
+      if (!/^[0-9a-f]{64}$/.test(sha256)) throw new McpAppStorageBackendError("Invalid Drive app digest.")
+      return request(ref, `drive-app/${sha256}`, bytes ? { method: "PUT", body: bytes } : { method: "GET" }, async response => {
+        if (bytes && response.status === 204 || !bytes && response.status === 412) return null
+        if (bytes || response.status !== 200) throw new Error("Unexpected app response")
+        return new Uint8Array(await response.arrayBuffer())
+      })
+    },
+    async drive(ref, operation) {
+      const body = JSON.stringify({ schema: input.schema, ...operation })
+      return request(ref, "drive", { method: "POST", body }, async response => {
+        if (response.status === 412) return null
+        if (response.status !== 200) throw new Error("Unexpected status")
+        return queryResult.parse(await response.json())
+      })
+    },
     async write(ref, statements) {
       return request(ref, "write", { method: "POST", body: JSON.stringify({ schema: input.schema, statements }) }, async (response) => {
         if (response.status !== 200) throw new Error("Unexpected status")

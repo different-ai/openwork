@@ -13,8 +13,17 @@ export type McpAppStorageSchema = { version: number; statements: string[] }
 
 export type McpAppStorageBackendKind = "local" | "celld" | "workerd"
 
+export type DriveDatabaseHead = { generation: number; sha256: string; rowCount: number }
+export type DriveOperation =
+  | { action: "query"; head: DriveDatabaseHead; statement: StorageStatement }
+  | { action: "restore"; head: DriveDatabaseHead; offset: number; rows: Array<Array<string | null>> }
+  | { action: "advance"; head: DriveDatabaseHead; previous: DriveDatabaseHead; statements: StorageStatement[] }
+
 export interface McpAppStorageBackend {
   readonly kind: McpAppStorageBackendKind
+  readonly managesUsage?: boolean
+  driveApp?(ref: StorageDatabaseRef, sha256: string, bytes?: Uint8Array<ArrayBuffer>): Promise<Uint8Array<ArrayBuffer> | null>
+  drive?(ref: StorageDatabaseRef, operation: DriveOperation): Promise<StorageQueryResult | null>
   query(ref: StorageDatabaseRef, statement: StorageStatement): Promise<StorageQueryResult>
   write(ref: StorageDatabaseRef, statements: StorageStatement[]): Promise<StorageWriteResult>
   export(ref: StorageDatabaseRef): Promise<Uint8Array | null>

@@ -296,6 +296,7 @@ function full(access: McpAppStorageAccess): McpAppStorageError {
 
 async function writeAndRecord(access: BoundAccess, statement: StorageStatement): Promise<number> {
   const result = await access.backend.write(access.ref, [statement])
+  if (access.backend.managesUsage) return result.changes[0] ?? 0
   const claim = await access.registry.read(access.ref)
   if (!claim || claim.deletedAt) {
     await access.backend.delete(access.ref).catch(() => undefined)

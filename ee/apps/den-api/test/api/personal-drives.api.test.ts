@@ -2,6 +2,9 @@ import assert from "node:assert/strict"
 import { createServer } from "node:http"
 import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import { DatabaseSync } from "node:sqlite"
+import { eq } from "@openwork-ee/den-db/drizzle"
+import { ConfigObjectVersionTable, McpAppStorageTable } from "@openwork-ee/den-db/schema"
+import { mcpAppResourceUri } from "@openwork/types/mcp-app"
 import { createDenTypeId, normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -253,7 +256,7 @@ test("a personal agent with OpenWork permissions still needs consent and can con
   assert.ok(items.every(item => item.kind === "file" || item.kind === "folder"))
 })
 
-test("creating an artifact persists source and the live storage database in one private package", async () => {
+test("Drive commits app and data together before success, and restores a lost runtime from the package", async () => {
   const token = await den.mintMcpToken(owner, orgId)
   const created = await den.callMcpTool(token, "create_app", {
     title: "Project tracker", textFallback: "Track projects", reactSource: "export default function View() { return <p>Projects</p> }",
@@ -261,14 +264,25 @@ test("creating an artifact persists source and the live storage database in one 
   })
   assert.equal(created.isError, false, created.text.slice(0, 300))
   const appId = text(field(created.structured, "app", "appId"), "app")
-  const saveProject = (name: string) => den.request(token, "POST", "/mcp/agent/connections/" + appId, {
-    headers: { accept: "application/json, text/event-stream" },
-    body: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "storage_write",
-      arguments: { collection: "projects", action: "insert", values: { name } } } },
-  })
-  assert.equal((await saveProject("New project")).status, 200)
-  const { syncArtifacts } = await import("../../src/drives/artifacts.js")
-  await syncArtifacts()
+  const revisionId = text(field(created.structured, "app", "revisionId"), "revision")
+  const rpc = async (method: string, params: Record<string, unknown>) => {
+    const response = await den.request(token, "POST", "/mcp/agent/connections/" + appId, {
+      headers: { accept: "application/json, text/event-stream" },
+      body: { jsonrpc: "2.0", id: 1, method, params },
+    })
+    expect(response)
+    const line = response.text.split("\n").find(entry => entry.startsWith("data:"))
+    const body = line ? JSON.parse(line.slice(5)) : response.body
+    assert.equal(field(body, "error"), undefined, response.text.slice(0, 160))
+    return field(body, "result")
+  }
+  const saveProject = (name: string) => rpc("tools/call", { name: "storage_write",
+    arguments: { collection: "projects", action: "insert", values: { name } } })
+  const projects = () => rpc("tools/call", { name: "storage_read", arguments: { collection: "projects" } })
+  const readProjects = async () => field(await projects(), "structuredContent", "total")
+  const open = async (id: string) => list(field(await rpc("resources/read", { uri: mcpAppResourceUri(appId, id) }), "contents"))[0]?.text
+  assert.equal(await readProjects(), 0)
+  assert.equal(field(await saveProject("New project"), "structuredContent", "action"), "insert")
   const saved = [...files].filter(([key]) => key.includes("/.artifacts/" + appId + "/"))
   assert.ok(saved.find(([key]) => key.includes("/app.json/"))?.[1].includes("function View"))
   const bytes = saved.find(([key]) => key.includes("/database.sqlite/"))?.[1]
@@ -299,18 +313,64 @@ test("creating an artifact persists source and the live storage database in one 
     (await rowAt(drive, ".artifacts/" + appId + "/" + name))?.id))
   const before = await ids()
   assert.ok(before.every(Boolean))
-  assert.equal((await saveProject("Second project")).status, 200)
   rejectDatabase = true
-  try { await syncArtifacts() } finally { rejectDatabase = false }
+  try {
+    assert.equal(field(await saveProject("Second project"), "isError"), true)
+  } finally { rejectDatabase = false }
   assert.deepEqual(await ids(), before)
-  assert.equal(field(expect(await admin("GET", preview)), "sync"), "retrying")
-  const { scheduleArtifact } = await import("../../src/drives/artifacts.js")
-  await scheduleArtifact({ organizationId: orgId, appId })
-  await syncArtifacts()
+  assert.equal(await readProjects(), 1)
+  assert.equal(field(await saveProject("Second project"), "structuredContent", "action"), "insert")
   const after = await ids()
   assert.notEqual(after[0], before[0])
   assert.notEqual(after[1], before[1])
   assert.equal(field(expect(await admin("GET", preview)), "sync"), null)
+  const { getMcpAppStorageBackend } = await import("../../src/mcp-app-storage/index.js")
+  const backend = getMcpAppStorageBackend()!
+  const ref = { organizationId: drive.organizationId, appId }
+  const { db } = await import("../../src/db.js")
+  const versionKey = eq(ConfigObjectVersionTable.id, normalizeDenTypeId("configObjectVersion", revisionId))
+  const storageKey = eq(McpAppStorageTable.configObjectId, normalizeDenTypeId("configObject", appId))
+  const queryCount = async () => backend.query(ref, { sql: "SELECT count(*) AS n FROM artifact_rows" })
+  await backend.delete(ref)
+  await db.delete(ConfigObjectVersionTable).where(versionKey)
+  await db.delete(McpAppStorageTable).where(storageKey)
+  assert.deepEqual(await queryCount(), { rows: [] })
+  assert.match(text(await open(revisionId), "restored HTML"), /Projects/)
+  if (workerd) assert.deepEqual(await queryCount(), { rows: [{ n: 2 }] })
+  const [restored] = await db.$primary.select().from(ConfigObjectVersionTable).where(versionKey)
+  assert.match(restored.rawSourceText ?? "", /function View/)
+  assert.equal(restored.normalizedPayloadJson?.title, "Project tracker")
+  assert.equal((await db.$primary.select().from(McpAppStorageTable).where(storageKey))[0].rowCount, 2)
+  assert.equal(await readProjects(), 2)
+  assert.deepEqual(await ids(), after)
+  const savedKey = (id: string | undefined) => text([...files.keys()].find(key => key.endsWith("/" + id)), "S3 key")
+  const databaseKey = savedKey(after[1])
+  const committed = files.get(databaseKey)!
+  await backend.delete(ref)
+  files.set(databaseKey, Buffer.alloc(committed.length))
+  try {
+    assert.equal(field(await projects(), "isError"), true)
+    assert.equal(field(await saveProject("Lost project"), "isError"), true)
+    assert.deepEqual(await ids(), after)
+    assert.deepEqual(await queryCount(), { rows: [] })
+  } finally { files.set(databaseKey, committed) }
+  assert.equal(await readProjects(), 2)
+  await db.update(ConfigObjectVersionTable).set({ normalizedPayloadJson: null, rawSourceText: null }).where(versionKey)
+  const read = await den.callMcpTool(token, "read_app", { appId })
+  assert.match(text(field(read.structured, "reactSource"), "recovered source"), /function View/)
+  const updated = await den.callMcpTool(token, "update_app", {
+    appId, expectedRevisionId: revisionId, title: "Project tracker", textFallback: "Track progress",
+    reactSource: "export default function View() { return <p>Progress report</p> }",
+  })
+  assert.equal(updated.isError, false, updated.text.slice(0, 250))
+  const later = text(field(updated.structured, "app", "revisionId"), "updated revision")
+  const changed = await ids()
+  assert.notEqual(changed[0], after[0])
+  assert.equal(changed[1], after[1])
+  await db.delete(ConfigObjectVersionTable).where(eq(ConfigObjectVersionTable.id, normalizeDenTypeId("configObjectVersion", later)))
+  await backend.delete(ref)
+  assert.match(text(await open(later), "updated HTML"), /Progress report/)
+  assert.equal(await readProjects(), 2)
   assert.ok(!JSON.stringify(expect(await me("GET", "/v1/drive"))).includes(appId))
   assert.doesNotMatch(await den.auditStorageText(), /fixture-secret|fixture-access|X-Amz-Signature/)
 })

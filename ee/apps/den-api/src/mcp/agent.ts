@@ -760,8 +760,8 @@ export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables
       finishIndexTiming()
       return skillBatchResponse(requestInfo.id, contents)
     }
-    const storageStatusOf = (definition: { app: { appId: string }; storage?: McpAppStorage }) => definition.storage && memberIdentity
-      ? bindMcpAppStorage({ organizationId, appId: definition.app.appId, storage: definition.storage, memberId: memberIdentity.orgMembershipId }).status
+    const storageStatusOf = (definition: { app: { appId: string; revisionId: string }; storage?: McpAppStorage }) => definition.storage && memberIdentity
+      ? bindMcpAppStorage({ organizationId, appId: definition.app.appId, revisionId: definition.app.revisionId, storage: definition.storage, memberId: memberIdentity.orgMembershipId }).status
       : undefined
     const resolveArtifact = async (name: string) => {
       const plugin = appServersEnabled && !personalRun ? parseMarketplaceCapabilityName(name) : null
@@ -877,7 +877,7 @@ export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables
           bind: async (appId) => {
             const definition = await loadMcpAppServerDefinition({ ...appAccess, appId }).catch(() => null)
             if (!definition?.storage) return null
-            return bindMcpAppStorage({ organizationId, appId: definition.app.appId, storage: definition.storage, memberId: storageMember.orgMembershipId })
+            return bindMcpAppStorage({ organizationId, appId: definition.app.appId, revisionId: definition.app.revisionId, storage: definition.storage, memberId: storageMember.orgMembershipId })
           },
         })
       }

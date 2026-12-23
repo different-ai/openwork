@@ -1,6 +1,5 @@
 import { and, eq, isNotNull, isNull } from "@openwork-ee/den-db/drizzle"
 import { McpAppStorageTable, OrganizationTable } from "@openwork-ee/den-db/schema"
-import { scheduleArtifact } from "../drives/artifacts.js"
 import { automationAffectedRows } from "../automations/update-result.js"
 import { ORGANIZATION_DELETION_METADATA_KEY } from "../organization-metadata.js"
 import { readOrganizationMetadata } from "@openwork/types/den/managed-models-policy"
@@ -45,7 +44,7 @@ function appId(ref: StorageDatabaseRef) {
 
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
 
-async function organizationKeepsBindings(tx: Transaction, organizationId: string) {
+export async function organizationKeepsBindings(tx: Transaction, organizationId: string) {
   const [org] = await tx.select({ metadata: OrganizationTable.metadata }).from(OrganizationTable)
     .where(eq(OrganizationTable.id, normalizeDenTypeId("organization", organizationId))).for("share")
   return org && !(ORGANIZATION_DELETION_METADATA_KEY in readOrganizationMetadata(org.metadata))
@@ -73,7 +72,6 @@ export async function claimMcpAppStorage(ref: StorageDatabaseRef, backend: McpAp
 }
 
 export async function recordMcpAppStorageUsage(ref: StorageDatabaseRef, usage: { rowCount: number; sizeBytes: number }): Promise<void> {
-  await scheduleArtifact(ref)
   await db.update(McpAppStorageTable).set(usage)
     .where(and(eq(McpAppStorageTable.configObjectId, appId(ref)), isNull(McpAppStorageTable.deletedAt)))
 }

@@ -298,6 +298,7 @@ async function resolveMcpAppServer(input: {
       storage: bindMcpAppStorage({
         organizationId,
         appId: definition.app.appId,
+        revisionId: definition.app.revisionId,
         storage: definition.storage,
         memberId: member.orgMembershipId,
       }),

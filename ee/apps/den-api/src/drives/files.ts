@@ -120,7 +120,8 @@ export async function managedFolder(owner: Owner, kind: PackageKind, resourceId:
   })
 }
 
-type Change = { title?: string; path: string; expected: string | null; size: number; folder?: Entry; direct?: boolean; digest?: string }
+type PackageCommit = { create?: boolean; apply(tx: Tx): Promise<void> }
+type Change = { create?: boolean; title?: string; path: string; expected: string | null; size: number; folder?: Entry; direct?: boolean; digest?: string }
 async function reserve(owner: Owner, change: Change) {
   const { size, expected, folder, direct } = change
   const path = folder ? folder.path + "/" + change.path : drivePath(change.path)
@@ -128,7 +129,10 @@ async function reserve(owner: Owner, change: Change) {
     const config = await authorize(owner, tx)
     if (direct && !config.directUploads) throw new DriveError(403, "Use the connection through OpenWork.")
     if (!Number.isSafeInteger(size) || size < 0 || size > (direct ? DIRECT_LIMIT : folder ? MANAGED_LIMIT : PROXY_LIMIT)) throw new DriveError(413, "Choose a smaller file.")
-    if (folder && (await rowAt(owner, folder.path, tx))?.id !== folder.id) throw missing()
+    if (folder) {
+      const current = await rowAt(owner, folder.path, tx)
+      if (change.create ? !!current : current?.id !== folder.id) throw missing()
+    }
     if (!folder) await validateTarget(owner, tx, path, expected)
     const current = folder || expected ? await rowAt(owner, path, tx) : null
     if ((current?.id ?? null) !== expected) throw conflict()
@@ -140,7 +144,7 @@ async function reserve(owner: Owner, change: Change) {
     const stats = await usage(owner, tx)
     const growth = Math.max(0, size - (current?.sizeBytes ?? 0))
     if (growth && stats.usedBytes + stats.reservedBytes + growth > config.quotaBytes) throw new DriveError(409, "There isn't enough space in My Drive. Free up space and try again.")
-    if (!current && stats.count >= 10000) throw new DriveError(409, "Drive has reached its item limit.")
+    if (!current && stats.count + Number(!!change.create) >= 10000) throw new DriveError(409, "Drive has reached its item limit.")
     const entry = newEntry(owner, path, folder ? "data" : "file")
     const key = [root(config), owner.memberId, folder ? path : "files/" + path, entry.id].join("/")
     if (Buffer.byteLength(key) > 1024) throw new DriveError(400, "Use a shorter path.")
@@ -162,10 +166,13 @@ async function dispose(config: Connection, row: Entry) {
   await db.delete(entries).where(and(eq(entries.id, row.id), eq(entries.state, "retired")))
 }
 
-async function publish(owner: Owner, batch: Entry[], config: Connection, direct = false, folder?: Entry) {
+async function publish(owner: Owner, batch: Entry[], config: Connection, direct = false, folder?: Entry, commit?: PackageCommit) {
   const prior = await db.transaction(async tx => {
     const active = await authorize(owner, tx)
-    if (folder) {
+    if (folder && commit?.create) {
+      if (await rowAt(owner, folder.path, tx)) throw conflict()
+      await tx.insert(entries).values(folder)
+    } else if (folder) {
       const [bound] = await tx.select().from(entries).where(and(ready(owner), eq(entries.id, folder.id))).for("update")
       if (!bound || bound.syncToken !== folder.syncToken) throw conflict()
     }
@@ -188,21 +195,24 @@ async function publish(owner: Owner, batch: Entry[], config: Connection, direct 
       await tx.update(entries).set({ state: "ready", objectKey: entry.objectKey, expiresAt: null, updatedAt: now }).where(eq(entries.id, entry.id))
     }
     if (folder) await tx.update(entries).set({ updatedAt: now }).where(and(ready(owner), eq(entries.id, folder.id)))
+    await commit?.apply(tx)
     return previous
   })
   for (const item of prior) await dispose(config, item).catch(() => {})
 }
 
 type FileChange = { path: string; bytes: Uint8Array<ArrayBuffer>; expected: string | null; title?: string }
-async function saveBatch(owner: Owner, changes: FileChange[], folder?: Entry) {
+async function saveBatch(owner: Owner, changes: FileChange[], folder?: Entry, commit?: PackageCommit) {
   const staged: Awaited<ReturnType<typeof reserve>>[] = []
   try {
     for (const { path, bytes, expected, title } of changes) {
-      staged.push(await reserve(owner, { path, size: bytes.byteLength, digest: hash(bytes), expected, folder, title }))
+      staged.push(await reserve(owner, { path, size: bytes.byteLength, digest: hash(bytes), expected, folder, title, create: commit?.create }))
     }
     const batch = staged.map(item => item.entry)
-    for (const [index, { config, key }] of staged.entries()) await provider(config).put(key, changes[index].bytes)
-    await publish(owner, batch, staged[0].config, false, folder)
+    const uploads = await Promise.allSettled(staged.map(({ config, key }, index) => provider(config).put(key, changes[index].bytes)))
+    const failed = uploads.find(upload => upload.status === "rejected")
+    if (failed) throw failed.reason
+    await publish(owner, batch, staged[0].config, false, folder, commit)
     return batch
   } catch (error) {
     if (staged.length) await db.update(entries).set({ state: "retired", expiresAt: new Date() }).where(and(
@@ -212,13 +222,8 @@ async function saveBatch(owner: Owner, changes: FileChange[], folder?: Entry) {
   }
 }
 
-export async function saveSnapshot(folder: Entry, files: { path: string; bytes: Uint8Array<ArrayBuffer> }[]) {
-  const changes: FileChange[] = []
-  for (const file of files) {
-    const current = await rowAt(folder, folder.path + "/" + file.path)
-    if (current?.sha256 !== hash(file.bytes)) changes.push({ ...file, expected: current?.id ?? null })
-  }
-  if (changes.length) await saveBatch(folder, changes, folder)
+export function savePackage(folder: Entry, changes: FileChange[], commit: PackageCommit) {
+  return saveBatch(folder, changes, folder, commit)
 }
 
 export async function saveBytes(owner: Owner, path: string, bytes: Uint8Array<ArrayBuffer>, expected: string | null, folder?: Entry, title?: string) {

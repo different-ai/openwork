@@ -131,7 +131,7 @@ import {
   upsertPluginMcpRequirementBinding,
   type PluginMcpRequirementBindingRow,
 } from "../../../mcp/plugin-mcp-requirement-bindings.js"
-import { bindArtifact } from "../../../drives/artifacts.js"
+import { commitArtifactRevision } from "../../../drives/artifact-package.js"
 import { callerOf, enabledConnection } from "../../../drives/connection.js"
 import { deleteMcpAppStorage } from "../../../mcp-app-storage/lifecycle.js"
 import { openworkYourConnectionsUrl } from "../../../mcp/connection-navigation.js"
@@ -1719,13 +1719,11 @@ export async function createConfigObject(input: {
 
   const driveOwner = input.objectType === "app" && internal === INTERNAL_MCP_APP_WRITE
     ? callerOf(input.context.organizationContext) : null
-  const bindToDrive = driveOwner && await enabledConnection(driveOwner)
-  await db.transaction(async (tx) => {
-    if (driveOwner && bindToDrive) {
-      const fallback = normalizedPayloadJson && typeof normalizedPayloadJson === "object" && "textFallback" in normalizedPayloadJson
-        && typeof normalizedPayloadJson.textFallback === "string" ? normalizedPayloadJson.textFallback : null
-      await bindArtifact(tx, driveOwner, configObjectId, projection.title ?? "Artifact", projection.description || fallback)
-    }
+  const target = driveOwner && await enabledConnection(driveOwner) ? driveOwner : null
+  const rawSourceText = normalizeOptionalString(input.value.rawSourceText)
+  await commitArtifactRevision(target, {
+    configObjectId, id: versionId, organizationId, createdAt: now, createdByOrgMembershipId, normalizedPayloadJson, rawSourceText,
+  }, async tx => {
     await tx.insert(ConfigObjectTable).values({
       createdAt: now,
       createdByOrgMembershipId,
@@ -1755,7 +1753,7 @@ export async function createConfigObject(input: {
         isDeletedVersion: false,
         normalizedPayloadJson,
         organizationId,
-        rawSourceText: normalizeOptionalString(input.value.rawSourceText),
+        rawSourceText,
       schemaVersion: normalizeOptionalString(input.value.schemaVersion),
       sourceRevisionRef: null,
     })
