@@ -1,6 +1,6 @@
 import { getDisplaySessionTitle } from "@/app/lib/session-title";
 import type { WorkspaceSessionGroup } from "@/app/types";
-import { projectForChat, projectGroup, projectKey, projectLabel } from "./chat-projects";
+import { projectGroup, projectLabel } from "./chat-projects";
 import type { ParentSideChatIndex } from "./parent-side-chats";
 import type { SessionGroupDefinition, WorkspaceGroupState } from "./session-management-store";
 import { sessionSelectionKey, type SessionSelectionRef } from "./session-selection-store";
@@ -8,11 +8,10 @@ import { getRootSessions, isSessionArchived, workspaceLabel } from "./utils";
 
 export type ChatGroup = { id: string; label: string; links: string[] };
 export type GroupEntry = ChatGroup & {
-  folder?: string;
-  source?: { workspaceId: string; group: SessionGroupDefinition };
+  project?: { name: string; workspaceId: string; group: SessionGroupDefinition };
   assigned: Set<string>;
 };
-export type GroupChat = SessionSelectionRef & { key: string; title: string; location: string; parentId?: string; project?: string };
+export type GroupChat = SessionSelectionRef & { key: string; title: string; location: string; parentId?: string; project: string };
 export type ChatGroupControls = {
   scope: string;
   homeId?: string;
@@ -41,7 +40,7 @@ export function chatGroupIndex(
   sideChats?: ParentSideChatIndex,
 ) {
   const groups: GroupEntry[] = saved.filter(group => !group.id.startsWith("folder:"))
-    .map(group => ({ ...group, assigned: new Set() }));
+    .map(({ id, label, links }) => ({ id, label, links, assigned: new Set<string>() }));
   const extras = new Map(saved.map(group => [group.id, group.links]));
   const chats = new Map<string, GroupChat>();
   for (const { workspace, sessions } of inventory) {
@@ -53,7 +52,7 @@ export function chatGroupIndex(
     if (workspaceId !== homeId && !workspace.chatHome) {
       for (const group of state?.groups ?? []) {
         const id = `folder:${JSON.stringify([workspaceId, group.id])}`;
-        const entry = { id, label: group.label, folder, source: { workspaceId, group },
+        const entry = { id, label: group.label, project: { name: folder, workspaceId, group },
           links: extras.get(id) ?? [], assigned: new Set<string>() };
         local.set(group.id, entry);
         groups.push(entry);
@@ -66,46 +65,59 @@ export function chatGroupIndex(
       const groupId = projectGroup(state, parents, session.id);
       const parentId = parents?.get(session.id);
       if (groupId && !parentId) local.get(groupId)?.assigned.add(key);
+      const location = projectLabel(workspaceId, homeId, folder, state, groupId);
       chats.set(key, { ...ref, key, parentId, title: getDisplaySessionTitle(session.title),
-        project: projectForChat(workspace, homeId, groupId),
-        location: projectLabel(workspaceId, homeId, folder, state, groupId) });
+        project: workspaceId === homeId ? location : folder, location });
     }
   }
   return { groups, chats };
 }
 
-export function groupMembers(group: GroupEntry, chats: ReadonlyMap<string, GroupChat>) {
+export function groupMembers(group: Pick<GroupEntry, "assigned" | "links">, chats: ReadonlyMap<string, GroupChat>) {
   return Array.from(new Set([...group.assigned, ...group.links])).flatMap(key => chats.get(key) ?? []);
 }
 
-export type ProjectSection = { group: GroupEntry; members: GroupChat[]; allMembers: GroupChat[] };
+export type ChatSection = {
+  key: string;
+  label: string;
+  sources: GroupEntry[];
+  assigned: Set<string>;
+  links: string[];
+};
 
-export function projectSections({ groups, chats }: ReturnType<typeof chatGroupIndex>) {
-  const byProject = new Map<string, ProjectSection[]>();
-  function append(key: string, group: GroupEntry, members: GroupChat[], allMembers: GroupChat[]) {
-    const sections = byProject.get(key) ?? [];
-    sections.push({ group, members, allMembers });
-    byProject.set(key, sections);
-  }
+export const sectionKey = (label: string) => label.trim().normalize("NFC").toLowerCase();
+
+export function matchSections(groups: readonly GroupEntry[]) {
+  const sections = new Map<string, ChatSection>();
   for (const group of groups) {
-    if (!group.source) continue;
-    const key = projectKey(group.source.workspaceId);
-    const all = groupMembers(group, chats);
-    append(key, group, all.filter(chat => chat.project === key), all);
-  }
-  for (const group of groups) {
-    if (group.source) continue;
-    const members = new Map<string, GroupChat[]>();
-    const all = groupMembers(group, chats);
-    for (const chat of all) {
-      if (!chat.project) continue;
-      const rows = members.get(chat.project) ?? [];
-      rows.push(chat);
-      members.set(chat.project, rows);
+    const key = sectionKey(group.label);
+    let section = sections.get(key);
+    if (!section) {
+      section = { key, label: group.label.trim(), sources: [], assigned: new Set(), links: [] };
+      sections.set(key, section);
     }
-    for (const [key, rows] of members) append(key, group, rows, all);
+    section.sources.push(group);
+    for (const chat of group.assigned) section.assigned.add(chat);
+    section.links.push(...group.links);
   }
-  return byProject;
+  return [...sections.values()];
+}
+
+export function saveSectionLinks(current: ChatGroup[], section: ChatSection, links: readonly string[]) {
+  const original = new Set(section.links);
+  const next = new Set(links);
+  const sourceIds = new Set(section.sources.map(group => group.id));
+  const removed = new Set(section.links.filter(key => !next.has(key) && !section.assigned.has(key)));
+  const updated = removed.size ? current.map(group => sourceIds.has(group.id)
+    ? { ...group, links: group.links.filter(key => !removed.has(key)) }
+    : group) : current;
+  const added = links.filter(key => !original.has(key) && !section.assigned.has(key));
+  if (!added.length) return updated;
+  const personal = updated.find(group => !group.id.startsWith("folder:") && sectionKey(group.label) === section.key);
+  const target = personal ?? (section.sources.length === 1 ? section.sources[0] : undefined);
+  const id = target?.id ?? crypto.randomUUID();
+  const previous = updated.find(group => group.id === id);
+  return saveGroup(updated, { id, label: target?.label ?? section.label, links: [...(previous?.links ?? []), ...added] });
 }
 
 export function saveGroup(groups: readonly ChatGroup[], group: ChatGroup) {

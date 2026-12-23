@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { projectForChat, projectKey, newChatWorkspace, projectGroup, projectHistory, projectLabel, projectLayout, projectListChoice, recentChatOptions } from "../src/react-app/domains/session/sidebar/chat-projects";
+import { projectForChat, projectKey, newChatWorkspace, projectGroup, projectHistory, projectLabel, projectLayout, recentChatOptions } from "../src/react-app/domains/session/sidebar/chat-projects";
 import { mergeRouteWorkspaces } from "../src/react-app/shell/route-workspaces";
 import { draftWorkspaceChangeBlocked, newSessionDraftOwnerKey } from "../src/react-app/domains/session/chat/new-session-destination";
 
@@ -7,19 +7,9 @@ const folder = { id: "folder", name: "OpenWork Chat", path: "/projects/OpenWork 
 const home = { ...folder, id: "home", path: "/storage/chat", chatHome: true };
 const fresh = { ...home, firstLaunchChatHome: true };
 
-test("the preview never silently rearranges existing projects or overrides Classic or the rollout switch", () => {
-  const existing = projectListChoice(null, "projects");
-  expect(existing).toEqual({ separate: true, foldersFirst: false });
-  expect(projectListChoice("unknown", "projects")).toEqual(existing);
-  expect(projectListChoice("{}", "projects")).toEqual(existing);
-  const first = projectListChoice(null, "classic");
-  expect(first).toEqual({ separate: false, foldersFirst: true });
-  expect(projectListChoice(null, null)).toEqual(first);
-  for (const original of [first, existing]) {
-    const switched = { ...original, separate: !original.separate };
-    expect(projectListChoice(JSON.stringify(switched), "projects")).toEqual(switched);
-    expect(projectListChoice(JSON.stringify(switched), "classic")).toEqual(switched);
-  }
+test("existing Projects users go straight to Projects while Classic and flag-off users stay in Classic", () => {
+  expect(projectLayout(true, "projects", [home, folder]).active).toBe(true);
+  expect(projectLayout(true, null, [home, folder]).active).toBe(false);
   expect(projectLayout(false, "projects", [home, folder]).active).toBe(false);
   expect(projectLayout(true, "classic", [home, folder]).active).toBe(false);
 });

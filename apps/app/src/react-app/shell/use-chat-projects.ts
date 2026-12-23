@@ -9,7 +9,7 @@ import { useDenAuth } from "../domains/cloud/den-auth-provider";
 import { useCheckDesktopRestriction } from "../domains/cloud/desktop-config-provider";
 import { useDesktopFeature } from "../domains/session/status/use-desktop-feature";
 import { resolveSessionDraftScope } from "../domains/session/sync/draft-store";
-import { projectLayout, projectListChoice, recentChatOptions, type LayoutChoice, type ChatProjects, type RecentChatOptions } from "../domains/session/sidebar/chat-projects";
+import { projectLayout, recentChatOptions, type LayoutChoice, type ChatProjects, type RecentChatOptions } from "../domains/session/sidebar/chat-projects";
 import type { ChatGroupControls } from "../domains/session/sidebar/chat-groups";
 
 const changed = "openwork:chat-layout";
@@ -55,18 +55,12 @@ export function useChatProjects(workspaces: readonly WorkspaceWire[], client: Op
   });
   const available = flag && !!scope && canCreateWorkspaces();
   const key = `openwork.chat-layout.v1:${scope}`;
-  const listKey = `openwork.project-list.v1:${scope}`;
   const initial = projectLayout(available, null, workspaces);
   const subscribeToChoice = useCallback((listener: () => void) => {
-    if (initial.active && !readChoice(key)) {
-      if (!readStorage(listKey)) saveChoice(listKey, JSON.stringify(projectListChoice(null, null)));
-      saveChoice(key, "projects");
-    }
+    if (initial.active && !readChoice(key)) saveChoice(key, "projects");
     return subscribe(listener);
-  }, [initial.active, key, listKey]);
+  }, [initial.active, key]);
   const choice = useSyncExternalStore(subscribeToChoice, () => readChoice(key), () => null);
-  const rawList = useSyncExternalStore(subscribe, () => available ? readStorage(listKey) : null, () => null);
-  const list = projectListChoice(rawList, choice);
   const { homeId, ambiguous, active } = projectLayout(available, choice, workspaces);
   const hideRuns = useDesktopFeature("onboardingImprovement");
   const recentKey = active && scope ? `openwork.recent-chats.v1:${scope}` : null;
@@ -90,7 +84,6 @@ export function useChatProjects(workspaces: readonly WorkspaceWire[], client: Op
   async function switchLayout(enable: boolean) {
     if (!available || busy) return;
     if (!enable) {
-      if (choice === "projects" && !readStorage(listKey)) saveChoice(listKey, JSON.stringify(list));
       saveChoice(key, "classic");
       return;
     }
@@ -106,7 +99,7 @@ export function useChatProjects(workspaces: readonly WorkspaceWire[], client: Op
         }
         await refresh({ supersede: true });
       }
-      if (!saveChoice(listKey, JSON.stringify(list)) || !saveChoice(key, "projects")) return;
+      if (!saveChoice(key, "projects")) return;
       markFeatureUsed("chatAndProjects");
       toast.success(t("projects.enabled"), {
         action: { label: t("common.undo"), onClick: () => { saveChoice(key, "classic"); } },
@@ -117,7 +110,5 @@ export function useChatProjects(workspaces: readonly WorkspaceWire[], client: Op
       setBusy(false);
     }
   }
-  return { available: available && (!blocked || active), active, homeId, chatGroups, recent, busy,
-    list, setList: next => { if (active) saveChoice(listKey, JSON.stringify(next)); },
-    offer: available && !blocked && !active && !choice, switchLayout };
+  return { available: available && (!blocked || active), active, homeId, chatGroups, recent, busy, offer: available && !blocked && !active && !choice, switchLayout };
 }

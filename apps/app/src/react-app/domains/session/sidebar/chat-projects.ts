@@ -6,20 +6,6 @@ import { sessionActivityAt } from "./session-activity";
 import { getRootSessions, isSessionArchived, workspaceLabel, type SessionListItem } from "./utils";
 
 export type LayoutChoice = "classic" | "projects" | null;
-export type ProjectListChoice = { separate: boolean; foldersFirst: boolean };
-
-export function projectListChoice(raw: string | null, layout: LayoutChoice): ProjectListChoice {
-  const fallback = { separate: layout === "projects", foldersFirst: layout !== "projects" };
-  if (raw) {
-    try {
-      const { separate, foldersFirst } = JSON.parse(raw);
-      if (typeof separate === "boolean" && typeof foldersFirst === "boolean") return { separate, foldersFirst };
-    } catch {
-      return fallback;
-    }
-  }
-  return fallback;
-}
 
 export const projectKey = (workspaceId: string, groupId?: string) => JSON.stringify([workspaceId, groupId ?? null]);
 
@@ -32,7 +18,6 @@ export function projectList(
   inventory: readonly WorkspaceSessionGroup[],
   states: Readonly<Record<string, WorkspaceGroupState>>,
   homeId: string | undefined,
-  choice: ProjectListChoice,
 ) {
   const home = inventory.find(({ workspace }) => workspace.id === homeId)?.workspace;
   const projects = home ? (states[home.id]?.groups ?? []).map(group => ({
@@ -40,8 +25,12 @@ export function projectList(
   })) : [];
   const folders = inventory.filter(({ workspace }) => !workspace.chatHome && workspace.id !== homeId)
     .map(({ workspace }) => ({ key: projectKey(workspace.id), workspace, group: undefined, label: workspaceLabel(workspace) }));
-  const rows = choice.separate ? projects : choice.foldersFirst ? [...folders, ...projects] : [...projects, ...folders];
-  return { home, folders, rows };
+  const folderNames = new Set(folders.map(item => item.label.toLowerCase()));
+  const rows = [...folders, ...projects].map(row => ({
+    ...row,
+    showChatsOnly: !!row.group && folderNames.has(row.label.toLowerCase()),
+  }));
+  return { home, rows };
 }
 
 export type RecentChatOptions = {
@@ -60,8 +49,6 @@ export function recentChatOptions(raw: string | null, hideRuns: boolean): Recent
 }
 
 export type ChatProjects = {
-  list: ProjectListChoice;
-  setList: (choice: ProjectListChoice) => void;
   chatGroups?: ChatGroupControls;
   recent?: RecentChatOptions & { update: (patch: Partial<RecentChatOptions>) => void };
   active: boolean;
