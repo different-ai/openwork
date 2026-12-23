@@ -65,8 +65,6 @@ function VirtualGroups<T>(props: ProgressiveMessageListProps<T>) {
   for (const [key, previous] of props.groupKeyReplacements ?? []) {
     if (!identities.current.has(key)) identities.current.set(key, identities.current.get(previous) ?? previous)
   }
-  // Older history can arrive in the middle of a reply and give its group a new first message.
-  // Keep the group mounted under its earlier identity instead of rebuilding what is on screen.
   const members = React.useRef(new Map<string, string>())
   const stableIdentities = React.useRef<string[]>([])
   const identityKeys = React.useMemo(() => {
@@ -152,7 +150,6 @@ function VirtualGroups<T>(props: ProgressiveMessageListProps<T>) {
   const contentExtent = measuredExtent?.keys === currentKeys && measuredExtent.estimates === estimates ? measuredExtent.size : estimatedTotal
   const leading = viewport && !viewport.historyComplete
     ? viewport.leadingHeight ?? Math.max(0, (viewport.scrollHeight ?? 0) - contentExtent) : 0
-  // The reserved space below shrinks as newer messages load into it.
   const trailing = viewport && !viewport.historyComplete && viewport.trailingHeight
     ? viewport.scrollHeight === undefined ? viewport.trailingHeight
       : Math.min(viewport.trailingHeight, Math.max(MIN_TRAILING_HEIGHT, viewport.scrollHeight - leading - contentExtent)) : 0
@@ -174,7 +171,6 @@ function VirtualGroups<T>(props: ProgressiveMessageListProps<T>) {
       if (index >= 0) indexes.add(index)
     }
     if (range.count) indexes.add(range.count - 1)
-    // Older pages join the first group, so keep it measured or the space above is guessed.
     if (range.count && bridge.current && !viewport.historyComplete) indexes.add(0)
     if (priorityIndex >= 0) indexes.add(priorityIndex)
     if (anchorIndex >= 0 && (!bridge.current || bridge.current.waitingForAnchor)) indexes.add(anchorIndex)

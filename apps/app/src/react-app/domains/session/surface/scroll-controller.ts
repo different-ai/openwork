@@ -5,7 +5,6 @@ import { mobileTurnSpace } from "./mobile-turn-space";
 
 const SCROLL_TOLERANCE_PX = 1;
 const SCROLL_GESTURE_WINDOW_MS = 600;
-// Load this many screens ahead, so a flick does not stop at a page edge in the middle of a reply.
 const HISTORY_SCREENS_AHEAD = 3;
 export const SESSION_SCROLL_NAVIGATION_EVENT = "session-scroll-navigation";
 
@@ -304,7 +303,6 @@ export function useSessionScrollController(options: SessionScrollControllerOptio
       pendingHistoryDemand = null;
       pageAnchor = currentReadingAnchor();
       pagePending = true;
-      // Ask once per loaded state, so a page that never advances cannot start a retry loop.
       viewportFillVersion = { version: pages.version };
       void pages.load(next).catch(() => undefined).finally(() => {
         pagePending = false;

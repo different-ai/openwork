@@ -175,7 +175,7 @@ test("source rejection, media errors, and audio-only files do not produce tiles"
 test("a preview holds its space from the first paint, and a missing file does not hold it twice", async () => {
   const waiting = () => [...host.querySelectorAll("[data-openwork-media-waiting]")].map((element) => element.textContent);
   const cut = clip("held.mp4");
-  const gone = { key: "gone.mp4", memory: "session/gone.mp4", name: "gone.mp4", kind: "video" as const, load: async () => { throw new Error("Missing video"); } };
+  const gone = { key: "gone.mp4", missingFileKey: "session/gone.mp4", name: "gone.mp4", kind: "video" as const, load: async () => { throw new Error("Missing video"); } };
   await render([cut.item, gone]);
   expect(waiting()).toEqual(["held.mp4", "gone.mp4"]);
   await enterViewport();

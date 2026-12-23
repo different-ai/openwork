@@ -22,7 +22,6 @@ export function recordView(trail: Trail, { key, pathname, search }: Visit & { se
   if (action === "POP") {
     const target = visits.findIndex(entry => entry.key === key);
     if (target < 0) return { visits: [visit], index: 0 };
-    // Editing the address directly reuses a key for another page. Record that page, or the trail never settles.
     return { visits: visits[target].pathname === visit.pathname ? visits : visits.map((entry, i) => i === target ? visit : entry), index: target };
   }
   if (action === "REPLACE" && index >= 0) {

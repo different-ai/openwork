@@ -9,8 +9,7 @@ import { MediaViewer } from "@/components/ui/media-viewer";
 
 import type { LoadedMedia } from "./media-source";
 
-/** `memory` names the file across mounts, so a missing one does not hold space again. */
-export type MediaTile = { key: string; memory?: string; name: string; kind: "image" | "video"; load: (signal: AbortSignal) => Promise<LoadedMedia> };
+export type MediaTile = { key: string; missingFileKey?: string; name: string; kind: "image" | "video"; load: (signal: AbortSignal) => Promise<LoadedMedia> };
 
 type MediaTilesProps = { items: MediaTile[]; onOpen?: () => void };
 type MediaPreview =
@@ -24,11 +23,12 @@ const MAX_DOWNLOADS = 3;
 const MAX_REMEMBERED = 500;
 const missing = new Set<string>();
 
-function rememberMissing(memory: string | undefined, failed: boolean) {
-  if (!memory) return;
-  missing.delete(memory);
-  if (failed) missing.add(memory);
-  if (missing.size > MAX_REMEMBERED) missing.delete(missing.values().next().value!);
+function rememberMissing(key: string | undefined, failed: boolean) {
+  if (!key) return;
+  missing.delete(key);
+  if (failed) missing.add(key);
+  const [oldest] = missing;
+  if (oldest !== undefined && missing.size > MAX_REMEMBERED) missing.delete(oldest);
 }
 
 function formatDuration(value: number) {
@@ -97,7 +97,7 @@ function createMediaQueue() {
           publish();
         }, () => {
           if (signal.aborted) return;
-          rememberMissing(item.memory, true);
+          rememberMissing(item.missingFileKey, true);
           request.preview = { status: "failed" };
           publish();
         })
@@ -112,7 +112,7 @@ function createMediaQueue() {
     const request = requests.get(key);
     if (!request?.preview || request.preview.status === "failed" || request.preview.source !== source) return;
     release(request);
-    rememberMissing(eligible.find((item) => item.key === key)?.memory, true);
+    rememberMissing(eligible.find((item) => item.key === key)?.missingFileKey, true);
     request.preview = { status: "failed" };
     publish();
     pump();
@@ -153,7 +153,7 @@ function createMediaQueue() {
         fail(key, source);
         return;
       }
-      rememberMissing(eligible.find((item) => item.key === key)?.memory, false);
+      rememberMissing(eligible.find((item) => item.key === key)?.missingFileKey, false);
       request.preview = { status: "ready", source, duration: formatDuration(duration) };
       publish();
       pump();
@@ -176,10 +176,9 @@ function MediaTileRow({ items, onOpen }: MediaTilesProps) {
     const preview = previews.get(item.key);
     return preview && preview.status !== "failed" ? [{ item, index, preview }] : [];
   });
-  // Hold the space from the first paint, so a preview that finishes loading does not move the conversation.
   const waiting = (item: MediaTile, index: number) => {
     const status = previews.get(item.key)?.status;
-    return (expanded || index < INITIAL_TILES) && status !== "ready" && status !== "failed" && !(item.memory && missing.has(item.memory));
+    return (expanded || index < INITIAL_TILES) && status !== "ready" && status !== "failed" && !(item.missingFileKey && missing.has(item.missingFileKey));
   };
   const viewerItems = tiles.flatMap(({ item, preview }) => preview.status === "ready"
     ? [{ key: item.key, name: item.name, url: preview.source.url, kind: item.kind }]
