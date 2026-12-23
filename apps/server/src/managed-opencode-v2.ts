@@ -65,7 +65,7 @@ export interface ManagedOpencodeV2ServerOptions {
   privateValues?: { url: string; token: string };
   permissions?: () => Promise<EnginePermissionRule[]>;
   skills?: string[];
-  agentPermissions?: () => Promise<{ rules: AgentPermissionRule[]; organizationMcp: OrganizationMcpServers; managedConfig?: { hash: string; config: Record<string, unknown>; locked?: boolean } }>;
+  agentPermissions?: () => Promise<{ rules: AgentPermissionRule[]; organizationMcp: OrganizationMcpServers; autoCompact?: boolean; managedConfig?: { hash: string; config: Record<string, unknown>; locked?: boolean } }>;
   onManagedConfigApplied?: (hash: string | null) => void;
   onManagedConfigRestored?: (hash: string) => void;
   onExit?: (error: Error) => void;
@@ -227,6 +227,7 @@ export function renderOpencodeV2Config(input: {
   privateValues?: { url: string; token: string };
   cloudSkillFoldersDirectory?: string;
   managedConfig?: Record<string, unknown>;
+  autoCompact?: boolean;
 }): Record<string, unknown> {
   const disabled = new Set(input.disabledProviderIds ?? []);
   const enabledProviders = input.providers.filter((provider) => !disabled.has(provider.id)
@@ -344,6 +345,10 @@ export function renderOpencodeV2Config(input: {
   ];
   return {
     ...managedRest,
+    ...(typeof input.autoCompact === "boolean" ? { compaction: {
+      auto: input.autoCompact,
+      ...(isRecord(managed.compaction) ? managed.compaction : {}),
+    } } : {}),
     $schema: "https://opencode.ai/config.json",
     providers: { ...(isRecord(managedProviders) ? managedProviders : {}), ...providerConfig },
     ...(plugins.length || managedPlugins.length ? { plugins: [...plugins, ...managedPlugins] } : {}),
@@ -601,10 +606,10 @@ async function createManagedOpencodeV2ServerInner(
   }
 
   async function agentPermissionsConfig(read: NonNullable<ManagedOpencodeV2ServerOptions["agentPermissions"]>) {
-    const { rules, organizationMcp, managedConfig } = await read();
+    const { rules, organizationMcp, managedConfig, autoCompact } = await read();
     appliedManagedConfig = managedConfig?.hash ?? null;
     managedConfigLocked = managedConfig?.locked === true;
-    const managed = managedConfig ? { managedConfig: managedConfig.config } : {};
+    const managed = { autoCompact, ...(managedConfig ? { managedConfig: managedConfig.config } : {}) };
     if (rules.length === 0) return managed;
     if (!agentPermissionsPluginWritten) {
       await mkdir(agentPermissionsPluginDirectory, { recursive: true, mode: 0o700 });

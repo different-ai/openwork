@@ -2158,7 +2158,7 @@ export default {
   "settings.follow_up.steer": "Right away",
   "settings.keep_awake": "Keep awake",
   "settings.keep_awake_desc": "Stop your computer from going to sleep while an agent is working, so long tasks finish. Your screen can still turn off.",
-  "settings.auto_compact_desc": "Controls OpenCode compaction.auto for this workspace. Reload the engine after changing it.",
+  "settings.auto_compact_desc": "Automatically summarize older messages as context fills up. This default applies across workspaces unless overridden. Reload the engine after changing it.",
   "settings.auto_compact_unavailable": "Auto context compaction is not yet available.",
   "settings.auto_update_desc": "Download new versions in the background and install when you quit. You can also restart when you’re ready.",
   "settings.auto_update_title": "Download automatically",

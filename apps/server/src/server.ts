@@ -298,6 +298,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function runtimeConfigKeys(config: RuntimeOpencodeConfig): string[] {
   const keys: string[] = [];
   if (config.default_agent) keys.push("default_agent");
+  if (config.compaction) keys.push("compaction");
   if (Array.isArray(config.plugin) && config.plugin.length) keys.push("plugin");
   if (Array.isArray(config.disabled_providers) && config.disabled_providers.length) keys.push("disabled_providers");
   if (isRecord(config.mcp) && Object.keys(config.mcp).length) keys.push("mcp");
@@ -3096,12 +3097,16 @@ function createRoutes(
   addRoute(routes, "GET", "/workspace/:id/config", "client", async (ctx) => {
     const workspace = await resolveWorkspace(config, ctx.params.id);
     const openwork = await readOpenworkConfigForWorkspace(config, workspace);
-    const opencode = mergeOpencodeConfigs(
-      await readOpencodeConfig(workspace.path),
-      await readEffectiveRuntimeOpencodeConfig(config, workspace.id),
-    );
+    const runtime = await readEffectiveRuntimeOpencodeConfig(config, workspace.id);
+    const opencode = mergeOpencodeConfigs(await readOpencodeConfig(workspace.path), runtime);
     const lastAudit = await readLastAudit(workspace.path, workspace.id);
-    return jsonResponse({ opencode, openwork, updatedAt: lastAudit?.timestamp ?? null });
+    const managed = runtime.managedPolicy?.managedOpencodeConfig?.config.compaction;
+    const managedAuto = isRecord(managed) && typeof managed.auto === "boolean" ? managed.auto : undefined;
+    return jsonResponse({
+      opencode, openwork, updatedAt: lastAudit?.timestamp ?? null,
+      autoCompactDefault: managedAuto ?? runtime.compaction?.auto ?? true,
+      autoCompactManaged: managedAuto !== undefined,
+    });
   });
 
   addRoute(routes, "GET", "/workspace/:id/desktop-cloud-sync", "client", async (ctx) => {
@@ -3992,7 +3997,11 @@ function createRoutes(
     if (opencode) {
       const configPath = openworkConfigPath(workspace.path);
       const nextOpencode = ensurePlainObject(opencode);
-      const { permission, provider, ...topLevelUpdates } = nextOpencode;
+      const { permission, provider, compaction, ...topLevelUpdates } = nextOpencode;
+      const auto = isRecord(compaction) ? compaction.auto : undefined;
+      if (compaction !== undefined && typeof auto !== "boolean") {
+        throw new ApiError(400, "invalid_payload", "compaction.auto must be a boolean");
+      }
       const logicalUpdates: Record<string, unknown> = { ...topLevelUpdates };
 
       const providerUpdate = isRecord(provider) ? provider : {};
@@ -4009,6 +4018,13 @@ function createRoutes(
           provider: mergeRuntimeProviderUpdate(current.provider, providerUpdate, mergeProviderModels),
         }));
         runtimeChanged = providerResult.changed || runtimeChanged;
+      }
+
+      if (typeof auto === "boolean") {
+        const result = await writeGlobalRuntimeOpencodeConfig(config, current => ({
+          ...current, compaction: { auto },
+        }));
+        runtimeChanged = result.changed || runtimeChanged;
       }
 
       const permissionUpdate = ensurePlainObject(permission);

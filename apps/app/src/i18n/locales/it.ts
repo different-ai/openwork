@@ -1860,7 +1860,7 @@ export default {
   "settings.follow_up.steer": "Subito",
   "settings.keep_awake": "Mantieni attivo",
   "settings.keep_awake_desc": "Impedisce al computer di andare in stop mentre un agente lavora, così le attività lunghe arrivano alla fine. Lo schermo può comunque spegnersi.",
-  "settings.auto_compact_desc": "Controlla compaction.auto di OpenCode per questo workspace. Ricarica il motore dopo averlo modificato.",
+  "settings.auto_compact_desc": "Riassume i messaggi meno recenti quando il contesto si riempie. È il valore predefinito per tutte le aree di lavoro. Ricarica il motore dopo la modifica.",
   "settings.auto_compact_unavailable": "La compattazione automatica del contesto non è ancora disponibile.",
   "settings.auto_update_desc": "Scarica le nuove versioni in background e installale all'uscita. Puoi anche riavviare quando vuoi.",
   "settings.auto_update_title": "Scarica automaticamente",
