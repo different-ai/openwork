@@ -77,7 +77,7 @@ function MemberApiKeyForm({ target, onClose, onSaved }: {
   return (
     <>
       <Dialog.Title className="text-[16px] font-semibold leading-6 text-gray-900">
-        {saved ? `${target.name}: key saved` : `${target.replacing ? "Replace" : "Add"} key for ${target.name}`}
+        {saved ? `Key verified for ${target.name}` : `${target.replacing ? "Replace" : "Add"} key for ${target.name}`}
       </Dialog.Title>
       {saved ? (
         <div className="mt-5 flex justify-end">
@@ -95,7 +95,7 @@ function MemberApiKeyForm({ target, onClose, onSaved }: {
               data-ph-no-capture
               maxLength={MEMBER_API_KEY_MAX_LENGTH}
               value={apiKey}
-              onChange={setApiKey}
+              onChange={(value) => { setApiKey(value); setError(null); }}
               disabled={save.isPending}
               autoFocus
             />
@@ -103,7 +103,7 @@ function MemberApiKeyForm({ target, onClose, onSaved }: {
           {error ? <p className="text-[12px] text-red-600" role="alert">{error}</p> : null}
           <div className="flex justify-end gap-2">
             <Dialog.Close disabled={save.isPending} className={buttonVariants({ variant: "secondary", size: "sm" })}>Cancel</Dialog.Close>
-            <DenButton type="submit" size="sm" loading={save.isPending} disabled={!apiKey}>Save key</DenButton>
+            <DenButton type="submit" size="sm" loading={save.isPending} disabled={!apiKey}>{save.isPending ? "Verifying…" : "Verify and save"}</DenButton>
           </div>
         </form>
       )}
