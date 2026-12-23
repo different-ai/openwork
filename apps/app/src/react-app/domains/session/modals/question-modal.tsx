@@ -316,7 +316,7 @@ export function QuestionPanel(props: QuestionPanelProps) {
     const described = options.some(({ description, label }) => description && description !== label);
     const controlClass = "inline-flex min-h-8 max-w-full cursor-pointer gap-2.5 text-start text-sm text-foreground transition-colors duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 motion-reduce:transition-none disabled:cursor-not-allowed disabled:opacity-60";
     const choiceClass = described
-      ? `${controlClass} w-full items-start rounded-lg px-2 py-1 hover:bg-muted/70 aria-checked:bg-muted`
+      ? `${controlClass} w-full items-start rounded-lg px-2 py-0.5 hover:bg-muted/70 aria-checked:bg-muted`
       : `${controlClass} items-center rounded-full border border-foreground/15 px-3 py-1 hover:bg-muted aria-checked:border-foreground aria-checked:bg-muted`;
     const optionRole = currentQuestion.multiple ? "checkbox" : "radio";
     const selection = state.currentSelection.filter(Boolean);
