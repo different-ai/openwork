@@ -1,4 +1,5 @@
 /** @jsxImportSource react */
+import { useQuery } from "@tanstack/react-query";
 import { useEffect, type ReactNode } from "react";
 
 import { Toaster } from "@/components/ui/sonner";
@@ -95,6 +96,15 @@ function MemberAppProviders({ children }: AppProvidersProps) {
 }
 
 function WorkspaceBridges({ children }: AppProvidersProps) {
+  const throttleIdle = useDesktopFeature("idleBrowserThrottling");
+  useQuery({
+    queryKey: ["desktop", "browser", "throttle-idle", throttleIdle],
+    queryFn: () => window.__OPENWORK_ELECTRON__?.browser?.throttleIdle?.(throttleIdle) ?? false,
+    enabled: isDesktopRuntime(),
+    gcTime: 0,
+    refetchOnWindowFocus: false,
+  });
+
   return (
     <>
       <RunnerBridge />

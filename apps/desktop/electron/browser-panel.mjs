@@ -51,6 +51,7 @@ const BROWSER_SECURITY_PREFERENCES = Object.freeze({
 });
 
 export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, readWebsiteRules, websiteRulesWereInForce = false, onWebsiteRulesInForce, showNativeContextMenu, closeNativeContextMenu,
+  idleDelayMs = 15_000,
   approveFiles = async () => false, approveCredential = undefined,
   // Secret handles: the app's one store, whether the feature is on (read at each use), and the
   // in-chat question asked before a secret is entered. Without a store nothing here changes.
@@ -297,7 +298,11 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
       const tab = [...browserTabs.values()].find((candidate) => candidate.view.webContents === contents);
       if (!tab) return;
       tab.downloads.add(item);
-      item.once("done", () => tab.downloads.delete(item));
+      updateTabActivity(tab);
+      item.once("done", () => {
+        tab.downloads.delete(item);
+        updateTabActivity(tab);
+      });
     });
     browserSessionHooksInstalled = true;
     // The session request boundary covers normal navigation, redirects, frames,
@@ -405,6 +410,7 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
   // Active proxy for the built-in browser session: { rules, username, password }.
   let browserProxy = null;
   let browserControlEnabled = true;
+  let throttleIdle = false;
   let menuRequest = null;
   let menuShowSerial = 0;
   let linkChoiceRequest = null;
@@ -490,13 +496,16 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
     const result = await taskHost.request({ sessionId: ownerSessionId, operation: "open", args: { url, provider: requestedProvider, disposition: "keep" } });
     if (!result.ok) throw new BrowserTaskError(result.code, result.error);
     // Electron supplies the exact target without a marker navigation or focus.
-    const targetId = getBrowserTab(result.tabId).view.webContents.getOrCreateDevToolsTargetId();
+    const tab = getBrowserTab(result.tabId);
+    const targetId = tab.view.webContents.getOrCreateDevToolsTargetId();
+    tab.externalCdpControl = true;
+    wakeTab(tab);
     return {
       provider: "builtin",
       browser_url: cdpBrowserUrl(),
       target_id: targetId,
       tab_id: result.tabId,
-      url: pageText(getBrowserTab(result.tabId).view.webContents.getURL()),
+      url: pageText(tab.view.webContents.getURL()),
       owner_session_id: registry.ownerOf(result.tabId),
       visible: registry.surfacingFor(result.tabId) === "foreground",
     };
@@ -1027,6 +1036,7 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
       const tab = getBrowserTab(tabId);
       if (!tab) return;
       tab.browserTask = activity;
+      if (activity.status === "running") wakeTab(tab);
       // A takeover hands the page back at the panel's own width.
       if (activity.status === "paused") {
         tab.agentTab = null;
@@ -1042,9 +1052,12 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
       return lockAgentViewport(tab);
     },
     onTaskEnd: (tab) => {
-      if (!tab.releaseViewportWhenIdle || getBrowserTab(tab.tabId) !== tab) return;
-      tab.releaseViewportWhenIdle = false;
-      finishBrowserTurn(tab);
+      if (getBrowserTab(tab.tabId) !== tab) return;
+      if (tab.releaseViewportWhenIdle) {
+        tab.releaseViewportWhenIdle = false;
+        finishBrowserTurn(tab);
+      }
+      updateTabActivity(tab);
     },
     inputScale: (tab) => tab.agentViewport && !tab.background ? tab.viewportScale : 1,
     capture: (tab, viewport) => captureAgentViewport(tab, viewport),
@@ -1116,6 +1129,9 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
       rendererGone: false,
       // A person can keep a fixed page size even when no task needs the page to paint.
       agentTurn: false,
+      externalCdpControl: false,
+      throttled: false,
+      idleTimer: null,
       agentTab: null,
       releaseViewportWhenIdle: false,
       // AGENT_VIEWPORTS key while the agent controls the tab, the size it was
@@ -1174,12 +1190,14 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
     // brings a new document, then emulate it as on first load.
     view.webContents.on("render-process-gone", () => {
       tab.rendererGone = true;
+      clearIdleTimer(tab);
       if (!tab.domReady) return;
       tab.domReady = false;
       view.webContents.once("dom-ready", onDomReady);
     });
-    view.webContents.on("media-started-playing", () => { tab.mediaPlaying = true; });
-    view.webContents.on("media-paused", () => { tab.mediaPlaying = false; });
+    view.webContents.on("media-started-playing", () => { tab.mediaPlaying = true; updateTabActivity(tab); });
+    view.webContents.on("media-paused", () => { tab.mediaPlaying = false; updateTabActivity(tab); });
+    view.webContents.on("audio-state-changed", () => updateTabActivity(tab));
     view.webContents.on("will-prevent-unload", (event) => {
       // A page new agent permissions restrict cannot keep itself open.
       if (tab.websiteRecheck || tab.closingRestrictedPage) {
@@ -1328,8 +1346,12 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
       tab.favicon = Array.isArray(favicons) ? favicons[0] ?? null : null;
       sendBrowserState();
     });
-    view.webContents.on("did-start-loading", () => sendBrowserState());
+    view.webContents.on("did-start-loading", () => {
+      wakeTab(tab);
+      sendBrowserState();
+    });
     view.webContents.on("did-stop-loading", () => {
+      updateTabActivity(tab);
       sendBrowserState();
       scheduleWebMcpToolCountRefresh(tabId);
     });
@@ -1416,6 +1438,44 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
     }
   }
 
+  function clearIdleTimer(tab) {
+    if (!tab.idleTimer) return;
+    clearTimeout(tab.idleTimer);
+    tab.idleTimer = null;
+  }
+
+  function wakeTab(tab, showing = false) {
+    clearIdleTimer(tab);
+    if (!tab.throttled || tab.view.webContents.isDestroyed()) return;
+    tab.throttled = false;
+    tab.view.webContents.setBackgroundThrottling(false);
+    if (!showing && !browserTabVisible(tab.tabId) && (tab.agentTurn || registry.surfacingFor(tab.tabId) === "background")) {
+      enterBackgroundMode(tab);
+    }
+  }
+
+  function mayThrottle(tab) {
+    const contents = tab.view.webContents;
+    return throttleIdle && !tab.externalCdpControl && !tab.operation && !tab.suspending
+      && !browserTabVisible(tab.tabId) && !taskHost.stateFor(tab.tabId).controller
+      && !contents.isLoading() && !tab.downloads.size && !tab.mediaPlaying && !contents.isCurrentlyAudible();
+  }
+
+  function updateTabActivity(tab) {
+    const contents = tab.view.webContents;
+    if (getBrowserTab(tab.tabId) !== tab || contents.isDestroyed() || tab.rendererGone) return;
+    if (!mayThrottle(tab)) return wakeTab(tab);
+    if (tab.throttled || tab.idleTimer) return;
+    tab.idleTimer = setTimeout(() => {
+      tab.idleTimer = null;
+      if (getBrowserTab(tab.tabId) !== tab || contents.isDestroyed() || tab.rendererGone || !mayThrottle(tab)) return;
+      tab.throttled = true;
+      contents.setBackgroundThrottling(true);
+      exitBackgroundMode(tab);
+      releaseEmptyBackgroundWindow();
+    }, idleDelayMs);
+  }
+
   function backgroundBrowserWindow() {
     if (!backgroundWindow || backgroundWindow.isDestroyed()) {
       backgroundWindow = new BrowserWindow({
@@ -1447,7 +1507,7 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
     // A task's blank consent tab has no document to paint or observe. Attaching
     // its uninitialized widget to a hidden host can crash Electron on Linux.
     // Keep it detached until its approved first navigation has completed.
-    if (!tab || tab.background || tab.view.webContents.isDestroyed()) return;
+    if (!tab || tab.background || tab.throttled || tab.view.webContents.isDestroyed()) return;
     detachBrowserView(tab.view);
     if (tab.deferBackground) return;
     tab.background = true;
@@ -1542,7 +1602,10 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
    * the panel's size rather than failing the agent's operation.
    */
   function lockAgentViewport(tab, { forAgent = true } = {}) {
-    if (forAgent) tab.agentTurn = true;
+    if (forAgent) {
+      tab.agentTurn = true;
+      wakeTab(tab);
+    }
     const key = tab.pageSize?.key ?? DEFAULT_PAGE_SIZE;
     const resized = tab.agentViewport !== key;
     const bounds = browserTabVisible(tab.tabId) ? lastBrowserBounds : null;
@@ -1586,6 +1649,7 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
    */
   function releaseAgentViewport(tab, { keepPersonSize = true } = {}) {
     tab.agentTurn = false;
+    updateTabActivity(tab);
     if (tab.background && registry.surfacingFor(tab.tabId) === "foreground") {
       exitBackgroundMode(tab);
       releaseEmptyBackgroundWindow();
@@ -1818,6 +1882,7 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
       if (tab.agentTurn || registry.surfacingFor(tab.tabId) === "background") enterBackgroundMode(tab);
       else if (tab.background) exitBackgroundMode(tab);
       else detachBrowserView(tab.view);
+      updateTabActivity(tab);
     }
     releaseEmptyBackgroundWindow();
   }
@@ -1844,6 +1909,7 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
     }
     const tab = getBrowserTab();
     if (!tab) { placeOffscreenBrowserViews(); return; }
+    wakeTab(tab, true);
     exitBackgroundMode(tab);
     tab.view.setVisible(!showsErrorPage(tab));
     placeOffscreenBrowserViews(tab.view);
@@ -1879,6 +1945,7 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
     const tab = getBrowserTab(tabId);
     if (!registry.has(tabId)) return null;
     taskHost.invalidate(tabId, { closed: true, reason });
+    if (tab) clearIdleTimer(tab);
     // A closed, destroyed or suspended tab sends nothing more for a secret.
     secrets?.tabClosed(tabId);
     if (tab && secretInterception) runDetachedTask("end secret interception for a closed tab", () => secretInterception.release(tab));
@@ -2093,6 +2160,7 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
     });
     const wasProtected = tab.automationProtected;
     tab.operation = true;
+    wakeTab(tab);
     if (protect) tab.automationProtected = true;
     sendBrowserState();
     try {
@@ -2130,6 +2198,7 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
         }
       }
       if (browserTabs.get(tabId) !== tab) throw new Error("Browser tab was closed.");
+      if (protect) tab.externalCdpControl = true;
       suspendedTabs.delete(tabId);
       return { tab, handle };
     } catch (error) {
@@ -2140,6 +2209,7 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
       throw error;
     } finally {
       tab.operation = false;
+      updateTabActivity(tab);
       sendBrowserState();
     }
   }
@@ -2380,7 +2450,11 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
       requireTabOwner(tabId, sessionId);
       const tab = browserTabs.get(tabId);
       if (tab?.operation || tab?.suspending) throw new Error("Browser tab is busy.");
-      if (tab) tab.automationProtected = false;
+      if (tab) {
+        tab.automationProtected = false;
+        tab.externalCdpControl = false;
+        updateTabActivity(tab);
+      }
       sendBrowserState();
       return { tabId, released: true };
     });
@@ -2425,6 +2499,12 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
         }
       }
       return false;
+    });
+    ipcMain.handle("openwork:browser:throttleIdle", (event, enabled) => {
+      if (!isMainRenderer(event)) return false;
+      throttleIdle = enabled === true;
+      for (const tab of browserTabs.values()) updateTabActivity(tab);
+      return throttleIdle;
     });
     ipcMain.handle("openwork:browser:setControlEnabled", (event, enabled) => {
       if (event.sender !== window()?.webContents || event.senderFrame !== window()?.webContents.mainFrame) return false;

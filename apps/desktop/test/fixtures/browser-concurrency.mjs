@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { setTimeout as delay } from "node:timers/promises";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import path from "node:path";
@@ -25,7 +26,7 @@ async function run() {
   const url = `http://127.0.0.1:${server.address().port}/`;
   const host = new BrowserWindow({ show: false, webPreferences: { preload: path.join(import.meta.dirname, "browser-concurrency-host.cjs") } });
   let websiteRules = [{ action: "webfetch", resource: "*", effect: "deny", source: "Everyone" }];
-  const panel = createBrowserPanel({ getWindow: () => host, readWebsiteRules: async () => websiteRules });
+  const panel = createBrowserPanel({ getWindow: () => host, idleDelayMs: 150, readWebsiteRules: async () => websiteRules });
   panel.registerIpc(ipcMain);
   await host.loadURL("about:blank");
   const ui = (expression) => host.webContents.executeJavaScript(`window.browser.${expression}`);
@@ -69,12 +70,14 @@ async function run() {
   websiteRules = [];
   assert.equal(await ui("refreshWebsiteRules()"), true);
   const a = await task("alpha", "open", { url });
+  const firstPage = host.contentView.children[0].webContents;
   const first = await capture("alpha", a.tabId, "first conversation");
   await ui("hide()");
   await ui('selectSession("beta")');
   await ui('show("beta")');
   const b = await task("beta", "open", { url });
   assert.notEqual(a.tabId, b.tabId);
+  const secondPage = host.contentView.children[0].webContents;
   const second = await capture("beta", b.tabId, "second conversation");
   await Promise.all([submit("alpha", first), submit("beta", second)]);
   const forbidden = await panel.browserTask({ sessionId: "beta", operation: "observe", args: { tabId: a.tabId } });
@@ -95,6 +98,39 @@ async function run() {
   assert.ok(hidden.nativeViews.every(view => !view.attached && !view.poppedOut));
 
   await ui('show("alpha")');
+  // Park an idle page while a different conversation has a capture in flight.
+  assert.equal(secondPage.getBackgroundThrottling(), false);
+  await ui("throttleIdle(true)");
+  const read = firstPage.executeJavaScriptInIsolatedWorld;
+  firstPage.executeJavaScriptInIsolatedWorld = async (...args) => {
+    firstPage.executeJavaScriptInIsolatedWorld = read;
+    await ui("hide()");
+    await delay(350);
+    assert.equal(firstPage.getBackgroundThrottling(), false);
+    assert.equal(secondPage.getBackgroundThrottling(), true);
+    assert.equal(await secondPage.executeJavaScript("document.hidden"), true);
+    return read.apply(firstPage, args);
+  };
+  await capture("alpha", a.tabId, "active while another hidden tab idles");
+  assert.equal(firstPage.executeJavaScriptInIsolatedWorld, read);
+  const resumed = await capture("beta", b.tabId, "resumed after idle");
+  assert.equal(secondPage.getBackgroundThrottling(), false);
+  assert.ok(resumed.elements.some(item => item.role === "button" && item.name === "beta"));
+  await delay(350);
+  assert.equal(firstPage.getBackgroundThrottling(), true);
+  await ui('show("alpha")');
+  assert.equal(firstPage.getBackgroundThrottling(), false);
+  assert.equal(secondPage.getBackgroundThrottling(), true);
+  // Direct browser control also needs a painting page between commands.
+  await ui(`restore(${JSON.stringify(b.tabId)}, "beta")`);
+  await delay(350);
+  assert.equal(secondPage.getBackgroundThrottling(), false);
+  await ui(`release(${JSON.stringify(b.tabId)}, "beta")`);
+  await delay(350);
+  assert.equal(secondPage.getBackgroundThrottling(), true);
+  await ui("throttleIdle(false)");
+  assert.equal(secondPage.getBackgroundThrottling(), false);
+
   const extra = await task("alpha", "open", { url: url + "other", disposition: "new" });
   await capture("alpha", a.tabId, "another tab selected");
   const shown = await ui("state()");
