@@ -1,10 +1,49 @@
 import type { WorkspaceWire } from "@openwork/types/workspace";
+import type { WorkspaceSessionGroup } from "@/app/types";
 import type { WorkspaceGroupState } from "./session-management-store";
 import type { ChatGroupControls } from "./chat-groups";
 import { sessionActivityAt } from "./session-activity";
-import { getRootSessions, isSessionArchived, type SessionListItem } from "./utils";
+import { getRootSessions, isSessionArchived, workspaceLabel, type SessionListItem } from "./utils";
 
 export type LayoutChoice = "classic" | "projects" | null;
+export type ProjectListChoice = { separate: boolean; foldersFirst: boolean };
+
+export function projectListChoice(raw: string | null, layout: LayoutChoice): ProjectListChoice {
+  const fallback = { separate: layout === "projects", foldersFirst: layout !== "projects" };
+  if (raw) {
+    try {
+      const { separate, foldersFirst } = JSON.parse(raw);
+      if (typeof separate === "boolean" && typeof foldersFirst === "boolean") return { separate, foldersFirst };
+    } catch {
+      return fallback;
+    }
+  }
+  return fallback;
+}
+
+export const projectKey = (workspaceId: string, groupId?: string) => JSON.stringify([workspaceId, groupId ?? null]);
+
+export function projectForChat(workspace: WorkspaceSessionGroup["workspace"], homeId: string | undefined, groupId?: string) {
+  if (workspace.id === homeId) return groupId ? projectKey(workspace.id, groupId) : undefined;
+  return workspace.chatHome ? undefined : projectKey(workspace.id);
+}
+
+export function projectList(
+  inventory: readonly WorkspaceSessionGroup[],
+  states: Readonly<Record<string, WorkspaceGroupState>>,
+  homeId: string | undefined,
+  choice: ProjectListChoice,
+) {
+  const home = inventory.find(({ workspace }) => workspace.id === homeId)?.workspace;
+  const projects = home ? (states[home.id]?.groups ?? []).map(group => ({
+    key: projectKey(home.id, group.id), workspace: home, group, label: group.label,
+  })) : [];
+  const folders = inventory.filter(({ workspace }) => !workspace.chatHome && workspace.id !== homeId)
+    .map(({ workspace }) => ({ key: projectKey(workspace.id), workspace, group: undefined, label: workspaceLabel(workspace) }));
+  const rows = choice.separate ? projects : choice.foldersFirst ? [...folders, ...projects] : [...projects, ...folders];
+  return { home, folders, rows };
+}
+
 export type RecentChatOptions = {
   scheduled: "shown" | "grouped" | "hidden";
   sortBy: "name" | "created" | "activity";
@@ -21,6 +60,8 @@ export function recentChatOptions(raw: string | null, hideRuns: boolean): Recent
 }
 
 export type ChatProjects = {
+  list: ProjectListChoice;
+  setList: (choice: ProjectListChoice) => void;
   chatGroups?: ChatGroupControls;
   recent?: RecentChatOptions & { update: (patch: Partial<RecentChatOptions>) => void };
   active: boolean;

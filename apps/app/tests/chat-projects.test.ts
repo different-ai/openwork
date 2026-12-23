@@ -1,11 +1,36 @@
 import { expect, test } from "bun:test";
-import { newChatWorkspace, projectGroup, projectHistory, projectLabel, projectLayout, recentChatOptions } from "../src/react-app/domains/session/sidebar/chat-projects";
+import { projectForChat, projectKey, newChatWorkspace, projectGroup, projectHistory, projectLabel, projectLayout, projectListChoice, recentChatOptions } from "../src/react-app/domains/session/sidebar/chat-projects";
 import { mergeRouteWorkspaces } from "../src/react-app/shell/route-workspaces";
 import { draftWorkspaceChangeBlocked, newSessionDraftOwnerKey } from "../src/react-app/domains/session/chat/new-session-destination";
 
 const folder = { id: "folder", name: "OpenWork Chat", path: "/projects/OpenWork Chat", workspaceType: "local" as const, preset: "starter" };
 const home = { ...folder, id: "home", path: "/storage/chat", chatHome: true };
 const fresh = { ...home, firstLaunchChatHome: true };
+
+test("the preview never silently rearranges existing projects or overrides Classic or the rollout switch", () => {
+  const existing = projectListChoice(null, "projects");
+  expect(existing).toEqual({ separate: true, foldersFirst: false });
+  expect(projectListChoice("unknown", "projects")).toEqual(existing);
+  expect(projectListChoice("{}", "projects")).toEqual(existing);
+  const first = projectListChoice(null, "classic");
+  expect(first).toEqual({ separate: false, foldersFirst: true });
+  expect(projectListChoice(null, null)).toEqual(first);
+  for (const original of [first, existing]) {
+    const switched = { ...original, separate: !original.separate };
+    expect(projectListChoice(JSON.stringify(switched), "projects")).toEqual(switched);
+    expect(projectListChoice(JSON.stringify(switched), "classic")).toEqual(switched);
+  }
+  expect(projectLayout(false, "projects", [home, folder]).active).toBe(false);
+  expect(projectLayout(true, "classic", [home, folder]).active).toBe(false);
+});
+
+test("a folder still has its history without a chat home, and a managed home can never masquerade as a folder", () => {
+  expect(projectForChat(folder, undefined)).toBe(projectKey(folder.id));
+  expect(projectForChat(folder, home.id, "sales")).toBe(projectKey(folder.id));
+  expect(projectForChat(home, undefined, "sales")).toBeUndefined();
+  expect(projectForChat(home, home.id)).toBeUndefined();
+  expect(projectForChat(home, home.id, "sales")).toBe(projectKey(home.id, "sales"));
+});
 
 test("Recent chats preserves the previous scheduled visibility until the person picks a preference", () => {
   expect(recentChatOptions(null, false)).toEqual({ scheduled: "shown", sortBy: "activity" });

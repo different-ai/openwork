@@ -14,7 +14,7 @@ import { cn } from "@/lib/utils";
 import { isSameWorkbenchSession } from "../chat/workbench-store";
 import { useSidebarContext } from "./app-sidebar-provider";
 import {
-  chatGroupIndex, groupMembers, readChatGroups, saveGroup,
+  chatGroupIndex, groupMembers, projectSections, readChatGroups, saveGroup,
   type ChatGroup, type ChatGroupControls, type GroupChat, type GroupEntry,
 } from "./chat-groups";
 import { useSessionManagementStore, type WorkspaceGroupState } from "./session-management-store";
@@ -55,22 +55,31 @@ export function newChatGroup(links: string[] = []): GroupEntry {
   return { id: crypto.randomUUID(), label: "", links, assigned: new Set() };
 }
 
-export function ChatGroupsSection({ controls, inventory, states, sideChats, editor, setEditor }: {
+export function useChatSections(
+  scope: string | undefined,
+  inventory: readonly WorkspaceSessionGroup[],
+  states: Record<string, WorkspaceGroupState>,
+  homeId?: string,
+  sideChats?: ParentSideChatIndex,
+) {
+  const key = `openwork.chat-groups.v1:${scope}`;
+  const raw = useSyncExternalStore(subscribe, () => scope ? snapshot(key) : null, () => null);
+  return useMemo(() => {
+    const saved = raw === undefined ? null : readChatGroups(raw);
+    const index = chatGroupIndex(inventory, states, homeId, saved ?? [], sideChats);
+    return { ...index, key, readable: !!saved, byProject: projectSections(index) };
+  }, [inventory, states, homeId, key, raw, sideChats]);
+}
+
+export function ChatGroupsSection({ controls, index, editor, setEditor }: {
   controls: ChatGroupControls;
-  inventory: readonly WorkspaceSessionGroup[];
-  states: Record<string, WorkspaceGroupState>;
-  sideChats?: ParentSideChatIndex;
+  index: ReturnType<typeof useChatSections>;
   editor: GroupEntry | null;
   setEditor: (group: GroupEntry | null) => void;
 }) {
-  const ctx = useSidebarContext();
-  const key = `openwork.chat-groups.v1:${controls.scope}`;
-  const raw = useSyncExternalStore(subscribe, () => snapshot(key), () => null);
-  const saved = useMemo(() => raw === undefined ? null : readChatGroups(raw), [raw]);
+  const { groups, chats, key, readable } = index;
   const [collapsed, setCollapsed] = useState(false);
   const [expanded, setExpanded] = useState<string[]>([]);
-  const { groups, chats } = useMemo(() => chatGroupIndex(inventory, states, controls.homeId, saved ?? [], sideChats),
-    [inventory, states, controls.homeId, saved, sideChats]);
   const targets = controls.targets?.map(sessionSelectionKey) ?? [];
   const close = () => {
     setEditor(null);
@@ -103,18 +112,18 @@ export function ChatGroupsSection({ controls, inventory, states, sideChats, edit
     </div> : <SidebarMenuButton onClick={create} className="ps-3 text-sm text-muted-foreground">
       <Plus />{t("chat_groups.new")}
     </SidebarMenuButton>}
-    {!saved && <p role="alert" className="px-3 text-xs text-destructive">{t("chat_groups.storage_error")}</p>}
+    {!readable && <p role="alert" className="px-3 text-xs text-destructive">{t("chat_groups.storage_error")}</p>}
     {!collapsed && groups.length > 0 && <SidebarMenu>
       {groups.map(group => {
-        const members = groupMembers(group, chats);
         const open = expanded.includes(group.id);
-        const focused = members.find(chat => isSameWorkbenchSession(ctx.sideChatDisclosure?.focusedPane, chat));
+        const members = open ? groupMembers(group, chats) : [];
         return <SidebarMenuItem key={group.id}>
           <Collapsible open={open} onOpenChange={next => setExpanded(ids => next ? [...ids, group.id] : ids.filter(id => id !== group.id))}>
             <div className="group/collection flex items-center rounded-md pe-3 hover:bg-sidebar-accent focus-within:bg-sidebar-accent">
               <CollapsibleTrigger render={<SidebarMenuButton className="min-w-0 flex-1 gap-1.5 bg-transparent! ps-3 text-[13px]" />}>
                 <span className="min-w-0 truncate" title={[group.label, group.folder].filter(Boolean).join(" · ")}>{group.label}</span>
                 <SidebarDisclosureChevron expanded={open} />
+                {group.folder && <span className="ms-auto max-w-[45%] truncate text-xs text-muted-foreground">{group.folder}</span>}
               </CollapsibleTrigger>
               <button type="button" className={cn(SIDEBAR_HEADER_ICON_BUTTON, "shrink-0 text-muted-foreground opacity-0 group-hover/collection:opacity-100 group-focus-within/collection:opacity-100 pointer-coarse:opacity-100")} onClick={() => setEditor(group)}
                 aria-label={`${t("chat_groups.edit")}: ${group.label}`} title={t("chat_groups.edit")}>
@@ -122,17 +131,7 @@ export function ChatGroupsSection({ controls, inventory, states, sideChats, edit
               </button>
             </div>
             <CollapsibleContent>
-              {members.map(chat => <SidebarMenuButton key={chat.key} className="ps-3 text-[13px]" title={[chat.title, chat.location].filter(Boolean).join(" · ")}
-                isActive={focused ? chat === focused : ctx.selectedWorkspaceId === chat.workspaceId && ctx.selectedSessionId === chat.sessionId}
-                onClick={() => {
-                  useSessionSelectionStore.getState().clear();
-                  useSessionManagementStore.getState().clearUnread(chat.sessionId);
-                  if (chat.parentId && ctx.sideChatDisclosure) {
-                    ctx.sideChatDisclosure.onOpen(chat.workspaceId, chat.parentId, { id: chat.sessionId, title: chat.title });
-                  } else ctx.onOpenSession(chat.workspaceId, chat.sessionId);
-                }}>
-                <span className={cn("truncate", chat.parentId && "ps-5")}>{chat.title}</span>
-              </SidebarMenuButton>)}
+              {open && <SectionChats members={members} showLocation />}
               {!members.length && <SidebarMenuButton className="h-7 text-xs text-muted-foreground" onClick={() => setEditor(group)}>
                 <Plus />{t("chat_groups.add_chats")}
               </SidebarMenuButton>}
@@ -163,6 +162,23 @@ export function ChatGroupsSection({ controls, inventory, states, sideChats, edit
   </div>;
 }
 
+export function SectionChats({ members, showLocation }: { members: GroupChat[]; showLocation?: boolean }) {
+  const ctx = useSidebarContext();
+  const focused = members.find(chat => isSameWorkbenchSession(ctx.sideChatDisclosure?.focusedPane, chat));
+  return members.map(chat => <SidebarMenuButton key={chat.key} className="ps-3 text-[13px]" title={[chat.title, chat.location].filter(Boolean).join(" · ")}
+    isActive={focused ? chat === focused : ctx.selectedWorkspaceId === chat.workspaceId && ctx.selectedSessionId === chat.sessionId}
+    onClick={() => {
+      useSessionSelectionStore.getState().clear();
+      useSessionManagementStore.getState().clearUnread(chat.sessionId);
+      if (chat.parentId && ctx.sideChatDisclosure) {
+        ctx.sideChatDisclosure.onOpen(chat.workspaceId, chat.parentId, { id: chat.sessionId, title: chat.title });
+      } else ctx.onOpenSession(chat.workspaceId, chat.sessionId);
+    }}>
+    <span className={cn("min-w-0 truncate", chat.parentId && "ps-5")}>{chat.title}</span>
+    {showLocation && chat.location && <span className="ms-auto max-w-[42%] truncate text-xs text-muted-foreground">{chat.location}</span>}
+  </SidebarMenuButton>);
+}
+
 function GroupEditor({ group, existing, chats, close, save, remove }: {
   group: GroupEntry;
   existing: boolean;
@@ -190,7 +206,7 @@ function GroupEditor({ group, existing, chats, close, save, remove }: {
       }}>
         {group.folder ? <p className="text-sm">{t("chat_groups.linked", { name: group.label, folder: group.folder })}</p>
           : <Input autoFocus required maxLength={120} value={label} onChange={event => setLabel(event.target.value)}
-            placeholder={t("session_management.group_name")} aria-label={t("session_management.group_name")} />}
+            placeholder={t("chat_groups.name")} aria-label={t("chat_groups.name")} />}
         {chats.size > 0 && <div className="grid min-w-0 gap-2">
           <Input type="search" placeholder={t("chat_groups.find")} aria-label={t("chat_groups.find")}
             value={query} onChange={event => { setQuery(event.target.value); setLimit(100); }} />
@@ -213,7 +229,7 @@ function GroupEditor({ group, existing, chats, close, save, remove }: {
         </div>}
         <DialogFooter>
           {existing && !group.folder && <Button type="button" variant="ghost" className="me-auto text-destructive" onClick={remove}>
-            <Trash2 />{t("session_management.remove_group")}
+            <Trash2 />{t("chat_groups.remove")}
           </Button>}
           <DialogClose render={<Button type="button" variant="ghost" />}>{t("common.cancel")}</DialogClose>
           <Button type="submit" disabled={!label.trim()}>{existing ? t("common.save") : t("chat_groups.create")}</Button>

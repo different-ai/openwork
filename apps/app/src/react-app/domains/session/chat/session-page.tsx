@@ -65,7 +65,7 @@ import { WorkbenchPanelGroup, PRIMARY_PANEL_ID, sideChatPanelId } from "./workbe
 import ProviderAuthModal, { type ProviderAuthModalProps } from "../../connections/provider-auth/provider-auth-modal";
 import { RenameSessionModal } from "../modals/rename-session-modal";
 import { AppSidebar } from "../sidebar/app-sidebar";
-import { projectGroup, projectHistory, projectLabel, type ChatProjects } from "../sidebar/chat-projects";
+import { projectForChat, projectGroup, projectHistory, projectLabel, type ChatProjects } from "../sidebar/chat-projects";
 import { WorkbenchPaneHeader } from "./workbench-pane-header";
 import { SessionHeaderOrigin } from "./session-header-origin";
 import { ComputerHeaderProvider, SessionHeaderComputerSlot } from "../surface/composer/session-computer-header";
@@ -477,21 +477,20 @@ export function SessionPage(props: SessionPageProps) {
     t("session.workspace_fallback");
   const workspaceName = projects?.active ? projectLabel(props.selectedWorkspaceId, projects.homeId, folderName, projectState, groupId)
     || t(groupId ? "projects.unavailable" : "projects.none") : folderName;
-  const inProject = projects?.active && !!projects.homeId && (!isChatHome || !!groupId);
+  const projectWorkspace = projects?.active ? sidebarSessionGroups.find(item => item.workspace.id === props.selectedWorkspaceId) : undefined;
+  const inProject = projectWorkspace && projectForChat(projectWorkspace.workspace, projects?.homeId, groupId);
   const projectCrumb = inProject && props.selectedSessionId
     ? <button type="button" className="max-w-full truncate hover:text-foreground hover:underline" onClick={() => props.sidebar.onCreateTaskInWorkspace(props.selectedWorkspaceId, groupId)}>{workspaceName}</button>
     : workspaceName;
   const projectPage = useMemo(() => {
-    if (!inProject || props.selectedSessionId) return;
-    const group = sidebarSessionGroups.find(item => item.workspace.id === props.selectedWorkspaceId);
-    if (!group) return;
+    if (!inProject || !projectWorkspace || props.selectedSessionId) return;
     return {
       name: workspaceName,
-      folder: isChatHome ? undefined : group.workspace.path,
-      chats: projectHistory(group.sessions, parents, projectState, groupId),
+      folder: isChatHome ? undefined : projectWorkspace.workspace.path,
+      chats: projectHistory(projectWorkspace.sessions, parents, projectState, groupId),
       open: (id: string) => props.sidebar.onOpenSession(props.selectedWorkspaceId, id),
     };
-  }, [inProject, props.selectedSessionId, props.selectedWorkspaceId, props.sidebar.onOpenSession, sidebarSessionGroups, isChatHome, groupId, projectState, parents, workspaceName]);
+  }, [inProject, props.selectedSessionId, props.selectedWorkspaceId, props.sidebar.onOpenSession, projectWorkspace, isChatHome, groupId, projectState, parents, workspaceName]);
   const workbenchInput = useMemo(() => {
     const workspaceGroup = props.sidebar.workspaceSessionGroups.find(
       (group) => group.workspace.id === props.selectedWorkspaceId,
@@ -2448,7 +2447,7 @@ export function SessionPage(props: SessionPageProps) {
                 setCreateGroupOpen(false);
               }
             }}
-            placeholder={projects?.active ? createGroupWorkspaceId === projects.homeId ? t("projects.name") : t("session_management.group_name") : t("session_management.new_group_prompt")}
+            placeholder={projects?.active ? createGroupWorkspaceId === projects.homeId ? t("projects.name") : t("chat_groups.name") : t("session_management.new_group_prompt")}
           />
           <DialogFooter>
             <DialogClose render={<Button variant="outline" type="button" />}>{t("common.cancel")}</DialogClose>
