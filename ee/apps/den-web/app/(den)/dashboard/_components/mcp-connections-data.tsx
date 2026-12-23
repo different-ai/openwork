@@ -729,6 +729,7 @@ export type CreateMcpConnectionInput = {
   manualOAuthEndpoints?: { authorizationEndpoint: string; tokenEndpoint: string } | null;
   authorizationServerIssuer?: string | null;
   requestedScopes?: string[];
+  requestSelectedScopesOnly?: boolean;
   access: McpConnectionAccessInput;
 };
 

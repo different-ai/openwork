@@ -22,6 +22,10 @@ function unique(scopes: readonly string[]): string[] {
   return [...new Set(scopes)];
 }
 
+export function parseRequestedScopes(value: string): string[] {
+  return unique(value.split(/[\s,]+/).filter(Boolean));
+}
+
 export function connectorOAuthAccess(discovery: ScopeDiscovery | null, preset?: ScopePreset | null): ConnectorOAuthAccess {
   const authentication = discovery?.authentication;
   const requiredScopes = unique(authentication?.requiredScopes ?? []);

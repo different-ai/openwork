@@ -74,6 +74,20 @@ export type ConnectorSetupMode = "admin" | "member";
 
 export type OAuthAppInput = { clientId: string; clientSecret: string; manualOAuthEndpoints?: { authorizationEndpoint: string; tokenEndpoint: string } };
 
+export type ReviewedOAuth = { route: ConnectorRoute; oauthApp: OAuthAppInput | null };
+
+export function reviewedOAuthFields({ route, oauthApp }: ReviewedOAuth) {
+  return {
+    requestHeaders: route.requestHeaders,
+    requestedScopes: route.requestedScopes,
+    ...(route.requestSelectedScopesOnly ? { requestSelectedScopesOnly: true } : {}),
+    ...(oauthApp ? {
+      oauthClient: { clientId: oauthApp.clientId.trim(), ...(oauthApp.clientSecret.trim() ? { clientSecret: oauthApp.clientSecret.trim() } : {}) },
+      ...(oauthApp.manualOAuthEndpoints ? { manualOAuthEndpoints: oauthApp.manualOAuthEndpoints } : {}),
+    } : {}),
+  };
+}
+
 function errorMessage(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message : fallback;
 }
@@ -171,7 +185,7 @@ export function useConnectorSetup({ target, initialConnectionId, onConnectionCre
     stopPolling();
   }, [stopPolling]);
 
-  const createForMe = useCallback(async (auth: Pick<CreateMcpConnectionInput, "authType"> & Partial<Pick<CreateMcpConnectionInput, "apiKey" | "apiKeyAuthScheme" | "credentialMode" | "oauthClient" | "manualOAuthEndpoints" | "requestHeaders" | "requestedScopes">>, active?: () => boolean) => {
+  const createForMe = useCallback(async (auth: Pick<CreateMcpConnectionInput, "authType"> & Partial<Pick<CreateMcpConnectionInput, "apiKey" | "apiKeyAuthScheme" | "credentialMode" | "oauthClient" | "manualOAuthEndpoints" | "requestHeaders" | "requestedScopes" | "requestSelectedScopesOnly">>, active?: () => boolean) => {
     if (!target || !orgContext) throw new Error("Your organization is still loading. Try again in a moment.");
     const generation = authorizationAttempt.current;
     const current = () => !setupSuspended.current && authorizationAttempt.current === generation && (!active || active());
@@ -188,6 +202,7 @@ export function useConnectorSetup({ target, initialConnectionId, onConnectionCre
       ...(auth.oauthClient ? { oauthClient: auth.oauthClient } : {}),
       ...(auth.authType === "oauth" ? oauthRequestFieldsForTarget(discovery, target) : {}),
       ...(auth.authType === "oauth" && auth.requestedScopes !== undefined ? { requestedScopes: auth.requestedScopes } : {}),
+      ...(auth.authType === "oauth" && auth.requestSelectedScopesOnly ? { requestSelectedScopesOnly: true } : {}),
       ...(auth.manualOAuthEndpoints ? { manualOAuthEndpoints: auth.manualOAuthEndpoints } : {}),
       ...((auth.requestHeaders ?? requestHeaders).length > 0 ? { requestHeaders: auth.requestHeaders ?? requestHeaders } : {}),
       access: { orgWide: false, memberIds: [orgContext.currentMember.id], teamIds: [] },
@@ -309,11 +324,9 @@ export function useConnectorSetup({ target, initialConnectionId, onConnectionCre
     try {
       tab = openMcpAuthorizationTab({ connectionId: id ?? "", connectionName: target.name });
       authorizationTab.current = tab;
-      const app = reviewed?.oauthApp;
       id = id ?? await createForMe({
         authType: "oauth",
-        ...(reviewed ? { requestHeaders: reviewed.route.requestHeaders, requestedScopes: reviewed.route.requestedScopes } : {}),
-        ...(app ? { oauthClient: { clientId: app.clientId.trim(), ...(app.clientSecret.trim() ? { clientSecret: app.clientSecret.trim() } : {}) }, ...(app.manualOAuthEndpoints ? { manualOAuthEndpoints: app.manualOAuthEndpoints } : {}) } : {}),
+        ...(reviewed ? reviewedOAuthFields(reviewed) : {}),
       }, active);
       if (!active()) { tab?.close(); return; }
       const result = await startOAuth.mutateAsync(id);
