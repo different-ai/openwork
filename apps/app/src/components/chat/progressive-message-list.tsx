@@ -127,15 +127,20 @@ function VirtualGroups<T>(props: ProgressiveMessageListProps<T>) {
       ? previous : { keys: currentKeys, estimates, size })
   }, [currentKeys, estimates, viewport?.historyComplete, viewport?.leadingHeight, Boolean(viewport)])
   const contentExtent = measuredExtent?.keys === currentKeys && measuredExtent.estimates === estimates ? measuredExtent.size : estimatedTotal
-  const initialOffset = () => viewport?.scrollTop ?? (leading + currentKeys.slice(0, Math.max(0, anchorIndex >= 0 ? anchorIndex : currentKeys.length - 4))
-    .reduce((sum, _, index) => sum + estimateSize(index) + GROUP_GAP, 0))
   const leading = viewport && !viewport.historyComplete
     ? viewport.leadingHeight ?? Math.max(0, (viewport.scrollHeight ?? 0) - contentExtent) : 0
   const trailing = viewport && !viewport.historyComplete ? viewport.trailingHeight ?? 0 : 0
+  const initialHeight = viewport?.scrollRef.current?.clientHeight || 600
+  const initialOffset = () => {
+    if (viewport?.scrollTop !== undefined) return viewport.scrollTop
+    if (anchorIndex >= 0) return leading + currentKeys.slice(0, anchorIndex)
+      .reduce((sum, _, index) => sum + estimateSize(index) + GROUP_GAP, 0)
+    return leading + Math.max(0, estimatedTotal - GROUP_GAP - initialHeight)
+  }
   const getScrollElement = React.useCallback(() => viewport?.scrollRef.current ?? null, [viewport?.scrollRef])
   const rangeExtractor = React.useCallback((range: Range) => {
     if (!viewport || viewport.revealAll) return Array.from({ length: range.count }, (_, index) => index)
-    const indexes = new Set(defaultRangeExtractor(range))
+    const indexes = new Set(defaultRangeExtractor(range.startIndex === range.endIndex ? { ...range, overscan: 1 } : range))
     const retained = bridge.current && bridge.current.props.keys !== currentKeys
       ? bridge.current.mountedKeys() : bridge.current?.retainedKeys() ?? []
     for (const key of retained) {
@@ -183,7 +188,7 @@ function VirtualGroups<T>(props: ProgressiveMessageListProps<T>) {
     scrollMargin,
     paddingStart: leading > 0 ? leading + GROUP_GAP : 0,
     paddingEnd: trailing > 0 ? trailing + GROUP_GAP : 0,
-    initialRect: { width, height: viewport?.scrollRef.current?.clientHeight || 600 },
+    initialRect: { width, height: initialHeight },
     initialOffset,
     useFlushSync: false,
   })

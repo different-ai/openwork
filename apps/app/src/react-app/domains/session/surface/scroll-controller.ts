@@ -108,6 +108,7 @@ export function useSessionScrollController(options: SessionScrollControllerOptio
     let active = true;
     let historyReady = false;
     let pendingRestore = true;
+    let viewportObserved = false;
     let pendingReadingAnchor = false;
     let visitAnchor: SessionScrollAnchor | undefined;
     const saveManualPosition = (top: number, clipped: string | null, anchor?: SessionScrollAnchor) => {
@@ -410,6 +411,7 @@ export function useSessionScrollController(options: SessionScrollControllerOptio
       const saved = readState();
       if (pendingRestore) {
         if (saved.mode === "manual") {
+          if (!viewportObserved && saved.anchor && saved.geometry && saved.geometry.viewportWidth !== container.clientWidth) return;
           const top = saved.anchor ? anchorTop(saved.anchor) : null;
           const partial = content.querySelector('[data-thread-history-complete="false"]');
           const stableWindow = optionsRef.current.windowReady && !hasPendingPlaceholders();
@@ -628,6 +630,7 @@ export function useSessionScrollController(options: SessionScrollControllerOptio
     const unsubscribeScrollState = useSessionScrollStore.subscribe(updateOverflowAnchor);
     const observer = new ResizeObserver(() => {
       if (!active) return;
+      viewportObserved = container.clientWidth > 0;
       const saved = readState();
       if (saved.mode === "manual" && visitAnchor && visitAnchor === saved.anchor && historyReady && !pendingRestore && !cancelledWhileLoading
         && !pendingTop && !pendingSubmittedMessageId && !mobileTurnPinned && !hasScrollGesture()
