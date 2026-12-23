@@ -29,6 +29,7 @@ export function CloudSignInEmptyState(props: {
   title: string;
   onSignIn?: () => void;
   testId?: string;
+  children?: ReactNode;
 }) {
   return (
     <div className="flex min-h-full w-full items-center justify-center px-6 py-8 sm:px-8">
@@ -37,9 +38,10 @@ export function CloudSignInEmptyState(props: {
           <EmptyMedia variant="icon">{props.icon}</EmptyMedia>
           <EmptyTitle>{props.title}</EmptyTitle>
         </EmptyHeader>
-        {props.onSignIn ? (
+        {props.onSignIn || props.children ? (
           <EmptyContent>
-            <Button onClick={props.onSignIn}>{t("extensions.sign_up_action")}</Button>
+            {props.onSignIn ? <Button onClick={props.onSignIn}>{t("extensions.sign_up_action")}</Button> : null}
+            {props.children}
           </EmptyContent>
         ) : null}
       </Empty>

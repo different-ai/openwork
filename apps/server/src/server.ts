@@ -9,6 +9,8 @@ import { createFileSendApprovals, markFileSendApproved, type FileSendApprovals }
 import { runtimeStorageDir } from "./runtime-db.js";
 import { readHostResponse } from "./host-response.js";
 import { createTaskRecovery, setTaskRecovery } from "./task-recovery.js";
+import { createLocalAutomations, setLocalAutomations, type LocalAutomations } from "./local-automations.js";
+import { createLocalAutomationSession } from "./local-automation-session.js";
 import { managedPolicyActionSchema } from "./managed-policy-rules.js";
 import { enterEngineMutation, withEngineSwitchFence } from "./engine-switch-fence.js";
 import { originalHistoryUsesV2 } from "./opencode-history.js";
@@ -137,6 +139,7 @@ import { registerOperationRoutes } from "./routes/operations.js";
 import { addRoute, matchRoute, type AuthMode, type RequestContext, type Route } from "./routes/registry.js";
 import { registerSessionGroupRoutes } from "./routes/session-groups.js";
 import { registerWorkspaceDefaultModelRoutes } from "./routes/workspace-default-model.js";
+import { registerLocalAutomationRoutes } from "./routes/local-automations.js";
 import { createNativeClaudeImportEngine, registerClaudeImportRoutes } from "./routes/claude-import.js";
 import { registerOpencodeConnectionsImportRoutes } from "./routes/opencode-connections-import.js";
 import { registerUiControlRoutes } from "./routes/ui-control.js";
@@ -798,6 +801,7 @@ export async function startServer(
   let managedEngineReady = options.deferManagedEngineStartup !== true;
   let stopped = false;
   let taskRecovery: Awaited<ReturnType<typeof createTaskRecovery>> | undefined;
+  let automations: LocalAutomations | undefined;
   const approvals = new ApprovalService(config.approval);
   const uiControl = new UiControlMailbox();
   const reloadEvents = new ReloadEventStore();
@@ -1220,11 +1224,24 @@ export async function startServer(
         { engineAvailable: (engine) => engine === "v1" || engineV2Preview.connection() !== undefined });
       setTaskRecovery(config, taskRecovery);
     }
+    if (!config.readOnly) {
+      automations = await createLocalAutomations({
+        config,
+        signedIn: () => managedDesktopPolicy(config).hasDenSession(),
+        runTask: createLocalAutomationSession({
+          config,
+          request: async (request) => serverOptions.fetch(request),
+          usesNativeEngine: () => engineV2Preview.status().chatRouting,
+        }),
+      });
+      setLocalAutomations(config, automations);
+    }
     server = await serve({
       ...serverOptions,
       idleTimeout: 120,
     });
   } catch (error) {
+    await automations?.stop().catch(() => undefined);
     await taskRecovery?.stop().catch(() => undefined);
     captureServerException(error, { method: "START", route: "startServer" });
     anonymousInference.stop();
@@ -1324,6 +1341,7 @@ export async function startServer(
     stop: async () => {
       stopped = true;
       if (startupAuthRetryTimer) clearTimeout(startupAuthRetryTimer);
+      await automations?.stop().catch(() => undefined);
       let recoveryError: unknown;
       try { await taskRecovery?.stop(); } catch (error) { recoveryError = error; }
       managedDesktopPolicy(config).onChange = undefined;
@@ -2992,6 +3010,16 @@ function createRoutes(
   });
 
   registerWorkspaceDefaultModelRoutes({
+    routes,
+    config,
+    jsonResponse,
+    readJsonBody,
+    ensureWritable,
+    requireClientScope,
+    resolveWorkspaceWithoutBootstrap,
+  });
+
+  registerLocalAutomationRoutes({
     routes,
     config,
     jsonResponse,

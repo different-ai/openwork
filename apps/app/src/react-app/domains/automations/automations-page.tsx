@@ -2,7 +2,7 @@
 import { useMemo, useState, type ReactNode } from "react"
 import { createPortal } from "react-dom"
 import { featureAnalytics } from "@/app/lib/analytics"
-import { useQuery } from "@tanstack/react-query"
+import { skipToken, useQuery } from "@tanstack/react-query"
 import {
   AlertCircle,
   AlertTriangle,
@@ -32,6 +32,8 @@ import type {
 import { AUTOMATION_FREE_MODEL, automationScheduleSchema } from "@openwork/types/automations"
 
 import { readDenSettings } from "@/app/lib/den"
+import type { OpenworkServerClient } from "@/app/lib/openwork-server"
+import type { ModelRef } from "@/app/types"
 import { isDesktopRuntime } from "@/app/lib/runtime-env"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
@@ -59,6 +61,7 @@ import { automationCreationPlacement } from "./automation-availability"
 import { resolveAutomationPlacement } from "./automation-placement"
 import { AutomationEditor } from "./automation-editor"
 import { AutomationShareButton } from "./automation-share-button"
+import { LocalAutomationsNotice } from "./local-automations-notice"
 import { SharedAutomationsSection } from "./shared-automations-section"
 import { automationEditChoices, useAutomationEditorSetup } from "./use-automation-editor-setup"
 import {
@@ -72,11 +75,12 @@ import {
   useAutomationRunsQuery,
   useAutomationsDenContext,
   useAutomationSharingEnabled,
+  useLocalAutomationsContext,
 } from "./use-automations"
 import { automationExecutionThreadRoute, automationExecutionIdentity, automationLocalSessionRoute } from "./automation-cloud-thread"
 import { automationRunConnectionFix, formatAutomationSchedule, formatAutomationTime, runStatusLabel } from "./automation-format"
 import type { AutomationModelOption, AutomationProviderCatalog } from "./automation-model-options"
-import { describeAutomationModel } from "./automation-model-options"
+import { describeAutomationModel, preferAutomationModel } from "./automation-model-options"
 
 import { AutomationReceiptCard } from "./automation-receipt-card"
 import { AutomationRunDetails } from "./automation-run-details"
@@ -184,6 +188,8 @@ export function AutomationsPage(props: {
   agentNames?: ReadonlyMap<string, string>
   approvals?: AutomationApprovals
   workspaceId?: string | null
+  serverClient?: OpenworkServerClient | null
+  chatModel?: ModelRef | null
   headerActionsTarget?: HTMLElement | null
   onSignIn?: () => void
 } = {}) {
@@ -198,14 +204,17 @@ export function AutomationsPage(props: {
   const [archiveOpen, setArchiveOpen] = useState(false)
 
   const denContext = useAutomationsDenContext()
+  const localContext = useLocalAutomationsContext(props.serverClient ?? null)
+  const context = localContext ?? denContext
   const sharingEnabled = useAutomationSharingEnabled(denContext)
   const onboardingImprovement = props.groupDesktop === true
-  const archiveRestoreEnabled = useAutomationArchiveRestoreEnabled(denContext)
+  const archiveRestoreEnabled = useAutomationArchiveRestoreEnabled(context)
   const [archivedFilter, setArchivedFilter] = useState(false)
   const [desktopExpanded, setDesktopExpanded] = useState(false)
   const showArchived = archiveRestoreEnabled && archivedFilter
-  const { client, organizationId, ready, queryRoot } = denContext
-  const { busyAction, setBusyAction, refresh, act } = useAutomationActions(denContext)
+  const { client, organizationId, ready, queryRoot } = context
+  const { client: denClient, ready: denReady } = denContext
+  const { busyAction, setBusyAction, refresh, act } = useAutomationActions(context)
   const selectedId = searchParams.get("automation")?.trim() || null
   const selectedRunId = searchParams.get("run")?.trim() || null
   const selectedThreadId = searchParams.get("thread")?.trim() || null
@@ -213,24 +222,26 @@ export function AutomationsPage(props: {
   const workflowId = searchParams.get("workflow")?.trim() || null
   const workflowVersionId = searchParams.get("version")?.trim() || null
   const prefill = calendarPrefill(searchParams)
-  const placement = automationCreationPlacement()
+  const placement = localContext ? "desktop" : automationCreationPlacement()
 
-  const listQuery = useAutomationListQuery(denContext)
+  const listQuery = useAutomationListQuery(context)
   const { placementChoices, cloudRunAvailable, cloudOptions, connectedAccounts, modelsByPlacement, modelsByPlacementFor, modelsFor } = useAutomationEditorSetup(denContext, props.providerCatalog, props.workspaceId)
   const runnerPresenceQuery = useQuery({
     queryKey: [...queryRoot, "runner-presence"],
-    queryFn: () => client!.getAutomationDesktopRunnerPresence(organizationId!),
-    enabled: ready,
+    queryFn: denReady && denClient && organizationId
+      ? () => denClient.getAutomationDesktopRunnerPresence(organizationId)
+      : skipToken,
     retry: false,
     refetchInterval: (queryState) => (queryState.state.data === null ? false : 60_000),
   })
   const noDesktopConnected = runnerPresenceQuery.data?.connected === false
-  const detailQuery = useAutomationDetailQuery(denContext, selectedId)
-  const runsQuery = useAutomationRunsQuery(denContext, selectedId)
+  const detailQuery = useAutomationDetailQuery(context, selectedId)
+  const runsQuery = useAutomationRunsQuery(context, selectedId)
   const workflowQuery = useQuery({
     queryKey: [...queryRoot, "workflow", workflowId],
-    queryFn: () => client!.getWorkflow(organizationId!, workflowId!),
-    enabled: ready && creating && placement === "cloud" && Boolean(workflowId),
+    queryFn: denReady && denClient && organizationId && creating && placement === "cloud" && workflowId
+      ? () => denClient.getWorkflow(organizationId, workflowId)
+      : skipToken,
   })
   const receiptQuery = useQuery({
     queryKey: [...queryRoot, "receipt", selectedRunId],
@@ -267,7 +278,8 @@ export function AutomationsPage(props: {
   }
 
   if (denAuth.status === "checking") return <LoadingState />
-  if (!denAuth.isSignedIn) {
+  if (localContext && listQuery.isLoading) return <LoadingState />
+  if (!denAuth.isSignedIn && (!localContext || listQuery.isError || (!creating && listQuery.data?.items.length === 0))) {
     return (
       <div className="h-full w-full" data-automations-signed-out>
         <CloudSignInEmptyState
@@ -275,7 +287,12 @@ export function AutomationsPage(props: {
           icon={<Clock3 />}
           title={t("automations.signed_out_title")}
           onSignIn={props.onSignIn}
-        />
+        >
+          {localContext && listQuery.isSuccess ? <>
+            <Button variant="outline" onClick={() => setSearchParams(new URLSearchParams({ create: "1" }))}>{t("automations.use_without_account")}</Button>
+            <p className="text-xs text-muted-foreground">{t("automations.use_without_account_hint")}</p>
+          </> : null}
+        </CloudSignInEmptyState>
       </div>
     )
   }
@@ -312,6 +329,9 @@ export function AutomationsPage(props: {
     if (placement === "cloud" && workflowId && workflowQuery.isLoading) return <LoadingState />
     const createChoices = workflowId ? [] : placementChoices
     const createPlacement = resolveAutomationPlacement(placement, createChoices)
+    const createModels = localContext
+      ? { ...modelsByPlacement, desktop: preferAutomationModel(modelsByPlacement.desktop, props.chatModel) }
+      : modelsByPlacement
     return (
       <div className="mx-auto max-w-3xl space-y-5 p-6">
         <div className="flex items-center gap-3">
@@ -342,21 +362,21 @@ export function AutomationsPage(props: {
           connectedAccounts={connectedAccounts}
           initial={workflow && workflowVersion
             ? { ...inputDefaults(modelsFor(createPlacement)), name: `${workflow.title} refresh` }
-            : prefill ? { ...inputDefaults(modelsFor(createPlacement)), ...prefill } : undefined}
+            : prefill ? { ...inputDefaults(createModels[createPlacement]), ...prefill } : undefined}
           initialKey={workflowVersion?.id ?? (prefill ? "calendar" : undefined)}
           pinnedWorkflow={workflow && workflowVersion ? { title: workflow.title, configObjectVersionId: workflowVersion.id } : undefined}
           busy={busyAction === "create"}
-          modelOptions={modelsFor(createPlacement)}
-          modelOptionsByPlacement={modelsByPlacement}
+          modelOptions={createModels[createPlacement]}
+          modelOptionsByPlacement={createModels}
           providerCatalog={props.providerCatalog}
           submitLabel="Create and activate"
           onCancel={() => openAutomation(null)}
           onSave={async (input, chosenPlacement) => {
             setBusyAction("create")
             try {
-              const workspaceId = isDesktopRuntime() ? props.workspaceId?.trim() || null : null
-              const detail = chosenPlacement === "cloud"
-                ? await client.createCloudAutomation(organizationId, {
+              const workspaceId = localContext || isDesktopRuntime() ? props.workspaceId?.trim() || null : null
+              const detail = chosenPlacement === "cloud" && denClient
+                ? await denClient.createCloudAutomation(organizationId, {
                     name: input.name,
                     schedule: input.schedule,
                     action: workflow && workflowVersion
@@ -801,12 +821,14 @@ export function AutomationsPage(props: {
     )
   }
 
+  const localNotice = localContext ? null : <LocalAutomationsNotice server={props.serverClient ?? null} />
   const newAutomation = <Button onClick={() => setSearchParams(new URLSearchParams({ create: "1" }))}><Plus />New Automation</Button>
   return (
     <div className={onboardingImprovement ? "mx-auto w-full max-w-[980px] space-y-6 px-4 py-6 sm:px-8" : "mx-auto w-full max-w-5xl space-y-5 px-6 py-8 sm:px-8"}>
       {props.headerActionsTarget
         ? createPortal(newAutomation, props.headerActionsTarget)
         : props.headerActionsTarget === undefined ? <div className="flex justify-end">{newAutomation}</div> : null}
+      {localNotice}
       <div className={onboardingImprovement ? "flex items-center justify-between gap-3" : "flex max-w-md items-center gap-2"}>
         <div className={onboardingImprovement ? "relative min-w-0 flex-1 sm:max-w-xs" : "relative flex-1"}>
           <Search className={`pointer-events-none absolute left-3 top-2.5 size-4 text-muted-foreground ${onboardingImprovement ? "z-10" : ""}`} aria-hidden="true" />

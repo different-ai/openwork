@@ -4667,6 +4667,8 @@ export function SessionRoute() {
             </>,
           } : undefined}
           workspaceId={selectedWorkspaceId}
+          serverClient={selectedWorkspace?.workspaceType === "local" ? selectedWorkspaceEndpoint?.client ?? null : null}
+          chatModel={newChatDefault.model}
           headerActionsTarget={automationsHeaderActionsTarget}
           onSignIn={() => handleOpenSettings("/settings/cloud-account")}
         />

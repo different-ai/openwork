@@ -3,11 +3,13 @@ import { useQuery, useQueryClient } from "@tanstack/react-query"
 import type { AutomationRun } from "@openwork/types/automations"
 
 import { createDenClient, DenApiError, readDenSettings, type DenClient } from "@/app/lib/den"
+import type { OpenworkServerClient } from "@/app/lib/openwork-server"
 import { toast } from "@/components/ui/sonner"
 import { useDenAuth } from "@/react-app/domains/cloud/den-auth-provider"
 import { useDesktopRestriction } from "@/react-app/domains/cloud/desktop-config-provider"
 import { dispatchAutomationsStateChanged } from "./automation-events"
 import { automationModelOptions, type AutomationProviderCatalog } from "./automation-model-options"
+import { createLocalAutomationsClient, LOCAL_AUTOMATIONS_OWNER, localAutomationsQueryRoot, type AutomationsClient } from "./local-automations-client"
 
 export const ACTIVE_RUN_STATUSES = new Set<AutomationRun["status"]>(["queued", "claimed", "running"])
 export const AUTOMATIONS_FAST_POLL_MS = 10_000
@@ -29,6 +31,24 @@ export type AutomationsDenContext = {
   queryRoot: readonly ["den", "automations", string | null]
 }
 
+export type AutomationsContext = {
+  client: AutomationsClient | null
+  organizationId: string | null
+  ready: boolean
+  queryRoot: readonly (string | null)[]
+}
+
+export function useLocalAutomationsContext(server: OpenworkServerClient | null): AutomationsContext | null {
+  const denAuth = useDenAuth()
+  const active = denAuth.status !== "checking" && !denAuth.isSignedIn
+  return useMemo(() => active && server ? {
+    client: createLocalAutomationsClient(server),
+    organizationId: LOCAL_AUTOMATIONS_OWNER,
+    ready: true,
+    queryRoot: localAutomationsQueryRoot(server),
+  } : null, [active, server])
+}
+
 export function useAutomationsDenContext(): AutomationsDenContext {
   const denAuth = useDenAuth()
   const settings = readDenSettings()
@@ -42,7 +62,7 @@ export function useAutomationsDenContext(): AutomationsDenContext {
   return { client, organizationId, ready: denAuth.isSignedIn && Boolean(client && organizationId), queryRoot }
 }
 
-export function useAutomationListQuery(context: AutomationsDenContext) {
+export function useAutomationListQuery(context: AutomationsContext) {
   return useQuery({
     queryKey: [...context.queryRoot, "list"],
     queryFn: () => context.client!.listAutomations(context.organizationId!, { limit: 100 }),
@@ -55,7 +75,7 @@ export function useAutomationSharingEnabled(context: AutomationsDenContext) {
   return context.ready
 }
 
-export function useAutomationArchiveRestoreEnabled(context: AutomationsDenContext) {
+export function useAutomationArchiveRestoreEnabled(context: AutomationsContext) {
   return context.ready
 }
 
@@ -87,7 +107,7 @@ export function useAutomationSharingContextQuery(context: AutomationsDenContext,
   })
 }
 
-export function useAutomationDetailQuery(context: AutomationsDenContext, automationId: string | null) {
+export function useAutomationDetailQuery(context: AutomationsContext, automationId: string | null) {
   return useQuery({
     queryKey: [...context.queryRoot, "detail", automationId],
     queryFn: () => context.client!.getAutomation(context.organizationId!, automationId!),
@@ -95,7 +115,7 @@ export function useAutomationDetailQuery(context: AutomationsDenContext, automat
   })
 }
 
-export function useAutomationRunsQuery(context: AutomationsDenContext, automationId: string | null) {
+export function useAutomationRunsQuery(context: AutomationsContext, automationId: string | null) {
   return useQuery({
     queryKey: [...context.queryRoot, "runs", automationId],
     queryFn: () => context.client!.listAutomationRuns(context.organizationId!, automationId!, { limit: 100 }),
@@ -106,7 +126,7 @@ export function useAutomationRunsQuery(context: AutomationsDenContext, automatio
   })
 }
 
-export function useAutomationActions(context: AutomationsDenContext) {
+export function useAutomationActions(context: AutomationsContext) {
   const queryClient = useQueryClient()
   const [busyAction, setBusyAction] = useState<string | null>(null)
   const refresh = useCallback(async () => {

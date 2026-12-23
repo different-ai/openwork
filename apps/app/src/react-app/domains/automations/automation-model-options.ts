@@ -1,6 +1,6 @@
 import type { DenOrgLlmProvider } from "@/app/lib/den"
 import { getModelBehaviorSummary } from "@/app/lib/model-behavior"
-import type { ModelOption, ProviderListItem } from "@/app/types"
+import type { ModelOption, ModelRef, ProviderListItem } from "@/app/types"
 import type { AutomationModel } from "@openwork/types/automations"
 import { AUTOMATION_FREE_MODEL, isDenAuthorizedAutomationProvider } from "@openwork/types/automations"
 import {
@@ -66,6 +66,15 @@ function desktopRuntimeModelOptions(
 }
 
 export { findAutomationModelOption }
+
+export function preferAutomationModel(
+  options: readonly AutomationModelOption[],
+  preferred: ModelRef | null | undefined,
+): AutomationModelOption[] {
+  const isPreferred = (option: AutomationModelOption) =>
+    option.providerId === preferred?.providerID && option.modelId === preferred.modelID
+  return [...options.filter(isPreferred), ...options.filter((option) => !isPreferred(option))]
+}
 
 export function automationProviderCatalog(
   providers: readonly ProviderListItem[] | undefined,
