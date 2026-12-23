@@ -485,7 +485,7 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
   async function openBrowserUrlForAutomation(rawUrl, provider = "auto", { ownerSessionId = null } = {}) {
     const requestedProvider = String(provider || "auto").trim().toLowerCase();
     const url = normalizeBrowserUrl(rawUrl);
-    const result = await taskHost.request({ sessionId: ownerSessionId, operation: "open", args: { url, provider: requestedProvider } });
+    const result = await taskHost.request({ sessionId: ownerSessionId, operation: "open", args: { url, provider: requestedProvider, disposition: "keep" } });
     if (!result.ok) throw new BrowserTaskError(result.code, result.error);
     // Electron supplies the exact target without a marker navigation or focus.
     const targetId = getBrowserTab(result.tabId).view.webContents.getOrCreateDevToolsTargetId();
@@ -966,6 +966,21 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
     else cdp.detach();
   }
 
+  // Only tabs created for this turn can be recycled. Taking control or
+  // navigating from the toolbar hands the page back to the person.
+  function availableForAgent(tab) {
+    const contents = tab.view.webContents;
+    return tab.automationProtected && !tab.operation && !tab.suspending && !tab.downloads.size
+      && !tab.mediaPlaying && !contents.isDestroyed() && !contents.isCurrentlyAudible();
+  }
+
+  function finishBrowserTurn(tab) {
+    const temporary = tab.agentTab === "temporary";
+    tab.agentTab = null;
+    if (temporary && availableForAgent(tab)) closeBrowserTab(tab.tabId);
+    else releaseAgentViewport(tab);
+  }
+
   const taskHost = createBrowserTaskHost({
     getTab: getBrowserTab,
     tabsFor: (sessionId) => registry.tabsFor(sessionId).map((item) => getBrowserTab(item.tabId)).filter(Boolean),
@@ -975,6 +990,13 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
     enabled: () => browserControlEnabled,
     allowed: browserTaskAllowed,
     openTab: openBrowserTab,
+    closeTemporaryTab: (tab) => tab.agentTab === "temporary" && availableForAgent(tab)
+      && getBrowserTab(tab.tabId) === tab && closeBrowserTab(tab.tabId) === tab.tabId,
+    onTabCreated: (tab, disposition) => {
+      if (disposition !== "keep") tab.agentTab = disposition === "temporary" ? "temporary" : "working";
+    },
+    canReuse: (tab, disposition) => tab.agentTab === (disposition === "temporary" ? "temporary" : "working")
+      && !tab.releaseViewportWhenIdle && availableForAgent(tab),
     navigate: (tab, url) => tab.view.webContents.loadURL(url),
     // Pages get files through the intercepted chooser, never the system picker. Run only
     // after the person approved these exact paths: each must be its own real path (no link
@@ -1004,7 +1026,10 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
       if (!tab) return;
       tab.browserTask = activity;
       // A takeover hands the page back at the panel's own width.
-      if (activity.status === "paused") releaseAgentViewport(tab);
+      if (activity.status === "paused") {
+        tab.agentTab = null;
+        releaseAgentViewport(tab);
+      }
       sendBrowserState();
     },
     siteTools: (args) => webMcpBroker.listTools(args),
@@ -1017,7 +1042,7 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
     onTaskEnd: (tab) => {
       if (!tab.releaseViewportWhenIdle || getBrowserTab(tab.tabId) !== tab) return;
       tab.releaseViewportWhenIdle = false;
-      releaseAgentViewport(tab);
+      finishBrowserTurn(tab);
     },
     inputScale: (tab) => tab.agentViewport && !tab.background ? tab.viewportScale : 1,
     capture: (tab, viewport) => captureAgentViewport(tab, viewport),
@@ -1089,6 +1114,7 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
       rendererGone: false,
       // A person can keep a fixed page size even when no task needs the page to paint.
       agentTurn: false,
+      agentTab: null,
       releaseViewportWhenIdle: false,
       // AGENT_VIEWPORTS key while the agent controls the tab, the size it was
       // locked at, and the scale its emulation currently draws at inside the
@@ -2254,6 +2280,8 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
       if (!contents || event.sender !== contents || event.senderFrame !== contents.mainFrame) throw new Error("Use the browser toolbar to navigate.");
       const tabId = registry.onScreenTabId();
       if (tabId && registry.ownerOf(tabId) !== registry.visibleSessionId()) throw new Error("Select this conversation first.");
+      const tab = getBrowserTab(tabId);
+      if (tab) tab.agentTab = null;
       taskHost.manualNavigation(tabId);
     }
     function isMainRenderer(event) {
@@ -2430,7 +2458,7 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
         // Session status can settle before the last load or screenshot.
         // Keep the view painting until that request returns the tab.
         if (taskHost.stateFor(item.tabId).controller) tab.releaseViewportWhenIdle = true;
-        else releaseAgentViewport(tab);
+        else finishBrowserTurn(tab);
       }
       return true;
     });
