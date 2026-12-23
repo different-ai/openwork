@@ -1101,7 +1101,7 @@ export function registerOrgLlmProviderRoutes<T extends { Variables: OrgRouteVari
 
   app.get(
     "/v1/llm-providers/by-key/:externalKey",
-    describeRoute({ tags: ["LLM Providers"], summary: "Read llm-providers by stable key", description: "Reads the LLM provider identified by the stable externalKey assigned through declarative provisioning. Requires the View all providers permission. Callers who can't edit the provider (no Edit any provider permission, not its creator) and aren't granted it get configRedacted: true, providerConfig with only id, name and npm, model configs with only id, name and limit, empty configuredEnvKeys and runtimeEnvKeys, and hasApiKey false. People's names and emails in access are only returned to callers who can edit the provider; others get access.membersHidden: true and member entries without identities.", responses: {
+    describeRoute({ "x-mcp": true, tags: ["LLM Providers"], summary: "Read llm-providers by stable key", description: "Reads the LLM provider identified by the stable externalKey assigned through declarative provisioning. Requires the View all providers permission. Callers who can't edit the provider (no Edit any provider permission, not its creator) and aren't granted it get configRedacted: true, providerConfig with only id, name and npm, model configs with only id, name and limit, empty configuredEnvKeys and runtimeEnvKeys, and hasApiKey false. People's names and emails in access are only returned to callers who can edit the provider; others get access.membersHidden: true and member entries without identities.", responses: {
       200: jsonResponse("Resource configuration.", llmProviderResponseSchema),
       404: jsonResponse("Resource not found.", notFoundSchema),
     } }),
@@ -1121,7 +1121,7 @@ export function registerOrgLlmProviderRoutes<T extends { Variables: OrgRouteVari
 
   app.get(
     "/v1/llm-providers/:llmProviderId",
-    describeRoute({ tags: ["LLM Providers"], summary: "Read llm-providers by id", description: "Reads a single LLM provider by id. Requires the View all providers permission. Callers who can't edit the provider (no Edit any provider permission, not its creator) and aren't granted it get configRedacted: true, providerConfig with only id, name and npm, model configs with only id, name and limit, empty configuredEnvKeys and runtimeEnvKeys, and hasApiKey false. People's names and emails in access are only returned to callers who can edit the provider; others get access.membersHidden: true and member entries without identities.", responses: {
+    describeRoute({ "x-mcp": true, tags: ["LLM Providers"], summary: "Read llm-providers by id", description: "Reads a single LLM provider by id. Requires the View all providers permission. Callers who can't edit the provider (no Edit any provider permission, not its creator) and aren't granted it get configRedacted: true, providerConfig with only id, name and npm, model configs with only id, name and limit, empty configuredEnvKeys and runtimeEnvKeys, and hasApiKey false. People's names and emails in access are only returned to callers who can edit the provider; others get access.membersHidden: true and member entries without identities.", responses: {
       200: jsonResponse("Resource configuration.", llmProviderResponseSchema),
       404: jsonResponse("Resource not found.", notFoundSchema),
     } }),
@@ -1142,6 +1142,7 @@ export function registerOrgLlmProviderRoutes<T extends { Variables: OrgRouteVari
   app.put(
     "/v1/llm-providers/by-key/:externalKey",
     describeRoute({
+      "x-mcp": true,
       tags: ["LLM Providers"],
       summary: "Apply llm-providers by stable key",
       description: "Creates or replaces an organization-scoped resource. Names do not identify resources; existing unkeyed resources are never adopted automatically. Assignments are replaced. Omitted write-only secrets are preserved. Concurrent writes are last-write-wins; conditional headers are not supported on this route.",
@@ -1186,6 +1187,7 @@ export function registerOrgLlmProviderRoutes<T extends { Variables: OrgRouteVari
   app.delete(
     "/v1/llm-providers/by-key/:externalKey",
     describeRoute({
+      "x-mcp": true,
       tags: ["LLM Providers"],
       summary: "Delete llm-providers by stable key",
       description: "Deletes the LLM provider identified by its stable externalKey. Idempotent: deleting a key that does not exist is reported as already removed.",
@@ -1209,6 +1211,8 @@ export function registerOrgLlmProviderRoutes<T extends { Variables: OrgRouteVari
   app.post(
     "/v1/llm-providers/test-connection",
     describeRoute({
+      "x-mcp": false,
+      "x-mcp-reason": "private_credential_probe",
       tags: ["LLM Providers"],
       summary: "Test a custom LLM provider endpoint",
       description: "Probes an OpenAI-compatible endpoint (Azure AI Foundry, LiteLLM, vLLM, gateways) with the given credential: normalizes common base-URL mistakes, calls GET /models, and returns the model ids the endpoint actually serves — on Azure these are the deployment names. Nothing is stored.",
@@ -1239,6 +1243,7 @@ export function registerOrgLlmProviderRoutes<T extends { Variables: OrgRouteVari
   app.get(
     "/v1/llm-provider-catalog",
     describeRoute({
+      "x-mcp": true,
       tags: ["LLM Providers"],
       summary: "List LLM provider catalog",
       description: "Lists the provider catalog from models.dev so an organization can choose which LLM providers to configure.",
@@ -1266,6 +1271,7 @@ export function registerOrgLlmProviderRoutes<T extends { Variables: OrgRouteVari
   app.get(
     "/v1/llm-provider-catalog/:providerId",
     describeRoute({
+      "x-mcp": true,
       tags: ["LLM Providers"],
       summary: "Get LLM provider catalog entry",
       description: "Returns the full models.dev catalog record for one provider, including its config template and model list.",
@@ -1312,6 +1318,7 @@ export function registerOrgLlmProviderRoutes<T extends { Variables: OrgRouteVari
   app.get(
     "/v1/llm-providers",
     describeRoute({
+      "x-mcp": true,
       tags: ["LLM Providers"],
       summary: "List organization LLM providers",
       description: "Lists usable providers by default. Pass scope=manageable to list providers the current member can administer in Den. Providers the caller can't edit (no Edit any provider permission, not its creator) and isn't granted are returned with configRedacted: true, providerConfig with only id, name and npm, model configs with only id, name and limit, empty configuredEnvKeys and runtimeEnvKeys, and hasApiKey false. People's names and emails in access are only returned for providers the caller can edit; for the others access.membersHidden is true and member entries carry no identities.",
@@ -1482,6 +1489,8 @@ export function registerOrgLlmProviderRoutes<T extends { Variables: OrgRouteVari
   app.put(
     "/v1/llm-providers/:llmProviderId/my-credential",
     describeRoute({
+      "x-mcp": false,
+      "x-mcp-reason": "requires_private_secret",
       tags: ["LLM Providers"],
       summary: "Set the calling member's LLM provider credential",
       description: "Stores a write-only credential for the calling member on a granted per-member provider.",
@@ -1495,7 +1504,7 @@ export function registerOrgLlmProviderRoutes<T extends { Variables: OrgRouteVari
       },
     }),
     orgMemberRoute(),
-    refuseMachineSecrets(["apiKey", "apiKeys"]),
+    refuseMachineSecrets(["apiKey", "apiKeys"], { requiredByValidation: true }),
     paramValidator(orgLlmProviderParamsSchema),
     jsonValidator(memberCredentialWriteSchema),
     resolveMemberTeamsMiddleware,
@@ -1549,6 +1558,7 @@ export function registerOrgLlmProviderRoutes<T extends { Variables: OrgRouteVari
   app.delete(
     "/v1/llm-providers/:llmProviderId/my-credential",
     describeRoute({
+      "x-mcp": true,
       tags: ["LLM Providers"],
       summary: "Delete the calling member's LLM provider credential",
       description: "Removes the calling member's own stored credential on a granted per-member provider. Answers 200 even when no credential was stored. A credential an admin has blocked is admin-owned and cannot be removed by the member (409 credential_blocked).",
@@ -1612,6 +1622,7 @@ export function registerOrgLlmProviderRoutes<T extends { Variables: OrgRouteVari
   app.get(
     "/v1/llm-providers/:llmProviderId/member-credentials",
     describeRoute({
+      "x-mcp": true,
       tags: ["LLM Providers"],
       summary: "List member credential states for an LLM provider",
       description: "Requires the Manage people's provider keys permission. Lists credential state and external identifiers for every granted member without returning secret material.",
@@ -1667,6 +1678,8 @@ export function registerOrgLlmProviderRoutes<T extends { Variables: OrgRouteVari
   app.put(
     "/v1/llm-providers/:llmProviderId/member-credentials/:orgMembershipId",
     describeRoute({
+      "x-mcp": false,
+      "x-mcp-reason": "requires_private_secret",
       tags: ["LLM Providers"],
       summary: "Set one member's LLM provider credential",
       description: "Requires the Manage people's provider keys permission. Stores write-only credential material and optional external provisioner identifiers. This is the provisioning route: an organization API key may call it (a script that mints each member's key upstream, for example in LiteLLM or TrueFoundry, and pushes it here). The agent may not.",
@@ -1680,7 +1693,7 @@ export function registerOrgLlmProviderRoutes<T extends { Variables: OrgRouteVari
       },
     }),
     orgPermissionRoute("llm_provider_credentials.manage"),
-    refuseMachineSecrets(["apiKey", "apiKeys"], { allowApiKeys: true }),
+    refuseMachineSecrets(["apiKey", "apiKeys"], { allowApiKeys: true, requiredByValidation: true }),
     paramValidator(orgLlmProviderMemberCredentialParamsSchema),
     jsonValidator(adminMemberCredentialWriteSchema),
     async (c) => {
@@ -1737,6 +1750,7 @@ export function registerOrgLlmProviderRoutes<T extends { Variables: OrgRouteVari
   app.post(
     "/v1/llm-providers/:llmProviderId/member-credentials/:orgMembershipId/block",
     describeRoute({
+      "x-mcp": true,
       tags: ["LLM Providers"],
       summary: "Block one member's LLM provider credential",
       description: "Requires the Manage people's provider keys permission. Marks one member's credential on the provider as blocked: it is no longer used for inference and the member can neither delete nor overwrite it. Storing a new credential for that member through the admin PUT endpoint is the unblock path.",
@@ -1787,6 +1801,7 @@ export function registerOrgLlmProviderRoutes<T extends { Variables: OrgRouteVari
   app.post(
     "/v1/llm-providers",
     describeRoute({
+      "x-mcp": true,
       tags: ["LLM Providers"],
       summary: "Create organization LLM provider",
       description: "Creates a new organization-scoped LLM provider from either a models.dev provider template, pasted JSON/JSONC custom configuration, or MCP-supplied customConfig object.",
@@ -1806,6 +1821,7 @@ export function registerOrgLlmProviderRoutes<T extends { Variables: OrgRouteVari
   app.patch(
     "/v1/llm-providers/:llmProviderId",
     describeRoute({
+      "x-mcp": true,
       tags: ["LLM Providers"],
       summary: "Update organization LLM provider",
       description: "Updates an existing organization LLM provider, including its provider config, selected models, secret, and access grants. Custom providers accept JSON/JSONC text or an MCP-supplied customConfig object.",
@@ -1827,6 +1843,7 @@ export function registerOrgLlmProviderRoutes<T extends { Variables: OrgRouteVari
   app.delete(
     "/v1/llm-providers/:llmProviderId",
     describeRoute({
+      "x-mcp": true,
       tags: ["LLM Providers"],
       summary: "Delete organization LLM provider",
       description: "Deletes an organization LLM provider and removes its models and access rules.",
@@ -1846,6 +1863,7 @@ export function registerOrgLlmProviderRoutes<T extends { Variables: OrgRouteVari
   app.delete(
     "/v1/llm-providers/:llmProviderId/access/:accessId",
     describeRoute({
+      "x-mcp": true,
       tags: ["LLM Providers"],
       summary: "Remove LLM provider access grant",
       description: "Removes one explicit member or team access grant from an organization LLM provider.",

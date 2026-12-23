@@ -45,7 +45,10 @@ export function accessForTool(toolName: string, layers: readonly AccessMap[]) {
   return { rule, access: rule ?? "allow" };
 }
 
-function toolAccessNotice(ownRule: ToolPermissionAccess | undefined, inheritedRule: ToolPermissionAccess | null, source: string) {
+export type NoRuleWording = { label: string; notice: string };
+const allowedWithNoRule: NoRuleWording = { label: "Allowed (no rule)", notice: "Allowed (no rule)." };
+
+function toolAccessNotice(ownRule: ToolPermissionAccess | undefined, inheritedRule: ToolPermissionAccess | null, source: string, noRule: NoRuleWording) {
   if (ownRule) {
     if (inheritedRule && accessPrecedence.indexOf(inheritedRule) < accessPrecedence.indexOf(ownRule)) {
       return `Applies now: ${accessLabels[inheritedRule]}, from ${source}.`;
@@ -53,15 +56,16 @@ function toolAccessNotice(ownRule: ToolPermissionAccess | undefined, inheritedRu
     return "This rule applies.";
   }
   if (inheritedRule) return `From ${source}: ${accessLabels[inheritedRule]}.`;
-  return "Allowed (no rule).";
+  return noRule.notice;
 }
 
-export function toolRowAccess({ toolName, ownRules, orgRules, memberTeams, everyoneSelected }: {
+export function toolRowAccess({ toolName, ownRules, orgRules, memberTeams, everyoneSelected, noRule = allowedWithNoRule }: {
   toolName: string;
   ownRules: AccessMap;
   orgRules: AccessMap;
   memberTeams: readonly { name: string; rules: AccessMap }[];
   everyoneSelected: boolean;
+  noRule?: NoRuleWording;
 }) {
   const ownRule = ownRules.get(toolName);
   const inheritedLayers = everyoneSelected ? [] : [{ name: "Everyone", rules: orgRules }, ...memberTeams.map(({ name, rules }) => ({ name: `the team ${name}`, rules }))];
@@ -69,12 +73,13 @@ export function toolRowAccess({ toolName, ownRules, orgRules, memberTeams, every
   const source = inheritedLayers.find(({ rules }) => ruleForTool(toolName, rules) === inherited.rule)?.name ?? "Everyone";
   const ownConnectionBlocks = ownRules.get(TOOL_PERMISSION_EVERY_TOOL) === "block" && inherited.rule !== "block";
   const notice = ownConnectionBlocks
-    ? toolAccessNotice(ownRule, "block", "the connection rule")
-    : toolAccessNotice(ownRule, inherited.rule, source);
+    ? toolAccessNotice(ownRule, "block", "the connection rule", noRule)
+    : toolAccessNotice(ownRule, inherited.rule, source, noRule);
 
+  const pressed: (typeof accessChoices)[number] = ownRule ?? "default";
   return {
-    pressed: ownRule ?? "default",
-    defaultLabel: inherited.rule ? `Default (${accessLabels[inherited.rule]})` : "Allowed (no rule)",
+    pressed,
+    defaultLabel: inherited.rule ? `Default (${accessLabels[inherited.rule]})` : noRule.label,
     notice: everyoneSelected ? null : notice,
     lockedByEveryone: !everyoneSelected && orgRules.get(toolName) === "block",
   };

@@ -45,4 +45,13 @@ describe("@openwork/remote-desktop", () => {
     cache.keepFrame(key, img, 3_000);
     expect(cache.lastFrame(key, 4_000)).toBe(img);
   });
+
+  test("the live view's last frame stays available to show while a chat reconnects later the same day", () => {
+    const cache = createFrameCache(() => undefined);
+    const live = frameKey("org_1", "mem_1", "agent:pga_1", "browser");
+    const img = "data:image/jpeg;base64,/9j/4AAQSkZJRg==";
+    cache.keepFrame(live, img, 0);
+    expect(cache.lastFrame(live, 30 * 60_000)).toBe(img);
+    expect(cache.lastFrame(live, 24 * 60 * 60_000)).toBeNull();
+  });
 });

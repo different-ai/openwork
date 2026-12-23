@@ -19,6 +19,7 @@ export function registerMicrosoftGraphResourceRoutes<T extends { Variables: OrgR
     app.get(
       `${MICROSOFT_GRAPH_RESOURCE_PREFIX}${row.route}`,
       describeRoute({
+        "x-mcp": true,
         operationId: row.operationId,
         tags: ["Capability Sources"],
         summary: row.summary,

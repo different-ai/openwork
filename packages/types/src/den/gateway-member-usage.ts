@@ -1,6 +1,6 @@
 import { z } from "zod"
-import type { GatewayUsageResponse } from "./gateway-usage"
-import type { GatewayUsageBucket, GatewayUsageStatus } from "./gateway-usage-limits"
+import { gatewaySpendCoverage, type GatewaySpendCoverage, type GatewayUsageResponse } from "@openwork/types/den/gateway-usage"
+import { gatewayExternalBudgetSchema, type GatewayUsageBucket, type GatewayUsageStatus } from "@openwork/types/den/gateway-usage-limits"
 
 /**
  * A member's own AI Gateway usage (`GET /v1/gateway/usage/me`): the same daily
@@ -87,6 +87,8 @@ export const gatewayMemberUsageResponseSchema = z.object({
   usage: gatewayMemberUsageReportSchema,
   tokenMix: z.array(gatewayMemberTokenMixSchema),
   models: z.array(gatewayMemberModelSchema),
+  providerManagedBudgets: z.array(z.object({ id: z.string().min(1), name: z.string().min(1) })).optional(),
+  externalBudgets: z.array(gatewayExternalBudgetSchema).optional(),
 })
 export type GatewayMemberUsageResponse = z.infer<typeof gatewayMemberUsageResponseSchema>
 
@@ -189,6 +191,7 @@ export function gatewayMemberSeriesTotals(usage: GatewayUsageResponse["usage"]):
 
 export type GatewayMemberUsageMetrics = {
   spendMicroUsd: number | null
+  spendCoverage: GatewaySpendCoverage
   unpricedRequests: number | null
   requests: number | null
   tokens: number
@@ -198,9 +201,10 @@ export type GatewayMemberUsageMetrics = {
 /** The key figures at the top of My Usage. */
 export function gatewayMemberUsageMetrics(usage: GatewayUsageResponse["usage"]): GatewayMemberUsageMetrics {
   const totals = gatewayMemberSeriesTotals(usage)
-  const unknownSpend = usage.totalCostMicroUsd === 0 && usage.unpricedRequests !== 0 && (usage.requestCount ?? usage.totalTokens) > 0
+  const spendCoverage = gatewaySpendCoverage(usage)
   return {
-    spendMicroUsd: unknownSpend ? null : usage.totalCostMicroUsd,
+    spendMicroUsd: spendCoverage === "unknown" ? null : usage.totalCostMicroUsd,
+    spendCoverage,
     unpricedRequests: usage.unpricedRequests,
     requests: usage.requestCount ?? null,
     tokens: usage.totalTokens,
@@ -312,12 +316,13 @@ export type GatewayUsageLimitGroup = {
 
 /**
  * The member's limits as separate items: the default limit when one is set,
- * then one item per provider limit. Empty means no limit at all.
+ * then active local provider limits. External coverage is reported separately.
  */
-export function gatewayUsageLimitGroups(status: Pick<GatewayUsageStatus, "buckets" | "providers">): GatewayUsageLimitGroup[] {
+export function gatewayUsageLimitGroups(status: Pick<GatewayUsageStatus, "buckets" | "providers" | "externalBudgets">): GatewayUsageLimitGroup[] {
+  const excluded = new Set(status.externalBudgets?.filter((budget) => !budget.partial).map(({ providerId }) => providerId))
   return [
     ...(status.buckets.length ? [{ key: "default", providerName: null, buckets: status.buckets }] : []),
-    ...(status.providers ?? []).filter((provider) => provider.buckets.length)
+    ...(status.providers ?? []).filter((provider) => provider.buckets.length && !excluded.has(provider.providerId))
       .map((provider) => ({ key: provider.providerId, providerName: provider.providerName, buckets: provider.buckets })),
   ]
 }

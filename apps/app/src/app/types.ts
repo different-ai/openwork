@@ -28,6 +28,8 @@ export type SidebarSessionItem = {
   time?: {
     updated?: number | null;
     created?: number | null;
+    busy?: number | null;
+    idle?: number | null;
     archived?: number | null;
   };
   directory?: string | null;
@@ -117,6 +119,7 @@ export type ComposerAttachment = {
   kind: "image" | "file";
   file: File;
   previewUrl?: string;
+  path?: string;
 };
 
 export type SlashCommandOption = {

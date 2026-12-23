@@ -11,6 +11,7 @@ import {
 } from "react";
 
 import { MODEL_PREF_KEY, THINKING_PREF_KEY } from "../../app/constants";
+import { syncAnalyticsPreference } from "../../app/lib/analytics";
 import { coerceReleaseChannel } from "../../app/lib/release-channels";
 import type { ModelRef, ReleaseChannel, SettingsTab, View } from "../../app/types";
 import {
@@ -151,6 +152,10 @@ export function LocalProvider({ children }: LocalProviderProps) {
       const previous = prefsRef.current;
       const next = updater(previous);
       prefsRef.current = next;
+      if (next.analyticsEnabled !== previous.analyticsEnabled) {
+        writePersisted(LOCAL_PREFERENCES_KEY, next);
+        syncAnalyticsPreference(next.analyticsEnabled);
+      }
       setPrefsRaw(next);
       if (next.defaultModel && (
         next.defaultModel.providerID !== previous.defaultModel?.providerID ||

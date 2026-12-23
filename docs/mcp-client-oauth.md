@@ -30,6 +30,12 @@ any reverse-proxy prefix; do not substitute the web dashboard URL.
 These steps follow the [MCP authorization specification](https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization#resource-parameter-implementation)
 and [RFC 9728 discovery](https://www.rfc-editor.org/rfc/rfc9728.html).
 
+A Personal Agent whose client ID is admitted by the deployment may omit `resource`
+when starting sign-in, exchanging the code, or refreshing. If it sends `resource`,
+it must send exactly one known value. It can request `mcp:read`, `mcp:write`, and
+`offline_access`. Its access token is for `/mcp/agent` only; its refresh token
+keeps the approved scopes after browser sign-out.
+
 ## `invalid_target`: “must include the protected resource”
 
 This response means an MCP OAuth request omitted `resource`. Confirm that the
@@ -50,11 +56,11 @@ cookies, authorization codes, tokens, client secrets, or tenant identifiers.
 
 ## Regression evidence
 
-The existing `mcp-auth-rate-limit-recovery` journey follows the challenge to the
-protected-resource metadata, rejects missing, unknown, and repeated resources
-at authorization and code exchange, then exchanges the same code with the
-advertised resource and uses the token on MCP. Run:
+`ee/apps/den-api/test/api/poppy-sign-in-grants.api.test.ts` rejects missing,
+unknown, empty and repeated resources at authorization and at the token
+endpoint for a registered client and for a client identified by a metadata
+URL, and shows the exception for an admitted Personal Agent. Run:
 
 ```sh
-pnpm evals:e2e mcp-auth-rate-limit-recovery
+cd ee/apps/den-api && node --conditions=development --import tsx --test test/api/poppy-sign-in-grants.api.test.ts
 ```

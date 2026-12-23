@@ -79,11 +79,19 @@ test("right-clicking an agent in the desktop sidebar renames it, and the option 
   });
 
   await rightClick('[data-agent-row="theirs"]');
-  expect(menus.map((menu) => menu.items)).toEqual([[{ type: "item", id: "rename-agent", label: "Rename agent (Owner or manager only)", enabled: false }]]);
+  expect(menus.map((menu) => menu.items)).toEqual([[
+    { type: "item", id: "rename-agent", label: "Rename agent (Owner or manager only)", enabled: false },
+    { type: "separator" },
+    { type: "item", id: "delete-agent", label: "Delete agent (Owner only)", enabled: false },
+  ]]);
   expect(document.querySelector("[data-agent-rename-dialog]")).toBeNull();
 
   await rightClick('[data-agent-row="mine"]');
-  expect(menus.map((menu) => menu.items)[1]).toEqual([{ type: "item", id: "rename-agent", label: "Rename agent", enabled: true }]);
+  expect(menus.map((menu) => menu.items)[1]).toEqual([
+    { type: "item", id: "rename-agent", label: "Rename agent", enabled: true },
+    { type: "separator" },
+    { type: "item", id: "delete-agent", label: "Delete agent", enabled: true },
+  ]);
   const input = element("#rename-agent-name");
   if (!(input instanceof HTMLInputElement)) throw new Error("Missing name field");
   expect(input.value).toBe("Inbox helper");

@@ -1,5 +1,7 @@
 import { isDenTypeId } from "@openwork-ee/utils/typeid"
 import {
+  CLOUD_CHAT_SOURCE_ID,
+  COMPUTER_FILE_MAX_BYTES,
   computerAccessReportSchema,
   computerCommandClaimResponseSchema,
   computerCommandCompleteRequestSchema,
@@ -8,6 +10,7 @@ import {
   computerRunnerAccessResponseSchema,
 } from "@openwork/types/den/computers"
 import { Hono } from "hono"
+import { bodyLimit } from "hono/body-limit"
 import { z } from "zod"
 import { claimComputerCommand, completeComputerCommand, pendingComputerCommands, readComputerAccess, replaceComputerAccess, runnerComputer } from "../../computers/store.js"
 import { jsonValidator, paramValidator, queryValidator, type OrganizationContextVariables } from "../../middleware/index.js"
@@ -48,7 +51,14 @@ export function registerComputerRunnerRoutes<T extends { Variables: Partial<Orga
     if (report.grants.filter(({ source }) => source.kind === "workbot").length > 1) {
       return c.json({ error: "invalid_request", message: "Choose Workbot only once." }, 400)
     }
-    if (!await replaceComputerAccess(device, runner.runnerId, report)) {
+    if (report.grants.filter(({ source }) => source.kind === "computer" && source.id === CLOUD_CHAT_SOURCE_ID).length > 1) {
+      return c.json({ error: "invalid_request", message: "Choose Cloud chats only once." }, 400)
+    }
+    const saved = await replaceComputerAccess(device, runner, report)
+    if (saved === "cloud_chats_disabled") {
+      return c.json({ error: "invalid_request", message: "Cloud chats must be enabled to grant more access." }, 400)
+    }
+    if (!saved) {
       return c.json({ error: "invalid_request", message: "Choose another desktop that you own in this organization." }, 400)
     }
     return c.json({ ok: true }, 200)
@@ -82,6 +92,23 @@ export function registerComputerRunnerRoutes<T extends { Variables: Partial<Orga
     }
     if (result === "command_conflict") return c.json({ error: result, message: "This computer can't pick up the command." }, 409)
     return c.json({ assignment: result }, 200)
+  })
+
+  routes.post("/v1/computer-commands/:id/file", runnerRoute({
+    summary: "Return a requested file from the selected Desktop sandbox",
+    description: "Only the runner that claimed this Cloud file read can return the file as application/octet-stream.",
+    responses: { 200: jsonResponse("File received.", computerCommandCompleteResponseSchema), 400: jsonResponse("Invalid file.", runnerErrorSchema), 403: forbiddenResponse, 404: notFoundResponse, 409: completionConflictResponse, 413: jsonResponse("File too large.", runnerErrorSchema) },
+  }), authorize, paramValidator(idParamsSchema), bodyLimit({ maxSize: COMPUTER_FILE_MAX_BYTES, onError: c => c.json({ error: "file_too_large" }, 413) }), async c => {
+    const runner = c.get("computerRunner")
+    const { id } = c.req.valid("param")
+    const device = await runnerComputer(runner)
+    if (!device || !isDenTypeId("computerCommand", id)) return c.json({ error: "command_not_found" }, 404)
+    if (c.req.header("content-type") !== "application/octet-stream") return c.json({ error: "invalid_file" }, 400)
+    const result = await completeComputerCommand(runner, device, id, new Uint8Array(await c.req.arrayBuffer()))
+    if (result === "command_not_found") return c.json({ error: result }, 404)
+    if (result === "command_conflict") return c.json({ error: result, message: "This computer can't return a file for this command." }, 409)
+    signalComputerCommandUpdated(id)
+    return c.json({ command: { id, status: result } }, 200)
   })
 
   routes.post("/v1/computer-commands/:id/complete", runnerRoute({

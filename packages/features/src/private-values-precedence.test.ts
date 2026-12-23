@@ -2,16 +2,15 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import { featureRollout, resolveFeature, type FeatureContext } from "@openwork/features"
 
-const base: FeatureContext = { deployment: "cloud", locks: {}, rollouts: {}, overrides: {} }
+const base: FeatureContext = { deployment: "self_hosted", locks: {}, rollouts: {}, overrides: {} }
 const key = "privateValues"
 
-test("private values are off for everyone by default, on both deployments, and an organization's own setting turns them on for it alone", () => {
-  for (const deployment of ["cloud", "self_hosted"] as const) {
-    const off = resolveFeature(key, { ...base, deployment })
-    assert.deepEqual([off.enabled, off.source, off.everyone], [false, "everyone", false], deployment)
-    const overridden = resolveFeature(key, { ...base, deployment, overrides: { [key]: true } })
-    assert.deepEqual([overridden.enabled, overridden.source, overridden.everyone], [true, "override", false], deployment)
-  }
+test("private values ship on Cloud and remain opt-in for self-hosted organizations", () => {
+  assert.equal(resolveFeature(key, { ...base, deployment: "cloud" }).enabled, true)
+  const off = resolveFeature(key, base)
+  assert.deepEqual([off.enabled, off.source, off.everyone], [false, "everyone", false])
+  const overridden = resolveFeature(key, { ...base, overrides: { [key]: true } })
+  assert.deepEqual([overridden.enabled, overridden.source, overridden.everyone], [true, "override", false])
   assert.deepEqual(featureRollout(key, {}), { enabled: false, killed: false })
 })
 

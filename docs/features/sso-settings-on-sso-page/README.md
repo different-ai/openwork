@@ -2,7 +2,7 @@
 
 - Retired rollout key: `ssoSettingsOnSsoPage`
 - Deployments: cloud and self-hosted; generally available (no flag)
-- Author: OmarMcAdam
+- Author: team@openworklabs.com
 
 ## What changes
 

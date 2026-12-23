@@ -10,6 +10,7 @@ import {
   getMcpConnectionRoute,
   getMcpConnectionsRoute,
 } from "../../_lib/den-org";
+import { standaloneDashboardPrefetch } from "../../_lib/dashboard-host";
 import { useOrgDashboard } from "../_providers/org-dashboard-provider";
 import { connectionForPresetUrl, GOOGLE_WORKSPACE_QUICK_ADD_ID, MICROSOFT_365_QUICK_ADD_ID } from "./connector-catalog";
 import { displayedConnectorConnections } from "./connector-detail";
@@ -31,12 +32,12 @@ export function customConnectorQuery(input: { name: string; url: string }): stri
 
 export function usePrefetchConnectorCatalog(): () => void {
   const queryClient = useQueryClient();
-  return () => {
+  return standaloneDashboardPrefetch(() => {
     void queryClient.fetchQuery(mcpConnectionPresetsQueryOptions()).then(
       (presets) => { for (const preset of presets) preloadConnectorLogo(preset.displayName, preset.url); },
       () => undefined,
     );
-  };
+  });
 }
 
 export const NATIVE_CATALOG_ENTRIES: CatalogEntry[] = [

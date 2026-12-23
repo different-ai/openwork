@@ -12,7 +12,7 @@ const ARTIFACTS = "/v1/mcp-apps"
 const WORKFLOWS = "/v1/workflows"
 const REVISION = /\/revisions\/([^/]+)\//
 const WHOLE_PLUGIN = "Access is given on the artifact's Plugin, so it covers everything else in that Plugin too."
-const NO_STORAGE = "Artifacts have no SQLite or other database of their own, so --storage is not supported. The storage that exists is typed collections, which an artifact declares when it is built in chat, and only where the artifactStorage feature is on. An artifact you replace keeps the collections it already has."
+const NO_STORAGE = "Artifacts have no SQLite or other database of their own, so --storage is not supported. The storage that exists is typed collections, which an artifact declares when it is built in chat, in OpenWork Cloud. An artifact you replace keeps the collections it already has."
 const LIMITS = "An artifact is a React view that runs in a sandboxed frame: it cannot listen on a port, run timers on a server, or fetch from the network."
 
 type Artifact = { id: string; name: string; description: string | null; pluginId: string; pluginName: string; yours: boolean; revisionId: string | null }

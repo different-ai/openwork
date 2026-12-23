@@ -60,12 +60,13 @@ function messages() {
 test("a finished remote turn renders through the chat renderer, folded to Worked for", async () => {
   await render(<RemoteTranscriptView threadKey="command:cmd_1" messages={messages()} running={false} showThinking={false} developerMode={false} />, async (container) => {
     const fold = container.querySelector<HTMLElement>("[data-testid='completed-work-rail']")
-    // The finished turn folds; the one with a failed step stays open with it in view (T2).
+    // Both answered turns fold; the failed step the agent recovered from stays inside the fold (T1, T2).
     const folds = container.querySelectorAll<HTMLElement>("[data-testid='completed-work-rail']")
-    expect(folds.length).toBe(1)
+    expect(folds.length).toBe(2)
     expect(fold?.textContent).toContain("Worked for 43s")
+    expect(folds[1]?.textContent).not.toContain("failed")
     expect(container.querySelector("strong")?.textContent).toBe("two files")
-    expect(container.textContent).toContain("missing-notes.md")
+    expect(container.textContent).not.toContain("missing-notes.md")
     expect(container.textContent).toContain("There are no notes.")
     // Read only: the turns carry no branch action.
     expect(container.querySelector("[aria-label='Branch in new chat']")).toBeNull()

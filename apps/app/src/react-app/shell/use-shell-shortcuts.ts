@@ -1,9 +1,13 @@
 import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { useDesktopFeature } from "@/react-app/domains/session/status/use-desktop-feature";
+import { actionKeys, useActionShortcutsStore } from "../kernel/app-actions";
 import { usePlatform } from "../kernel/platform";
 import {
   createSessionNumberHintReveal,
   getSessionNumberShortcutIntent,
   hasSessionNumberShortcutOwner,
+  isRightControlEvent,
+  isRightMetaEvent,
   isSessionNumberModifierKey,
   isSessionNumberModifierPressed,
   nextSessionNumberModifierHeld,
@@ -50,12 +54,31 @@ export function useCommandPaletteShortcut(enabled = true) {
   });
 
   useEffect(() => {
+    if (!enabled) return;
     const handler = (event: KeyboardEvent) => handleCommandPaletteShortcut(event);
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, []);
+  }, [enabled]);
 
   return { commandPaletteOpen, setCommandPaletteOpen };
+}
+
+export function useNewSessionShortcut(onCreate?: () => void) {
+  const platform = usePlatform();
+  const enabled = Boolean(onCreate);
+  const handle = useEffectEvent((event: KeyboardEvent) => {
+    if (!onCreate || event.defaultPrevented) return;
+    if (!isNewSessionShortcut(event, resolveSessionNumberShortcutOs(platform.os, navigator.platform))) return;
+    if (hasSessionNumberShortcutOwner(document)) return;
+    event.preventDefault();
+    if (!event.repeat) onCreate();
+  });
+  useEffect(() => {
+    if (!enabled) return;
+    const handler = (event: KeyboardEvent) => handle(event);
+    window.addEventListener("keydown", handler, true);
+    return () => window.removeEventListener("keydown", handler, true);
+  }, [enabled]);
 }
 
 export function useShellShortcuts(input: UseShellShortcutsInput) {
@@ -87,6 +110,10 @@ export function useShellShortcuts(input: UseShellShortcutsInput) {
     platform.os,
     typeof navigator === "undefined" ? "" : navigator.platform,
   );
+  const pushToTalkEnabled = useDesktopFeature("dictationPushToTalk");
+  const dictationHoldKeys = useActionShortcutsStore((state) => actionKeys(state, "dictation.hold"));
+  const ignoreRightControl = sessionNumberOs !== "macos" && pushToTalkEnabled && dictationHoldKeys === "Hold:ControlRight";
+  const ignoreRightMeta = sessionNumberOs === "macos" && pushToTalkEnabled && dictationHoldKeys === "Hold:MetaRight";
 
   const clearSessionNumberShortcuts = useEffectEvent((
     cancelUntilRelease: boolean,
@@ -171,15 +198,10 @@ export function useShellShortcuts(input: UseShellShortcutsInput) {
     }
   });
 
-  const handleNewSessionKeyDown = useEffectEvent((event: KeyboardEvent) => {
-    if (event.defaultPrevented) return;
-    if (!isNewSessionShortcut(event, sessionNumberOs)) return;
-    if (hasSessionNumberShortcutOwner(document)) return;
-    event.preventDefault();
-    if (!event.repeat) onCreateNewSession();
-  });
+  useNewSessionShortcut(onCreateNewSession);
 
   const handleSessionNumberKeyDown = useEffectEvent((event: KeyboardEvent) => {
+    if (event.defaultPrevented) return;
     if (
       sessionNumberModifierHeldRef.current &&
       !isSessionNumberModifierPressed(event, sessionNumberOs)
@@ -189,8 +211,11 @@ export function useShellShortcuts(input: UseShellShortcutsInput) {
     const intent = getSessionNumberShortcutIntent(event, sessionNumberOs, {
       ownerActive: hasSessionNumberShortcutOwner(document),
       cancelled: sessionNumberCancelledRef.current,
+      ignoreRightControl,
+      ignoreRightMeta,
     });
     if (intent.type === "ignore") {
+      if ((ignoreRightControl && isRightControlEvent(event)) || (ignoreRightMeta && isRightMetaEvent(event))) return;
       if (isSessionNumberModifierKey(event.key, sessionNumberOs)) {
         clearSessionNumberShortcuts(true, "owner-change");
       }
@@ -211,6 +236,7 @@ export function useShellShortcuts(input: UseShellShortcutsInput) {
 
   const handleSessionNumberKeyUp = useEffectEvent((event: KeyboardEvent) => {
     if (!isSessionNumberModifierKey(event.key, sessionNumberOs)) return;
+    if ((ignoreRightControl && isRightControlEvent(event)) || (ignoreRightMeta && isRightMetaEvent(event))) return;
     clearSessionNumberShortcuts(false, "modifier-up");
   });
 
@@ -227,12 +253,6 @@ export function useShellShortcuts(input: UseShellShortcutsInput) {
     const handler = (event: KeyboardEvent) => handleGlobalShortcut(event);
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, []);
-
-  useEffect(() => {
-    const handler = (event: KeyboardEvent) => handleNewSessionKeyDown(event);
-    window.addEventListener("keydown", handler, true);
-    return () => window.removeEventListener("keydown", handler, true);
   }, []);
 
   useEffect(() => {

@@ -11,6 +11,7 @@ const PROVIDERS_AREA = "ai-gateway.providers"
 
 export const gatewayModelHintSchema = z.object({
   modelGroup: z.string().trim().min(1).max(255),
+  modelProfile: z.literal(true).optional(),
   credentialSet: z.string().trim().min(1).max(255),
   modelId: z.string().trim().min(1).max(255),
 }).strict()
@@ -34,7 +35,7 @@ export async function describeGatewayModel(ctx: ConfigAreaContext, model: string
   if (!row) return null
   const provider: ConfigRef = { $ref: `${PROVIDERS_AREA}/${row.providerId}`, name: row.providerName }
   const [group] = await ctx.db
-    .select({ name: GatewayModelGroupTable.name })
+    .select({ name: GatewayModelGroupTable.name, profile: GatewayModelGroupTable.profile })
     .from(GatewayModelGroupTable)
     .where(and(eq(GatewayModelGroupTable.id, alias.modelGroupId), eq(GatewayModelGroupTable.gateway_provider_id, row.providerId)))
     .limit(1)
@@ -43,7 +44,7 @@ export async function describeGatewayModel(ctx: ConfigAreaContext, model: string
     .from(GatewayCredentialSetTable)
     .where(and(eq(GatewayCredentialSetTable.id, alias.credentialSetId), eq(GatewayCredentialSetTable.gateway_provider_id, row.providerId)))
     .limit(1)
-  const hint = group && set ? gatewayModelHintSchema.safeParse({ modelGroup: group.name, credentialSet: set.name, modelId: row.modelId }) : null
+  const hint = group && set ? gatewayModelHintSchema.safeParse({ modelGroup: group.name, ...(group.profile ? { modelProfile: true } : {}), credentialSet: set.name, modelId: row.modelId }) : null
   return { provider, gatewayModel: hint?.success ? hint.data : null }
 }
 
@@ -79,14 +80,14 @@ export async function localGatewayModel(ctx: ConfigAreaContext, input: { model: 
     .where(and(eq(GatewayProviderModelTable.gateway_provider_id, providerId), eq(GatewayProviderModelTable.model_id, input.hint.modelId)))
     .limit(1)
   const groups = await ctx.db
-    .select({ id: GatewayModelGroupTable.id, name: GatewayModelGroupTable.name })
+    .select({ id: GatewayModelGroupTable.id, name: GatewayModelGroupTable.name, profile: GatewayModelGroupTable.profile })
     .from(GatewayModelGroupTable)
     .where(eq(GatewayModelGroupTable.gateway_provider_id, providerId))
   const sets = await ctx.db
     .select({ id: GatewayCredentialSetTable.id, name: GatewayCredentialSetTable.name })
     .from(GatewayCredentialSetTable)
     .where(eq(GatewayCredentialSetTable.gateway_provider_id, providerId))
-  const group = pick(groups, alias.modelGroupId, input.hint.modelGroup)
+  const group = pick(groups.filter((entry) => Boolean(entry.profile) === Boolean(input.hint?.modelProfile)), alias.modelGroupId, input.hint.modelGroup)
   const set = pick(sets, alias.credentialSetId, input.hint.credentialSet)
   if (!model || !group || !set) return input.model
   return createGatewayModelAlias({ modelGroupId: group.id, credentialSetId: set.id, gatewayProviderModelId: model.id })
@@ -96,7 +97,8 @@ export function gatewayModelLabel(model: string, provider: unknown, hint: unknow
   const named = readGatewayModelHint(hint)
   if (!named) return model
   const name = isJsonObject(provider) && typeof provider.name === "string" && provider.name ? provider.name : null
-  return name ? `${named.modelId} on ${name}` : named.modelId
+  const label = named.modelProfile ? `${named.modelGroup} (${named.modelId})` : named.modelId
+  return name ? `${label} on ${name}` : label
 }
 
 export function modelNotUsable(label: string): string {

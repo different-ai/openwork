@@ -1,8 +1,12 @@
+import { importMode, markerKey, nextMarker, readMarker, readOnly, migrationAction } from "./migration.js"
+import { cellTransfer, dropUserObjects } from "@openwork-ee/cell-host/transfer"
 import { DurableObject } from "cloudflare:workers"
 import { createHash, timingSafeEqual } from "node:crypto"
 import { z } from "zod"
 
-type Env = { ARTIFACT_STORAGE_TOKEN?: string; ARTIFACT_DATABASE: CellNamespace }
+type Env = { ARTIFACT_STORAGE_TOKEN?: string; CELL_TRANSFER_TOKEN?: string; ARTIFACT_DATABASE: CellNamespace }
+
+const MAX_TRANSFER_BYTES = 64 * 1024 * 1024
 
 const DEN_ID = /^[a-z]{2,12}_[0-9a-z]{26}$/u
 const MAX_BODY_BYTES = 1024 * 1024
@@ -57,8 +61,21 @@ async function boundedBody(request: Request): Promise<Uint8Array<ArrayBuffer> | 
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
+    if (env.CELL_TRANSFER_TOKEN && env.CELL_TRANSFER_TOKEN.length >= 32) {
+      const transfer = cellTransfer.route(request, { token: env.CELL_TRANSFER_TOKEN, namespace: env.ARTIFACT_DATABASE })
+      if (transfer) return transfer
+    }
     const pathname = new URL(request.url).pathname
     if (request.method === "GET" && pathname === "/health") return Response.json({ ok: true })
+    const control = /^\/migration\/v1\/([^/]+)\/([^/]+)\/(freeze|release|activate|retire|discard|staged)\/([1-9][0-9]*)$/u.exec(pathname)
+    if (control) {
+      const [, org, app, action, attempt] = control
+      const token = env.CELL_TRANSFER_TOKEN
+      if (!token || token.length < 32) return error(404, "not_found", "Migration is disabled.")
+      if (!timingSafeEqual(digest(request.headers.get("authorization") ?? ""), digest(`Bearer ${token}`))) return error(401, "unauthorized", "Migration token required.")
+      if (request.method !== "POST" || !DEN_ID.test(org) || !DEN_ID.test(app) || !Number.isSafeInteger(Number(attempt))) return error(400, "invalid_request", "Invalid migration request.")
+      return env.ARTIFACT_DATABASE.getByName(`${org}/${app}`).fetch(new Request(`https://artifact-storage.internal/migration/${action}/${attempt}`, { method: "POST" }))
+    }
     const token = env.ARTIFACT_STORAGE_TOKEN
     if (!token || token.length < 24) return error(503, "unavailable", "Artifact storage is not configured.")
     if (!timingSafeEqual(digest(request.headers.get("authorization") ?? ""), digest(`Bearer ${token}`))) {
@@ -90,11 +107,52 @@ export class ArtifactDatabase extends DurableObject<Env> {
   }
 
   async fetch(request: Request): Promise<Response> {
+    if (cellTransfer.isCellRequest(request)) {
+      return cellTransfer.handle(request, this.ctx, {
+        token: this.env.CELL_TRANSFER_TOKEN,
+        maxBytes: MAX_TRANSFER_BYTES,
+        migrationImport: (kv, attempt) => importMode(readMarker(this.ctx.storage.kv.get(markerKey)), kv.get(markerKey), attempt),
+        afterImport: () => { this.appliedVersion = -1 },
+      })
+    }
     const storage = this.ctx.storage
+    const migration = /^\/migration\/(freeze|release|activate|retire|discard|staged)\/([1-9][0-9]*)$/u.exec(new URL(request.url).pathname)
+    const locked = () => error(409, "artifact_migrating", "Saved data is temporarily read-only during migration. Try saving again shortly.")
+    if (migration) {
+      return this.ctx.blockConcurrencyWhile(async () => storage.transactionSync(() => {
+        const current = readMarker(storage.kv.get(markerKey))
+        if (migration[1] === "staged") {
+          return current?.phase === "frozen" && current.attempt === Number(migration[2])
+            ? Response.json({ id: this.ctx.id.toString() }) : locked()
+        }
+        const action = migrationAction.parse(migration[1])
+        const next = nextMarker(current, action, Number(migration[2]))
+        if (!next) return locked()
+        if (next !== current && (action === "retire" || action === "discard")) {
+          if (action === "discard" && !current) {
+            const keys = Array.from(storage.kv.list({ limit: 1 }))
+            const tables = storage.sql.exec("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT GLOB '_cf_*' AND name NOT GLOB '_litestream_*' AND name NOT GLOB 'sqlite_*' LIMIT 1").toArray()
+            if (keys.length || tables.length) return Response.json({ preserved: true })
+          }
+          dropUserObjects(storage.sql)
+          for (const [key] of Array.from(storage.kv.list())) storage.kv.delete(key)
+          this.appliedVersion = -1
+        }
+        storage.kv.put(markerKey, next)
+        return Response.json({ id: this.ctx.id.toString() })
+      }))
+    }
     if (request.method === "DELETE") {
       return this.ctx.blockConcurrencyWhile(async () => {
         try {
-          await storage.deleteAll()
+          const marker = readMarker(storage.kv.get(markerKey))
+          if (readOnly(marker)) return locked()
+          if (marker) {
+            storage.transactionSync(() => {
+              dropUserObjects(storage.sql)
+              for (const [key] of Array.from(storage.kv.list())) if (key !== markerKey) storage.kv.delete(key)
+            })
+          } else await storage.deleteAll()
           this.appliedVersion = -1
           return new Response(null, { status: 204 })
         } catch {
@@ -112,9 +170,10 @@ export class ArtifactDatabase extends DurableObject<Env> {
       if (new URL(request.url).pathname === "/query") {
         const parsed = queryBody.safeParse(body)
         if (!parsed.success) return error(400, "invalid_body", "Invalid query body.")
+        if (readMarker(storage.kv.get(markerKey))?.phase === "retired") return locked()
         if (storage.kv.get(WRITTEN) !== true) return Response.json({ rows: [] })
         const input = parsed.data
-        if (input.schema.version > this.appliedVersion) {
+        if (input.schema.version > this.appliedVersion && !readOnly(readMarker(storage.kv.get(markerKey)))) {
           storage.transactionSync(() => this.applySchema(input.schema))
           this.appliedVersion = input.schema.version
         }
@@ -130,12 +189,16 @@ export class ArtifactDatabase extends DurableObject<Env> {
       const parsed = writeBody.safeParse(body)
       if (!parsed.success) return error(400, "invalid_body", "Invalid write body.")
       const input = parsed.data
+      if (readOnly(readMarker(storage.kv.get(markerKey)))) return locked()
       const changes = storage.transactionSync(() => {
         this.applySchema(input.schema)
+        let previous = storage.sql.exec("SELECT total_changes() AS total").toArray()[0].total
         const counts = input.statements.map(({ sql, params }) => {
-          const cursor = storage.sql.exec(sql, ...(params ?? []))
-          Array.from(cursor)
-          return cursor.rowsWritten
+          storage.sql.exec(sql, ...(params ?? [])).toArray()
+          const [{ total, direct }] = storage.sql.exec("SELECT total_changes() AS total, changes() AS direct").toArray()
+          const directRowsChanged = total === previous ? 0 : direct
+          previous = total
+          return directRowsChanged
         })
         if (storage.kv.get(WRITTEN) !== true) storage.kv.put(WRITTEN, true)
         return counts

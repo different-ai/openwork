@@ -147,13 +147,15 @@ export async function settleHarnessFeedback(report: ClaimedHarnessFeedback, sett
       }
       if ("groupId" in settlement) {
         const target = and(groupScope, eq(Groups.id, settlement.groupId))
-        const [group] = await tx.select({ id: Groups.id, linearIssueId: Groups.linearIssueId }).from(Groups).where(target).for("update")
+        const [group] = await tx.select({ id: Groups.id }).from(Groups).where(target).for("update")
         if (!group) throw new Error("Harness feedback issue unavailable")
         groupId = group.id
+        const reportedAt = sql`(select ${Reports.createdAt} from ${Reports} where ${Reports.id} = ${report.id})`
+        const cameBack = sql`${Groups.resolvedEffectiveAt} is not null and ${reportedAt} >= ${Groups.resolvedEffectiveAt}`
         await tx.update(Groups).set({
           reportCount: sql`${Groups.reportCount} + 1`, lastSeenAt: sql`greatest(${Groups.lastSeenAt}, ${seenAt})`,
-          ...(group.linearIssueId ? { notifyState: "pending", notifyAttempts: 0,
-            notifyLeaseExpiresAt: sql`case when ${Groups.notifyLeaseOwner} is null then null else ${Groups.notifyLeaseExpiresAt} end` } : {}),
+          cameBackAt: sql`case when ${cameBack} then coalesce(${Groups.cameBackAt}, ${reportedAt}) else ${Groups.cameBackAt} end`,
+          cameBackCount: sql`${Groups.cameBackCount} + case when ${cameBack} then 1 else 0 end`,
         }).where(target)
       } else {
         groupId = createDenTypeId("harnessFeedbackGroup")
@@ -174,43 +176,9 @@ export async function settleHarnessFeedback(report: ClaimedHarnessFeedback, sett
   })
 }
 
-const MAX_NOTIFY_BATCH = 4
-const NOTIFY_LEASE_MS = 60_000
-const groupNotificationFields = {
-  id: Groups.id, organizationId: Groups.organizationId, title: Groups.title, theme: Groups.theme, category: Groups.category,
-  tool: Groups.tool, notifyAttempts: Groups.notifyAttempts, notifyLeaseOwner: Groups.notifyLeaseOwner,
-  reportCount: Groups.reportCount, linearReportCount: Groups.linearReportCount, linearPendingReportCount: Groups.linearPendingReportCount,
-  linearIssueId: Groups.linearIssueId, linearIssueIdentifier: Groups.linearIssueIdentifier, linearIssueUrl: Groups.linearIssueUrl,
-}
-
 function sessionTimestampFromEpochMs(epochMs: number) {
   return sql`from_unixtime(${epochMs / 1000})`
 }
-
-export async function claimDueHarnessFeedbackGroups(limit: number, now: Date, enabledIds?: DenTypeId<"organization">[], linear = false) {
-  const organizationIds = enabledIds ?? await harnessFeedbackOrganizationIds()
-  if (!organizationIds.length || !Number.isSafeInteger(limit) || limit <= 0) return []
-  return db.transaction(async (tx) => {
-    const rows = await tx.select(groupNotificationFields).from(Groups).where(and(
-      inArray(Groups.organizationId, organizationIds), eq(Groups.notifyState, "pending"),
-      linear ? undefined : and(isNull(Groups.linearIssueId), isNull(Groups.linearPendingReportCount)),
-      or(isNull(Groups.notifyLeaseExpiresAt), lte(Groups.notifyLeaseExpiresAt, sessionTimestampFromEpochMs(now.getTime()))),
-    )).orderBy(asc(Groups.notifyLeaseExpiresAt), asc(Groups.id)).limit(Math.min(limit, MAX_NOTIFY_BATCH)).for("update", { skipLocked: true })
-    if (!rows.length) return []
-    const notifyLeaseOwner = randomUUID()
-    const expiresAt = now.getTime() + NOTIFY_LEASE_MS
-    await tx.update(Groups).set({ notifyLeaseOwner, notifyLeaseExpiresAt: sessionTimestampFromEpochMs(expiresAt),
-      ...(linear ? { linearPendingReportCount: sql`coalesce(${Groups.linearPendingReportCount}, ${Groups.reportCount})` } : {}),
-    })
-      .where(inArray(Groups.id, rows.map((row) => row.id)))
-    return rows.map((row) => ({ ...row, expiredInFlight: row.notifyLeaseOwner !== null, notifyLeaseOwner, expiresAt,
-      linearPendingReportCount: linear ? row.linearPendingReportCount ?? row.reportCount : null }))
-  })
-}
-
-export type ClaimedHarnessFeedbackGroup = Awaited<ReturnType<typeof claimDueHarnessFeedbackGroups>>[number]
-type NotifySettlement = { state: "failed" } | { state: "pending"; retryAt: number } |
-  { state: "delivered"; linear?: { id: string; identifier: string | null; url: string | null; reportCount: number } }
 
 function affectedRows(result: unknown): number {
   if (Array.isArray(result)) return affectedRows(result[0])
@@ -229,27 +197,60 @@ export async function requeueHarnessFeedbackReports() {
   return affectedRows(result)
 }
 
-export async function settleHarnessFeedbackGroup(group: ClaimedHarnessFeedbackGroup, settlement: NotifySettlement, now: Date) {
-  const linear = settlement.state === "delivered" ? settlement.linear : undefined
-  const hasMore = linear && sql`${Groups.reportCount} > ${linear.reportCount}`
-  const result = await db.update(Groups).set({
-    notifyState: hasMore ? sql`if(${hasMore}, 'pending', 'delivered')` : settlement.state,
-    notifyAttempts: hasMore ? sql`if(${hasMore}, 0, ${Groups.notifyAttempts} + 1)` : sql`${Groups.notifyAttempts} + 1`, notifyLeaseOwner: null,
-    ...(linear ? { linearIssueId: linear.id, linearIssueIdentifier: linear.identifier, linearIssueUrl: linear.url,
-      linearReportCount: linear.reportCount, linearPendingReportCount: null } : {}),
-    notifyLeaseExpiresAt: settlement.state === "pending" ? sessionTimestampFromEpochMs(settlement.retryAt) : null,
-    notifiedAt: settlement.state === "delivered" ? sessionTimestampFromEpochMs(now.getTime()) : null,
-  }).where(and(
-    eq(Groups.organizationId, group.organizationId), eq(Groups.id, group.id), eq(Groups.notifyState, "pending"),
-    eq(Groups.notifyLeaseOwner, group.notifyLeaseOwner), gt(Groups.notifyLeaseExpiresAt, sessionTimestampFromEpochMs(now.getTime())),
-  ))
-  return affectedRows(result) > 0
+export const HARNESS_FEEDBACK_WATCH_DAYS = 7
+export const HARNESS_FEEDBACK_ISSUE_STATES = ["open", "watching", "resolved", "came_back"] as const
+export type HarnessFeedbackIssueState = typeof HARNESS_FEEDBACK_ISSUE_STATES[number]
+
+type ResolutionFields = Pick<typeof Groups.$inferSelect, "resolvedAt" | "resolvedEffectiveAt" | "resolvedPullRequest" | "resolvedCommit" | "cameBackAt" | "cameBackCount">
+
+export function harnessFeedbackResolution(group: ResolutionFields, now = Date.now()) {
+  const effectiveAt = group.resolvedEffectiveAt
+  const state: HarnessFeedbackIssueState = !group.resolvedAt || !effectiveAt ? "open"
+    : group.cameBackAt ? "came_back"
+    : now - effectiveAt.getTime() >= HARNESS_FEEDBACK_WATCH_DAYS * 86_400_000 ? "resolved" : "watching"
+  return {
+    state,
+    resolution: group.resolvedAt && effectiveAt ? {
+      resolvedAt: group.resolvedAt.toISOString(), effectiveAt: effectiveAt.toISOString(),
+      pullRequest: group.resolvedPullRequest, commit: group.resolvedCommit,
+      cameBackAt: group.cameBackAt?.toISOString() ?? null, reportsSinceFix: group.cameBackCount,
+    } : null,
+  }
 }
 
-export async function retryHarnessFeedbackGroup(organizationId: DenTypeId<"organization">, groupId: DenTypeId<"harnessFeedbackGroup">) {
+const resolutionColumns = {
+  resolvedAt: Groups.resolvedAt, resolvedEffectiveAt: Groups.resolvedEffectiveAt, resolvedPullRequest: Groups.resolvedPullRequest,
+  resolvedCommit: Groups.resolvedCommit, cameBackAt: Groups.cameBackAt, cameBackCount: Groups.cameBackCount,
+}
+
+export async function resolveHarnessFeedbackGroup(organizationId: OrganizationId, groupId: GroupId,
+  input: { pullRequest: number; commit?: string; effectiveAt?: Date }, now = new Date()) {
+  const effectiveAt = input.effectiveAt ?? now
+  return db.transaction(async (tx) => {
+    const target = and(eq(Groups.organizationId, organizationId), eq(Groups.id, groupId))
+    const [group] = await tx.select({ id: Groups.id }).from(Groups).where(target).for("update")
+    if (!group) return null
+    const sinceFix = and(eq(Reports.organizationId, organizationId), eq(Reports.groupId, groupId),
+      gte(Reports.createdAt, sessionTimestampFromEpochMs(effectiveAt.getTime())))
+    const [after] = await tx.select({
+      value: count(), firstMs: sql`unix_timestamp(min(${Reports.createdAt})) * 1000`.mapWith((value) => value === null ? null : Number(value)),
+    }).from(Reports).where(sinceFix)
+    const fields = {
+      resolvedAt: now, resolvedEffectiveAt: effectiveAt, resolvedPullRequest: input.pullRequest, resolvedCommit: input.commit ?? null,
+      cameBackAt: after?.firstMs ? new Date(after.firstMs) : null, cameBackCount: after?.value ?? 0,
+    }
+    await tx.update(Groups).set({
+      ...fields, resolvedAt: sessionTimestampFromEpochMs(now.getTime()), resolvedEffectiveAt: sessionTimestampFromEpochMs(effectiveAt.getTime()),
+      cameBackAt: after?.firstMs ? sessionTimestampFromEpochMs(after.firstMs) : null,
+    }).where(target)
+    return harnessFeedbackResolution(fields, now.getTime())
+  })
+}
+
+export async function reopenHarnessFeedbackGroup(organizationId: OrganizationId, groupId: GroupId) {
   const result = await db.update(Groups).set({
-    notifyState: "pending", notifyAttempts: 0, notifyLeaseOwner: null, notifyLeaseExpiresAt: null, notifiedAt: null,
-  }).where(and(eq(Groups.organizationId, organizationId), eq(Groups.id, groupId), eq(Groups.notifyState, "failed")))
+    resolvedAt: null, resolvedEffectiveAt: null, resolvedPullRequest: null, resolvedCommit: null, cameBackAt: null, cameBackCount: 0,
+  }).where(and(eq(Groups.organizationId, organizationId), eq(Groups.id, groupId)))
   return affectedRows(result) > 0
 }
 
@@ -268,8 +269,7 @@ export async function listHarnessFeedback(organizationIds: OrganizationId[], sel
     db.select({
       id: Groups.id, organizationId: Groups.organizationId, title: Groups.title, theme: Groups.theme, category: Groups.category,
       surface: Groups.surface, tool: Groups.tool, reportCount: Groups.reportCount, firstSeenAt: Groups.firstSeenAt,
-      lastSeenAt: Groups.lastSeenAt, notifyState: Groups.notifyState,
-      linearIssueIdentifier: Groups.linearIssueIdentifier, linearIssueUrl: Groups.linearIssueUrl,
+      lastSeenAt: Groups.lastSeenAt, ...resolutionColumns,
     }).from(Groups).where(and(groupScope, theme ? eq(Groups.theme, theme) : undefined))
       .orderBy(...(selectedGroupId ? [desc(eq(Groups.id, selectedGroupId))] : []), desc(Groups.lastSeenAt), desc(Groups.id)).limit(PAGE_SIZE),
     db.select(reportMetadata).from(Reports).where(and(reportScope, isNull(Reports.groupId)))
@@ -284,8 +284,11 @@ export async function listHarnessFeedback(organizationIds: OrganizationId[], sel
     summary: { groups: themeTotals.reduce((sum, row) => sum + row.count, 0), reports: reportTotals?.total ?? 0, ungrouped: reportTotals?.ungrouped ?? 0, pending: reportTotals?.pending ?? 0 },
     themes: themeTotals.flatMap(({ theme, count }) => theme ? [{ theme, count, label: HARNESS_FEEDBACK_THEME_LABELS[theme] }] : [])
       .sort((a, b) => a.label.localeCompare(b.label)),
-    groups: groups.map((group) => ({ ...group, themeLabel: group.theme ? HARNESS_FEEDBACK_THEME_LABELS[group.theme] : null,
-      categoryLabel: harnessFeedbackCategoryLabel(group.category), firstSeenAt: group.firstSeenAt.toISOString(), lastSeenAt: group.lastSeenAt.toISOString() })),
+    groups: groups.map(({ resolvedAt, resolvedEffectiveAt, resolvedPullRequest, resolvedCommit, cameBackAt, cameBackCount, ...group }) => ({
+      ...group, themeLabel: group.theme ? HARNESS_FEEDBACK_THEME_LABELS[group.theme] : null,
+      categoryLabel: harnessFeedbackCategoryLabel(group.category), firstSeenAt: group.firstSeenAt.toISOString(), lastSeenAt: group.lastSeenAt.toISOString(),
+      ...harnessFeedbackResolution({ resolvedAt, resolvedEffectiveAt, resolvedPullRequest, resolvedCommit, cameBackAt, cameBackCount }),
+    })),
     ungroupedReports: ungroupedReports.map((report) => ({ ...report, createdAt: report.createdAt.toISOString() })),
   }
 }
@@ -300,11 +303,11 @@ export async function readUngroupedHarnessFeedbackReport(organizationId: DenType
 }
 
 export async function readHarnessFeedbackGroup(organizationId: DenTypeId<"organization">, groupId: DenTypeId<"harnessFeedbackGroup">) {
-  const [group] = await db.select({ linearIssueIdentifier: Groups.linearIssueIdentifier, linearIssueUrl: Groups.linearIssueUrl }).from(Groups)
+  const [group] = await db.select({ id: Groups.id }).from(Groups)
     .where(and(eq(Groups.organizationId, organizationId), eq(Groups.id, groupId))).limit(1)
   if (!group) return null
   const reports = await db.select(reportDetails)
     .from(Reports).where(and(eq(Reports.organizationId, organizationId), eq(Reports.groupId, groupId)))
     .orderBy(desc(Reports.createdAt), desc(Reports.id)).limit(PAGE_SIZE)
-  return { ...group, reports: reports.map((report) => ({ ...report, createdAt: report.createdAt.toISOString() })) }
+  return { reports: reports.map((report) => ({ ...report, createdAt: report.createdAt.toISOString() })) }
 }

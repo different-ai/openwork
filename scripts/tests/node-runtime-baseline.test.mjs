@@ -7,8 +7,8 @@ import { test } from "node:test";
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const read = (path) => readFileSync(new URL(`../../${path}`, import.meta.url), "utf8");
 const tracked = execFileSync("git", ["ls-files", "-z"], { cwd: root, encoding: "utf8" }).split("\0").filter(Boolean);
-const baseline = "24.22.1";
-const engine = ">=24.22.1 <25";
+const baseline = "24.24.0";
+const engine = ">=24.24.0 <25";
 
 // These are deployment roots, not dependencies' compatibility declarations.
 const deploymentRoots = [
@@ -31,7 +31,7 @@ test("all first-party Docker Node bases pin the security release", () => {
   let count = 0;
   for (const path of tracked.filter((path) => /(^|\/)Dockerfile(?:[./]|$)/.test(path))) {
     for (const match of read(path).matchAll(/^FROM\s+(?:--platform=\S+\s+)?(node:\S+)/gm)) {
-      assert.match(match[1], /^node:24\.22\.1-bookworm(?:-slim)?(?:@sha256:[a-f0-9]{64})?$/, path);
+      assert.match(match[1], /^node:24\.24\.0-bookworm(?:-slim)?(?:@sha256:[a-f0-9]{64})?$/, path);
       count++;
     }
   }

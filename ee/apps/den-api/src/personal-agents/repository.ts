@@ -25,6 +25,8 @@ import { removeArchivedAgentSlackChannels } from "./slack-channels.js"
 import { archiveAgentMember, ensurePersonalAgentMember, insertAgentMemberRow, syncAgentMemberConnectionGrantsInTransaction } from "./agent-member.js"
 import { deletePersonalAgentLoans } from "./share-cleanup.js"
 import { recordPersonalAgentEvent } from "./events.js"
+import { insertStarterRecordPermissions } from "./record-permissions.js"
+import { settleConnectorRequestsTurnedOn } from "./settle-connector-requests.js"
 import { openPersonalAgentRequestCounts } from "./requests.js"
 import { personalAgentRoutineSummaries } from "./routine-summaries.js"
 import { personalAgentSpend } from "./spend.js"
@@ -250,6 +252,7 @@ export const personalAgentRepository = {
           created_at: now,
           updated_at: now,
         })
+        await insertStarterRecordPermissions(tx, { organizationId, agentId, createdByMemberId: ownerMemberId, now })
         if (Object.keys(input.toolPolicy.connections).length || Object.keys(input.toolPolicy.tools).length) {
           await replaceSubjectToolPolicy({ organizationId: input.organizationId, kind: "agent", id: agentId }, input.toolPolicy, input.ownerMemberId, tx)
           await syncAgentMemberConnectionGrantsInTransaction(tx, {
@@ -315,6 +318,9 @@ export const personalAgentRepository = {
             policy: input.toolPolicy,
           })
         }
+        await settleConnectorRequestsTurnedOn(tx, {
+          organizationId: input.organizationId, agent, policy: input.toolPolicy, actorMemberId: input.actorMemberId ?? input.ownerMemberId,
+        })
       }
       const changed = {
         name: input.changes.name !== undefined && input.changes.name !== agent.name,

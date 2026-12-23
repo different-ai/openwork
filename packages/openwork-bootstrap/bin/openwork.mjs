@@ -7,15 +7,15 @@ import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 
 const VERSION = "0.1.0"
-const MIN_NODE_VERSION = "24.22.1"
+const MIN_NODE_VERSION = "24.24.0"
 
 // Keep this file dependency-free: install.sh downloads it as a single file.
 // Accept patched Node 24 releases only; future majors need an explicit review.
 function nodeVersionSupported(version) {
   const match = /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.exec(version)
   if (!match) return false
-  const [, major, minor, patch] = match.map(Number)
-  return major === 24 && (minor > 22 || (minor === 22 && patch >= 1))
+  const [, major, minor] = match.map(Number)
+  return major === 24 && minor >= 24
 }
 // The installed command name. Keep it explicit so setup guides can distinguish
 // bootstrap actions from other OpenWork commands a user may already have.

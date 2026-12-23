@@ -1,4 +1,4 @@
-import { char, index, int, mysqlTable, timestamp, uniqueIndex, varchar } from "drizzle-orm/mysql-core"
+import { boolean, char, index, int, mysqlTable, timestamp, uniqueIndex, varchar } from "drizzle-orm/mysql-core"
 import { compatJsonColumn, denTypeIdColumn, encryptedMediumTextColumn, encryptedTextColumn, timestamps } from "../columns"
 
 export type ListenerFilterClause = { path: string; operator: "==" | "!="; value: string | number | boolean | null }
@@ -45,5 +45,34 @@ export const ListenerDeliveryTable = mysqlTable(
     uniqueIndex("listener_delivery_dedupe").on(table.listener_id, table.dedupe_key),
     uniqueIndex("listener_delivery_run_key").on(table.run_key),
     index("listener_delivery_queue").on(table.status, table.available_at),
+  ],
+)
+
+/** The connected MCP server a listener takes events from: how it is watched, how far it has read, and why it needs attention. */
+export const ListenerWatchTable = mysqlTable(
+  "listener_watch",
+  {
+    listener_id: denTypeIdColumn("listener", "listener_id").notNull().primaryKey(),
+    organization_id: denTypeIdColumn("organization", "organization_id").notNull(),
+    connection_id: denTypeIdColumn("externalMcpConnection", "connection_id").notNull(),
+    connection_name: varchar("connection_name", { length: 255 }).notNull(),
+    arguments: encryptedMediumTextColumn("arguments").notNull(),
+    delivery: varchar("delivery", { length: 16 }).notNull(),
+    receiver_id: char("receiver_id", { length: 48 }).notNull(),
+    secret: encryptedTextColumn("secret").notNull(),
+    remote_id: varchar("remote_id", { length: 512 }),
+    remote_expires_at: timestamp("remote_expires_at", { fsp: 3 }),
+    cursor: encryptedTextColumn("cursor"),
+    interval_ms: int("interval_ms"),
+    next_check_at: timestamp("next_check_at", { fsp: 3 }),
+    failures: int("failures").notNull().default(0),
+    attention: varchar("attention", { length: 64 }),
+    missed_events: boolean("missed_events").notNull().default(false),
+    ...timestamps,
+  },
+  (table) => [
+    uniqueIndex("listener_watch_receiver").on(table.receiver_id),
+    index("listener_watch_due").on(table.next_check_at),
+    index("listener_watch_organization").on(table.organization_id),
   ],
 )

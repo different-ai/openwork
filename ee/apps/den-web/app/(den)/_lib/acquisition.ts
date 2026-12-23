@@ -5,10 +5,12 @@ export type WebAcquisition = {
   utm_content?: string;
   landing_page?: string;
   landing_referrer_host?: string;
+  landing_visitor_id?: string;
 };
 
 const STORAGE_KEY = "openwork:web:acquisition";
 const HOST_PATTERN = /^[a-z0-9.-]+$/i;
+const VISITOR_ID_PATTERN = /^[A-Za-z0-9_-]{8,64}$/;
 
 function sanitizeToken(value: unknown, maxLength = 120): string | undefined {
   if (typeof value !== "string") return undefined;
@@ -30,6 +32,10 @@ function sanitizeHost(value: unknown): string | undefined {
   return cleaned;
 }
 
+function sanitizeVisitorId(value: unknown): string | undefined {
+  return typeof value === "string" && VISITOR_ID_PATTERN.test(value) ? value : undefined;
+}
+
 function readField(input: object, key: string): unknown {
   return key in input ? Reflect.get(input, key) : undefined;
 }
@@ -43,6 +49,7 @@ export function sanitizeAcquisition(input: unknown): WebAcquisition {
   const utm_content = sanitizeToken(readField(input, "utm_content"));
   const landing_page = sanitizePath(readField(input, "landing_page"));
   const landing_referrer_host = sanitizeHost(readField(input, "landing_referrer_host"));
+  const landing_visitor_id = sanitizeVisitorId(readField(input, "landing_visitor_id"));
 
   if (utm_source) out.utm_source = utm_source;
   if (utm_medium) out.utm_medium = utm_medium;
@@ -50,6 +57,7 @@ export function sanitizeAcquisition(input: unknown): WebAcquisition {
   if (utm_content) out.utm_content = utm_content;
   if (landing_page) out.landing_page = landing_page;
   if (landing_referrer_host) out.landing_referrer_host = landing_referrer_host;
+  if (landing_visitor_id) out.landing_visitor_id = landing_visitor_id;
   return out;
 }
 
@@ -62,6 +70,7 @@ export function parseAcquisitionFromSearch(search: string): WebAcquisition {
     utm_content: params.get("utm_content"),
     landing_page: params.get("ow_lp"),
     landing_referrer_host: params.get("ow_ref"),
+    landing_visitor_id: params.get("ow_vid"),
   });
 }
 

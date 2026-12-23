@@ -207,7 +207,7 @@ export function ComputerPanel({ sessionId, slot, enabled, canStop, controlsBusy,
         latest.current = { id: next.id, phase: next.phase }
         monitor.current.working = working
         const frame = next.frame
-        const usable = working && frame?.mimeType === "image/png" && frame.width > 0 && frame.height > 0
+        const usable = working && frame?.mimeType === "image/jpeg" && frame.width > 0 && frame.height > 0
           && Number.isFinite(frame.width) && Number.isFinite(frame.height) && frame.capturedAt > monitor.current.freshAfter
         const nextFrame = usable && frame ? { ...frame, key: JSON.stringify([nextScope, monitor.current.capture, frame.sequence, frame.capturedAt]) } : undefined
         if (nextFrame) activeFrame.current = nextFrame.key
@@ -222,7 +222,7 @@ export function ComputerPanel({ sessionId, slot, enabled, canStop, controlsBusy,
         }
       } finally {
         reading = false
-        if (!disposed) timer = window.setTimeout(() => void poll(), again ? 0 : visible() ? 225 : 1_250)
+        if (!disposed) timer = window.setTimeout(() => void poll(), again ? 0 : visible() ? 125 : 1_250)
       }
     }
     const wake = () => { void poll() }
@@ -337,7 +337,7 @@ export function ComputerPanel({ sessionId, slot, enabled, canStop, controlsBusy,
       {frame ? <div className="pointer-events-none relative shrink-0 overflow-hidden" style={{ width: imageWidth, height: imageHeight }}>
         <img
           key={frame.key}
-          src={`data:image/png;base64,${frame.data}`}
+          src={`data:image/jpeg;base64,${frame.data}`}
           alt={`${presentation.windowTitle || presentation.appName || "Computer"}, watch only`}
           draggable={false}
           className="block h-full w-full select-none object-contain"

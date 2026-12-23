@@ -22,7 +22,11 @@ export const DETAILS = {
 }
 
 /** A stand-in for the API: device sign-in, the reads every command uses, and per-test routes first. */
-export function harness(options: { interactive?: boolean; env?: Record<string, string>; routes?: Route; confirm?: boolean } = {}) {
+export type Started = { program: string; args: string[]; env: Record<string, string | undefined> }
+export type Finished = { code?: number; stdout?: string[]; stderr?: string[] }
+
+export function harness(options: { interactive?: boolean; env?: Record<string, string>; routes?: Route; confirm?: boolean; exec?: (started: Started) => Finished; piped?: string; hidden?: string } = {}) {
+  const started: Started[] = []
   const calls: Call[] = []
   const out: string[] = []
   const err: string[] = []
@@ -35,7 +39,22 @@ export function harness(options: { interactive?: boolean; env?: Record<string, s
     out: (text) => out.push(text),
     err: (text) => err.push(text),
     confirm: async () => options.confirm ?? false,
+    piped: async () => options.piped ?? null,
+    hidden: async (question) => {
+      err.push(question)
+      return options.hidden ?? ""
+    },
     sleep: async () => {},
+    exec: async (program, args, execOptions) => {
+      const call = { program, args, env: execOptions.env }
+      started.push(call)
+      const finished = options.exec?.(call) ?? {}
+      const shown = [...(finished.stdout ?? []).map((text) => execOptions.out.push(text)), execOptions.out.end()].join("")
+      const failed = [...(finished.stderr ?? []).map((text) => execOptions.err.push(text)), execOptions.err.end()].join("")
+      if (shown) out.push(shown)
+      if (failed) err.push(failed)
+      return finished.code ?? 0
+    },
     fetch: async (input, init) => {
       const url = new URL(String(input))
       const headers = new Headers(init?.headers)
@@ -70,5 +89,5 @@ export function harness(options: { interactive?: boolean; env?: Record<string, s
   }
   const run = (...argv: string[]) => main(argv, io)
   const sent = (method: string, path: string) => calls.filter((call) => call.method === method && call.path === path)
-  return { io, calls, out, err, run, sent, configDir, profilesPath: join(configDir, "profiles.json") }
+  return { io, calls, out, err, run, sent, started, configDir, profilesPath: join(configDir, "profiles.json") }
 }

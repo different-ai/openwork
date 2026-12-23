@@ -3,18 +3,21 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowRight,
   ArrowUpRight,
+  Building2,
   BookOpen,
   ChevronDown,
   ChevronUp,
   KeyRound,
   LogOut,
   MessageCircleMore,
+  Monitor,
   MoreHorizontal,
   Settings,
   Sparkles,
   Stethoscope,
   UserRound,
 } from "lucide-react";
+import { useOrganizationNavigation } from "@/react-app/infra/organization-navigation";
 import { useNavigate } from "react-router";
 import { COMPACT_MENU_CONTENT_CLASS } from "./compact-menu-style";
 
@@ -32,7 +35,7 @@ import { cn } from "@/lib/utils";
 import { t } from "@/i18n";
 import { usePlatform } from "../../../kernel/platform";
 import { isDenSessionRestoring, useDenAuth } from "../../cloud/den-auth-provider";
-import { useDesktopRestriction } from "../../cloud/desktop-config-provider";
+import { useDesktopRestriction, useOrgRestrictions } from "../../cloud/desktop-config-provider";
 import { GatewayUsageMenuItem } from "../../cloud/gateway-usage-panel";
 import { useControlAction, type OpenworkControlAction } from "../../../shell/control/control-provider";
 import { useShellConfig } from "../../../shell/shell-config";
@@ -40,13 +43,9 @@ import type { OpenworkServerStatus } from "../../../../app/lib/openwork-server";
 import {
   clearDenSession,
   createDenClient,
-  HOSTED_DEFAULT_DEN_BASE_URL,
   readDenSettings,
 } from "../../../../app/lib/den";
-import {
-  formatControlPlaneHost,
-  isDefaultControlPlaneUrl,
-} from "../../settings/cloud/control-plane-url";
+import { useControlPlaneDisplay } from "@/react-app/infra/control-plane-display";
 import { markDesktopSignInInitiated } from "../../../../app/lib/den-sign-in-intent";
 import { useCloudSignIn, useRecordSignInReturnForPaste } from "../../cloud/sign-in-return";
 import { useManualSignInCode } from "../../cloud/use-manual-sign-in-code";
@@ -191,6 +190,7 @@ export type AccountStatusMenuProps = {
   openworkServerStatus: OpenworkServerStatus;
   developerMode: boolean;
   showConnectionStatus: boolean;
+  showWorkspaceStatus?: boolean;
   providerConnectedIds: string[];
   mcpConnectedCount: number;
   reloadBusy?: boolean;
@@ -198,13 +198,17 @@ export type AccountStatusMenuProps = {
   openWorkConnectState?: SessionCloudMcpMaintenanceState;
   showSettingsButton?: boolean;
   onOpenAccountSettings?: () => void;
+  onOpenComputers?: () => void;
+  onSignOut?: () => void;
   onOpenDiagnostics?: () => void;
   onSendFeedback?: () => void;
   directSignIn?: boolean;
 };
 
 export function AccountStatusMenu(props: AccountStatusMenuProps) {
+  const organization = useOrganizationNavigation();
   const denAuth = useDenAuth();
+  const display = useControlPlaneDisplay({ brandAppName: useOrgRestrictions().brandAppName });
   const platform = usePlatform();
   const navigate = useNavigate();
   const { config: shellConfig } = useShellConfig();
@@ -275,16 +279,13 @@ export function AccountStatusMenu(props: AccountStatusMenuProps) {
     status: denAuth.status,
     hasUser: user !== null,
   });
-  const denBaseUrl = readDenSettings().baseUrl;
-  const serverLabel = isDefaultControlPlaneUrl(denBaseUrl, HOSTED_DEFAULT_DEN_BASE_URL)
-    ? "OpenWork Cloud"
-    : formatControlPlaneHost(denBaseUrl);
+  const serverLabel = display.serviceName;
   const accountLabel = signedIn
     ? user.name?.trim() || user.email
     : restoringSession ? serverLabel : "Sign in";
   const accountDetail = signedIn
     ? serverLabel
-    : restoringSession ? "Restoring your session" : "Sync with OpenWork Cloud";
+    : restoringSession ? "Restoring your session" : t("den.service_sync", { service: display.serviceName });
 
   const runtimeStatus = props.showConnectionStatus
     ? resolveRuntimeStatus({
@@ -295,7 +296,7 @@ export function AccountStatusMenu(props: AccountStatusMenuProps) {
       reloadError: props.reloadError,
     })
     : null;
-  const connectStatus = resolveOpenWorkConnectStatus(
+  const connectStatus = props.showWorkspaceStatus === false ? null : resolveOpenWorkConnectStatus(
     denAuth.isSignedIn
       || (denAuth.status === "checking" && Boolean(readDenSettings().authToken?.trim())),
     props.openWorkConnectState,
@@ -494,10 +495,17 @@ export function AccountStatusMenu(props: AccountStatusMenuProps) {
         ) : null}
         {(connectNeedsAttention && !controlSettingsBlocked) || promoVisible ? <DropdownMenuSeparator /> : null}
 
+        {props.onOpenComputers ? <DropdownMenuItem onClick={props.onOpenComputers}><Monitor className="size-3.5" />My Computers</DropdownMenuItem> : null}
         {props.showSettingsButton !== false ? (
           <DropdownMenuItem onClick={openSettings}>
             <Settings className="size-3.5" />
             {controlSettingsBlocked ? t("settings.tab_cloud_account") : t("status.settings")}
+          </DropdownMenuItem>
+        ) : null}
+        {organization && !controlSettingsBlocked ? (
+          <DropdownMenuItem onClick={() => organization.open()} onPointerEnter={organization.warm} onPointerLeave={organization.cancel} onFocus={organization.warm} onBlur={organization.cancel}>
+            <Building2 className="size-3.5" />
+            {t("status.organization_setting")}
           </DropdownMenuItem>
         ) : null}
         {shellConfig.docsButton ? (
@@ -513,7 +521,7 @@ export function AccountStatusMenu(props: AccountStatusMenuProps) {
           </DropdownMenuItem>
         ) : null}
         {signedIn ? (
-          <DropdownMenuItem onClick={logOut}>
+          <DropdownMenuItem onClick={props.onSignOut ?? logOut}>
             <LogOut className="size-3.5" />
             Log out
           </DropdownMenuItem>
@@ -560,7 +568,7 @@ export function AccountStatusMenu(props: AccountStatusMenuProps) {
             >
               <span className="inline-flex min-w-0 items-center gap-2">
                 <UserRound className="size-3.5" />
-                <span className="truncate">Sign in to OpenWork Cloud</span>
+                <span className="truncate">{t("den.service_signin", { service: display.serviceName })}</span>
               </span>
               <ArrowUpRight className="size-3.5" />
             </Button>

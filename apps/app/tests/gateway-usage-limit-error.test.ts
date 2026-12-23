@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { GATEWAY_USAGE_LIMIT_ERROR_CODE, gatewayUsageLimitResponse } from "@openwork/types/den/gateway-usage-limits";
-import { presentOpencodeSessionError } from "../src/react-app/domains/session/sync/session-error";
+import { interruptedTaskRecoveryPrompt, presentOpencodeSessionError } from "../src/react-app/domains/session/sync/session-error";
 
 const serverTime = "2026-11-19T12:00:00.000Z";
 const bucket = {
@@ -20,7 +20,7 @@ describe("a used-up AI Gateway limit", () => {
     expect(presentation.kind).toBe("gateway-usage-limit");
     expect(presentation.title).toBe("You’ve reached your AI Gateway usage limit");
     expect(presentation.gatewayUsage?.details.exhaustedBuckets[0]?.bucketId).toBe("bucket_daily");
-    expect(presentation.recoveryPrompt).toBeNull();
+    expect(presentation.recoveryPrompt).toBe(interruptedTaskRecoveryPrompt);
   });
 
   test("engine v1 without the policy headers is still the limit", async () => {

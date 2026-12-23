@@ -9,6 +9,10 @@ import { getOrganizationBillingQuantities } from "../../billing-users.js"
 import { cache } from "../../cache.js"
 import { db } from "../../db.js"
 import { requireFeature } from "../../features.js"
+import { issueMemberPasswordReset } from "../../member-password-recovery.js"
+import { hasLocalDeploymentOperatorSessionAuthority } from "../../middleware/admin.js"
+import { checkFreshPrivilegedSession, organizationPrivilegedSessionMaxAgeMs } from "../../privileged-session.js"
+import { checkRateLimit } from "../../utils/rate-limit.js"
 import { appLogger } from "../../observability/logger.js"
 import { peopleMemberCondition } from "../../setup-agent-members.js"
 import { organizationHasEligibleOpenWorkWebSubscription, syncOrganizationBillingQuantities } from "../../stripe-billing.js"
@@ -148,6 +152,7 @@ export function registerOrgMemberRoutes<T extends { Variables: OrgRouteVariables
   app.post(
     "/v1/members/:memberId/openwork-web",
     describeRoute({
+      "x-mcp": true,
       tags: ["Members"],
       summary: "Turn OpenWork Web on or off for a member",
       description: "Chooses whether a member or pending invitation has OpenWork Web. The organization's OpenWork Web subscription bills only the people who have it, so the Stripe quantity follows each change, prorated on the next invoice. Requires permission to manage members. The organization subscription and each member's assigned Web entitlement still apply.",
@@ -180,7 +185,7 @@ export function registerOrgMemberRoutes<T extends { Variables: OrgRouteVariables
         peopleMemberCondition(),
       )
       const [target] = await db.$primary
-        .select({ id: MemberTable.id, openworkWeb: MemberTable.openworkWeb })
+        .select({ id: MemberTable.id, userId: MemberTable.userId, openworkWeb: MemberTable.openworkWeb })
         .from(MemberTable)
         .where(memberCondition)
         .limit(1)
@@ -198,6 +203,7 @@ export function registerOrgMemberRoutes<T extends { Variables: OrgRouteVariables
         }
         await db.update(MemberTable).set({ openworkWeb: enabled }).where(memberCondition)
         await cache.org.deleteMemberList(organizationId)
+        if (target.userId) await cache.org.deleteMembership({ organizationId, userId: target.userId })
         try {
           await syncOrganizationBillingQuantities({ organizationId })
         } catch (error) {
@@ -213,6 +219,7 @@ export function registerOrgMemberRoutes<T extends { Variables: OrgRouteVariables
   app.post(
     "/v1/members/:memberId/role",
     describeRoute({
+      "x-mcp": true,
       tags: ["Members"],
       summary: "Update member role",
       description: "Changes the role assigned to a specific organization member.",
@@ -231,8 +238,50 @@ export function registerOrgMemberRoutes<T extends { Variables: OrgRouteVariables
   )
 
   app.post(
+    "/v1/members/:memberId/password-reset",
+    describeRoute({
+      "x-mcp": false,
+      "x-mcp-reason": "browser_session_only",
+      tags: ["Members"],
+      summary: "Create a member password reset link",
+      description: "On a single-workspace self-hosted installation without outgoing email, a recently signed-in deployment administrator who also administers the workspace can issue a one-time password reset for another local member. The link expires in 15 minutes. Never log the response.",
+      responses: {
+        200: jsonResponse("One-time recovery details.", z.object({ token: z.string(), expiresAt: z.string().datetime() })),
+        400: jsonResponse("The member ID was invalid.", invalidRequestSchema),
+        401: jsonResponse("Sign in to continue.", unauthorizedSchema),
+        403: jsonResponse("A recent administrator sign-in is required.", forbiddenSchema),
+        404: jsonResponse("Password recovery is unavailable for this member.", notFoundSchema),
+        429: jsonResponse("Too many links requested.", z.object({ error: z.literal("rate_limited"), message: z.string() })),
+      },
+    }),
+    orgRoleRoute(["owner", "admin"]),
+    paramValidator(orgMemberParamsSchema),
+    async (c) => {
+      c.header("Cache-Control", "private, no-store")
+      const session = c.get("session")
+      const context = c.get("organizationContext")
+      if (!context || !session || session.organizationScopeId || !await hasLocalDeploymentOperatorSessionAuthority({
+        user: c.get("user"), session, apiKey: c.get("apiKey"),
+      })) return c.json({ error: "forbidden" }, 403)
+      const maxAge = 15 * 60_000
+      const fresh = checkFreshPrivilegedSession({ session, apiKey: null }, Math.min(maxAge, organizationPrivilegedSessionMaxAgeMs(context) ?? maxAge))
+      if (!fresh.ok) return c.json(fresh.response, 403)
+      const memberId = normalizeDenTypeId("member", c.req.valid("param").memberId)
+      const retryAfter = await checkRateLimit(`member-password-reset:${memberId}`, 3, 15 * 60_000, Date.now())
+      if (retryAfter !== null) {
+        c.header("Retry-After", String(retryAfter))
+        return c.json({ error: "rate_limited", message: "Too many reset links requested. Wait 15 minutes and try again." }, 429)
+      }
+      const reset = await issueMemberPasswordReset(context.organization.id, memberId, context.currentMember.userId)
+      if (!reset) return c.json({ error: "recovery_unavailable", message: "This account can't use a reset link. Check the member's sign-in method or contact your deployment operator." }, 404)
+      return c.json(reset)
+    },
+  )
+
+  app.post(
     "/v1/members/:memberId/transfer-ownership",
     describeRoute({
+      "x-mcp": true,
       tags: ["Members"],
       summary: "Transfer workspace ownership",
       description: "Transfers the protected workspace owner role to another active admin member.",
@@ -297,6 +346,7 @@ export function registerOrgMemberRoutes<T extends { Variables: OrgRouteVariables
   app.delete(
     "/v1/members/:memberId",
     describeRoute({
+      "x-mcp": true,
       tags: ["Members"],
       summary: "Remove organization member",
       description: "Removes a member from an organization while protecting the owner role from deletion.",

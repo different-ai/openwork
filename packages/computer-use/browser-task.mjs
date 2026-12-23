@@ -98,6 +98,7 @@ function observePage(id, options = {}) {
     observations: new Map(), latest: null, last: null, describe: null, identify: null };
   const elements = [];
   registry.snapshots ??= new WeakMap();
+  registry.uploadInputs ??= new WeakMap();
   registry.optionRefs ??= new WeakMap();
   registry.shownOptions ??= new WeakMap();
   registry.nextOption ??= 0;
@@ -169,6 +170,7 @@ function observePage(id, options = {}) {
       if (copy instanceof HTMLElement) for (const control of copy.querySelectorAll("input,textarea,select,button")) control.remove();
       return copy.textContent || "";
     };
+    const uploadInput = element instanceof HTMLLabelElement && element.control instanceof HTMLInputElement && element.control.type === "file" ? element.control : null;
     const input = element instanceof HTMLInputElement;
     const textarea = element instanceof HTMLTextAreaElement;
     const select = element instanceof HTMLSelectElement;
@@ -188,16 +190,17 @@ function observePage(id, options = {}) {
      * multiple?: boolean, options?: { value: string, label: string, selected?: boolean, disabled: boolean }[], optionsTruncated?: boolean,
      * selectedValues?: string[], valid?: boolean, validationMessage?: string, description?: string }} */
     const state = {
-      tag: element.tagName.toLowerCase(), role: role || (input ? ["checkbox", "radio"].includes(element.type) ? element.type : ["button", "submit", "reset"].includes(element.type) ? "button" : element.type === "search" ? "searchbox" : "textbox" :
+      tag: element.tagName.toLowerCase(), role: uploadInput ? "button" : role || (input ? ["checkbox", "radio"].includes(element.type) ? element.type : ["button", "submit", "reset"].includes(element.type) ? "button" : element.type === "search" ? "searchbox" : "textbox" :
         { BUTTON: "button", A: "link", TEXTAREA: "textbox", SELECT: "combobox", H1: "heading", H2: "heading", H3: "heading", H4: "heading", TR: "row", TABLE: "table" }[element.tagName]) ||
         (element.scrollHeight > element.clientHeight + 4 && /auto|scroll/.test(getComputedStyle(element).overflowY) ? "region" : "text"),
       name: text(name),
-      disabled: element.matches(":disabled") || element.getAttribute("aria-disabled") === "true" || !!element.closest("[inert]"),
+      disabled: !!uploadInput && (uploadInput.matches(":disabled") || uploadInput.getAttribute("aria-disabled") === "true" || !!uploadInput.closest("[inert]")) || element.matches(":disabled") || element.getAttribute("aria-disabled") === "true" || !!element.closest("[inert]"),
       sensitive,
       required: element.required === true || element.getAttribute("aria-required") === "true",
       readOnly: element.readOnly === true || element.getAttribute("aria-readonly") === "true",
     };
     if (input) state.type = element.type;
+    if (uploadInput) state.type = "file";
     if (field) {
       if (reveal || (!sensitive && !select && entered.get(element) === value)) { state.value = value.slice(0, 8000); state.valueTruncated = value.length > 8000; }
       else { state.filled = value.length > 0; state.valueWithheld = true; }
@@ -255,7 +258,7 @@ function observePage(id, options = {}) {
     return item;
   };
   const targets = document.querySelectorAll(interactive
-    ? 'a[href],button,input:not([type="hidden"]),textarea,select,summary,[contenteditable]:not([contenteditable="false"]),[tabindex]:not([tabindex="-1"]),[role="button"],[role="link"],[role="checkbox"],[role="radio"],[role="switch"],[role="tab"],[role="menuitem"],[role="menuitemcheckbox"],[role="menuitemradio"],[role="option"],[role="combobox"],[role="textbox"],[role="searchbox"],[role="slider"],[role="spinbutton"],[role="listbox"],[role="treeitem"]'
+    ? 'a[href],button,label,input:not([type="hidden"]),textarea,select,summary,[contenteditable]:not([contenteditable="false"]),[tabindex]:not([tabindex="-1"]),[role="button"],[role="link"],[role="checkbox"],[role="radio"],[role="switch"],[role="tab"],[role="menuitem"],[role="menuitemcheckbox"],[role="menuitemradio"],[role="option"],[role="combobox"],[role="textbox"],[role="searchbox"],[role="slider"],[role="spinbutton"],[role="listbox"],[role="treeitem"]'
     : 'a[href],button,input,textarea,select,[role],h1,h2,h3,h4,p,label,tr,table,main,aside,section,div,[contenteditable]:not([contenteditable="false"])');
   const scrollRegions = [];
   const items = [];
@@ -263,8 +266,8 @@ function observePage(id, options = {}) {
   for (const element of targets) {
     if (!(element instanceof HTMLElement)) continue;
     // An associated label already supplies the control's accessible name.
-    // Returning it again makes ordinary name-based form targets ambiguous.
-    if (element instanceof HTMLLabelElement && element.control) continue;
+    // File labels are also the visible upload target when the input is hidden.
+    if (element instanceof HTMLLabelElement && (element.control || interactive) && !(element.control instanceof HTMLInputElement && element.control.type === "file")) continue;
     if (++scanned > 6000 || items.length >= limit) { truncated = true; break; }
     const rect = element.getBoundingClientRect();
     const style = getComputedStyle(element);
@@ -282,6 +285,7 @@ function observePage(id, options = {}) {
     // A control moved out of and back into the document keeps its ref.
     if (registry.byRef.get(ref)?.deref() !== element) registry.byRef.set(ref, new WeakRef(element));
     registry.identities.set(element, identify(element, control));
+    if (element instanceof HTMLLabelElement) registry.uploadInputs.set(element, element.control);
     let left = Math.max(0, rect.left), top = Math.max(0, rect.top), right = Math.min(innerWidth, rect.right), bottom = Math.min(innerHeight, rect.bottom);
     for (let parent = element.parentElement; parent && right > left && bottom > top; parent = parent.parentElement) {
       const parentStyle = getComputedStyle(parent), clip = parent.getBoundingClientRect();
@@ -431,6 +435,7 @@ function prepareAction(id, action) {
     || observation.width !== innerWidth || observation.height !== innerHeight || observation.x !== scrollX || observation.y !== scrollY)) throw new Error("stale_observation");
   const element = action.ref ? registry.byRef.get(action.ref)?.deref() : null;
   if (action.ref && (!element || !element.isConnected)) throw new Error("stale_element");
+  if (element instanceof HTMLLabelElement && registry.uploadInputs.get(element) !== element.control) throw new Error("stale_element");
   const control = element ? registry.describe(element) : null;
   // The control must still be what the model saw: same kind and name.
   if (element && registry.identities.get(element) !== registry.identify(element, control)) throw new Error("stale_element");
@@ -761,6 +766,10 @@ function cutObservation(mask, page, interactive) {
 export function createBrowserTaskHost({ getTab, tabsFor, ownerOf, activeFor, isVisible, openTab, navigate,
   allowed, enabled, changed, siteTools, runSiteTool, beforeInput = async (_tab) => {}, inFlight = (_tab, _since) => 0,
   prepare = async (_tab, _args) => {}, inputScale = (_tab) => 1, capture = (_tab, _viewport) => null,
+  onTaskEnd = (_tab) => {},
+  closeTemporaryTab = (_tab) => false,
+  canReuse = (_tab, _disposition) => false,
+  onTabCreated = (_tab, _disposition) => {},
   // A page receives files only after the person approves exactly these, in the chat.
   checkFiles = /** @type {(paths: string[]) => Promise<void>} */ (async () => { throw new Error("files_unavailable"); }),
   approveFiles = /** @type {(sessionId: string, request: { app: string, url: string, files: string[] }, signal: AbortSignal) => Promise<boolean | { allowed: boolean, code?: string, error?: string, revalidate?: (frameUrl?: string) => Promise<boolean> }>} */ (async (_sessionId, _request, _signal) => false),
@@ -1022,7 +1031,7 @@ export function createBrowserTaskHost({ getTab, tabsFor, ownerOf, activeFor, isV
     // This page script is isolated from the site's own tools, so the host's count says whether to look for them.
     const siteTools = tab.webMcpToolCount > 0 ? { siteTools: tab.webMcpToolCount } : {};
     if (mode === "interactive") {
-      const { hasPaymentField, hasCredentialField: _credential, viewport: _viewport, scroll: _scroll, ...compact } = page;
+      const { hasPaymentField, hasCredentialField: _credential, scroll: _scroll, ...compact } = page;
       return { ok: true, tabId: tab.tabId, observationId: id, url: safeUrl(url), trust: TRUST, ...compact, ...siteTools, ...secretState, ...(hasPaymentField ? { payment: "take_over" } : {}), ...(image ? { image } : {}) };
     }
     const { hasCredentialField: _credential, ...full } = page;
@@ -1120,7 +1129,7 @@ export function createBrowserTaskHost({ getTab, tabsFor, ownerOf, activeFor, isV
   }
   /**
    * @typedef {{ type?: string, ref?: string, text?: string, secretRef?: string, command?: string[], ask?: string, unlock?: { env: string, ask: string }, checked?: boolean, values?: string[], key?: string, modifiers?: string[], x?: number, y?: number, deltaY?: number, files?: string[] }} BrowserAction
-   * @param {{ sessionId?: string, operation?: string, args?: { tabId?: string, url?: string, provider?: string, includeImage?: boolean, mode?: string, limit?: number, includeText?: boolean,
+   * @param {{ sessionId?: string, operation?: string, args?: { tabId?: string, url?: string, provider?: string, disposition?: string, includeImage?: boolean, mode?: string, limit?: number, includeText?: boolean,
    *   query?: {role?: string, name?: string, text?: string, exact?: boolean}, observationId?: string, toolId?: string, input?: unknown, question?: string, maxChars?: number,
    *   action?: BrowserAction, actions?: BrowserAction[], request_id?: string } }} request
    * @param {{ signal?: AbortSignal, recovery?: boolean }} options @param {Mask} mask
@@ -1148,6 +1157,19 @@ export function createBrowserTaskHost({ getTab, tabsFor, ownerOf, activeFor, isV
       for (const item of tabsFor(sessionId)) {
         if (!navigations.has(item.tabId)) trackNavigation(sessionId, item);
       }
+      const navigateTo = async (tab, navigationScope, url) => {
+        const validate = await authorizeNavigation(navigationScope, url.href);
+        validate();
+        forget(state); dispatched = true;
+        const stop = () => {
+          const revision = tab.webMcpRevision;
+          deferBrowserStop(tab.view.webContents, () => getTab(tab.tabId) === tab
+            && tab.webMcpRevision === revision && navigations.get(tab.tabId) === navigationScope);
+        };
+        requestSignal.addEventListener("abort", stop, { once: true });
+        try { await navigate(tab, url.href); requestSignal.throwIfAborted(); }
+        finally { requestSignal.removeEventListener("abort", stop); }
+      };
       if (operation === "open") {
         if (args.provider && !["builtin", "auto"].includes(args.provider)) fail("unsupported_browser", "External browser control is not connected. Use the built-in browser or open the requested external browser yourself.");
         const url = browserTaskUrl(args.url);
@@ -1158,17 +1180,34 @@ export function createBrowserTaskHost({ getTab, tabsFor, ownerOf, activeFor, isV
         if (!enabled()) fail("browser_disabled", "Browser control was disabled while opening the page.");
         requestSignal.throwIfAborted();
         checkControl(sessionId, control);
-        const matches = tabsFor(sessionId).filter((item) => item.view.webContents.getURL() === url.href);
-        tab = args.tabId ? await Promise.race([resolve(sessionId, args.tabId), canceled]) : matches[0];
+        const tabs = tabsFor(sessionId);
+        if (args.tabId) tab = await Promise.race([resolve(sessionId, args.tabId), canceled]);
+        else if (args.disposition !== "new") {
+          // A temporary lookup must never borrow a person's page, even at the same URL.
+          tab = tabs.find((item) => item.view.webContents.getURL() === url.href
+            && (args.disposition !== "temporary" || canReuse(item, args.disposition)));
+        }
         requestSignal.throwIfAborted();
         checkControl(sessionId, control);
         if (pausedSessions.has(sessionId)) fail("paused", "The user has browser control until they send their next message. End your turn and wait.");
+        // Preserve exact matches and explicit targets. A host may lend the active
+        // working tab for successive pages, never a sibling conversation's tab.
         const opened = !tab;
-        if (!tab) {
+        const activeId = opened && args.disposition !== "new" && args.disposition !== "keep" ? activeFor(sessionId) : null;
+        const active = activeId && tabs.find((item) => item.tabId === activeId);
+        if (active && canReuse(active, args.disposition) && originOf(active.view.webContents.getURL()) === url.origin) {
+          tab = active;
+          state = stateFor(tab.tabId);
+          if (state.controller) fail("busy", "A browser operation is already running in this tab.");
+          state.controller = controller;
+          publish(tab.tabId, "running", "open");
+          await Promise.race([navigateTo(tab, trackNavigation(sessionId, tab, requestSignal), url), canceled]);
+        } else if (!tab) {
           tab = await Promise.race([
             openTab(url.href, sessionId, requestSignal, async (created) => {
               // Keep the tab's identity even if loading fails: the agent can inspect it, not open another blindly.
               tab = created;
+              onTabCreated(created, args.disposition);
               state = stateFor(created.tabId);
               state.controller = controller;
               publish(created.tabId, "running", "open");
@@ -1197,6 +1236,10 @@ export function createBrowserTaskHost({ getTab, tabsFor, ownerOf, activeFor, isV
       if (operation === "pause" || operation === "handoff") { pause(tab.tabId, operation === "handoff" ? "Sign in or continue in the browser, then send your next message" : "Paused"); return { ok: true, status: "paused", tabId: tab.tabId, next: "user_resume" }; }
       if (pausedSessions.has(sessionId) || state.status === "paused") fail("paused", "The user has browser control until they send their next message. End your turn and wait.");
       if (state.controller) fail("busy", "A browser operation is already running in this tab. Wait for its result; do not queue another action.");
+      if (operation === "close") {
+        if (!args.tabId || !closeTemporaryTab(tab)) fail("not_temporary", "Only an idle temporary tab opened in this turn can be closed.");
+        return { ok: true, tabId: tab.tabId, closed: true };
+      }
       state.controller = controller;
       const navigationScope = trackNavigation(sessionId, tab, requestSignal);
       const run = async () => {
@@ -1222,17 +1265,7 @@ export function createBrowserTaskHost({ getTab, tabsFor, ownerOf, activeFor, isV
         }
         if (operation === "navigate") {
           const url = browserTaskUrl(args.url);
-          const validate = await authorizeNavigation(navigationScope, url.href);
-          validate();
-          forget(state); dispatched = true;
-          const stop = () => {
-            const revision = tab.webMcpRevision;
-            deferBrowserStop(tab.view.webContents, () => getTab(tab.tabId) === tab
-              && tab.webMcpRevision === revision && navigations.get(tab.tabId) === navigationScope);
-          };
-          requestSignal.addEventListener("abort", stop, { once: true });
-          try { await navigate(tab, url.href); requestSignal.throwIfAborted(); }
-          finally { requestSignal.removeEventListener("abort", stop); }
+          await navigateTo(tab, navigationScope, url);
           const page = loadSettleMs ? await settleLoad(tab, requestSignal, loadSettleMs, recovery) : null;
           return { ok: true, tabId: tab.tabId, dispatched: true, outcome: "navigation_finished", url: safeUrl(tab.view.webContents.getURL()), next: "observe", ...(page ? loaded(page) : {}) };
         }
@@ -1455,7 +1488,8 @@ export function createBrowserTaskHost({ getTab, tabsFor, ownerOf, activeFor, isV
           if (!live()) return changed;
           if (shown.code) return refuse(shown.code);
           if (!approveSecret) return refuse("sign_in_required");
-          const approved = await approveSecret(sessionId, { site, label: secret.label, kind: secret.kind, field: shown.field }, requestSignal) === true;
+          const question = Object.defineProperty({ site, label: secret.label, kind: secret.kind, field: shown.field }, "secretRef", { value: action.secretRef });
+          const approved = await approveSecret(sessionId, question, requestSignal) === true;
           if (!live()) return changed;
           if (!approved) return refuse("credential_declined");
           // The answer covers what the person was shown: this page, this secret and this kind of field.
@@ -1670,6 +1704,7 @@ export function createBrowserTaskHost({ getTab, tabsFor, ownerOf, activeFor, isV
             if (!code) throw error;
             const message = code === "unverifiable_focus" ? "Keyboard input requires a directly focused observed page control. Pass the control's ref or click it first."
               : code === "use_attach" ? "Upload controls take files through attach with the control's ref."
+              : code === "element_outside_viewport" ? "The control is outside the current viewport after scrolling. Ask the person to choose page size Desktop in the browser panel menu. If reloading will not lose unsaved work, browser_navigate with the current URL and pageSize: desktop can also change the layout; observe again afterward. Nothing was dispatched for this step."
               : "The observed control is no longer ready. Observe again before choosing an action.";
             if (!batch) fail(code, message);
             failure = { index, type: action.type, ...(action.ref ? { ref: action.ref } : {}), code, error: message };
@@ -1837,8 +1872,13 @@ export function createBrowserTaskHost({ getTab, tabsFor, ownerOf, activeFor, isV
     } finally {
       if (openingController && opening.get(sessionId) === openingController) opening.delete(sessionId);
       if (signal && abort) signal.removeEventListener("abort", abort);
-      if (state && state.controller === controller) state.controller = null;
       if (entry) entry.running = false;
+      // Only the request that acquired the tab can release it. A concurrent
+      // request refused as busy must leave the running operation alone.
+      if (state && state.controller === controller) {
+        state.controller = null;
+        onTaskEnd(tab);
+      }
     }
   }
   /**

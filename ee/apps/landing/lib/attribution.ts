@@ -10,6 +10,8 @@ export type LandingAttribution = {
 
 const STORAGE_KEY = "openwork:landing:attribution";
 const CLOUD_ORIGIN = "https://app.openworklabs.com";
+const VISITOR_ID_PARAM = "ow_vid";
+const VISITOR_ID_PATTERN = /^[A-Za-z0-9_-]{8,64}$/;
 const OWN_HOSTS = new Set([
   "openworklabs.com",
   "www.openworklabs.com",
@@ -29,6 +31,23 @@ function sanitizeToken(value: unknown, maxLength = 120): string | undefined {
   const cleaned = value.replace(/[\u0000-\u001f\u007f]/g, "").trim();
   if (!cleaned) return undefined;
   return cleaned.slice(0, maxLength);
+}
+
+export function sanitizeVisitorId(value: unknown): string | undefined {
+  return typeof value === "string" && VISITOR_ID_PATTERN.test(value) ? value : undefined;
+}
+
+type VisitorIdSource = {
+  config?: { persistence?: unknown };
+  get_distinct_id?: () => unknown;
+  has_opted_out_capturing?: () => unknown;
+};
+
+export function linkableVisitorId(client: VisitorIdSource | undefined): string | undefined {
+  if (!client || client.config?.persistence === "memory" || client.has_opted_out_capturing?.() === true) {
+    return undefined;
+  }
+  return sanitizeVisitorId(client.get_distinct_id?.());
 }
 
 export function sanitizeLandingPath(value: unknown): string | undefined {
@@ -125,7 +144,11 @@ export function mergeAttribution(
   };
 }
 
-export function appendAttributionToCloudUrl(href: string, attribution: LandingAttribution): string {
+export function appendAttributionToCloudUrl(
+  href: string,
+  attribution: LandingAttribution,
+  visitorId?: unknown,
+): string {
   try {
     const url = new URL(href);
     if (url.origin !== CLOUD_ORIGIN) return href;
@@ -137,6 +160,7 @@ export function appendAttributionToCloudUrl(href: string, attribution: LandingAt
       ["utm_content", attribution.utm_content],
       ["ow_lp", attribution.initial_landing_page],
       ["ow_ref", attribution.initial_referrer_host],
+      [VISITOR_ID_PARAM, sanitizeVisitorId(visitorId)],
     ];
 
     for (const [key, value] of pairs) {

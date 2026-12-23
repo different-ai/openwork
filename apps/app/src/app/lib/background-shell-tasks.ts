@@ -115,3 +115,44 @@ export function backgroundShellNoticeLabel(notice: Pick<BackgroundShellNotice, "
 export function runningBackgroundTasksLabel(count: number): string {
   return `${count} running background ${count === 1 ? "task" : "tasks"}`;
 }
+
+export const SESSION_JOB_UPDATED = "experimental.job.updated";
+
+type JobBase = { id: string; startedAt: number; label: string };
+export type RunningJob = JobBase & (
+  | { kind: "shell"; shellId: string }
+  | { kind: "subagent"; childSessionId: string; agent: string }
+  | { kind: "codemode" | "image" | "video" }
+);
+
+export const NO_RUNNING_JOBS: readonly RunningJob[] = [];
+
+export type WorkspaceRunningJob = { sessionId: string; job: RunningJob };
+
+export function readWorkspaceRunningJob(value: unknown): WorkspaceRunningJob | null {
+  if (!isRecord(value) || typeof value.sessionID !== "string" || !value.sessionID) return null;
+  const job = readRunningJob(value);
+  return job ? { sessionId: value.sessionID, job } : null;
+}
+
+function readRunningJob(value: Record<string, unknown>): RunningJob | null {
+  if (value.status !== "running"
+    || typeof value.id !== "string" || !isRecord(value.time) || typeof value.time.started !== "number") return null;
+  const base = { id: value.id, startedAt: value.time.started };
+  const title = typeof value.title === "string" ? value.title : "";
+  switch (value.kind) {
+    case "shell":
+      return typeof value.shellID === "string" && typeof value.command === "string"
+        ? { ...base, kind: value.kind, shellId: value.shellID, label: value.command } : null;
+    case "subagent":
+      return typeof value.childSessionID === "string" && typeof value.agent === "string" && typeof value.description === "string"
+        ? { ...base, kind: value.kind, childSessionId: value.childSessionID, agent: value.agent, label: value.description } : null;
+    case "codemode":
+      return { ...base, kind: value.kind, label: title || "Code Mode script" };
+    case "image":
+    case "video":
+      return { ...base, kind: value.kind, label: title || (typeof value.path === "string" ? value.path : value.kind) };
+    default:
+      return null;
+  }
+}

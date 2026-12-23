@@ -14,6 +14,7 @@ export function registerOrgInventoryRevisionRoutes<T extends { Variables: OrgRou
   app.get(
     "/v1/org/inventory-revision",
     describeRoute({
+      "x-mcp": true,
       tags: ["Organizations"],
       summary: "Get the member inventory revision",
       description: [

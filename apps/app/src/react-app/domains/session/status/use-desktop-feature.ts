@@ -8,7 +8,15 @@ import { useAutomationsDenContext } from "@/react-app/domains/automations/use-au
 
 const FEATURE_STALE_MS = 30_000
 
-type DesktopFeatureKey = "browserAddressSearch" | "remoteSessionLiveSync" | "sideQuestions" | "conversationMentions"
+export function useCloudChatAccess(scope: string | null) {
+  const context = useAutomationsDenContext()
+  const identity = useDenAuth().verifiedIdentity
+  const active = !!scope && context.ready && identity?.organizationId === context.organizationId
+  const flag = useOrgFeatureState("cloudChats", { active, memberScope: scope ?? undefined })
+  return { ...context, enabled: active && flag.resolved && flag.enabled, checking: active && flag.isLoading }
+}
+
+type DesktopFeatureKey = "browserAddressSearch" | "chatAndProjects" | "onboardingImprovement" | "providerAudience" | "compactChatActivity" | "inlineQuestionFlow" | "remoteSessionLiveSync" | "parentSideChats" | "conversationMentions" | "dictationPushToTalk" | "assistantProseClipboard" | "composerPasteLinks" | "unifiedFileActions" | "officeVisualReview" | "computers"
 
 export function useDesktopFeature(key: DesktopFeatureKey): boolean {
   const denAuth = useDenAuth()
@@ -26,5 +34,7 @@ export function useDesktopFeature(key: DesktopFeatureKey): boolean {
     retry: false,
     select: (features) => features[key] === true,
   })
-  return context.ready ? organization.enabled : denAuth.status === "signed_out" && !deployment.isError && deployment.data === true
+  return context.ready
+    ? organization.enabled
+    : denAuth.status === "signed_out" && !deployment.isError && deployment.data === true
 }

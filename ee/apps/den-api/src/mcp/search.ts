@@ -30,6 +30,7 @@ export type CapabilityMatch = {
   annotations?: CapabilityToolAnnotations
   scriptPath?: string
   kind?: string
+  hint?: string
   mcpApp?: { resourceUri: string }
 }
 

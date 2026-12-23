@@ -10,14 +10,14 @@ export const serviceReadinessReasonSchema = z.enum([
   "health_verified", "database_verified", "authentication_failed", "unexpected_response",
   "request_failed", "timeout", "dependency_unavailable", "configuration_only",
   "incompatible_service", "email_verified", "email_key_verified", "email_sender_unverified",
-  "resume_misconfigured",
+  "email_sending_restricted", "resume_misconfigured",
 ])
 export type ServiceReadinessReason = z.infer<typeof serviceReadinessReasonSchema>
 
 /** Fixed sub-facts shown under a service. Codes only, never values. */
 export const serviceNoteSchema = z.enum([
   "resume_ready", "resume_not_configured", "resume_misconfigured",
-  "email_smtp", "email_resend",
+  "email_smtp", "email_resend", "email_ses",
 ])
 export type ServiceNote = z.infer<typeof serviceNoteSchema>
 
@@ -71,7 +71,7 @@ export const SERVICE_SETUP_HINTS: Record<ServiceId, string> = {
   gateway: "Deploy the AI Gateway and configure GATEWAY_ENABLED, GATEWAY_PROXY_BASE_URL and GATEWAY_PUBLIC_BASE_URL on Den. Model provider credentials are configured separately.",
   headlessRunner: "Deploy a headless runner with a model endpoint and persistent storage. Set DEN_HEADLESS_RUNNER_URL and DEN_HEADLESS_RUNNER_TOKEN on Den; the token must match the runner's HEADLESS_API_TOKEN. For resumable answers also set DEN_HEADLESS_RUNNER_CALLBACK_TOKEN on Den and HEADLESS_DEN_API_URL, HEADLESS_DEN_CALLBACK_TOKEN and HEADLESS_GRANT_KEY on the runner.",
   workbot: "Deploy Workbot and set DEN_WORKBOT_URL on Den. Configure Workbot's Den origin, runner connection and session-encryption secret separately.",
-  email: "Choose SMTP (SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS) or Resend (RESEND_API_KEY) and configure EMAIL_FROM.",
+  email: "Set EMAIL_URL to an SMTP server (smtp:// or smtps://) or to Amazon SES (ses://REGION), and EMAIL_FROM to the sender. The older SMTP_* settings and RESEND_API_KEY still work.",
 }
 export const SERVICE_STATE_LABELS: Record<ServiceReadinessState, string> = {
   ready: "Ready", not_configured: "Not set up", misconfigured: "Misconfigured", unreachable: "Unreachable", unknown: "Couldn't verify",
@@ -90,9 +90,10 @@ export const SERVICE_REASON_LABELS: Record<ServiceReadinessReason, string> = {
   dependency_unavailable: "A required service is not set up or could not be verified.",
   configuration_only: "Settings are present, but a live check is not supported.",
   incompatible_service: "The configured address does not identify a compatible service.",
-  email_verified: "Signed in to the mail service. For Resend, the EMAIL_FROM domain is verified. No message was sent.",
+  email_verified: "Signed in to the mail service. For Resend and Amazon SES, the EMAIL_FROM address or domain is verified. No message was sent.",
   email_key_verified: "The mail service accepted the key. This key can only send, so the sender domain was not checked. No message was sent.",
-  email_sender_unverified: "The mail service accepted the key, but the EMAIL_FROM domain is not verified there.",
+  email_sender_unverified: "The mail service accepted the credentials, but the EMAIL_FROM address or domain is not verified there.",
+  email_sending_restricted: "The mail service accepted the credentials, but the account can't send to everyone yet: Amazon SES is still in its sandbox or sending is paused. No message was sent.",
   resume_misconfigured: "Resumable answers are partly set up. Ask the deployment administrator to complete the callback settings.",
 }
 export const SERVICE_NOTE_LABELS: Record<ServiceNote, string> = {
@@ -101,4 +102,5 @@ export const SERVICE_NOTE_LABELS: Record<ServiceNote, string> = {
   resume_misconfigured: "Resumable answers: callback settings incomplete",
   email_smtp: "SMTP",
   email_resend: "Resend",
+  email_ses: "Amazon SES",
 }

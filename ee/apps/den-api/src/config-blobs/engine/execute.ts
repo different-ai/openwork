@@ -7,7 +7,7 @@ import type {
   ResolvedConfigSecret,
 } from "@openwork/types/den/config-blobs"
 import { isConfigSecret } from "@openwork/types/den/config-blobs"
-import { ConfigApplyItemError, type ConfigApplyOp, type ConfigArea, type ConfigAreaContext, type ResolvedConfigItem } from "../area.js"
+import { ConfigApplyItemError, ConfigCreateSkipped, type ConfigApplyOp, type ConfigArea, type ConfigAreaContext, type ResolvedConfigItem } from "../area.js"
 import type { ExecutionOp, ExecutionPlan } from "./plan.js"
 import { DROP_ENTRY, DROP_REF, PEOPLE_AREA, inviteRef, rewriteRefs } from "./refs.js"
 import { isPlainObject, isUnsafeKey } from "./util.js"
@@ -113,12 +113,20 @@ export async function executePlan(
         planned.set(`${op.area}\u0000${op.ref}`, applied.localId)
         const sourceId = op.item?.sourceId
         result.created.push(sourceId ? { area: op.area, ref: op.ref, sourceId, localId: applied.localId } : { area: op.area, ref: op.ref, localId: applied.localId })
-        if (sourceId && sourceId !== applied.localId) result.aliases.push({ area: op.area, sourceId, localId: applied.localId })
+        if (!area.ownsImportAlias && sourceId && sourceId !== applied.localId) result.aliases.push({ area: op.area, sourceId, localId: applied.localId })
       } else if (op.kind === "update" && op.matchedBy === "decision" && op.item?.sourceId && op.item.sourceId !== applied.localId) {
         result.aliases.push({ area: op.area, sourceId: op.item.sourceId, localId: applied.localId })
       }
       await progress()
     } catch (error) {
+      if (error instanceof ConfigCreateSkipped && areaByKey.get(op.area)?.createOnly && op.kind === "create") {
+        entry.status = "skipped"
+        entry.warnings = [error.message]
+        entry.irreversible = []
+        entry.durationMs = now() - started
+        await progress()
+        continue
+      }
       result.ok = false
       entry.status = "failed"
       entry.durationMs = now() - started
@@ -163,8 +171,9 @@ async function toApplyOp(
     if (!op.targetId || !op.previous) throw new Error("update without a target")
     return { kind: "update", targetId: op.targetId, item, previous: op.previous, changes: op.changes, secretPaths: op.secretPaths }
   }
-  if (op.preferredId && opts.isIdFree && await opts.isIdFree(op.preferredId, op.area)) return { kind: "create", item, preferredId: op.preferredId }
-  return { kind: "create", item }
+  const newlyCreatedRefPaths = op.refs.flatMap((ref) => ref.resolution.kind === "planned" ? [ref.path] : [])
+  const preferredId = op.preferredId && opts.isIdFree && await opts.isIdFree(op.preferredId, op.area) ? op.preferredId : undefined
+  return { kind: "create", item, ...(preferredId ? { preferredId } : {}), ...(newlyCreatedRefPaths.length ? { newlyCreatedRefPaths } : {}) }
 }
 
 export function resolveSpec(

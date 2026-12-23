@@ -10,6 +10,7 @@ export function registerOrgWorkbotUsageRoutes<T extends { Variables: OrgRouteVar
   app.get(
     "/v1/workbot-usage",
     describeRoute({
+      "x-mcp": true,
       tags: ["Organizations"],
       summary: "Read what Workbot spent on models over the last 30 days",
       description: [

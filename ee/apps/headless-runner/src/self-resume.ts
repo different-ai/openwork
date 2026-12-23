@@ -7,7 +7,8 @@ import type { Store } from "./store.js"
 export const SELF_RESUMED_ERRORS = ["runner_restarted", "runner_shutdown", "credentials_refresh"] as const
 
 export type FreshCredentials = { mcpToken: string; readOnly: boolean; modelAccess?: HeadlessModelAccess }
-export type ResumeSend = (input: { sessionId: string; messageId: string; credentials: FreshCredentials & { resumeGrant: string } }) => { ok: boolean; state?: string }
+export type ResumeSendResult = { ok: boolean; state?: string }
+export type ResumeSend = (input: { sessionId: string; messageId: string; credentials: FreshCredentials & { resumeGrant: string } }) => ResumeSendResult | Promise<ResumeSendResult>
 export type SweepResult = { resumed: number; waiting: number; failed: number }
 
 export type SelfResumeOptions = {
@@ -126,7 +127,7 @@ export class SelfResume {
       this.retries.delete(keyOf(sessionId, messageId))
       const current = store.getTurn(sessionId, messageId)
       if (current?.status !== "interrupted" || !isSelfResumed(current.error)) continue
-      const sent = send({ sessionId, messageId, credentials: { mcpToken: exchanged.mcpToken, readOnly: exchanged.readOnly, resumeGrant: grant, ...(exchanged.modelAccess ? { modelAccess: exchanged.modelAccess } : {}) } })
+      const sent = await send({ sessionId, messageId, credentials: { mcpToken: exchanged.mcpToken, readOnly: exchanged.readOnly, resumeGrant: grant, ...(exchanged.modelAccess ? { modelAccess: exchanged.modelAccess } : {}) } })
       if (sent.ok && sent.state === "resumed") {
         result.resumed += 1
         console.log(`[headless-runner] turn resumed by the runner ${JSON.stringify({ sessionId, messageId, reason: turn.error })}`)

@@ -48,6 +48,7 @@ const sendBody = z.object({
 
 function route(operationId: string, summary: string, description: string, schema: z.ZodType) {
   return describeRoute({
+    "x-mcp": true,
     operationId, tags: ["Capability Sources"], summary,
     description: `${description} Uses only the calling member's selected connected Google account and requires the Google Chat permission on the Google Workspace connector.`,
     responses: {

@@ -21,7 +21,7 @@ function glyph(kind: GitHubReference["kind"]): SVGSVGElement {
   svg.setAttribute("fill", "currentColor")
   svg.setAttribute("aria-hidden", "true")
   svg.setAttribute("data-github-reference-glyph", kind)
-  svg.setAttribute("class", "me-1 inline-block shrink-0 align-[-2px] text-muted-foreground")
+  svg.setAttribute("class", "select-none me-1 inline-block shrink-0 align-[-2px] text-muted-foreground")
   for (const d of GLYPHS[kind]) {
     const path = document.createElementNS(SVG_NS, "path")
     path.setAttribute("d", d)

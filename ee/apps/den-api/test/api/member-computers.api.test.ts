@@ -7,7 +7,8 @@ import { COMPUTER_SHELL_RUNNER_CAPABILITY, computerAuthorizeResponseSchema, comp
 import { remoteDeviceResponseSchema } from "@openwork/types/den/remote-devices"
 import { bootDen, field, summary, text, type Call } from "./harness.js"
 
-const den = await bootDen()
+const den = await bootDen({ env: { DEN_DEPLOYMENT: "cloud" } })
+const { env } = await import("../../src/env.js")
 const { db } = await import("../../src/db.js")
 after(() => den.close())
 const adaAccount = await den.signUp("Ada")
@@ -18,8 +19,6 @@ const asAda = den.as(ada, orgId)
 const asSam = den.as(sam, orgId)
 const asOff = den.as(offOrg.owner, offOrg.orgId)
 type Request = typeof asAda
-const enabled = await den.setFeature(orgId, "computers", true)
-assert.equal(enabled.status, 200, summary(enabled))
 
 const listPath = "/v1/computers"
 const accessPath = (id: string) => `${listPath}/${id}/access`
@@ -90,21 +89,24 @@ async function reportDesktop() {
   return remoteDeviceResponseSchema.parse(call.body).device.id
 }
 
-test("The list is disabled when Computers is off", async () => {
+test("Self-hosted opt-out disables listing, saving access, and authorizing actions", async (t) => {
+  const { deployment } = env.features
+  t.after(() => { env.features.deployment = deployment })
+  env.features.deployment = "self_hosted"
+  const optedOut = await den.setFeature(offOrg.orgId, "computers", false)
+  assert.equal(optedOut.status, 200, summary(optedOut))
+  const { id } = await registerVm(asOff)
   assertError(await asOff("GET", listPath), 404, featureOff)
-})
-
-test("Saving access is disabled when Computers is off", async () => {
-  const { id } = await registerVm(asOff)
   assertError(await asOff("PUT", accessPath(id), wholeVmAccess), 404, featureOff)
-})
-
-test("Authorizing an action is disabled when Computers is off", async () => {
-  const { id } = await registerVm(asOff)
   assertError(await asOff("POST", authorizePath(id), { action: shell }), 404, featureOff)
 })
 
-test("Renaming still allows an already used name when Computers is off", async () => {
+test("Self-hosted opt-out still allows renaming to an already used name", async (t) => {
+  const { deployment } = env.features
+  t.after(() => { env.features.deployment = deployment })
+  env.features.deployment = "self_hosted"
+  const optedOut = await den.setFeature(offOrg.orgId, "computers", false)
+  assert.equal(optedOut.status, 200, summary(optedOut))
   await registerVm(asOff, "Existing box")
   const { id } = await registerVm(asOff, "Other box")
   const renamed = await asOff("PATCH", devicePath(id), { label: "EXISTING box" })
@@ -120,11 +122,12 @@ test("A VM that has never reported starts when needed and the desktop is online"
   const { computers } = computerListResponseSchema.parse(call.body)
   assert.deepEqual(computers.find((computer) => computer.id === id), {
     id, kind: "registered_vm", provider: "daytona", label: "Build box", ownerMemberId: ada.memberId,
-    availability: "unknown", state: "starts_when_needed", lastSeenAt: null,
+    availability: "unknown", platform: "linux", state: "starts_when_needed", lastSeenAt: null,
     access: { choice: null, folders: [] }, reach: { outcome: "refuse", ...computerRefusal },
   })
   const desktop = computers.find((computer) => computer.id === desktopId)
   assert.ok(desktop?.lastSeenAt)
+  assert.equal(desktop.platform, "darwin")
   assert.deepEqual([desktop.kind, desktop.state, desktop.access], ["member_machine", "online", null])
   assert.deepEqual(desktop.reach, { outcome: "refuse", ...unavailableDesktop })
   assert.doesNotMatch(call.text, /"externalId"/)

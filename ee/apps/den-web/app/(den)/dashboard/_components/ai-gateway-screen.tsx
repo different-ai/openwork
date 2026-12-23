@@ -10,7 +10,7 @@ import { DashboardPageTemplate } from "../../_components/ui/dashboard-page-templ
 import { AUTOMATION_CARD_CLASS, CARD_TITLE_CLASS } from "../../_components/ui/dashboard-styles";
 import { DenNotice } from "../../_components/ui/notice";
 import { type TabItem, UnderlineTabs } from "../../_components/ui/tabs";
-import { getInferenceRoute, getAiGatewayRoute, getNewAiGatewayProviderRoute, getOrgAccessFlags, type DenOrgAccessFlags } from "../../_lib/den-org";
+import { getInferenceRoute, getAiGatewayRoute, getNewAiGatewayProviderRoute, getOrgAccessFlags, orgFeatureEnabled, type DenOrgAccessFlags } from "../../_lib/den-org";
 import { canOpenGatewayArea, gatewayAreaLockedMessage, type GatewayDashboardArea } from "../_lib/gateway-dashboard-access";
 import { useOrgDashboard } from "../_providers/org-dashboard-provider";
 import { useGatewayDashboardAccess } from "./gateway-dashboard-capability-guard";
@@ -179,7 +179,12 @@ export function AiGatewayScreen({ providerContent, pageContent, pageTab }: { pro
             ) : null}
             {tab === "openwork-models" ? <InferenceScreen embedded /> : null}
             {tab === "ai-providers" && orgId && !orgError && memberAccess.canViewAllLlmProviders ? (
-              <LegacyProvidersSection key={orgId} orgId={orgId} orgSlug={orgSlug} />
+              orgFeatureEnabled(orgContext, "onboardingImprovement") ? (
+                <details className="mt-4 border-t border-border pt-4 text-[13px]">
+                  <summary className="cursor-pointer font-medium">Legacy providers</summary>
+                  <LegacyProvidersSection key={orgId} orgId={orgId} orgSlug={orgSlug} />
+                </details>
+              ) : <LegacyProvidersSection key={orgId} orgId={orgId} orgSlug={orgSlug} />
             ) : null}
           </>
         )}

@@ -6,9 +6,10 @@ import { automationRunnerWorkResponseSchema, remoteSessionCommandClaimResponseSc
 import { boundRemoteSessionsResponseSchema, remoteSessionTailResponseSchema } from "@openwork/types/den/remote-sessions"
 import { bootDen, field, list, summary, text, type Member } from "./harness.js"
 
-const den = await bootDen()
+const den = await bootDen({ http: true, env: { DEN_DEPLOYMENT: "cloud" } })
 after(() => den.close())
 const { db } = await import("../../src/db.js")
+const { env } = await import("../../src/env.js")
 const { automationRunnerRowId } = await import("../../src/automations/repository.js")
 const { boundRemoteSessionTailPayload, REMOTE_SESSION_TAIL_MAX_BYTES, REMOTE_SESSION_TAIL_MAX_MESSAGES, sweepExpiredRemoteSessionTails } = await import("../../src/remote-sessions/tails.js")
 
@@ -19,13 +20,13 @@ const PARENT_SESSION = "ses_parent_origin_1"
 const PARENT_WORKSPACE = "ws_parent_laptop_1"
 const CAPABILITIES = ["remote_session_v1", "remote_session_only_v1", "remote_session_control_v1", "remote_session_recovery_v1", "remote_session_answer_v1", "remote_session_access_v1", "remote_session_choice_v1"]
 
-async function connectComputer(person: Member, runnerId: string, label: string) {
-  const minted = await den.as(person, orgId)("POST", "/v1/session-runners/token", {
+async function connectComputer(person: Member, runnerId: string, label: string, organizationId = orgId) {
+  const minted = await den.as(person, organizationId)("POST", "/v1/session-runners/token", {
     runnerId, protocolVersion: 1, supportedExecutionTargets: ["desktop"], appVersion: "1.6.0", platform: "darwin", concurrency: 1, capabilities: CAPABILITIES,
   })
   assert.equal(minted.status, 200, summary(minted))
   const token = text(field(minted.body, "token"), "runner token")
-  const computerId = automationRunnerRowId({ organizationId: orgId, ownerMemberId: person.memberId, runnerId })
+  const computerId = automationRunnerRowId({ organizationId, ownerMemberId: person.memberId, runnerId })
   const call = (method: "GET" | "POST" | "PUT", path: string, body?: unknown) => den.request(token, method, path, body === undefined ? {} : { body })
   const allowed = await call("PUT", "/v1/session-runners/sessions", { access: "created", chosen: true, sessions: [] })
   assert.equal(allowed.status, 200, summary(allowed))
@@ -36,6 +37,9 @@ async function connectComputer(person: Member, runnerId: string, label: string) 
   assert.equal(inv.status, 200, summary(inv))
   return { computerId, runnerId, token, call }
 }
+
+const WAIT_HEADER = "X-OpenWork-Work-Wait"
+const WORK = "/v1/session-runners/work"
 
 function makeMessages(count: number, padding = 100) {
   return Array.from({ length: count }, (_, index) => ({
@@ -86,14 +90,43 @@ async function readNextSseEvent(reader: ReadableStreamDefaultReader<Uint8Array>,
   throw new Error(`Timed out waiting for SSE event ${expectedEvent}`)
 }
 
-test("remoteSessionLiveSync is gated off by default, binds parent sessions, enforces tail caps, streams live updates, keeps tails on sign-out, sweeps expiry, and clears on disconnect", async () => {
-  const offBound = await asOwner("GET", "/v1/remote-sessions/bound")
-  assert.equal(offBound.status, 404, summary(offBound))
-  const offTail = await asOwner("GET", "/v1/remote-sessions/tail/command%3Arsc_none")
-  assert.equal(offTail.status, 404, summary(offTail))
+test("self-hosted live sync defaults on and respects an explicit organization opt-out", async () => {
+  const deployment = env.features.deployment
+  env.features.deployment = "self_hosted"
+  try {
+    const selfHosted = await den.createOrg(await den.signUp("Self-hosted Owner"), "Self-hosted organization")
+    const call = den.as(selfHosted.owner, selfHosted.orgId)
+    const initial = await call("GET", "/v1/org")
+    assert.equal(initial.status, 200, summary(initial))
+    assert.equal(field(initial.body, "features", "remoteSessionLiveSync"), true)
+    const bound = await call("GET", "/v1/remote-sessions/bound")
+    assert.equal(bound.status, 200, summary(bound))
 
-  const enabled = await den.setFeature(orgId, "remoteSessionLiveSync", true)
-  assert.equal(enabled.status, 200, summary(enabled))
+    const disabled = await den.setFeature(selfHosted.orgId, "remoteSessionLiveSync", false)
+    assert.equal(disabled.status, 200, summary(disabled))
+    const org = await call("GET", "/v1/org")
+    assert.equal(org.status, 200, summary(org))
+    assert.equal(field(org.body, "features", "remoteSessionLiveSync"), false)
+    for (const path of ["/v1/remote-sessions/bound", "/v1/remote-sessions/tail/command%3Arsc_none", "/v1/remote-sessions/stream"]) {
+      const off = await call("GET", path)
+      assert.equal(off.status, 404, summary(off))
+      assert.equal(field(off.body, "error"), "feature_disabled")
+    }
+
+    const studio = await connectComputer(selfHosted.owner, "runner_wait_disabled", "Self-hosted computer", selfHosted.orgId)
+    const work = await studio.call("GET", `${WORK}?waitMs=300`)
+    assert.equal(work.status, 200, summary(work))
+    assert.equal(work.headers.get(WAIT_HEADER), null)
+    assert.deepEqual(automationRunnerWorkResponseSchema.parse(work.body).items, [])
+  } finally {
+    env.features.deployment = deployment
+  }
+})
+
+test("Cloud live sync binds parent sessions without rollout setup, caps and streams transcript tails, keeps them on sign-out, and sweeps or clears them", async () => {
+  const org = await asOwner("GET", "/v1/org")
+  assert.equal(org.status, 200, summary(org))
+  assert.equal(field(org.body, "features", "remoteSessionLiveSync"), true)
 
   const studio = await connectComputer(owner, "runner_live_sync_1", "Studio Mac")
   const mcpToken = await den.mintMcpToken(owner, orgId, ["mcp:read", "mcp:write"])
@@ -336,4 +369,106 @@ test("remoteSessionLiveSync is gated off by default, binds parent sessions, enfo
     const afterDisconnect = await asOwner("GET", `/v1/remote-sessions/tail/${encodeURIComponent(threadKey)}`)
     assert.equal(remoteSessionTailResponseSchema.parse(afterDisconnect.body).tail, null)
   }
+})
+
+test("Cloud session runners can wait for work without rollout setup, but automation runners cannot", async () => {
+  const studio = await connectComputer(owner, "runner_wait_empty", "Work computer")
+  const plain = await studio.call("GET", WORK)
+  assert.equal(plain.status, 200, summary(plain))
+  assert.deepEqual(automationRunnerWorkResponseSchema.parse(plain.body).items, [])
+  assert.equal(plain.headers.get(WAIT_HEADER), null)
+
+  async function immediate(path: string) {
+    const start = performance.now()
+    const response = await studio.call("GET", path)
+    const elapsed = Math.round(performance.now() - start)
+    assert.ok(elapsed < 750, `${path} took ${elapsed} ms`)
+    assert.equal(response.status, 200, summary(response))
+    assert.equal(response.headers.get(WAIT_HEADER), null)
+    assert.equal(response.text, plain.text)
+  }
+  await immediate("/v1/automation-runner/work?waitMs=20000")
+  await immediate(`${WORK}?waitMs=3.5`)
+
+  const start = performance.now()
+  const empty = await studio.call("GET", `${WORK}?waitMs=300`)
+  const elapsed = Math.round(performance.now() - start)
+  assert.equal(empty.status, 200, summary(empty))
+  assert.equal(empty.text, plain.text)
+  assert.equal(empty.headers.get(WAIT_HEADER), "1")
+  assert.ok(elapsed >= 295 && elapsed < 1_000, `300 ms empty wait took ${elapsed} ms`)
+})
+
+test("a waiting session exposes its full prompt on request and wakes its runner when answered", async (t) => {
+  const studio = await connectComputer(owner, "runner_wait_answer", "Question computer")
+  const mcp = await den.mintMcpToken(owner, orgId)
+  const sessionId = "ses_wait_answer"
+  const created = await den.callMcpTool(mcp, "execute_capability", {
+    name: "remote-session:create",
+    body: { target: "registered", computerId: studio.computerId, workspaceId: WORKSPACE, prompt: "Ask for a choice.", originSessionId: "ses_question_parent" },
+  })
+  assert.equal(created.isError, false, created.text)
+  const commandId = text(field(created.body, "commandId"), "commandId")
+  const base = `/v1/remote-session-commands/${commandId}`
+  const queued = await studio.call("GET", `${WORK}?waitMs=20000`)
+  assert.equal(queued.headers.get(WAIT_HEADER), "1")
+  assert.deepEqual(automationRunnerWorkResponseSchema.parse(queued.body).items, [{ kind: "remote_session_create", commandId }])
+  const claim = await studio.call("POST", `${base}/claim`, {})
+  assert.equal(claim.status, 200, summary(claim))
+  const delivered = await studio.call("POST", `${base}/complete`, { status: "delivered", sessionId, workspaceId: WORKSPACE })
+  assert.equal(delivered.status, 200, summary(delivered))
+  const pending = { kind: "question", requestId: "que_plan", questions: [{ header: "Plan", question: "Which plan?", multiple: false, custom: true,
+    options: [{ label: "Short", description: "Use the shorter plan." }] }] }
+  const observedAt = Date.now()
+  const report = await studio.call("POST", `${base}/session`, { status: "waiting", waitingFor: "question", engine: "v2", observedAt, pending })
+  assert.equal(report.status, 200, summary(report))
+  const replay = await studio.call("POST", `${base}/session`, { status: "running", observedAt })
+  assert.deepEqual([replay.status, replay.body], [200, { ok: true }])
+  const stale = await studio.call("POST", `${base}/session`, { status: "running", observedAt: observedAt - 1 })
+  assert.deepEqual([stale.status, stale.body], [409, { error: "command_session_stale", lastObservedAt: observedAt }])
+
+  async function status(includePendingDetail?: boolean, version?: string) {
+    const reply = await asOwner("POST", "/v1/remote-sessions/status", { threads: [{ commandId, version }], includePendingDetail })
+    assert.equal(reply.status, 200, summary(reply))
+    const [thread] = list(field(reply.body, "threads"))
+    assert.ok(thread)
+    return thread
+  }
+  const compact = await status()
+  assert.equal(compact.state, "waiting")
+  assert.equal(Object.hasOwn(compact, "pendingDetail"), false)
+  const version = text(compact.version, "version")
+  assert.deepEqual(await status(true), { ...compact, pendingDetail: pending })
+  for (const detail of [undefined, true]) {
+    assert.deepEqual(await status(detail, version), { ref: commandId, version, changed: false })
+  }
+  const bound = await asOwner("GET", "/v1/remote-sessions/bound?parentSessionId=ses_question_parent")
+  assert.equal(bound.status, 200, summary(bound))
+  const [session] = boundRemoteSessionsResponseSchema.parse(bound.body).sessions
+  assert.deepEqual(session?.status.pendingDetail, pending)
+  assert.equal(session.status.version, version)
+
+  const held = studio.call("GET", `${WORK}?waitMs=20000`)
+  const early = await Promise.race([held, new Promise<null>((resolve) => setTimeout(() => resolve(null), 150))])
+  assert.equal(early, null, "empty work call should still be held")
+  const start = performance.now()
+  const answer = asOwner("POST", "/v1/remote-sessions/answer", { sessionId, workspaceId: WORKSPACE, kind: "question", requestId: pending.requestId, answers: [["Short"]] })
+  const work = await held
+  const elapsed = Math.round(performance.now() - start)
+  t.diagnostic(`answer POST to runner work response: ${elapsed} ms`)
+  assert.ok(elapsed < 1_000, `answer POST to runner work response took ${elapsed} ms`)
+  assert.equal(work.status, 200, summary(work))
+  assert.equal(work.headers.get(WAIT_HEADER), "1")
+  const [item] = automationRunnerWorkResponseSchema.parse(work.body).items
+  assert.ok(item?.kind === "remote_session_request")
+  const request = `/v1/remote-session-requests/${item.requestId}`
+  const claimed = await studio.call("POST", `${request}/claim`, {})
+  assert.equal(claimed.status, 200, summary(claimed))
+  assert.equal(field(claimed.body, "assignment", "input", "requestId"), pending.requestId)
+  const complete = await studio.call("POST", `${request}/complete`, {
+    status: "done", outcome: { action: "answer", result: { requestId: pending.requestId, alreadyAnswered: false } },
+  })
+  assert.equal(complete.status, 200, summary(complete))
+  const answered = await answer
+  assert.equal(answered.status, 200, summary(answered))
 })

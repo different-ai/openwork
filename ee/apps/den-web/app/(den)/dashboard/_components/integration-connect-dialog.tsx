@@ -240,7 +240,7 @@ export function IntegrationConnectDialog({
 }
 
 function ProviderBadge({ provider }: { provider: IntegrationProvider }) {
-  const bg = provider === "github" ? "bg-[#0f172a]" : "bg-[#2684FF]";
+  const bg = provider === "github" ? "bg-[var(--den-ink)]" : "bg-[#2684FF]";
   const label = provider === "github" ? "GH" : "BB";
   return (
     <div
@@ -314,7 +314,7 @@ function SelectAccountStep({
             selected={selectedId === account.id}
             onClick={() => onSelect(account)}
             leading={
-              <div className="flex h-8 w-8 items-center justify-center rounded-full bg-[#0f172a] text-[12px] font-semibold text-white">
+              <div className="flex h-8 w-8 items-center justify-center rounded-full bg-[var(--den-ink)] text-[12px] font-semibold text-white">
                 {account.avatarInitial}
               </div>
             }

@@ -10,7 +10,7 @@ import { providerCaseId, importCase } from "../../openai-safety/cases.js"
 const eventSchema = z.object({ type: z.string(), id: z.string().min(1), object: z.literal("event"), data: z.unknown() })
 const dataSchema = z.object({ id: providerCaseId })
 export function registerOpenAiSafetyWebhook<T extends Env>(app: Hono<T>) {
-  app.post("/v1/webhooks/openai/safety", describeRoute({ tags: ["Webhooks"], security: [], summary: "Receive an OpenAI safety notice",
+  app.post("/v1/webhooks/openai/safety", describeRoute({ "x-mcp": false, tags: ["Webhooks"], security: [], summary: "Receive an OpenAI safety notice",
     description: "Verifies the signed event and retrieves the case using the configured organization's Safety Read key. Duplicate notices preserve local decisions.",
     responses: { 204: { description: "Case recorded or unrelated event ignored." }, 400: { description: "Invalid safety event." },
       401: { description: "Signature verification failed." }, 413: { description: "Event too large." },

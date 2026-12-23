@@ -16,7 +16,7 @@ export function ToolApprovalCard({ title, line, decisions, busy, onDecide, child
   busy: boolean;
   onDecide: (decision: Decision) => void;
   children?: ReactNode;
-  turnOn?: { label: string; run: () => void };
+  turnOn?: { label: string; run: () => void; primary?: boolean };
   chooseTools?: { label: string; run: () => void };
   icon?: ReactNode;
   eyebrow?: string;
@@ -38,14 +38,13 @@ export function ToolApprovalCard({ title, line, decisions, busy, onDecide, child
         {choice === "deny" ? t("agents.permission_ask_deny") : choice === "always_allow" ? t("agents.permission_ask_always") : t("agents.permission_ask_once")}
       </Button>
     ))}
+    {turnOn?.primary && <Button type="button" size="sm" variant="default" data-agent-ask-decision="turn_on" disabled={busy} onClick={turnOn.run}>{turnOn.label}</Button>}
     {chooseTools && <Button type="button" size="sm" variant="default" data-agent-ask-choose-tools disabled={busy} onClick={chooseTools.run}>{chooseTools.label}</Button>}
   </>;
   if (variant === "composer") return (
     <div {...hooks} aria-busy={busy} className="flex flex-col gap-3 border-b border-dls-border py-3">
       <div className="flex min-w-0 items-start gap-3">
-        {icon ?? <div className="flex size-10 shrink-0 items-center justify-center rounded-xl border border-dls-border bg-dls-surface text-dls-secondary">
-          <ShieldCheck aria-hidden="true" size={18} strokeWidth={1.9} />
-        </div>}
+        {icon ?? <ShieldCheck aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-muted-foreground" strokeWidth={1.5} />}
         <div className="min-w-0 flex-1">
           {eyebrow && <p className="text-[12px] leading-4 text-dls-secondary">{eyebrow}</p>}
           <p className="flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -58,7 +57,7 @@ export function ToolApprovalCard({ title, line, decisions, busy, onDecide, child
       <div className="flex flex-wrap items-center justify-end gap-x-2 gap-y-2">
         <div className="me-auto flex flex-wrap items-center gap-x-3 gap-y-1">
           {details && <Button type="button" size="sm" variant="link" className="h-auto p-0 text-[12px] text-dls-secondary" data-agent-ask-details disabled={busy} onClick={details.run}>{details.label}</Button>}
-          {turnOn && <Button type="button" size="sm" variant="link" className="h-auto p-0 text-[12px] text-dls-secondary" data-agent-ask-decision="turn_on" disabled={busy} onClick={turnOn.run}>{turnOn.label}</Button>}
+          {turnOn && !turnOn.primary && <Button type="button" size="sm" variant="link" className="h-auto p-0 text-[12px] text-dls-secondary" data-agent-ask-decision="turn_on" disabled={busy} onClick={turnOn.run}>{turnOn.label}</Button>}
         </div>
         {actions}
       </div>
@@ -68,13 +67,13 @@ export function ToolApprovalCard({ title, line, decisions, busy, onDecide, child
   return (
     <div {...hooks} aria-busy={busy} inert={placeholder} className={variant === "card"
       ? "w-full max-w-xl rounded-2xl border border-dls-border bg-dls-surface p-4"
-      : dock ? "flex flex-wrap items-center justify-between gap-3 border-b border-dls-border px-4 py-3"
+      : dock ? "flex flex-col gap-2 border-b border-foreground/15 bg-muted/30 px-4 py-3"
         : `w-full border-t border-dls-border py-3 ${placeholder ? "invisible" : ""}`}>
-      <p className={dock ? "min-w-0 flex-[1_1_16rem] wrap-anywhere text-sm text-dls-text" : "wrap-anywhere text-sm font-medium text-dls-text"}>{title}</p>
+      <p className={dock ? "min-w-0 wrap-anywhere text-sm font-medium text-dls-text" : "wrap-anywhere text-sm font-medium text-dls-text"}>{title}</p>
       {line && <p className="mt-1 text-xs text-dls-secondary">{line}</p>}
       <div className={dock ? "ml-auto flex flex-wrap justify-end gap-2" : "mt-3 flex flex-wrap justify-end gap-2"}>
         {actions}
-        {turnOn && <Button type="button" size="sm" variant="outline" data-agent-ask-decision="turn_on" disabled={busy} onClick={turnOn.run}>{turnOn.label}</Button>}
+        {turnOn && !turnOn.primary && <Button type="button" size="sm" variant="outline" data-agent-ask-decision="turn_on" disabled={busy} onClick={turnOn.run}>{turnOn.label}</Button>}
       </div>
       {children}
     </div>

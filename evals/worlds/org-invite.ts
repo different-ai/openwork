@@ -49,6 +49,7 @@ export function invitationWitnesses(admin: DenSession) {
   };
   return {
     api, emails, lastEmail,
+    verificationEmails: (email: string) => emails("verification", email),
     sessionFor: (person: { email: string; password: string }) => signIn(admin, person),
     org: (id?: string) => read("/v1/org", id),
     orgs: async () => rows((await read("/v1/me/orgs")).orgs),
@@ -165,7 +166,6 @@ export async function orgInvite(seed: Seed, { place }: { place: Place }) {
   const createdOrganization = await seed.api(owner, "/v1/org", { method: "POST", body: JSON.stringify({ name: `Invite workspace ${runId}` }) });
   if (!createdOrganization.response.ok) throw new Error(`Organization: HTTP ${createdOrganization.response.status}`);
   const organization = record(record(createdOrganization.body).organization);
-  // Signing up from this workspace's invite links verifies the invited email (OPE-82).
   const createdOther = await seed.api(owner, "/v1/org", { method: "POST", body: JSON.stringify({ name: `Other workspace ${runId}` }) });
   if (!createdOther.response.ok) throw new Error(`Second organization: HTTP ${createdOther.response.status}`);
   const otherOrg = record(record(createdOther.body).organization);

@@ -92,6 +92,7 @@ const tooManyRowsSchema = z.object({ error: z.literal("library_usage_too_many_ro
 
 export function registerLibraryUsageRoutes<T extends { Variables: OrgRouteVariables }>(app: Hono<T>) {
   app.get("/v1/library-usage", describeRoute({
+    "x-mcp": true,
     tags: ["Plugins"], summary: "Break down how the organization's skills, plugins or connectors are used",
     description: [
       "Uses of one kind of item (`kind`: skills, plugins or connectors) over the last `days` UTC calendar days including today (7, 30 or 90; default 30), grouped by any of `item`, `member` and `day` (comma separated in `groupBy`; default `item`). `item` is the skill, plugin or connector id, `member` the organization member id and `day` the UTC date; dimensions not grouped by come back null.",
@@ -151,6 +152,7 @@ export function registerLibraryUsageRoutes<T extends { Variables: OrgRouteVariab
   })
 
   app.get("/v1/library-usage/:kind", describeRoute({
+    "x-mcp": true,
     tags: ["Plugins"], summary: "Read how the organization's skills, plugins or connectors are used",
     description: [
       "Lists every active skill (`kind=skills`), plugin (`plugins`) or connector (`connectors`) in the organization with how often it was used over the last `days` UTC calendar days including today (7, 30 or 90; default 30), by how many members, and when it was last used. Items nobody used come back with zeros.",

@@ -45,7 +45,7 @@ export function ConnectorLine({ summary }: { summary: ConnectorSummary }) {
                 <ConnectorIcon app={app} size={12} />
               </span>;
             })}
-            {more > 0 ? <span className={`relative grid size-5 shrink-0 place-items-center rounded-full bg-[var(--wb-chip)] text-[9px] font-medium tabular-nums text-[var(--wb-muted)] shadow-[inset_0_0_0_1px_var(--wb-ring)] ring-2 ring-[var(--wb-bg)] ${activeKey !== null && !shown.some((app) => appKey(app) === activeKey) ? "workbot-connector-pulse" : ""}`} data-workbot-connector-more>+{more}</span> : null}
+            {more > 0 ? <span className={`relative grid h-5 min-w-5 shrink-0 px-1 place-items-center rounded-full bg-[var(--wb-chip)] text-xs font-medium tabular-nums text-[var(--wb-text)] shadow-[inset_0_0_0_1px_var(--wb-ring)] ring-2 ring-[var(--wb-bg)] ${activeKey !== null && !shown.some((app) => appKey(app) === activeKey) ? "workbot-connector-pulse" : ""}`} data-workbot-connector-more>+{more}</span> : null}
           </span>
         </Popover.Trigger>
         <Popover.Portal>

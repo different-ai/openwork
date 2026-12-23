@@ -60,6 +60,7 @@ export function registerWorkerCoreRoutes<T extends { Variables: WorkerRouteVaria
   app.get(
     "/v1/workers",
     describeRoute({
+      "x-mcp": true,
       tags: ["Workers"],
       summary: "List workers",
       description: "Lists the workers that belong to the caller's active organization, newest first, including each worker's latest known instance state. "
@@ -100,6 +101,7 @@ export function registerWorkerCoreRoutes<T extends { Variables: WorkerRouteVaria
   app.delete(
     "/v1/workers/:id",
     describeRoute({
+      "x-mcp": true,
       tags: ["Workers"],
       summary: "Delete worker",
       description: "Deletes a worker and cascades cleanup for its tokens, runtime records, and provider-specific resources. Only the creator can delete a cloud worker.",

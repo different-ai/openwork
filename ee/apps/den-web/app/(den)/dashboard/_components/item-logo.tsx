@@ -1,6 +1,6 @@
 "use client";
 
-import { FileText, Plug, SquareTerminal } from "lucide-react";
+import { Bot, FileText, Plug, SquareTerminal, Workflow } from "lucide-react";
 import { preload } from "react-dom";
 import { DenBrandMark } from "../../_components/ui/brand-mark";
 import { brandHintFor } from "@openwork/types/connector-brand";
@@ -65,8 +65,10 @@ export function LetterTile({ name, size = "sm" }: { name: string; size?: "sm" | 
   );
 }
 
-export function KindTile({ kind }: { kind: "skill" | "command" }) {
-  const Icon = kind === "skill" ? FileText : SquareTerminal;
+const kindIcons = { skill: FileText, command: SquareTerminal, agent: Bot, workflow: Workflow };
+
+export function KindTile({ kind }: { kind: keyof typeof kindIcons }) {
+  const Icon = kindIcons[kind];
   return (
     <span aria-hidden className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--dls-hover)] text-[var(--dls-text-secondary)]">
       <Icon className="h-4 w-4" strokeWidth={1.5} />

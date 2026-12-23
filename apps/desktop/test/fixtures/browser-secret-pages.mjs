@@ -424,7 +424,7 @@ async function run() {
     const store = createBrowserSecrets({ allowLoopbackHttp: true });
     const secret = store.add({ sessionId: SESSION, label: 'Panel test password', kind: 'password', origins: [allowed.origin], value: VALUE });
     const parent = new BrowserWindow({ show: false, webPreferences: { sandbox: true, contextIsolation: true } });
-    const panel = createBrowserPanel({ getWindow: () => parent, checkPolicy: async () => {}, secrets: store, secretsEnabled: () => true, approveSecret: async () => true });
+    const panel = createBrowserPanel({ getWindow: () => parent, readWebsiteRules: async () => [], secrets: store, secretsEnabled: () => true, approveSecret: async () => true });
     const returned = [], placeholders = [];
     const request = async (operation, args) => {
       const result = await panel.browserTask({ sessionId: SESSION, operation, args });

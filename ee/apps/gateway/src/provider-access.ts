@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util"
 import { and, eq, isNotNull, isNull, or, sql } from "@openwork-ee/den-db/drizzle"
 import {
   GatewayApiKeyTable, GatewayKeyTable, GatewayProviderAccessTable, GatewayProviderTable, GatewayCredentialSetTable,
@@ -5,11 +6,11 @@ import {
   MemberTable, TeamTable, TeamMemberTable,
 } from "@openwork-ee/den-db"
 import { isDenTypeId } from "@openwork-ee/utils/typeid"
-import { createGatewayModelAlias, parseGatewayModelAlias } from "@openwork-ee/gateway-catalog"
-import type { GatewaySelectionConflict, GatewayUsableModel } from "@openwork/types/den/gateway"
+import { createGatewayModelAlias, parseGatewayModelAlias, isTrueFoundryProviderId, publicTrueFoundryModelConfig } from "@openwork-ee/gateway-catalog"
+import { gatewayModelProfileConfig, gatewayModelProfileError, gatewayModelProfileSchema, type GatewaySelectionConflict, type GatewayUsableModel } from "@openwork/types/den/gateway"
 import { AUTO_ROUTER_PROVIDER_ID, autoRouterModelId, autoRouterModelName } from "@openwork/types/den/auto-router"
 import type { GatewayContext } from "./middleware/gateway-auth.js"
-import { ssoModelSignInEnabled } from "./features.js"
+import { modelProfilesEnabled, ssoModelSignInEnabled } from "./features.js"
 import { gatewayLog } from "./log.js"
 
 export type GatewayAccessScope = GatewayContext & { gatewayProviderId: typeof GatewayProviderTable.$inferSelect.id }
@@ -26,11 +27,23 @@ export type LoadMemberGatewayAccess = (scope: GatewayContext) => Promise<Gateway
 type AccessDb = Pick<typeof import("./db.js").db, "select">
 
 export async function loadGatewayAccess(scope: GatewayAccessScope, executor: AccessDb): Promise<GatewayAccessRow[]> {
-  return withoutDisabledSignIn(scope.organizationId, await gatewayAccessQuery(scope, executor))
+  return enabledAccess(scope.organizationId, await gatewayAccessQuery(scope, executor))
 }
 
 export async function loadMemberGatewayAccess(scope: GatewayContext, executor: AccessDb): Promise<GatewayMemberAccessRow[]> {
-  return withoutDisabledSignIn(scope.organizationId, await gatewayAccessQuery({ ...scope, gatewayProviderId: undefined }, executor))
+  return enabledAccess(scope.organizationId, await gatewayAccessQuery({ ...scope, gatewayProviderId: undefined }, executor))
+}
+
+async function enabledAccess(organizationId: string, rows: GatewayMemberAccessRow[]) {
+  const visible = await withoutDisabledSignIn(organizationId, rows)
+  if (!visible.some((row) => row.group.profile != null)) return visible
+  const enabled = await modelProfilesEnabled(organizationId).catch(() => false)
+  return visible.filter(({ group, model, provider }) => {
+    if (group.profile == null) return true
+    if (!enabled || !model) return false
+    const profile = gatewayModelProfileSchema.safeParse(group.profile)
+    return profile.success && profile.data.model === model.model_id && !gatewayModelProfileError(provider.provider_id, profile.data, model.model_config)
+  })
 }
 
 export async function withoutDisabledSignIn<T extends { provider: GatewayAccessProvider }>(organizationId: string, rows: T[], enabled = ssoModelSignInEnabled): Promise<T[]> {
@@ -113,6 +126,7 @@ export function sameGatewaySelection(expected: GatewayGrantSelection, current: G
   const b = current.row
   return a.grant.id === b.grant.id && a.grant.audience_key === b.grant.audience_key
     && a.group.id === b.group.id && a.credentialSet.id === b.credentialSet.id
+    && isDeepStrictEqual(a.group.profile, b.group.profile)
     && expected.upstreamModel === current.upstreamModel
     && (expected.requestedModel === null || a.model?.id === b.model?.id)
     && a.credentialSet.credential_mode === b.credentialSet.credential_mode
@@ -130,7 +144,7 @@ export function selectGatewayGrant(rows: GatewayAccessRow[], requestedModel: str
   }
   const candidates = rows.filter((row) => (!accessGrantId || row.grant.id === accessGrantId)
     && (alias ? row.group.id === alias.modelGroupId && row.credentialSet.id === alias.credentialSetId && row.model?.id === alias.gatewayProviderModelId
-      : requestedModel === null || row.model?.model_id === requestedModel))
+      : row.group.profile == null && (requestedModel === null || row.model?.model_id === requestedModel)))
   if (!candidates.length) return { kind: "denied", code: requestedModel === null ? "provider_access_denied" : "model_access_denied" }
   const priority = (row: GatewayAccessRow) => row.grant.org_membership_id !== null ? 3 : row.grant.team_id !== null ? 2 : 1
   const highest = candidates.reduce((highest, row) => Math.max(highest, priority(row)), 0)
@@ -151,15 +165,15 @@ export function selectGatewayGrant(rows: GatewayAccessRow[], requestedModel: str
   return { kind: "selected", selection: { row, requestedModel, upstreamModel: requestedModel === null ? null : row.model?.model_id ?? null } }
 }
 
-export function accessibleGatewayModels(rows: GatewayAccessRow[]) {
+export function accessibleGatewayModels(rows: GatewayAccessRow[], providerId?: string) {
   const models = new Map<string, GatewayUsableModel & { object: "model"; created: number; owned_by: string }>()
   for (const row of rows) {
     if (!row.model) continue
     const id = createGatewayModelAlias({ modelGroupId: row.group.id, credentialSetId: row.credentialSet.id, gatewayProviderModelId: row.model.id })
-    const name = `${row.model.name} (${row.group.name} / ${row.credentialSet.name})`
+    const name = row.group.profile ? row.group.name : `${row.model.name} (${row.group.name} / ${row.credentialSet.name})`
     models.set(id, { id, object: "model", created: 0, owned_by: row.model.gateway_provider_id,
-      name, upstreamModelId: row.model.model_id,
-      config: { ...row.model.model_config, id, name },
+      name, upstreamModelId: row.model.model_id, ...(row.group.profile ? { modelProfile: true } : {}),
+      config: { ...(providerId && isTrueFoundryProviderId(providerId) ? publicTrueFoundryModelConfig(row.model.model_config) : gatewayModelProfileConfig(row.model.model_config, row.group.profile)), id, name },
       modelGroupId: row.group.id, modelGroupName: row.group.name, credentialSetId: row.credentialSet.id, credentialSetName: row.credentialSet.name })
   }
   return [...models.values()].sort((a, b) => a.id.localeCompare(b.id))
@@ -175,6 +189,7 @@ export type GatewayListedModel = {
     provider_id: string
     provider_name: string
     upstream_model_id: string
+    model_profile?: true
     smart_router?: true
   }
 }
@@ -189,8 +204,8 @@ export function listGatewayModels(rows: GatewayMemberAccessRow[], smartRouters: 
       object: "model",
       created: Math.floor(row.model.created_at.getTime() / 1000),
       owned_by: row.provider.provider_id,
-      name: `${row.model.name} (${row.group.name} / ${row.credentialSet.name})`,
-      openwork: { provider_id: row.provider.id, provider_name: row.provider.name, upstream_model_id: row.model.model_id },
+      name: row.group.profile ? row.group.name : `${row.model.name} (${row.group.name} / ${row.credentialSet.name})`,
+      openwork: { provider_id: row.provider.id, provider_name: row.provider.name, upstream_model_id: row.model.model_id, ...(row.group.profile ? { model_profile: true } : {}) },
     })
   }
   const data = [...models.values()].sort((a, b) =>

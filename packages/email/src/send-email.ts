@@ -1,9 +1,12 @@
+import { SendEmailCommand } from "@aws-sdk/client-sesv2"
 import { render } from "@react-email/render"
 import nodemailer from "nodemailer"
 import { Resend } from "resend"
+import { sesClientFor, type SesClient } from "./ses-client.js"
 import { emailReplyTo, emailSubjects, type EmailTemplate, type EmailTemplateProps, renderEmailTemplate } from "./templates/index.js"
+import { describeEmailUrlProblem, resolveEmailTransport, type SesTransport, type SmtpTransport } from "./transport.js"
 
-export type EmailProvider = "dev" | "resend" | "nodemailer"
+export type EmailProvider = "dev" | "resend" | "nodemailer" | "ses"
 
 export type SmtpEmailConfig = {
   host?: string
@@ -15,10 +18,12 @@ export type SmtpEmailConfig = {
 
 export type EmailSendConfig = {
   from?: string
+  url?: string
   resendApiKey?: string
   smtp?: SmtpEmailConfig
   devMode?: boolean
   sendTimeoutMs?: number
+  sesClient?: (region: string) => SesClient
 }
 
 /** How long one send may take before its outcome is reported as unknown. */
@@ -85,49 +90,7 @@ export type SendEmailInput<Template extends EmailTemplate = EmailTemplate> = {
   headers?: Record<string, string>
 }
 
-export async function sendEmail<Template extends EmailTemplate>(input: SendEmailInput<Template>) {
-  const to = input.to.trim()
-  if (!to) {
-    return
-  }
-
-  const subject = input.subject ?? emailSubjects[input.template](input.props)
-  const replyTo = emailReplyTo[input.template](input.props)?.trim() || undefined
-  const provider = getEmailProvider(input.config)
-
-  if (provider === "dev") {
-    console.info(`[email] dev email payload for ${to}: ${JSON.stringify({ template: input.template, subject, replyTo, props: input.props })}`)
-    return
-  }
-
-  const component = renderEmailTemplate(input.template, input.props)
-  const [html, text] = await Promise.all([
-    render(component),
-    render(component, { plainText: true }),
-  ])
-
-  if (provider === "resend") {
-    await sendViaResend({ to, subject, replyTo, html, text, headers: input.headers, template: input.template, config: input.config })
-    return
-  }
-
-  await sendViaNodemailer({ to, subject, replyTo, html, text, headers: input.headers, template: input.template, config: input.config })
-}
-
-function getEmailProvider(config: EmailSendConfig): EmailProvider {
-  if (config.smtp?.host?.trim()) {
-    return "nodemailer"
-  }
-  if (config.resendApiKey?.trim()) {
-    return "resend"
-  }
-  if (config.devMode) {
-    return "dev"
-  }
-  return "nodemailer"
-}
-
-async function sendViaResend(input: {
+type OutgoingMessage = {
   to: string
   subject: string
   replyTo?: string
@@ -136,10 +99,53 @@ async function sendViaResend(input: {
   headers?: Record<string, string>
   template: EmailTemplate
   config: EmailSendConfig
-}) {
+}
+
+const SMTP_NOT_CONFIGURED = "SMTP transactional email requires EMAIL_FROM and SMTP_HOST, or configure EMAIL_URL or RESEND_API_KEY"
+
+export async function sendEmail<Template extends EmailTemplate>(input: SendEmailInput<Template>) {
+  const to = input.to.trim()
+  if (!to) {
+    return
+  }
+
+  const subject = input.subject ?? emailSubjects[input.template](input.props)
+  const replyTo = emailReplyTo[input.template](input.props)?.trim() || undefined
+  const resolved = resolveEmailTransport(input.config)
+
+  if (resolved.status === "dev") {
+    console.info(`[email] dev email payload for ${to}: ${JSON.stringify({ template: input.template, subject, replyTo, props: input.props })}`)
+    return
+  }
+  if (resolved.status === "invalid") {
+    throw emailNotConfigured({ template: input.template, recipient: to, detail: `EMAIL_URL is not valid: ${describeEmailUrlProblem(resolved.problem)}` })
+  }
+  if (resolved.status === "none") {
+    throw emailNotConfigured({ template: input.template, recipient: to, detail: SMTP_NOT_CONFIGURED })
+  }
+
+  const component = renderEmailTemplate(input.template, input.props)
+  const [html, text] = await Promise.all([
+    render(component),
+    render(component, { plainText: true }),
+  ])
+  const message: OutgoingMessage = { to, subject, replyTo, html, text, headers: input.headers, template: input.template, config: input.config }
+  const { transport } = resolved
+
+  if (transport.kind === "resend") {
+    await sendViaResend(message, transport.apiKey)
+    return
+  }
+  if (transport.kind === "ses") {
+    await sendViaSes(message, transport)
+    return
+  }
+  await sendViaSmtp(message, transport)
+}
+
+async function sendViaResend(input: OutgoingMessage, apiKey: string) {
   const from = input.config.from
-  const apiKey = input.config.resendApiKey
-  if (!apiKey || !from) {
+  if (!from) {
     throw emailNotConfigured({
       template: input.template,
       recipient: input.to,
@@ -176,54 +182,63 @@ async function sendViaResend(input: {
   }
 }
 
-async function sendViaNodemailer(input: {
-  to: string
-  subject: string
-  replyTo?: string
-  html: string
-  text: string
-  headers?: Record<string, string>
-  template: EmailTemplate
-  config: EmailSendConfig
-}) {
-  const from = input.config.from
-  const smtp = input.config.smtp
-  if (!from || !smtp?.host) {
-    throw emailNotConfigured({
-      template: input.template,
-      recipient: input.to,
-      detail: "SMTP transactional email requires EMAIL_FROM and SMTP_HOST, or configure RESEND_API_KEY",
-    })
+/** Nodemailer options for one SMTP transport. The legacy settings map to exactly the options they always had. */
+export function smtpTransportOptions(transport: SmtpTransport, timeoutMs: number) {
+  return {
+    host: transport.host,
+    port: transport.port,
+    secure: transport.tls === "implicit",
+    requireTLS: transport.tls === "starttls",
+    ignoreTLS: transport.tls === "none",
+    auth: transport.auth,
+    connectionTimeout: timeoutMs,
+    greetingTimeout: timeoutMs,
+    socketTimeout: timeoutMs,
   }
+}
 
+function senderOrThrow(input: OutgoingMessage, detail: string): string {
+  if (input.config.from) return input.config.from
+  throw emailNotConfigured({ template: input.template, recipient: input.to, detail })
+}
+
+function mailOptions(input: OutgoingMessage, from: string) {
+  return {
+    from,
+    to: input.to,
+    subject: input.subject,
+    replyTo: input.replyTo,
+    html: input.html,
+    text: input.text,
+    ...(input.headers ? { headers: input.headers } : {}),
+  }
+}
+
+function nodemailerRejected(input: OutgoingMessage, error: unknown) {
+  const message = error instanceof Error ? error.message : "Unknown error"
+  return new EmailSendError({ template: input.template, reason: "nodemailer_rejected", recipient: input.to, detail: message })
+}
+
+async function sendViaSmtp(input: OutgoingMessage, transport: SmtpTransport) {
+  const from = senderOrThrow(input, SMTP_NOT_CONFIGURED)
   const timeoutMs = input.config.sendTimeoutMs ?? EMAIL_SEND_TIMEOUT_MS
   try {
-    const transporter = nodemailer.createTransport({
-      host: smtp.host,
-      port: smtp.port ?? 587,
-      secure: smtp.secure ?? false,
-      auth: smtp.user
-        ? {
-            user: smtp.user,
-            pass: smtp.pass,
-          }
-        : undefined,
-      connectionTimeout: timeoutMs,
-      greetingTimeout: timeoutMs,
-      socketTimeout: timeoutMs,
-    })
-
-    await withinSendTimeout(transporter.sendMail({
-      from,
-      to: input.to,
-      subject: input.subject,
-      replyTo: input.replyTo,
-      html: input.html,
-      text: input.text,
-      ...(input.headers ? { headers: input.headers } : {}),
-    }), timeoutMs, () => transporter.close())
+    const transporter = nodemailer.createTransport(smtpTransportOptions(transport, timeoutMs))
+    await withinSendTimeout(transporter.sendMail(mailOptions(input, from)), timeoutMs, () => transporter.close())
   } catch (error) {
-    const message = error instanceof Error ? error.message : "Unknown error"
-    throw new EmailSendError({ template: input.template, reason: "nodemailer_rejected", recipient: input.to, detail: message })
+    throw nodemailerRejected(input, error)
+  }
+}
+
+async function sendViaSes(input: OutgoingMessage, transport: SesTransport) {
+  const from = senderOrThrow(input, "Amazon SES email requires EMAIL_FROM, an address or domain verified in SES")
+  const timeoutMs = input.config.sendTimeoutMs ?? EMAIL_SEND_TIMEOUT_MS
+  try {
+    const sesClient = (input.config.sesClient ?? sesClientFor)(transport.region)
+    const transporter = nodemailer.createTransport({ SES: { sesClient, SendEmailCommand } })
+    const ses = transport.configurationSet ? { ses: { ConfigurationSetName: transport.configurationSet } } : {}
+    await withinSendTimeout(transporter.sendMail({ ...mailOptions(input, from), ...ses }), timeoutMs, () => transporter.close())
+  } catch (error) {
+    throw nodemailerRejected(input, error)
   }
 }

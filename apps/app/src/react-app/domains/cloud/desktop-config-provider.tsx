@@ -71,6 +71,7 @@ const DESKTOP_CONFIG_REFRESH_MS = 5 * 60 * 1000;
 const DESKTOP_CONFIG_ITEMS = [
   ...desktopPolicyKeys,
   "allowedDesktopVersions",
+  "desktopUpdatePolicy",
   "brandAppName",
   "brandLogoUrl",
   "brandIconUrl",

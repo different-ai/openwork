@@ -7,8 +7,8 @@ import { workspaceSessionRoute } from "./workspace-routes";
 
 export function useStartSeededChat() {
   const navigate = useNavigate();
-  return useCallback((draft: string) => {
-    setPendingChatSeed(draft);
+  return useCallback((draft: string, agent?: string) => {
+    setPendingChatSeed(draft, agent);
     const workspaceId = readActiveWorkspaceId();
     navigate(workspaceId ? workspaceSessionRoute(workspaceId) : "/session");
   }, [navigate]);

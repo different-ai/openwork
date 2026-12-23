@@ -48,7 +48,8 @@ test("the switch and tool buttons answer at once while the tool list is still re
   document.body.append(container);
   const root = (await import("react-dom/client")).createRoot(container);
   await act(async () => root.render(<QueryClientProvider client={cache}><AgentSettings runtime={runtime} agent={agent} onBack={() => {}} /></QueryClientProvider>));
-  expect(container.textContent).toContain("Choose which apps and tools this agent can use.");
+  expect(container.querySelector("[data-agent-settings] h3")?.textContent).toBe("What it can use");
+  expect(container.textContent).not.toContain("Organization restrictions still apply");
   const element = (selector: string) => {
     const found = container.querySelector(selector);
     if (!(found instanceof HTMLElement)) throw new Error(`Missing ${selector}`);
@@ -112,6 +113,51 @@ test("a request for a whole app offers choosing tools instead of only turning ev
   expect(container.textContent).toContain("every tool");
   await act(async () => choose.click());
   expect(chose).toBe(1);
+  await act(async () => root.unmount());
+});
+
+test("a request for Computer turns it on from the card, and a request for a connector that is already on is not shown", async () => {
+  const { AgentToolDecision, isVisibleAgentRequest } = await import("../src/react-app/domains/agents/agent-tool-request");
+  const timestamp = "2026-11-26T12:00:00.000Z";
+  const detail = (connections: Record<string, "allow" | "ask" | "block">) => personalAgentDetailSchema.parse({
+    agent: { id: "agent", organizationId: "org", ownerMemberId: "member", name: "Inbox helper", state: "active", currentRevisionId: "revision", createdAt: timestamp, updatedAt: timestamp, archivedAt: null },
+    revision: { id: "revision", agentId: "agent", version: 1, brief: "Triage", toolPolicy: { tools: {}, connections }, defaultExecutionTarget: "cloud", monthlyBudgetMicros: null, digest: "0123456789abcdef", createdAt: timestamp },
+    routineCount: 0, routines: [],
+  });
+  const request = personalAgentRequestSchema.parse({
+    id: "request", agentId: "agent", kind: "tool", status: "pending", requestedBy: { memberId: "member", name: "Ada Example" }, requestedByCaller: true,
+    runId: null, connectionId: "computer", connectionName: "Computer", toolName: null, toolTitle: null, summary: null, change: null,
+    decidedBy: null, decidedAt: null, createdAt: timestamp, connectorAccess: true, canDecide: ["deny", "turn_on"],
+  });
+  expect(isVisibleAgentRequest(detail({}), request)).toBe(true);
+  expect(isVisibleAgentRequest(detail({ computer: "allow" }), request)).toBe(false);
+
+  const decisions: string[] = [];
+  const baseUrl = "https://den.example.test";
+  const runtime: AgentsRuntime = {
+    denBaseUrl: baseUrl, organizationId: "org", principal: "member", workspaceId: "workspace", selectedSessionId: "agent-chat",
+    client: {
+      ...createDenClient({ baseUrl }),
+      getPersonalAgentTools: async () => ({ connections: [], skills: [] }),
+      decidePersonalAgentRequest: async (_orgId, _agentId, _requestId, decision) => {
+        decisions.push(decision);
+        return { ...request, status: "always_allowed", canDecide: [] };
+      },
+    },
+    createSession: async () => null, openSession: () => {}, sessionState: async () => "open", renameSession: () => {},
+  };
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = (await import("react-dom/client")).createRoot(container);
+  await act(async () => root.render(<QueryClientProvider client={new QueryClient()}>
+    <AgentToolDecision runtime={runtime} agent={detail({})} request={request} onChooseTools={() => {}} />
+  </QueryClientProvider>));
+  expect(container.querySelector("[data-agent-ask-choose-tools]")).toBeNull();
+  const turnOn = container.querySelector('[data-agent-ask-decision="turn_on"]');
+  if (!(turnOn instanceof HTMLElement)) throw new Error("Missing turn on");
+  expect(turnOn.textContent).toBe("Turn on");
+  await act(async () => { turnOn.click(); await Bun.sleep(20); });
+  expect(decisions).toEqual(["turn_on"]);
   await act(async () => root.unmount());
 });
 

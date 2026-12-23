@@ -134,6 +134,36 @@ describe("Claude Code transcripts", () => {
     expect(JSON.stringify(conversation.messages)).not.toContain("sub-agent prompt");
   });
 
+  test("keeps the messages from before a compaction", () => {
+    const rows = [
+      { type: "user", uuid: "a", parentUuid: null, sessionId: "s", message: { role: "user", content: "Build the page" } },
+      { type: "assistant", uuid: "b", parentUuid: "a", sessionId: "s", message: { role: "assistant", content: [{ type: "text", text: "Built." }] } },
+      { type: "system", subtype: "compact_boundary", uuid: "c", parentUuid: null, logicalParentUuid: "b", sessionId: "s" },
+      { type: "user", uuid: "d", parentUuid: "c", sessionId: "s", isCompactSummary: true, message: { role: "user", content: "Summary of the session so far" } },
+      { type: "user", uuid: "e", parentUuid: "d", sessionId: "s", message: { role: "user", content: "Now add tests" } },
+      { type: "assistant", uuid: "f", parentUuid: "e", sessionId: "s", message: { role: "assistant", content: [{ type: "text", text: "Added." }] } },
+    ];
+    const conversation = readClaudeCodeTranscript(rows.map((row) => JSON.stringify(row)).join("\n"));
+    expect(conversation.messages.map((message) => (message.role === "user" ? message.text : message.role)))
+      .toEqual(["Build the page", "assistant", "Now add tests", "assistant"]);
+  });
+
+  test("keeps prompts sent while Claude was working", () => {
+    const queued = (uuid: string, parentUuid: string, attachment: Record<string, unknown>) =>
+      ({ type: "attachment", uuid, parentUuid, sessionId: "s", attachment: { type: "queued_command", ...attachment } });
+    const rows = [
+      { type: "user", uuid: "a", parentUuid: null, sessionId: "s", message: { role: "user", content: "Run the tests" } },
+      { type: "assistant", uuid: "b", parentUuid: "a", sessionId: "s", message: { role: "assistant", content: [{ type: "text", text: "Running." }] } },
+      queued("c", "b", { commandMode: "prompt", origin: { kind: "human" }, prompt: "Skip the slow ones" }),
+      queued("d", "c", { commandMode: "task-notification", origin: { kind: "task-notification" }, prompt: "Task finished" }),
+      queued("e", "d", { commandMode: "prompt", origin: { kind: "peer" }, isMeta: true, prompt: "From another agent" }),
+      { type: "assistant", uuid: "f", parentUuid: "e", sessionId: "s", message: { role: "assistant", content: [{ type: "text", text: "Skipped." }] } },
+    ];
+    const conversation = readClaudeCodeTranscript(rows.map((row) => JSON.stringify(row)).join("\n"));
+    expect(conversation.messages.map((message) => (message.role === "user" ? message.text : message.role)))
+      .toEqual(["Run the tests", "assistant", "Skip the slow ones", "assistant"]);
+  });
+
   test("finds the sessions Claude Code saved for this folder", async () => {
     const home = await mkdtemp(join(tmpdir(), "claude-home-"));
     const folder = join(home, "projects", claudeCodeProjectFolder("/Users/someone/project"));

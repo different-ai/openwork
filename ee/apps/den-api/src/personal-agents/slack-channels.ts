@@ -48,7 +48,6 @@ export type PersonalAgentSlackChannel = z.infer<typeof personalAgentSlackChannel
 export const AGENT_SLACK_NO_ACCESS = "You don't have access to this agent."
 export const AGENT_SLACK_NOT_ANSWERING = "This agent isn't answering right now."
 export const AGENT_SLACK_OVER_BUDGET = "This agent reached its budget for the month, so it did not answer."
-export const AGENT_SLACK_NOT_BUILT = "Agents can't answer in Slack channels yet, so nothing was run for this message."
 
 type BindingRow = typeof Binding.$inferSelect
 
@@ -261,7 +260,7 @@ export async function claimAgentSlackMention(input: {
   slackUserId: string
   eventId?: string
   messageText?: string
-}): Promise<AgentSlackMention> {
+}, requireCurrentEvent: (tx: PersonalAgentTransaction) => Promise<void>): Promise<AgentSlackMention> {
   const [binding] = await db.$primary
     .select({ agentId: Binding.agent_id, displayName: Binding.display_name })
     .from(Binding)
@@ -316,6 +315,7 @@ export async function claimAgentSlackMention(input: {
   const clientMessageId = `slack_${input.eventId ?? createDenTypeId("personalAgentChatTurn")}`.slice(0, 120)
   const storedMessage = (input.messageText ?? "Slack channel mention").slice(0, 8_000)
   const turnId = await db.transaction(async (tx) => {
+    await requireCurrentEvent(tx)
     const scope = and(
       eq(Conversations.organization_id, input.organizationId),
       eq(Conversations.agent_id, binding.agentId),
@@ -387,7 +387,7 @@ export async function settleAgentSlackTurn(turnId: string, outcome: { ok: boolea
   await db.update(Turns).set({
     status: outcome.ok ? "succeeded" : "failed",
     reply: outcome.ok ? (outcome.reply ?? null) : null,
-    error: outcome.ok ? null : (outcome.error ?? "slack_channel_run_failed"),
+    error: outcome.ok ? null : (outcome.error ?? "slack_channel_run_failed").slice(0, 160),
     finished_at: new Date(),
   }).where(and(eq(Turns.id, normalizeDenTypeId("personalAgentChatTurn", turnId)), eq(Turns.status, "running")))
 }

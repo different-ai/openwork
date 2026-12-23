@@ -35,6 +35,7 @@ export function registerGithubWebhookRoutes<T extends Env>(app: Hono<T>) {
   app.post(
     pluginArchRoutePaths.githubWebhookIngress,
     describeRoute({
+      "x-mcp": false,
       tags: ["Webhooks"],
       security: [],
       summary: "GitHub webhook ingress",

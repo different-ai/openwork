@@ -6,7 +6,7 @@ import { tmpdir } from "node:os"
 import path from "node:path"
 import test from "node:test"
 import { fileURLToPath } from "node:url"
-import { SERVICES, checkService, formatProblems } from "./check-node-source-imports.mjs"
+import { SERVICES, checkPackagedServerImports, checkService, formatProblems } from "./check-node-source-imports.mjs"
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 const ts = createRequire(path.join(repoRoot, "package.json"))("typescript")
@@ -141,4 +141,78 @@ test("the check agrees with a real Node process on every case", () => {
 
 test("the listed services exist", () => {
   for (const service of SERVICES) assert.doesNotThrow(() => checkService(service, { ts, packages: new Map() }), service)
+})
+
+test("packaged server source cannot import standalone plugins", () => {
+  const root = mkdtempSync(path.join(tmpdir(), "packaged-server-imports-"))
+  const src = path.join(root, "apps/server/src")
+  try {
+    mkdirSync(path.join(src, "opencode-plugins"), { recursive: true })
+    mkdirSync(path.join(src, "nested"))
+    writeFileSync(path.join(src, "opencode-plugins/entry.ts"), 'import "./tool.js"\n')
+    writeFileSync(path.join(src, "shared.ts"), 'export const shared = 1\n')
+    const bridge = path.join(src, "opencode-v2-context-bridge.ts")
+    const bundled = 'import { askArgs } from "./opencode-plugins/openwork-agent-questions.js"\n'
+    writeFileSync(bridge, bundled)
+    writeFileSync(path.join(src, "embedded.ts"), 'import "./shared.js"\nconst config = "./opencode-plugins/tool.js"\n')
+    assert.deepEqual(checkPackagedServerImports({ root, ts }), [])
+    writeFileSync(bridge, `${bundled}import "./opencode-plugins/new-tool.js"\n`)
+    writeFileSync(path.join(src, "embedded.ts"), 'import "./shared.js"\nimport { tool } from "./opencode-plugins/tool.js"\n')
+    writeFileSync(path.join(src, "nested/bridge.ts"), [
+      'export { tool } from "../opencode-plugins/tool.js"',
+      'const load = () => import("../opencode-plugins/tool.js")',
+      'import type { Tool } from "../opencode-plugins/tool.js"',
+      'const legacy = require("../opencode-plugins/tool.js")',
+    ].join("\n"))
+    assert.deepEqual(checkPackagedServerImports({ root, ts }).map((problem) => problem.split(" imports ")[0]), [
+      "apps/server/src/embedded.ts:2",
+      "apps/server/src/nested/bridge.ts:1",
+      "apps/server/src/nested/bridge.ts:2",
+      "apps/server/src/nested/bridge.ts:3",
+      "apps/server/src/nested/bridge.ts:4",
+      "apps/server/src/opencode-v2-context-bridge.ts:2",
+    ])
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test("the background question exception accepts only type-only imports", (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "packaged-server-import-types-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const src = path.join(root, "apps/server/src")
+  mkdirSync(src, { recursive: true })
+  const file = path.join(src, "opencode-v2-background-questions.ts")
+  const plugin = '"./opencode-plugins/openwork-agent-questions.js"'
+  for (const clause of ["import type { askArgs }", "import { type askArgs, type askFormArgs }"]) {
+    writeFileSync(file, `${clause} from ${plugin}\n`)
+    assert.deepEqual(checkPackagedServerImports({ root, ts }), [], clause)
+  }
+  for (const statement of [
+    `import { askArgs } from ${plugin}`,
+    `import { type askArgs, askFormArgs } from ${plugin}`,
+    `import ${plugin}`,
+    `const load = () => import(${plugin})`,
+  ]) {
+    writeFileSync(file, `${statement}\n`)
+    assert.equal(checkPackagedServerImports({ root, ts }).length, 1, statement)
+  }
+})
+
+test("relative ESM imports are checked against their decoded pathname", (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "packaged-server-import-urls-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const src = path.join(root, "apps/server/src")
+  mkdirSync(src, { recursive: true })
+  const specifiers = [
+    "./opencode-plugins/tool.js?x=/../../other",
+    "./opencode-plugins/tool.js#x=/../../other",
+    "./%6fpencode-plugins/tool.js?x=1#other",
+    "./nested/%2e%2e/opencode-plugins/tool.js",
+  ]
+  writeFileSync(path.join(src, "embedded.ts"), [
+    'import("./shared.js?x=/../opencode-plugins/tool.js")',
+    ...specifiers.map((specifier) => `import(${JSON.stringify(specifier)})`),
+  ].join("\n"))
+  assert.deepEqual(checkPackagedServerImports({ root, ts }).map((problem) => problem.split('"')[1]), specifiers)
 })

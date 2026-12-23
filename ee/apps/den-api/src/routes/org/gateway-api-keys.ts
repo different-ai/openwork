@@ -44,6 +44,7 @@ export function registerOrgGatewayApiKeyRoutes<T extends { Variables: OrgRouteVa
   app.get(
     "/v1/org/ai-gateway-settings",
     describeRoute({
+      "x-mcp": false,
       tags: ["Inference Providers"],
       summary: "Get AI Gateway settings",
       description: "Returns whether members may create their own AI Gateway API keys and use the Gateway from 3rd party tools and harnesses. Any member can read it.",
@@ -59,6 +60,7 @@ export function registerOrgGatewayApiKeyRoutes<T extends { Variables: OrgRouteVa
   app.put(
     "/v1/org/ai-gateway-settings",
     describeRoute({
+      "x-mcp": false,
       tags: ["Inference Providers"],
       summary: "Set AI Gateway settings",
       description: "Turns member AI Gateway API keys on or off for the organization. Turning it off stops every member key at the Gateway at once; the keys are kept and work again when it is turned back on. Requires Edit organization settings.",
@@ -84,6 +86,7 @@ export function registerOrgGatewayApiKeyRoutes<T extends { Variables: OrgRouteVa
   app.get(
     "/v1/org/ai-gateway/api-keys/mine",
     describeRoute({
+      "x-mcp": false,
       tags: ["Inference Providers"],
       summary: "List my AI Gateway API keys",
       description: "Returns the caller's AI Gateway API keys that are not revoked, expired ones included (never the secret), whether the organization allows member keys, and the Gateway URL to point tools at.",
@@ -104,6 +107,7 @@ export function registerOrgGatewayApiKeyRoutes<T extends { Variables: OrgRouteVa
   app.post(
     "/v1/org/ai-gateway/api-keys/mine",
     describeRoute({
+      "x-mcp": false,
       tags: ["Inference Providers"],
       summary: "Create an AI Gateway API key",
       description: `Creates an AI Gateway API key for the caller, with a name and an optional expiry, and returns it once; Den keeps only a digest. An expired key is refused by the Gateway. The key reaches the models the caller's grants allow, through GET /api/v1/models and the provider-less endpoints. A member may hold ${GATEWAY_API_KEY_MEMBER_LIMIT} unexpired keys. Refused while the organization does not allow member keys.`,
@@ -143,6 +147,7 @@ export function registerOrgGatewayApiKeyRoutes<T extends { Variables: OrgRouteVa
   app.delete(
     "/v1/org/ai-gateway/api-keys/mine/:apiKeyId",
     describeRoute({
+      "x-mcp": false,
       tags: ["Inference Providers"],
       summary: "Revoke my AI Gateway API key",
       description: "Revokes one of the caller's AI Gateway API keys; the Gateway refuses it from the next request. Works while member keys are off.",
@@ -166,6 +171,7 @@ export function registerOrgGatewayApiKeyRoutes<T extends { Variables: OrgRouteVa
   app.get(
     "/v1/org/ai-gateway/api-keys",
     describeRoute({
+      "x-mcp": false,
       tags: ["Inference Providers"],
       summary: "List the organization's AI Gateway API keys",
       description: "Returns every AI Gateway API key members of the organization created that is not revoked, expired ones included (never the secret), with the member each belongs to, and whether member keys are allowed. Requires the View Gateway providers permission.",
@@ -191,6 +197,7 @@ export function registerOrgGatewayApiKeyRoutes<T extends { Variables: OrgRouteVa
   app.delete(
     "/v1/org/ai-gateway/api-keys/:apiKeyId",
     describeRoute({
+      "x-mcp": false,
       tags: ["Inference Providers"],
       summary: "Revoke a member's AI Gateway API key",
       description: "Revokes any member's AI Gateway API key in the organization; the Gateway refuses it from the next request. Requires the Manage Gateway providers permission and a recent sign-in.",

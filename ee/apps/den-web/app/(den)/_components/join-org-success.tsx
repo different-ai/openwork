@@ -1,6 +1,7 @@
 "use client";
 
 import { detectPlatform, type DetectedPlatform } from "@openwork/ui/react";
+import Link from "next/link";
 import { useEffect, useState } from "react";
 import {
   getDesktopHandoffGrant,
@@ -14,8 +15,6 @@ import { isMobileUserAgent } from "../_lib/platform";
 import { useDesktopHandoffStatus } from "../_lib/use-desktop-handoff-status";
 import { JoinAlert, JoinFrame, JoinHeading, JoinPrimaryButton, JoinQuietButton, JoinText } from "./join-frame";
 import type { OrganizationBrand } from "./organization-brand-identity";
-
-const OPENWORK_DOWNLOAD_URL = "https://openworklabs.com/download";
 
 function ReturnToOpenWorkStatus({
   openworkUrl,
@@ -258,9 +257,9 @@ Continue in the browser
             <div className="grid gap-3">
               <JoinAlert>{actionError}</JoinAlert>
               {desktopAuthRequested ? null : (
-                <a href={OPENWORK_DOWNLOAD_URL} className="den-button-secondary min-h-12 w-full">
-                  Open the public download page
-                </a>
+                <Link href="/install" className="den-button-secondary min-h-12 w-full">
+                  Open the download page
+                </Link>
               )}
             </div>
           ) : null}

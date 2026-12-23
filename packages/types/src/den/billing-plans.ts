@@ -12,28 +12,79 @@ export const BILLING_PLAN_SOURCES = ["default", "stripe", "manual", "grandfather
 export type BillingPlanSource = (typeof BILLING_PLAN_SOURCES)[number];
 
 /**
- * Plans a billing admin can buy by card. Enterprise is never bought by card:
- * a platform admin sets it in /admin › Billing and OpenWork invoices it.
+ * Plans a billing admin can buy by card. Enterprise is also sold as a contract
+ * that a platform admin sets in /admin › Billing and OpenWork invoices.
  */
-export const PLAN_CHECKOUT_TIERS = ["team"] as const;
+export const PLAN_CHECKOUT_TIERS = ["team", "enterprise"] as const;
 export type PlanCheckoutTier = (typeof PLAN_CHECKOUT_TIERS)[number];
 
 /** Team: $10 for every person once the workspace passes its free people. */
 export const TEAM_PLAN_UNIT_AMOUNT = 1000;
+/** Enterprise bought by card: $25 for every person. */
+export const ENTERPRISE_PLAN_UNIT_AMOUNT = 2500;
 export const PLAN_CURRENCY = "usd";
 export const PLAN_INTERVAL = "month";
 /** Most people one plan checkout may add on top of the people already counted. */
 export const PLAN_MAX_ADD_PEOPLE = 50;
 
-const PLAN_TIER_RANK: Record<BillingPlanTier, number> = { free: 0, team: 1, enterprise: 2 };
+/** What a plan can include. The first six are the organization entitlements Den reports; `headlessAutomations` runs automations without a desktop. */
+export const PLAN_FEATURES = ["sso", "desktopPolicies", "orgControls", "analytics", "auditLogs", "scim", "headlessAutomations"] as const;
+export type PlanFeature = (typeof PLAN_FEATURES)[number];
+
+export type BillingPlanDefinition = {
+  name: string;
+  rank: number;
+  features: readonly PlanFeature[];
+  unitAmount: number | null;
+};
+
+/**
+ * Every plan in one place: its name, its order, and what it includes. Code
+ * that needs to know about a plan reads it here instead of comparing tier
+ * names, so adding a plan is one entry.
+ */
+export const BILLING_PLANS: Readonly<Record<BillingPlanTier, BillingPlanDefinition>> = {
+  free: { name: "Free", rank: 0, features: [], unitAmount: null },
+  team: { name: "Team", rank: 1, features: ["sso", "headlessAutomations"], unitAmount: TEAM_PLAN_UNIT_AMOUNT },
+  enterprise: {
+    name: "Enterprise",
+    rank: 2,
+    features: ["sso", "desktopPolicies", "orgControls", "analytics", "auditLogs", "scim", "headlessAutomations"],
+    unitAmount: ENTERPRISE_PLAN_UNIT_AMOUNT,
+  },
+};
+
+export function isBillingPlanTier(value: unknown): value is BillingPlanTier {
+  return typeof value === "string" && BILLING_PLAN_TIERS.some((tier) => tier === value);
+}
+
+/** The plan's display name, such as "Team". */
+export function planName(tier: BillingPlanTier): string {
+  return BILLING_PLANS[tier].name;
+}
 
 /** free < team < enterprise. */
 export function planTierRank(tier: BillingPlanTier): number {
-  return PLAN_TIER_RANK[tier];
+  return BILLING_PLANS[tier].rank;
+}
+
+export function planIncludes(tier: BillingPlanTier, feature: PlanFeature): boolean {
+  return BILLING_PLANS[tier].features.includes(feature);
+}
+
+/** The cheapest plan that includes the feature, or null when no plan does. */
+export function lowestPlanWith(feature: PlanFeature): BillingPlanTier | null {
+  const tiers = BILLING_PLAN_TIERS.filter((tier) => planIncludes(tier, feature));
+  return tiers.sort((a, b) => planTierRank(a) - planTierRank(b))[0] ?? null;
 }
 
 export function isPlanCheckoutTier(value: unknown): value is PlanCheckoutTier {
-  return value === "team";
+  return PLAN_CHECKOUT_TIERS.some((tier) => tier === value);
+}
+
+/** A card plan's price per person per month in cents. */
+export function planUnitAmount(plan: PlanCheckoutTier): number {
+  return BILLING_PLANS[plan].unitAmount ?? 0;
 }
 
 function wholeCount(value: number, max = Number.MAX_SAFE_INTEGER): number {
@@ -52,7 +103,7 @@ export function quotePlan(input: {
   addPeople?: number;
 }): PlanQuote {
   const people = Math.max(1, wholeCount(input.people) + wholeCount(input.addPeople ?? 0, PLAN_MAX_ADD_PEOPLE));
-  const unitAmount = TEAM_PLAN_UNIT_AMOUNT;
+  const unitAmount = planUnitAmount(input.plan);
   return { people, unitAmount, monthlyTotal: people * unitAmount };
 }
 
@@ -100,7 +151,7 @@ export function withReturnParams(path: `/dashboard/${string}`, params: Record<st
   return `${url.pathname}${url.search}`;
 }
 
-export const BILLING_NOT_CONFIGURED_PRODUCTS = ["seat", "inference", "web", "team", "portal", "checkout"] as const;
+export const BILLING_NOT_CONFIGURED_PRODUCTS = ["seat", "inference", "web", "team", "enterprise", "portal", "checkout"] as const;
 export type BillingNotConfiguredProduct = (typeof BILLING_NOT_CONFIGURED_PRODUCTS)[number];
 
 const BILLING_NOT_CONFIGURED_MESSAGES: Record<BillingNotConfiguredProduct, string> = {
@@ -108,6 +159,7 @@ const BILLING_NOT_CONFIGURED_MESSAGES: Record<BillingNotConfiguredProduct, strin
   seat: "Paid seats aren't sold on this deployment.",
   web: "OpenWork Web isn't sold on this deployment.",
   team: "The Team plan isn't sold on this deployment.",
+  enterprise: "The Enterprise plan isn't sold by card on this deployment.",
   portal: "Billing isn't set up on this deployment.",
   checkout: "Billing isn't set up on this deployment.",
 };
@@ -137,8 +189,8 @@ export const checkoutStartResponseSchema = z.object({
 });
 export type CheckoutStartResponse = z.infer<typeof checkoutStartResponseSchema>;
 
-/** Who pays for the organization's plan: nobody (Free, or set by a platform admin and invoiced), or a Team subscription in Stripe. */
-export const PLAN_PAID_BY = ["none", "stripe_team"] as const;
+/** Who pays for the organization's plan: nobody (Free, or set by a platform admin and invoiced), or a plan subscription in Stripe. */
+export const PLAN_PAID_BY = ["none", "stripe"] as const;
 export type PlanPaidBy = (typeof PLAN_PAID_BY)[number];
 
 /** A calendar date, `YYYY-MM-DD`, such as the optional end of a plan a platform admin set. */
@@ -153,6 +205,7 @@ export const planEndDateSchema = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])-(0[1-9
 export const organizationPlanStateSchema = z.object({
   tier: z.enum(BILLING_PLAN_TIERS),
   source: z.enum(BILLING_PLAN_SOURCES),
+  contracted: z.boolean().optional(),
   paidBy: z.enum(PLAN_PAID_BY),
   users: z.number().int().nonnegative(),
   userLimit: z.number().int().positive().nullable(),
@@ -165,6 +218,7 @@ export type OrganizationPlanState = z.infer<typeof organizationPlanStateSchema>;
 export const billingPlanSummarySchema = z.object({
   tier: z.enum(BILLING_PLAN_TIERS),
   source: z.enum(BILLING_PLAN_SOURCES),
+  contracted: z.boolean().optional(),
   people: z.number().int(),
   joined: z.number().int(),
   invited: z.number().int(),
@@ -182,6 +236,7 @@ const planOfferSchema = z.object({
 });
 export const billingPlansSchema = z.object({
   team: planOfferSchema,
+  enterprise: planOfferSchema,
 });
 export type BillingPlans = z.infer<typeof billingPlansSchema>;
 export type BillingPlanOffer = z.infer<typeof planOfferSchema>;
@@ -199,3 +254,33 @@ export const seatPlanQuoteSchema = z.object({
   available: z.boolean(),
 });
 export type SeatPlanQuote = z.infer<typeof seatPlanQuoteSchema>;
+
+export const planChangeRequestSchema = z.object({
+  plan: z.enum(PLAN_CHECKOUT_TIERS),
+});
+export type PlanChangeRequest = z.infer<typeof planChangeRequestSchema>;
+
+export const planChangeConfirmationSchema = planChangeRequestSchema.extend({
+  prorationDate: z.number().int().positive(),
+  people: z.number().int().positive(),
+  amountDueNow: z.number().int().nonnegative(),
+  creditAmount: z.number().int().nonnegative(),
+});
+export type PlanChangeConfirmation = z.infer<typeof planChangeConfirmationSchema>;
+
+export const planChangePreviewSchema = planChangeConfirmationSchema.extend({
+  from: z.enum(PLAN_CHECKOUT_TIERS),
+  unitAmount: z.number().int(),
+  monthlyTotal: z.number().int(),
+  previousMonthlyTotal: z.number().int(),
+  currency: z.string(),
+  interval: z.string(),
+  nextChargeAt: z.string().nullable(),
+}).meta({ ref: "PlanChangePreview" });
+export type PlanChangePreview = z.infer<typeof planChangePreviewSchema>;
+
+export const planChangeResultSchema = z.object({
+  plan: z.enum(BILLING_PLAN_TIERS),
+  pendingPayment: z.boolean(),
+}).meta({ ref: "PlanChangeResult" });
+export type PlanChangeResult = z.infer<typeof planChangeResultSchema>;

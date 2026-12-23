@@ -103,7 +103,7 @@ const planSchema = z.object({
   planHash: z.string(),
   mode: z.enum(CONFIG_IMPORT_MODES),
   summary: planSummarySchema,
-  areas: z.array(z.object({ area: configAreaKeySchema, label: z.string(), items: z.array(z.record(z.string(), z.unknown())) })),
+  areas: z.array(z.object({ area: configAreaKeySchema, label: z.string(), items: z.array(z.record(z.string(), z.unknown())), reviewNote: z.string().optional() })),
   issues: z.array(z.object({ level: z.enum(["error", "warning", "info"]), message: z.string(), area: configAreaKeySchema.optional() })),
   refTargets: z.array(z.object({ area: configAreaKeySchema, items: z.array(z.object({ id: z.string(), name: z.string() })) })).optional(),
 }).meta({ ref: "ConfigPlan" })
@@ -142,6 +142,7 @@ const reportSchema = z.object({
   })),
   warnings: z.array(z.string()),
   afterRevs: z.record(z.string(), z.string()).optional(),
+  automationReviewSkips: z.array(z.object({ reason: z.string(), count: z.number().int(), alreadyImported: z.boolean() })).optional(),
 }).meta({ ref: "ConfigApplyReport" })
 
 const blobSchema = z.object({
@@ -213,6 +214,7 @@ const commonErrors = {
 
 function describe(summary: string, description: string, ok: { status: 200 | 201 | 202; schema: z.ZodType; description: string }, extra: Record<number, ReturnType<typeof jsonResponse>> = {}) {
   return describeRoute({
+    "x-mcp": false,
     tags: TAGS,
     summary,
     description,
@@ -325,6 +327,7 @@ export function registerOrgConfigBlobRoutes<T extends { Variables: OrgRouteVaria
   app.get(
     `${BASE}/schema/:formatVersion`,
     describeRoute({
+      "x-mcp": false,
       tags: TAGS,
       security: [],
       summary: "Get the config blob JSON Schema",
@@ -373,7 +376,9 @@ export function registerOrgConfigBlobRoutes<T extends { Variables: OrgRouteVaria
         const { org, caller } = await configCaller(c, getConfigTokenAreas(c))
         const query = c.req.valid("query")
         const payload = await exportConfigDownload(org, caller, parseAreaList(query.areas), query.format ?? "auto")
-        return downloadAttachment(payload, `openwork-config-${org.slug}-${today()}`)
+        const response = downloadAttachment(payload, `openwork-config-${org.slug}-${today()}`)
+        if (payload.automationOmission) response.headers.set("X-Config-Automations-Omitted", payload.automationOmission)
+        return response
       } catch (error) {
         return refusal(error)
       }

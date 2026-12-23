@@ -25,6 +25,7 @@ export type DenChipsComboboxProps = {
   emptyLabel?: string;
   limitLabel?: string;
   ariaLabel: string;
+  addLabel?: string;
   disabled?: boolean;
   invalid?: boolean;
 };
@@ -46,6 +47,7 @@ export function DenChipsCombobox({
   emptyLabel = "Type and press Enter to add.",
   limitLabel,
   ariaLabel,
+  addLabel,
   disabled = false,
   invalid = false,
 }: DenChipsComboboxProps) {
@@ -109,6 +111,7 @@ export function DenChipsCombobox({
         className={[
           "flex min-h-[42px] w-full flex-wrap items-center gap-1.5 rounded-lg border bg-white px-2 py-1.5",
           "transition-[border-color,box-shadow] focus-within:border-gray-300 focus-within:ring-2 focus-within:ring-gray-900/5",
+          addLabel ? "relative pr-10" : "",
           invalid ? "border-amber-300" : "border-gray-200",
           disabled ? "cursor-not-allowed opacity-60" : "cursor-text",
         ].join(" ")}
@@ -142,8 +145,17 @@ export function DenChipsCombobox({
             if (!selectedKeys.has(typedKey)) commit([...selectedItems, exact ?? { value: typed, label: typed, create: true }]);
             else onQueryChange("");
           }}
-          className="h-7 min-w-24 flex-1 bg-transparent px-1 text-[14px] leading-5 text-gray-900 outline-hidden placeholder:text-gray-500 disabled:cursor-not-allowed"
+          className={`h-7 ${addLabel && !query ? "min-w-8" : "min-w-24"} flex-1 bg-transparent px-1 text-[14px] leading-5 text-gray-900 outline-hidden placeholder:text-gray-500 disabled:cursor-not-allowed`}
         />
+        {addLabel ? (
+          <Combobox.Trigger
+            aria-label={addLabel}
+            disabled={full || disabled}
+            className="absolute right-1 top-1/2 flex size-8 -translate-y-1/2 items-center justify-center rounded-md text-gray-600 hover:bg-gray-100 disabled:opacity-40"
+          >
+            <Plus size={16} strokeWidth={1.75} aria-hidden="true" />
+          </Combobox.Trigger>
+        ) : null}
       </Combobox.Chips>
 
       <Combobox.Portal>

@@ -21,9 +21,11 @@ async function fixture(initial: Awaited<ReturnType<ComputerRouting["status"]>>, 
   const host = vi.fn(async () => "host result");
   const run = vi.fn<ComputerRouting["execute"]>(async () => ({ content: [{ type: "text", text: "remote result" }] }));
   const pick = vi.fn<ComputerRouting["select"]>(async () => "selected");
-  const binding = vi.fn<ComputerRouting["binding"]>(async () => ({ id: "vm", label: "Build box", folder: "/workspace", ...(personal ? { shares: { surface: "sandbox", folders: ["/workspace"] } } : {}) }));
-  const permissions = vi.fn<ComputerRouting["permissions"]>(async ({ sessionId }, name, input) => {
-    const target = sessionId === "root" ? await binding(root) : null;
+  const binding = vi.fn<ComputerRouting["binding"]>(async ({ sessionId }) => sessionId === "root"
+    ? { id: "vm", label: "Build box", folder: "/workspace", ...(personal ? { shares: { surface: "sandbox", folders: ["/workspace"] } } : {}) }
+    : null);
+  const permissions = vi.fn<ComputerRouting["permissions"]>(async (location, name, input) => {
+    const target = await binding(location);
     return target ? service.permissions(target, name, input) : null;
   });
   const assert = vi.fn<NonNullable<SandboxPluginContext["permission"]>["assert"]>(async () => {});
@@ -32,7 +34,7 @@ async function fixture(initial: Awaited<ReturnType<ComputerRouting["status"]>>, 
   const context: SandboxPluginContext = {
     options: {}, ...(withPermission ? { permission: { assert } } : {}), tool: {
       async transform(transform) {
-        const native = ["shell", "patch", "subagent"].map(id => ({ id, name: id, input: {}, description: id, execute: host }));
+        const native = [...SANDBOX_TOOL_NAMES, "patch", "subagent"].map(id => ({ id, name: id, input: {}, description: id, execute: host }));
         transform({ list: () => native, remove: id => available.delete(id), add: tool => { available.set(tool.name, tool); } });
         return { async dispose() {} };
       },
@@ -114,10 +116,22 @@ test("bound local-only tools refuse; unbound chats and other tools keep the orig
   expect(f.pick).toHaveBeenCalledWith(root, { computer: "Build box" }, expect.any(AbortSignal));
 });
 
-test("flag off does not offer runs_on or consult the computers bridge per tool", async () => {
+test("with Computers off at startup, a saved binding blocks shell but an unbound chat runs locally", async () => {
   const f = await fixture("off");
   expect(f.available.has("runs_on")).toBe(false);
-  expect(await f.invoke("shell", "root")).toBe("host result");
+  await expect(f.invoke("shell", "root")).rejects.toThrow("Running work on other computers is turned off. Nothing ran.");
+  expect(f.host).not.toHaveBeenCalled();
+  expect(await f.invoke("shell", "unbound")).toBe("host result");
+  expect(f.permissions).not.toHaveBeenCalled();
+  expect(f.assert).not.toHaveBeenCalled();
+  expect(f.run).not.toHaveBeenCalled();
+});
+
+test.each(SANDBOX_TOOL_NAMES)("disabling Computers blocks %s in a child of a remote-bound chat", async name => {
+  const f = await fixture("enabled");
+  await f.changeStatus("off");
+  await expect(f.invoke(name, "child")).rejects.toThrow("Running work on other computers is turned off. Nothing ran.");
+  expect(f.host).not.toHaveBeenCalled();
   expect(f.permissions).not.toHaveBeenCalled();
   expect(f.assert).not.toHaveBeenCalled();
   expect(f.run).not.toHaveBeenCalled();

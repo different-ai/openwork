@@ -12,6 +12,7 @@ import { db } from "./db.js"
 import { env } from "./env.js"
 import { appLogger } from "./observability/logger.js"
 import { sessionRefreshDue } from "./session-security-settings.js"
+import { isSkillZipTicket, SKILL_ZIP_TICKET_TTL_SECONDS, verifySkillZipTicket } from "./skill-zip-ticket.js"
 
 type AuthSessionValue = {
   signInSessionId: CachedAuthSession["session"]["id"] | null
@@ -61,6 +62,7 @@ type InternalMcpPrincipal = {
   organizationId: string
   expiresAt: number
   credentialId?: string
+  agentId?: string
 }
 
 type InternalCapabilityConnector = InternalMcpPrincipal & {
@@ -96,12 +98,13 @@ function verifySignature(payload: string, signature: string) {
   return expectedBuffer.length === receivedBuffer.length && timingSafeEqual(expectedBuffer, receivedBuffer)
 }
 
-export function createInternalMcpPrincipalHeader(input: { userId: string; organizationId: string; credentialId?: string | null }) {
+export function createInternalMcpPrincipalHeader(input: { userId: string; organizationId: string; credentialId?: string | null; agentId?: string | null }) {
   const principal: InternalMcpPrincipal = {
     userId: normalizeDenTypeId("user", input.userId),
     organizationId: normalizeDenTypeId("organization", input.organizationId),
     expiresAt: Date.now() + INTERNAL_MCP_PRINCIPAL_TTL_MS,
     ...(input.credentialId ? { credentialId: input.credentialId } : {}),
+    ...(input.agentId ? { agentId: normalizeDenTypeId("personalAgent", input.agentId) } : {}),
   }
   const payload = Buffer.from(JSON.stringify(principal), "utf8").toString("base64url")
   return `${payload}.${signPrincipalPayload(payload)}`
@@ -155,6 +158,11 @@ export function readInternalMcpPrincipalCredentialId(headers: Headers): string |
   return typeof credentialId === "string" && credentialId ? credentialId : null
 }
 
+export function readInternalMcpRunAgentId(headers: Headers): string | null {
+  const agentId = verifyInternalMcpPrincipalHeader(headers.get(INTERNAL_MCP_PRINCIPAL_HEADER))?.agentId
+  return typeof agentId === "string" && agentId ? agentId : null
+}
+
 export function readInternalCapabilityConnectorId(headers: Headers): string | null {
   const principal = verifyInternalMcpPrincipalHeader(headers.get(INTERNAL_MCP_PRINCIPAL_HEADER))
   const header = headers.get(INTERNAL_CAPABILITY_CONNECTOR_HEADER)
@@ -206,6 +214,7 @@ async function getSessionFromInternalMcpPrincipal(headers: Headers): Promise<(Au
     return null
   }
 
+  const organizationId = normalizeDenTypeId("organization", parsed.organizationId)
   return {
     user: {
       ...user,
@@ -216,7 +225,8 @@ async function getSessionFromInternalMcpPrincipal(headers: Headers): Promise<(Au
       id: "mcp_internal",
       token: "mcp_internal",
       userId: user.id,
-      activeOrganizationId: normalizeDenTypeId("organization", parsed.organizationId),
+      activeOrganizationId: organizationId,
+      organizationScopeId: organizationId,
       activeTeamId: null,
       expiresAt: new Date(parsed.expiresAt),
       createdAt: new Date(),
@@ -224,7 +234,7 @@ async function getSessionFromInternalMcpPrincipal(headers: Headers): Promise<(Au
       ipAddress: null,
       userAgent: null,
     },
-    activeOrganizationId: normalizeDenTypeId("organization", parsed.organizationId),
+    activeOrganizationId: organizationId,
   }
 }
 
@@ -441,11 +451,63 @@ export async function getRequestSession(headers: Headers, context?: Context): Pr
   }
 
   const bearerToken = readBearerToken(headers)
+  if (bearerToken && isSkillZipTicket(bearerToken)) {
+    return context ? getSessionFromSkillZipTicket(bearerToken, context) : null
+  }
   if (!bearerToken || isMcpAccessToken(bearerToken)) {
     return null
   }
 
   return getSessionFromToken(bearerToken, sessionRequestContext(context))
+}
+
+async function getSessionFromSkillZipTicket(token: string, context: Context): Promise<AuthSessionLike> {
+  const ticket = verifySkillZipTicket(token, { secret: env.betterAuthSecret })
+  if (!ticket || context.req.method !== ticket.method || context.req.path !== ticket.path) {
+    return null
+  }
+
+  const rows = await db.$primary
+    .select({
+      id: AuthSessionTable.id,
+      userId: AuthSessionTable.userId,
+      activeTeamId: AuthSessionTable.activeTeamId,
+      expiresAt: AuthSessionTable.expiresAt,
+      createdAt: AuthSessionTable.createdAt,
+      updatedAt: AuthSessionTable.updatedAt,
+      ipAddress: AuthSessionTable.ipAddress,
+      userAgent: AuthSessionTable.userAgent,
+    })
+    .from(AuthSessionTable)
+    .where(and(
+      eq(AuthSessionTable.id, normalizeDenTypeId("session", ticket.sessionId)),
+      eq(AuthSessionTable.userId, normalizeDenTypeId("user", ticket.userId)),
+      gt(AuthSessionTable.expiresAt, new Date()),
+    ))
+    .limit(1)
+  const session = rows[0]
+  if (!session || !(await cache.skillZipTickets.claim(ticket.nonce, SKILL_ZIP_TICKET_TTL_SECONDS))) {
+    return null
+  }
+  const user = await getUserById(session.userId)
+  if (!user) {
+    return null
+  }
+
+  const organizationId = normalizeDenTypeId("organization", ticket.organizationId)
+  return {
+    signInSessionId: normalizeDenTypeId("session", session.id),
+    user,
+    session: {
+      ...session,
+      id: normalizeDenTypeId("session", session.id),
+      token: "",
+      userId: user.id,
+      activeOrganizationId: organizationId,
+      organizationScopeId: organizationId,
+      activeTeamId: session.activeTeamId ? normalizeDenTypeId("team", session.activeTeamId) : null,
+    },
+  }
 }
 
 function isMcpAccessToken(token: string) {

@@ -1,5 +1,6 @@
 import { buildResponseHeaders, jsonResponse, rateLimitFormRequest, validateAntiSpamFields, validateTrustedOrigin, verifyFormBotProtection } from "../_lib/security";
-import { denApiUrl, downloadLinkCampaign } from "../../../lib/download-link-email";
+import { denApiUrl } from "../../../lib/den-api";
+import { downloadLinkCampaign } from "../../../lib/download-link-email";
 
 type DownloadLinkPayload = {
   email: string;

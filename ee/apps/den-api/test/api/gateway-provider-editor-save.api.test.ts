@@ -1,5 +1,8 @@
 import assert from "node:assert/strict"
 import { after, test } from "node:test"
+import { eq } from "@openwork-ee/den-db/drizzle"
+import { GatewayProviderModelTable } from "@openwork-ee/den-db/schema"
+import { normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import { gatewayFixtureEnv } from "./gateway-fixture.js"
 import { bootDen, field, list, summary, text } from "./harness.js"
 
@@ -25,6 +28,53 @@ const den = await bootDen({ env: gatewayFixtureEnv })
 after(async () => { globalThis.fetch = realFetch; await den.close() })
 
 const providersPath = "/v1/inference-providers"
+
+test("MCP provider PATCH accepts ordinary settings but refuses credential fields", async () => {
+  const { createInternalMcpPrincipalHeader } = await import("../../src/session.js")
+  const { workspace, providerPath } = await stageProvider("MCP editing")
+  const headers = { "x-den-internal-mcp-principal": createInternalMcpPrincipalHeader({
+    userId: workspace.owner.userId, organizationId: workspace.orgId,
+  }) }
+  const patch = (body: Record<string, unknown>) => den.request(null, "PATCH", providerPath, { headers, body })
+  const updated = await patch({ name: "MCP provider name" })
+  assert.equal(updated.status, 200, summary(updated))
+  assert.equal(field(updated.body, "inferenceProvider", "name"), "MCP provider name")
+
+  for (const credential of [
+    { credential: { kind: "api_key", secret: "fixture-only" } },
+    { apiKeys: { OPENAI_API_KEY: "fixture-only" } },
+    { apiKey: "fixture-only" },
+    { oauthClientSecret: "fixture-only" },
+  ]) {
+    const refused = await patch({ name: "Not saved", ...credential })
+    assert.equal(refused.status, 400, summary(refused))
+    assert.equal(field(refused.body, "error"), "secure_entry_required")
+    assert.equal(refused.text.includes("fixture-only"), false)
+  }
+  const read = await den.request(null, "GET", providerPath, { headers })
+  assert.equal(read.status, 200, summary(read))
+  assert.equal(field(read.body, "inferenceProvider", "name"), "MCP provider name")
+})
+
+test("MCP model inspection does not persist a catalog refresh, even for an owner", async () => {
+  const { db } = await import("../../src/db.js")
+  const { createInternalMcpPrincipalHeader } = await import("../../src/session.js")
+  const { workspace, owner, providerId, providerPath } = await stageProvider("MCP inspection")
+  const path = `${providerPath}/models`
+  await db.update(GatewayProviderModelTable).set({ name: "Previously saved name" })
+    .where(eq(GatewayProviderModelTable.gateway_provider_id, normalizeDenTypeId("inferenceProvider", providerId)))
+
+  const read = await den.request(null, "GET", path, { headers: {
+    "x-den-internal-mcp-principal": createInternalMcpPrincipalHeader({ userId: workspace.owner.userId, organizationId: workspace.orgId }),
+  } })
+  assert.equal(read.status, 200, summary(read))
+  assert.equal(list(field(read.body, "models"))[0]?.name, "Previously saved name")
+
+  const refresh = await owner("GET", path)
+  assert.equal(refresh.status, 200, summary(refresh))
+  assert.equal(list(field(refresh.body, "models"))[0]?.name, supportedModels[0])
+})
+
 async function stageProvider(fixture: string) {
   const workspace = await den.createOrg(await den.signUp(`${fixture} Owner`), `${fixture} workspace`)
   const owner = den.as(workspace.owner, workspace.orgId)
@@ -40,8 +90,9 @@ async function stageProvider(fixture: string) {
   assert.equal(groups.length, 1)
   assert.deepEqual(groups[0].modelIds, supportedModels.slice(0, 1))
   const groupId = text(groups[0].id, "initial model group id")
-  const providerPath = `${providersPath}/${text(field(provider, "id"), "provider id")}`
-  return { owner, providerPath, groupId, groupPath: `${providerPath}/model-groups/${groupId}` }
+  const providerId = text(field(provider, "id"), "provider id")
+  const providerPath = `${providersPath}/${providerId}`
+  return { workspace, owner, providerId, providerPath, groupId, groupPath: `${providerPath}/model-groups/${groupId}` }
 }
 
 function assertGroupModels(body: unknown, expected: string[]) {

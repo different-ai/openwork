@@ -10,7 +10,7 @@ import { type ConnectorSignInMethod, connectorSignInMethod, oauthClientSecretReq
 import { libraryQueryKeys } from "./library-data";
 import { credentialModeForAuth, personalApiKeyStatus, usesMemberApiKey } from "./member-api-key";
 import { pollMcpAuthorization } from "./mcp-account-authorization-state";
-import { openMcpAuthorizationTab, safeMcpAuthorizationUrl, showMcpAuthorizationFailure } from "./mcp-authorization-url";
+import { navigateMcpAuthorization, openMcpAuthorizationTab, showMcpAuthorizationFailure, watchMcpAuthorization } from "./mcp-authorization-url";
 import {
   apiKeyAuthSchemeInput,
   DEFAULT_API_KEY_AUTH_SCHEME,
@@ -74,6 +74,20 @@ export type ConnectorSetupMode = "admin" | "member";
 
 export type OAuthAppInput = { clientId: string; clientSecret: string; manualOAuthEndpoints?: { authorizationEndpoint: string; tokenEndpoint: string } };
 
+export type ReviewedOAuth = { route: ConnectorRoute; oauthApp: OAuthAppInput | null };
+
+export function reviewedOAuthFields({ route, oauthApp }: ReviewedOAuth) {
+  return {
+    requestHeaders: route.requestHeaders,
+    requestedScopes: route.requestedScopes,
+    ...(route.requestSelectedScopesOnly ? { requestSelectedScopesOnly: true } : {}),
+    ...(oauthApp ? {
+      oauthClient: { clientId: oauthApp.clientId.trim(), ...(oauthApp.clientSecret.trim() ? { clientSecret: oauthApp.clientSecret.trim() } : {}) },
+      ...(oauthApp.manualOAuthEndpoints ? { manualOAuthEndpoints: oauthApp.manualOAuthEndpoints } : {}),
+    } : {}),
+  };
+}
+
 function errorMessage(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message : fallback;
 }
@@ -109,7 +123,7 @@ export function useConnectorSetup({ target, initialConnectionId, onConnectionCre
   const [skipped, setSkipped] = useState(false);
   const [skipping, setSkipping] = useState(false);
   const [skipError, setSkipError] = useState<string | null>(null);
-  const pollTimer = useRef<ReturnType<typeof setInterval> | null>(null);
+  const pollTimer = useRef<(() => void) | null>(null);
   const autoCreated = useRef(false);
   const authorizationAttempt = useRef(0);
   const setupSuspended = useRef(false);
@@ -162,7 +176,7 @@ export function useConnectorSetup({ target, initialConnectionId, onConnectionCre
   }, [discoverRequirements, discoveryUrl, orgId, requestHeaders, liveDiscovery, discoveryAttempt]);
 
   const stopPolling = useCallback(() => {
-    if (pollTimer.current) clearInterval(pollTimer.current);
+    if (pollTimer.current) pollTimer.current();
     pollTimer.current = null;
   }, []);
   useEffect(() => () => {
@@ -171,7 +185,7 @@ export function useConnectorSetup({ target, initialConnectionId, onConnectionCre
     stopPolling();
   }, [stopPolling]);
 
-  const createForMe = useCallback(async (auth: Pick<CreateMcpConnectionInput, "authType"> & Partial<Pick<CreateMcpConnectionInput, "apiKey" | "apiKeyAuthScheme" | "credentialMode" | "oauthClient" | "manualOAuthEndpoints" | "requestHeaders" | "requestedScopes">>, active?: () => boolean) => {
+  const createForMe = useCallback(async (auth: Pick<CreateMcpConnectionInput, "authType"> & Partial<Pick<CreateMcpConnectionInput, "apiKey" | "apiKeyAuthScheme" | "credentialMode" | "oauthClient" | "manualOAuthEndpoints" | "requestHeaders" | "requestedScopes" | "requestSelectedScopesOnly">>, active?: () => boolean) => {
     if (!target || !orgContext) throw new Error("Your organization is still loading. Try again in a moment.");
     const generation = authorizationAttempt.current;
     const current = () => !setupSuspended.current && authorizationAttempt.current === generation && (!active || active());
@@ -188,6 +202,7 @@ export function useConnectorSetup({ target, initialConnectionId, onConnectionCre
       ...(auth.oauthClient ? { oauthClient: auth.oauthClient } : {}),
       ...(auth.authType === "oauth" ? oauthRequestFieldsForTarget(discovery, target) : {}),
       ...(auth.authType === "oauth" && auth.requestedScopes !== undefined ? { requestedScopes: auth.requestedScopes } : {}),
+      ...(auth.authType === "oauth" && auth.requestSelectedScopesOnly ? { requestSelectedScopesOnly: true } : {}),
       ...(auth.manualOAuthEndpoints ? { manualOAuthEndpoints: auth.manualOAuthEndpoints } : {}),
       ...((auth.requestHeaders ?? requestHeaders).length > 0 ? { requestHeaders: auth.requestHeaders ?? requestHeaders } : {}),
       access: { orgWide: false, memberIds: [orgContext.currentMember.id], teamIds: [] },
@@ -309,29 +324,25 @@ export function useConnectorSetup({ target, initialConnectionId, onConnectionCre
     try {
       tab = openMcpAuthorizationTab({ connectionId: id ?? "", connectionName: target.name });
       authorizationTab.current = tab;
-      const app = reviewed?.oauthApp;
       id = id ?? await createForMe({
         authType: "oauth",
-        ...(reviewed ? { requestHeaders: reviewed.route.requestHeaders, requestedScopes: reviewed.route.requestedScopes } : {}),
-        ...(app ? { oauthClient: { clientId: app.clientId.trim(), ...(app.clientSecret.trim() ? { clientSecret: app.clientSecret.trim() } : {}) }, ...(app.manualOAuthEndpoints ? { manualOAuthEndpoints: app.manualOAuthEndpoints } : {}) } : {}),
+        ...(reviewed ? reviewedOAuthFields(reviewed) : {}),
       }, active);
-      if (!active()) { tab.close(); return; }
+      if (!active()) { tab?.close(); return; }
       const result = await startOAuth.mutateAsync(id);
-      if (!active()) { tab.close(); return; }
+      if (!active()) { tab?.close(); return; }
       if (result.status === "connected") {
-        tab.close();
+        tab?.close();
         await usable.refetch();
         return;
       }
       if (!result.authorizeUrl) throw new Error(`${target.name} did not send a sign-in page.`);
-      tab.location.href = safeMcpAuthorizationUrl(result.authorizeUrl);
+      navigateMcpAuthorization(tab, result.authorizeUrl);
       const openedTab = tab;
       const pollId = id;
       const startedAt = Date.now();
-      let fetching = false;
-      pollTimer.current = setInterval(async () => {
-        if (!active() || fetching) return;
-        fetching = true;
+      pollTimer.current = watchMcpAuthorization(async () => {
+        if (!active()) return;
         const outcome = await pollMcpAuthorization({
           authorizationWindow: openedTab,
           readConnected: async () => {
@@ -341,7 +352,6 @@ export function useConnectorSetup({ target, initialConnectionId, onConnectionCre
           startedAt,
           timeoutMs: POLL_TIMEOUT_MS,
         });
-        fetching = false;
         if (!active() || outcome === "pending") return;
         stopPolling();
         if (outcome === "connected") {
@@ -556,9 +566,9 @@ export function useMemberSignIn() {
   const [pendingId, setPendingId] = useState<string | null>(null);
   const [failure, setFailure] = useState<{ id: string; message: string } | null>(null);
   const [apiKeyTarget, setApiKeyTarget] = useState<{ id: string; name: string } | null>(null);
-  const timer = useRef<ReturnType<typeof setInterval> | null>(null);
+  const timer = useRef<(() => void) | null>(null);
   useEffect(() => () => {
-    if (timer.current) clearInterval(timer.current);
+    if (timer.current) timer.current();
   }, []);
 
   const refresh = () => Promise.all([
@@ -576,13 +586,13 @@ export function useMemberSignIn() {
     const authType = item.authType ?? connection?.authType;
     const credentialMode = item.credentialMode ?? connection?.credentialMode;
     if (authType === "apikey" && credentialMode === "per_member") {
-      if (timer.current) clearInterval(timer.current);
+      if (timer.current) timer.current();
       setPendingId(null);
       setFailure(null);
       setApiKeyTarget({ id: item.id, name: item.name });
       return;
     }
-    if (timer.current) clearInterval(timer.current);
+    if (timer.current) timer.current();
     setPendingId(item.id);
     setFailure(null);
     let tab: Window | null = null;
@@ -590,21 +600,32 @@ export function useMemberSignIn() {
       tab = openMcpAuthorizationTab({ connectionId: item.id, connectionName: item.name });
       const result = await startOAuth.mutateAsync(item.id);
       if (result.status === "connected" || !result.authorizeUrl) {
-        tab.close();
+        tab?.close();
         setPendingId(null);
         await refresh();
         return;
       }
-      tab.location.href = safeMcpAuthorizationUrl(result.authorizeUrl);
+      navigateMcpAuthorization(tab, result.authorizeUrl);
       const openedTab = tab;
       const startedAt = Date.now();
-      timer.current = setInterval(() => {
-        void refresh();
-        if (openedTab.closed || Date.now() - startedAt > 90_000) {
-          if (timer.current) clearInterval(timer.current);
-          setPendingId(null);
-        }
-      }, 1500);
+      const stop = watchMcpAuthorization(async () => {
+        const outcome = await pollMcpAuthorization({
+          authorizationWindow: openedTab,
+          readConnected: async () => {
+            const status = (await usable.refetch()).data?.find(entry => entry.id === item.id);
+            return Boolean(status && connectorAccountReady(status));
+          },
+          startedAt,
+          timeoutMs: POLL_TIMEOUT_MS,
+        });
+        if (outcome === "pending" || timer.current !== stop) return;
+        stop();
+        timer.current = null;
+        setPendingId(null);
+        if (outcome === "connected") await refresh();
+        else setFailure({ id: item.id, message: "Sign-in did not finish. Try again." });
+      }, POLL_INTERVAL_MS);
+      timer.current = stop;
     } catch (error) {
       const message = errorMessage(error, "Sign-in did not start.");
       showMcpAuthorizationFailure(tab, {

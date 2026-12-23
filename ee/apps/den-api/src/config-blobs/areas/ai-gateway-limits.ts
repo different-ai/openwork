@@ -1,6 +1,6 @@
 import { and, eq, inArray, isNull } from "@openwork-ee/den-db/drizzle"
-import { createGatewayUsageLimits, GatewayUsageError, type GatewayUsageScope } from "@openwork-ee/den-db/gateway-usage-limits"
-import { GatewayProviderTable, GatewayUsageAssignmentTable, GatewayUsageLimitTable, GatewayUsagePolicyTable } from "@openwork-ee/den-db/schema"
+import { createGatewayUsageLimits, GatewayUsageError, isActiveOrInvitedUsageMember, type GatewayUsageScope } from "@openwork-ee/den-db/gateway-usage-limits"
+import { GatewayProviderTable, GatewayUsageAssignmentTable, GatewayUsageLimitTable, GatewayUsagePolicyTable, InvitationTable, MemberTable } from "@openwork-ee/den-db/schema"
 import { isDenTypeId, normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import { configRefSchema, type ConfigApplyStep, type ConfigFieldChange } from "@openwork/types/den/config-blobs"
 import { gatewayUsageTimeframeSchema, gatewayUsdToMicroUsd, type GatewayUsagePolicyWrite, type GatewayUsageTimeframe } from "@openwork/types/den/gateway-usage-limits"
@@ -58,10 +58,39 @@ async function readPolicies(ctx: ConfigAreaContext, ids?: string[]): Promise<Con
     ))
   if (policies.length === 0) return []
   const policyIds = policies.map((policy) => policy.id)
-  const [limits, assignments] = await Promise.all([
+  const [limits, rawAssignments] = await Promise.all([
     ctx.db.select().from(GatewayUsageLimitTable).where(inArray(GatewayUsageLimitTable.policyId, policyIds)),
-    ctx.db.select().from(GatewayUsageAssignmentTable).where(and(eq(GatewayUsageAssignmentTable.organizationId, organizationId), inArray(GatewayUsageAssignmentTable.policyId, policyIds))),
+    ctx.db
+      .select({
+        assignment: GatewayUsageAssignmentTable,
+        joinedMemberId: MemberTable.id,
+        memberUserId: MemberTable.userId,
+        memberRemovedAt: MemberTable.removedAt,
+        invitationStatus: InvitationTable.status,
+      })
+      .from(GatewayUsageAssignmentTable)
+      .leftJoin(
+        MemberTable,
+        and(eq(MemberTable.id, GatewayUsageAssignmentTable.memberId), eq(MemberTable.organizationId, organizationId)),
+      )
+      .leftJoin(
+        InvitationTable,
+        and(eq(InvitationTable.id, MemberTable.inviteId), eq(InvitationTable.organizationId, organizationId)),
+      )
+      .where(and(eq(GatewayUsageAssignmentTable.organizationId, organizationId), inArray(GatewayUsageAssignmentTable.policyId, policyIds))),
   ])
+  const assignments = rawAssignments
+    .filter(
+      (row) =>
+        row.assignment.memberId === null ||
+        isActiveOrInvitedUsageMember({
+          memberId: row.joinedMemberId,
+          userId: row.memberUserId,
+          removedAt: row.memberRemovedAt,
+          invitationStatus: row.invitationStatus,
+        }),
+    )
+    .map((row) => row.assignment)
   const providerIds = [...new Set(policies.flatMap((policy) => policy.inferenceProviderId ? [policy.inferenceProviderId] : []))]
   const [providers, teamNames, memberEmails] = await Promise.all([
     providerIds.length

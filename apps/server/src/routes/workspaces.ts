@@ -1,4 +1,4 @@
-import { readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
 import { recordAudit } from "../audit.js";
 import { ApiError } from "../errors.js";
@@ -59,6 +59,7 @@ function serializeWorkspaceConfigEntry(workspace: WorkspaceInfo): Record<string,
     path: workspace.path,
     name: workspace.name,
     preset: workspace.preset,
+    ...(workspace.chatHome ? { chatHome: true } : {}),
     workspaceType: workspace.workspaceType,
     ...(workspace.displayName ? { displayName: workspace.displayName } : {}),
     ...(workspace.sandboxBackend ? { sandboxBackend: workspace.sandboxBackend } : {}),
@@ -109,9 +110,39 @@ export function registerWorkspaceRoutes(options: RegisterWorkspaceRoutesOptions)
 
   const resolveWorkspaceForRegistry = (id: string): Promise<WorkspaceInfo> => resolveWorkspace(config, id);
 
+  let preparingHome: Promise<WorkspaceInfo> | undefined;
+  async function ensureChatHome(): Promise<WorkspaceInfo> {
+    const homes = config.workspaces.filter((item) => item.chatHome);
+    if (homes.length > 1) throw new ApiError(409, "ambiguous_chat_home", "More than one chat location is connected.");
+    const existing = homes[0];
+    if (existing) return existing;
+    if (!config.configPath) throw new ApiError(409, "storage_unavailable", "Chat storage is unavailable.");
+    const parent = resolve(dirname(config.configPath), "chat-homes");
+    await ensureDir(parent);
+    const path = await mkdtemp(resolve(parent, "chat-"));
+    const id = workspaceIdForPath(path);
+    await ensureWorkspaceFiles(path, "starter");
+    await seedOpenworkWorkspaceConfigIfEmpty(config, id, defaultWorkspaceOpenworkConfig(path, "starter"));
+    const home: WorkspaceInfo = {
+      id, path, name: "OpenWork Chat", preset: "starter", workspaceType: "local", chatHome: true,
+      ...inheritWorkspaceOpencodeConnection(config),
+    };
+    const next = { ...config, workspaces: [...config.workspaces, home], authorizedRoots: [...config.authorizedRoots, path] };
+    if (!await persistServerWorkspaceState(next)) throw new ApiError(409, "storage_unavailable", "Chat storage is unavailable.");
+    config.workspaces = next.workspaces;
+    config.authorizedRoots = next.authorizedRoots;
+    onWorkspacesChanged();
+    return home;
+  }
+
   addRoute(routes, "POST", "/workspaces/local", "host", async (ctx) => {
     ensureWritable(config);
     const body = await readJsonBody(ctx.request);
+    if (body.chatHome === true) {
+      preparingHome ??= ensureChatHome().finally(() => { preparingHome = undefined; });
+      const home = await preparingHome;
+      return jsonResponse({ activeId: home.id, workspaces: config.workspaces.map(serializeWorkspace), persisted: true });
+    }
     const folderPath = typeof body.folderPath === "string" ? body.folderPath.trim() : "";
     const name = typeof body.name === "string" && body.name.trim() ? body.name.trim() : basename(folderPath || "Workspace");
     const preset = typeof body.preset === "string" && body.preset.trim() ? body.preset.trim() : "starter";
@@ -121,10 +152,12 @@ export function registerWorkspaceRoutes(options: RegisterWorkspaceRoutesOptions)
     }
 
     const workspacePath = resolve(folderPath);
+    const workspaceId = workspaceIdForPath(workspacePath);
+    if (config.workspaces.some((item) => item.id === workspaceId && item.chatHome)) {
+      throw new ApiError(409, "chat_home", "Choose a different project folder.");
+    }
     await ensureDir(workspacePath);
     await ensureWorkspaceFiles(workspacePath, preset);
-
-    const workspaceId = workspaceIdForPath(workspacePath);
     await seedOpenworkWorkspaceConfigIfEmpty(
       config,
       workspaceId,

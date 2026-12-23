@@ -6,9 +6,14 @@ if (ownsDom) GlobalRegistrator.register({ url: "http://localhost/" });
 const { act, createElement } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { PlatformProvider, createDefaultPlatform } = await import("../src/react-app/kernel/platform");
+const features = await import("../src/react-app/domains/session/status/use-desktop-feature");
+const { useActionShortcutsStore } = await import("../src/react-app/kernel/app-actions");
 const { useShellShortcuts } = await import("../src/react-app/shell/use-shell-shortcuts");
 const {
   createSessionNumberHintReveal,
+  getSessionNumberShortcutIntent,
+  isRightControlEvent,
+  isRightMetaEvent,
   SESSION_NUMBER_HINT_REVEAL_DELAY_MS,
 } = await import("../src/react-app/shell/session-number-shortcuts");
 type Root = import("react-dom/client").Root;
@@ -25,8 +30,17 @@ function controller() {
   return { reveal, changes };
 }
 
-beforeEach(() => { jest.useFakeTimers(); });
-afterEach(() => { jest.useRealTimers(); });
+let pushToTalkEnabled = false;
+let featureSpy: ReturnType<typeof spyOn> | null = null;
+
+beforeEach(() => {
+  jest.useFakeTimers();
+  pushToTalkEnabled = false;
+  featureSpy = spyOn(features, "useDesktopFeature").mockImplementation(
+    (key: string) => key === "dictationPushToTalk" && pushToTalkEnabled,
+  );
+  useActionShortcutsStore.getState().resetAction("dictation.hold");
+});
 
 test("a quick press never reveals the hints", () => {
   const { reveal, changes } = controller();
@@ -92,13 +106,13 @@ function sessionRow(sessionId: string) {
   return row;
 }
 
-async function mount() {
+async function mount(os: "macos" | "windows" | "linux" = "macos") {
   host = document.createElement("div");
   document.body.append(host, sessionRow("s1"), sessionRow("s2"));
   root = createRoot(host);
   await act(async () => {
     root?.render(createElement(PlatformProvider, {
-      value: { ...createDefaultPlatform(), os: "macos" },
+      value: { ...createDefaultPlatform(), os },
       children: createElement(Probe),
     }));
   });
@@ -118,6 +132,10 @@ afterEach(async () => {
   latest = null;
   opened.length = 0;
   document.body.innerHTML = "";
+  jest.useRealTimers();
+  useActionShortcutsStore.getState().resetAction("dictation.hold");
+  featureSpy?.mockRestore();
+  featureSpy = null;
 });
 
 test("holding Cmd shows the sidebar hints only after the delay; release hides them at once", async () => {
@@ -183,4 +201,85 @@ test("unmounting clears a pending reveal", async () => {
     setSpy.mockRestore();
     clearSpy.mockRestore();
   }
+});
+
+test("ControlRight is ignored when ignoreRightControl is set while ControlLeft still triggers session-number hold", async () => {
+  expect(isRightControlEvent({ key: "Control", code: "ControlRight", location: 2 })).toBe(true);
+  expect(isRightControlEvent({ key: "Control", code: "", location: 2 })).toBe(true);
+  expect(isRightControlEvent({ key: "Control", code: "ControlLeft", location: 1 })).toBe(false);
+
+  expect(getSessionNumberShortcutIntent(
+    { key: "Control", code: "ControlRight", location: 2, ctrlKey: true, metaKey: false, shiftKey: false, altKey: false },
+    "windows",
+    { ownerActive: false, cancelled: false, ignoreRightControl: true },
+  )).toEqual({ type: "ignore" });
+  expect(getSessionNumberShortcutIntent(
+    { key: "Control", code: "ControlLeft", location: 1, ctrlKey: true, metaKey: false, shiftKey: false, altKey: false },
+    "windows",
+    { ownerActive: false, cancelled: false, ignoreRightControl: true },
+  )).toEqual({ type: "hold" });
+  expect(getSessionNumberShortcutIntent(
+    { key: "Control", code: "ControlRight", location: 2, ctrlKey: true, metaKey: false, shiftKey: false, altKey: false },
+    "windows",
+    { ownerActive: false, cancelled: false, ignoreRightControl: false },
+  )).toEqual({ type: "hold" });
+
+  pushToTalkEnabled = true;
+  useActionShortcutsStore.getState().setActionKeys("dictation.hold", "Hold:ControlRight");
+  await mount("windows");
+
+  // Holding Right Ctrl does not activate session-number hold or reveal hints
+  await key("keydown", { key: "Control", code: "ControlRight", location: 2, ctrlKey: true });
+  await advance(DELAY * 2);
+  expect(latest?.modifierHeld).toBe(false);
+  expect(latest?.targets).toHaveLength(0);
+  await key("keyup", { key: "Control", code: "ControlRight", location: 2, ctrlKey: false });
+
+  // Holding Left Ctrl still reveals session-number hints and switches sessions
+  await key("keydown", { key: "Control", code: "ControlLeft", location: 1, ctrlKey: true });
+  expect(latest?.modifierHeld).toBe(true);
+  await advance(DELAY);
+  expect(latest?.targets.map((target) => target.digit)).toEqual([1, 2]);
+  await key("keydown", { key: "2", code: "Digit2", ctrlKey: true });
+  expect(opened).toEqual(["s2"]);
+  await key("keyup", { key: "Control", code: "ControlLeft", location: 1, ctrlKey: false });
+  expect(latest?.targets).toHaveLength(0);
+});
+
+test("MetaRight is ignored when ignoreRightMeta is set on macOS while MetaLeft still triggers session-number hold", async () => {
+  expect(isRightMetaEvent({ key: "Meta", code: "MetaRight", location: 2 })).toBe(true);
+  expect(isRightMetaEvent({ key: "Meta", code: "", location: 2 })).toBe(true);
+  expect(isRightMetaEvent({ key: "Meta", code: "MetaLeft", location: 1 })).toBe(false);
+
+  expect(getSessionNumberShortcutIntent(
+    { key: "Meta", code: "MetaRight", location: 2, ctrlKey: false, metaKey: true, shiftKey: false, altKey: false },
+    "macos",
+    { ownerActive: false, cancelled: false, ignoreRightMeta: true },
+  )).toEqual({ type: "ignore" });
+  expect(getSessionNumberShortcutIntent(
+    { key: "Meta", code: "MetaLeft", location: 1, ctrlKey: false, metaKey: true, shiftKey: false, altKey: false },
+    "macos",
+    { ownerActive: false, cancelled: false, ignoreRightMeta: true },
+  )).toEqual({ type: "hold" });
+
+  pushToTalkEnabled = true;
+  useActionShortcutsStore.getState().setActionKeys("dictation.hold", "Hold:MetaRight");
+  await mount("macos");
+
+  // Holding Right Cmd does not reveal session-number hints
+  await key("keydown", { key: "Meta", code: "MetaRight", location: 2, metaKey: true });
+  await advance(DELAY * 2);
+  expect(latest?.modifierHeld).toBe(false);
+  expect(latest?.targets).toHaveLength(0);
+  await key("keyup", { key: "Meta", code: "MetaRight", location: 2, metaKey: false });
+
+  // Holding Left Cmd still reveals session-number hints and switches sessions
+  await key("keydown", { key: "Meta", code: "MetaLeft", location: 1, metaKey: true });
+  expect(latest?.modifierHeld).toBe(true);
+  await advance(DELAY);
+  expect(latest?.targets.map((target) => target.digit)).toEqual([1, 2]);
+  await key("keydown", { key: "2", code: "Digit2", metaKey: true });
+  expect(opened).toEqual(["s2"]);
+  await key("keyup", { key: "Meta", code: "MetaLeft", location: 1, metaKey: false });
+  expect(latest?.targets).toHaveLength(0);
 });

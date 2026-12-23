@@ -1,6 +1,7 @@
 import * as Sentry from "@sentry/node"
 import { createMiddleware } from "hono/factory"
-import { shouldEmitSentryLog } from "./instrumentation.js"
+import { isSentryEnabled, shouldEmitSentryLog } from "./instrumentation.js"
+import { describeOutcome, matchedGatewayRoute, observeResponseBody, requestIdHeader, requestOutcome, statusClass } from "./request-outcome.js"
 import { gatewayLog } from "./log.js"
 import type { ChatCompletionReport } from "./chat-response.js"
 
@@ -58,13 +59,33 @@ const httpLog = gatewayLog.child({ component: "http" })
 
 export const inferenceAccessLogger = createMiddleware(async (c, next) => {
   const startedAt = Date.now()
-  const route = ["/api/v1/models", "/api/v1/chat/completions", "/webhooks/openrouter"].includes(c.req.path) ? c.req.path : "other"
-  try { await next() } finally {
+  const state = requestOutcome(c.req.raw)
+  c.header(requestIdHeader, state.id)
+  await next()
+  const response = c.res
+  c.header(requestIdHeader, state.id)
+  const route = matchedGatewayRoute(c)
+  const status = response.status
+  const stream = state.streamed === true || response.headers.get("content-type")?.split(";", 1)[0] === "text/event-stream"
+  state.streamed = stream
+  const finish = (end: "done" | "failed" | "cancelled") => {
+    if (end === "cancelled" || (end === "failed" && c.req.raw.signal.aborted)) state.outcome = "client_aborted"
+    else if (end === "failed" && (!state.outcome || state.outcome === "ok")) state.outcome = "upstream_error"
+    state.errorCode ??= response.headers.get("x-openwork-error-code")
+    const outcome = describeOutcome(state, status)
+    const counter = { http_route: route, http_status_class: statusClass(status), final_outcome: outcome.final_outcome }
     httpLog.info("request completed", {
-      request_id: c.res.headers.get("x-openwork-request-id") ?? undefined,
-      http_method: c.req.method, http_route: route, http_status_code: c.res.status, duration_ms: Date.now() - startedAt,
+      ...counter, ...outcome,
+      request_id: state.id, attempt_id: state.id,
+      http_method: c.req.method, http_status_code: status, duration_ms: Date.now() - startedAt,
+      protocol: state.protocol ?? "none", route_family: state.routeFamily ?? "none", model_family: state.modelFamily ?? "none",
+      upstream_status_class: statusClass(state.upstreamStatus), streamed: stream,
     })
+    if (isSentryEnabled) Sentry.metrics.count("openwork.gateway.requests", 1, { attributes: counter })
   }
+  if (response.body && (stream || state.protocol !== undefined && state.outcome === undefined)) {
+    c.res = new Response(observeResponseBody(response.body, finish), { status, statusText: response.statusText, headers: response.headers })
+  } else finish("done")
 })
 
 export function safeInferenceReporter(reporter: InferenceReporter): InferenceReporter {

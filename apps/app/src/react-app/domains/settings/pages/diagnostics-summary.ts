@@ -1,3 +1,4 @@
+import { t } from "@/i18n";
 import type { OpenworkCloudMcpHealth } from "@/app/lib/openwork-server";
 import { cloudMcpDisplaySummary } from "@/react-app/domains/connections/cloud-mcp-reconciler";
 
@@ -18,7 +19,7 @@ export function summarizeDiagnostics(input: {
     return { tone: "neutral", label: "Checking", detail: "Checking your connected tools." };
   }
   if (!input.signedIn) {
-    return { tone: "neutral", label: "Signed out", detail: "Sign in to OpenWork Cloud to use connected tools." };
+    return { tone: "neutral", label: "Signed out", detail: t("den.organization_tools_signin") };
   }
   if (!input.orgSelected) {
     return { tone: "neutral", label: "No organization", detail: "Choose an organization to use connected tools." };

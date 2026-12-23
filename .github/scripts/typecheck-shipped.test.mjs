@@ -1,9 +1,19 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { test } from "node:test";
-import { buildTypechecksTests, isTestFile, packagesWithoutTypecheck, selectPackages, typecheckPlan, workspacePackages } from "./typecheck-shipped.mjs";
+import { buildTypechecksTests, isTestFile, packagesWithoutTypecheck, selectPackages, typecheckArgs, typecheckPlan, workspacePackages } from "./typecheck-shipped.mjs";
 
 const packages = workspacePackages();
+
+test("shipped typechecks have enough heap for the Den API graph", () => {
+  const args = typecheckArgs("/workspace/typescript/bin/tsc", "/workspace/.tsconfig.shipped.json");
+  assert.deepEqual(args.slice(1), ["/workspace/typescript/bin/tsc", "-p", "/workspace/.tsconfig.shipped.json", "--noEmit", "--pretty", "false"]);
+  const heapLimit = Number(execFileSync(process.execPath, [
+    args[0], "-e", "console.log(require('node:v8').getHeapStatistics().heap_size_limit)",
+  ], { encoding: "utf8", env: { ...process.env, NODE_OPTIONS: "--max-old-space-size=4096" } }));
+  assert.ok(heapLimit >= 8192 * 1024 * 1024, `heap limit: ${heapLimit}`);
+});
 
 test("every package that builds TypeScript has a typecheck script", () => {
   assert.deepEqual(packagesWithoutTypecheck(packages), [], "Add a `typecheck` script (tsc --noEmit -p <tsconfig>) so `pnpm check` and Quick check cover it.");

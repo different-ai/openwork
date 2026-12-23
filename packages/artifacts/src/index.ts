@@ -38,4 +38,4 @@ export {
 export { ArtifactCard, ArtifactCards, ArtifactIcon, ArtifactThumbnail } from "./artifact-card";
 export { ArtifactMarkdown } from "./markdown";
 export { OpenWorkApp, answerAppRequest, type AppRequest } from "./openwork-app";
-export { ArtifactView } from "./preview";
+export { ArtifactView, type ArtifactViewAction, type ArtifactViewChrome } from "./preview";

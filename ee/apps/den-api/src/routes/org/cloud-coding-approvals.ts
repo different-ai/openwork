@@ -23,7 +23,7 @@ const noStore: MiddlewareHandler = async (c, next) => {
 const approvalParams = z.object({ approvalId: z.string() })
 
 function docs(operationId: string, summary: string, description: string, schema: z.ZodType, sessionOnly = false) {
-  return describeRoute({ operationId, tags: ["Organizations"], summary, description, ...(sessionOnly ? { security: [{ bearerAuth: [] }] } : {}), responses: {
+  return describeRoute({ "x-mcp": !sessionOnly, operationId, tags: ["Organizations"], summary, description, ...(sessionOnly ? { "x-mcp-reason": "browser_session_only", security: [{ bearerAuth: [] }] } : {}), responses: {
     200: jsonResponse(summary, schema), 400: jsonResponse("Check the information you entered.", invalidRequestSchema),
     401: jsonResponse("Sign in to continue.", unauthorizedSchema), 403: jsonResponse("You do not have permission.", forbiddenSchema),
     404: jsonResponse("The approval could not be found.", errorSchema), 409: jsonResponse("This approval is no longer pending.", errorSchema),

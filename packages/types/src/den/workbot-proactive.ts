@@ -1,5 +1,13 @@
 import { z } from "zod"
 
+export const reviewedReadHosts = {
+  slack: "mcp.slack.com",
+  linear: "mcp.linear.app",
+  notion: "mcp.notion.com",
+  github: "api.githubcopilot.com",
+  granola: "mcp.granola.ai",
+} as const
+
 /**
  * "Your agent": one persistent background agent per member, governed by organization and member settings, that reads their
  * sources (their calendar and any connection they turn on, such as Google Workspace, Microsoft 365 or Slack for mail

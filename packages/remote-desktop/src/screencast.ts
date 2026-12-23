@@ -80,6 +80,13 @@ export class ScreencastViewer extends EventTarget {
 
   history(action: "back" | "forward" | "reload") { this.send({ type: "history", action }); }
 
+  click(at: { x: number; y: number }) {
+    if (!this.control) return;
+    for (const event of ["down", "up"] as const) {
+      this.send({ type: "mouse", event, ...at, button: "left", buttons: event === "down" ? 1 : 0, clickCount: 1, modifiers: 0 });
+    }
+  }
+
   private send(message: object) {
     if (this.socket.readyState === WebSocket.OPEN) this.socket.send(JSON.stringify(message));
   }
@@ -194,6 +201,25 @@ export function translateKey(
   return { key, code, keyCode, modifiers, text };
 }
 
+function screencastFrame(canvas: HTMLCanvasElement) {
+  const box = canvas.getBoundingClientRect();
+  if (!canvas.width || !canvas.height || !box.width || !box.height) return null;
+  const scale = Math.min(box.width / canvas.width, box.height / canvas.height);
+  const width = canvas.width * scale;
+  const height = canvas.height * scale;
+  return { left: box.left + (box.width - width) / 2, top: box.top, width, height };
+}
+
+/** Converts a pointer position over a screencast canvas into page fractions, or null when it falls outside the page. */
+export function screencastPosition(canvas: HTMLCanvasElement, point: { clientX: number; clientY: number }, nearest = false) {
+  const area = screencastFrame(canvas);
+  if (!area) return null;
+  const x = (point.clientX - area.left) / area.width;
+  const y = (point.clientY - area.top) / area.height;
+  if (nearest) return { x: Math.min(1, Math.max(0, x)), y: Math.min(1, Math.max(0, y)) };
+  return x < 0 || x > 1 || y < 0 || y > 1 ? null : { x, y };
+}
+
 function forwardInput(layer: HTMLElement, canvas: HTMLCanvasElement, send: (message: object) => void, copy: () => void) {
   const onMac = mac();
   const keyboard = document.createElement("textarea");
@@ -207,22 +233,8 @@ function forwardInput(layer: HTMLElement, canvas: HTMLCanvasElement, send: (mess
   canvas.style.cursor = "default";
   canvas.style.touchAction = "none";
 
-  const frame = () => {
-    const box = canvas.getBoundingClientRect();
-    if (!canvas.width || !canvas.height || !box.width || !box.height) return null;
-    const scale = Math.min(box.width / canvas.width, box.height / canvas.height);
-    const width = canvas.width * scale;
-    const height = canvas.height * scale;
-    return { left: box.left + (box.width - width) / 2, top: box.top, width, height };
-  };
-  const position = (event: MouseEvent, nearest = false) => {
-    const area = frame();
-    if (!area) return null;
-    const x = (event.clientX - area.left) / area.width;
-    const y = (event.clientY - area.top) / area.height;
-    if (nearest) return { x: Math.min(1, Math.max(0, x)), y: Math.min(1, Math.max(0, y)) };
-    return x < 0 || x > 1 || y < 0 || y > 1 ? null : { x, y };
-  };
+  const frame = () => screencastFrame(canvas);
+  const position = (event: MouseEvent, nearest = false) => screencastPosition(canvas, event, nearest);
   const pointerModifiers = (event: MouseEvent) =>
     (event.altKey ? ALT : 0) | (event.ctrlKey || (onMac && event.metaKey) ? CTRL : 0) | (!onMac && event.metaKey ? META : 0) | (event.shiftKey ? SHIFT : 0);
 

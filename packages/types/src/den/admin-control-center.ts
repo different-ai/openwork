@@ -1,4 +1,5 @@
 import { z } from "zod"
+import { BILLING_PLAN_TIERS } from "@openwork/types/den/billing-plans"
 
 const count = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER)
 const rate = z.number().nonnegative().nullable()
@@ -81,7 +82,7 @@ export const controlCenterAccountsSchema = z.object({
     members: count,
     active7d: count,
     tasks7d: count,
-    plan: z.enum(["free", "team", "enterprise"]),
+    plan: z.enum(BILLING_PLAN_TIERS),
     paying: z.boolean(),
     seats: count.nullable(),
     seatUsage: rate,

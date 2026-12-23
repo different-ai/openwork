@@ -1,11 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { stopTaskRecovery } from "./task-recovery.js";
-import { existsSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import constants from "../../../constants.json" with { type: "json" };
-import { readBinaryVersion, seedManagedOpencodePluginDeps } from "./selfhost-web.js";
+import { seedManagedOpencodePluginDeps } from "./selfhost-web.js";
 import { resolveServerConfig, type CliArgs } from "./config.js";
 import {
   buildEngineAuthProbeHeader,
@@ -39,6 +38,7 @@ import { resolveOpencodeModelsUrl } from "./opencode-models-url.js";
 import type { LocalManagedMcpVaultKeyProvider, ServerConfig } from "./types.js";
 
 export type EmbeddedServerOptions = CliArgs & {
+  desktopWorkspaceMcpApps?: boolean;
   manageOpencode?: boolean;
   opencodeBin?: string;
   opencodeCwd?: string;
@@ -47,6 +47,7 @@ export type EmbeddedServerOptions = CliArgs & {
   resumeInterruptedTasks?: boolean;
   anonymousInference?: ServerConfig["anonymousInference"];
   trustedDenOrigin?: string;
+  onDesktopUpdateModeAnswered?: ServerConfig["onDesktopUpdateModeAnswered"];
   engineSystemProxyEnv?: ServerConfig["engineSystemProxyEnv"];
   freshInstallEngine?: ServerConfig["freshInstallEngine"];
   engineAutoUpgrade?: boolean;
@@ -65,9 +66,11 @@ export type EmbeddedServerHandle = {
 export async function startEmbeddedServer(options: EmbeddedServerOptions): Promise<EmbeddedServerHandle> {
   const config = await resolveServerConfig(options);
   config.localManagedMcpVaultKey = options.localManagedMcpVaultKey;
+  config.desktopWorkspaceMcpApps = options.desktopWorkspaceMcpApps;
   config.driveFileApproval = options.driveFileApproval;
   config.anonymousInference = options.anonymousInference;
   config.trustedDenOrigin = options.trustedDenOrigin;
+  config.onDesktopUpdateModeAnswered = options.onDesktopUpdateModeAnswered;
   config.engineSystemProxyEnv = options.engineSystemProxyEnv;
   config.freshInstallEngine = options.freshInstallEngine;
   if (options.engineAutoUpgrade !== undefined) {
@@ -198,13 +201,13 @@ export async function startEmbeddedServer(options: EmbeddedServerOptions): Promi
     const opencodeModelsUrl = await duringStartup(() => resolveOpencodeModelsUrl());
 
     const opencodeBin = options.opencodeBin || process.env.OPENWORK_OPENCODE_BIN;
+    const expectedVersion = constants.opencodeVersion.replace(/^v/, "");
     const pluginDepsArchive = fileURLToPath(new URL(
-      `./opencode-plugin-deps-${constants.opencodeVersion.replace(/^v/, "")}.tgz`, import.meta.url,
+      `./opencode-plugin-deps-${expectedVersion}.tgz`, import.meta.url,
     )).replace(/([\\/])app\.asar([\\/])/, "$1app.asar.unpacked$2");
-    if (!config.readOnly && existsSync(pluginDepsArchive) && opencodeBin
-      && readBinaryVersion(opencodeBin) === constants.opencodeVersion.replace(/^v/, "")) {
+    if (!config.readOnly && opencodeBin) {
       const seeded = await duringStartup(() => seedManagedOpencodePluginDeps({
-        archive: pluginDepsArchive, cwd, env: process.env,
+        archive: pluginDepsArchive, cwd, env: process.env, bin: opencodeBin, expectedVersion,
         workspaceDirs: config.workspaces.map((workspace) => workspace.path).filter((path) => path.trim()),
       }));
       for (const { result } of seeded) {

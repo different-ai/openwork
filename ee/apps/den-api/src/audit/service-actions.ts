@@ -40,6 +40,11 @@ export const auditServiceActionDeclarations = [
     notes: `Same store write as POST /v1/config-objects/:configObjectId/versions (config_object.version.create), reached without the route. ${MCP_PRINCIPAL}`,
   },
   {
+    action: "cloud_chat.connector.write", kind: "cloud_chat.connector", class: "tenant_external", resource: { type: "connector_capability", idFrom: "Validated external capability name" }, origin: "mcp",
+    tools: ["Cloud chat connector action"], callSites: ["src/remote-sessions/cloud-mcp-writes.ts:cloudConnectorWrite"],
+    external: "Member-authorized connector", notes: "Records the argument digest, never argument values or provider output.",
+  },
+  {
     action: "native_mcp_event.subscribe", kind: "mcp_event.subscription", class: "tenant_external", resource: { type: "mcp_native_subscription", idFrom: null }, origin: "mcp",
     external: "subscriber MCP webhook endpoint",
     tools: ["events/subscribe"], callSites: ["src/native-mcp-events/mcp.ts:subscribe"], notes: "Creates or refreshes a finite owner-scoped event subscription. Callback credentials are never captured.",
@@ -51,9 +56,9 @@ export const auditServiceActionDeclarations = [
   },
   {
     action: "mcp_event.subscribe", kind: "mcp_event.subscription", class: "tenant_external", resource: { type: "mcp_event_subscription", idFrom: null }, origin: "mcp",
-    external: "connected MCP server (events/subscribe)",
+    external: "connected MCP server (events/subscribe, or events/poll when the event is only polled)",
     tools: ["subscribe_mcp_event"], callSites: ["src/mcp-events/tools.ts:subscribe"],
-    notes: `Thread-bound finite webhook subscription; callback secret and filters are never audit fields. ${MCP_PRINCIPAL}`,
+    notes: `Thread-bound finite subscription, delivered by webhook or by polling; callback secret and filters are never audit fields. ${MCP_PRINCIPAL}`,
   },
   {
     action: "mcp_event.unsubscribe", kind: "mcp_event.subscription", class: "tenant_external", resource: { type: "mcp_event_subscription", idFrom: null }, origin: "mcp",
@@ -157,6 +162,11 @@ export const auditServiceActionDeclarations = [
     notes: `A member's background agent asks for one extra check of its own member's sources. Only the agent's read-scoped check token sees it; it changes only that member's agent schedule, capped per day and inside their hours. Refusals (limit, outside hours, unreadable time) are recorded as failed outcomes. ${MCP_PRINCIPAL}`,
   },
   {
+    action: "organization.web.complimentary.set", kind: "platform.admin.organization", class: "tenant_change", resource: { type: "organization", idFrom: "organizationId argument (verified to exist)" }, origin: "platform_admin",
+    tools: ["den_set_org_web_access", "admin:den_set_org_web_access"], callSites: ["src/mcp/admin-tools.ts:den_set_org_web_access → setAdminWebAccess"],
+    notes: "Platform admin grants or revokes complimentary OpenWork Web access using the same subscription guard and change audit as the billing page. Does not change Stripe or member settings.",
+  },
+  {
     action: "organization.plan.set", kind: "platform.admin.organization", class: "tenant_change", resource: { type: "organization", idFrom: "organizationId argument (verified to exist)" }, origin: "platform_admin",
     tools: ["den_update_org_plan", "admin:den_update_org_plan"], callSites: ["src/mcp/admin-tools.ts:den_update_org_plan → updateOrganizationMetadata"],
     notes: "Platform-admin MCP tool (/mcp/admin or /mcp/agent admin capability). Tenant is the verified argument organization; actor is the platform admin user without a member id. REST equivalent organization.plan.update.",
@@ -165,6 +175,11 @@ export const auditServiceActionDeclarations = [
     action: "organization.capability.set", kind: "platform.admin.organization", class: "tenant_change", resource: { type: "organization", idFrom: "organizationId argument (verified to exist)" }, origin: "platform_admin",
     tools: ["den_set_org_capability", "admin:den_set_org_capability"], callSites: ["src/mcp/admin-tools.ts:den_set_org_capability → updateOrganizationFeatureOverrides"],
     notes: "Platform-admin MCP tool: sets or clears one organization feature override (organization_feature). Tenant is the verified argument organization; actor is the platform admin user. REST equivalent organization.capabilities.update. The deployment-wide den_set_feature_rollout tool changes no organization's data and is not a tenant service action (see the notes on PUT /v1/admin/features/:key).",
+  },
+  {
+    action: "organization.member.capability.set", kind: "platform.admin.organization", class: "tenant_change", resource: { type: "organization", idFrom: "organizationId argument (verified to exist)" }, origin: "platform_admin",
+    tools: ["den_set_member_capability", "admin:den_set_member_capability"], callSites: ["src/mcp/admin-tools.ts:den_set_member_capability → updateMemberFeatureOverrides"],
+    notes: "Platform-admin MCP tool: sets or clears one active member's feature override (member_feature). Tenant is the verified argument organization; actor is the platform admin user without a member id. Membership is revalidated under a transaction lock; feature_change records the target member, feature and setting. REST equivalent member.capabilities.update.",
   },
 ] as const satisfies readonly AuditServiceActionDeclaration[]
 

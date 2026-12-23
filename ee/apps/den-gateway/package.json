@@ -2,7 +2,7 @@
   "name": "@openwork-ee/den-gateway",
   "private": true,
   "engines": {
-    "node": ">=24.22.1 <25"
+    "node": ">=24.24.0 <25"
   },
   "type": "module",
   "scripts": {

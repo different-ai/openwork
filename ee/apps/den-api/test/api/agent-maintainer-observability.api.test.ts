@@ -163,7 +163,6 @@ test("cloudCoding + personalAgents gates Cloud coding on personal agents while k
     {
       client: fakeRunnerClient,
       stillHeadless: async () => true,
-      cloudModel: async () => "fixture-model",
       gatewayCatalog: async () => ({ defaultModel: "fixture-model", models: [{ id: "fixture-model", name: "Fixture", provider: "fixture" }], verified: true }),
       stepTurns: async () => false,
       sleep: async () => {},
@@ -416,9 +415,6 @@ test("harness-feedback agent reader isolates tenants and admin MCP observability
       surface: "tool",
       tool: "session.archive",
       reportCount: 2,
-      linearIssueIdentifier: "ENG-401",
-      linearIssueUrl: "https://linear.app/acme/issue/ENG-401",
-      notifyState: "delivered",
     },
     {
       id: quietGroupId,
@@ -432,7 +428,6 @@ test("harness-feedback agent reader isolates tenants and admin MCP observability
       reportCount: 1,
       firstSeenAt: tenDaysAgo,
       lastSeenAt: tenDaysAgo,
-      notifyState: "delivered",
     },
     {
       id: outsideGroupId,
@@ -444,7 +439,6 @@ test("harness-feedback agent reader isolates tenants and admin MCP observability
       surface: "tool",
       tool: "browser_act",
       reportCount: 1,
-      notifyState: "delivered",
     },
   ])
 

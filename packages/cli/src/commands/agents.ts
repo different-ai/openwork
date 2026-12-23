@@ -516,7 +516,7 @@ export async function connectors(context: Context): Promise<void> {
 const DAYS: Record<string, number> = { sun: 0, mon: 1, tue: 2, wed: 3, thu: 4, fri: 5, sat: 6 }
 const DAY_GROUPS: Record<string, number[]> = { weekdays: [1, 2, 3, 4, 5], weekends: [0, 6] }
 
-function daysOfWeek(value: string): number[] {
+export function daysOfWeek(value: string): number[] {
   const days = splitList(value).flatMap((entry) => {
     const lower = entry.toLowerCase()
     const day = DAY_GROUPS[lower] ?? (/^(sun|mon|tues?|wed(nes)?|thu(rs?)?|fri|sat(ur)?)(day)?s?$/.test(lower) ? [DAYS[lower.slice(0, 3)]] : undefined)
@@ -526,7 +526,7 @@ function daysOfWeek(value: string): number[] {
   return [...new Set(days)].sort((a, b) => a - b)
 }
 
-function timeOfDay(value: string | undefined): { hour: number; minute: number } {
+export function timeOfDay(value: string | undefined): { hour: number; minute: number } {
   const match = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec(value ?? "")
   if (!match) throw new CliError("usage", "Say when it runs: --at HH:MM on a 24-hour clock, such as --at 16:00.")
   return { hour: Number(match[1]), minute: Number(match[2]) }
@@ -628,6 +628,37 @@ export async function slackList(context: Context): Promise<void> {
       text(entry, "addedAt").slice(0, 10),
     ]))
     : `${agent.name} is in no Slack channel. Add one with \`openwork agents channel ${JSON.stringify(agent.name)} "#accounting-help"\`. ${INVITE_FIRST}`)
+}
+
+export async function slackPosting(context: Context): Promise<void> {
+  const [wanted, access] = twoArgs(context, "agent id or name", "allow, ask or block")
+  const team = context.flags.team?.trim() ?? ""
+  const channel = context.flags.channel?.trim() ?? ""
+  if (!/^T[A-Z0-9]{8,}$/.test(team) || !/^C[A-Z0-9]{8,}$/.test(channel) || !["allow", "ask", "block"].includes(access)) {
+    throw new CliError("usage", "Choose allow, ask or block and pass a Slack workspace ID (--team T0123ABCD) and channel ID (--channel C0123ABCD).")
+  }
+  const session = await openSession(context)
+  const agent = await myAgent(context, session, wanted)
+  const name = `slack_post:${agent.id}:${team}:${channel}`
+  if (name.length > 128) throw new CliError("usage", "Check the Slack workspace and channel IDs.")
+  if (access !== "block") {
+    const connector = (await agentConnectors(context, session, agent)).find((entry) => entry.id === "openwork")
+    const bot = connector?.tools.find((tool) => tool.name === "slack_send_as_bot")
+    if (!bot || bot.access === "block" || bot.lockedByOrganization || connector?.locked) {
+      throw new CliError("permission_denied", "Enable the OpenWork Slack messaging tool for this agent and check organization restrictions first.")
+    }
+  }
+  const path = minePath(agent)
+  const detail = await api(context.io, session, "GET", path)
+  const policy = parseAgentToolPolicy(detail)
+  const body = { toolPolicy: { ...policy, tools: { ...policy.tools, openwork: { ...policy.tools.openwork, [name]: access } } } }
+  if (dryRun(context, "PATCH", path, body)) return
+  const answer = await withRecentSignIn(context, session, (current) => api(context.io, current, "PATCH", path, body))
+  const request = field(answer, "request")
+  const destination = `${agent.name} posting as OpenWork to ${channel} in Slack workspace ${team}`
+  emit(context.io, context.json, { agent: agent.id, sender: "OpenWork", team, channel, access, waitingForOwner: isRecord(request) },
+    isRecord(request) ? `Requested ${access} for ${destination}. Waiting for owner approval.`
+      : `Set ${access} for ${destination}.${access === "block" ? "" : " The Slack messaging tool must also allow the send. Invite @openwork to the channel before scheduling."}`)
 }
 
 export async function slackAdd(context: Context): Promise<void> {

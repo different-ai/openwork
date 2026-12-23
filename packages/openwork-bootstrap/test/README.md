@@ -1,6 +1,6 @@
 # Bootstrap CLI tests
 
-Run on a supported stable Node.js 24.x release (24.22.1 or newer within that
+Run on a supported stable Node.js 24.x release (24.24.0 or newer within that
 major). The CLI now rejects older releases before executing commands.
 
 Run the CLI tests:
@@ -14,7 +14,7 @@ prerelease/malformed version rejection, early command rejection, and `doctor`.
 Its fixture substitutes version strings only inside test subprocesses.
 `installer-runtime.test.mjs` executes the actual served POSIX shell installer
 with isolated downloads and runtimes. It covers supported system Node reuse,
-private Node fallback, the exact official 24.22.1 distribution URL and filename,
+private Node fallback, the exact official 24.24.0 distribution URL and filename,
 mirror overrides, checksum failures, and rejection of unsupported private Node.
 It requires POSIX shell and tar and is skipped on Windows; no test downloads a
 real runtime or changes the user's installation.

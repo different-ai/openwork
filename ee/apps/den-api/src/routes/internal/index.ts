@@ -89,6 +89,7 @@ export function registerInternalRoutes<T extends Env>(app: Hono<T>) {
   app.post(
     "/internal/audit/usage/refresh",
     describeRoute({
+      "x-mcp": false,
       tags: ["Internal"],
       security: [{ maintenanceToken: [] }],
       summary: "Recompute audit usage totals",
@@ -133,6 +134,7 @@ export function registerInternalRoutes<T extends Env>(app: Hono<T>) {
   app.post(
     "/internal/audit/retention/prune",
     describeRoute({
+      "x-mcp": false,
       tags: ["Internal"],
       security: [{ maintenanceToken: [] }],
       summary: "Prune expired audit and OAuth token rows in bounded batches",
@@ -211,6 +213,7 @@ export function registerInternalRoutes<T extends Env>(app: Hono<T>) {
   app.post(
     "/internal/github/reconcile/run",
     describeRoute({
+      "x-mcp": false,
       tags: ["Internal"],
       security: [{ maintenanceToken: [] }],
       summary: "Check GitHub connectors for new commits",

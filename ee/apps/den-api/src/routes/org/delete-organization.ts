@@ -20,6 +20,8 @@ import {
   ConfigObjectVersionTable,
   SkillFileBlobTable,
   ConnectedAccountTable,
+  AutomationOwnerCalendarTable,
+  ConnectorAccessRequestTable,
   ConnectorAccountTable,
   ConnectorInstanceAccessGrantTable,
   ConnectorInstanceTable,
@@ -131,6 +133,7 @@ import { deleteComputerTeamGrants } from "../../computer-team-grant-cleanup.js"
 import { deleteOrganizationOrgSecrets } from "../../secrets/cleanup.js"
 import { deleteOrganizationListeners } from "../../listeners/repository.js"
 import { deleteOrganizationDefaultModels } from "../../default-model.js"
+import { deleteOrganizationSandboxLink } from "../../sandbox-link/store.js"
 import { deleteOrganizationWorkbotTeamSettings } from "../../workbot/team-settings.js"
 import { deleteOrganizationFeatureIntroStates } from "../../feature-intros.js"
 import { deleteOrganizationRemoteDevices } from "../../remote-devices.js"
@@ -424,6 +427,7 @@ export function registerDeleteOrganizationRoutes<T extends { Variables: OrgRoute
     "/v1/org",
     orgRoleRoute(["owner"]),
     describeRoute({
+      "x-mcp": false,
       tags: ["Organizations"],
       summary: "Delete organization",
       description: "Permanently deletes the active organization and its organization-scoped data. Owners must have a fresh privileged session.",
@@ -678,6 +682,7 @@ export function registerDeleteOrganizationRoutes<T extends { Variables: OrgRoute
         await deleteOrganizationListeners(tx, organizationId)
         await deleteOrganizationDefaultModels(tx, organizationId)
         await deleteOrganizationWorkbotTeamSettings(tx, organizationId)
+        await deleteOrganizationSandboxLink(tx, organizationId)
         await deleteOrganizationPrompts(tx, organizationId)
         await deleteOrganizationAutoRouters(tx, organizationId)
         await tx.delete(DesktopPolicyTable).where(eq(DesktopPolicyTable.organizationId, organizationId))
@@ -689,6 +694,8 @@ export function registerDeleteOrganizationRoutes<T extends { Variables: OrgRoute
         await tx.delete(OrgOAuthClientTable).where(eq(OrgOAuthClientTable.organizationId, organizationId))
         await tx.delete(ConnectedAccountTable).where(eq(ConnectedAccountTable.organizationId, organizationId))
         await tx.delete(LlmProviderMemberCredentialTable).where(eq(LlmProviderMemberCredentialTable.organizationId, organizationId))
+        await tx.delete(AutomationOwnerCalendarTable).where(eq(AutomationOwnerCalendarTable.organization_id, organizationId))
+        await tx.delete(ConnectorAccessRequestTable).where(eq(ConnectorAccessRequestTable.organizationId, organizationId))
         await tx.delete(ExternalMcpConnectionAccessGrantTable).where(eq(ExternalMcpConnectionAccessGrantTable.organizationId, organizationId))
         await tx.delete(PluginMcpRequirementBindingTable).where(eq(PluginMcpRequirementBindingTable.organizationId, organizationId))
         await tx.delete(ExternalMcpConnectionTable).where(eq(ExternalMcpConnectionTable.organizationId, organizationId))

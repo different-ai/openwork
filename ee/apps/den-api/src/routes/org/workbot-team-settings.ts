@@ -79,6 +79,7 @@ export function registerOrgWorkbotTeamSettingsRoutes<T extends { Variables: OrgR
   app.get(
     "/v1/org/workbot-settings/teams",
     describeRoute({
+      "x-mcp": true,
       tags: ["Organizations"],
       summary: "Get Workbot settings per team",
       description:
@@ -102,6 +103,7 @@ export function registerOrgWorkbotTeamSettingsRoutes<T extends { Variables: OrgR
   app.put(
     "/v1/org/workbot-settings/teams/:teamId",
     describeRoute({
+      "x-mcp": true,
       tags: ["Organizations"],
       summary: "Set a team's Workbot settings",
       description:
@@ -142,6 +144,7 @@ export function registerOrgWorkbotTeamSettingsRoutes<T extends { Variables: OrgR
   app.get(
     "/v1/org/workbot-settings/teams/:teamId/agent",
     describeRoute({
+      "x-mcp": true,
       tags: ["Organizations"],
       summary: "Get the settings for a team's members' agents",
       description:
@@ -174,6 +177,7 @@ export function registerOrgWorkbotTeamSettingsRoutes<T extends { Variables: OrgR
   app.get(
     "/v1/org/workbot-settings/teams/:teamId/agent/sources/:connectionId/tools",
     describeRoute({
+      "x-mcp": true,
       tags: ["Organizations"],
       summary: "Get the tools a team's members' agents may use on a connection",
       description:
@@ -192,7 +196,7 @@ export function registerOrgWorkbotTeamSettingsRoutes<T extends { Variables: OrgR
     paramValidator(teamConnectionParamsSchema),
     async (c) => {
       c.header("Cache-Control", "no-store")
-      const { organization, currentMember } = c.get("organizationContext")
+      const { organization, currentMember, features } = c.get("organizationContext")
       const { connectionId, teamId: requestedTeamId } = c.req.valid("param")
       const teamId = normalizeDenTypeId("team", requestedTeamId)
       if (!await findOrganizationTeamForDefaultModel(organization.id, teamId)) return c.json({ error: "team_not_found" }, 404)
@@ -200,6 +204,7 @@ export function registerOrgWorkbotTeamSettingsRoutes<T extends { Variables: OrgR
         organizationId: organization.id,
         memberId: currentMember.id,
         connectionId,
+        teamsMessagingEnabled: features.teamsMessaging,
         sources: async () => ((await readTeamAgentPolicy(organization.id, teamId))?.settings ?? await readProactiveSettings(organization.id)).sources,
       })
       if (!view) return c.json({ error: "connection_not_found" as const, message: CONNECTION_NOT_FOUND_MESSAGE }, 404)
@@ -210,6 +215,7 @@ export function registerOrgWorkbotTeamSettingsRoutes<T extends { Variables: OrgR
   app.put(
     "/v1/org/workbot-settings/teams/:teamId/agent",
     describeRoute({
+      "x-mcp": true,
       tags: ["Organizations"],
       summary: "Change the settings for a team's members' agents",
       description:
@@ -257,6 +263,7 @@ export function registerOrgWorkbotTeamSettingsRoutes<T extends { Variables: OrgR
   app.put(
     "/v1/org/workbot-settings/everyone",
     describeRoute({
+      "x-mcp": true,
       tags: ["Organizations"],
       summary: "Set Workbot settings for everyone",
       description:

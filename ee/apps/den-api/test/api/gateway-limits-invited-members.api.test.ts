@@ -221,6 +221,8 @@ test("an import assigns limits to the people it invites in the same run", async 
 
   // Eli joins: the limit applies without another import.
   const invitation = list(field(roster.body, "invitations")).find((entry) => entry.email === eli.email)
-  await ok(den.request(eli.token, "POST", "/v1/orgs/invitations/accept", { body: { id: text(invitation?.id, "invitation id") } }), "accept")
+  const link = await ok(apiB("GET", `/v1/invitations/${text(invitation?.id, "invitation id")}/link`), "invitation link")
+  const inviteToken = new URL(text(field(link.body, "inviteLink"), "invite link")).searchParams.get("invite")
+  await ok(den.request(eli.token, "POST", "/v1/orgs/invitations/accept", { body: { id: inviteToken } }), "accept")
   assert.match(await ownLimits(eli, orgB.orgId), /Pair spend/)
 })

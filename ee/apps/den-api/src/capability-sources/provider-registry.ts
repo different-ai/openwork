@@ -167,3 +167,13 @@ export function clientSelectedFeatures(provider: NativeOAuthProviderConfig, extr
   }
   return features
 }
+
+export function nativeCapabilityPathPrefix(providerKey: string): string {
+  return `/v1/capabilities/${providerKey}/`
+}
+
+const NATIVE_CAPABILITY_PATH_PREFIXES = Object.keys(NATIVE_OAUTH_PROVIDERS).map(nativeCapabilityPathPrefix)
+
+export function isNativeCapabilityPath(path: string): boolean {
+  return NATIVE_CAPABILITY_PATH_PREFIXES.some((prefix) => path.startsWith(prefix))
+}

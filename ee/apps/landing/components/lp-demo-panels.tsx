@@ -1,6 +1,6 @@
 "use client";
 
-import { BarChart3, Globe, LayoutGrid, Lock, Plug, Route, Shield, Users } from "lucide-react";
+import { ChevronDown, BarChart3, Globe, LayoutGrid, Lock, Plug, Route, Shield, Users } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
 import { BrandLogo } from "./lp-brand-logos";
@@ -10,6 +10,7 @@ import { LibraryView } from "./lp-demo-library";
 import { DemoMenu, focusRing } from "./lp-demo-ui";
 import { MCP_CLIENTS, MCP_SERVER_URL } from "./lp-mcp-clients";
 import { AwsMark, GoogleDriveMark, LinearMark, SkillMark, SlackMark } from "./lp-service-marks";
+import { LpUpdateExample } from "./lp-update-example";
 import { OpenWorkMark } from "./openwork-mark";
 
 const selectClass = `flex h-7 items-center rounded-lg px-2.5 text-xs text-[#111827] shadow-[0_0_0_1px_#E5E7EB] hover:bg-[#F7F8FA] ${focusRing}`;
@@ -109,10 +110,10 @@ type Provider = { id: string; mark: ReactNode; name: string; models: string; who
 
 const PROVIDERS: Provider[] = [
   { id: "anthropic", mark: <BrandLogo name="anthropic" className="h-[18px] w-[18px] text-[#191919]" />, name: "Anthropic", models: "Claude Opus, Sonnet, Haiku", who: "Everyone", ready: true },
-  { id: "openai", mark: <BrandLogo name="openai" className="h-[18px] w-[18px] text-[#111]" />, name: "OpenAI", models: "GPT-5, GPT-5 mini", who: "Engineering", ready: true },
+  { id: "openai", mark: <BrandLogo name="openai" className="h-[18px] w-[18px] text-[#111]" />, name: "OpenAI", models: "GPT, GPT mini", who: "Engineering", ready: true },
   { id: "bedrock", mark: <AwsMark className="h-[18px] w-[18px]" />, name: "Amazon Bedrock", models: "Claude, Llama", who: "Everyone", ready: true },
-  { id: "vertex", mark: <BrandLogo name="gemini" className="h-[18px] w-[18px] text-[#4285F4]" />, name: "Google Vertex AI", models: "Gemini 3 Pro", who: "Research", ready: true },
-  { id: "openrouter", mark: <BrandLogo name="openrouter" className="h-[18px] w-[18px] text-[#6467F2]" />, name: "OpenRouter", models: "DeepSeek V4 Pro, Kimi K2", who: "Engineering", ready: true }
+  { id: "vertex", mark: <BrandLogo name="gemini" className="h-[18px] w-[18px] text-[#4285F4]" />, name: "Google Vertex AI", models: "Gemini Pro, Gemini Flash", who: "Research", ready: true },
+  { id: "openrouter", mark: <BrandLogo name="openrouter" className="h-[18px] w-[18px] text-[#6467F2]" />, name: "OpenRouter", models: "DeepSeek, Kimi", who: "Engineering", ready: true }
 ];
 
 const MISTRAL: Provider = { id: "mistral", mark: <BrandLogo name="mistral" className="h-[18px] w-[18px] text-[#FA520F]" />, name: "Mistral", models: "Mistral Large, Codestral", who: "Everyone", ready: true };
@@ -134,10 +135,12 @@ export function LpDemoAiGateway() {
   const [providers, setProviders] = useState<Provider[]>(PROVIDERS);
   const [keyPolicy, setKeyPolicy] = useState(KEY_POLICIES[0]);
   const [limits, setLimits] = useState<Limit[]>(LIMITS);
+  const [team, setTeam] = useState("Marketing");
+  const visible = providers.filter((provider) => provider.ready && (provider.who === "Everyone" || provider.who === team));
   const hasMistral = providers.some((provider) => provider.id === "mistral");
 
   return (
-    <div className="flex h-full min-h-0 w-full flex-col lg:flex-row">
+    <div className="flex min-h-0 w-full flex-col xl:flex-row">
       <div className="flex min-w-0 flex-1 flex-col px-5 py-6 md:px-8 md:py-7">
         <div className="flex items-center justify-between">
           <span className="text-[13px] font-medium text-[#111827]">AI Providers</span>
@@ -147,7 +150,7 @@ export function LpDemoAiGateway() {
             onClick={() => setProviders((current) => [...current, MISTRAL])}
             className={`flex h-[30px] items-center rounded-lg bg-[var(--lp-ink)] px-3 text-xs text-white hover:opacity-90 disabled:opacity-40 ${focusRing}`}
           >
-            {hasMistral ? "Mistral added" : "Add provider"}
+            {hasMistral ? "Mistral added" : "Add Mistral"}
           </button>
         </div>
         <div className="mt-3.5 hidden h-7 items-center gap-3 border-b border-[var(--lp-border)] text-[11px] text-[#6B7280] sm:flex">
@@ -161,17 +164,18 @@ export function LpDemoAiGateway() {
           {providers.map((provider) => (
             <li key={provider.id} className="flex h-[52px] items-center gap-3 border-b border-[#F0F1F3]">
               <span className="flex w-[18px] shrink-0">{provider.mark}</span>
-              <span className="min-w-0 flex-1 text-[13px] font-medium leading-[17px] text-[#111827] sm:w-[130px] sm:flex-none sm:shrink-0 sm:truncate">{provider.name}</span>
+              <span className="min-w-0 flex-1 text-[13px] font-medium leading-[17px] text-[#111827] lg:w-[130px] lg:flex-none sm:shrink-0 sm:truncate">{provider.name}</span>
               <span className="hidden flex-1 truncate text-xs text-[#4B5563] sm:block">{provider.models}</span>
               <span className="w-[92px] shrink-0 sm:w-[108px]">
                 <DemoMenu
                   label={`Who can use ${provider.name}`}
                   title="Who can use it"
-                  trigger={<span>{provider.who}</span>}
+                  trigger={<>{provider.who}<ChevronDown size={12} aria-hidden="true" /></>}
                   items={WHO.map((who) => ({ id: who, label: who, selected: who === provider.who }))}
                   onSelect={(who) => setProviders((current) => current.map((entry) => (entry.id === provider.id ? { ...entry, who } : entry)))}
                   placement="bottom"
-                  triggerClassName={`flex h-7 items-center rounded-md px-1.5 text-xs text-[#374151] hover:bg-[#F3F4F6] ${focusRing}`}
+                  align="end"
+                  triggerClassName={`flex h-8 items-center gap-1 rounded-md bg-[#f6f7f9] px-1.5 text-xs text-[#374151] hover:bg-[#e9eef2] ${focusRing}`}
                 />
               </span>
               <button
@@ -204,7 +208,19 @@ export function LpDemoAiGateway() {
           />
         </div>
       </div>
-      <div className="flex flex-col border-t border-[#F0F1F3] bg-[#FAFBFC] px-5 py-6 md:px-8 md:py-7 lg:w-[380px] lg:shrink-0 lg:border-l lg:border-t-0">
+      <div className="flex flex-col border-t border-[#F0F1F3] bg-[#FAFBFC] px-5 py-6 md:px-8 md:py-7 xl:w-[380px] xl:shrink-0 xl:border-l xl:border-t-0">
+        <div className="mb-6 rounded-xl border border-[#e5e7eb] bg-white p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[13px] font-medium">Models in Desktop</span>
+            <select aria-label="Preview models for team" value={team} onChange={(event) => setTeam(event.target.value)} className={`rounded-md bg-[#f3f5f8] px-2 py-1.5 text-xs ${focusRing}`}>
+              {WHO.slice(1).map((name) => <option key={name}>{name}</option>)}
+            </select>
+          </div>
+          <ul aria-live="polite" aria-label="Available models" className="mt-3 space-y-2.5">
+            {visible.map((provider) => <li key={provider.id} className="flex items-center gap-2.5 text-xs"><span className="shrink-0">{provider.mark}</span>{provider.models}</li>)}
+            {!visible.length && <li className="text-xs text-[#586576]">No models shared with {team}.</li>}
+          </ul>
+        </div>
         <div className="flex items-baseline justify-between">
           <span className="text-[13px] font-medium text-[#111827]">Spend limits</span>
           <span className="text-xs text-[#6B7280]">This month</span>
@@ -228,7 +244,7 @@ export function LpDemoAiGateway() {
                       trigger={<span>{money(limit.used)} of {money(limit.amount)}</span>}
                       items={LIMIT_STEPS.map((step) => ({ id: String(step), label: money(step), selected: step === limit.amount }))}
                       onSelect={(id) => setLimits((current) => current.map((entry) => (entry.who === limit.who ? { ...entry, amount: Number(id) } : entry)))}
-                      placement="bottom"
+                      placement="top"
                       align="end"
                       triggerClassName={`rounded px-1 text-[#4B5563] underline decoration-dotted underline-offset-2 hover:text-[#111827] ${focusRing}`}
                     />
@@ -237,7 +253,7 @@ export function LpDemoAiGateway() {
                 <span className="h-1.5 rounded-full bg-[#E8ECF1]">
                   <span className={`block h-1.5 rounded-full transition-[width] duration-200 ease-out ${warn ? "bg-[#B45309]" : "bg-[var(--lp-ink)]"}`} style={{ width: `${percent}%` }} />
                 </span>
-                {warn ? <span className="text-[11px] text-[#B45309]">Warning sent at 90%. Pauses at 100%.</span> : null}
+                {warn ? <span className="text-[11px] text-[#B45309]">{percent === 100 ? "Limit reached. Model access paused." : "Over 90% used. Pauses at 100%."}</span> : null}
               </li>
             );
           })}
@@ -254,7 +270,7 @@ const ADMIN_PATH: Record<AdminView, string> = {
   members: "members",
   policies: "policies",
   library: "library",
-  mcp: "mcp-gateway",
+  mcp: "connectors",
   ai: "ai-gateway",
   analytics: "analytics"
 };
@@ -313,8 +329,8 @@ type AdminNav = { id: AdminView | "web"; icon: ReactNode; label: string };
 const ADMIN_NAV: AdminNav[] = [
   { id: "web", icon: <Globe size={16} strokeWidth={1.5} />, label: "Web" },
   { id: "members", icon: <Users size={16} strokeWidth={1.5} />, label: "Members" },
-  { id: "library", icon: <LayoutGrid size={16} strokeWidth={1.5} />, label: "Library" },
-  { id: "mcp", icon: <Plug size={16} strokeWidth={1.5} />, label: "MCP Gateway" },
+  { id: "library", icon: <LayoutGrid size={16} strokeWidth={1.5} />, label: "My Library" },
+  { id: "mcp", icon: <Plug size={16} strokeWidth={1.5} />, label: "Connectors" },
   { id: "ai", icon: <Route size={16} strokeWidth={1.5} />, label: "AI Gateway" },
   { id: "policies", icon: <Shield size={16} strokeWidth={1.5} />, label: "Policies" },
   { id: "analytics", icon: <BarChart3 size={16} strokeWidth={1.5} />, label: "Analytics" }
@@ -322,6 +338,11 @@ const ADMIN_NAV: AdminNav[] = [
 
 function CloudAdmin({ view, onView, onOpenWeb }: { view: AdminView; onView: (view: AdminView) => void; onOpenWeb: (() => void) | null }) {
   const nav = onOpenWeb ? ADMIN_NAV : ADMIN_NAV.filter((item) => item.id !== "web");
+  const [visited, setVisited] = useState<AdminView[]>([view]);
+  const selectView = (id: AdminView) => {
+    setVisited((views) => views.includes(id) ? views : [...views, id]);
+    onView(id);
+  };
   return (
     <div className="flex min-h-0 w-full">
       <aside className="hidden w-[220px] shrink-0 flex-col gap-0.5 border-r border-[#EEF0F3] bg-[#F7F8FA] px-2.5 py-4 md:flex" aria-label="Admin sidebar">
@@ -329,7 +350,7 @@ function CloudAdmin({ view, onView, onOpenWeb }: { view: AdminView; onView: (vie
           <span className="flex h-6 w-6 items-center justify-center rounded-md bg-[var(--lp-ink)] text-[11px] font-semibold text-white">A</span>
           <span className="flex flex-col leading-tight">
             <span className="text-[13px] font-medium text-[#111827]">Acme Studio</span>
-            <span className="text-[11px] text-[#6B7280]">Team · free up to 5</span>
+            <span className="text-[11px] text-[#6B7280]">Example organization</span>
           </span>
         </div>
         {nav.map((item) => {
@@ -339,7 +360,7 @@ function CloudAdmin({ view, onView, onOpenWeb }: { view: AdminView; onView: (vie
               key={item.id}
               type="button"
               aria-current={selected ? "page" : undefined}
-              onClick={() => (item.id === "web" ? onOpenWeb?.() : onView(item.id))}
+              onClick={() => (item.id === "web" ? onOpenWeb?.() : selectView(item.id))}
               className={`flex h-8 items-center gap-2.5 rounded-lg px-2.5 text-left text-[13px] transition-colors duration-150 ${focusRing} ${selected ? "bg-[#E7EAEE] font-medium text-[var(--lp-ink)]" : "text-[#374151] hover:bg-[#EEF0F3]"}`}
             >
               <span aria-hidden="true">{item.icon}</span>
@@ -355,19 +376,23 @@ function CloudAdmin({ view, onView, onOpenWeb }: { view: AdminView; onView: (vie
               key={item.id}
               type="button"
               aria-pressed={item.id === view}
-              onClick={() => item.id !== "web" && onView(item.id)}
+              onClick={() => item.id !== "web" && selectView(item.id)}
               className={`h-8 shrink-0 rounded-lg px-3 text-xs ${focusRing} ${item.id === view ? "bg-[var(--lp-tonal)] font-medium text-[var(--lp-ink)]" : "text-[var(--lp-muted)]"}`}
             >
               {item.label}
             </button>
           ))}
         </div>
-        {view === "members" ? <MembersView /> : null}
-        {view === "policies" ? <PoliciesView /> : null}
-        {view === "library" ? <LibraryView /> : null}
-        {view === "mcp" ? <div className="flex min-h-0 flex-1 overflow-y-auto"><LpDemoMcp /></div> : null}
-        {view === "ai" ? <div className="flex min-h-0 flex-1 overflow-y-auto"><LpDemoAiGateway /></div> : null}
-        {view === "analytics" ? <AnalyticsView /> : null}
+        {visited.map((id) => (
+          <div key={id} className={view === id ? "flex min-h-0 flex-1 flex-col overflow-y-auto" : "hidden"}>
+            {id === "members" && <MembersView />}
+            {id === "policies" && <PoliciesView />}
+            {id === "library" && <LibraryView />}
+            {id === "mcp" && <LpUpdateExample />}
+            {id === "ai" && <div><LpDemoAiGateway /></div>}
+            {id === "analytics" && <AnalyticsView />}
+          </div>
+        ))}
       </div>
     </div>
   );
@@ -389,12 +414,17 @@ const FREE_SEATS = 5;
 
 function MembersView() {
   const [members, setMembers] = useState<Member[]>(MEMBERS);
+  const [inviting, setInviting] = useState(false);
+  const [inviteRole, setInviteRole] = useState<Role>("Member");
+  const nextInvite = INVITEES[members.length - MEMBERS.length];
   const seats = members.length;
   const over = seats > FREE_SEATS;
 
   const invite = () => {
-    const email = INVITEES[(members.length - MEMBERS.length) % INVITEES.length];
-    setMembers((current) => [...current, { id: `${email}-${current.length}`, name: email.split("@")[0].replace(/^./, (letter) => letter.toUpperCase()), email, role: "Member", invited: true }]);
+    if (!nextInvite) return;
+    const email = nextInvite;
+    setInviting(false);
+    setMembers((current) => [...current, { id: `${email}-${current.length}`, name: email.split("@")[0].replace(/^./, (letter) => letter.toUpperCase()), email, role: inviteRole, invited: true }]);
   };
 
   return (
@@ -403,13 +433,25 @@ function MembersView() {
         <div className="flex flex-col">
           <h3 className="text-xl font-semibold tracking-[-0.02em] text-[#111827]">Members</h3>
           <span className="text-xs text-[#6B7280]">
-            {over ? `Team plan · ${seats} users` : `Free plan · ${seats} of ${FREE_SEATS} users`}
+            {over ? `Team plan required · ${seats} users` : `Free plan · ${seats} of ${FREE_SEATS} users`}
           </span>
         </div>
-        <button type="button" onClick={invite} className={`flex h-8 items-center rounded-lg bg-[var(--lp-ink)] px-3.5 text-xs text-white hover:opacity-90 ${focusRing}`}>
+        <button type="button" disabled={!nextInvite} aria-expanded={inviting} onClick={() => setInviting(!inviting)} className={`flex h-8 disabled:opacity-50 items-center rounded-lg bg-[var(--lp-ink)] px-3.5 text-xs text-white hover:opacity-90 ${focusRing}`}>
           Invite member
         </button>
       </div>
+      {inviting && nextInvite && (
+        <div className="mt-4 flex flex-wrap items-end gap-3 rounded-xl border border-[var(--lp-border)] bg-[#fafbfc] p-4 text-[13px]">
+          <div className="flex-1"><span className="block text-xs text-[#586576]">Sample member</span>{nextInvite}</div>
+          <label className="grid gap-1 text-xs">Role
+            <select value={inviteRole} onChange={(event) => setInviteRole(event.target.value === "Admin" ? "Admin" : "Member")} className={`rounded-md border bg-white px-2 py-2 ${focusRing}`}>
+              {ROLES.map((role) => <option key={role}>{role}</option>)}
+            </select>
+          </label>
+          <button type="button" className={`rounded-lg bg-[var(--lp-ink)] px-3 py-2 text-xs text-white ${focusRing}`} onClick={invite}>Simulate invite</button>
+          <button type="button" className={`rounded-lg px-2 py-2 text-xs ${focusRing}`} onClick={() => setInviting(false)}>Cancel</button>
+        </div>
+      )}
       <div className="mt-4 h-1.5 rounded-full bg-[#E8ECF1]" aria-hidden="true">
         <div className="h-1.5 rounded-full bg-[var(--lp-ink)] transition-[width] duration-200 ease-out" style={{ width: `${Math.min(100, (seats / FREE_SEATS) * 100)}%` }} />
       </div>
@@ -429,7 +471,7 @@ function MembersView() {
               <DemoMenu
                 label={`Role for ${member.name}`}
                 title="Role"
-                trigger={<span>{member.role}</span>}
+                trigger={<>{member.role}<ChevronDown size={12} aria-hidden="true" /></>}
                 items={ROLES.map((role) => ({ id: role, label: role, selected: role === member.role }))}
                 onSelect={(id) => {
                   const role = ROLES.find((entry) => entry === id);
@@ -437,7 +479,7 @@ function MembersView() {
                 }}
                 placement="bottom"
                 align="end"
-                triggerClassName={selectClass}
+                triggerClassName={`${selectClass} gap-1`}
               />
             )}
           </li>
@@ -500,7 +542,7 @@ function PoliciesView() {
                 onSelect={(value) => setSelects((current) => ({ ...current, [policy.id]: value }))}
                 placement="bottom"
                 align="end"
-                triggerClassName={selectClass}
+                triggerClassName={`${selectClass} gap-1`}
               />
             )}
           </li>
@@ -529,7 +571,7 @@ function AnalyticsView() {
           onSelect={setRange}
           placement="bottom"
           align="end"
-          triggerClassName={selectClass}
+          triggerClassName={`${selectClass} gap-1`}
         />
       </div>
       <div className="mt-5 grid grid-cols-3 border-y border-[var(--lp-border)]">

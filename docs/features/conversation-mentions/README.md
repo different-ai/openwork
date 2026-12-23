@@ -1,7 +1,7 @@
 # Conversation mentions with @
 
 - Feature key: `conversationMentions`
-- Deployments: cloud and self-hosted, off by default
+- Deployments: Included on Cloud, opt-in on self-hosted deployments
 - Owner: `benjaminshafii`
 
 ## What changes
@@ -29,6 +29,6 @@ Turning `conversationMentions` off:
 
 ## How to try it
 
-1. Turn on **Conversation mentions with @** (`conversationMentions`) for your organization or member in `/admin`.
+1. On self-hosted deployments, turn on **Conversation mentions with @** (`conversationMentions`) for your organization or member in `/admin`.
 2. Ensure at least one OpenWork Desktop device is signed in and allowed in **Settings > Devices** (and organization ceiling on **Manage > Computers** is `created` or `all`).
 3. In Workbot or a Personal Agent standing chat, type `@` to search and pick a conversation from any enabled device, then ask a question about it.
