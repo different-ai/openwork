@@ -46,6 +46,7 @@ function Browser({ scope, orgId }: { scope: string; orgId: string }) {
   const [newName, setNewName] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [progress, setProgress] = useState("");
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState<{ item: DriveItem; source?: File } | null>(null);
   const input = useRef<HTMLInputElement>(null);
@@ -87,16 +88,41 @@ function Browser({ scope, orgId }: { scope: string; orgId: string }) {
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Couldn’t save the change. Try again.");
     } finally {
+      setProgress("");
       await query.refetch();
       setBusy(false);
     }
   }
 
-  function send(source?: File) {
-    if (!source || !drive || busy) return;
+  function send(selection: FileList | null) {
+    if (!selection?.length || !drive || busy || confirm) return;
+    const files = Array.from(selection);
+    const source = files[0];
     const current = loaded.find(item => item.kind === "file" && item.title === source.name.normalize("NFC"));
-    if (current) setConfirm({ item: current, source });
-    else void run(() => api.upload(folder, source, drive), "Uploaded " + source.name);
+    if (files.length === 1 && current) {
+      setConfirm({ item: current, source });
+      return;
+    }
+    void run(async () => {
+      let saved = 0;
+      const failures: string[] = [];
+      for (const [index, file] of files.entries()) {
+        if (!input.current) break;
+        setProgress(files.length === 1 ? "Uploading " + file.name : `Uploading ${index + 1} of ${files.length} files…`);
+        try {
+          await api.upload(folder, file, drive);
+          saved++;
+        } catch (cause) {
+          if (files.length === 1) throw cause;
+          failures.push(file.name + ". " + (cause instanceof Error ? cause.message : "Upload failed."));
+        }
+      }
+      if (failures.length) {
+        const remaining = failures.length > 1 ? ` ${failures.length - 1} more failed.` : "";
+        throw new Error(`Uploaded ${saved} of ${files.length} files. Couldn’t upload ${failures[0]}${remaining}`);
+      }
+      setSearch("");
+    }, files.length === 1 ? "Uploaded " + source.name : `Uploaded ${files.length} files.`);
   }
 
   function dismissFolder() {
@@ -115,15 +141,18 @@ function Browser({ scope, orgId }: { scope: string; orgId: string }) {
     <div className={DASHBOARD_PAGE_CLASS + " grid gap-5"} data-testid="my-drive"
       onDragOver={event => event.preventDefault()} onDrop={event => {
         event.preventDefault();
-        if (event.dataTransfer.files.length > 1) setError("Drop one file at a time.");
-        else send(event.dataTransfer.files[0]);
+        if (Array.from(event.dataTransfer.items).some(item => item.webkitGetAsEntry?.()?.isDirectory)) {
+          setError("Drop files here. Use New folder to create a folder.");
+          return;
+        }
+        send(event.dataTransfer.files);
       }}>
       <DenPageHeader size="compact" className="max-sm:flex-col max-sm:gap-3 max-sm:[&>div]:ml-0" title="My Drive" action={
         <div className="flex items-center gap-2">
           <DenButton size="sm" variant="ghost" aria-label="Refresh My Drive" icon={RefreshCw} disabled={busy || query.isFetching} onClick={() => void query.refetch()} />
           <span ref={newFolderButton}><DenButton size="sm" variant="secondary" icon={FolderPlus} disabled={!drive || busy} onClick={() => setNewName("")}>New folder</DenButton></span>
           <DenButton size="sm" icon={Upload} disabled={!drive || busy} onClick={() => input.current?.click()}>Upload</DenButton>
-          <input ref={input} type="file" hidden aria-label="Upload file" onChange={event => { send(event.target.files?.[0]); event.target.value = ""; }} />
+          <input ref={input} type="file" multiple hidden aria-label="Upload file" onChange={event => { send(event.target.files); event.target.value = ""; }} />
         </div>
       } />
       {requested && drive && !approvals.length && !notice ? <DenNotice tone="neutral" presentation="inline" message="This request is no longer pending in this organization." /> : null}
@@ -162,6 +191,7 @@ function Browser({ scope, orgId }: { scope: string; orgId: string }) {
       {error || query.error ? <DenNotice presentation="inline" tone="error" message={error || query.error?.message} action={
         <DenButton variant="secondary" size="sm" onClick={() => { setError(""); void query.refetch(); }}>Refresh</DenButton>
       } /> : null}
+      {progress ? <div role="status" className="wrap-anywhere text-[13px] text-[var(--dls-text-secondary)]">{progress}</div> : null}
       {notice && !error ? <DenNotice tone="success" presentation="inline" message={notice} /> : null}
       {query.isPending ? <ItemRowsSkeleton label="Opening folder" rows={4} /> : null}
       {drive && !items.length ? <div className="grid justify-items-center gap-3 py-12 text-[13px] text-[var(--dls-text-secondary)]">
@@ -198,6 +228,8 @@ function Browser({ scope, orgId }: { scope: string; orgId: string }) {
         if (confirm.source) await api.upload(folder, confirm.source, drive, confirm.item.id);
         else await api.remove(confirm.item.id);
         setConfirm(null);
+        setError("");
+        setNotice("");
         await query.refetch();
       }} />
     </div>
