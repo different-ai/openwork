@@ -536,6 +536,17 @@ describe("several questions in a row", () => {
     });
   });
 
+  test("the last single choice waits for Send even with automatic progression", async () => {
+    const replies: string[][][] = [];
+    await render(<QuestionPanel variant="thread" onAutoAdvance={() => {}} questions={[twoQuestions[0], twoQuestions[0]]} busy={false} onReply={(a) => replies.push(a)} />, async ({ container }) => {
+      await click(button(container, "dev"));
+      await click(button(container, "main"));
+      expect(replies).toEqual([]);
+      await click(button(container, "Send"));
+      expect(replies).toEqual([[["dev"], ["main"]]]);
+    });
+  });
+
   test("a double click on Next in the conversation does not skip a question", async () => {
     const three: QuestionInfo[] = [...twoQuestions, { header: "Ship", question: "Open the PR?", options: [{ label: "Yes", description: "" }] }];
     await render(<QuestionPanel variant="thread" questions={three} busy={false} onReply={() => {}} />, async ({ container }) => {

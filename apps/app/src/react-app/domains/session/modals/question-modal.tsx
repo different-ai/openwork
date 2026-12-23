@@ -411,7 +411,7 @@ export function QuestionPanel(props: QuestionPanelProps) {
                   {indicator(selected)}
                   <span className="min-w-0 wrap-anywhere">
                     <span className={described ? "font-medium" : undefined} data-option-label="">{recommendation ? recommendation[1] : option.label}</span>
-                    {recommendation && <>{" "}<span className="ms-1 text-xs font-medium text-green-11">{recommendation[2]}</span></>}
+                    {recommendation && <>{" "}<span className="ms-1 text-xs font-medium text-green-11">({recommendation[2]})</span></>}
                     {description ? <>{" "}<span className="mt-0.5 block text-xs leading-relaxed text-muted-foreground" data-option-description="">{description}</span></> : null}
                   </span>
                 </button>
