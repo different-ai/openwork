@@ -139,6 +139,7 @@ import {
   floatingViewWindowOptions,
 } from "./floating-view-window.mjs";
 import { createStartupLog, startupPhase, withStartupPhase } from "./startup-log.mjs";
+import { nativeText, setNativeLanguage } from "./native-language.mjs";
 import { createWindowStateStore } from "./window-state.mjs";
 import { trackWindowInView } from "./window-in-view.mjs";
 
@@ -375,9 +376,9 @@ const computerAgentPermissions = createComputerAgentPermissions({
   confirm: async (rule) => {
     if (!mainWindow || mainWindow.isDestroyed()) return false;
     const answer = await dialog.showMessageBox(mainWindow, {
-      type: "question", buttons: ["Allow in this chat", "Cancel"], defaultId: 1, cancelId: 1,
-      message: "Let the agent use your computer in this chat?",
-      detail: `Your organization's agent permissions ask before agents use apps on this computer (set for ${rule.source}).`,
+      type: "question", buttons: [nativeText("Allow in this chat"), nativeText("Cancel")], defaultId: 1, cancelId: 1,
+      message: nativeText("Let the agent use your computer in this chat?"),
+      detail: nativeText("Your organization's agent permissions ask before agents use apps on this computer (set for {source}).", { source: rule.source }),
     });
     return answer.response === 0;
   },
@@ -1360,9 +1361,9 @@ const browserUploadPermissions = createBrowserUploadPermissions({
   legacyApprove: (sessionId, request, signal) => computerControl.approveFiles({ sessionId, app: request.app, files: request.files }, { signal }),
   chooseFolder: async (origin) => {
     const result = await dialog.showOpenDialog(mainWindow, {
-      title: `Allow uploads from this folder to ${origin}`,
-      message: `Agents may share readable files in this folder and its subfolders with ${origin}, across your chats and Slack-started tasks on this computer. You can remove this permission in Settings.`,
-      buttonLabel: "Remember folder",
+      title: nativeText("Allow uploads from this folder to {origin}", { origin }),
+      message: nativeText("Agents may share readable files in this folder and its subfolders with {origin}, across your chats and Slack-started tasks on this computer. You can remove this permission in Settings.", { origin }),
+      buttonLabel: nativeText("Remember folder"),
       properties: ["openDirectory"],
     });
     return result.canceled ? null : result.filePaths[0] ?? null;
@@ -1757,16 +1758,16 @@ const runtimeManager = createRuntimeManager({
     const win = await createMainWindow();
     const saving = action === "push";
     const microsoft = provider === "microsoft-365";
-    const service = microsoft ? "OneDrive or SharePoint" : "Google Drive";
-    const label = saving ? (mode === "copy" ? "Save a copy" : microsoft ? "Save to Microsoft 365" : "Save to Drive") : action === "pull" ? (microsoft ? "Download from Microsoft 365" : "Download from Drive") : "Discard local edits";
-    const identity = `${service}: ${name}\nFile ID: ${fileId}${webViewLink ? `\n${webViewLink}` : ""}`;
+    const service = microsoft ? nativeText("OneDrive or SharePoint") : "Google Drive";
+    const label = saving ? (mode === "copy" ? nativeText("Save a copy") : microsoft ? nativeText("Save to Microsoft 365") : nativeText("Save to Drive")) : action === "pull" ? (microsoft ? nativeText("Download from Microsoft 365") : nativeText("Download from Drive")) : nativeText("Discard local edits");
+    const identity = `${service}: ${name}\n${nativeText("File ID: {id}", { id: fileId })}${webViewLink ? `\n${webViewLink}` : ""}`;
     const { response } = await dialog.showMessageBox(win, {
       type: "question",
-      message: action === "overwrite" ? `Replace the local copy of ${name}?` : `${label}: ${name}`,
+      message: action === "overwrite" ? nativeText("Replace the local copy of {name}?", { name }) : `${label}: ${name}`,
       detail: saving
-        ? `${identity}\n\n${filePath}\n\n${mode === "copy" ? `Creates a new file next to the original in ${service}.` : `Replaces the file in ${service}. People with access to it will see your changes.`}`
-        : `${identity}\n\n${filePath}\n\n${action === "pull" ? "Downloads this file from your connected account into the workspace." : `Discards the local edits and downloads the current ${service} file.`}`,
-      buttons: ["Cancel", label], defaultId: 0, cancelId: 0, noLink: true,
+        ? `${identity}\n\n${filePath}\n\n${mode === "copy" ? nativeText("Creates a new file next to the original in {service}.", { service }) : nativeText("Replaces the file in {service}. People with access to it will see your changes.", { service })}`
+        : `${identity}\n\n${filePath}\n\n${action === "pull" ? nativeText("Downloads this file from your connected account into the workspace.") : nativeText("Discards the local edits and downloads the current {service} file.", { service })}`,
+      buttons: [nativeText("Cancel"), label], defaultId: 0, cancelId: 0, noLink: true,
     });
     return response === 1;
   },
@@ -2987,6 +2988,11 @@ const desktopCommandHandlers = {
   "__setNativeTheme": async (event, ...args) => {
       return applyNativeTheme(String(args[0]));
   },
+  "__setNativeLanguage": async (_event, ...args) => {
+      setNativeLanguage(args[0]);
+      applicationMenu.install();
+      return true;
+  },
   "__showContextMenu": async (event, ...args) => {
       return nativeContextMenus.showFromRenderer(event, args[0]);
   },
@@ -3433,11 +3439,11 @@ async function restartForDebugging(debugging) {
     /** @type {import("electron").MessageBoxOptions} */
     const options = {
       type: "warning",
-      buttons: ["Restart with Debugging", "Cancel"],
+      buttons: [nativeText("Restart with Debugging"), nativeText("Cancel")],
       defaultId: 1,
       cancelId: 1,
-      message: `Restart ${APP_NAME} with debugging?`,
-      detail: `While debugging is on, other programs on this computer can inspect and control ${APP_NAME}, including your signed-in account. Turn it on only when you are working with someone you trust to look into a problem. It turns off when you quit ${APP_NAME} or choose Help > Restart without Debugging.`,
+      message: nativeText("Restart {name} with debugging?", { name: APP_NAME }),
+      detail: nativeText("While debugging is on, other programs on this computer can inspect and control {name}, including your signed-in account. Turn it on only when you are working with someone you trust to look into a problem. It turns off when you quit {name} or choose Help > Restart without Debugging.", { name: APP_NAME }),
     };
     const { response } = mainWindow && !mainWindow.isDestroyed()
       ? await dialog.showMessageBox(mainWindow, options)
@@ -3709,9 +3715,9 @@ or use: pnpm dev:worktree`);
     if (firstLaunchWorkspaceFailure) {
       runDetachedTask("show default workspace warning", () => dialog.showMessageBox(win, {
         type: "warning",
-        message: "OpenWork could not prepare its default folder",
-        detail: `OpenWork is open without a workspace. Use Add workspace in the sidebar to choose another folder.\n\n${firstLaunchWorkspaceFailure.error}`,
-        buttons: ["Continue"],
+        message: nativeText("OpenWork could not prepare its default folder"),
+        detail: `${nativeText("OpenWork is open without a workspace. Use Add workspace in the sidebar to choose another folder.")}\n\n${firstLaunchWorkspaceFailure.error}`,
+        buttons: [nativeText("Continue")],
       }));
     }
     if (process.platform === "linux" && !BLANK_SLATE_LAUNCH.enabled) {

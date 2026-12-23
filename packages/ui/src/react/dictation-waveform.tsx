@@ -1,13 +1,14 @@
 "use client"
 
 import { useEffect, useRef, useState } from "react"
+import { dictationMessages, type DictationMessages } from "./dictation-messages"
 
 const heights = [3, 5, 9, 17, 22, 14, 7, 4, 8, 15, 20, 11, 5, 3]
 export const dictationMeterSamples = 24
 
 /** Host levels render a microphone meter. Without them, text changes drive a
  * dictation-mode indicator; the browser/OS owns the microphone state. */
-export function DictationWaveform({ text, levels, preparing = false, className }: { text: string; levels?: readonly number[]; preparing?: boolean; className?: string }) {
+export function DictationWaveform({ text, levels, preparing = false, className, messages = dictationMessages }: { text: string; levels?: readonly number[]; preparing?: boolean; className?: string; messages?: DictationMessages }) {
   const previous = useRef(text)
   const [active, setActive] = useState(false)
   useEffect(() => {
@@ -18,7 +19,7 @@ export function DictationWaveform({ text, levels, preparing = false, className }
     return () => clearTimeout(timer)
   }, [text])
 
-  if (levels) return <span role="img" aria-label={preparing ? "Starting dictation" : "Microphone level"}
+  if (levels) return <span role="img" aria-label={preparing ? messages.starting : messages.microphoneLevel}
     data-dictation-waveform data-dictation-preparing={preparing || undefined} className={className}>
     <svg viewBox="0 0 240 32" preserveAspectRatio="none" width="100%" height="100%" aria-hidden="true">
       {Array.from({ length: dictationMeterSamples }, (_, index) => {
@@ -31,7 +32,7 @@ export function DictationWaveform({ text, levels, preparing = false, className }
     </svg>
   </span>
 
-  return <span role="img" aria-label="Dictation mode" title="Dictation mode. Your system controls the microphone."
+  return <span role="img" aria-label={messages.mode} title={messages.modeDetail}
     data-dictation-waveform data-text-active={active} className={className}>
     <svg viewBox="0 0 72 24" width="100%" height="100%" aria-hidden="true">
       {heights.map((height, index) => <rect key={index} x={2 + index * 5} y={12 - height / 2} width="2" height={height} rx="1"

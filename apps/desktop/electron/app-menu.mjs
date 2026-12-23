@@ -5,6 +5,7 @@
 // consumed by the preload bridge.
 import { BrowserWindow, Menu, shell } from "electron";
 import { runDetachedTask } from "./process-resilience.mjs";
+import { nativeRole, nativeText } from "./native-language.mjs";
 
 const NATIVE_MENU_OPEN_SETTINGS_EVENT = "openwork:native-menu:open-settings";
 const NATIVE_MENU_TOGGLE_SIDEBAR_EVENT = "openwork:native-menu:toggle-sidebar";
@@ -48,7 +49,7 @@ export function createApplicationMenu({ appName, docsUrl, getWindow, closeBrowse
   function install() {
     const isMac = process.platform === "darwin";
     const closeItem = {
-      label: "Close",
+      label: nativeText("Close"),
       accelerator: "CommandOrControl+W",
       click: (_item, focusedWindow) => {
         const host = focusedWindow ?? BrowserWindow.getFocusedWindow();
@@ -61,41 +62,41 @@ export function createApplicationMenu({ appName, docsUrl, getWindow, closeBrowse
             {
               label: currentAppName,
               submenu: [
-                { role: "about" },
+                nativeRole("about", { name: currentAppName }),
                 {
-                  label: "Check for Updates...",
+                  label: nativeText("Check for Updates..."),
                   click: () => {
                     runDetachedTask("check for updates from menu", checkForUpdatesFromNativeMenu);
                   },
                 },
                 { type: "separator" },
                 {
-                  label: "Settings...",
+                  label: nativeText("Settings..."),
                   accelerator: "Command+,",
                   click: () => {
                     runDetachedTask("open settings from menu", openSettingsFromNativeMenu);
                   },
                 },
                 { type: "separator" },
-                { role: "services" },
+                nativeRole("services"),
                 { type: "separator" },
-                { role: "hide" },
-                { role: "hideOthers" },
-                { role: "unhide" },
+                nativeRole("hide", { name: currentAppName }),
+                nativeRole("hideOthers"),
+                nativeRole("unhide"),
                 { type: "separator" },
-                { role: "quit" },
+                nativeRole("quit", { name: currentAppName }),
               ],
             },
           ]
         : []),
       {
-        label: "File",
+        label: nativeText("File"),
         submenu: [
           ...(isMac
             ? []
             : [
                 {
-                  label: "Settings",
+                  label: nativeText("Settings"),
                   accelerator: "Control+,",
                   click: () => {
                     runDetachedTask("open settings from menu", openSettingsFromNativeMenu);
@@ -107,91 +108,91 @@ export function createApplicationMenu({ appName, docsUrl, getWindow, closeBrowse
         ],
       },
       {
-        label: "Edit",
+        label: nativeText("Edit"),
         submenu: [
-          { role: "undo" },
-          { role: "redo" },
+          nativeRole("undo"),
+          nativeRole("redo"),
           { type: "separator" },
-          { role: "cut" },
-          { role: "copy" },
-          { role: "paste" },
+          nativeRole("cut"),
+          nativeRole("copy"),
+          nativeRole("paste"),
           ...(isMac
             ? [
-                { role: "pasteAndMatchStyle" },
-                { role: "delete" },
-                { role: "selectAll" },
+                nativeRole("pasteAndMatchStyle"),
+                nativeRole("delete"),
+                nativeRole("selectAll"),
                 { type: "separator" },
                 {
-                  label: "Speech",
+                  label: nativeText("Speech"),
                   submenu: [
-                    { role: "startSpeaking" },
-                    { role: "stopSpeaking" },
+                    nativeRole("startSpeaking"),
+                    nativeRole("stopSpeaking"),
                   ],
                 },
                 { type: "separator" },
                 {
-                  label: "Settings...",
+                  label: nativeText("Settings..."),
                   click: () => {
                     runDetachedTask("open settings from menu", openSettingsFromNativeMenu);
                   },
                 },
               ]
             : [
-                { role: "delete" },
+                nativeRole("delete"),
                 { type: "separator" },
-                { role: "selectAll" },
+                nativeRole("selectAll"),
               ]),
         ],
       },
       {
-        label: "View",
+        label: nativeText("View"),
         submenu: [
           {
-            label: "Toggle Sidebar",
+            label: nativeText("Toggle Sidebar"),
             accelerator: "CommandOrControl+B",
             click: () => {
               runDetachedTask("toggle sidebar from menu", toggleSidebarFromNativeMenu);
             },
           },
           { type: "separator" },
-          { role: "reload" },
-          { role: "forceReload" },
-          { role: "toggleDevTools" },
+          nativeRole("reload"),
+          nativeRole("forceReload"),
+          nativeRole("toggleDevTools"),
           { type: "separator" },
           {
-            label: "Actual Size",
+            label: nativeText("Actual Size"),
             accelerator: "CommandOrControl+0",
             click: () => {
               runDetachedTask("reset zoom from menu", () => zoomFromNativeMenu("reset"));
             },
           },
           {
-            label: "Zoom In",
+            label: nativeText("Zoom In"),
             accelerator: "CommandOrControl+Plus",
             click: () => {
               runDetachedTask("zoom in from menu", () => zoomFromNativeMenu("in"));
             },
           },
           {
-            label: "Zoom Out",
+            label: nativeText("Zoom Out"),
             accelerator: "CommandOrControl+-",
             click: () => {
               runDetachedTask("zoom out from menu", () => zoomFromNativeMenu("out"));
             },
           },
           { type: "separator" },
-          { role: "togglefullscreen" },
+          nativeRole("togglefullscreen"),
         ],
       },
       {
-        label: "Window",
+        label: nativeText("Window"),
         submenu: [
-          { role: "minimize" },
-          { role: "zoom" },
+          nativeRole("minimize"),
+          nativeRole("zoom"),
           ...(isMac
             ? [
                 { type: "separator" },
-                { role: "front" },
+                nativeRole("front"),
                 { type: "separator" },
                 { role: "window" },
               ]
@@ -201,13 +202,13 @@ export function createApplicationMenu({ appName, docsUrl, getWindow, closeBrowse
         ],
       },
       {
-        role: "help",
+        ...nativeRole("help"),
         submenu: [
           ...(isMac
             ? []
             : [
                 {
-                  label: "Check for Updates...",
+                  label: nativeText("Check for Updates..."),
                   click: () => {
                     runDetachedTask("check for updates from menu", checkForUpdatesFromNativeMenu);
                   },
@@ -215,7 +216,7 @@ export function createApplicationMenu({ appName, docsUrl, getWindow, closeBrowse
                 { type: "separator" },
               ]),
           {
-            label: "Docs",
+            label: nativeText("Docs"),
             click: () => {
               runDetachedTask("open documentation from menu", () => shell.openExternal(docsUrl));
             },

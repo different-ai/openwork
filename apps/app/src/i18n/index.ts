@@ -68,6 +68,11 @@ function locale(): Language {
   return localeValue;
 }
 
+const syncNativeLanguage = (language: Language) => {
+  if (typeof window === "undefined") return;
+  void window.__OPENWORK_ELECTRON__?.invokeDesktop?.("__setNativeLanguage", language)?.catch(() => undefined);
+};
+
 export const setLocale = (newLocale: Language) => {
   if (!isLanguage(newLocale)) {
     console.warn(`Invalid locale: ${newLocale}, falling back to "en"`);
@@ -75,6 +80,7 @@ export const setLocale = (newLocale: Language) => {
   }
 
   localeValue = newLocale;
+  syncNativeLanguage(newLocale);
 
   if (typeof document !== "undefined") {
     document.documentElement.setAttribute("lang", newLocale);
@@ -163,6 +169,7 @@ export const initLocale = (): Language => {
     const stored = window.localStorage.getItem(LANGUAGE_PREF_KEY);
     if (isLanguage(stored)) {
       localeValue = stored;
+      syncNativeLanguage(stored);
       if (typeof document !== "undefined") {
         document.documentElement.setAttribute("lang", stored);
       }

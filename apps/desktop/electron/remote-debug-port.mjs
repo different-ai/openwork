@@ -1,4 +1,5 @@
 import net from "node:net";
+import { nativeText } from "./native-language.mjs";
 
 const DEVELOPMENT_PORTS = [9223, 9224, 9225, 9226, 9227];
 
@@ -56,12 +57,12 @@ export function remoteDebugMenuItems({ packaged, port, restart }) {
   if (port > 0) {
     return [
       { type: "separator" },
-      { label: `Debugging Is On (Port ${port})`, enabled: false },
-      { label: "Restart without Debugging", click: () => restart(false) },
+      { label: nativeText("Debugging Is On (Port {port})", { port }), enabled: false },
+      { label: nativeText("Restart without Debugging"), click: () => restart(false) },
     ];
   }
   return [
     { type: "separator" },
-    { label: "Restart with Debugging...", click: () => restart(true) },
+    { label: nativeText("Restart with Debugging..."), click: () => restart(true) },
   ];
 }

@@ -1,0 +1,27 @@
+export const dictationMessages = {
+  modelUnavailable: "The local speech model couldn’t download. Check your connection and free disk space, then try again.",
+  finalizationTimeout: "Dictation took too long to finish. Review the captured words before sending.",
+  allowMicrophone: "Allow microphone access in your browser.",
+  connectMicrophone: "Connect a microphone and try again.",
+  noSpeech: "No speech detected. Try again.",
+  unsupportedLanguage: "Choose a supported speech language in your browser.",
+  recognitionFailed: "Speech recognition couldn’t connect. Try again.",
+  startFailed: "Couldn’t start dictation. Check microphone access.",
+  localStartFailed: "Local dictation couldn’t start. Check microphone and Speech Recognition permissions and your system language.",
+  pressWindowsShortcut: "Press Windows + H to dictate.",
+  enableSystemDictation: "Enable Dictation in System Settings › Keyboard.",
+  systemDictationFailed: "Couldn’t open system dictation. Use your keyboard’s Dictation shortcut.",
+  dictateWithSystem: "Dictate message with system dictation",
+  stop: "Stop dictation",
+  dictate: "Dictate message",
+  dictateInBrowser: "Dictate message · Your browser handles speech recognition",
+  useWindowsShortcut: "Use Windows + H to dictate",
+  useKeyboardShortcut: "Use your keyboard’s Dictation shortcut",
+  unavailable: "Speech recognition isn’t available in this browser",
+  starting: "Starting dictation",
+  microphoneLevel: "Microphone level",
+  mode: "Dictation mode",
+  modeDetail: "Dictation mode. Your system controls the microphone.",
+}
+
+export type DictationMessages = { readonly [Key in keyof typeof dictationMessages]: string }

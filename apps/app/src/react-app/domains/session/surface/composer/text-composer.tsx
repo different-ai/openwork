@@ -25,6 +25,7 @@ import type { MentionTrigger } from "./mention-suggestions";
 import { NativeDictationControl } from "./native-dictation-control";
 import { useDesktopSpeechDictation } from "./desktop-speech-dictation";
 import { startNativeDictation } from "./start-native-dictation";
+import { localizedDictationMessages } from "./dictation-messages";
 import { TextComposerTools } from "./text-composer-tools";
 
 const NO_MENTIONS = {};
@@ -69,6 +70,7 @@ export function TextComposer({
     selection: () => editorRef.current?.draftSelectionRange() ?? { start: draft.length, end: draft.length },
     focusInput: () => editorRef.current?.focus(),
     startNative: isDesktopRuntime() ? startNativeDictation : undefined,
+    messages: localizedDictationMessages,
     ...speech,
   });
   const voiceSubmissionPending = useRef(false);
@@ -315,17 +317,17 @@ export function TextComposer({
           </div>
         ) : null}
         {images && <>
-          <input ref={fileInput} type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden aria-label="Attach images"
+          <input ref={fileInput} type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden aria-label={t("session.attach_images")}
             disabled={disabled || sending || Boolean(question) || images.busy}
             onChange={event => { const files = Array.from(event.currentTarget.files ?? []); event.currentTarget.value = ""; if (files.length) images.onAdd(files); }} />
           {images.items.length > 0 && <div className="mb-2 flex flex-wrap gap-2" data-agent-image-previews>
             {images.items.map(image => <div key={image.id} className="relative">
               <img src={image.url} alt={image.name} className="size-16 rounded-md object-cover border border-dls-border" />
-              <button type="button" aria-label={`Remove ${image.name}`} disabled={disabled || sending || images.busy}
+              <button type="button" aria-label={t("context_panel.remove_folder", { name: image.name })} disabled={disabled || sending || images.busy}
                 onClick={() => images.onRemove(image.id)} className="absolute -right-1 -top-1 grid size-5 place-items-center rounded-full bg-dls-surface text-dls-text border border-dls-border"><X className="size-3" /></button>
             </div>)}
           </div>}
-          {images.busy && <p role="status" className="mb-2 text-xs text-dls-secondary">Attaching images…</p>}
+          {images.busy && <p role="status" className="mb-2 text-xs text-dls-secondary">{t("session.attaching_images")}</p>}
           {images.error && <p role="alert" className="mb-2 text-xs text-dls-secondary">{images.error}</p>}
         </>}
         <LexicalPromptEditor
@@ -345,7 +347,7 @@ export function TextComposer({
             returnFocus={() => anchorRef.current?.querySelector<HTMLElement>("[contenteditable='true']") ?? null} />}
           <div className="me-auto min-w-0">
             {status && <p role="status" className="text-xs text-dls-secondary">{status}</p>}
-            {stopFailed && <p role="alert" className="text-xs text-dls-secondary">Couldn’t stop the agent. Try again.</p>}
+            {stopFailed && <p role="alert" className="text-xs text-dls-secondary">{t("session.couldnt_stop_the_agent_try_again")}</p>}
           </div>
           <NativeDictationControl dictation={dictation} disabled={disabled || sending || Boolean(question)} text={draft} />
           <ComposerSendButton

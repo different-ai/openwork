@@ -1,0 +1,143 @@
+const SPANISH_TEXT = {
+  "Close": "Cerrar",
+  "Check for Updates...": "Buscar actualizaciones…",
+  "Settings...": "Configuración…",
+  "Settings": "Configuración",
+  "File": "Archivo",
+  "Edit": "Editar",
+  "Speech": "Voz",
+  "View": "Ver",
+  "Toggle Sidebar": "Mostrar u ocultar barra lateral",
+  "Actual Size": "Tamaño real",
+  "Zoom In": "Acercar",
+  "Zoom Out": "Alejar",
+  "Window": "Ventana",
+  "Docs": "Documentación",
+  "Debugging Is On (Port {port})": "Depuración activada (puerto {port})",
+  "Restart without Debugging": "Reiniciar sin depuración",
+  "Restart with Debugging...": "Reiniciar con depuración…",
+  "Restart with Debugging": "Reiniciar con depuración",
+  "Restart {name} with debugging?": "¿Reiniciar {name} con depuración?",
+  "Add to Dictionary": "Agregar al diccionario",
+  "Copy Image": "Copiar imagen",
+  "Copy Image Address": "Copiar dirección de la imagen",
+  "Copy Link Address": "Copiar dirección del enlace",
+  "Copy URL": "Copiar URL",
+  "Open in Browser": "Abrir en el navegador",
+  "Close Tab": "Cerrar pestaña",
+  "Close All Tabs": "Cerrar todas las pestañas",
+  "Open Link in New Tab": "Abrir enlace en una pestaña nueva",
+  "Undo": "Deshacer",
+  "Redo": "Rehacer",
+  "Cut": "Cortar",
+  "Copy": "Copiar",
+  "Paste": "Pegar",
+  "Select All": "Seleccionar todo",
+  "Back": "Atrás",
+  "Forward": "Adelante",
+  "Reload": "Recargar",
+  "Open in OpenWork": "Abrir en OpenWork",
+  "Open in external browser": "Abrir en un navegador externo",
+  "New tab": "Pestaña nueva",
+  "Your organization's agent permissions are still loading. This page opens once they have.": "Los permisos de los agentes de tu organización aún se están cargando. Esta página se abrirá cuando terminen.",
+  "Open": "Abrir",
+  "Cancel": "Cancelar",
+  "Open {host}?": "¿Abrir {host}?",
+  "Your organization's agent permissions ask before this site opens (set for {source}).": "Los permisos de los agentes de tu organización piden confirmación antes de abrir este sitio (definido para {source}).",
+  "Your organization doesn't allow you to view this site.": "Tu organización no te permite ver este sitio.",
+  "This page may be incomplete. Your organization's policy blocked a browser request.": "Es posible que esta página esté incompleta. La política de tu organización bloqueó una solicitud del navegador.",
+  "This page may be incomplete. Your organization's policy could not be verified.": "Es posible que esta página esté incompleta. No se pudo verificar la política de tu organización.",
+  "Could not open this link": "No se pudo abrir este enlace",
+  "Your browser may be unavailable, or your organization may restrict this destination. You can copy the link address instead.": "Es posible que tu navegador no esté disponible o que tu organización restrinja este destino. Puedes copiar la dirección del enlace.",
+  "This site refused the connection. Check that it is running, then reload.": "Este sitio rechazó la conexión. Comprueba que esté en ejecución y recarga.",
+  "You are offline. Check your connection, then reload.": "No tienes conexión. Revísala y recarga.",
+  "This page could not be loaded. Check the address and your connection, then reload.": "No se pudo cargar esta página. Revisa la dirección y tu conexión, y recarga.",
+  "Could not reopen browser tab": "No se pudo volver a abrir la pestaña",
+  "Try again after checking browser availability and your organization's policy.": "Vuelve a intentarlo después de revisar que el navegador esté disponible y la política de tu organización.",
+  "Suspend browser tab?": "¿Suspender la pestaña del navegador?",
+  "Form input, scroll position, and page history will be lost. Reload opens the saved URL, not the current document. Only suspend if you are willing to lose this page state.": "Se perderán los datos de los formularios, la posición y el historial de la página. Al recargar se abre la URL guardada, no el documento actual. Suspéndela solo si aceptas perder el estado de esta página.",
+  "Suspend": "Suspender",
+  "Allow in this chat": "Permitir en este chat",
+  "Let the agent use your computer in this chat?": "¿Permitir que el agente use tu computadora en este chat?",
+  "Your organization's agent permissions ask before agents use apps on this computer (set for {source}).": "Los permisos de los agentes de tu organización piden confirmación antes de que los agentes usen apps en esta computadora (definido para {source}).",
+  "Allow uploads from this folder to {origin}": "Permitir subir archivos de esta carpeta a {origin}",
+  "Agents may share readable files in this folder and its subfolders with {origin}, across your chats and Slack-started tasks on this computer. You can remove this permission in Settings.": "Los agentes podrán compartir con {origin} los archivos legibles de esta carpeta y sus subcarpetas, en todos tus chats y en las tareas iniciadas desde Slack en esta computadora. Puedes quitar este permiso en Configuración.",
+  "Remember folder": "Recordar carpeta",
+  "OneDrive or SharePoint": "OneDrive o SharePoint",
+  "Save a copy": "Guardar una copia",
+  "Save to Microsoft 365": "Guardar en Microsoft 365",
+  "Save to Drive": "Guardar en Drive",
+  "Download from Microsoft 365": "Descargar de Microsoft 365",
+  "Download from Drive": "Descargar de Drive",
+  "Discard local edits": "Descartar los cambios locales",
+  "File ID: {id}": "ID del archivo: {id}",
+  "Replace the local copy of {name}?": "¿Reemplazar la copia local de {name}?",
+  "Creates a new file next to the original in {service}.": "Crea un archivo nuevo junto al original en {service}.",
+  "Replaces the file in {service}. People with access to it will see your changes.": "Reemplaza el archivo en {service}. Las personas con acceso verán tus cambios.",
+  "Downloads this file from your connected account into the workspace.": "Descarga este archivo de tu cuenta conectada al espacio de trabajo.",
+  "Discards the local edits and downloads the current {service} file.": "Descarta los cambios locales y descarga el archivo actual de {service}.",
+  "OpenWork could not prepare its default folder": "OpenWork no pudo preparar su carpeta predeterminada",
+  "OpenWork is open without a workspace. Use Add workspace in the sidebar to choose another folder.": "OpenWork está abierto sin un espacio de trabajo. Usa Agregar espacio de trabajo en la barra lateral para elegir otra carpeta.",
+  "Continue": "Continuar",
+  "Add OpenWork to your applications?": "¿Agregar OpenWork a tus aplicaciones?",
+  "Add OpenWork to your application launcher and register browser sign-in callbacks?": "¿Agregar OpenWork al lanzador de aplicaciones y registrar el regreso del inicio de sesión desde el navegador?",
+  "Not now": "Ahora no",
+  "Integrate": "Integrar",
+  "Don’t ask again for this AppImage": "No volver a preguntar para esta AppImage",
+  "Desktop integration failed": "Falló la integración con el escritorio",
+  "OpenWork could not complete desktop integration.": "OpenWork no pudo completar la integración con el escritorio.",
+  "Unknown error": "Error desconocido",
+  "OK": "Aceptar",
+  "While debugging is on, other programs on this computer can inspect and control {name}, including your signed-in account. Turn it on only when you are working with someone you trust to look into a problem. It turns off when you quit {name} or choose Help > Restart without Debugging.": "Mientras la depuración está activada, otros programas de esta computadora pueden inspeccionar y controlar {name}, incluida la cuenta con la que iniciaste sesión. Actívala solo cuando trabajes con alguien de confianza para revisar un problema. Se desactiva al salir de {name} o al elegir Ayuda > Reiniciar sin depuración.",
+  "The launcher will use this AppImage in its current location:": "El lanzador usará esta AppImage en su ubicación actual:",
+  "If you move or update it later, OpenWork repairs the launcher automatically. You can change or remove this in Settings → Preferences → AppImage desktop integration.": "Si la mueves o la actualizas más adelante, OpenWork repara el lanzador automáticamente. Puedes cambiarlo o quitarlo en Configuración → Preferencias → Integración de AppImage con el escritorio.",
+};
+
+const SPANISH_ROLES = {
+  undo: "Deshacer",
+  redo: "Rehacer",
+  cut: "Cortar",
+  copy: "Copiar",
+  paste: "Pegar",
+  pasteAndMatchStyle: "Pegar con el mismo estilo",
+  delete: "Eliminar",
+  selectAll: "Seleccionar todo",
+  reload: "Recargar",
+  forceReload: "Forzar recarga",
+  toggleDevTools: "Herramientas para desarrolladores",
+  togglefullscreen: "Pantalla completa",
+  minimize: "Minimizar",
+  zoom: "Zoom",
+  front: "Traer todo al frente",
+  help: "Ayuda",
+  hide: "Ocultar {name}",
+  hideOthers: "Ocultar otros",
+  unhide: "Mostrar todo",
+  services: "Servicios",
+  startSpeaking: "Iniciar lectura",
+  stopSpeaking: "Detener lectura",
+  about: "Acerca de {name}",
+  quit: "Salir de {name}",
+};
+
+const TEXT = { en: {}, "es-419": SPANISH_TEXT };
+const ROLES = { en: {}, "es-419": SPANISH_ROLES };
+
+let language = "en";
+
+function fill(text, params) {
+  return Object.entries(params).reduce((filled, [name, value]) => filled.split(`{${name}}`).join(String(value)), text);
+}
+
+export function setNativeLanguage(next) {
+  language = Object.hasOwn(TEXT, next) ? next : "en";
+}
+
+export function nativeText(text, params = {}) {
+  return fill(TEXT[language][text] ?? text, params);
+}
+
+export function nativeRole(role, params = {}) {
+  const label = ROLES[language][role];
+  return label ? { role, label: fill(label, params) } : { role };
+}
