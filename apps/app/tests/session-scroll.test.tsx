@@ -286,6 +286,7 @@ function fixture(geometryOwner?: string, pagination: Pick<Parameters<typeof useS
     providerNoticeVisible: false,
     stableMessages: false,
     viewportHeight: 200,
+    viewportWidth: 500,
     complete: true,
     virtualized: false,
     transcriptHidden: false,
@@ -311,13 +312,13 @@ function fixture(geometryOwner?: string, pagination: Pick<Parameters<typeof useS
       Object.defineProperties(node, {
         scrollHeight: { configurable: true, get: () => layout.height + Number.parseFloat(contentRef.current?.style.paddingBottom || "0") },
         clientHeight: { configurable: true, get: () => layout.viewportHeight },
-        clientWidth: { configurable: true, get: () => 500 },
+        clientWidth: { configurable: true, get: () => layout.viewportWidth },
         scrollTop: { configurable: true, get: () => scrollTop, set: (top: number) => {
           scrollWrites.push(top);
           scrollTop = Math.max(0, Math.min(layout.roundScroll ? Math.round(top) : top, node.scrollHeight - layout.viewportHeight));
         } },
         scrollTo: { configurable: true, value: (options: ScrollToOptions) => { node.scrollTop = options.top ?? scrollTop; } },
-        getBoundingClientRect: { configurable: true, value: () => new DOMRect(0, 40, 500, layout.viewportHeight) },
+        getBoundingClientRect: { configurable: true, value: () => new DOMRect(0, 40, layout.viewportWidth, layout.viewportHeight) },
       });
     }, []);
     const scroll = useSessionScrollController({
@@ -389,6 +390,47 @@ function fixture(geometryOwner?: string, pagination: Pick<Parameters<typeof useS
 }
 
 describe("session reading position", () => {
+  test("returning to a split chat does not consume its anchor at the previous chat's full width", async () => {
+    const view = fixture("owner", { windowReady: true });
+    await view.render();
+    view.wheel(550);
+    await view.render("b");
+    const messages = view.layout.messages;
+    view.layout.viewportWidth = 1800;
+    view.layout.height = 420;
+    view.layout.messages = [
+      { id: "first", top: 0, height: 100 },
+      { id: "reading", top: 100, height: 100 },
+      { id: "latest", top: 200, height: 220 },
+    ];
+    await view.render("a");
+    view.layout.viewportWidth = 500;
+    view.layout.height = 1000;
+    view.layout.messages = messages;
+    await view.render("a");
+    view.resize();
+    expect(view.container.scrollTop).toBe(550);
+    expect(state("a", "owner").anchor).toEqual({ messageId: "reading", offset: -250 });
+  });
+
+  test("a genuinely resized chat restores on its first layout unless the reader scrolled first", async () => {
+    const view = fixture("owner");
+    await view.render();
+    view.wheel(350);
+    await view.render("b");
+    view.layout.viewportWidth = 650;
+    await view.render("a");
+    view.resize();
+    expect(view.container.scrollTop).toBe(350);
+    await view.render("b");
+    view.layout.viewportWidth = 800;
+    await view.render("a");
+    view.wheel(480);
+    view.resize();
+    expect(view.container.scrollTop).toBe(480);
+    expect(state("a", "owner").anchor).toEqual({ messageId: "reading", offset: -180 });
+  });
+
   test("fractional layout changes cannot accumulate scroll rounding across 50 revisits", async () => {
     const view = fixture(undefined, { windowReady: true });
     view.layout.roundScroll = true;
