@@ -16,7 +16,7 @@ export function useCloudChatAccess(scope: string | null) {
   return { ...context, enabled: active && flag.resolved && flag.enabled, checking: active && flag.isLoading }
 }
 
-type DesktopFeatureKey = "chatAndProjects" | "onboardingImprovement" | "providerAudience" | "compactChatActivity" | "remoteSessionLiveSync" | "parentSideChats" | "conversationMentions" | "dictationPushToTalk" | "assistantProseClipboard" | "composerPasteLinks" | "unifiedFileActions" | "officeVisualReview" | "computers"
+type DesktopFeatureKey = "chatAndProjects" | "onboardingImprovement" | "providerAudience" | "compactChatActivity" | "remoteSessionLiveSync" | "parentSideChats" | "conversationMentions" | "dictationPushToTalk" | "assistantProseClipboard" | "composerPasteLinks" | "unifiedFileActions" | "officeVisualReview" | "computers" | "grayTheme"
 
 export function useDesktopFeature(key: DesktopFeatureKey): boolean {
   const denAuth = useDenAuth()

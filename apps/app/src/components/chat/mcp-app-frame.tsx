@@ -716,7 +716,7 @@ export function McpAppSandboxView({ origin, app, resolveLiveActions, goesLiveInP
       if (!disposed && !failed && initialized) bridge.setHostContext(currentHostContext())
     }
     const themeObserver = new hostWindow.MutationObserver(syncHostContext)
-    themeObserver.observe(hostDocument.documentElement, { attributes: true, attributeFilter: ["class", "data-theme", "style"] })
+    themeObserver.observe(hostDocument.documentElement, { attributes: true, attributeFilter: ["class", "data-theme", "data-palette", "style"] })
     const sizeObserver = typeof hostWindow.ResizeObserver === "function" ? new hostWindow.ResizeObserver(syncHostContext) : null
     sizeObserver?.observe(iframe)
     stopHostContextSync = () => {

@@ -2,6 +2,7 @@
 
 @import "../styles/colors.css";
 @import "../styles/tailwind-theme.css";
+@import "../styles/theme-gray.css";
 
 @import "tw-animate-css";
 

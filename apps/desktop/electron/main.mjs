@@ -141,6 +141,7 @@ import {
 import { createStartupLog, startupPhase, withStartupPhase } from "./startup-log.mjs";
 import { createWindowStateStore } from "./window-state.mjs";
 import { trackWindowInView } from "./window-in-view.mjs";
+import { nativeThemeSource, windowsTitleBarOverlay } from "./native-theme.mjs";
 
 // Startup milestones (epoch ms) for the renderer's one-per-launch startup
 // report to Den. The OS process creation time includes module loading; the
@@ -2276,7 +2277,11 @@ function macosVibrancyForCurrentTheme() {
 }
 
 function applyNativeTheme(mode) {
-  nativeTheme.themeSource = mode;
+  nativeTheme.themeSource = nativeThemeSource(mode);
+
+  if (process.platform === "win32") {
+    mainWindow?.setTitleBarOverlay(windowsTitleBarOverlay(mode, (name) => systemPreferences.getColor(name)));
+  }
 
   if (process.platform !== "darwin") {
     return true;

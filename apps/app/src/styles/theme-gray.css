@@ -1,0 +1,140 @@
+/* Gray theme: a neutral mid-gray palette on top of the light base.
+   app/theme.ts sets data-palette="gray" next to data-theme="light".
+   Contrast is checked in tests/theme-gray.test.ts. */
+
+:root {
+  --palette-gray-frame: #ababab;
+  --palette-gray-page: #d6d6d6;
+  --palette-gray-raised: #e3e3e3;
+  --palette-gray-field: #ffffff;
+}
+
+:root[data-palette="gray"] {
+  --slate-1: var(--palette-gray-page);
+  --slate-2: var(--palette-gray-raised);
+  --slate-3: #cacaca;
+  --slate-4: #c2c2c2;
+  --slate-5: #b9b9b9;
+  --slate-6: #ababab;
+  --slate-7: #969696;
+  --slate-8: #828282;
+  --slate-9: #63666a;
+  --slate-10: #525558;
+  --slate-11: #484b4f;
+  --slate-12: #202124;
+  --slate-a1: #00000000;
+  --slate-a2: #ffffff51;
+  --slate-a3: #0000000e;
+  --slate-a4: #00000018;
+  --slate-a5: #00000023;
+  --slate-a6: #00000033;
+  --slate-a7: #0000004c;
+  --slate-a8: #00000064;
+  --slate-a9: #00000086;
+  --slate-a10: #00000096;
+  --slate-a11: #000000a5;
+  --slate-a12: #000000d9;
+
+  --gray-1: var(--slate-1);
+  --gray-2: var(--slate-2);
+  --gray-3: var(--slate-3);
+  --gray-4: var(--slate-4);
+  --gray-5: var(--slate-5);
+  --gray-6: var(--slate-6);
+  --gray-7: var(--slate-7);
+  --gray-8: var(--slate-8);
+  --gray-9: var(--slate-9);
+  --gray-10: var(--slate-10);
+  --gray-11: var(--slate-11);
+  --gray-12: var(--slate-12);
+  --gray-a1: var(--slate-a1);
+  --gray-a2: var(--slate-a2);
+  --gray-a3: var(--slate-a3);
+  --gray-a4: var(--slate-a4);
+  --gray-a5: var(--slate-a5);
+  --gray-a6: var(--slate-a6);
+  --gray-a7: var(--slate-a7);
+  --gray-a8: var(--slate-a8);
+  --gray-a9: var(--slate-a9);
+  --gray-a10: var(--slate-a10);
+  --gray-a11: var(--slate-a11);
+  --gray-a12: var(--slate-a12);
+
+  /* Status and link text keeps its hue, darker so it stays readable on mid gray. */
+  --red-10: #a32228;
+  --green-10: #186040;
+  --blue-10: #0a559f;
+  --indigo-8: #4a63b8;
+  --indigo-10: #324ca6;
+  --red-11: #a01c22;
+  --amber-11: #734300;
+  --yellow-11: #694800;
+  --orange-11: #8c3600;
+  --green-11: #155a3b;
+  --teal-11: #00594e;
+  --cyan-11: #095666;
+  --sky-11: #005373;
+  --blue-11: #0a4d90;
+  --indigo-11: #2f4cab;
+  --violet-11: #5340a0;
+  --purple-11: #6b3699;
+
+  --dls-sidebar: var(--palette-gray-frame);
+  --dls-canvas: var(--slate-2);
+  --dls-border: #bdbdbd;
+  --dls-accent: #202124;
+  --dls-accent-hover: #3c4043;
+  --dls-accent-fg: #ffffff;
+  --dls-accent-rgb: 32 33 36;
+  --dls-secondary-rgb: 72 75 79;
+
+  scrollbar-color: var(--slate-8) transparent;
+}
+
+/* Menus carry their own .dark scope, so they need the same tokens. */
+:root[data-palette="gray"],
+:root[data-palette="gray"] .dark {
+  --card: var(--slate-2);
+  --popover: var(--slate-2);
+  --popover-border: var(--slate-6);
+  --primary: #3c4043;
+  --primary-foreground: #ffffff;
+  --muted-foreground: var(--slate-11);
+  --destructive: var(--red-11);
+  --border: #bdbdbd;
+  --input: var(--slate-6);
+  --ring: #7083a0;
+  --sidebar: var(--palette-gray-frame);
+  --sidebar-foreground: #111214;
+  --sidebar-primary: #3c4043;
+  --sidebar-primary-foreground: #ffffff;
+  --sidebar-accent: #bdbdbd;
+  --sidebar-accent-foreground: #111214;
+  --sidebar-border: #969696;
+  --sidebar-ring: #3c4043;
+}
+
+:root[data-palette="gray"] [data-slot="sidebar-inner"] {
+  --muted-foreground: #36393c;
+  --border: #969696;
+}
+
+/* Fields are white. Tokens, not a background, so borderless fields stay transparent. */
+:root[data-palette="gray"] :is(input, textarea, [data-slot="input-group"], [data-slot="select-trigger"]) {
+  --background: var(--palette-gray-field);
+  --dls-surface: var(--palette-gray-field);
+}
+
+:root[data-palette="gray"] [data-slot="select-trigger"] {
+  --input: var(--palette-gray-field);
+}
+
+:root[data-palette="gray"] [data-composer-frame] {
+  background-color: var(--palette-gray-field);
+}
+
+/* The bar over the page is lighter than it, and the open row looks like the front tab. */
+:root[data-palette="gray"] :is([data-session-header], [data-settings-titlebar], [data-panel-titlebar]),
+:root[data-palette="gray"] [data-slot="sidebar-inner"] :is([data-sidebar="menu-button"], [data-sidebar="menu-sub-button"])[data-active] {
+  background-color: var(--palette-gray-raised);
+}
