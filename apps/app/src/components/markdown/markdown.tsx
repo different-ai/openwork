@@ -1,7 +1,7 @@
 /** @jsxImportSource react */
 import { documentExcerpt, documentTitle } from "@openwork/artifacts/artifact";
 import { FileText } from "lucide-react";
-import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
 import { Button } from "@/components/ui/button";
@@ -413,7 +413,7 @@ function MarkdownBlockInner({
     decorateGitHubReferences(root);
   }, [githubReferences, rendered]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const root = rootRef.current;
     if (!root || !collectMedia) return;
     const found = new Map<string, MarkdownMedia>();

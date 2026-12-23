@@ -172,6 +172,25 @@ test("source rejection, media errors, and audio-only files do not produce tiles"
   expect(visibleTiles()).toHaveLength(0);
 });
 
+test("a preview holds its space from the first paint, and a missing file does not hold it twice", async () => {
+  const waiting = () => [...host.querySelectorAll("[data-openwork-media-waiting]")].map((element) => element.textContent);
+  const cut = clip("held.mp4");
+  const gone = { key: "gone.mp4", memory: "session/gone.mp4", name: "gone.mp4", kind: "video" as const, load: async () => { throw new Error("Missing video"); } };
+  await render([cut.item, gone]);
+  expect(waiting()).toEqual(["held.mp4", "gone.mp4"]);
+  await enterViewport();
+  expect(waiting()).toEqual(["held.mp4"]);
+  const video = preview(cut.url);
+  setVideoDimensions(video, 640, 360);
+  await mediaEvent(video, "loadeddata");
+  expect(waiting()).toEqual([]);
+  expect(tileLabels()).toEqual(["Play held.mp4"]);
+  await unmount();
+  root = createRoot(host);
+  await render([cut.item, gone]);
+  expect(waiting()).toEqual(["held.mp4"]);
+});
+
 test("new arrays and load functions do not reload an item with the same key", async () => {
   const cut = clip("cut.mp4");
   await render([cut.item]);

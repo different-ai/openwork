@@ -11,7 +11,7 @@ function ChatMediaRow({ media }: { media: MarkdownMedia[] }) {
   const { client, workspaceId, workspaceRoot, sessionId, sessionFileEvidence } = useOpenTargets();
   const items = useMemo(() => media.flatMap<MediaTile>(({ key, href, name, target, kind }) => {
     if (!/^https?:/i.test(href) && (!client || !workspaceId || !target)) return [];
-    return [{ key, name, kind, load: (signal) => loadChatMedia(href, target, { client, workspaceId, workspaceRoot, sessionId, sessionFileEvidence }, signal) }];
+    return [{ key, name, kind, memory: JSON.stringify([workspaceId, sessionId, href]), load: (signal) => loadChatMedia(href, target, { client, workspaceId, workspaceRoot, sessionId, sessionFileEvidence }, signal) }];
   }), [media, client, workspaceId, workspaceRoot, sessionId, sessionFileEvidence]);
   return <MediaTiles key={JSON.stringify([workspaceId, workspaceRoot, sessionId])} items={items} />;
 }

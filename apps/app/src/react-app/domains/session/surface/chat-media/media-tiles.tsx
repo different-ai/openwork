@@ -9,7 +9,8 @@ import { MediaViewer } from "@/components/ui/media-viewer";
 
 import type { LoadedMedia } from "./media-source";
 
-export type MediaTile = { key: string; name: string; kind: "image" | "video"; load: (signal: AbortSignal) => Promise<LoadedMedia> };
+/** `memory` names the file across mounts, so a missing one does not hold space again. */
+export type MediaTile = { key: string; memory?: string; name: string; kind: "image" | "video"; load: (signal: AbortSignal) => Promise<LoadedMedia> };
 
 type MediaTilesProps = { items: MediaTile[]; onOpen?: () => void };
 type MediaPreview =
@@ -20,6 +21,15 @@ type MediaRequest = { controller: AbortController; preview?: MediaPreview };
 
 const INITIAL_TILES = 6;
 const MAX_DOWNLOADS = 3;
+const MAX_REMEMBERED = 500;
+const missing = new Set<string>();
+
+function rememberMissing(memory: string | undefined, failed: boolean) {
+  if (!memory) return;
+  missing.delete(memory);
+  if (failed) missing.add(memory);
+  if (missing.size > MAX_REMEMBERED) missing.delete(missing.values().next().value!);
+}
 
 function formatDuration(value: number) {
   if (!Number.isFinite(value)) return null;
@@ -87,6 +97,7 @@ function createMediaQueue() {
           publish();
         }, () => {
           if (signal.aborted) return;
+          rememberMissing(item.memory, true);
           request.preview = { status: "failed" };
           publish();
         })
@@ -101,6 +112,7 @@ function createMediaQueue() {
     const request = requests.get(key);
     if (!request?.preview || request.preview.status === "failed" || request.preview.source !== source) return;
     release(request);
+    rememberMissing(eligible.find((item) => item.key === key)?.memory, true);
     request.preview = { status: "failed" };
     publish();
     pump();
@@ -141,6 +153,7 @@ function createMediaQueue() {
         fail(key, source);
         return;
       }
+      rememberMissing(eligible.find((item) => item.key === key)?.memory, false);
       request.preview = { status: "ready", source, duration: formatDuration(duration) };
       publish();
       pump();
@@ -163,6 +176,11 @@ function MediaTileRow({ items, onOpen }: MediaTilesProps) {
     const preview = previews.get(item.key);
     return preview && preview.status !== "failed" ? [{ item, index, preview }] : [];
   });
+  // Hold the space from the first paint, so a preview that finishes loading does not move the conversation.
+  const waiting = (item: MediaTile, index: number) => {
+    const status = previews.get(item.key)?.status;
+    return (expanded || index < INITIAL_TILES) && status !== "ready" && status !== "failed" && !(item.memory && missing.has(item.memory));
+  };
   const viewerItems = tiles.flatMap(({ item, preview }) => preview.status === "ready"
     ? [{ key: item.key, name: item.name, url: preview.source.url, kind: item.kind }]
     : []);
@@ -170,16 +188,24 @@ function MediaTileRow({ items, onOpen }: MediaTilesProps) {
   if (selectedKey !== null && viewerIndex === -1) setSelectedKey(null);
   const hasVisibleTiles = tiles.some(({ index, preview }) => preview.status === "ready" && (expanded || index < INITIAL_TILES));
   const more = items.length - INITIAL_TILES;
-  const showMore = !expanded && more > 0 && (hasVisibleTiles || items.slice(0, INITIAL_TILES).every((item) => previews.get(item.key)?.status === "failed"));
+  const showMore = !expanded && more > 0;
 
   return (
     <div ref={watchViewport} data-openwork-media-tiles="" className="min-h-px w-full shrink-0">
-      <div ref={syncQueue} className={cn("grid max-w-[40rem] grid-cols-[repeat(auto-fill,minmax(min(100%,10rem),1fr))] gap-2", hasVisibleTiles && "pt-3")}>
-        {tiles.map(({ item, index, preview }) => {
+      <div ref={syncQueue} className={cn("grid max-w-[40rem] grid-cols-[repeat(auto-fill,minmax(min(100%,10rem),1fr))] gap-2", (hasVisibleTiles || items.some(waiting)) && "pt-3")}>
+        {items.map((item, index) => {
+          const preview = previews.get(item.key);
+          const placeholder = waiting(item, index) ? (
+            <div key={`${item.key}:waiting`} data-openwork-media-waiting="" aria-hidden="true" className="w-full max-w-[13.333rem] min-w-0 overflow-hidden rounded-lg border border-border/70">
+              <div className="aspect-video bg-muted" />
+              <div className="truncate px-2 py-1 text-xs text-muted-foreground">{item.name}</div>
+            </div>
+          ) : null;
+          if (!preview || preview.status === "failed") return placeholder;
           const { source } = preview;
           const ready = preview.status === "ready";
           const visible = ready && (expanded || index < INITIAL_TILES);
-          return (
+          return [placeholder,
             <Button
               key={item.key}
               type="button"
@@ -234,8 +260,8 @@ function MediaTileRow({ items, onOpen }: MediaTilesProps) {
               <span className="block truncate px-2 py-1 text-xs font-normal text-muted-foreground" title={item.name}>
                 {item.name}
               </span>
-            </Button>
-          );
+            </Button>,
+          ];
         })}
       </div>
       {showMore && (

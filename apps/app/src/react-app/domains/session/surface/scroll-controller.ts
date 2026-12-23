@@ -5,6 +5,8 @@ import { mobileTurnSpace } from "./mobile-turn-space";
 
 const SCROLL_TOLERANCE_PX = 1;
 const SCROLL_GESTURE_WINDOW_MS = 600;
+// Load this many screens ahead, so a flick does not stop at a page edge in the middle of a reply.
+const HISTORY_SCREENS_AHEAD = 3;
 export const SESSION_SCROLL_NAVIGATION_EVENT = "session-scroll-navigation";
 
 type SessionScrollControllerOptions = {
@@ -125,6 +127,7 @@ export function useSessionScrollController(options: SessionScrollControllerOptio
     let smoothJump = false;
     let activePointerId: number | null = null;
     let pointerScrolled = false;
+    let readerScrolled = false;
     let gestureBeforePointer = -Infinity;
     let lastGestureAt = -Infinity;
     let lastKnownScrollTop = container.scrollTop;
@@ -222,7 +225,8 @@ export function useSessionScrollController(options: SessionScrollControllerOptio
       if (!first || !last) return;
       const pages = optionsRef.current.historyPages;
       const prefix = page && pages?.firstPageBefore === page.before ? pages.leadingHeight : undefined;
-      const suffix = page && pages?.lastPageBefore === page.before ? pages.trailingHeight : undefined;
+      const suffix = page && pages?.lastPageBefore === page.before
+        ? content.querySelector<HTMLElement>('[data-thread-placeholder="history-suffix"]')?.getBoundingClientRect().height ?? pages.trailingHeight : undefined;
       store.setGeometry(scrollKey, {
         owner: geometryOwner,
         scrollHeight: container.scrollHeight,
@@ -247,6 +251,7 @@ export function useSessionScrollController(options: SessionScrollControllerOptio
     const scrollToBottom = (behavior: ScrollBehavior = "auto") => {
       if (!active) return;
       mobileTurnPinned = false;
+      readerScrolled = false;
       setMobileTurnFullyVisible(false);
       mobileTurnId = null;
       turnSpace = 0;
@@ -282,13 +287,14 @@ export function useSessionScrollController(options: SessionScrollControllerOptio
       const first = messages[0];
       const last = messages.at(-1);
       const viewport = container.getBoundingClientRect();
+      const reach = container.clientHeight * HISTORY_SCREENS_AHEAD;
       const prefix = content.querySelector<HTMLElement>('[data-thread-placeholder="history-prefix"]');
       const skipped = first?.closest("[data-thread-group]")?.previousElementSibling;
       const olderBoundary = prefix ? prefix.getBoundingClientRect().bottom
         : skipped?.hasAttribute("data-thread-placeholder") ? skipped.getBoundingClientRect().top
         : first?.getBoundingClientRect().top;
-      const older = pages.hasOlder && (olderBoundary === undefined || olderBoundary >= viewport.top - 240);
-      const newer = pages.hasNewer && (!last || last.getBoundingClientRect().bottom <= viewport.bottom + 240);
+      const older = pages.hasOlder && (olderBoundary === undefined || olderBoundary >= viewport.top - reach);
+      const newer = pages.hasNewer && (!last || last.getBoundingClientRect().bottom <= viewport.bottom + reach);
       const next = direction === "newer" ? newer ? "newer" : undefined : older ? "older" : newer ? "newer" : undefined;
       if (!next) return;
       if (hasPendingPlaceholders()) {
@@ -298,6 +304,8 @@ export function useSessionScrollController(options: SessionScrollControllerOptio
       pendingHistoryDemand = null;
       pageAnchor = currentReadingAnchor();
       pagePending = true;
+      // Ask once per loaded state, so a page that never advances cannot start a retry loop.
+      viewportFillVersion = { version: pages.version };
       void pages.load(next).catch(() => undefined).finally(() => {
         pagePending = false;
         if (active) scheduleFrame(reconcile);
@@ -448,12 +456,11 @@ export function useSessionScrollController(options: SessionScrollControllerOptio
       rememberGeometry();
       demandVisibleHistory();
       const pages = optionsRef.current.historyPages;
-      if (pages?.hasOlder && !pages.hasNewer && !pages.loading && !pages.failed && !pagePending
-        && !pendingRestore && optionsRef.current.windowReady && readState().mode === "stickyBottom"
-        && !hasScrollGesture() && container.clientWidth > 0 && container.scrollHeight <= container.clientHeight
-        && !hasPendingPlaceholders() && (viewportFillVersion === null || viewportFillVersion.version !== pages.version)) {
-        viewportFillVersion = { version: pages.version };
-        demandHistory("older");
+      const tooShort = pages?.hasOlder && !pages.hasNewer && readState().mode === "stickyBottom"
+        && !hasScrollGesture() && container.clientWidth > 0 && container.scrollHeight <= container.clientHeight;
+      if (pages && (tooShort || readerScrolled) && !pages.loading && !pages.failed && !pagePending
+        && !pendingRestore && !cancelledWhileLoading && optionsRef.current.windowReady && !hasPendingPlaceholders() && (viewportFillVersion === null || viewportFillVersion.version !== pages.version)) {
+        demandHistory();
       }
       if (pendingHistoryDemand) {
         const direction = pendingHistoryDemand;
@@ -524,6 +531,7 @@ export function useSessionScrollController(options: SessionScrollControllerOptio
         mobileTurnPinned = false;
         setMobileTurnFullyVisible(false);
         lastGestureAt = Date.now();
+        readerScrolled = true;
         if (activePointerId !== null) {
           if (!pointerScrolled) {
             cancelTop();
@@ -586,6 +594,7 @@ export function useSessionScrollController(options: SessionScrollControllerOptio
       if (top === null) return;
       cancelRestoration();
       cancelFrames();
+      readerScrolled = false;
       pendingRestore = false;
       pendingSubmittedMessageId = null;
       cancelledWhileLoading = false;
