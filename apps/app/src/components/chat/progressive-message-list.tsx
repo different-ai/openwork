@@ -140,7 +140,7 @@ function VirtualGroups<T>(props: ProgressiveMessageListProps<T>) {
   const getScrollElement = React.useCallback(() => viewport?.scrollRef.current ?? null, [viewport?.scrollRef])
   const rangeExtractor = React.useCallback((range: Range) => {
     if (!viewport || viewport.revealAll) return Array.from({ length: range.count }, (_, index) => index)
-    const indexes = new Set(defaultRangeExtractor(range.startIndex === range.endIndex ? { ...range, overscan: 1 } : range))
+    const indexes = new Set(defaultRangeExtractor(range))
     const retained = bridge.current && bridge.current.props.keys !== currentKeys
       ? bridge.current.mountedKeys() : bridge.current?.retainedKeys() ?? []
     for (const key of retained) {
@@ -183,7 +183,7 @@ function VirtualGroups<T>(props: ProgressiveMessageListProps<T>) {
     measureElement,
     rangeExtractor,
     onChange,
-    overscan: 2,
+    overscan: 1,
     gap: GROUP_GAP,
     scrollMargin,
     paddingStart: leading > 0 ? leading + GROUP_GAP : 0,
