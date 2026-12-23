@@ -150,6 +150,10 @@ test("MCP asks before listing or writing, cannot approve itself, reuse approval,
   const asked = await call(input)
   assert.equal(asked.isError, false, asked.text.slice(0, 512))
   const requestId = text(field(asked.body, "requestId"), "request id")
+  const approvalUrl = new URL(text(field(asked.body, "approvalUrl"), "approval link"))
+  assert.equal(approvalUrl.pathname, "/dashboard/drive")
+  assert.equal(approvalUrl.searchParams.get("org"), orgId)
+  assert.equal(approvalUrl.searchParams.get("request"), requestId)
   assert.equal(field(asked.body, "status"), "approval_required")
   assert.equal(field((await call({ ...input, requestId })).body, "status"), "approval_required")
   const approve = "/v1/drive/approvals/" + requestId

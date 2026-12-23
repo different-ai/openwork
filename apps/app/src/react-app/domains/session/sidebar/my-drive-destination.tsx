@@ -18,6 +18,8 @@ export function MyDriveDestination() {
   const features = useCurrentOrgFeatures({ client, organizationId: activeOrgId ?? null }, { enabled, poll: true })
   const context = getOrganizationFeatureContext(features.data, settings)
   if (!enabled || !features.isSuccess || !features.data.personalDrives || !context || context.currentMember.userId !== auth.verifiedIdentity?.principalId || context.capabilities.personalDrive !== true) return null
+  const drive = new URL(denDashboardUrl(baseUrl, "drive"))
+  drive.searchParams.set("org", activeOrgId)
   return <SidebarDestination active={false} icon={HardDrive} label="My Drive"
-    onSelect={() => platform.openLink(denDashboardUrl(baseUrl, "drive"))} />
+    onSelect={() => platform.openLink(drive.href)} />
 }

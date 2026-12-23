@@ -69,7 +69,7 @@ export async function useDrive(caller: Caller, headers: Headers, input: z.infer<
   const requestHash = hash(JSON.stringify([action, path, expectedVersion, hash(bytes), file?.id, input.cursor]))
   const pending = (id: string) => ({
     status: "approval_required", requestId: id,
-    approvalUrl: new URL("/dashboard/drive?request=" + id, env.webUrl).toString(),
+    approvalUrl: new URL("/dashboard/drive?" + new URLSearchParams({ org: caller.organizationId, request: id }), env.webUrl).toString(),
     message: `Ask the person to review request ${id.slice(0, 8)} in My Drive. Send them the approval link. Retry the same call with requestId only after approval.`,
   })
   if (!requestId) {
