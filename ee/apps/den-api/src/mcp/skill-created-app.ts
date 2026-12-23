@@ -10,7 +10,6 @@ export { skillCreatedPayloadSchema } from "@openwork/types/skill-created-app"
 
 export const CREATE_SKILL_TOOL_NAME = "create_skill"
 export const UPDATE_SKILL_TOOL_NAME = "update_skill"
-// Amazon Bedrock rejects JSON Schema maxLength > 1,000,000 on non-Nova models.
 export const SKILL_MARKDOWN_MAX_CHARS = 1_000_000
 
 const skillSavedOutputSchema = skillCreatedPayloadSchema.extend({
