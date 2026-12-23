@@ -2516,6 +2516,7 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
   }
 
   return {
+    liveTabCount: () => browserTabs.size,
     adoptPopOutWindow,
     closeFocusedBrowserTab,
     registerWindowShortcuts,
