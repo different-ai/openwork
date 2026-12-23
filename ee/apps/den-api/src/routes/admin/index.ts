@@ -108,12 +108,12 @@ import { appendDomainChangesAfterCommit, finishLegacyAuditAction, logLegacyOrCha
 import { memberRemovedEvent, type MemberAuditRow } from "../../audit/domain/members.js"
 import { sessionRevokedEvent, type DirectlyDeletedSession } from "../../audit/domain/sessions.js"
 import { readHipaaMode } from "@openwork/types/den/managed-models-policy"
-import { complimentaryAccessEvent, dpaSignedUpdatedEvent, hipaaModeUpdatedEvent } from "../../audit/domain/organization-settings.js"
+import { dpaSignedUpdatedEvent, hipaaModeUpdatedEvent } from "../../audit/domain/organization-settings.js"
 import { auditChangeCapture, logAuditOutcomeLost } from "../../audit/request-capture.js"
 import { platformAdminChangeCapture } from "../../audit/service-capture.js"
-import { hasOpenWorkWebComplimentaryAccess, setOpenWorkWebComplimentaryAccess } from "../../openwork-web-access.js"
+import { setAdminWebAccess, webAccessInput } from "../../admin-web-access.js"
 import { readAdminOpenWorkWebAccess } from "./openwork-web-access-state.js"
-import { isOngoingOpenWorkWebSubscriptionStatus, organizationHasOngoingOpenWorkWebSubscription, refreshOrgSubscriptionFromStripe, syncOrganizationBillingQuantities } from "../../stripe-billing.js"
+import { refreshOrgSubscriptionFromStripe, syncOrganizationBillingQuantities } from "../../stripe-billing.js"
 import { FREE_ORG_SEAT_COUNT } from "../../billing-quantities.js"
 import { getBillingQuantitiesForOrganizations, getOrganizationBillingQuantities } from "../../billing-users.js"
 import { unlessResumeTableMissing } from "../../headless-runner/resume-grant-revocation.js"
@@ -158,11 +158,6 @@ const adminOrganizationPageQuerySchema = adminPageQuerySchema.extend({
 
 const updateOrganizationFreeSeatsSchema = z.object({
   totalFreeSeats: z.number().int().min(DEFAULT_ORGANIZATION_FREE_SEAT_COUNT).max(100000),
-})
-
-const updateOrganizationOpenWorkWebAccessSchema = z.object({
-  enabled: z.boolean(),
-  reason: z.string().trim().min(3).max(500),
 })
 
 const updateOrganizationDpaSchema = z.object({
@@ -2150,7 +2145,7 @@ export function registerAdminRoutes<T extends { Variables: AuthContextVariables 
     }),
     adminRoute(),
     async (c) => {
-      const body = updateOrganizationOpenWorkWebAccessSchema.safeParse(await c.req.json().catch(() => null))
+      const body = webAccessInput.safeParse(await c.req.json().catch(() => null))
       if (!body.success) {
         return c.json({ error: "invalid_request", message: body.error.issues[0]?.message ?? "Invalid OpenWork Web access request." }, 400)
       }
@@ -2160,67 +2155,7 @@ export function registerAdminRoutes<T extends { Variables: AuthContextVariables 
         return c.json({ error: "invalid_request", message: "Invalid organization id." }, 400)
       }
 
-      if (body.data.enabled && await organizationHasOngoingOpenWorkWebSubscription(organizationId)) {
-        return c.json({
-          error: "openwork_web_subscription_exists",
-          message: "Cancel or finish the existing paid OpenWork Web subscription before granting complimentary access.",
-        }, 409)
-      }
-
-      const actorUserId = c.get("user").id
-      const capture = auditChangeCapture(c)
-      const result = await db.transaction(async (tx) => {
-        const organizations = await tx
-          .select({ id: OrganizationTable.id, metadata: OrganizationTable.metadata })
-          .from(OrganizationTable)
-          .where(eq(OrganizationTable.id, organizationId))
-          .limit(1)
-          .for("update")
-        const organization = organizations[0]
-        if (!organization) {
-          return "not_found"
-        }
-
-        const webSubscriptions = await tx
-          .select({
-            status: OrgSubscriptionTable.status,
-            stripe_price_id: OrgSubscriptionTable.stripe_price_id,
-            payment_failed: OrgSubscriptionTable.payment_failed,
-          })
-          .from(OrgSubscriptionTable)
-          .where(and(
-            eq(OrgSubscriptionTable.organization_id, organizationId),
-            eq(OrgSubscriptionTable.type, "web"),
-          ))
-          .limit(1)
-          .for("update")
-        const webSubscription = webSubscriptions[0] ?? null
-        if (body.data.enabled && webSubscription && isOngoingOpenWorkWebSubscriptionStatus(webSubscription.status)) {
-          return "subscription_exists"
-        }
-
-        const metadata = setOpenWorkWebComplimentaryAccess(organization.metadata, body.data.enabled)
-        const previousAccess = hasOpenWorkWebComplimentaryAccess(readOrganizationMetadata(organization.metadata))
-
-        await tx
-          .update(OrganizationTable)
-          .set({ metadata })
-          .where(eq(OrganizationTable.id, organizationId))
-        const audit = await writeLegacyOrChangesInTx(tx, capture, {
-          organizationId,
-          actorUserId,
-          action: body.data.enabled
-            ? ORGANIZATION_AUDIT_ACTIONS.openWorkWebComplimentaryAccessGranted
-            : ORGANIZATION_AUDIT_ACTIONS.openWorkWebComplimentaryAccessRevoked,
-          payload: {
-            reason: body.data.reason,
-            complimentaryAccess: body.data.enabled,
-          },
-        }, [complimentaryAccessEvent(organizationId, previousAccess, body.data.enabled, body.data.reason.trim().length > 0)])
-
-        return { metadata, webSubscription, audit }
-      })
-
+      const result = await setAdminWebAccess(organizationId, body.data, c.get("user").id, auditChangeCapture(c))
       if (result === "not_found") {
         return c.json({ error: "not_found", message: "Organization not found." }, 404)
       }
@@ -2231,14 +2166,7 @@ export function registerAdminRoutes<T extends { Variables: AuthContextVariables 
         }, 409)
       }
 
-      logLegacyOrChanges(capture, result.audit)
-      return c.json({
-        ok: true,
-        organization: {
-          id: organizationId,
-          openworkWebAccess: readAdminOpenWorkWebAccess(result.metadata, result.webSubscription),
-        },
-      })
+      return c.json({ ok: true, organization: { id: organizationId, openworkWebAccess: result } })
     },
   )
 

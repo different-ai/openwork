@@ -162,6 +162,11 @@ export const auditServiceActionDeclarations = [
     notes: `A member's background agent asks for one extra check of its own member's sources. Only the agent's read-scoped check token sees it; it changes only that member's agent schedule, capped per day and inside their hours. Refusals (limit, outside hours, unreadable time) are recorded as failed outcomes. ${MCP_PRINCIPAL}`,
   },
   {
+    action: "organization.web.complimentary.set", kind: "platform.admin.organization", class: "tenant_change", resource: { type: "organization", idFrom: "organizationId argument (verified to exist)" }, origin: "platform_admin",
+    tools: ["den_set_org_web_access", "admin:den_set_org_web_access"], callSites: ["src/mcp/admin-tools.ts:den_set_org_web_access → setAdminWebAccess"],
+    notes: "Platform admin grants or revokes complimentary OpenWork Web access using the same subscription guard and change audit as the billing page. Does not change Stripe or member settings.",
+  },
+  {
     action: "organization.plan.set", kind: "platform.admin.organization", class: "tenant_change", resource: { type: "organization", idFrom: "organizationId argument (verified to exist)" }, origin: "platform_admin",
     tools: ["den_update_org_plan", "admin:den_update_org_plan"], callSites: ["src/mcp/admin-tools.ts:den_update_org_plan → updateOrganizationMetadata"],
     notes: "Platform-admin MCP tool (/mcp/admin or /mcp/agent admin capability). Tenant is the verified argument organization; actor is the platform admin user without a member id. REST equivalent organization.plan.update.",

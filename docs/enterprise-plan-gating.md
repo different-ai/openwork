@@ -184,6 +184,14 @@ end date. Stored in `organization.metadata.plan` (`tier`, `source`, `seats`,
 `endsAt`, `grantedAt`, `grandfatheredAt`); `limits.members` mirrors the number
 for one release. On Free the number is stored as `seatsFreeAdditional` above 5.
 
+Complimentary OpenWork Web access is separate from the plan. Platform admins
+with `mcp:write` can use `den_set_org_web_access` with `organizationId`,
+`enabled` and a required audit `reason` (3–500 characters). This uses the
+same transaction as the Billing switch. An ongoing Web subscription blocks
+grants. Check `organization.openworkWebAccess` in the result. Revoking the
+grant does not cancel Stripe or change member settings. The plan end date
+does not revoke this grant; use `enabled: false` to remove it.
+
 One pure rule (`ee/apps/den-api/src/organization-plan.ts`) decides how many
 users an organization may have, counting pending invitations, for every way
 people join: email invitations, SSO sign-up and verified-domain joins, and
