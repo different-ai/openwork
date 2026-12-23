@@ -7,6 +7,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 
 import { t } from "@/i18n";
@@ -33,6 +34,8 @@ import { DesktopIntegrationSection } from "../desktop-integration-section";
 
 export type PreferencesViewProps = {
   busy: boolean;
+  defaultModelLabel: string | null;
+  onChangeDefaultModel: () => void;
   showThinking: boolean;
   onToggleShowThinking: () => void;
   autoCompactContext: boolean;
@@ -83,6 +86,25 @@ export function PreferencesView(props: PreferencesViewProps) {
           <LayoutSectionTitle>{t("settings.model_title")}</LayoutSectionTitle>
           <LayoutSectionDescription>{t("settings.model_section_desc")}</LayoutSectionDescription>
         </LayoutSectionHeader>
+
+        <LayoutSectionItem>
+          <LayoutSectionItemHeader>
+            <LayoutSectionItemTitle>{t("settings.default_model")}</LayoutSectionItemTitle>
+            <LayoutSectionItemDescription>{t("settings.default_model_desc")}</LayoutSectionItemDescription>
+            <LayoutSectionItemHeaderActions>
+              <Button
+                variant="outline"
+                size="sm"
+                className="max-w-64"
+                aria-label={t("settings.default_model_change", { model: props.defaultModelLabel ?? t("session.default_model") })}
+                disabled={props.busy}
+                onClick={props.onChangeDefaultModel}
+              >
+                <span className="truncate">{props.defaultModelLabel ?? t("session.default_model")}</span>
+              </Button>
+            </LayoutSectionItemHeaderActions>
+          </LayoutSectionItemHeader>
+        </LayoutSectionItem>
 
         <LayoutSectionItem>
           <LayoutSectionItemHeader>

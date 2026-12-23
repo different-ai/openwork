@@ -65,6 +65,9 @@ export function shouldSelectInitialAuto(input: { available: readonly ModelRef[];
   return input.empty && !input.explicit && Boolean(starterModel(input.available))
     && (!input.current || (input.current.providerID === "opencode" && input.current.modelID === "big-pickle"));
 }
+export function hasExplicitModelChoice() {
+  try { return window.localStorage.getItem(EXPLICIT_MODEL_CHOICE_KEY) !== null; } catch { return false; }
+}
 export function markExplicitModelChoice() {
   try { window.localStorage.setItem(EXPLICIT_MODEL_CHOICE_KEY, "1"); } catch {}
 }
