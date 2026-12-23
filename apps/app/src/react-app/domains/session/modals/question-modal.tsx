@@ -22,7 +22,7 @@ export type QuestionPanelProps = {
   requestId?: string;
   shortcutActive?: boolean;
   variant?: "composer" | "thread";
-  onAutoAdvance?: () => void;
+  inlineFlow?: { onUsed: () => void };
 };
 
 type QuestionState = {
@@ -139,6 +139,13 @@ function saveQuestionDraft(requestId: string, draft: QuestionDraft) {
   if (!oldest.done) questionDrafts.delete(oldest.value);
 }
 
+export function typedQuestionAnswers(requestId: string, questions: QuestionInfo[], text: string): string[][] | null {
+  const draft = questionDrafts.get(requestId)?.state;
+  const index = draft?.currentIndex ?? 0;
+  if (!questions[index] || questions[index].custom === false) return null;
+  return questions.map((_, position) => position < index ? draft?.answers[position] ?? [] : position === index ? [text] : []);
+}
+
 export function clearQuestionDrafts() {
   questionDrafts.clear();
 }
@@ -148,7 +155,7 @@ const QUESTION_TEXT_SCROLLS_IN_WINDOW_SHARE =
 const QUESTION_OPTIONS_SCROLL_IN_WINDOW_SHARE = "max-h-[min(18rem,40vh)] space-y-3 overflow-auto px-4 py-3";
 
 export function QuestionPanel(props: QuestionPanelProps) {
-  const draftKey = props.collapsible ? props.requestId : undefined;
+  const draftKey = props.collapsible || props.inlineFlow ? props.requestId : undefined;
   const [state, dispatch] = useReducer(
     questionReducer,
     draftKey,
@@ -223,7 +230,10 @@ export function QuestionPanel(props: QuestionPanelProps) {
       return;
     }
     void Promise.resolve(sent)
-      .catch(() => {})
+      .catch(() => {
+        settledDraftKey.current = undefined;
+        if (draftKey) saveQuestionDraft(draftKey, { state: stateRef.current, collapsed });
+      })
       .finally(() => {
         replying.current = false;
       });
@@ -232,6 +242,11 @@ export function QuestionPanel(props: QuestionPanelProps) {
     settledDraftKey.current = draftKey;
     if (draftKey) questionDrafts.delete(draftKey);
     props.onDismiss?.();
+  };
+  const skip = () => {
+    if (!props.inlineFlow) return dismiss();
+    props.inlineFlow.onUsed();
+    commitAnswer(state.currentIndex, []);
   };
 
   const currentQuestion = props.questions[state.currentIndex];
@@ -356,7 +371,7 @@ export function QuestionPanel(props: QuestionPanelProps) {
     };
     return (
       <section
-        className="my-2 flex w-full min-w-0 flex-col gap-2 rounded-2xl border border-foreground/15 bg-background px-4 py-2.5 text-foreground shadow-xs"
+        className="my-2 flex w-full min-w-0 flex-col gap-2 rounded-2xl border border-foreground/15 bg-background px-4 py-2 text-foreground shadow-xs"
         data-question-variant="thread"
         aria-label={currentQuestion.header || t("common.question")}
       >
@@ -398,10 +413,10 @@ export function QuestionPanel(props: QuestionPanelProps) {
                   tabIndex={currentQuestion.multiple ? undefined : idx === tabStop ? 0 : -1}
                   disabled={props.busy}
                   onClick={(event) => {
-                    if (props.onAutoAdvance && event.detail > 1) return;
-                    if (props.onAutoAdvance && !currentQuestion.multiple && !isLastQuestion && !props.busy) {
+                    if (props.inlineFlow && event.detail > 1) return;
+                    if (props.inlineFlow && !currentQuestion.multiple && !isLastQuestion && !props.busy) {
                       commitAnswer(state.currentIndex, [option.label]);
-                      props.onAutoAdvance();
+                      props.inlineFlow.onUsed();
                       return;
                     }
                     pick(option.label, idx);
@@ -471,7 +486,7 @@ export function QuestionPanel(props: QuestionPanelProps) {
           ) : null}
           <div className="ms-auto flex items-center gap-2">
             {props.onDismiss ? (
-              <Button variant="ghost" size="sm" className="text-muted-foreground" disabled={props.busy} title={t("question_modal.dismiss_hint")} onClick={dismiss}>
+              <Button variant="ghost" size="sm" className="text-muted-foreground" disabled={props.busy} title={t("question_modal.dismiss_hint")} onClick={skip}>
                 {t("question_modal.skip")}
               </Button>
             ) : null}

@@ -145,7 +145,7 @@ import { ComputerRequestPanel } from "@/react-app/domains/session/computer/compu
 import { PrivateValueKeysPill } from "@/react-app/domains/session/computer/private-value-keys-pill";
 import { compactActivityLayout } from "./compact-activity";
 import { clearPrivateInput, useComputerRequest, useComputerStore } from "@/react-app/domains/session/computer/computer-store";
-import { QuestionPanel } from "@/react-app/domains/session/modals/question-modal";
+import { QuestionPanel, typedQuestionAnswers } from "@/react-app/domains/session/modals/question-modal";
 import { AgentFormCard } from "@/react-app/domains/session/modals/agent-form-card";
 import { ComposerSubagentTracker, useComposerRemoteTasks, useComposerSubagentParts } from "@/react-app/domains/session/surface/composer/composer-subagent-tracker";
 import { NO_RUNNING_JOBS } from "@/app/lib/background-shell-tasks";
@@ -1329,7 +1329,8 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     props.onOpenTarget?.(target, { ...options, sessionTargets: sessionFileEvidence }, props.sessionId);
   }, [props.onOpenTarget, props.sessionId, sessionFileEvidence]);
   const compactActivity = useDesktopFeature("compactChatActivity");
-  const questionAutoAdvance = useDesktopFeature("questionAutoAdvance");
+  const inlineQuestionFlowEnabled = useDesktopFeature("inlineQuestionFlow");
+  const inlineQuestionFlow = useMemo(() => inlineQuestionFlowEnabled ? { onUsed: () => markFeatureUsed("inlineQuestionFlow") } : undefined, [inlineQuestionFlowEnabled]);
   const unifiedFileActionsEnabled = useDesktopFeature("unifiedFileActions");
   const officeVisualReview = useOfficeVisualReview();
   const deliveryTracker = useMemo(createMarkdownDeliveryTracker, [sessionOwner, props.client?.baseUrl, props.openworkToken]);
@@ -1492,6 +1493,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
   const runningShells = shellBook?.running;
   const backgroundShells = useMemo(() => sessionBackgroundShells(runningShells, props.sessionId), [runningShells, props.sessionId]);
   const dismissThreadQuestionBeforeSendRef = useRef(false);
+  const answerThreadQuestionRef = useRef<((text: string) => Promise<void>) | null>(null);
   const followUpSuggestion = useFollowUpSuggestion({
     enabled: !archived && !snapshot?.session.parentID,
     client: opencodeClient,
@@ -1818,9 +1820,28 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     props.onDraftChange(buildDraft("", []));
   }, [buildDraft, clearComposerSession, clearPersistedDraft, props.onDraftChange, props.sessionId]);
 
+  const answerQuestionFromComposer = useCallback(async () => {
+    const answer = answerThreadQuestionRef.current;
+    const composer = useComposerStateStore.getState().sessions[props.sessionId];
+    if (!answer || !composer || composer.attachments.length > 0 || composer.revertMessageId) return false;
+    if (archived || !archiveStateKnown || sessionWorkHeld(props.opencodeBaseUrl, props.sessionId)) return false;
+    const reply = buildDraft(composer.draft.trim(), [], composer);
+    const text = (reply.resolvedText ?? reply.text).trim();
+    if (!text || reply.command || reply.mode !== "prompt" || reply.parts.some((part) => part.type !== "text" && part.type !== "paste")) return false;
+    try {
+      await answer(text);
+    } catch {
+      return true;
+    }
+    if (useComposerStateStore.getState().sessions[props.sessionId] === composer
+      && getComposerSessionDraftScope(props.sessionId) === persistedDraftKey) clearComposer();
+    return true;
+  }, [archived, archiveStateKnown, buildDraft, clearComposer, persistedDraftKey, props.opencodeBaseUrl, props.sessionId]);
+
   const handleSend = useCallback(async (sourceComposer?: ComposerSessionState, steer = false, retry?: ComposerSessionState, queue = false, firstTurn?: ComposerAutoSendPayload) => {
     if (archived || !archiveStateKnown || sessionWorkHeld(props.opencodeBaseUrl, props.sessionId)) return;
     if ([...pendingSendsRef.current.values()].includes(sessionOwner)) return;
+    if (!sourceComposer && !retry && !queue && answerThreadQuestionRef.current && await answerQuestionFromComposer()) return;
     const generation = getQueuedSendGeneration(props.sessionId);
     const composerState = useComposerStateStore.getState();
     const composerCheckpoint = composerState.sessions[props.sessionId];
@@ -1942,7 +1963,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     } finally {
       setAttachmentsUploading(false);
     }
-  }, [archived, archiveStateKnown, attachments, baseRenderedMessages, buildDraft, clearComposer, draft, mentions, pasteParts, persistedDraftKey, props.onDraftChange, props.opencodeBaseUrl, props.sessionId, sendDraft, sessionOwner, setError, inboxClient, props.readPromptBindingRevision]);
+  }, [archived, archiveStateKnown, attachments, baseRenderedMessages, buildDraft, clearComposer, draft, mentions, pasteParts, persistedDraftKey, props.onDraftChange, props.opencodeBaseUrl, props.sessionId, sendDraft, sessionOwner, setError, inboxClient, props.readPromptBindingRevision, answerQuestionFromComposer]);
 
   useEffect(() => {
     if (model.transitionState !== "idle") return;
@@ -2013,6 +2034,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
 
   const handleSteer = useCallback(async () => {
     if (pendingStopsRef.current.has(sessionOwner)) return;
+    if (answerThreadQuestionRef.current && await answerQuestionFromComposer()) return;
     clearPrivateInput(props.sessionId);
     setSteering(true);
     const phase = getQueuedDrainState(props.sessionId).phase;
@@ -2021,7 +2043,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       return;
     }
     await handleSend(undefined, true);
-  }, [autoSending, handleQueue, handleSend, props.sessionId, sessionOwner]);
+  }, [answerQuestionFromComposer, autoSending, handleQueue, handleSend, props.sessionId, sessionOwner]);
 
   const reorderQueuedItems = useCallback((ids: string[]) => {
     reorderQueuedDrafts(props.sessionId, ids);
@@ -3028,6 +3050,14 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
   const threadQuestion = composerQuestionForConnectionDecision(props.activeQuestion, nativeConnectionRequest);
   const answeringThreadQuestion = threadQuestion?.sessionID === props.sessionId;
   dismissThreadQuestionBeforeSendRef.current = answeringThreadQuestion;
+  answerThreadQuestionRef.current = inlineQuestionFlow && answeringThreadQuestion && threadQuestion && !threadQuestion.form && props.respondQuestion
+    && typedQuestionAnswers(threadQuestion.id, threadQuestion.questions, "")
+    ? async (text) => {
+      const answers = typedQuestionAnswers(threadQuestion.id, threadQuestion.questions, text);
+      if (!answers) return;
+      inlineQuestionFlow.onUsed();
+      await props.respondQuestion?.(threadQuestion.id, answers);
+    } : null;
   const threadQuestionCard = threadQuestion ? (
     <div data-composer-interaction="question" className="mx-auto w-full max-w-3xl px-2 md:px-10">
       {threadQuestion.form ? (
@@ -3046,11 +3076,11 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
         <QuestionPanel
           key={threadQuestion.id}
           variant="thread"
-          onAutoAdvance={questionAutoAdvance ? () => markFeatureUsed("questionAutoAdvance") : undefined}
+          inlineFlow={inlineQuestionFlow}
           questions={threadQuestion.questions}
           busy={props.questionReplyBusy ?? false}
           requestId={threadQuestion.id}
-          onReply={(answers) => Promise.resolve(props.respondQuestion?.(threadQuestion.id, answers)).catch(() => {})}
+          onReply={(answers) => props.respondQuestion?.(threadQuestion.id, answers)}
           onDismiss={props.respondQuestion ? () => {
             void Promise.resolve(props.respondQuestion?.(threadQuestion.id, null)).catch(() => {});
           } : undefined}
@@ -3355,6 +3385,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
                       onMcpReopenAuthorization={handleMcpReopenAuthorization}
                       getConnectionDecision={getConnectionDecision}
                       continueAfterConnection={archived ? undefined : continueAfterConnection}
+                      inlineQuestionFlow={inlineQuestionFlowEnabled}
                       connectionQuestionToolCallId={nativeConnectionRequest?.questionToolCallId ?? null}
                     >
                       <SkillSharingProvider
@@ -3494,6 +3525,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
         steering={steering}
         followUpDefault={local.prefs.followUpDefault}
         answeringQuestion={answeringThreadQuestion}
+        questionPlaceholder={answerThreadQuestionRef.current ? t("composer.placeholder_question") : undefined}
         submissionPreparing={preparingCloudTools || sending || autoSending || computerTarget.pending}
         queuedCount={queuedItems.length}
         disabled={!archiveStateKnown || archiveHeld || model.transitionState !== "idle" || sessionModelPending || sessionModelUnavailable || queuedDrainState.phase.kind === "admission_unknown"}

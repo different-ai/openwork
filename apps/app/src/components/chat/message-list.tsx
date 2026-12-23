@@ -60,7 +60,7 @@ import {
   personalAgentProposalsInParts,
   OpenWorkAutomationProposalTool,
 } from "@/components/tools/openwork-automation-proposal"
-import { QuestionTool, questionToolAnswers } from "@/components/tools/question"
+import { QuestionTool, questionToolAnswers, settledQuestionAnswers } from "@/components/tools/question"
 import { SkillTool } from "@/components/tools/skill"
 import { TodoWriteTool } from "@/components/tools/todowrite"
 import { WebfetchTool } from "@/components/tools/webfetch"
@@ -278,7 +278,7 @@ function isReservedConnectionQuestionPart(part: ToolUIPart | DynamicToolUIPart):
 }
 
 const ToolMessageInner = ({ part, repeat }: ToolMessageProps) => {
-  const { connectorIdentities, onMcpReconnect, onMcpReopenAuthorization, connectionQuestionToolCallId, getConnectionDecision, renderAgentProposal } = useMessageList()
+  const { connectorIdentities, onMcpReconnect, onMcpReopenAuthorization, connectionQuestionToolCallId, getConnectionDecision, renderAgentProposal, inlineQuestionFlow } = useMessageList()
   const pinnedRemoteThreads = React.useContext(PinnedRemoteThreadsContext)
   const pinnedQuestions = React.useContext(PinnedQuestionsContext)
   const pinnedProposals = React.useContext(PinnedAutomationProposalsContext)
@@ -339,6 +339,9 @@ const ToolMessageInner = ({ part, repeat }: ToolMessageProps) => {
   }
 
   const statusUnknown = isToolPartInFlight(part) && (lifecycle === "interrupted" || (!lifecycle && !parentActive))
+  if (statusUnknown && inlineQuestionFlow && lifecycle === "interrupted" && isQuestionToolPart(part)) {
+    return <QuestionTool part={part} inlineFlow abandoned />
+  }
   if (statusUnknown) {
     return (
       <div className="text-sm text-muted-foreground" data-tool-lifecycle="unknown">
@@ -398,7 +401,7 @@ const ToolMessageInner = ({ part, repeat }: ToolMessageProps) => {
   }
 
   if (isQuestionToolPart(part)) {
-    return pinnedQuestions.has(part.toolCallId) ? null : <QuestionTool part={part} />
+    return pinnedQuestions.has(part.toolCallId) ? null : <QuestionTool part={part} inlineFlow={inlineQuestionFlow} />
   }
 
   if (part.type === "dynamic-tool" && (isAutomationProposalToolPart(part) || (renderAgentProposal && isPersonalAgentProposalToolPart(part)))) {
@@ -1669,9 +1672,9 @@ function collectRemoteThreadStarts(items: UIMessageWithIndex[]) {
   return [...starts.values()]
 }
 
-function collectAnsweredQuestions(items: UIMessageWithIndex[]) {
+function collectAnsweredQuestions(items: UIMessageWithIndex[], inlineFlow = false) {
   return items.flatMap(({ message }) => message.role !== "assistant" || isSessionErrorMessage(message) ? [] : message.parts.flatMap((part) =>
-    isToolUIPart(part) && isQuestionToolPart(part) && !isReservedConnectionQuestionPart(part) && questionToolAnswers(part) ? [part] : []))
+    isToolUIPart(part) && isQuestionToolPart(part) && !isReservedConnectionQuestionPart(part) && (inlineFlow ? settledQuestionAnswers(part) : questionToolAnswers(part)) ? [part] : []))
 }
 
 function collectAutomationProposals(items: UIMessageWithIndex[], withAgentProposals: boolean): DynamicToolUIPart[] {
@@ -1715,7 +1718,7 @@ function MessageGroup({
   isStreaming,
   newestAppCallIds,
 }: AssistantMessageGroupProps) {
-  const { onForkAtMessage, forkingMessageId, showThinking, readOnly, getConnectionDecision, resolveReplyModelTitle, autoRoutes, resolveAutoRouteName, sessionId, renderAgentProposal, portableReplyCopy } = useMessageList()
+  const { onForkAtMessage, forkingMessageId, showThinking, readOnly, getConnectionDecision, resolveReplyModelTitle, autoRoutes, resolveAutoRouteName, sessionId, renderAgentProposal, portableReplyCopy, inlineQuestionFlow } = useMessageList()
   const [renderedProse] = React.useState(() => new Map<HTMLElement, string>())
   const [openedRows] = React.useState(() => new Set<string>())
   const connectionCardParts = React.useMemo(() => connectionCardPartIds(items, getConnectionDecision), [items, getConnectionDecision])
@@ -1878,7 +1881,7 @@ function MessageGroup({
     && !stepsNeedAttention(stepItems, connectionCardParts, turnAnswered(proseItems))
   const pinnedRemoteThreads = collapseSteps ? remoteThreadStarts : []
   const pinnedRemoteIds = pinnedRemoteThreads.length > 0 ? new Set(pinnedRemoteThreads.map(({ part }) => part.toolCallId)) : NO_PINNED_REMOTE_THREADS
-  const answeredQuestions = collapseSteps ? collectAnsweredQuestions(stepItems) : []
+  const answeredQuestions = collapseSteps ? collectAnsweredQuestions(stepItems, inlineQuestionFlow) : []
   const answeredQuestionIds = answeredQuestions.length > 0 ? new Set(answeredQuestions.map((part) => part.toolCallId)) : NO_PINNED_QUESTIONS
   const pinnedProposals = collectAutomationProposals(items, Boolean(renderAgentProposal))
   const pinnedProposalIds = pinnedProposals.length > 0 ? new Set(pinnedProposals.map((part) => part.toolCallId)) : NO_PINNED_PROPOSALS
@@ -1905,7 +1908,7 @@ function MessageGroup({
     const isLastMessage = isLastGroup && item.index === lastItem.index
 
     return (
-      <div key={item.message.id} className="[&:not(:has(:is(span,p,img,svg,button,pre,a,li,iframe,video,canvas,input,textarea,hr,table)))]:hidden">
+      <div key={item.message.id} className="[&:not(:has(:is(span,p,img,svg,button,pre,a,li,iframe,video,canvas,input,textarea,hr,table,dl)))]:hidden">
         <MessageComponent
           message={item.message}
           isLastMessage={isLastMessage}
@@ -2025,7 +2028,7 @@ function MessageGroup({
       ) : null}
       {answeredQuestions.map((part) => (
         <Message key={`answered-question-${part.toolCallId}`} data-answered-question="" className="mx-auto flex w-full max-w-3xl flex-col px-2 md:px-10">
-          <QuestionTool part={part} />
+          <QuestionTool part={part} inlineFlow={inlineQuestionFlow} />
         </Message>
       ))}
       {creationRuns.map(run => <Message key={`creation-${run.id}`} className="mx-auto flex w-full max-w-3xl flex-col px-2 md:px-10"><AppBuilderStep run={run} startedAt={getMessageCreated(items[0]!.message)} completedAt={getMessageCompleted(lastItem.message)} activity={run === creationRuns.at(-1) ? panelActivity : null} active={creationLive && (run === creationRuns.at(-1) || Boolean(run.preparation && isToolPartInFlight(run.preparation)) || run.builds.some(isToolPartInFlight))} /></Message>)}

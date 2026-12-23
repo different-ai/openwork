@@ -111,6 +111,7 @@ type ComposerProps = CloudCatalogControls & {
   steering: boolean;
   followUpDefault?: "queue" | "steer";
   answeringQuestion?: boolean;
+  questionPlaceholder?: string;
   submissionPreparing: boolean;
   submissionPreparingLabel?: string;
   queuedCount: number;
@@ -1829,7 +1830,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
               pastedText={pastedTextTokens}
               attachments={attachmentTokens}
               submitDisabled={props.disabled}
-              placeholder={followUpSuggestion ?? extensionPlaceholder ?? t("composer.placeholder")}
+              placeholder={props.questionPlaceholder ?? followUpSuggestion ?? extensionPlaceholder ?? t("composer.placeholder")}
               placeholderShortcut={followUpSuggestion ? "Tab" : undefined}
               onChange={(value) => {
                 if (value.trim()) startFirstTask("typed");

@@ -244,6 +244,7 @@ export default {
   "extensions.detail_subagent": "Subagent",
   "extensions.detail_agent_unavailable": "Unavailable for chat",
   "composer.placeholder": "Describe your task...",
+  "composer.placeholder_question": "Or type your answer...",
   "composer.run_task": "Run task",
   "composer.steer": "Send",
   "composer.steer_hint": "Send now — the agent will adjust mid-task",
