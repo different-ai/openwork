@@ -13,7 +13,6 @@ export async function compressImageFile(file: File): Promise<File> {
     bitmap = await createImageBitmap(file);
     return await encodeSmallerImage(file, bitmap);
   } catch {
-    // Compression is optional. Keep the original bytes subject to the normal upload limits.
     return file;
   } finally {
     bitmap?.close();
