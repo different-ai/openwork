@@ -30,7 +30,7 @@ export function sha256Hex(bytes: Uint8Array): string {
   return createHash("sha256").update(bytes).digest("hex")
 }
 
-const strictUtf8 = new TextDecoder("utf-8", { fatal: true })
+const strictUtf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
 
 export function skillFileText(bytes: Uint8Array): string | null {
   if (bytes.includes(0)) return null
