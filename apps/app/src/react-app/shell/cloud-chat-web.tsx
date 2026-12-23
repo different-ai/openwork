@@ -17,7 +17,7 @@ import { SidebarInset, SidebarProvider, useSidebar } from "@/components/ui/sideb
 import { SessionHistoryLoading } from "../domains/session/surface/session-history"
 import { OwDotTicker } from "./dot-ticker"
 import { CloudChatSidebar } from "../domains/session/sidebar/cloud-chat-sidebar"
-import { SidebarToggle } from "../domains/session/sidebar/sidebar-chrome"
+import { SidebarToggle } from "./sidebar-chrome"
 import { isMacPlatform } from "@/app/utils"
 import { remoteThreadKey, type RemoteThreadStart } from "@/lib/remote-session-thread"
 import { useDenAuth } from "@/react-app/kernel/den-auth-context"

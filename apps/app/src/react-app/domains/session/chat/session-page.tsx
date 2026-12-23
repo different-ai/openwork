@@ -68,7 +68,7 @@ import { projectGroup, projectHistory, projectLabel, type ChatProjects } from ".
 import { WorkbenchPaneHeader } from "./workbench-pane-header";
 import { SessionHeaderOrigin } from "./session-header-origin";
 import { ComputerHeaderProvider, SessionHeaderComputerSlot } from "../surface/composer/session-computer-header";
-import { MainSidebarControls } from "../sidebar/sidebar-chrome";
+import { MainSidebarControls } from "../../../shell/sidebar-chrome";
 import { MobileChatActions, MobileChatNavigation } from "./mobile-chat-navigation";
 import { useSessionManagementStore } from "../sidebar/session-management-store";
 import { ActionMenuItems } from "@/components/ui/action-menu-items";
@@ -134,14 +134,6 @@ import { useActivePanelTab, usePanelTabStore, useSessionPanelState } from "../pa
 import { useWorkspaceShellLayout } from "../../../shell/workspace-shell-layout";
 import { useControlAction, type OpenworkControlAction } from "../../../shell/control/control-provider";
 import { cn } from "@/lib/utils";
-import {
-  canNavigateSelectedConversationHistory,
-  createConversationTabHistory,
-  navigateConversationTabHistory,
-  syncConversationTabHistory,
-  type ConversationTabHistory,
-  type ConversationHistoryDirection,
-} from "./conversation-tab-history";
 import { useRouteWorkbench, useWorkbenchStore, workbenchSideChatsOf, type WorkbenchSessionTab } from "./workbench-store";
 import { isSameWorkbenchSession, workbenchSessionKey } from "./workbench-store";
 import { ReactSessionRuntime } from "../sync/runtime-sync";
@@ -166,14 +158,6 @@ const EMPTY_TRANSCRIPT_TARGETS: OpenTarget[] = [];
 const EMPTY_SESSION_REFERENCE_INVENTORIES: readonly SessionReferenceInventory[] = [];
 
 export type OpenSessionTab = WorkbenchSessionTab;
-
-type PendingConversationHistoryNavigation = {
-  history: ConversationTabHistory;
-  fromWorkspaceId: string;
-  fromSessionId: string | null;
-  targetSessionId: string;
-  targetSplitSessionId: string | null;
-};
 
 type StatusBarOverrides = {
   showSettingsButton: boolean;
@@ -277,7 +261,6 @@ export type SessionPageProps = {
   isSessionReferenceCurrent?: (reference: SessionReferenceIdentity) => boolean;
   sessionNumberShortcuts: SessionNumberShortcutsState;
   selectedSessionId: string | null;
-  historySessionId?: string | null;
   selectedWorkspaceId: string;
   selectedWorkspaceDisplay: {
     id?: string;
@@ -622,11 +605,6 @@ export function SessionPage(props: SessionPageProps) {
   const focusWorkbenchPane = useWorkbenchStore((state) => state.focusPane);
   const focusSideChat = useWorkbenchStore((state) => state.focusSideChat);
   const removeSideChat = useWorkbenchStore((state) => state.removeSideChat);
-  const historySessionId = props.historySessionId ?? props.selectedSessionId;
-  const [conversationHistory, setConversationHistory] = useState(() => (
-    createConversationTabHistory(props.selectedWorkspaceId, historySessionId)
-  ));
-  const [pendingConversationHistoryNavigation, setPendingConversationHistoryNavigation] = useState<PendingConversationHistoryNavigation | null>(null);
   const [createGroupOpen, setCreateGroupOpen] = useState(false);
   const [createGroupLabel, setCreateGroupLabel] = useState("");
   const [createGroupWorkspaceId, setCreateGroupWorkspaceId] = useState<string | null>(null);
@@ -1078,47 +1056,6 @@ export function SessionPage(props: SessionPageProps) {
     [props.selectedSessionId, props.selectedWorkspaceId, props.sidebar.workspaceSessionGroups],
   );
   useEffect(() => {
-    if (pendingConversationHistoryNavigation) {
-      if (
-        pendingConversationHistoryNavigation.history.workspaceId === props.selectedWorkspaceId &&
-        pendingConversationHistoryNavigation.targetSessionId === historySessionId
-      ) {
-        setConversationHistory(pendingConversationHistoryNavigation.history);
-        setPendingConversationHistoryNavigation(null);
-        return;
-      }
-      if (
-        pendingConversationHistoryNavigation.fromWorkspaceId === props.selectedWorkspaceId &&
-        pendingConversationHistoryNavigation.fromSessionId === historySessionId
-      ) {
-        return;
-      }
-      setPendingConversationHistoryNavigation(null);
-    }
-
-    setConversationHistory((current) => syncConversationTabHistory(
-      current,
-      props.selectedWorkspaceId,
-      historySessionId,
-      splitSession?.sessionId ?? null,
-    ));
-  }, [
-    historySessionId,
-    openWorkbenchTab,
-    pendingConversationHistoryNavigation,
-    props.selectedWorkspaceId,
-    props.sidebar.workspaceSessionGroups,
-    setWorkbenchSplit,
-    splitSession,
-  ]);
-  useEffect(() => {
-    if (!pendingConversationHistoryNavigation) return undefined;
-    const id = window.setTimeout(() => {
-      setPendingConversationHistoryNavigation((current) => current === pendingConversationHistoryNavigation ? null : current);
-    }, 5000);
-    return () => window.clearTimeout(id);
-  }, [pendingConversationHistoryNavigation]);
-  useEffect(() => {
     props.onSessionTabsChange?.(sessionTabs.filter((tab) => !tab.draftDestination));
   }, [sessionTabs, props.onSessionTabsChange]);
   const sessionActionTitle = sessionActionTarget?.title ?? "";
@@ -1266,18 +1203,6 @@ export function SessionPage(props: SessionPageProps) {
   const archiveLabel = currentSessionArchive?.archived
     ? t("session_management.unarchive_session")
     : t("session_management.archive_session");
-  const canGoBackInConversationHistory = !pendingConversationHistoryNavigation && canNavigateSelectedConversationHistory(
-    conversationHistory,
-    props.selectedWorkspaceId,
-    historySessionId,
-    "back",
-  );
-  const canGoForwardInConversationHistory = !pendingConversationHistoryNavigation && canNavigateSelectedConversationHistory(
-    conversationHistory,
-    props.selectedWorkspaceId,
-    historySessionId,
-    "forward",
-  );
 
   const openSessionTab = useCallback((workspaceId: string, sessionId: string) => {
     openWorkbenchTab({
@@ -1578,25 +1503,6 @@ export function SessionPage(props: SessionPageProps) {
     workbenchPrimary,
   ]);
   useControlAction(focusWorkbenchSessionControlAction);
-
-  const navigateConversationHistory = useCallback((direction: ConversationHistoryDirection) => {
-    if (!canNavigateSelectedConversationHistory(
-      conversationHistory,
-      props.selectedWorkspaceId,
-      historySessionId,
-      direction,
-    )) return;
-    const next = navigateConversationTabHistory(conversationHistory, direction);
-    if (!next.entry) return;
-    setPendingConversationHistoryNavigation({
-      history: next.history,
-      fromWorkspaceId: props.selectedWorkspaceId,
-      fromSessionId: historySessionId,
-      targetSessionId: next.entry.sessionId,
-      targetSplitSessionId: next.entry.splitSessionId,
-    });
-    props.sidebar.onOpenSession(next.history.workspaceId, next.entry.sessionId);
-  }, [conversationHistory, historySessionId, props.selectedWorkspaceId, props.sidebar]);
 
   useEffect(() => {
     if (!showSessionLoadingState) {
@@ -2105,11 +2011,6 @@ export function SessionPage(props: SessionPageProps) {
           dashboardActive={props.sidebar.dashboardActive}
           dashboardLabel={props.sidebar.dashboardLabel}
           onOpenDashboard={props.sidebar.onOpenDashboard}
-          conversationHistory={{
-            canGoBack: canGoBackInConversationHistory,
-            canGoForward: canGoForwardInConversationHistory,
-            onNavigate: navigateConversationHistory,
-          }}
           onReorderWorkspaces={props.sidebar.onReorderWorkspaces}
           onStartResize={startLeftSidebarResize}
           onOpenAccountSettings={props.onOpenSettings}

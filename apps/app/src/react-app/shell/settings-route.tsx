@@ -510,8 +510,14 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
   const restrictionNotice = useRestrictionNotice();
   const desktopConfig = useDesktopConfig();
   const reloadCoordinator = useReloadCoordinator();
-  const [embeddedPath, setEmbeddedPath] = useState(props.initialPath ?? "general");
-  const [parents, setParents] = useState<Array<{ workspace: string; child: SettingsTab; tab: SettingsTab; path: string }>>([]);
+  const [pane, setPane] = useState(() => ({ paths: [props.initialPath ?? "general"], index: 0 }));
+  const embeddedPath = pane.paths[pane.index];
+  const setEmbeddedPath = useCallback((path: string) => {
+    setPane(current => current.paths[current.index] === path ? current : {
+      paths: [...current.paths.slice(0, current.index + 1), path],
+      index: current.index + 1,
+    });
+  }, []);
   const route = props.embedded
     ? parseSettingsPath(`/settings/${embeddedPath}`)
     : props.standaloneExtensions
@@ -2363,32 +2369,16 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
     return <Navigate to={target} replace state={location.state} />;
   }
 
-  const lastParent = parents.at(-1);
-  const parent = lastParent?.workspace === selectedWorkspaceId && lastParent.child === route.tab ? lastParent : undefined;
-  const openChild = (child: SettingsTab) => {
-    if (child === route.tab) return;
-    const trail = parent ? parents : [];
-    const existing = trail.findIndex((entry) => entry.tab === child);
-    setParents(existing < 0
-      ? [...trail, { workspace: selectedWorkspaceId, child, tab: route.tab, path: settingsPathForRoute(route) }]
-      : trail.slice(0, existing));
-    navigateSettingsPath(child);
+  const openCloudAccountSettings = () => {
+    navigateSettingsPath("cloud-account");
   };
-  const openCloudAccountSettings = () => openChild("cloud-account");
-  const backTo = parent ? {
-    tab: parent.tab,
-    onBack: () => {
-      setParents(parents.slice(0, -1));
-      navigateSettingsPath(parent.path);
-    },
-  } : route.tab === "ollama" ? { tab: "ai" as const, onBack: () => navigateSettingsPath("ai") } : undefined;
 
   const settingsView = (() => {
     switch (route.tab) {
       case "general":
         return (
           <GeneralSettingsView
-            onNavigateTab={openChild}
+            onNavigateTab={(tab) => navigateSettingsPath(tab)}
             developerMode={developerMode}
             onSendFeedback={() => platform.openLink(buildFeedbackUrl({ entrypoint: "settings" }))}
             onReportIssue={() => platform.openLink("https://github.com/different-ai/openwork/issues/new?template=bug.yml")}
@@ -2433,7 +2423,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
           <AiSettingsView
             key={JSON.stringify([chatEngine.baseUrl, runtimeWorkspaceId])}
             audience={providerAudience}
-            onLocalModels={() => openChild("ollama")}
+            onLocalModels={() => navigateSettingsPath("ollama")}
             shareRows={deviceShare.rows}
             onShareProvider={deviceShare.open}
             claudeAgent={providerAuthSnapshot.claudeAgent}
@@ -2709,7 +2699,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
                     gatewayConnectAbort.current?.abort();
                     setConnectingGatewayProviderId(null);
                   },
-                  onOpenAiProviders: () => openChild("ai"),
+                  onOpenAiProviders: () => navigateSettingsPath("ai"),
                 } : undefined}
               />
             )}
@@ -2831,7 +2821,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
             pickerOptions={modelPicker.options}
             directory={selectedWorkspaceRoot}
             pushToTalkEnabled={pushToTalkEnabled}
-            onOpenProviders={() => openChild("ai")}
+            onOpenProviders={() => navigateSettingsPath("ai")}
           />
         );
       case "computer":
@@ -2915,11 +2905,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
       ) : (
         <SettingsShell
           activeTab={route.tab}
-          backTo={backTo}
-          onSelectTab={(tab) => {
-            setParents([]);
-            navigateSettingsPath(tab);
-          }}
+          onSelectTab={(tab) => navigateSettingsPath(tab)}
           developerMode={developerMode}
           selectedWorkspaceId={selectedWorkspaceId}
           selectedWorkspaceName={selectedWorkspaceName}
@@ -2934,6 +2920,14 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
             navigationSessionId,
           )))}
           compact={props.embedded}
+          paneHistory={props.embedded ? {
+            canGoBack: pane.index > 0,
+            canGoForward: pane.index < pane.paths.length - 1,
+            onNavigate: direction => setPane(current => ({
+              ...current,
+              index: Math.max(0, Math.min(current.paths.length - 1, current.index + (direction === "back" ? -1 : 1))),
+            })),
+          } : undefined}
         >
           {settingsView}
         </SettingsShell>

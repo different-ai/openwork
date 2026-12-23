@@ -85,7 +85,7 @@
     "apps/app/src/react-app/domains/session/artifacts/workspace-file-tree.tsx": 2,
     "apps/app/src/react-app/domains/session/chat/new-task-composer.tsx": 3,
     "apps/app/src/react-app/domains/session/chat/session-empty-hero.tsx": 3,
-    "apps/app/src/react-app/domains/session/chat/session-page.tsx": 17,
+    "apps/app/src/react-app/domains/session/chat/session-page.tsx": 15,
     "apps/app/src/react-app/domains/session/chat/workbench-panel-group.tsx": 2,
     "apps/app/src/react-app/domains/session/chat/workbench-store.ts": 1,
     "apps/app/src/react-app/domains/session/chat/workbench-ui-state.ts": 1,
