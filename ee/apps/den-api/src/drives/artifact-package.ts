@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from "node:util"
-import { and, desc, eq, isNull } from "@openwork-ee/den-db/drizzle"
+import { and, desc, eq, inArray, isNull } from "@openwork-ee/den-db/drizzle"
 import {
   ConfigObjectTable as objects, ConfigObjectVersionTable as versions,
   DriveEntryTable as entries, McpAppStorageTable as stores,
@@ -105,7 +105,30 @@ async function repairProjection(artifact: DriveArtifact) {
 
 export async function loadDriveArtifact(ref: StorageDatabaseRef): Promise<DriveArtifact | null> {
   const [folder] = await db.$primary.select().from(entries).where(byArtifact(ref)).limit(1)
-  if (!folder) return null
+  return folder ? readArtifactPackage(ref, folder) : null
+}
+
+export async function recoverDriveCatalog(organizationId: Version["organizationId"], ids: string[]) {
+  const revisions = new Map<string, Version | null>()
+  if (!ids.length) return revisions
+  const folders = await db.$primary.select().from(entries).where(and(
+    eq(entries.organizationId, organizationId), eq(entries.kind, "artifact"), eq(entries.state, "ready"), inArray(entries.resourceId, ids),
+  ))
+  for (const folder of folders) {
+    const appId = folder.resourceId
+    if (!appId) continue
+    try {
+      const artifact = await readArtifactPackage({ organizationId, appId }, folder)
+      revisions.set(appId, artifact.version)
+    } catch (error) {
+      if (!(error instanceof DriveError)) throw error
+      revisions.set(appId, null)
+    }
+  }
+  return revisions
+}
+
+async function readArtifactPackage(ref: StorageDatabaseRef, folder: Entry) {
   const files = await db.$primary.select().from(entries).where(and(ready(folder), eq(entries.kind, "data"), eq(entries.resourceId, folder.id)))
   const source = files.find(row => row.path === folder.path + "/app.json")
   const database = files.find(row => row.path === folder.path + "/database.sqlite") ?? null

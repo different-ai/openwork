@@ -1,7 +1,7 @@
 import { z } from "zod"
 
 export const driveHeadKey = "drive.head"
-const stagingKey = "drive.staging"
+export const stagingKey = "drive.staging"
 const written = "written"
 const head = z.object({ generation: z.int().positive(), sha256: z.string().regex(/^[0-9a-f]{64}$/), rowCount: z.int().nonnegative() })
 const row = z.tuple([
@@ -36,13 +36,15 @@ function install(storage: CellStorage, next: Head) {
 function stage(storage: CellStorage, input: z.infer<typeof restore>, schema: string[]) {
   const { head: next, offset, rows } = input
   if (offset + rows.length > next.rowCount || (!rows.length && next.rowCount)) return stale()
-  if (offset === 0) {
+  const staged = progress.safeParse(storage.kv.get(stagingKey))
+  if (staged.success && same(staged.data.head, next)) {
+    if (offset + rows.length <= staged.data.offset) return ok()
+    if (offset !== staged.data.offset) return stale()
+  } else {
+    if (offset !== 0 || (staged.success && staged.data.head.generation >= next.generation)) return stale()
     for (const ddl of schema) storage.sql.exec(ddl).toArray()
     storage.sql.exec("DROP TABLE IF EXISTS drive_import").toArray()
     storage.sql.exec("CREATE TABLE drive_import AS SELECT " + columns + " FROM artifact_rows WHERE 0").toArray()
-  } else {
-    const staged = progress.safeParse(storage.kv.get(stagingKey))
-    if (!staged.success || !same(staged.data.head, next) || staged.data.offset !== offset) return stale()
   }
   for (const values of rows) storage.sql.exec("INSERT INTO drive_import VALUES (?,?,?,?,?,?,?,?,?,?)", ...values).toArray()
   const received = offset + rows.length
@@ -75,6 +77,8 @@ export function driveOperation(storage: CellStorage, input: z.infer<typeof drive
   if (input.action === "query") return missing()
   if (input.action === "restore") return storage.transactionSync(() => stage(storage, input, schema))
 
+  const staged = progress.safeParse(storage.kv.get(stagingKey))
+  if (staged.success && staged.data.head.generation >= input.head.generation && !same(staged.data.head, input.head)) return stale()
   if (!current || !same(current, input.previous) || input.head.generation !== current.generation + 1 || !matches(storage, current)) return missing()
   return storage.transactionSync(() => {
     for (const statement of input.statements) {

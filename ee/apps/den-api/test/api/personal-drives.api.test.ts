@@ -13,6 +13,8 @@ import { bootDen, field, list, summary, text, type Call } from "./harness.js"
 
 const files = new Map<string, Buffer>()
 let rejectDatabase = false
+let rejectManifest = false
+let onDatabasePut: (() => Promise<void>) | undefined
 const s3 = createServer(async (req, res) => {
   const url = new URL(req.url!, "http://127.0.0.1")
   if (!req.headers.authorization?.startsWith("AWS4-HMAC-SHA256 ") && !url.searchParams.has("X-Amz-Signature")) {
@@ -21,6 +23,8 @@ const s3 = createServer(async (req, res) => {
   const key = decodeURIComponent(url.pathname)
   if (req.method === "PUT") {
     if (rejectDatabase && key.includes("/database.sqlite/")) return res.writeHead(503).end()
+    if (rejectManifest && key.includes("/app.json/")) return res.writeHead(503).end()
+    if (key.includes("/database.sqlite/")) await onDatabasePut?.()
     const source = req.headers["x-amz-copy-source"]
     if (typeof source === "string") {
       const bytes = files.get(decodeURIComponent(source))
@@ -324,8 +328,11 @@ test("Drive commits app and data together before success, and restores a lost ru
   assert.notEqual(after[0], before[0])
   assert.notEqual(after[1], before[1])
   assert.equal(field(expect(await admin("GET", preview)), "sync"), null)
-  const { getMcpAppStorageBackend } = await import("../../src/mcp-app-storage/index.js")
-  const backend = getMcpAppStorageBackend()!
+  const { getMcpAppStorageBackend, setMcpAppStorageBackendForTests } = await import("../../src/mcp-app-storage/index.js")
+  const backend = getMcpAppStorageBackend()
+  assert.ok(backend)
+  const catalog = async () => list(field(expect(await admin("GET", "/v1/mcp-apps")), "apps"))
+    .find(item => item.connectionId === appId)?.resourceUri
   const ref = { organizationId: drive.organizationId, appId }
   const { db } = await import("../../src/db.js")
   const versionKey = eq(ConfigObjectVersionTable.id, normalizeDenTypeId("configObjectVersion", revisionId))
@@ -336,7 +343,14 @@ test("Drive commits app and data together before success, and restores a lost ru
   await db.delete(McpAppStorageTable).where(storageKey)
   assert.deepEqual(await queryCount(), { rows: [] })
   assert.match(text(await open(revisionId), "restored HTML"), /Projects/)
-  if (workerd) assert.deepEqual(await queryCount(), { rows: [{ n: 2 }] })
+  if (workerd) {
+    assert.deepEqual(await queryCount(), { rows: [{ n: 2 }] })
+    const app = await rowAt(drive, ".artifacts/" + appId + "/app.json")
+    assert.ok(app?.sha256 && backend.driveApp)
+    const cached = await backend.driveApp(ref, app.sha256)
+    assert.ok(cached)
+    assert.deepEqual(Buffer.from(cached), files.get("/test-drive/" + app.objectKey))
+  }
   const [restored] = await db.$primary.select().from(ConfigObjectVersionTable).where(versionKey)
   assert.match(restored.rawSourceText ?? "", /function View/)
   assert.equal(restored.normalizedPayloadJson?.title, "Project tracker")
@@ -369,10 +383,118 @@ test("Drive commits app and data together before success, and restores a lost ru
   assert.equal(changed[1], after[1])
   await db.delete(ConfigObjectVersionTable).where(eq(ConfigObjectVersionTable.id, normalizeDenTypeId("configObjectVersion", later)))
   await backend.delete(ref)
+  assert.equal(await catalog(), mcpAppResourceUri(appId, later))
   assert.match(text(await open(later), "updated HTML"), /Progress report/)
   assert.equal(await readProjects(), 2)
+
+  const ready = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  onDatabasePut = async () => {
+    onDatabasePut = undefined
+    ready.resolve()
+    await release.promise
+  }
+  const operate = backend.drive
+  if (operate) setMcpAppStorageBackendForTests({
+    ...backend,
+    async drive(database, input) {
+      if (input.action === "advance") throw new Error("Worker disconnected after Drive commit")
+      return operate(database, input)
+    },
+  })
+  const firstWrite = saveProject("Winning write")
+  try {
+    await Promise.race([ready.promise, firstWrite.then(() => assert.fail("The first writer never staged a database"))])
+    const secondWrite = await saveProject("Overlapping write")
+    assert.equal(field(secondWrite, "isError"), true)
+    assert.equal(await readProjects(), 2)
+    assert.deepEqual(await ids(), changed)
+  } finally {
+    onDatabasePut = undefined
+    release.resolve()
+    setMcpAppStorageBackendForTests(backend)
+  }
+  assert.equal(field(await firstWrite, "structuredContent", "action"), "insert")
+  if (workerd) assert.deepEqual(await queryCount(), { rows: [{ n: 2 }] })
+  assert.equal(await readProjects(), 3)
+  if (workerd) assert.deepEqual(await queryCount(), { rows: [{ n: 3 }] })
+  const complete = await ids()
+  const stored = files.get(savedKey(complete[0]))!
+  const manifest = JSON.parse(stored.toString())
+  assert.equal(manifest.revisionId, later)
+  assert.equal(manifest.database.rowCount, 3)
+  assert.equal(field(expect(await admin("GET", "/v1/drive")), "reservedBytes"), 0)
+  await backend.delete(ref)
+  const appKey = savedKey(complete[0])
+  files.set(appKey, Buffer.alloc(stored.length))
+  try {
+    const broken = await den.callMcpTool(token, "read_app", { appId })
+    assert.equal(broken.isError, true)
+    assert.doesNotMatch(broken.raw, /Progress report|function View|fixture-secret/)
+    assert.deepEqual(await ids(), complete)
+  } finally { files.set(appKey, stored) }
+  assert.match(text(await open(later), "recovered app"), /Progress report/)
+  assert.equal(await readProjects(), 3)
+  const viewerToken = await den.mintMcpToken(member, orgId)
+  const readShared = () => den.callMcpTool(viewerToken, "read_app_data", { appId, collection: "projects" })
+  assert.equal((await readShared()).isError, true)
+  const pluginId = text(field(created.structured, "app", "pluginId"), "plugin")
+  expect(await admin("POST", "/v1/plugins/" + pluginId + "/access", { orgMembershipId: member.memberId, role: "viewer" }), 201)
+  await backend.delete(ref)
+  assert.equal(field((await readShared()).structured, "total"), 3)
+  expect(await me("GET", preview), 404)
+
+  expect(await den.setFeature(orgId, "personalDrives", false))
+  try {
+    const disabled = await den.callMcpTool(token, "read_app", { appId })
+    assert.equal(disabled.isError, true)
+    assert.doesNotMatch(disabled.raw, /Progress report|function View/)
+  } finally { expect(await den.setFeature(orgId, "personalDrives", true)) }
+  assert.equal(await readProjects(), 3)
+  expect(await admin("POST", "/v1/config-objects/" + appId + "/delete"))
+  assert.deepEqual(await ids(), [undefined, undefined])
+  assert.equal(await catalog(), undefined)
+  assert.equal((await readShared()).isError, true)
+  assert.deepEqual(await queryCount(), { rows: [] })
   assert.ok(!JSON.stringify(expect(await me("GET", "/v1/drive"))).includes(appId))
   assert.doesNotMatch(await den.auditStorageText(), /fixture-secret|fixture-access|X-Amz-Signature/)
+})
+
+test("Drive-backed public links follow the saved app, including rejection and revocation", async () => {
+  const token = await den.mintMcpToken(owner, orgId)
+  const create = () => den.callMcpTool(token, "create_app", {
+    title: "Simple report", textFallback: "Report", reactSource: "export default function View() { return <p>Simple report</p> }",
+  })
+  rejectManifest = true
+  try {
+    assert.equal((await create()).isError, true)
+    const root = expect(await admin("GET", "/v1/drive"))
+    assert.equal(field(root, "reservedBytes"), 0)
+    assert.ok(!list(field(root, "items")).some(item => item.title === "Simple report"))
+  } finally { rejectManifest = false }
+  const created = await create()
+  assert.equal(created.isError, false, created.text.slice(0, 200))
+  const appId = text(field(created.structured, "app", "appId"), "new report")
+  const revisionId = text(field(created.structured, "app", "revisionId"), "private revision")
+  const path = "/v1/mcp-apps/" + appId + "/public-sharing"
+  const { loadPublicMcpApp } = await import("../../src/mcp-apps.js")
+  const publishedApp = () => loadPublicMcpApp({ appIdOrName: appId })
+  assert.equal(await publishedApp(), null)
+  rejectManifest = true
+  try {
+    expect(await admin("PUT", path, { public: true, expectedRevisionId: revisionId }), 503)
+    assert.equal(await publishedApp(), null)
+    assert.equal(field(expect(await admin("GET", path)), "revisionId"), revisionId)
+  } finally { rejectManifest = false }
+  const published = expect(await admin("PUT", path, { public: true, expectedRevisionId: revisionId }))
+  const shared = text(field(published, "revisionId"), "public revision")
+  assert.match(text((await publishedApp())?.html, "published HTML"), /Simple report/)
+  const { db } = await import("../../src/db.js")
+  await db.delete(ConfigObjectVersionTable).where(eq(ConfigObjectVersionTable.id, normalizeDenTypeId("configObjectVersion", shared)))
+  assert.equal((await publishedApp())?.app.revisionId, shared)
+  expect(await admin("PUT", path, { public: false, expectedRevisionId: shared }))
+  assert.equal(await publishedApp(), null)
+  assert.ok(![...files.keys()].some(key => key.includes("/.artifacts/" + appId + "/database.sqlite/")))
 })
 
 test("each page stays inside the selected folder and a same-size replacement fits a full Drive", async () => {

@@ -1,6 +1,7 @@
 import { z } from "zod"
 import {
   ArtifactMigrationInProgress,
+  ArtifactRevisionConflict,
   McpAppStorageBackendError,
   type McpAppStorageBackend,
   type McpAppStorageSchema,
@@ -34,10 +35,15 @@ export function createCelldStorageBackend(input: { kind?: "celld" | "workerd"; u
         redirect: "error",
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       })
-      if (response.status === 409) throw new ArtifactMigrationInProgress("Saved data is temporarily read-only during migration. Try again shortly.")
+      if (response.status === 409) {
+        if (action === "drive" && z.object({ error: z.literal("drive_revision_conflict") }).safeParse(await response.json()).success) {
+          throw new ArtifactRevisionConflict("This artifact changed. Reopen it and try again.")
+        }
+        throw new ArtifactMigrationInProgress("Saved data is temporarily read-only during migration. Try again shortly.")
+      }
       return await parse(response)
     } catch (error) {
-      if (error instanceof ArtifactMigrationInProgress) throw error
+      if (error instanceof ArtifactMigrationInProgress || error instanceof ArtifactRevisionConflict) throw error
       throw new McpAppStorageBackendError(`The artifact database ${action} failed.`)
     }
   }
@@ -59,7 +65,7 @@ export function createCelldStorageBackend(input: { kind?: "celld" | "workerd"; u
     async driveApp(ref, sha256, bytes) {
       if (!/^[0-9a-f]{64}$/.test(sha256)) throw new McpAppStorageBackendError("Invalid Drive app digest.")
       return request(ref, `drive-app/${sha256}`, bytes ? { method: "PUT", body: bytes } : { method: "GET" }, async response => {
-        if (bytes && response.status === 204 || !bytes && response.status === 412) return null
+        if ((bytes && response.status === 204) || (!bytes && response.status === 412)) return null
         if (bytes || response.status !== 200) throw new Error("Unexpected app response")
         return new Uint8Array(await response.arrayBuffer())
       })

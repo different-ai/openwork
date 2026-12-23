@@ -1,4 +1,4 @@
-import { driveHeadKey, driveOperation, driveRequest } from "./drive.js"
+import { driveHeadKey, driveOperation, driveRequest, stagingKey } from "./drive.js"
 import { importMode, markerKey, nextMarker, readMarker, readOnly, migrationAction } from "./migration.js"
 import { cellTransfer, dropUserObjects } from "@openwork-ee/cell-host/transfer"
 import { DurableObject } from "cloudflare:workers"
@@ -237,7 +237,7 @@ export class ArtifactDatabase extends DurableObject<Env> {
         this.exportRevision ??= randomUUID()
         return Response.json({ rows }, { headers: { "X-OpenWork-Storage-Revision": this.exportRevision } })
       }
-      if (storage.kv.get(driveHeadKey) !== undefined || storage.kv.get("drive.staging") !== undefined) {
+      if (storage.kv.get(driveHeadKey) !== undefined || storage.kv.get(stagingKey) !== undefined) {
         return error(409, "drive_revision_required", "Save this artifact through Drive.")
       }
       const parsed = writeBody.safeParse(body)

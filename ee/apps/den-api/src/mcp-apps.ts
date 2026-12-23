@@ -32,7 +32,8 @@ import {
 } from "@openwork/types/mcp-app"
 import { db } from "./db.js"
 import { env } from "./env.js"
-import { commitArtifactRevision, loadDriveArtifact } from "./drives/artifact-package.js"
+import { commitArtifactRevision, loadDriveArtifact, recoverDriveCatalog } from "./drives/artifact-package.js"
+import { DriveError } from "./drives/model.js"
 import { driveStorage } from "./drives/artifact-storage.js"
 import { artifactStorageSupported, getMcpAppStorageHosts } from "./mcp-app-storage/index.js"
 import { withPrimaryReads } from "./read-routing.js"
@@ -54,7 +55,7 @@ import {
 } from "./routes/org/plugin-system/store.js"
 
 export class McpAppError extends Error {
-  constructor(readonly status: 400 | 404 | 409 | 413 | 422, readonly code: string, message: string) {
+  constructor(readonly status: 400 | 404 | 409 | 413 | 422 | 503, readonly code: string, message: string) {
     super(message)
     this.name = "McpAppError"
   }
@@ -70,6 +71,13 @@ export type ResolveMcpAppTools = (tools: McpAppToolDeclaration[]) => Promise<Mcp
 
 function notFound(): never {
   throw new McpAppError(404, "mcp_app_not_found", "Artifact or revision is not available.")
+}
+
+function appError(error: unknown): never {
+  if (!(error instanceof DriveError)) throw error
+  if (error.status === 404 || error.status === 403) return notFound()
+  if (error.status === 409) throw new McpAppError(409, "mcp_app_drive_conflict", error.message)
+  throw new McpAppError(error.status, "mcp_app_drive_unavailable", error.message)
 }
 
 function appId(value: string) {
@@ -122,7 +130,7 @@ async function editableApp(context: PluginArchActorContext, id: DenTypeId<"confi
   const row = await activeApp(organizationId, id)
   if (!row) return notFound()
   await requireEditor(context, row.id)
-  const drive = await loadDriveArtifact({ organizationId, appId: row.id })
+  const drive = await loadDriveArtifact({ organizationId, appId: row.id }).catch(appError)
   const version = drive?.version ?? await latestRevision(organizationId, row.id)
   const payload = drive?.manifest.app ?? (version && compiledRevision(version))
   if (!version || !payload) return notFound()
@@ -328,11 +336,11 @@ type McpAppWriteInput<TInput> = TInput & {
 }
 
 export function createMcpApp(input: McpAppWriteInput<CreateMcpAppInput>): Promise<McpAppSummary> {
-  return withPrimaryReads(() => createMcpAppOnPrimary(input))
+  return withPrimaryReads(() => createMcpAppOnPrimary(input)).catch(appError)
 }
 
 export function updateMcpApp(input: McpAppWriteInput<UpdateMcpAppInput>): Promise<McpAppSummary> {
-  return withPrimaryReads(() => updateMcpAppOnPrimary(input))
+  return withPrimaryReads(() => updateMcpAppOnPrimary(input)).catch(appError)
 }
 
 async function createMcpAppOnPrimary({ context, resolveTools, ...source }: McpAppWriteInput<CreateMcpAppInput>): Promise<McpAppSummary> {
@@ -531,7 +539,7 @@ export function changeMcpAppPublicSharing(input: {
       ))
       return publicSharingState(nextId, id, next)
     })
-  })
+  }).catch(appError)
 }
 
 export async function readMcpApp(input: { context: PluginArchActorContext; appId: string }): Promise<ReadMcpAppOutput> {
@@ -559,7 +567,9 @@ async function accessibleAppPlugin(input: McpAppAccessInput & { appId: string })
 
 async function latestAuthoredApps(organizationId: DenTypeId<"organization">, ids: DenTypeId<"configObject">[]) {
   if (ids.length === 0) return []
-  const rows = await db.select({ id: ConfigObjectTable.id, title: ConfigObjectTable.title, description: ConfigObjectTable.description })
+  const rows = await db.select({
+    id: ConfigObjectTable.id, title: ConfigObjectTable.title, description: ConfigObjectTable.description, updatedAt: ConfigObjectTable.updatedAt,
+  })
     .from(ConfigObjectTable).where(and(
       eq(ConfigObjectTable.organizationId, organizationId),
       inArray(ConfigObjectTable.id, ids),
@@ -570,6 +580,7 @@ async function latestAuthoredApps(organizationId: DenTypeId<"organization">, ids
   const versions = rows.length === 0 ? [] : await db.select({
     id: ConfigObjectVersionTable.id,
     configObjectId: ConfigObjectVersionTable.configObjectId,
+    createdAt: ConfigObjectVersionTable.createdAt,
     schemaVersion: ConfigObjectVersionTable.schemaVersion,
     isDeletedVersion: ConfigObjectVersionTable.isDeletedVersion,
   }).from(ConfigObjectVersionTable).where(and(
@@ -578,6 +589,14 @@ async function latestAuthoredApps(organizationId: DenTypeId<"organization">, ids
   )).orderBy(desc(ConfigObjectVersionTable.createdAt), desc(ConfigObjectVersionTable.id))
   const latest = new Map<string, (typeof versions)[number]>()
   for (const version of versions) if (!latest.has(version.configObjectId)) latest.set(version.configObjectId, version)
+  const candidates = rows.filter(row => {
+    const version = latest.get(row.id)
+    return !version || !version.isDeletedVersion && (version.schemaVersion !== MCP_APP_CONFIG_SCHEMA_VERSION || version.createdAt < row.updatedAt)
+  })
+  for (const [id, revision] of await recoverDriveCatalog(organizationId, candidates.map(row => row.id))) {
+    if (revision) latest.set(id, revision)
+    else latest.delete(id)
+  }
   return rows.flatMap((row) => {
     const version = latest.get(row.id)
     if (!version || version.isDeletedVersion || version.schemaVersion !== MCP_APP_CONFIG_SCHEMA_VERSION) return []
@@ -681,7 +700,7 @@ async function accessibleRevisionUncached(input: McpAppAccessInput & { appId: st
   ])
   if (!pluginId) return notFound()
   if (!active) return notFound()
-  const drive = await loadDriveArtifact({ organizationId, appId: id })
+  const drive = await loadDriveArtifact({ organizationId, appId: id }).catch(appError)
   if (drive) {
     const content: RevisionContent = { payload: drive.manifest.app, bytes: drive.source.sizeBytes, intact: true }
     return { id, pluginId, organizationId, currentRevisionId: drive.version.id, content, drive }
@@ -765,7 +784,10 @@ async function appIdForPublicPath(appIdOrName: string): Promise<DenTypeId<"confi
 }
 
 export function loadPublicMcpApp(input: { appIdOrName: string }): Promise<McpAppResource | null> {
-  return withPrimaryReads(() => loadPublicMcpAppOnPrimary(input))
+  return withPrimaryReads(() => loadPublicMcpAppOnPrimary(input)).catch(error => {
+    if (error instanceof DriveError) return null
+    throw error
+  })
 }
 
 async function loadPublicMcpAppOnPrimary(input: { appIdOrName: string }): Promise<McpAppResource | null> {

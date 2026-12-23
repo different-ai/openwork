@@ -60,3 +60,4 @@ export const MCP_APP_STORAGE_SCHEMA: McpAppStorageSchema = {
 }
 
 export class ArtifactMigrationInProgress extends McpAppStorageBackendError {}
+export class ArtifactRevisionConflict extends McpAppStorageBackendError {}

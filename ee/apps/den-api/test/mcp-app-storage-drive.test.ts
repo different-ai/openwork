@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { createHash, randomBytes } from "node:crypto"
 import { test } from "node:test"
 import { changeDatabase, queryDatabase, restoreDatabase } from "../src/drives/artifact-sqlite.js"
-import { MCP_APP_STORAGE_SCHEMA, type DriveDatabaseHead } from "../src/mcp-app-storage/backend.js"
+import { ArtifactRevisionConflict, MCP_APP_STORAGE_SCHEMA, type DriveDatabaseHead } from "../src/mcp-app-storage/backend.js"
 import { createCelldStorageBackend } from "../src/mcp-app-storage/celld-backend.js"
 
 const url = process.env.OPENWORK_ARTIFACT_STORAGE_CELLD_URL
@@ -54,11 +54,25 @@ test("workerd exposes only complete Drive generations across partial imports, re
   await page(1, 2)
   await page(1, 2)
   assert.deepEqual(await query(next.head), { rows: [{ n: 2 }] })
-  await assert.rejects(restoreDatabase(drive, ref, empty.head, empty.bytes))
+  await assert.rejects(restoreDatabase(drive, ref, empty.head, empty.bytes), ArtifactRevisionConflict)
   await assert.rejects(query({ ...next.head, sha256: "f".repeat(64) }))
   const third = await changeDatabase(next, [insert(3)])
   await drive(ref, { action: "advance", head: third.head, previous: next.head, statements: [insert(3)] })
   assert.deepEqual(await query(third.head), { rows: [{ n: 3 }] })
+  const fourth = await changeDatabase(third, [insert(4)])
+  const restorePage = (offset: number, ...indexes: number[]) => drive(ref, {
+    action: "restore", head: fourth.head, offset, rows: indexes.map(row),
+  })
+  await restorePage(0, 1)
+  await restorePage(1, 2)
+  await restorePage(0, 1)
+  await restorePage(1, 2)
+  await restorePage(1, 2)
+  await assert.rejects(restorePage(3, 4))
+  assert.equal(await query(fourth.head), null)
+  assert.deepEqual(await query(third.head), { rows: [{ n: 3 }] })
+  await restorePage(2, 3, 4)
+  assert.deepEqual(await query(fourth.head), { rows: [{ n: 4 }] })
   await backend.delete(ref)
   assert.equal(await cache(ref, digest), null)
   assert.equal(await query(third.head), null)
