@@ -44,6 +44,7 @@ export { default as personalAgents } from "@openwork/features/flags/personal-age
 export { default as pluginAgents } from "@openwork/features/flags/plugin-agents"
 export { default as privateValues } from "@openwork/features/flags/private-values"
 export { default as providerAudience } from "@openwork/features/flags/provider-audience"
+export { default as questionAutoAdvance } from "@openwork/features/flags/question-auto-advance"
 export { default as remoteDesktopDeviceLogin } from "@openwork/features/flags/remote-desktop-device-login"
 export { default as remoteSessionLiveSync } from "@openwork/features/flags/remote-session-live-sync"
 export { default as runnerDurableEngine } from "@openwork/features/flags/runner-durable-engine"

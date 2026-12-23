@@ -22,6 +22,7 @@ export type QuestionPanelProps = {
   requestId?: string;
   shortcutActive?: boolean;
   variant?: "composer" | "thread";
+  onAutoAdvance?: () => void;
 };
 
 type QuestionState = {
@@ -315,7 +316,7 @@ export function QuestionPanel(props: QuestionPanelProps) {
     const described = options.some(({ description, label }) => description && description !== label);
     const controlClass = "inline-flex min-h-8 max-w-full cursor-pointer gap-2.5 text-start text-sm text-foreground transition-colors duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 motion-reduce:transition-none disabled:cursor-not-allowed disabled:opacity-60";
     const choiceClass = described
-      ? `${controlClass} w-full items-start rounded-lg px-2 py-2 hover:bg-muted/70 aria-checked:bg-muted`
+      ? `${controlClass} w-full items-start rounded-lg px-2 py-1 hover:bg-muted/70 aria-checked:bg-muted`
       : `${controlClass} items-center rounded-full border border-foreground/15 px-3 py-1 hover:bg-muted aria-checked:border-foreground aria-checked:bg-muted`;
     const optionRole = currentQuestion.multiple ? "checkbox" : "radio";
     const selection = state.currentSelection.filter(Boolean);
@@ -396,7 +397,15 @@ export function QuestionPanel(props: QuestionPanelProps) {
                   aria-checked={selected}
                   tabIndex={currentQuestion.multiple ? undefined : idx === tabStop ? 0 : -1}
                   disabled={props.busy}
-                  onClick={() => pick(option.label, idx)}
+                  onClick={(event) => {
+                    if (props.onAutoAdvance && event.detail > 1) return;
+                    if (props.onAutoAdvance && !currentQuestion.multiple && !isLastQuestion && !props.busy) {
+                      commitAnswer(state.currentIndex, [option.label]);
+                      props.onAutoAdvance();
+                      return;
+                    }
+                    pick(option.label, idx);
+                  }}
                   className={choiceClass}
                 >
                   {indicator(selected)}

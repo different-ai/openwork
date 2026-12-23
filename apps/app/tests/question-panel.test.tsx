@@ -519,6 +519,23 @@ describe("several questions in a row", () => {
     });
   });
 
+  test("activating a single choice advances, Back preserves later picks and only Send submits", async () => {
+    const replies: string[][][] = [];
+    let advances = 0;
+    await render(<QuestionPanel variant="thread" onAutoAdvance={() => advances++} questions={twoQuestions} busy={false} onReply={(a) => replies.push(a)} />, async ({ container }) => {
+      await click(button(container, "main"));
+      await click(button(container, "Typecheck"));
+      await click(button(container, "Unit tests"));
+      await click(button(container, "Back"));
+      expect(button(container, "main").getAttribute("aria-checked")).toBe("true");
+      await click(button(container, "dev"));
+      expect(advances).toBe(2);
+      expect(replies).toEqual([]);
+      await click(button(container, "Send"));
+      expect(replies).toEqual([[["dev"], ["Typecheck", "Unit tests"]]]);
+    });
+  });
+
   test("a double click on Next in the conversation does not skip a question", async () => {
     const three: QuestionInfo[] = [...twoQuestions, { header: "Ship", question: "Open the PR?", options: [{ label: "Yes", description: "" }] }];
     await render(<QuestionPanel variant="thread" questions={three} busy={false} onReply={() => {}} />, async ({ container }) => {

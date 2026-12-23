@@ -1329,6 +1329,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     props.onOpenTarget?.(target, { ...options, sessionTargets: sessionFileEvidence }, props.sessionId);
   }, [props.onOpenTarget, props.sessionId, sessionFileEvidence]);
   const compactActivity = useDesktopFeature("compactChatActivity");
+  const questionAutoAdvance = useDesktopFeature("questionAutoAdvance");
   const unifiedFileActionsEnabled = useDesktopFeature("unifiedFileActions");
   const officeVisualReview = useOfficeVisualReview();
   const deliveryTracker = useMemo(createMarkdownDeliveryTracker, [sessionOwner, props.client?.baseUrl, props.openworkToken]);
@@ -3045,6 +3046,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
         <QuestionPanel
           key={threadQuestion.id}
           variant="thread"
+          onAutoAdvance={questionAutoAdvance ? () => markFeatureUsed("questionAutoAdvance") : undefined}
           questions={threadQuestion.questions}
           busy={props.questionReplyBusy ?? false}
           requestId={threadQuestion.id}
