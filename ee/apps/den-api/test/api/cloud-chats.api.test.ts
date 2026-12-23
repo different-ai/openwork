@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import { after, mock, test, type TestContext } from "node:test"
+import { normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import { bootDen, field, startFakeHttpServer, summary, text, type Call } from "./harness.js"
 
 const path = "/v1/cloud/chats"
@@ -109,9 +110,7 @@ const cell = await startFakeHttpServer(async (request, raw, response) => {
       if (messageId === unconfirmedMessageId) {
         return json({ error: "cloud_run_outcome_unknown", message: "Cloud chat did not confirm this turn. It may have started and will not be sent again." }, 409)
       }
-      assert.equal(messageId, followUp.id)
-      assert.equal(prompt, followUp.text)
-      row.messages.unshift(followUp)
+      row.messages.unshift({ ...followUp, id: messageId, text: prompt })
       row.running = true
       row.permissionPending = true
       return json({ data: { id: messageId, sessionID: id } })
@@ -143,7 +142,7 @@ const den = await bootDen({ env: {
   OPENWORK_CHAT_MODEL_ID: model.id,
 } })
 after(() => den.close())
-const { DEFAULT_REMOTE_SESSION_DEPS: legacy } = await import("../../src/mcp/remote-session-capabilities.js")
+const { DEFAULT_REMOTE_SESSION_DEPS: legacy, executeRemoteSessionCapability, readRemoteSessionEventStatus } = await import("../../src/mcp/remote-session-capabilities.js")
 const legacyResolve = mock.method(legacy, "resolveRuntime", () => { throw new Error("Cloud chat reached the legacy VM resolver") })
 after(() => {
   legacyResolve.mock.restore()
@@ -157,6 +156,7 @@ const send = den.as(owner, orgId)
 const other = den.as(member, orgId)
 const sameUserOtherOrg = den.as(secondOrg.owner, secondOrg.orgId)
 const ownerKey = `${orgId}:${owner.userId}`
+const scope = { organizationId: normalizeDenTypeId("organization", orgId), userId: owner.userId }
 const memberKey = `${orgId}:${member.userId}`
 const secondOrgKey = `${secondOrg.orgId}:${owner.userId}`
 computerDirectories.set(ownerKey, devices)
@@ -554,11 +554,87 @@ test("internal Computer execution forwards only trusted failure messages and pre
   }
 })
 
+test("a delegated Cloud task appears in the owner's directory and stays on the same cell across clients", async () => {
+  const token = await den.mintMcpToken(owner, orgId)
+  const remote = async (action: string, body: object) => {
+    const result = await den.callMcpTool(token, "execute_capability", { name: `remote-session:${action}`, body })
+    assert.equal(result.isError, false, result.raw)
+    return result.body
+  }
+  const title = "Check the shared calendar"
+  const created = await remote("create", { title, prompt: "Check availability" })
+  const sessionId = text(field(created, "sessionId"), "session ID")
+  assert.equal(field(created, "cloudChat"), true)
+  assert.equal(field(created, "started"), true)
+  const row = sessions.get(ownerKey)?.get(sessionId)
+  assert.ok(row)
+  assert.deepEqual(row.messages.map(m => m.text), ["Check availability"])
+  assert.equal(row.messages[0]?.id, field(created, "messageId"))
+  assert.ok((await send("GET", path)).text.includes(sessionId))
+  assert.ok(!(await other("GET", path)).text.includes(sessionId))
+  const threads = [{ sessionId }, { commandId: "command_missing" }]
+  const status = field(await remote("status", { threads, waitMs: 0 }), "threads")
+  assert.ok(Array.isArray(status))
+  assert.equal(status[0].state, "waiting")
+  assert.equal(status[1].state, "error")
+  const event = await readRemoteSessionEventStatus(scope, { sessionId })
+  const eventThreads = event.structuredContent?.threads
+  assert.ok(Array.isArray(eventThreads))
+  assert.equal(eventThreads[0].state, "waiting")
+  expectStatus(await other("POST", actionPath("read"), { sessionId }), 404)
+  assert.equal(field(await remote("read", { sessionId }), "title"), title)
+  const answered = await remote("answer", { sessionId, kind: "permission", requestId: permission.id, decision: "once" })
+  assert.equal(field(answered, "state"), "answered")
+  assert.equal(row.permissionPending, false)
+  row.running = false
+  const follow = await remote("send", { sessionId, prompt: "Now check tomorrow" })
+  const messageId = text(field(follow, "messageId"), "turn ID")
+  await remote("send", { sessionId, messageId, prompt: "Now check tomorrow" })
+  assert.deepEqual(row.messages.map(m => m.text), ["Now check tomorrow", "Check availability"])
+  expectStatus(await send("POST", actionPath("read"), { cloudChat: true, sessionId }))
+  await remote("stop", { sessionId, messageId })
+  assert.equal(row.running, false)
+  const empty = await remote("create", { target: "cloud", title: "Empty handoff" })
+  assert.equal(field(empty, "started"), false)
+  assert.equal(sessions.get(ownerKey)?.get(String(field(empty, "sessionId")))?.messages.length, 0)
+  const mixed = await executeRemoteSessionCapability({
+    ...scope, action: "status", hasWriteScope: false, body: { threads: [{ sessionId: "ses_legacy" }, { sessionId: field(empty, "sessionId") }] },
+  }, {
+    ...legacy, cloudAvailable: () => true,
+    resolveRuntime: async () => ({ ok: false, error: "needs_cloud_setup", message: "Legacy runtime", retryable: false }),
+  })
+  const states = mixed.structuredContent?.threads
+  assert.ok(Array.isArray(states))
+  assert.equal(states[0].error.code, "needs_cloud_setup")
+  assert.equal(states[1].state, "idle")
+})
+
+test("a rejected first prompt retains a recoverable chat reference instead of falling back", async () => {
+  const result = await executeRemoteSessionCapability({
+    ...scope, action: "create", hasWriteScope: true,
+    body: { prompt: "Check the plan", model: { providerId: "openwork", modelId: "unavailable" } },
+  })
+  assert.equal(result.isError, true)
+  assert.equal(result.structuredContent?.error, "model_not_available")
+  const sessionId = text(result.structuredContent?.sessionId, "recoverable session ID")
+  assert.equal(sessions.get(ownerKey)?.get(sessionId)?.messages.length, 0)
+  assert.ok(result.structuredContent?.messageId)
+})
+
 test("turning off Cloud chats hides the chat and its picker without deleting native state", async () => {
   expectStatus(await enabled("cloudChats", false))
   const start = calls.length
   expectStatus(await send("GET", path), 404)
   expectStatus(await send("GET", bindingPath), 404)
+  const delegated = `ses_owcloud${"a".repeat(32)}`
+  expectStatus(await send("POST", actionPath("read"), { sessionId: delegated }), 404)
+  const created = await executeRemoteSessionCapability({ ...scope, action: "create", hasWriteScope: true, body: { prompt: "Check the plan" } }, {
+    ...legacy, resolveRuntime: async ({ provisionIfMissing }) => {
+      assert.equal(provisionIfMissing, true)
+      return { ok: false, error: "needs_cloud_setup", message: "Legacy runtime", retryable: false }
+    },
+  })
+  assert.equal(created.structuredContent?.error, "needs_cloud_setup")
   assert.equal(calls.length, start)
   assert.equal(storedChat().title, chat.title)
 })

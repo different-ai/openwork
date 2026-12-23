@@ -23,6 +23,7 @@ export function cloudChatConnectorMatches<T extends { argumentsSchema: unknown }
 }
 
 export const cloudChatSessionIdSchema = z.string().max(240).regex(/^ses_[a-zA-Z0-9]+$/)
+export const isDelegatedChatId = (id: string) => /^ses_owcloud[a-f0-9]{32}$/.test(id)
 export const cloudChatSchema = z.object({
   sessionId: cloudChatSessionIdSchema,
   title: z.string(),

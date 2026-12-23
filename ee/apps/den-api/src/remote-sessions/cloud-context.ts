@@ -2,6 +2,7 @@ import { buildOpenWorkWorkingGuidance, OPENWORK_AGENT_IDENTITY, OPENWORK_AGENT_V
 import { artifactBuildGuidance } from "../mcp/artifact-guidance.js"
 import type { readPromptsForMember } from "../prompts.js"
 import type { CloudActor } from "./cloud-actor.js"
+import { cloudConnectorEligible } from "./cloud-connector.js"
 
 const productInstructions = `${OPENWORK_AGENT_IDENTITY} ${OPENWORK_AGENT_VOICE}
 
@@ -20,7 +21,7 @@ Use cloud_skill_list to find applicable Library skills and cloud_skill_get to re
 
 ## Connected work
 
-Use cloud_connector_search with the app and action. For a requested change, search with includeWrites: true, even if an earlier search returned only reads. Try 2-4 focused search terms before concluding an action is unavailable. Discovery does not run the action or grant access.
+Use cloud_connector_search with the app and action. For a requested change, search with includeWrites: true, even if an earlier search returned only reads. If a connected app's expected tool is missing, also search with includeWrites: true: some providers mark even list operations as actions requiring approval. Try 2-4 focused search terms before concluding an action is unavailable. Discovery does not run the action or grant access.
 
 Use the exact returned name, schema digest and matching arguments. Use cloud_connector_read for readOnly: true. In Build, use cloud_connector_act for a requested readOnly: false action when available. It asks for one-time approval. Plan is read-only. Respect account and organization permissions. Report only confirmed changes. Never retry a denied or unconfirmed action or work around a refusal.
 
@@ -154,11 +155,7 @@ export async function cloudChatContext(actor: CloudActor, options?: ContextOptio
         organizationId: scope.organizationId, orgMembershipId: scope.memberId, teamIds: member.teamIds,
         withheldConnectionIds: member.withheldConnectionIds,
       })
-      const eligible = usable.filter((connection) => {
-        const url = URL.parse(connection.url)
-        return connection.kind === "external_mcp" && !connection.toolPolicy?.allDisabled
-          && url?.protocol === "https:" && !url.port && !url.username && !url.password
-      })
+      const eligible = usable.filter(connection => !connection.toolPolicy?.allDisabled && cloudConnectorEligible(connection))
       const ready = await connections.readyExternalMcpConnectionsForMember(eligible, scope.memberId)
       return [...new Set(ready.map(({ name }) => name))].sort()
     },

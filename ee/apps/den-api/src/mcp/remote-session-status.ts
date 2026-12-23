@@ -11,6 +11,7 @@ import {
 } from "@openwork/types/automations"
 import { automationRunnerRowId } from "../automations/repository.js"
 import type { RemoteSessionCommand } from "../remote-sessions/commands.js"
+import { isDelegatedChatId } from "@openwork/types/den/remote-sessions"
 import { createSignalWaiter, onRemoteSessionCommandUpdated } from "../remote-sessions/work-signal.js"
 
 const COMMAND_RECHECK_MS = 2_000
@@ -32,7 +33,8 @@ export type RemoteSessionStatusSources = {
   commands: (commandIds: readonly string[]) => Promise<RemoteSessionCommand[]>
   computerLabels: () => Promise<ReadonlyMap<string, string>>
   cloud: () => Promise<RemoteSessionStatusCloud>
-  watchCloud?: (sessionId: string, wake: () => void) => () => void
+  delegatedCloud?: () => Promise<RemoteSessionStatusCloud>
+  watchCloud?: (sessionId: string, wake: () => void) => (() => void) | null
 }
 
 type Projection = Omit<RemoteSessionThreadStatus, "ref" | "changed" | "version" | "computerLabel">
@@ -174,11 +176,11 @@ async function observeCloudThread(client: RemoteSessionStatusCloudClient, sessio
   }
 }
 
-async function observeCloud(threads: readonly Thread[], cloud: () => Promise<RemoteSessionStatusCloud>, now: number, signal?: AbortSignal) {
+async function observeCloud(threads: readonly Thread[], cloud: (id: string) => Promise<RemoteSessionStatusCloud>, now: number, signal?: AbortSignal) {
   const observed = new Map<string, Observation>()
   if (threads.length === 0) return observed
-  const access = await cloud()
   await Promise.all(threads.map(async (thread) => {
+    const access = await cloud(thread.ref)
     observed.set(thread.key, access === null
       ? { kind: "stale" }
       : "error" in access
@@ -207,11 +209,18 @@ export async function readRemoteSessionStatus(
   const threads = [...byKey.values()]
   const commands = threads.filter((thread) => thread.kind === "command")
   const clouds = threads.filter((thread) => thread.kind === "cloud")
-  let cloudAccess: Promise<RemoteSessionStatusCloud> | null = null
-  const cloud = () => cloudAccess ??= sources.cloud().then((access) => {
-    if (access === null) cloudAccess = null
-    return access
-  })
+  const cloudAccess = new Map<typeof sources.cloud, Promise<RemoteSessionStatusCloud>>()
+  const cloud = (id: string) => {
+    const resolve = sources.delegatedCloud && isDelegatedChatId(id) ? sources.delegatedCloud : sources.cloud
+    const current = cloudAccess.get(resolve)
+    if (current) return current
+    const pending = resolve().then(access => {
+      if (access === null) cloudAccess.delete(resolve)
+      return access
+    })
+    cloudAccess.set(resolve, pending)
+    return pending
+  }
 
   const changed = (observed: ReadonlyMap<string, Observation>) => threads.some((thread) => {
     const observation = observed.get(thread.key)
@@ -219,14 +228,20 @@ export async function readRemoteSessionStatus(
   })
   const startedAt = now()
   const deadline = startedAt + (body.waitMs ?? 0)
-  const watch = body.waitMs && clouds.length ? sources.watchCloud : undefined
+  let watchingCloud = false
   const dirty = new Set<string>()
   const waiter = createSignalWaiter((wake) => {
     const stops = commands.map((thread) => onRemoteSessionCommandUpdated(thread.ref, wake))
-    if (watch) for (const thread of clouds) stops.push(watch(thread.ref, () => {
-      dirty.add(thread.key)
-      wake()
-    }))
+    if (body.waitMs && sources.watchCloud) for (const thread of clouds) {
+      const stop = sources.watchCloud(thread.ref, () => {
+        dirty.add(thread.key)
+        wake()
+      })
+      if (stop) {
+        watchingCloud = true
+        stops.push(stop)
+      }
+    }
     return () => { for (const stop of stops) stop() }
   })
   let observed: Map<string, Observation>
@@ -240,7 +255,7 @@ export async function readRemoteSessionStatus(
     while (!changed(observed) && !options.signal?.aborted) {
       const remaining = deadline - now()
       const idle = threads.every(thread => settled(observed.get(thread.key)))
-      if (remaining <= 0 || (idle && !watch)) break
+      if (remaining <= 0 || (idle && !watchingCloud)) break
       const fallback = idle ? remaining : commands.length > 0 ? COMMAND_RECHECK_MS : CLOUD_RECHECK_MS
       await waiter.wait(Math.min(fallback, remaining), options.signal)
       if (options.signal?.aborted) break
@@ -248,7 +263,7 @@ export async function readRemoteSessionStatus(
       const cloudDue = checkedAt - cloudCheckedAt >= CLOUD_RECHECK_MS
       const due = cloudDue ? clouds : clouds.filter(thread => dirty.has(thread.key))
       dirty.clear()
-      if (watch && due.length) cloudAccess = null
+      if (watchingCloud && due.length) cloudAccess.clear()
       const [checkedCommands, checkedCloud] = await Promise.all([
         observeCommands(commands, sources, checkedAt),
         observeCloud(due, cloud, checkedAt, options.signal),

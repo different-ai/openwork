@@ -1,7 +1,7 @@
 import type { DynamicToolUIPart } from "ai"
 
 import type { RemoteSessionPending } from "@openwork/types/automations"
-import { CLOUD_CHAT_MAX_FILES, cloudChatFileInfoSchema, type CloudChatFileInfo } from "@openwork/types/den/remote-sessions"
+import { CLOUD_CHAT_MAX_FILES, cloudChatFileInfoSchema, isDelegatedChatId, type CloudChatFileInfo } from "@openwork/types/den/remote-sessions"
 
 import { connectRemoteSessionAction, parseRecord } from "@/lib/capability-call"
 import { parseRemotePending } from "@/lib/remote-session-answers"
@@ -89,6 +89,7 @@ export function remoteThreadFromToolPart(part: DynamicToolUIPart): RemoteThreadS
     title: titleFor(call.body, prompt),
     prompt,
     target: commandId ? "desktop" : "cloud",
+    ...(!commandId && result.cloudChat === true ? { cloudChat: true } : {}),
     sessionId,
     workspaceId: text(result.workspaceId),
     computerId: text(result.computerId),
@@ -121,6 +122,7 @@ function buildThreadStart(input: {
     title: input.title,
     prompt: input.prompt,
     target: input.commandId ? "desktop" : "cloud",
+    ...("sessionId" in ref && isDelegatedChatId(ref.sessionId) ? { cloudChat: true } : {}),
     sessionId: input.sessionId,
     workspaceId: input.workspaceId,
     computerId: input.computerId,
