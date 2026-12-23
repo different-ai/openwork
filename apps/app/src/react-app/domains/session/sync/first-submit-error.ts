@@ -1,7 +1,9 @@
+import { AttachmentUploadError } from "./attachment-upload-error";
 import type { FirstSubmitBlock } from "@/app/lib/analytics";
 import { presentOpencodeSessionError } from "./session-error";
 
 export function firstSubmitErrorReason(error: unknown, fallback: FirstSubmitBlock = "runtime"): FirstSubmitBlock {
+  if (error instanceof AttachmentUploadError) return "attachment";
   const { kind } = presentOpencodeSessionError(error);
   switch (kind) {
     case "gateway-auth-required":

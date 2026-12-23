@@ -8,12 +8,24 @@ export async function compressImageFile(file: File): Promise<File> {
     return file;
   }
 
-  const bitmap = await createImageBitmap(file);
+  let bitmap: ImageBitmap | undefined;
+  try {
+    bitmap = await createImageBitmap(file);
+    return await encodeSmallerImage(file, bitmap);
+  } catch {
+    // Compression is optional. Keep the original bytes subject to the normal upload limits.
+    return file;
+  } finally {
+    bitmap?.close();
+  }
+}
+
+async function encodeSmallerImage(file: File, bitmap: ImageBitmap): Promise<File> {
   const { width, height } = bitmap;
   const maxDim = Math.max(width, height);
   const scale = maxDim > IMAGE_COMPRESS_MAX_PX ? IMAGE_COMPRESS_MAX_PX / maxDim : 1;
-  const targetW = Math.round(width * scale);
-  const targetH = Math.round(height * scale);
+  const targetW = Math.max(1, Math.round(width * scale));
+  const targetH = Math.max(1, Math.round(height * scale));
 
   let blob: Blob | null = null;
 
@@ -41,8 +53,6 @@ export async function compressImageFile(file: File): Promise<File> {
       );
     }
   }
-
-  bitmap.close();
 
   if (!blob || blob.size >= file.size) {
     return file;
