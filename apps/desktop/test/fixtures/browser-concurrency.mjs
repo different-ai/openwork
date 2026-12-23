@@ -95,13 +95,13 @@ async function run() {
   assert.ok(hidden.nativeViews.every(view => !view.attached && !view.poppedOut));
 
   await ui('show("alpha")');
-  const extra = await task("alpha", "open", { url: url + "other" });
+  const extra = await task("alpha", "open", { url: url + "other", disposition: "new" });
   await capture("alpha", a.tabId, "another tab selected");
   const shown = await ui("state()");
   assert.equal(shown.activeTabId, extra.tabId);
   assert.deepEqual(shown.nativeViews.filter(view => view.attached).map(view => view.tabId), [extra.tabId]);
 
-  const opening = task("alpha", "open", { url: url + "slow" });
+  const opening = task("alpha", "open", { url: url + "slow", disposition: "new" });
   await loading.promise;
   await ui('selectSession("beta")');
   await ui('show("beta")');
@@ -167,6 +167,54 @@ async function run() {
   assert.equal((await ui("state()")).backgroundWindowCount, 0);
   await ui('closeSession("beta")');
   assert.deepEqual((await ui("state()")).tabs, []);
+
+  // Each conversation visits a sequence of distinct pages on the same site.
+  await Promise.all(["left", "right"].map(async (sessionId) => {
+    const first = await task(sessionId, "open", { url });
+    for (let i = 0; i < 8; i++) {
+      const next = await task(sessionId, "open", { url: url + i });
+      assert.equal(next.url, url + i);
+      assert.equal(next.tabId, first.tabId);
+    }
+    assert.equal((await task(sessionId, "tabs")).tabs.length, 1);
+  }));
+  assert.equal((await ui("state()")).nativeViews.length, 2);
+
+  await ui('endTurn("left")');
+  const working = await task("left", "open", { url: url + "later" });
+  assert.equal((await task("left", "tabs")).tabs.length, 2);
+  await ui('selectSession("left")');
+  await ui('show("left")');
+  const person = await ui(`createTab("${url}manual", "left")`);
+  const temporary = (name) => task("left", "open", { url: url + name, disposition: "temporary" });
+  const manual = host.contentView.children[0].webContents;
+  while (manual.getURL() !== url + "manual") await once(manual, "did-navigate");
+  assert.equal(manual.getURL(), url + "manual");
+  const scratch = await temporary("manual");
+  assert.notEqual(scratch.tabId, person.tabId);
+  assert.equal((await temporary("next")).tabId, scratch.tabId);
+  const close = (sessionId, tabId) => panel.browserTask({ sessionId, operation: "close", args: { tabId } });
+  assert.equal((await close("right", scratch.tabId)).code, "wrong_conversation");
+  assert.equal((await close("left", person.tabId)).code, "not_temporary");
+  assert.equal((await close("left", working.tabId)).code, "not_temporary");
+  assert.equal((await close("left", scratch.tabId)).closed, true);
+  assert.equal((await task("left", "tabs")).tabs.length, 3);
+
+  const lookup = await temporary("finish");
+  const contents = host.contentView.children[0].webContents;
+  assert.equal(contents.getURL(), url + "finish");
+  await ui('endTurn("left")');
+  assert.ok(contents.isDestroyed());
+  const remaining = (await task("left", "tabs")).tabs.map(tab => tab.tabId);
+  assert.ok(!remaining.includes(lookup.tabId));
+  assert.ok(remaining.includes(person.tabId) && remaining.includes(working.tabId));
+
+  const login = await temporary("login");
+  await task("left", "handoff", { tabId: login.tabId });
+  await ui('endTurn("left")');
+  assert.ok((await task("left", "tabs")).tabs.some(tab => tab.tabId === login.tabId));
+  await ui('closeSession("left")');
+  await ui('closeSession("right")');
   panel.destroy();
   server.close();
   console.log(`Browser sessions stayed independent in Electron ${process.versions.electron}`);
