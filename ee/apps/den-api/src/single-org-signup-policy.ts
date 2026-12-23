@@ -95,3 +95,25 @@ export async function getSingleOrgEmailSignupPolicyViolation(email: string | nul
     getSingletonOrganization,
   })
 }
+
+const IDENTITY_PROVIDER_USER_CREATION_PATH_PREFIXES = ["/sso/", "/scim/v2/"]
+
+export async function resolveUserCreationSignupPolicyViolation(input: {
+  path: string | null | undefined
+  email: string
+  hasBootstrapGrant: boolean
+  hasInvitation: () => Promise<boolean>
+  isFirstOwner: () => Promise<boolean>
+}): Promise<SingleOrgEmailSignupPolicyViolation | null> {
+  const identityProviderPath = IDENTITY_PROVIDER_USER_CREATION_PATH_PREFIXES.some((prefix) => input.path?.startsWith(prefix))
+  if (identityProviderPath || input.hasBootstrapGrant) {
+    return null
+  }
+
+  const violation = await getSingleOrgEmailSignupPolicyViolation(input.email)
+  if (!violation || await input.hasInvitation()) {
+    return null
+  }
+
+  return violation.error === "single_org_signup_disabled" && await input.isFirstOwner() ? null : violation
+}

@@ -45,6 +45,12 @@ export const HarnessFeedbackGroupTable = mysqlTable("harness_feedback_group", {
   linearIssueUrl: varchar("linear_issue_url", { length: 512 }),
   linearReportCount: int("linear_report_count").notNull().default(0),
   linearPendingReportCount: int("linear_pending_report_count"),
+  resolvedAt: timestamp("resolved_at", { fsp: 3 }),
+  resolvedEffectiveAt: timestamp("resolved_effective_at", { fsp: 3 }),
+  resolvedPullRequest: int("resolved_pull_request"),
+  resolvedCommit: varchar("resolved_commit", { length: 40 }),
+  cameBackAt: timestamp("came_back_at", { fsp: 3 }),
+  cameBackCount: int("came_back_count").notNull().default(0),
 }, (t) => [
   uniqueIndex("harness_feedback_group_org_fingerprint").on(t.organizationId, t.fingerprint),
   index("harness_feedback_group_org_seen").on(t.organizationId, t.lastSeenAt),

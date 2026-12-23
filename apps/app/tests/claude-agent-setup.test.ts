@@ -1,6 +1,7 @@
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { createOpenworkServerClient } from "../src/app/lib/openwork-server";
+import { createClient } from "../src/app/lib/opencode";
 import { createClientV2 } from "../src/app/lib/opencode-v2-adapter";
 import { claudeAgentConnected, claudeAgentProblem, type ClaudeAgentIntegration, type ClaudeAgentSetupState } from "../src/app/lib/claude-agent";
 import { createProviderAuthStore } from "../src/react-app/domains/connections/provider-auth/store";
@@ -23,7 +24,7 @@ const PROBLEMS: Record<Exclude<Login, "ok">, { status: "needs_auth"; message: st
  * its models and, when the login is not usable, reports a problem on the
  * active reference. `probeReads` is how many integration reads that takes.
  */
-function fixture(input: { workspace?: string | null; legacyFails?: boolean; uncertainPost?: boolean; catalogFails?: boolean; login?: Login; probeReads?: number; settleMs?: number; timeoutMs?: number; signIn?: SignIn[]; beforeRequest?: (request: Request, integration: ClaudeAgentIntegration) => void | Promise<void> } = {}) {
+function fixture(input: { workspace?: string | null; engine?: "v1" | "v2"; mountedWorkspace?: string; legacyFails?: boolean; uncertainPost?: boolean; catalogFails?: boolean; login?: Login; probeReads?: number; settleMs?: number; timeoutMs?: number; signIn?: SignIn[]; beforeRequest?: (request: Request, integration: ClaudeAgentIntegration) => void | Promise<void> } = {}) {
   let workspace = input.workspace === undefined ? "workspace" : input.workspace;
   let login: Login = input.login ?? "ok";
   const requests: Request[] = [];
@@ -66,7 +67,7 @@ function fixture(input: { workspace?: string | null; legacyFails?: boolean; unce
     if (path.endsWith("/api/integration")) {
       initialized = true;
       if (pendingProbe !== null && --pendingProbe <= 0) finishProbe();
-      return Response.json({ data: [{ id: "unrelated-integration", methods: "unrelated shape" }, integration] });
+      return Response.json({ data: [{ id: "unrelated-integration", methods: "unrelated shape" }, { id: "anthropic", methods: [{ type: "key", label: "API key" }], connections: [] }, integration] });
     }
     if (path.endsWith("/integration/claude-agent")) return initialized ? Response.json({ data: integration }) : Response.json({ name: "IntegrationNotFoundError" }, { status: 404 });
     if (path.includes("/api/credential/") && request.method === "DELETE") {
@@ -83,7 +84,9 @@ function fixture(input: { workspace?: string | null; legacyFails?: boolean; unce
     return Response.json({});
   });
   let server = createOpenworkServerClient({ baseUrl: "http://localhost:8787", token: "fixture-server-token", hostToken: "fixture-host" });
-  const client = createClientV2("http://localhost:8787/opencode2", "/workspace", {});
+  const baseUrl = input.engine === "v1" ? "http://localhost:8787/opencode"
+    : input.mountedWorkspace ? `http://localhost:8787/workspace/${input.mountedWorkspace}/opencode2` : "http://localhost:8787/opencode2";
+  const client = input.engine === "v1" ? createClient(baseUrl, "/workspace") : createClientV2(baseUrl, "/workspace", {});
   const store = createProviderAuthStore({
     nativeOpenworkClient: () => server, nativeWorkspaceId: () => workspace,
     claudeCheckTiming: { pollMs: 1, settleMs: input.settleMs ?? 15, timeoutMs: input.timeoutMs ?? 400, followUpMs: 60_000, signInPollMs: 1 },
@@ -91,7 +94,7 @@ function fixture(input: { workspace?: string | null; legacyFails?: boolean; unce
     client: () => client, providers: () => [], providerDefaults: () => ({}), providerConnectedIds: () => [], disabledProviders: () => [],
     checkDesktopAppRestriction: () => policyBlocked,
     selectedWorkspaceDisplay: () => ({ id: "workspace", name: "Workspace", path: "/workspace", preset: "default", workspaceType: "local" }),
-    providerBaseUrl: () => "http://localhost:8787/opencode2", selectedWorkspaceRoot: () => "/workspace", runtimeWorkspaceId: () => workspace,
+    providerBaseUrl: () => baseUrl, selectedWorkspaceRoot: () => "/workspace", runtimeWorkspaceId: () => workspace,
     openworkServer: { getSnapshot: () => ({ openworkServerStatus: "connected", openworkServerClient: server, openworkServerCapabilities: {} }) },
     setProviders: () => {}, setProviderDefaults: () => {}, setProviderConnectedIds: () => {}, setDisabledProviders: () => {}, markOpencodeConfigReloadRequired: () => {},
   });
@@ -191,9 +194,10 @@ test("Claude Code is offered as a way to connect Anthropic, next to its API key,
     const snapshot = f.store.getSnapshot();
     expect(snapshot.providerAuthMethods.anthropic).toEqual([{ type: "external", label: "Claude Code" }, { type: "api", label: "API key", methodIndex: 0 }]);
     expect(snapshot.providerAuthMethods["claude-agent"]).toBeUndefined();
+    expect(f.requests.some(request => new URL(request.url).pathname === "/opencode2/api/integration")).toBe(false);
     expect(snapshot.providerAuthProviders.some((provider) => provider.id === "claude-agent")).toBe(false);
   } finally { f.cleanup(); }
-  const failed = fixture({ legacyFails: true });
+  const failed = fixture({ legacyFails: true, engine: "v1" });
   try {
     await failed.store.openProviderAuthModal();
     expect(failed.store.getSnapshot().providerAuthModalOpen).toBe(true);
@@ -264,14 +268,35 @@ test("blocking personal providers hides Claude Code and does not mutate stored c
   } finally { f.cleanup(); }
 });
 
-test("without a workspace Claude Code is not offered and no root integration endpoint is called", async () => {
-  const f = fixture({ workspace: null });
+test("without a workspace legacy API keys stay available, Claude Code is not offered, and no root integration endpoint is called", async () => {
+  const f = fixture({ workspace: null, engine: "v1" });
   try {
     await f.store.openProviderAuthModal();
     expect(f.store.getSnapshot().claudeAgent).toBeUndefined();
     expect(f.store.getSnapshot().providerAuthMethods.anthropic).toEqual([{ type: "api", label: "API key", methodIndex: 0 }]);
     await expect(f.store.connectClaudeAgent()).rejects.toThrow("not available");
     expect(f.requests.some((request) => request.url.includes("/api/integration"))).toBe(false);
+  } finally { f.cleanup(); }
+});
+
+test("an unmounted v2 proxy with no workspace cannot discover or write native credentials", async () => {
+  const f = fixture({ workspace: null });
+  try {
+    await f.store.openProviderAuthModal();
+    expect(f.store.getSnapshot().claudeAgent).toBeUndefined();
+    expect(f.store.getSnapshot().providerAuthMethods).toEqual({});
+    await expect(f.store.submitProviderApiKey("anthropic", "fixture-key")).rejects.toThrow("Choose a workspace");
+    expect(f.requests.some(request => request.url.includes("/api/integration"))).toBe(false);
+  } finally { f.cleanup(); }
+});
+
+test("a workspace-mounted v2 engine can discover its keys while the runtime workspace ID is loading", async () => {
+  const f = fixture({ workspace: null, mountedWorkspace: "mounted" });
+  try {
+    await f.store.openProviderAuthModal();
+    expect(f.store.getSnapshot().providerAuthMethods.anthropic).toEqual([{ type: "api", label: "API key", methodIndex: 0 }]);
+    expect(f.requests.filter(request => request.url.includes("/api/integration")).map(request => new URL(request.url).pathname))
+      .toEqual(["/workspace/mounted/opencode2/api/integration"]);
   } finally { f.cleanup(); }
 });
 

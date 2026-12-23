@@ -1,3 +1,4 @@
+import { dashboardHost } from "./dashboard-host";
 import { workflowRunPreviewSchema, type WorkflowRunPreview } from "@openwork/types/workflows";
 import { seatPlanQuoteSchema, type SeatPlanQuote } from "@openwork/types/den/billing-plans";
 import { denApiCredentials, denBrowserEndpoint, isSameOriginBrowserRequest } from "./den-api-origin";
@@ -501,6 +502,17 @@ export async function requestResponse(path: string, init: RequestInit = {}, time
     headers.set("Content-Type", "application/json");
   }
 
+  const host = dashboardHost();
+  if (host) {
+    try {
+      return await host.request(path, { ...init, headers }, timeoutMs);
+    } catch (error) {
+      if (error instanceof Error && error.name === "TimeoutError") throw new DenRequestTimeoutError(timeoutMs, error);
+      if (init.signal?.aborted && error instanceof Error && error.name === "AbortError") throw new DenRequestCanceledError(error);
+      throw error;
+    }
+  }
+
   if (!headers.has("Authorization") && !path.startsWith("/api/auth/") && typeof window !== "undefined") {
     const token = window.localStorage.getItem(AUTH_TOKEN_STORAGE_KEY)?.trim() ?? "";
     if (token) headers.set("Authorization", "Bearer " + token);
@@ -511,8 +523,13 @@ export async function requestResponse(path: string, init: RequestInit = {}, time
     headers.set(ORG_SCOPE_HEADER, orgScope);
   }
 
-  const shouldAttachTimeout = !init.signal && timeoutMs > 0;
+  const shouldAttachTimeout = timeoutMs > 0;
   const timeoutController = shouldAttachTimeout ? new AbortController() : null;
+  const cancel = () => timeoutController?.abort();
+  if (timeoutController && init.signal) {
+    if (init.signal.aborted) cancel();
+    else init.signal.addEventListener("abort", cancel, { once: true });
+  }
   let didReachDashboardDeadline = false;
   const timeoutHandle = timeoutController
     ? setTimeout(() => {
@@ -531,7 +548,7 @@ export async function requestResponse(path: string, init: RequestInit = {}, time
       ...init,
       headers,
       credentials: init.credentials ?? denApiCredentials(endpoint, path),
-      signal: init.signal ?? timeoutController?.signal
+      signal: timeoutController?.signal ?? init.signal
     });
     if (path === "/v1/me" && response.status === 401 && typeof window !== "undefined") {
       await fetch("/api/auth/clear-session-cookie", {
@@ -548,6 +565,7 @@ export async function requestResponse(path: string, init: RequestInit = {}, time
     }
     throw error;
   } finally {
+    init.signal?.removeEventListener("abort", cancel);
     if (timeoutHandle) {
       clearTimeout(timeoutHandle);
     }

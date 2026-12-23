@@ -1,3 +1,4 @@
+import { useSessionManagementStore } from "@/react-app/domains/session/sidebar/session-management-store";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { isStandingChatSessionId } from "@/react-app/domains/agents/agent-chat-mode";
 import { useLocation, useNavigate, useParams } from "react-router";
@@ -24,6 +25,7 @@ import {
   type OpenworkServerInfo,
   type WorkspaceList,
 } from "@/app/lib/desktop";
+import { readDenSettings } from "@/app/lib/den";
 import { createClient, unwrap } from "@/app/lib/opencode";
 import { createClientV2 } from "@/app/lib/opencode-v2-adapter";
 import { getNativeSession } from "@/app/lib/opencode-session-native";
@@ -39,13 +41,16 @@ import {
 import { useLocal } from "@/react-app/kernel/local-provider";
 import { useDenAuth } from "@/react-app/domains/cloud/den-auth-provider";
 import { useBootState } from "./boot-state";
+import { useChatProjects } from "./use-chat-projects";
 import {
   ensureDesktopLocalOpenworkConnection,
   shouldAttemptDesktopLocalReconnect,
 } from "./desktop-local-openwork";
+import { cloudWorkspaceConnection, engineChatRouting } from "./cloud-workspace-connection";
 import { resolveOpenworkConnection } from "./openwork-connection";
 import { createEngineRoutingPoller } from "./engine-routing-poller";
 import { createRouteArchiveReconciler, withArchiveTime } from "./route-session-archive";
+import { routeSessionUpdate } from "./route-session-update";
 import {
   commitRouteWorkspaceSelection,
   createRouteRefreshLifecycle,
@@ -70,6 +75,7 @@ import {
 } from "./route-workspaces";
 import {
   readActiveWorkspaceId,
+  readLastSessionFor,
   readWorkspaceOrderIds,
   writeActiveWorkspaceId,
   writeWorkspaceOrderIds,
@@ -110,16 +116,6 @@ type ModernRouteSessionResolution =
 const ROUTE_REFRESH_STEP_TIMEOUT_MS = 15_000;
 const ROUTE_WORKSPACE_ACTIVATION_SETTLE_MS = 750;
 
-function runtimeSessionTimes(value: unknown): { created?: number; updated?: number; archived?: number } {
-  if (!value || typeof value !== "object") return {};
-  const times: { created?: number; updated?: number; archived?: number } = {};
-  for (const key of ["created", "updated", "archived"] as const) {
-    const time: unknown = Reflect.get(value, key);
-    if (typeof time === "number") times[key] = time;
-  }
-  return times;
-}
-
 function withRouteRefreshTimeout<T>(promise: Promise<T>, label: string): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const timer = window.setTimeout(
@@ -149,7 +145,7 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
   const routeWorkspaceId = params.workspaceId?.trim() || "";
   const routeSessionId = params.sessionId?.trim() || null;
   const remoteThreadKey = remoteThreadKeyFromRouteId(routeSessionId);
-  const selectedSessionId = remoteThreadKey ? null : routeSessionId;
+  const explicitSessionId = remoteThreadKey ? null : routeSessionId;
   const extensionsRouteActive = /^\/(?:workspace\/[^/]+\/)?extensions(?:\/|$)/.test(location.pathname);
   const extensionsRoutePath = extensionsRouteActive
     ? location.pathname
@@ -157,8 +153,8 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
       .replace(/^\/extensions\/?/, "")
       .replace(/^\/+|\/+$/g, "")
     : "";
-  const agentThreadRoute = selectedSessionId !== null && isStandingChatSessionId(selectedSessionId);
-  const workspaceInferenceSessionId = sessionIdForLegacyWorkspaceInference(routeWorkspaceId, agentThreadRoute ? null : selectedSessionId);
+  const agentThreadRoute = explicitSessionId !== null && isStandingChatSessionId(explicitSessionId);
+  const workspaceInferenceSessionId = sessionIdForLegacyWorkspaceInference(routeWorkspaceId, agentThreadRoute ? null : explicitSessionId);
   const legacyWorkspaceInferenceKey = routeWorkspaceId ? "" : workspaceInferenceSessionId;
   const routeWorkspaceIdRef = useRef(routeWorkspaceId);
   routeWorkspaceIdRef.current = routeWorkspaceId;
@@ -209,6 +205,7 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
   const [client, setClient] = useState<OpenworkServerClient | null>(null);
   const [baseUrl, setBaseUrl] = useState("");
   const [token, setToken] = useState("");
+  const [cloudEngine, setCloudEngine] = useState(false);
   const [engineRoutingByServer, setEngineRoutingByServer] = useState<Record<string, boolean>>({});
   const engineRoutingByServerRef = useRef(engineRoutingByServer);
   const [engineRoutingPoller] = useState(() => createEngineRoutingPoller({
@@ -254,10 +251,17 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
     () => workspaces.find((workspace) => workspace.id === selectedWorkspaceId) ?? (selectedWorkspaceId ? null : workspaces[0] ?? null),
     [selectedWorkspaceId, workspaces],
   );
+  const [startup, setStartup] = useState(() => {
+    if (!location.state?.desktopStartup || location.pathname !== "/session" || location.search || location.hash) return null;
+    const sessionId = readLastSessionFor(selectedWorkspaceId)?.trim();
+    if (!sessionId || remoteThreadKeyFromRouteId(sessionId) || isStandingChatSessionId(sessionId)) return null;
+    return { workspaceId: selectedWorkspaceId, sessionId, key: location.key };
+  });
+  const normalizedStartupWorkspace = useRef<string | null>(null);
   const workspaceServerClientResolverRef = useRef(
     createWorkspaceServerClientResolverState({ baseUrl: "", token: "" }),
   );
-  const updateLocalServer = useCallback((next: { baseUrl: string; token: string }) =>
+  const updateLocalServer = useCallback((next: { baseUrl: string; token: string; cloudEngine?: boolean }) =>
     workspaceServerClientResolverRef.current.update(next), []);
   const endpointForWorkspace = useCallback(
     (workspace: RouteWorkspace | null | undefined): ResolvedWorkspaceEndpoint | null =>
@@ -267,7 +271,7 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
   const endpointForSessionWorkspace = useCallback((workspace: RouteWorkspace | null | undefined): ResolvedWorkspaceEndpoint | null => {
     const endpoint = endpointForWorkspace(workspace);
     if (!endpoint) return null;
-    const routing = engineRoutingByServer[JSON.stringify([endpoint.baseUrl, endpoint.token])];
+    const routing = engineChatRouting(engineRoutingByServer, endpoint);
     if (routing === undefined) return null;
     return routing === true ? { ...endpoint, opencodeBaseUrl: `${endpoint.mountedBaseUrl}/opencode2` } : endpoint;
   }, [endpointForWorkspace, engineRoutingByServer]);
@@ -393,7 +397,7 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
     return routeWorkspaceSessionLoadScope(
       workspace,
       endpoint,
-      engineRoutingByServerRef.current[JSON.stringify([endpoint?.baseUrl, endpoint?.token])],
+      engineChatRouting(engineRoutingByServerRef.current, endpoint),
     );
   }, [endpointForWorkspace]);
   const sessionReferenceWorkspaces = useMemo(() => new Map(workspaces.map((workspace) => [workspace.id, workspace])), [workspaces]);
@@ -405,7 +409,7 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
   });
   sessionReferenceAccessRef.current = {
     workspaces: sessionReferenceWorkspaces,
-    blocked: loading || connectionPending || Boolean(routeError) || !client,
+    blocked: loading || connectionPending || Boolean(routeError) || (!client && !cloudEngine),
     errors: errorsByWorkspaceId,
     connections: workspaceConnectionOverrides,
   };
@@ -419,6 +423,16 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
     if (connection && connection.status !== "connected") return false;
     return isSessionReferenceInventoryCurrent(sessionLoadScopeForWorkspace(workspace), loaded.scope);
   }, [endpointForWorkspace, sessionLoadScopeForWorkspace]);
+  const startupSelection = startup?.key === location.key
+    && startup.workspaceId === selectedWorkspaceId && !input.preservePendingConversationRoute
+    && !routeError && !cloudEngine && (!selectedWorkspace || selectedWorkspace.workspaceType === "local")
+    ? startup : null;
+  const startupSessionPending = Boolean(startupSelection && (loading || connectionPending
+    || (selectedWorkspace && retryingWorkspaceIds.includes(selectedWorkspaceId))));
+  const restoredSessionId = startupSelection && !startupSessionPending && isSessionReferenceWorkspaceCurrent(selectedWorkspaceId)
+    && sessionsByWorkspaceId[selectedWorkspaceId]?.some((session) => session.id === startupSelection.sessionId && !session.time.archived)
+    ? startupSelection.sessionId : null;
+  const selectedSessionId = explicitSessionId ?? restoredSessionId;
   const isSessionReferenceCurrent = useCallback((reference: SessionReferenceIdentity) => (
     isSessionReferenceWorkspaceCurrent(reference.workspaceId)
       && sessionReferenceLoadsRef.current.get(reference.workspaceId)?.sessionIds.has(reference.sessionId) === true
@@ -446,7 +460,7 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
         const scope = sessionLoadScopeForWorkspace(workspace);
         if (scope === null) return;
         const endpoint = endpointForWorkspace(workspace);
-        const engineV2ChatRouting = engineRoutingByServerRef.current[JSON.stringify([endpoint?.baseUrl, endpoint?.token])] === true;
+        const engineV2ChatRouting = engineChatRouting(engineRoutingByServerRef.current, endpoint) === true;
         await backgroundSessionLoadCoalescerRef.current.run(workspace.id, scope, async (isLoadCurrent) => {
           if (!isSessionReferenceInventoryCurrent(scope, sessionReferenceLoadsRef.current.get(workspace.id)?.scope)) {
             setSessionReferenceLoad(workspace.id);
@@ -487,6 +501,8 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
               const next = { ...current, [workspace.id]: nextItems };
               sessionsByWorkspaceIdRef.current = next;
               setSessionsByWorkspaceId(next);
+              if (engineV2ChatRouting) useSessionManagementStore.getState().pruneSideChatPromotions(workspace.id,
+                new Set(nextItems.flatMap(session => session.openworkSessionLink?.owned ? [session.id] : [])));
               const verifiedCreatedIds = sessionReferenceLoadsRef.current.get(workspace.id)?.createdSessionIds;
               const itemIds = new Set(items.map((session) => session.id));
               const createdSessionIds = new Set(nextItems.flatMap((session) =>
@@ -560,7 +576,8 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
         const endpoint = endpointForWorkspace(workspace);
         if (!endpoint) throw new Error(`Workspace endpoint unavailable for ${selectedId}.`);
         if (workspace?.workspaceType === "local" && serverActiveWorkspaceIdRef.current === selectedId) return;
-        await endpoint.client.activateWorkspace(endpoint.workspaceId, { persist: true });
+        const registry = client?.baseUrl === endpoint.baseUrl ? client : endpoint.client;
+        await registry?.activateWorkspace(endpoint.workspaceId, { persist: true });
         if (workspace?.workspaceType === "local") serverActiveWorkspaceIdRef.current = selectedId;
       },
     });
@@ -580,6 +597,13 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
         try {
           desktopList = await withRouteRefreshTimeout(workspaceBootstrap(), "Desktop workspace bootstrap") as WorkspaceList;
           desktopWorkspaces = (desktopList.workspaces ?? []).map(mapDesktopWorkspace);
+          if (attempt.isCurrent() && !workspacesRef.current.length) {
+            const localWorkspaces = desktopWorkspaces.filter((workspace) => workspace.workspaceType === "local");
+            if (localWorkspaces.length) {
+              setWorkspaces(orderRouteWorkspaces(localWorkspaces, workspaceOrderIdsRef.current));
+              setLegacySelectedWorkspaceId((current) => current || resolveWorkspaceListSelectedId(desktopList) || localWorkspaces[0].id);
+            }
+          }
         } catch (error) {
           const message = describeRouteError(error);
           console.error("[session-route] workspaceBootstrap failed", error);
@@ -593,11 +617,16 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
       }
       if (!attempt.isCurrent()) return;
 
-      const { normalizedBaseUrl, resolvedToken, resolvedHostToken, hostInfo } = await withRouteRefreshTimeout(
+      const connection = await withRouteRefreshTimeout(
         resolveOpenworkConnection(),
         "OpenWork server connection",
       );
       if (!attempt.isCurrent()) return;
+      const cloud = connection.source === "cloud-engine" ? cloudWorkspaceConnection(readDenSettings()) : null;
+      const { resolvedHostToken, hostInfo } = connection;
+      const normalizedBaseUrl = cloud?.server.baseUrl ?? connection.normalizedBaseUrl;
+      const resolvedToken = cloud?.server.token ?? connection.resolvedToken;
+      const localServer = { baseUrl: normalizedBaseUrl, token: resolvedToken, cloudEngine: Boolean(cloud) };
       if (!normalizedBaseUrl || !resolvedToken) {
         invalidateSessionInventories();
         const gapPlan = planRouteConnectionGap({ desktopRuntime: isDesktopRuntime() });
@@ -608,6 +637,7 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
           setClient(null);
           setBaseUrl("");
           setToken("");
+          setCloudEngine(false);
           if (workspacesRef.current.length === 0 && desktopWorkspaces.length > 0) {
             const orderedDesktopWorkspaces = commitStableWorkspaceOrder(desktopWorkspaces);
             setWorkspaces(orderedDesktopWorkspaces);
@@ -622,6 +652,7 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
         setClient(null);
         setBaseUrl("");
         setToken("");
+        setCloudEngine(false);
         const orderedDesktopWorkspaces = commitStableWorkspaceOrder(desktopWorkspaces);
         setWorkspaces(orderedDesktopWorkspaces);
         sessionsByWorkspaceIdRef.current = {};
@@ -631,15 +662,17 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
         setLegacySelectedWorkspaceId(resolveWorkspaceListSelectedId(desktopList) || orderedDesktopWorkspaces[0]?.id || "");
         return;
       }
-      updateLocalServer({ baseUrl: normalizedBaseUrl, token: resolvedToken });
+      updateLocalServer(localServer);
 
-      const openworkClient = createOpenworkServerClient({
+      const openworkClient = cloud ? null : createOpenworkServerClient({
         baseUrl: normalizedBaseUrl,
         token: resolvedToken,
         hostToken: resolvedHostToken || undefined,
       });
       const workspaceListState = await refreshRouteWorkspaceListState({
-        load: () => withRouteRefreshTimeout(openworkClient.listWorkspaces(), "Workspace list"),
+        load: openworkClient
+          ? () => withRouteRefreshTimeout(openworkClient.listWorkspaces(), "Workspace list")
+          : async () => ({ items: cloud ? [cloud.workspace] : [], activeId: cloud?.workspace.id }),
         desktopWorkspaces,
         previousWorkspaces: workspacesRef.current,
         orderIds: workspaceOrderIdsRef.current,
@@ -698,12 +731,13 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
         alreadyLoadedWorkspaceIds,
       );
 
-      updateLocalServer({ baseUrl: normalizedBaseUrl, token: resolvedToken });
+      updateLocalServer(localServer);
 
       setConnectionPending(false);
       setClient(openworkClient);
       setBaseUrl(normalizedBaseUrl);
       setToken(resolvedToken);
+      setCloudEngine(localServer.cloudEngine);
       onHostInfo(hostInfo);
       workspacesRef.current = nextWorkspaces;
       setWorkspaces(nextWorkspaces);
@@ -782,6 +816,7 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
     };
   }, [invalidateSessionInventories, refreshRouteState]);
 
+  const projects = useChatProjects(workspaces, client, refreshRouteState);
   const routeWorkspaceKnown = Boolean(
     routeWorkspaceId && workspaces.some((workspace) => workspace.id === routeWorkspaceId),
   );
@@ -804,7 +839,9 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
       );
     }, ROUTE_WORKSPACE_ACTIVATION_SETTLE_MS);
     const workspace = workspacesRef.current.find((item) => item.id === routeWorkspaceId);
-    if (workspace) {
+    const startupLoaded = normalizedStartupWorkspace.current === routeWorkspaceId && isSessionReferenceWorkspaceCurrent(routeWorkspaceId);
+    normalizedStartupWorkspace.current = null;
+    if (workspace && !startupLoaded) {
       if (!loadedWorkspaceIdsRef.current.has(workspace.id)) {
         setRetryingWorkspaceIds((current) => Array.from(new Set([...current, workspace.id])));
       }
@@ -815,7 +852,7 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
       window.clearTimeout(workspaceSelectionCommitTimerRef.current);
       workspaceSelectionCommitTimerRef.current = null;
     };
-  }, [loadWorkspaceSessionsInBackground, routeWorkspaceId, routeWorkspaceKnown]);
+  }, [isSessionReferenceWorkspaceCurrent, loadWorkspaceSessionsInBackground, routeWorkspaceId, routeWorkspaceKnown]);
   const createWorkspaceSessionMetadataCallbacks = useCallback((runtime: SessionMetadataRuntime): SessionMetadataCallbacks => {
     const { workspaceId, runtimeWorkspaceId, opencodeBaseUrl, openworkToken } = runtime;
     const workspace = sessionReferenceAccessRef.current.workspaces.get(workspaceId);
@@ -834,7 +871,7 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
         || scope === null || sessionLoadScopeForWorkspace(currentWorkspace) !== scope) return false;
       const endpoint = endpointForWorkspace(currentWorkspace);
       if (!endpoint || endpoint.workspaceId !== runtimeWorkspaceId || endpoint.token !== openworkToken) return false;
-      const v2 = engineRoutingByServerRef.current[JSON.stringify([endpoint.baseUrl, endpoint.token])] === true;
+      const v2 = engineChatRouting(engineRoutingByServerRef.current, endpoint) === true;
       return opencodeBaseUrl === (v2 ? `${endpoint.mountedBaseUrl}/opencode2` : endpoint.opencodeBaseUrl);
     };
     const directoryMatches = (directory: string) => {
@@ -867,11 +904,7 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
           callbacks.onSessionDeleted(update.sessionId);
           return;
         }
-        const times = runtimeSessionTimes(info.time);
-        const apply = (session: RouteSession) => {
-          const next = { ...session, ...info, time: { ...session.time, ...times }, id: update.sessionId };
-          return times.archived === undefined ? next : archiveChanges.current.reconcile(workspaceId, next, { eventUpdated: times.updated });
-        };
+        const apply = routeSessionUpdate(workspaceId, update.sessionId, info, archiveChanges.current);
         const changes = runtimeSessionChangesRef.current.get(workspaceId);
         const previousChange = changes?.get(update.sessionId);
         changes?.set(update.sessionId, (session) => {
@@ -1026,8 +1059,18 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
 
   useEffect(() => {
     if (input.preservePendingConversationRoute) return;
+    if (startupSessionPending) {
+      const cancel = () => setStartup(null);
+      const timer = window.setTimeout(cancel, ROUTE_REFRESH_STEP_TIMEOUT_MS);
+      document.addEventListener("beforeinput", cancel, true);
+      return () => {
+        window.clearTimeout(timer);
+        document.removeEventListener("beforeinput", cancel, true);
+      };
+    }
     if (loading) return;
     if (routeWorkspaceId && workspaces.length > 0 && !workspaces.some((workspace) => workspace.id === routeWorkspaceId)) {
+      if (projects.active && workspaceRoute === "session" && !extensionsRouteActive) return;
       const fallbackWorkspaceId = workspaces.some((workspace) => workspace.id === legacySelectedWorkspaceId)
         ? legacySelectedWorkspaceId
         : workspaces[0]?.id || "";
@@ -1037,10 +1080,15 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
       return;
     }
     if (!routeWorkspaceId && selectedWorkspaceId) {
+      if (startupSelection) normalizedStartupWorkspace.current = selectedWorkspaceId;
       normalizeWorkspaceRoute(selectedWorkspaceId, selectedSessionId, { replace: true });
     }
   }, [
     input.preservePendingConversationRoute,
+    startupSessionPending,
+    startupSelection,
+    projects.active,
+    workspaceRoute,
     extensionsRouteActive,
     extensionsRoutePath,
     loading,
@@ -1096,13 +1144,13 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
   }, [bootPhase, bootRouteReady, client, connectionPending, loading, markBootRouteReady, selectedWorkspace, workspaces]);
 
   const selectedWorkspaceRoot = selectedWorkspace?.path?.trim() || "";
-  const selectedWorkspaceEndpoint = useWorkspaceServerClient(selectedWorkspace, { baseUrl, token });
+  const selectedWorkspaceEndpoint = useWorkspaceServerClient(selectedWorkspace, { baseUrl, token, cloudEngine });
   const selectedWorkspaceServerToken = selectedWorkspaceEndpoint?.token ?? "";
   const defaultOpencodeBaseUrl = selectedWorkspaceEndpoint?.opencodeBaseUrl ?? "";
   const opencode2BaseUrl = selectedWorkspaceEndpoint ? `${selectedWorkspaceEndpoint.mountedBaseUrl}/opencode2` : "";
   const routingServerUrl = selectedWorkspaceEndpoint?.baseUrl ?? "";
   const routingServerToken = selectedWorkspaceEndpoint?.token ?? "";
-  const selectedEngineRouting = engineRoutingByServer[JSON.stringify([routingServerUrl, routingServerToken])];
+  const selectedEngineRouting = engineChatRouting(engineRoutingByServer, selectedWorkspaceEndpoint);
   const engineRoutingReady = Boolean(routingServerUrl) && selectedEngineRouting !== undefined;
   const engineV2ChatRouting = selectedEngineRouting === true;
   useEffect(() => {
@@ -1117,7 +1165,7 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
   useEffect(() => {
     const sources: Array<{ key: string; read: () => Promise<boolean> }> = [];
     const serverKeys = new Set<string>();
-    for (const server of [{ baseUrl, token }, { baseUrl: routingServerUrl, token: routingServerToken }]) {
+    for (const server of cloudEngine ? [] : [{ baseUrl, token }, { baseUrl: routingServerUrl, token: routingServerToken }]) {
       const key = JSON.stringify([server.baseUrl, server.token]);
       if (!server.baseUrl || serverKeys.has(key)) continue;
       serverKeys.add(key);
@@ -1139,7 +1187,7 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
       setEngineRoutingByServer(next);
     }
     engineRoutingPoller.reconcile(sources);
-  }, [baseUrl, token, routingServerUrl, routingServerToken, engineRoutingPoller]);
+  }, [baseUrl, token, cloudEngine, routingServerUrl, routingServerToken, engineRoutingPoller]);
   useEffect(() => {
     const scopes = workspaceSessionLoadScopesRef.current;
     const changed: RouteWorkspace[] = [];
@@ -1170,7 +1218,7 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
     if (changed.length === 0) return;
     setRetryingWorkspaceIds((current) => Array.from(new Set([...current, ...changed.map((workspace) => workspace.id)])));
     void loadWorkspaceSessionsInBackground(orderRouteWorkspaces(changed, [selectedWorkspaceId]));
-  }, [baseUrl, token, engineRoutingByServer, workspaces, selectedWorkspaceId, invalidateSessionInventory, loadWorkspaceSessionsInBackground, sessionLoadScopeForWorkspace, setSessionReferenceLoad]);
+  }, [baseUrl, token, cloudEngine, engineRoutingByServer, workspaces, selectedWorkspaceId, invalidateSessionInventory, loadWorkspaceSessionsInBackground, sessionLoadScopeForWorkspace, setSessionReferenceLoad]);
   const opencodeBaseUrl = engineV2ChatRouting ? opencode2BaseUrl : defaultOpencodeBaseUrl;
   const selectedWorkspaceError = errorsByWorkspaceId[selectedWorkspaceId] ?? null;
   const selectedSessionKnown = Boolean(
@@ -1294,7 +1342,7 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
   }, [modernRouteSessionLoadKey, selectedSessionId, selectedSessionKnown, selectedWorkspaceId]);
   const routeNotFoundMessage = (() => {
     if (loading) return null;
-    if (client && !connectionPending && !routeError && routeWorkspaceId && !selectedWorkspace) {
+    if ((client || cloudEngine) && !connectionPending && !routeError && routeWorkspaceId && !selectedWorkspace) {
       return "Workspace was not found. Select a new workspace from the sidebar.";
     }
     if (selectedSessionId && !selectedSessionKnown && activeModernRouteSessionResolution?.status === "not-found") {
@@ -1334,13 +1382,16 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
 
   return {
     navigateToWorkspaceSession,
+    projects,
     routeWorkspaceId,
     selectedSessionId,
+    startupSessionPending,
     remoteThreadKey,
     loading,
     effectiveLoading,
     connectionPending,
     client,
+    cloudEngine,
     baseUrl,
     token,
     workspaces,
@@ -1372,6 +1423,7 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
     selectedWorkspaceEndpoint,
     selectedWorkspaceServerToken,
     opencodeBaseUrl,
+    engineRoutingReady,
     opencodeClient,
     selectedWorkspaceIsLoading,
     selectedWorkspaceError,

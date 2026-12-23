@@ -30,7 +30,7 @@ export async function personalAgentDispatchContext(runId: string, organizationId
   return access?.state === "active" ? { ...context, paused: context.paused || access.pausedAt !== null, legacyConnectorAccess: access.legacyConnectorAccess, neverConnectionIds: access.neverConnectionIds } : null
 }
 
-export const PERSONAL_AGENT_CHAT_TIMEOUT_MS = 10 * 60_000
+export const PERSONAL_AGENT_CHAT_MAX_RUNTIME_MS = 2 * 60 * 60_000
 
 export async function personalAgentChatDispatchContext(turnId: string, organizationId: string, actingMemberId?: string, userId?: string) {
   if (!isDenTypeId("personalAgentChatTurn", turnId)) return null
@@ -41,7 +41,7 @@ export async function personalAgentChatDispatchContext(turnId: string, organizat
     .innerJoin(PersonalAgentTable, and(eq(PersonalAgentTable.id, conversation.agent_id), eq(PersonalAgentTable.organization_id, conversation.organization_id)))
     .innerJoin(MemberTable, and(eq(MemberTable.id, conversation.member_id), eq(MemberTable.organizationId, conversation.organization_id), activePersonalAgentMember()))
     .where(and(eq(turn.id, normalizeDenTypeId("personalAgentChatTurn", turnId)), eq(turn.status, "running"),
-      gt(turn.created_at, new Date(Date.now() - PERSONAL_AGENT_CHAT_TIMEOUT_MS)), eq(PersonalAgentTable.state, "active"),
+      gt(turn.created_at, new Date(Date.now() - PERSONAL_AGENT_CHAT_MAX_RUNTIME_MS)), eq(PersonalAgentTable.state, "active"),
       eq(conversation.organization_id, normalizeDenTypeId("organization", organizationId)),
       actingMemberId ? eq(MemberTable.id, normalizeDenTypeId("member", actingMemberId)) : undefined,
       userId ? eq(MemberTable.userId, normalizeDenTypeId("user", userId)) : undefined)).limit(1)

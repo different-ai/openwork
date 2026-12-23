@@ -83,6 +83,92 @@
   --oa-type-app: var(--wb-browser-working);
 }
 
+.oa-markdown-document {
+  box-sizing: border-box;
+  max-inline-size: 78ch;
+  min-block-size: 100%;
+  margin-inline: auto;
+  padding: clamp(1rem, 5%, 2rem);
+  background: var(--oa-surface);
+  color: var(--oa-text);
+  font-size: var(--text-sm, 0.8125rem);
+  line-height: 1.65;
+}
+
+.oa-markdown-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.5rem;
+  margin-block-end: 1rem;
+  color: var(--oa-muted);
+}
+
+.oa-markdown-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  padding: 0.375rem 0.625rem;
+  border-radius: var(--radius, 0.45rem);
+  font-weight: 500;
+}
+
+.oa-markdown-copy:hover {
+  background: var(--oa-chip);
+  color: var(--oa-text);
+}
+
+.oa-markdown-copy:focus-visible {
+  outline: none;
+  box-shadow: var(--oa-focus);
+}
+
+.oa-markdown-content {
+  overflow-wrap: anywhere;
+}
+
+.oa-markdown-content > div {
+  gap: 1rem;
+  color: inherit;
+  font-size: inherit;
+  line-height: inherit;
+}
+
+/* The built-in and Workbot renderers emit bold paragraphs for Markdown headings. */
+.oa-markdown-content :where(h1, h2, h3, h4, h5, h6, p.font-semibold) {
+  margin-block-start: 0.5rem;
+  font-size: 1rem;
+  font-weight: 600;
+  line-height: 1.35;
+  letter-spacing: -0.01em;
+}
+
+.oa-markdown-content :where(h1, p.font-semibold:first-child) {
+  margin-block-start: 0;
+  font-size: 1.25rem;
+}
+
+.oa-markdown-content table {
+  inline-size: 100%;
+  border-collapse: collapse;
+  font-size: inherit;
+  font-variant-numeric: tabular-nums;
+}
+
+.oa-markdown-content :is(th, td) {
+  min-inline-size: 7ch;
+  padding: 0.5rem 0.75rem;
+  border-block-end: 1px solid var(--oa-hairline);
+  text-align: start;
+  vertical-align: top;
+}
+
+.oa-markdown-content th {
+  background: var(--oa-tray);
+  font-weight: 600;
+}
+
 @keyframes oa-fade-in {
   from { opacity: 0; }
   to { opacity: 1; }

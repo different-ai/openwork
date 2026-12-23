@@ -32,6 +32,7 @@ mock.module("../src/react-app/shell/control/control-provider", () => ({
   useControlAction: () => {},
 }));
 mock.module("../src/react-app/domains/cloud/desktop-config-provider", () => ({
+  useOrgRestrictions: () => ({}),
   useDesktopRestriction: (key: string) => key === "allowControlSettings" && controlSettingsBlocked,
 }));
 mock.module("../src/react-app/domains/cloud/use-gateway-usage", () => ({
@@ -124,4 +125,40 @@ test.each([false, true])("allowControlSettings restriction hides Run diagnostics
   expect(diagnosticsAction()).toBeUndefined();
   expect(menu?.textContent).toContain("Account");
   expect(host.querySelector('[data-testid="location"]')?.textContent).toBe("/workspace/test/session/test");
+});
+
+let organizationAvailable = false;
+const organizationOpen = mock(() => {});
+mock.module("../src/react-app/infra/organization-navigation", () => ({
+  useOpenOrganizationPage: () => () => {},
+  useOrganizationNavigation: () => organizationAvailable ? { open: organizationOpen } : null,
+}));
+
+test.each([false, true])("Account entry follows Settings only when available (%s)", async enabled => {
+  organizationAvailable = enabled;
+  organizationOpen.mockClear();
+  const menu = await openMenu(false);
+  const rows = [...menu!.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+  const labels = rows.map(row => row.textContent?.trim());
+  const index = labels.indexOf("Settings");
+  expect(index).toBeGreaterThanOrEqual(0);
+  expect(labels.includes("Organization setting")).toBe(enabled);
+  if (enabled) {
+    expect(labels[index + 1]).toBe("Organization setting");
+    await act(async () => rows[index + 1].click());
+    expect(organizationOpen).toHaveBeenCalledTimes(1);
+  }
+  organizationAvailable = false;
+});
+
+test("restricted accounts cannot enter an available organization page", async () => {
+  organizationAvailable = true;
+  controlSettingsBlocked = true;
+  try {
+    const menu = await openMenu(false);
+    expect(menu!.textContent).not.toContain("Organization setting");
+  } finally {
+    controlSettingsBlocked = false;
+    organizationAvailable = false;
+  }
 });

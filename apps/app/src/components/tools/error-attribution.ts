@@ -87,6 +87,18 @@ function stringValue(record: Record<string, unknown> | null, key: string): strin
   return typeof value === "string" && value.trim() ? value : undefined
 }
 
+const PLAN_READ_ONLY = "Plan is read-only. Switch to Build to make changes."
+
+export function openWorkAgentToolErrorText(errorText: string): { message: string; full: boolean } | null {
+  const { code, message } = toolErrorMessage(errorText)
+  const errorCode = code ?? stringValue(parseResultRecord(errorText), "error")
+  if (errorCode === "plan_read_only" || message.trim() === PLAN_READ_ONLY) return { message: PLAN_READ_ONLY, full: true }
+  if (errorCode === "unknown_capability") return { message: "That action is no longer available. Search your connections again.", full: true }
+  if (errorCode === "invalid_capability_arguments") return { message: "That action needs different information.", full: true }
+  if (/[[{]|\b(?:mcp|native|plugin|skill):\S/i.test(message)) return null
+  return { message, full: false }
+}
+
 export function toolErrorMessage(errorText: string): { code?: string; message: string } {
   const parsed = parseResultRecord(errorText)
   const nested = isRecord(parsed?.error) ? parsed.error : null

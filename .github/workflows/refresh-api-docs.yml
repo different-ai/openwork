@@ -30,7 +30,7 @@ jobs:
           fetch-depth: 2
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version: 24.22.1
+          node-version: 24.24.0
       - name: Compare API docs inputs
         id: inputs
         continue-on-error: true

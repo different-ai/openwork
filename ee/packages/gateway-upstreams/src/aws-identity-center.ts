@@ -1,10 +1,12 @@
 import { signAwsRequest, type AwsCredentials } from "@openwork-ee/gateway-upstreams/aws-sigv4"
 import { isAwsRegion } from "@openwork-ee/gateway-upstreams/egress"
+import { isAwsSsoVerificationUrl } from "@openwork/types/den/inference"
 
 export const AWS_SSO_SCOPE = "sso:account:access"
 export const AWS_SSO_DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code"
 const REQUEST_TIMEOUT_MS = 15_000
 const tokenMaterial = /^[\x21-\x7e]+$/
+const userCodePattern = /^[A-Za-z0-9-]{1,64}$/
 
 export type FetchLike = (url: string, init: RequestInit) => Promise<Response>
 
@@ -93,12 +95,15 @@ function oidcError(result: { status: number; body: unknown; errorType: string | 
   return new AwsSsoError("aws_sso_invalid_request", "IAM Identity Center rejected the request. Check the start URL and region.", result.status)
 }
 
-async function oidc(fetchImpl: FetchLike, region: string, path: string, body: Record<string, unknown>, signal?: AbortSignal) {
+async function oidc(fetchImpl: FetchLike, region: string, path: string, body: Record<string, unknown>, signal?: AbortSignal, onInvalidBody?: () => void) {
   const result = await send(fetchImpl, `https://${awsSsoOidcHost(region)}${path}`, {
     method: "POST", headers: { "content-type": "application/json", accept: "application/json" }, body: JSON.stringify(body), signal,
   })
   if (result.status < 200 || result.status >= 300) throw oidcError(result)
-  if (!isRecord(result.body)) throw new AwsSsoError("aws_sso_invalid_response", "IAM Identity Center returned an invalid response.", result.status)
+  if (!isRecord(result.body)) {
+    onInvalidBody?.()
+    throw new AwsSsoError("aws_sso_invalid_response", "IAM Identity Center returned an invalid response.", result.status)
+  }
   return result.body
 }
 
@@ -123,24 +128,63 @@ export type AwsSsoDeviceAuthorization = {
   interval: number
 }
 
-/** Only AWS-owned sign-in pages may be shown to the person as the place to approve. */
-export function isAwsSsoVerificationUrl(value: string): boolean {
-  try {
-    const url = new URL(value)
-    return url.protocol === "https:" && !url.username && !url.password && !url.port && !url.hash
-      && /(?:^|\.)(?:amazonaws\.com|awsapps\.com|app\.aws|aws\.amazon\.com)$/i.test(url.hostname)
-  } catch { return false }
+function parseVerificationUrl(value: unknown): URL | null {
+  if (typeof value !== "string") return null
+  try { return new URL(value) } catch { return null }
 }
 
-export async function startAwsSsoDeviceAuthorization(input: { region: string; client: AwsSsoClient; startUrl: string; fetchImpl: FetchLike; signal?: AbortSignal }): Promise<AwsSsoDeviceAuthorization> {
-  const body = await oidc(input.fetchImpl, input.region, "/device_authorization", { clientId: input.client.clientId, clientSecret: input.client.clientSecret, startUrl: input.startUrl }, input.signal)
+export { isAwsSsoVerificationUrl }
+
+export type AwsSsoDeviceAuthorizationRejection =
+  | { field: "body" | "deviceCode" | "userCode" | "expiresIn" }
+  | { field: "verificationUri"; scheme?: string; host?: string; path?: string; fragment?: string }
+
+function verificationUriRejection(value: unknown, sensitiveValues: unknown[]): AwsSsoDeviceAuthorizationRejection {
+  const url = parseVerificationUrl(value)
+  if (!url) return { field: "verificationUri" }
+
+  function redact(part: string): string {
+    let decoded: string
+    try { decoded = decodeURIComponent(part) } catch { return "<redacted>" }
+    const patterns = sensitiveValues
+      .filter((secret): secret is string => typeof secret === "string" && secret.length > 0 && secret.length <= decoded.length)
+      .sort((a, b) => b.length - a.length)
+      .map((secret) => secret.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+    return patterns.length ? decoded.replace(new RegExp(patterns.join("|"), "gi"), "<code>") : decoded
+  }
+
+  return {
+    field: "verificationUri",
+    scheme: redact(url.protocol),
+    host: redact(url.host),
+    path: redact(url.pathname),
+    fragment: redact(url.hash).replace(/([#?&;]user[_-]?code=)[^#&;]*/gi, "$1<code>"),
+  }
+}
+
+export async function startAwsSsoDeviceAuthorization(input: {
+  region: string; client: AwsSsoClient; startUrl: string; fetchImpl: FetchLike; signal?: AbortSignal
+  onRejected?: (diagnostic: AwsSsoDeviceAuthorizationRejection) => void
+}): Promise<AwsSsoDeviceAuthorization> {
+  const body = await oidc(input.fetchImpl, input.region, "/device_authorization", { clientId: input.client.clientId, clientSecret: input.client.clientSecret, startUrl: input.startUrl }, input.signal,
+    () => input.onRejected?.({ field: "body" }))
+  function reject(diagnostic: AwsSsoDeviceAuthorizationRejection): never {
+    input.onRejected?.(diagnostic)
+    throw new AwsSsoError("aws_sso_invalid_response", "IAM Identity Center returned an invalid device authorization.")
+  }
+
   const deviceCode = readToken(body.deviceCode)
-  const userCode = typeof body.userCode === "string" && /^[A-Za-z0-9-]{1,64}$/.test(body.userCode) ? body.userCode : null
-  const verificationUri = typeof body.verificationUri === "string" && isAwsSsoVerificationUrl(body.verificationUri) ? body.verificationUri : null
+  if (!deviceCode) reject({ field: "deviceCode" })
+  const userCode = typeof body.userCode === "string" && userCodePattern.test(body.userCode) ? body.userCode : null
+  if (!userCode) reject({ field: "userCode" })
+  const verificationUri = body.verificationUri
+  if (typeof verificationUri !== "string" || !isAwsSsoVerificationUrl(verificationUri)) {
+    reject(verificationUriRejection(verificationUri, [userCode, deviceCode, input.client.clientSecret]))
+  }
   const complete = typeof body.verificationUriComplete === "string" && isAwsSsoVerificationUrl(body.verificationUriComplete) ? body.verificationUriComplete : verificationUri
   const expiresIn = readPositiveInt(body.expiresIn)
+  if (!expiresIn) reject({ field: "expiresIn" })
   const interval = readPositiveInt(body.interval) ?? 5
-  if (!deviceCode || !userCode || !verificationUri || !complete || !expiresIn) throw new AwsSsoError("aws_sso_invalid_response", "IAM Identity Center returned an invalid device authorization.")
   return { deviceCode, userCode, verificationUri, verificationUriComplete: complete, expiresIn: Math.min(expiresIn, 900), interval: Math.min(Math.max(interval, 1), 30) }
 }
 

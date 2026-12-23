@@ -62,6 +62,23 @@ function createPanel(options: Partial<QueuedMessagesPanelProps> = {}) {
   };
 }
 
+test("a held message shows its reason and file name and offers recovery without a local reorder or send shortcut", async () => {
+  const restore = mock((_id: string) => {});
+  await withPanel(async (panel) => {
+    expect(panel.host.textContent).toContain("The computer changed, so this message wasn’t sent.");
+    expect(panel.host.textContent).toContain("notes.txt");
+    expect(panel.host.querySelector('button[aria-label^="Reorder"]')).toBeNull();
+    expect(panel.host.querySelector('button[aria-label="Send now"]')).toBeNull();
+    const move = panel.host.querySelector<HTMLButtonElement>('button[title="Move message to draft"]');
+    if (!move) throw new Error("Missing draft recovery action");
+    await click(move);
+    expect(restore).toHaveBeenCalledWith("held");
+  }, {
+    items: [{ id: "held", draft: { mode: "prompt", text: "Save my notes", parts: [], attachments: [] }, held: "binding_changed", attachmentNames: ["notes.txt"] }],
+    onRestore: restore, onSendNow: undefined, onReorder: undefined,
+  });
+});
+
 const key = (node: HTMLElement, name: string, modifiers: KeyboardEventInit = {}) => act(async () => {
   node.dispatchEvent(new KeyboardEvent("keydown", { key: name, bubbles: true, cancelable: true, ...modifiers }));
 });

@@ -68,7 +68,7 @@ function nextScimRetryAt(attempts: number, now = new Date()) {
 
 export async function resolveScimProviderFromBearerToken(bearerToken: string) {
   return resolveStoredScimProvider(bearerToken, async (providerId, organizationId) => {
-    const providerRows = await db
+    const providerRows = await db.$primary
       .select()
       .from(ScimProviderTable)
       .where(and(eq(ScimProviderTable.providerId, providerId), eq(ScimProviderTable.organizationId, organizationId as OrganizationId)))

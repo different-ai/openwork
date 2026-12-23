@@ -1,9 +1,9 @@
 ---
 title: "Deploy to your cloud"
-description: "Run OpenWork in your AWS, Azure, or Google Cloud account with managed MySQL and either Kubernetes or Cloud Run."
+description: "Run OpenWork in your AWS, Azure, or Google Cloud account with managed MySQL on Kubernetes or beta cloud-native Terraform modules."
 ---
 
-OpenWork's primary private-cloud shape uses the published Helm chart, a managed Kubernetes cluster, and a MySQL-compatible database in your own account. A Google Cloud Run starter is also available for Den Web and Den API. You control the network, DNS, certificates, database, backups, identity provider, and secrets.
+OpenWork's primary private-cloud shape uses the published Helm chart, a managed Kubernetes cluster, and a MySQL-compatible database in your own account. Beta Terraform modules are also available for AWS ECS Fargate, Google Cloud Run, and Azure Container Apps. You control the network, DNS, certificates, database, backups, identity provider, and secrets.
 
 <CardGroup cols={3}>
   <Card title="AWS" icon="cloud" href="/self-host/deploy-to-your-cloud/aws">
@@ -123,7 +123,7 @@ manual deployments below remain independent of the rollout.
 
 Every provider guide uses the same OpenWork boundaries:
 
-- Den web listens on port `3005` and serves the browser experience.
+- Den web listens on port `3005` and serves the OpenWork dashboard.
 - Den API listens on port `8788` and owns authentication, organizations, policy, and control-plane APIs.
 - A MySQL 8-compatible database stores shared control-plane state.
 - The default migration Job is a pre-install/pre-upgrade hook, not an automatic safe rolling schema cutover.
@@ -184,6 +184,8 @@ You need:
 ## After deployment
 
 To configure Gateway, follow [Enable OpenWork Gateway](/self-host/gateway). This requires the Gateway-capable chart implementation introduced in `0.2.0` or later, matching release images, and an authenticated capability-version-1 response. Gateway is GA for admins in every organization when configured; no platform-admin organization grant or organization API toggle is needed. `GATEWAY_ENABLED` and `deploymentCapabilities.aiGateway` remain installation configuration checks. Neither legacy service enablement nor existing OpenWork Models billing enables the deployment automatically.
+
+For browser chat and Cloud Automations on Kubernetes after AI Gateway is running, follow [Set up Workbot on Kubernetes](/self-host/workbot-kubernetes).
 
 ## Scheduled maintenance jobs
 

@@ -30,7 +30,7 @@ import { tokenRoute } from "../middleware/index.js"
 import { resolvePublicOrigin } from "../capability-sources/generic-oauth.js"
 import { handleMcpAppServerRequest, isMcpAppServerId } from "./app-server.js"
 import { appSiteResponse, wantsAppSite } from "./app-site.js"
-import { getMcpResourceContext, verifyMcpRequest, type McpPrincipal } from "./auth.js"
+import { getMcpResourceContext, thirdPartyMcpUserId, verifyMcpRequest, type McpPrincipal } from "./auth.js"
 import {
   externalMcpAppResourceUri,
   externalMcpConnectionHold,
@@ -146,7 +146,7 @@ function toolVisibleToModel(tool: ExternalMcpProxyTool): boolean {
   return Array.isArray(ui.visibility) && ui.visibility.includes("model")
 }
 
-function toolVisibleToApp(tool: ExternalMcpProxyTool): boolean {
+export function toolVisibleToApp(tool: { _meta?: unknown }): boolean {
   const meta = isRecord(tool._meta) ? tool._meta : {}
   const ui = isRecord(meta.ui) ? meta.ui : {}
   if (ui.visibility === undefined) return true
@@ -178,6 +178,7 @@ export function createExternalConnectionProxyServer(input: {
   descriptor: ExternalMcpProxyDescriptor
   operation: ExternalMcpProxyOperation
   scopes: ReadonlySet<string>
+  browserApprovalUserId?: string
   runtime?: ExternalMcpProxyRuntime
   appHostClient?: boolean
   directExposureEnabled?: boolean
@@ -200,8 +201,14 @@ export function createExternalConnectionProxyServer(input: {
         }) }],
       }, "policy_block")
     }
-    const refusal = await toolPermissionRefusal({ scopes: input.scopes, connection, tool, actingMemberId: input.operation.actingMemberId ?? input.operation.member.orgMembershipId, teamIds: input.operation.actingTeamIds })
-    if (refusal) return markConnectorFailure({ isError: true, content: [{ type: "text" as const, text: JSON.stringify(refusal) }] }, "policy_block")
+    const refusal = await toolPermissionRefusal({ scopes: input.scopes, connection, tool,
+      actingMemberId: input.operation.actingMemberId ?? input.operation.member.orgMembershipId, teamIds: input.operation.actingTeamIds,
+      browserApprovalUserId: input.browserApprovalUserId })
+    if (refusal) return markConnectorFailure({
+      isError: true,
+      content: [{ type: "text" as const, text: JSON.stringify(refusal) }],
+      ...(refusal.error === "needs_approval" && refusal.approvalUrl ? { structuredContent: refusal } : {}),
+    }, "policy_block")
     return runtime.callTool({ ...input.operation, toolName: tool.name, args })
   }
   const directClient = connection.exposeDirectly
@@ -354,6 +361,7 @@ export function createExternalConnectionProxyServer(input: {
         organizationId: connection.organizationId,
         orgMembershipId: input.operation.actingMemberId ?? input.operation.member.orgMembershipId,
         connectionId: connection.id,
+        toolName: request.params.name,
         source: input.appHostClient === true ? "app" : "agent",
       }, "proxy", execute, connectorToolResultFailure, (error) => blocked ? "policy_block" : connectorExceptionFailure(error))
     })
@@ -475,6 +483,7 @@ export async function handleExternalConnectionProxyRequest(input: {
   context: Context
   operation: ExternalMcpProxyOperation
   scopes: ReadonlySet<string>
+  browserApprovalUserId?: string
   appHostClient?: boolean
   directExposureEnabled?: boolean
   runtime?: ExternalMcpProxyRuntime
@@ -490,6 +499,7 @@ export async function handleExternalConnectionProxyRequest(input: {
       descriptor,
       operation: input.operation,
       scopes: input.scopes,
+      browserApprovalUserId: input.browserApprovalUserId,
       runtime: input.runtime,
       appHostClient: input.appHostClient === true,
       directExposureEnabled: input.directExposureEnabled === true,
@@ -613,6 +623,7 @@ export function registerExternalConnectionProxyRoutes<T extends { Variables: Req
       context: c,
       operation,
       scopes: principal.scopes,
+      browserApprovalUserId: thirdPartyMcpUserId(principal),
       appHostClient: principal.scopes.has(DEN_MCP_APP_HOST_SCOPE),
       directExposureEnabled,
     })

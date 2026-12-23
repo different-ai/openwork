@@ -8,6 +8,7 @@ import {
   ChevronRight,
   CornerDownLeft,
   FileText,
+  FolderPlus,
   LoaderCircle,
   Paperclip,
   Plug,
@@ -36,15 +37,17 @@ import {
   type PlusMenuView,
 } from "./composer-plus-menu-model";
 
-export type ComposerPlusMenuPick = Exclude<PlusMenuItem, { kind: "attach" | "section" | "manage" | "plugin" }>;
+export type ComposerPlusMenuPick = Exclude<PlusMenuItem, { kind: "attach" | "attach-folder" | "section" | "manage" | "plugin" }>;
 
-type ComposerPlusMenuProps = Omit<PlusMenuInput, "view" | "query" | "recentIds"> & {
+type ComposerPlusMenuProps = Omit<PlusMenuInput, "view" | "query" | "recentIds" | "folders"> & {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   loading: boolean;
+  disabled?: boolean;
   attachmentsEnabled: boolean;
   attachmentsDisabledReason: string | null;
   onAttach: () => void;
+  onAttachFolder?: () => void;
   onPick: (item: ComposerPlusMenuPick) => void;
   onConnect: (connector: PlusMenuConnector) => void;
   onManage: (section: PlusMenuSection) => void;
@@ -151,6 +154,8 @@ function ItemIcon(props: { item: PlusMenuItem }) {
   switch (item.kind) {
     case "attach":
       return <Paperclip className={iconClass} aria-hidden="true" />;
+    case "attach-folder":
+      return <FolderPlus className={iconClass} aria-hidden="true" />;
     case "section": {
       const Icon = SECTION_ICONS[item.section];
       return <Icon className={iconClass} aria-hidden="true" />;
@@ -166,6 +171,7 @@ function ItemIcon(props: { item: PlusMenuItem }) {
     case "command":
       return <Terminal className={iconClass} aria-hidden="true" />;
     case "plugin-file":
+      return item.file.objectType === "agent" ? <Bot className={iconClass} aria-hidden="true" /> : <FileText className={iconClass} aria-hidden="true" />;
     case "file":
       return <FileText className={iconClass} aria-hidden="true" />;
     case "manage":
@@ -177,6 +183,8 @@ function itemText(item: PlusMenuItem): ReactNode {
   switch (item.kind) {
     case "attach":
       return t("composer.plus_attach");
+    case "attach-folder":
+      return t("composer.plus_add_folder");
     case "section":
       return sectionLabel(item.section);
     case "manage":
@@ -220,20 +228,23 @@ export function ComposerPlusMenu(props: ComposerPlusMenuProps) {
     onQueryChange?.(view.kind === "root" ? query : "");
   }, [onQueryChange, query, view.kind]);
 
+  const folders = Boolean(props.onAttachFolder);
   const model = useMemo(
     () =>
       buildPlusMenuModel({
         view,
         query,
         recentIds,
+        sections: props.sections,
         skills: props.skills,
         connectors: props.connectors,
         plugins: props.plugins,
         agents: props.agents,
         commands: props.commands,
         files: props.files,
+        folders,
       }),
-    [view, query, recentIds, props.skills, props.connectors, props.plugins, props.agents, props.commands, props.files],
+    [view, query, recentIds, props.skills, props.connectors, props.plugins, props.agents, props.commands, props.files, props.sections, folders],
   );
   const itemIds = useMemo(() => model.groups.flatMap((group) => group.items.map((item) => item.id)), [model]);
 
@@ -269,6 +280,10 @@ export function ComposerPlusMenu(props: ComposerPlusMenuProps) {
     switch (item.kind) {
       case "attach":
         attach();
+        return;
+      case "attach-folder":
+        close();
+        props.onAttachFolder?.();
         return;
       case "section":
         navigate({ kind: "section", section: item.section });
@@ -362,6 +377,7 @@ export function ComposerPlusMenu(props: ComposerPlusMenuProps) {
     >
       <PopoverTrigger
         type="button"
+        disabled={props.disabled}
         data-composer-plus-trigger=""
         title={t("composer.plus_label")}
         aria-label={t("composer.plus_label")}
@@ -447,7 +463,7 @@ export function ComposerPlusMenu(props: ComposerPlusMenuProps) {
                         key={item.id}
                         value={item.id}
                         data-plus-menu-item={item.kind}
-                        title={item.kind === "attach" && !props.attachmentsEnabled ? props.attachmentsDisabledReason ?? undefined : itemTitle(item)}
+                        title={(item.kind === "attach" || item.kind === "attach-folder") && !props.attachmentsEnabled ? props.attachmentsDisabledReason ?? undefined : itemTitle(item)}
                         className="group min-h-8 gap-2.5 rounded-lg px-2 py-0 text-[13px] text-gray-11 data-highlighted:bg-gray-3 data-highlighted:text-gray-12"
                         onClick={() => choose(item)}
                       >

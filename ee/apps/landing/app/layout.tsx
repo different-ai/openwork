@@ -9,10 +9,9 @@ import { getGithubData } from "../lib/github";
 import { DownloadProvider } from "../components/download-link";
 import { LandingAnalytics } from "../components/landing-analytics";
 import { AdConsentProvider } from "../components/ad-consent";
-import { AD_CONSENT_FEATURE, posthogPersistenceExpression } from "../lib/ad-consent";
+import { posthogPersistenceExpression } from "../lib/ad-consent";
 import { posthogInitScript } from "../lib/posthog-snippet";
-import { landingFeatureEnabled } from "../lib/den-features";
-import { baseOpenGraph, baseTwitter } from "../lib/seo";
+import { baseOpenGraph, baseTwitter, homeMetadata } from "../lib/seo";
 
 const posthogEnabled = process.env.VERCEL_ENV === "production";
 
@@ -40,9 +39,7 @@ const jetbrains = JetBrains_Mono({
 
 export const metadata = {
   metadataBase: new URL("https://openworklabs.com"),
-  title: "OpenWork — Free, open-source Claude Cowork alternative",
-  description:
-    "Free, open-source desktop AI agent app for macOS, Windows, and Linux. Any model, your own keys. Share skills and MCPs with your team.",
+  ...homeMetadata,
   alternates: {
     canonical: "/"
   },
@@ -58,6 +55,7 @@ const protectedRoutes = [
   { path: "/api/enterprise-contact", method: "POST" as const },
   { path: "/api/app-feedback", method: "POST" as const },
   { path: "/api/download-link", method: "POST" as const },
+  { path: "/api/christmas-apply", method: "POST" as const },
 ];
 
 export default async function RootLayout({
@@ -65,7 +63,7 @@ export default async function RootLayout({
 }: {
   children: React.ReactNode;
 }) {
-  const [github, adConsent] = await Promise.all([getGithubData(), landingFeatureEnabled(AD_CONSENT_FEATURE)]);
+  const github = await getGithubData();
   return (
     <html lang="en" className={`${inter.variable} ${jetbrains.variable}`}>
       <head>
@@ -73,10 +71,10 @@ export default async function RootLayout({
         <BotIdClient protect={protectedRoutes} />
         {posthogEnabled ? (
           <Script
-            id="posthog"
+            id="posthog-init"
             strategy="beforeInteractive"
             dangerouslySetInnerHTML={{
-            __html: posthogInitScript(POSTHOG_PROJECT_KEY, adConsent ? posthogPersistenceExpression() : undefined)
+              __html: posthogInitScript(POSTHOG_PROJECT_KEY, posthogPersistenceExpression())
             }}
           />
         ) : null}
@@ -84,7 +82,7 @@ export default async function RootLayout({
       <body className="overflow-x-hidden antialiased">
         <WebMcpProvider />
         <LandingAnalytics />
-        <AdConsentProvider enabled={adConsent}>
+        <AdConsentProvider>
           <DownloadProvider installers={github.installers}><>{children}</></DownloadProvider>
         </AdConsentProvider>
       </body>

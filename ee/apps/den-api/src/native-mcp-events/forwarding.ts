@@ -6,9 +6,10 @@ import { z } from "zod"
 import { db } from "../db.js"
 import { requestExternalMcpEvents } from "../capability-sources/enterprise-mcp-client-adapter.js"
 import { createExternalMcpLifecycleDeadline } from "../capability-sources/external-mcp-client.js"
-import { listUsableExternalMcpConnections, readyExternalMcpConnectionsForMember, type ExternalMcpConnectionRow } from "../capability-sources/external-mcp-connections.js"
-import { buildExternalCapabilityName, externalMcpConnectionHold, mcpMemberForToken, parseExternalCapabilityName, resolveMcpMemberIdentity } from "../mcp/external-capabilities.js"
+import type { ExternalMcpConnectionRow } from "../capability-sources/external-mcp-connections.js"
+import { buildExternalCapabilityName, parseExternalCapabilityName } from "../mcp/external-capabilities.js"
 import { validateExternalMcpToolArguments } from "../mcp/external-mcp-tool-arguments.js"
+import { memberEventConnections } from "../mcp-events/connections.js"
 import { canonicalArguments, eventListSchema, eventSchema, subscribedSchema, type McpEvent, type McpEventControl } from "../mcp-events/protocol.js"
 import { publicOrigin } from "../mcp-events/subscriptions.js"
 import { checkRateLimit } from "../utils/rate-limit.js"
@@ -60,12 +61,9 @@ function upstreamError(error: unknown): NativeEventError | null {
 
 async function usableConnections(actor: NativeActor, scopes: readonly string[]) {
   await nativeAccess(actor)
-  const identity = await resolveMcpMemberIdentity({ userId: actor.userId, organizationId: actor.organizationId })
-  if (!identity || identity.orgMembershipId !== normalizeDenTypeId("member", actor.memberId)) throw denied()
-  const member = mcpMemberForToken(identity, new Set(scopes))
-  const usable = await listUsableExternalMcpConnections({ organizationId: normalizeDenTypeId("organization", actor.organizationId), ...member })
-  const ready = await readyExternalMcpConnectionsForMember(usable.filter(connection => connection.kind === "external_mcp"), identity.orgMembershipId)
-  return { memberId: identity.orgMembershipId, connections: ready.filter(connection => !externalMcpConnectionHold(connection, member)) }
+  const access = await memberEventConnections(actor, scopes)
+  if (!access || access.memberId !== normalizeDenTypeId("member", actor.memberId)) throw denied()
+  return access
 }
 
 async function connectionFor(actor: NativeActor, scopes: readonly string[], connectionId: string) {

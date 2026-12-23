@@ -114,8 +114,9 @@ function TextStepRow({ row, status, disclosureKey }: {
   )
 }
 
-export function TextToolAggregateGroup({ parts, messageId, thoughts = [], className }: {
+export function TextToolAggregateGroup({ parts, messageId, thoughts = [], className, groupLabel }: {
   parts: AnyToolPart[]
+  groupLabel?: string
   messageId?: string
   thoughts?: AggregateThought[]
   className?: string
@@ -174,7 +175,7 @@ export function TextToolAggregateGroup({ parts, messageId, thoughts = [], classN
       >
         {lifecycle === "waiting" ? <TextSentenceLine verb={t("text_activity.waiting_for_you")} tone="waiting" className="shrink-0" /> : null}
         <span data-text-group-summary="" className="min-w-0 shrink truncate">
-          {groupSandboxStep ?? segments.map((segment, index) => (
+          {groupSandboxStep ?? groupLabel ?? segments.map((segment, index) => (
             <Fragment key={segment.verb}>
               {index > 0 ? <span className="text-slate-9">, </span> : null}
               <span className="text-muted-foreground">{segment.verb}</span>

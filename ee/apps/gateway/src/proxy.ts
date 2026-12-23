@@ -22,7 +22,7 @@ import {
 import type { InferenceReporter } from "./inference-reporting.js"
 import { inferenceAuth, readOpenWorkKey } from "./middleware/inference-auth.js"
 import { gatewayAuth } from "./middleware/gateway-auth.js"
-import type { findActiveGatewayKey } from "./keys.js"
+import type { findActiveGatewayKey, findActiveMemberGatewayKey } from "./keys.js"
 import type { InferenceAuthEnv, InferenceAuthVariables } from "./middleware/inference-auth.js"
 import { loadOrganizationFromDb, orgContext } from "./middleware/org-context.js"
 import type { LoadOrganization, OrganizationVariables } from "./middleware/org-context.js"
@@ -38,7 +38,7 @@ import { loadProviderCatalogFromFile } from "./provider-catalog.js"
 import type { FundedModelGuard } from "./funded-model-access.js"
 import { gatewayProviderTestPath, registerProviderTestRoute } from "./provider-test.js"
 import type { GatewayDependencies } from "./gateway.js"
-import { describeUpstreamFetchFailure, isJsonContentType, readBoundedBody, RequestBodyLimitError } from "./relay.js"
+import { describeUpstreamFetchFailure, hasNoTransformCacheControl, isIdentityContentEncoding, isJsonContentType, readBoundedBody, RequestBodyLimitError } from "./relay.js"
 import { createRequestLogRecorder, insertRequestLogIntoDb, REQUEST_LOG_UNAVAILABLE_MESSAGE } from "./request-log.js"
 import { HEADLESS_SESSION_HEADER, parseHeadlessSessionHeader } from "@openwork/types/den/workbot-usage"
 import { openWorkModelsAllowanceResponse } from "./models-allowance.js"
@@ -141,6 +141,7 @@ let freeMemberHandler: FreeMemberHandler | undefined
 type ProxyDependencies = {
   fundedModelGuard?: FundedModelGuard
   findActiveGatewayKey?: typeof findActiveGatewayKey
+  findActiveMemberGatewayKey?: typeof findActiveMemberGatewayKey
   findActiveInferenceKey: typeof findActiveInferenceKeyFn
   assertOrganizationManagedModelsAllowed: typeof assertOrganizationManagedModelsAllowedFn
   getOpenRouterProviderKey: typeof getOpenRouterProviderKeyFn
@@ -784,11 +785,20 @@ export function registerProxyRoutes(app: Hono, dependencies: ProxyDependencies =
 
       requestOutcome(c.req.raw).upstreamStatus = upstream.status
       const headers = new Headers({ "x-openwork-request-id": openworkRequestId, "cache-control": "no-store" })
+      if (hasNoTransformCacheControl(upstream.headers.get("cache-control"))) {
+        if (upstream.ok) finishAnalytics("failed")
+        c.req.raw.signal.removeEventListener("abort", cancel)
+        abort.abort()
+        await upstream.body?.cancel().catch(() => {})
+        void recorder.finish({ status: 502, outcome: "upstream_error", errorCode: "upstream_no_transform", upstreamRequestId: upstreamRequestId(upstream.headers) })
+        return Response.json(inferenceError("upstream_no_transform", "The provider does not allow the response to be transformed."), { status: 502, headers })
+      }
+      const identityEncoding = isIdentityContentEncoding(upstream.headers.get("content-encoding"))
       const retryAfter = upstream.headers.get("retry-after")
       if (retryAfter && (/^\d+$/.test(retryAfter) || Number.isFinite(Date.parse(retryAfter)))) headers.set("retry-after", retryAfter)
       if (!upstream.ok) {
         let error = upstreamError(upstream.status)
-        if (upstream.status === 400) {
+        if (upstream.status === 400 && identityEncoding) {
           const timeout = setTimeout(() => abort.abort(), Math.min(env.managedUpstreamTimeoutMs, 5000))
           try {
             const payload = await readResponseJson(upstream.body, abort.signal, 65536)
@@ -807,7 +817,7 @@ export function registerProxyRoutes(app: Hono, dependencies: ProxyDependencies =
       }
       const contentType = upstream.headers.get("content-type")?.split(";")[0].trim().toLowerCase()
       if (prepared.stream) {
-        if (contentType !== "text/event-stream" || !upstream.body) {
+        if (!identityEncoding || contentType !== "text/event-stream" || !upstream.body) {
           finishAnalytics("failed")
           c.req.raw.signal.removeEventListener("abort", cancel)
           abort.abort()
@@ -839,6 +849,10 @@ export function registerProxyRoutes(app: Hono, dependencies: ProxyDependencies =
       }
       const bodyTimeout = setTimeout(() => abort.abort(), env.managedUpstreamTimeoutMs)
       try {
+        if (!identityEncoding) {
+          await upstream.body?.cancel().catch(() => {})
+          throw new Error("Unsupported upstream response encoding")
+        }
         const value = await readResponseJson(upstream.body, abort.signal)
         recorder.markFirstByte()
         recordUsage(recorder, parseOpenAiChatJsonUsage(value), "json")
@@ -883,11 +897,22 @@ export function registerProxyRoutes(app: Hono, dependencies: ProxyDependencies =
   }
 
   const authenticateModels = inferenceAuth({ findActiveInferenceKey: dependencies.findActiveInferenceKey })
-  const authenticateGateway = gatewayAuth({ findActiveGatewayKey: dependencies.findActiveGatewayKey ?? (async (key) => (await import("./keys.js")).findActiveGatewayKey(key)) })
+  const gatewayNow = dependencies.gateway?.now
+  const authenticateGateway = gatewayAuth({
+    findActiveGatewayKey: dependencies.findActiveGatewayKey ?? (async (key) => (await import("./keys.js")).findActiveGatewayKey(key)),
+    cloudChatToken: {
+      signingSecret: env.dbEncryptionKey,
+      findActiveMemberGatewayKey: dependencies.findActiveMemberGatewayKey ?? (async (input) => (await import("./keys.js")).findActiveMemberGatewayKey(input)),
+      now: gatewayNow ? () => gatewayNow().getTime() : undefined,
+    },
+  })
   api.use("/api/v1/*", createMiddleware<InferenceAuthEnv>((c, next) => c.req.path.startsWith("/api/v1/providers/") || c.req.path.startsWith(`${cursorPathPrefix}/`) || c.req.path.startsWith(`${claudeCodePathPrefix}/`) || c.req.path.startsWith(`${codexPathPrefix}/`) || c.req.path === gatewayProviderTestPath || isSharedGatewayRequest(c.req.raw, c.req.path)
     ? authenticateGateway(c, next) : authenticateModels(c, next)))
   api.use("/api/v1/*", createMiddleware<InferenceAuthEnv>(async (c, next) => {
     const identity = c.get("inference")
+    if (process.env.OPENWORK_RESTRICTED_ORGANIZATION_ID && (identity.kind !== "gateway" || c.req.path === gatewayProviderTestPath)) {
+      return c.json({ error: "restricted_processing" }, 403)
+    }
     const route = identity.kind === "models" ? { kind: "managed" as const }
       : c.req.path === gatewayProviderTestPath ? { kind: "sandbox" as const } : null
     if (route && c.req.method !== "GET") {

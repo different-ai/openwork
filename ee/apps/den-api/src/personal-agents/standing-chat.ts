@@ -10,11 +10,17 @@ import type {
   PersonalAgentDesktopViewerResponse,
   SendPersonalAgentChatMessage,
 } from "@openwork/types/den/personal-agents"
+import { personalAgentImageSchema } from "@openwork/types/den/personal-agents"
+import { readStandingChatInput, storeStandingChatInput } from "./standing-chat-input.js"
 import { db } from "../db.js"
 import { markFeaturesUsed } from "../feature-usage.js"
-import { organizationFeatureEnabled } from "../features.js"
-import { createHeadlessRunnerClient, defaultHeadlessRunnerDeps } from "../headless-runner/client.js"
+import { getOrganizationFeatures, organizationFeatureEnabled } from "../features.js"
+import { createHeadlessRunnerClient, defaultHeadlessRunnerDeps, type RunnerResult } from "../headless-runner/client.js"
+import { revokeHeadlessResumeGrantsForTurn } from "../headless-runner/resume-grant-revocation.js"
+import { resumeGrantForTurn } from "../headless-runner/resume-grants.js"
 import { mintHeadlessRunMcpToken } from "../mcp/headless-run-token-mint.js"
+import { PreferenceRefusal, resolveExperiencePreference } from "../model-preferences/resolve.js"
+import { personalAgentSpend } from "./spend.js"
 import { readOrganizationWrittenToolRules } from "../tool-permissions/rules.js"
 import { cloudAgentGatewayAccess } from "../workbot/gateway-model.js"
 import { personalAgentChatTurnScope } from "../mcp/workbot-turn-limits.js"
@@ -22,7 +28,7 @@ import { organizationCloudModelSelection } from "../workbot/model.js"
 import type { PersonalAgentAccess, PersonalAgentCaller } from "./access.js"
 import { personalAgentComputerEnabledForAgent, personalAgentComputerOn } from "./connector-access.js"
 import { readPersonalAgentNotes } from "./memory.js"
-import { PERSONAL_AGENT_CHAT_TIMEOUT_MS, personalAgentChatDispatchContext } from "./permissions-dispatch.js"
+import { PERSONAL_AGENT_CHAT_MAX_RUNTIME_MS, personalAgentChatDispatchContext } from "./permissions-dispatch.js"
 import { standingChatDesktopActivity } from "./standing-chat-desktop.js"
 import { handBackStandingChatDesktop, openStandingChatDesktopSession, viewerStopsTurn } from "./standing-chat-desktop-control.js"
 import { standingChatOutputs } from "./standing-chat-outputs.js"
@@ -38,11 +44,13 @@ type ChatTurn = typeof turns.$inferSelect
 type Actor = PersonalAgentCaller & { userId: string }
 
 function view(turn: ChatTurn): PersonalAgentChatTurn {
-  const parsed = readConversationReferencesPrompt(turn.message)
+  const stored = readStandingChatInput(turn.message)
+  const parsed = readConversationReferencesPrompt(stored.text)
   return {
     id: turn.id,
     clientMessageId: turn.client_message_id,
     message: parsed.text,
+    ...(stored.attachments.length ? { attachments: stored.attachments } : {}),
     ...(parsed.references.length > 0 ? { references: parsed.references } : {}),
     status: turn.status,
     reply: turn.reply,
@@ -71,10 +79,15 @@ function runnerOwner(actor: Actor) {
   return `agent-chat:${actor.organizationId}:${actor.memberId}`
 }
 
-async function settle(turn: ChatTurn, outcome: { status: "failed" | "succeeded"; reply: string | null; error: string | null }) {
+async function settle(actor: Actor, turn: ChatTurn, outcome: { status: "failed" | "succeeded"; reply: string | null; error: string | null }) {
   await db.update(turns).set({ ...outcome, finished_at: new Date() }).where(and(eq(turns.id, turn.id), eq(turns.status, "running")))
+  await revokeHeadlessResumeGrantsForTurn({ ...actor, sessionId: sessionId(turn.conversation_id), messageId: turn.id })
   const [stored] = await db.$primary.select().from(turns).where(eq(turns.id, turn.id)).limit(1)
   return stored ?? turn
+}
+
+function runnerRefusedResumeGrant(sent: RunnerResult<unknown>) {
+  return !sent.ok && sent.status === 400 && sent.error === "invalid_agent_chat_turn"
 }
 
 async function refresh(actor: Actor, turn: ChatTurn) {
@@ -84,14 +97,14 @@ async function refresh(actor: Actor, turn: ChatTurn) {
   const read = await client?.readSession(session, { messageId: turn.id, limit: 1, outputs: "none", expectedOwner: runnerOwner(actor) }).catch(() => null)
   if (read?.ok) {
     const status = read.value.turns.find((entry) => entry.messageId === turn.id)?.status
-    if (status === "completed") return settle(turn, { status: "succeeded", reply: read.value.finalAssistantText, error: null })
+    if (status === "completed") return settle(actor, turn, { status: "succeeded", reply: read.value.finalAssistantText, error: null })
     if (status === "failed" || status === "aborted" || status === "interrupted") {
-      return settle(turn, { status: "failed", reply: null, error: failed })
+      return settle(actor, turn, { status: "failed", reply: null, error: failed })
     }
   }
-  if (Date.now() - turn.created_at.getTime() < PERSONAL_AGENT_CHAT_TIMEOUT_MS) return turn
+  if (Date.now() - turn.created_at.getTime() < PERSONAL_AGENT_CHAT_MAX_RUNTIME_MS) return turn
   await client?.abort(session, turn.id).catch(() => null)
-  return settle(turn, { status: "failed", reply: null, error: unavailable })
+  return settle(actor, turn, { status: "failed", reply: null, error: unavailable })
 }
 
 async function refreshActive(actor: Actor, agent: PersonalAgentAccess) {
@@ -104,6 +117,19 @@ async function refreshActive(actor: Actor, agent: PersonalAgentAccess) {
 export async function standingChatSession(actor: Actor, agent: PersonalAgentAccess) {
   const [conversation] = await db.$primary.select({ id: conversations.id }).from(conversations).where(conversationScope(actor, agent)).limit(1)
   return conversation ? sessionId(conversation.id) : null
+}
+
+export async function uploadStandingChatImage(actor: Actor, agent: PersonalAgentAccess, input: { name: string; mediaType: string; bytes: ArrayBuffer }) {
+  const client = runner(actor)
+  if (!client || !await organizationFeatureEnabled(actor.organizationId, "personalAgents", { userId: actor.userId })) return null
+  const session = await ensureStandingChatConversation(actor, agent)
+  if (!session) return null
+  const prepared = await client.putSession(session, { profile: "agent_chat", owner: runnerOwner(actor), files: true, strict: true })
+  if (!prepared.ok) return null
+  const uploaded = await client.uploadFile(session, input)
+  if (!uploaded.ok) return null
+  const parsed = personalAgentImageSchema.safeParse({ id: uploaded.value.id, name: uploaded.value.name, mediaType: uploaded.value.mediaType, size: uploaded.value.size })
+  return parsed.success ? parsed.data : null
 }
 
 export async function downloadStandingChatFile(actor: Actor, agent: PersonalAgentAccess, fileId: string) {
@@ -163,7 +189,7 @@ export async function stopStandingChatTurn(actor: Actor, agent: PersonalAgentAcc
     .innerJoin(turns, eq(turns.conversation_id, conversations.id))
     .where(and(conversationScope(actor, agent), eq(turns.status, "running"))).limit(1)
   await client.abort(session, active?.turn.id).catch(() => null)
-  if (active) await settle(active.turn, { status: "failed", reply: null, error: "stopped" })
+  if (active) await settle(actor, active.turn, { status: "failed", reply: null, error: "stopped" })
   return true
 }
 
@@ -179,14 +205,15 @@ export async function openStandingChatDesktopViewer(
   if (!client) return { ok: false, status: 409, error: "desktop_unavailable" }
   const session = await ensureStandingChatConversation(actor, agent)
   if (!session) return { ok: false, status: 409, error: "desktop_unavailable" }
-  const artifactsEnabled = await organizationFeatureEnabled(actor.organizationId, "personalAgents", { userId: actor.userId })
+  const { personalAgents, runnerDurableEngine } = await getOrganizationFeatures(actor.organizationId, { userId: actor.userId })
   const prepared = await client.putSession(session, {
     profile: "agent_chat",
+    ...(personalAgents && runnerDurableEngine ? { engine: "pi-durable" } : {}),
     owner: runnerOwner(actor),
     computer: true,
     desktop: true,
     desktopViews: [...DESKTOP_VIEWS],
-    ...(artifactsEnabled ? { files: true } : {}),
+    ...(personalAgents ? { files: true } : {}),
     strict: true,
   })
   if (!prepared.ok) return { ok: false, status: 409, error: prepared.error }
@@ -266,14 +293,21 @@ export async function listStandingChat(actor: Actor, agent: PersonalAgentAccess)
 
 export async function sendStandingChat(actor: Actor, agent: PersonalAgentAccess, input: SendPersonalAgentChatMessage) {
   await refreshActive(actor, agent)
-  const [conversationMentionsEnabled, personalAgentsEnabled] = await Promise.all([
-    organizationFeatureEnabled(actor.organizationId, "conversationMentions", { userId: actor.userId }),
-    organizationFeatureEnabled(actor.organizationId, "personalAgents", { userId: actor.userId }),
-  ])
-  const artifactsEnabled = personalAgentsEnabled
-  const desktopEnabled = personalAgentsEnabled
+  const { conversationMentions: conversationMentionsEnabled, personalAgents, runnerDurableEngine } = await getOrganizationFeatures(actor.organizationId, { userId: actor.userId })
+  const artifactsEnabled = personalAgents
+  const desktopEnabled = personalAgents
+  const durableEngineEnabled = personalAgents && runnerDurableEngine
   const references = conversationMentionsEnabled && input.references?.length ? input.references : []
-  const storedMessage = conversationReferencesPrompt(input.message, references)
+  const attachments = input.attachments ?? []
+  if (attachments.length) {
+    const session = await standingChatSession(actor, agent)
+    const listed = session ? await runner(actor)?.listFiles(session) : null
+    if (!listed?.ok || attachments.some(image => !listed.value.some(file =>
+      file.source === "user" && file.id === image.id && file.name === image.name && file.mediaType === image.mediaType && file.size === image.size))) {
+      return { error: "personal_agent_chat_invalid_attachment" }
+    }
+  }
+  const storedMessage = storeStandingChatInput(conversationReferencesPrompt(input.message, references), attachments)
   const admitted = await db.transaction(async (tx) => {
     const id = createDenTypeId("personalAgentChat")
     await tx.insert(conversations).values({ id, organization_id: normalizeDenTypeId("organization", actor.organizationId),
@@ -303,19 +337,27 @@ export async function sendStandingChat(actor: Actor, agent: PersonalAgentAccess,
   }
   const { turn } = admitted
   const client = runner(actor)
-  if (!client) return { turn: view(await settle(turn, { status: "failed", reply: null, error: unavailable })) }
+  if (!client) return { turn: view(await settle(actor, turn, { status: "failed", reply: null, error: unavailable })) }
   let dispatched = false
   try {
     const session = sessionId(turn.conversation_id)
-    const [definition] = await db.$primary.select({ name: PersonalAgentTable.name, brief: PersonalAgentRevisionTable.brief })
+    const [definition] = await db.$primary.select({
+      name: PersonalAgentTable.name, brief: PersonalAgentRevisionTable.brief,
+      ownerBudgetMicros: PersonalAgentRevisionTable.monthly_budget_micros, adminBudgetMicros: PersonalAgentTable.admin_monthly_budget_micros,
+    })
       .from(PersonalAgentTable).innerJoin(PersonalAgentRevisionTable, eq(PersonalAgentRevisionTable.id, PersonalAgentTable.current_revision_id))
       .where(and(eq(PersonalAgentTable.id, normalizeDenTypeId("personalAgent", agent.agentId)), isNull(PersonalAgentTable.paused_at), eq(PersonalAgentTable.state, "active"))).limit(1)
-    const [model, organizationRules, notes] = await Promise.all([
-      organizationCloudModelSelection(actor),
+    if (!definition) return { turn: view(await settle(actor, turn, { status: "failed", reply: null, error: unavailable })) }
+    const [organizationRules, notes, spend] = await Promise.all([
       readOrganizationWrittenToolRules(actor.organizationId, { fresh: true }),
       readPersonalAgentNotes(agent),
+      personalAgentSpend(actor.organizationId, [{
+        agentId: agent.agentId, ownerBudgetMicros: definition.ownerBudgetMicros, adminBudgetMicros: definition.adminBudgetMicros,
+      }]),
     ])
-    if (!definition || !model) return { turn: view(await settle(turn, { status: "failed", reply: null, error: unavailable })) }
+    if (spend.get(agent.agentId)?.overBudget) {
+      return { turn: view(await settle(actor, turn, { status: "failed", reply: null, error: "personal_agent_chat_budget_exhausted" })) }
+    }
     const mentionGuidance = conversationMentionsEnabled ? `\n\n${conversationReferenceInstructions({ personalAgent: true })}` : ""
     const artifactGuidance = artifactsEnabled
       ? "\n\nFiles and interactive artifacts: to hand the person a file (report, CSV, Markdown note, standalone HTML page), write it with write_file and call save_file, or write files to /workspace/out when Computer is on. To build or update a reusable interactive OpenWork artifact, use prepare_app, create_app, read_app, and update_app (or open an existing artifact found via search_capabilities). Files and artifacts appear as preview cards directly under your reply and open beside the chat."
@@ -326,6 +368,7 @@ export async function sendStandingChat(actor: Actor, agent: PersonalAgentAccess,
       title: definition.name,
       instructions: `You are ${definition.name}. You are speaking privately with the current member. Follow the organization rules and then the agent brief below. Never claim a connector action completed unless the tool confirms it. Speak in plain words: name apps, tools and skills by their human titles (for example "List issues" in Linear or "Sales overview"), never raw identifiers like linear_list_issues, plugin:..., or skill:.... If a tool or skill needs approval, say in one short sentence what you asked to use; OpenWork continues automatically as soon as the person approves.\n\nYour agent id is ${agent.agentId}. Your routines and requests are OpenWork tools that take it as the path id: a routine is what you do on a schedule, so when the member asks you to do something regularly, add or change a routine with those tools rather than describing one. You can have several routines. Before you add one, list the routines you already have so you do not repeat one, and search for the connected apps it needs; ask for access to any that are off, so the routine can do its work. Skills are granted one by one under Skills: when a skill fits, search for it, and if it appears in offTools under Skills, ask for that exact skill with request_agent_connector_access. Your name and brief are yours to keep current: when the member tells you what you are for, or your brief says you have no job yet, change your own name and brief with agent_update_self so later chats and runs start from it. You do not need a routine to help: answer and do one-off work in this chat. Computer is a connector too: a Linux computer of your own for work that needs real programs, files or code. When it is on you have the bash and look tools; when it is off, ask for it like any other connector.${artifactGuidance}${mentionGuidance}\n\nOrganization rules:\n${organizationRules}\n\nAgent brief:\n${definition.brief}\n\n${personalAgentChatMemoryInstructions(notes)}`,
       profile: "agent_chat",
+      ...(durableEngineEnabled ? { engine: "pi-durable" } : {}),
       ...(artifactsEnabled ? { files: true } : {}),
       computer: computerOn,
       ...(desktopOn ? { desktop: true, desktopViews: [...DESKTOP_VIEWS] } : {}),
@@ -333,18 +376,35 @@ export async function sendStandingChat(actor: Actor, agent: PersonalAgentAccess,
       strict: true,
     })
     const context = prepared.ok && await personalAgentChatDispatchContext(turn.id, actor.organizationId, actor.memberId, actor.userId)
-    if (!context || context.paused) return { turn: view(await settle(turn, { status: "failed", reply: null, error: unavailable })) }
+    if (!prepared.ok || !context || context.paused) return { turn: view(await settle(actor, turn, { status: "failed", reply: null, error: unavailable })) }
+    const preference = await resolveExperiencePreference(actor, "agent-chat")
+    const model = preference === null ? await organizationCloudModelSelection(actor) : preference.model
+    if (!model) return { turn: view(await settle(actor, turn, { status: "failed", reply: null, error: unavailable })) }
     const modelAccess = await cloudAgentGatewayAccess(actor, model)
-    if (!modelAccess) return { turn: view(await settle(turn, { status: "failed", reply: null, error: unavailable })) }
+    if (!modelAccess) return { turn: view(await settle(actor, turn, { status: "failed", reply: null, error: unavailable })) }
     if (input.handBack && desktopOn) await handBackStandingChatDesktop(client, session)
-    const { token } = await mintHeadlessRunMcpToken({ ...actor, ttlMs: PERSONAL_AGENT_CHAT_TIMEOUT_MS, scopes: [personalAgentChatTurnScope(turn.id)] })
-    dispatched = true
-    const sent = await client.sendAgentChatTurn({
-      sessionId: session, messageId: turn.id, prompt: turn.message, model, modelAccess, agentChatToken: token,
+    const scopes = [personalAgentChatTurnScope(turn.id)]
+    const { token } = await mintHeadlessRunMcpToken({ ...actor, scopes })
+    const resume = await resumeGrantForTurn({
+      ...actor, sessionId: session, messageId: turn.id, scopes, model, authorizedModel: modelAccess.model ?? model,
+      ttlMs: PERSONAL_AGENT_CHAT_MAX_RUNTIME_MS, authorizedAt: new Date(),
     })
-    if (!sent.ok && sent.status < 500) return { turn: view(await settle(turn, { status: "failed", reply: null, error: unavailable })) }
-  } catch {
-    if (!dispatched) return { turn: view(await settle(turn, { status: "failed", reply: null, error: unavailable })) }
+    dispatched = true
+    const chatTurn = { sessionId: session, messageId: turn.id, prompt: readStandingChatInput(turn.message).text, attachments: attachments.map(image => image.id), model, modelAccess, agentChatToken: token }
+    let sent = await client.sendAgentChatTurn({ ...chatTurn, ...(resume ? { resumeGrant: resume.grant } : {}) })
+    if (resume && runnerRefusedResumeGrant(sent)) {
+      await revokeHeadlessResumeGrantsForTurn({ ...actor, sessionId: session, messageId: turn.id })
+      sent = await client.sendAgentChatTurn(chatTurn)
+    }
+    if (!sent.ok && sent.status < 500) return { turn: view(await settle(actor, turn, { status: "failed", reply: null, error: unavailable })) }
+    if (sent.ok && durableEngineEnabled && prepared.value.engine === "pi-durable") {
+      markFeaturesUsed({ organizationId: actor.organizationId, memberId: actor.memberId, keys: ["runnerDurableEngine"] })
+    }
+  } catch (error) {
+    if (!dispatched) {
+      const reason = error instanceof PreferenceRefusal ? `personal_agent_chat_model_${error.reason}` : unavailable
+      return { turn: view(await settle(actor, turn, { status: "failed", reply: null, error: reason })) }
+    }
   }
   return { turn: view(turn) }
 }

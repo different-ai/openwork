@@ -2,7 +2,7 @@ import { expect } from "vitest";
 import { spec } from "@openwork/testkit";
 import { gatewayCursorSetupWorld } from "../worlds/gateway-cursor-setup.ts";
 
-const test = spec.world(gatewayCursorSetupWorld, {
+const test = spec.world((seed) => gatewayCursorSetupWorld(seed), {
   timeout: 600_000,
   resources: { surfaces: ["web"], services: ["den", "mock"] },
 });

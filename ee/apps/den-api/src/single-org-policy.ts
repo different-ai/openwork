@@ -1,12 +1,12 @@
+import { isPreclaimAgentEmail } from "./preclaim-identity.js"
+
 export function isSingleOrgOwnerEmailEligible(input: {
   email: string | null | undefined
   ownerEmails: readonly string[]
 }) {
-  if (input.ownerEmails.length === 0) {
-    return true
-  }
   const normalizedEmail = input.email?.trim().toLowerCase()
-  return !!normalizedEmail && input.ownerEmails.includes(normalizedEmail)
+  if (!normalizedEmail || isPreclaimAgentEmail(normalizedEmail)) return false
+  return input.ownerEmails.length === 0 || input.ownerEmails.includes(normalizedEmail)
 }
 
 export function resolveSingleOrgMembershipRole(input: {
@@ -14,6 +14,7 @@ export function resolveSingleOrgMembershipRole(input: {
   email: string | null | undefined
   ownerEmails: readonly string[]
 }) {
+  if (!input.email?.trim() || isPreclaimAgentEmail(input.email)) return null
   if (input.activeOwnerCount > 0) {
     return "member"
   }

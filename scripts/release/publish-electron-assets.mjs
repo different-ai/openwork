@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { createReadStream, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
@@ -183,6 +184,30 @@ export function parseManifest(path) {
     throw new Error(`Missing files in ${path}`);
   }
   return parsed;
+}
+
+export async function verifyMacDmgManifest(manifestPath, dmgPaths) {
+  const { files } = parseManifest(manifestPath);
+  const entries = files.filter(({ url }) => /\.dmg$/i.test(url));
+  const byUrl = new Map(entries.map((entry) => [entry.url, entry]));
+  const names = dmgPaths.map((dmgPath) => basename(dmgPath));
+  if (names.length === 0 || new Set(names).size !== names.length || entries.length !== names.length
+    || byUrl.size !== entries.length || names.some((name) => !byUrl.has(name))) {
+    throw new Error(`${manifestPath} must contain exactly one DMG entry for each of: ${names.join(", ")}.`);
+  }
+
+  for (const dmgPath of dmgPaths) {
+    const entry = byUrl.get(basename(dmgPath));
+    const stat = statSync(dmgPath);
+    if (!stat.isFile() || stat.size === 0 || entry.size !== stat.size) {
+      throw new Error(`${manifestPath}: DMG size mismatch for ${dmgPath} (manifest ${entry.size}, disk ${stat.size}).`);
+    }
+    const hash = createHash("sha512");
+    for await (const chunk of createReadStream(dmgPath)) hash.update(chunk);
+    if (entry.sha512 !== hash.digest("base64")) {
+      throw new Error(`${manifestPath}: DMG SHA512 mismatch for ${dmgPath}.`);
+    }
+  }
 }
 
 export function stringifyManifest(manifest) {
@@ -390,7 +415,7 @@ export function isExecutedAsMain(argv1 = process.argv[1], moduleUrl = import.met
   }
 }
 
-function main(argv) {
+async function main(argv) {
   const stampMacosOnly = argv.includes("--stamp-macos-manifests");
   const manifestsOnly = argv.includes("--manifests-only");
   const positional = argv.filter((arg) => arg !== "--manifests-only" && arg !== "--stamp-macos-manifests");
@@ -424,9 +449,10 @@ function main(argv) {
     return;
   }
 
-  const [distRootArg, releaseTag] = positional;
-  if (!distRootArg || !releaseTag) {
-    console.error("Usage: node scripts/release/publish-electron-assets.mjs [--manifests-only] <dist-root> <release-tag>");
+  const [distRootArg, releaseTag, macDmgDir] = positional;
+  if (!distRootArg || !releaseTag || (manifestsOnly && !macDmgDir)) {
+    console.error("Usage: node scripts/release/publish-electron-assets.mjs <dist-root> <release-tag>");
+    console.error("   or: node scripts/release/publish-electron-assets.mjs --manifests-only <dist-root> <release-tag> <mac-dmg-dir>");
     process.exit(2);
   }
 
@@ -461,10 +487,7 @@ function main(argv) {
     process.exit(1);
   }
 
-  if (!manifestsOnly) {
-    runGh(["release", "upload", releaseTag, ...releaseAssets, "--repo", repo, "--clobber"]);
-  }
-
+  const outputs = new Map();
   for (const [name, paths] of [...manifestsByName.entries()].sort()) {
     const manifest = mergeManifests(name, paths, { configuredMacMinOs });
     validateManifest(name, manifest, { configuredMacMinOs, electronMajor });
@@ -477,10 +500,36 @@ function main(argv) {
         throw new Error(`Serialized ${name} failed minimum OS verification.`);
       }
     }
+    outputs.set(name, { outputPath, version: manifest.version });
+  }
+
+  if (manifestsOnly) {
+    // Verify serialized feeds against the installer bytes already on the draft release.
+    const macFeeds = new Map([
+      ["latest-mac.yml", "openwork"],
+      ["cloud-mac.yml", "openwork-cloud"],
+      ["enterprise-mac.yml", "openwork-enterprise"],
+    ]);
+    for (const name of outputs.keys()) {
+      if (isMacUpdaterManifest(name) && !macFeeds.has(name)) {
+        throw new Error(`Unexpected merged macOS updater manifest: ${name}.`);
+      }
+    }
+    for (const [name, prefix] of macFeeds) {
+      const output = outputs.get(name);
+      if (!output) throw new Error(`Missing merged macOS updater manifest: ${name}.`);
+      const dmgs = ["arm64", "x64"].map((arch) => join(macDmgDir, `${prefix}-mac-${arch}-${output.version}.dmg`));
+      await verifyMacDmgManifest(output.outputPath, dmgs);
+    }
+  } else {
+    runGh(["release", "upload", releaseTag, ...releaseAssets, "--repo", repo, "--clobber"]);
+  }
+
+  for (const [name, { outputPath }] of outputs) {
     runGh(["release", "upload", releaseTag, `${outputPath}#${name}`, "--repo", repo, "--clobber"]);
   }
 }
 
 if (isExecutedAsMain()) {
-  main(process.argv.slice(2));
+  await main(process.argv.slice(2));
 }

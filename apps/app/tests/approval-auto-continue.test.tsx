@@ -11,7 +11,7 @@ mock.module("../src/react-app/design-system/readonly-transcript-view", () => ({
 
 import { createDenClient, DenApiError } from "../src/app/lib/den";
 import type { AgentsRuntime } from "../src/react-app/domains/agents/agents-runtime";
-import { approvalsKey, ChatApprovalDock, type ToolApprovalsScope } from "../src/react-app/domains/tool-approvals/tool-approvals-stack";
+import { approvalsKey, ChatApprovalDock, useCloudToolApprovalsScope, type ToolApprovalsScope } from "../src/react-app/domains/tool-approvals/tool-approvals-stack";
 import { TextComposerSlot, type TextComposerProps } from "../src/react-app/kernel/text-composer-slot";
 import { LocalProvider } from "../src/react-app/kernel/local-provider";
 import { PlatformProvider } from "../src/react-app/kernel/platform";
@@ -236,6 +236,64 @@ test("AgentDockApproval continues when request 1 is allowed and request 2 is den
   } finally {
     await act(async () => root.unmount());
     container.remove();
+  }
+});
+
+test("tool approvals are queried only after the organization identifies its deployment as Cloud", async () => {
+  function Dock({ candidate }: { candidate: ToolApprovalsScope }) {
+    const scope = useCloudToolApprovalsScope(candidate);
+    return scope ? <ChatApprovalDock scope={scope} completedAt={0} /> : null;
+  }
+  for (const deployment of [null, "self_hosted", "cloud"] as const) {
+    const readDeployment = mock(async () => deployment);
+    const listToolApprovals = mock(async () => ({ items: [] }));
+    const scope: ToolApprovalsScope = {
+      denBaseUrl: baseUrl, organizationId: "org_1", principal: "mem_1",
+      client: { ...createDenClient({ baseUrl }), getOrgDeployment: readDeployment, listToolApprovals },
+    };
+    const cache = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const container = document.createElement("div");
+    const root = (await import("react-dom/client")).createRoot(container);
+    try {
+      await act(async () => { root.render(<QueryClientProvider client={cache}><Dock candidate={scope} /></QueryClientProvider>); });
+      await act(async () => { await Bun.sleep(15); });
+      expect(readDeployment).toHaveBeenCalledTimes(1);
+      expect(listToolApprovals).toHaveBeenCalledTimes(deployment === "cloud" ? 1 : 0);
+    } finally {
+      await act(async () => root.unmount());
+      cache.clear();
+    }
+  }
+});
+
+test("ChatApprovalDock stays hidden when the server does not offer approvals, but reports a forbidden request", async () => {
+  for (const [status, code] of [[404, "not_found"], [404, "feature_disabled"], [403, "forbidden"]] as const) {
+    const scope: ToolApprovalsScope = {
+      denBaseUrl: baseUrl, organizationId: "org_1", principal: "mem_1",
+      client: {
+        ...createDenClient({ baseUrl }),
+        listToolApprovals: async () => { throw new DenApiError(status, code, code); },
+      },
+    };
+    const cache = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = (await import("react-dom/client")).createRoot(container);
+    try {
+      await act(async () => {
+        root.render(<QueryClientProvider client={cache}><ChatApprovalDock scope={scope} completedAt={0} /></QueryClientProvider>);
+      });
+      await act(async () => {
+        await cache.refetchQueries({ queryKey: approvalsKey(scope) }, { cancelRefetch: false });
+        await Bun.sleep(10);
+      });
+      expect(cache.getQueryState(approvalsKey(scope))?.status).toBe(status === 404 ? "success" : "error");
+      expect(Boolean(container.querySelector("[data-tool-approvals]"))).toBe(status === 403);
+    } finally {
+      await act(async () => root.unmount());
+      cache.clear();
+      container.remove();
+    }
   }
 });
 

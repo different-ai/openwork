@@ -42,10 +42,10 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Log in to GHCR
-        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -66,8 +66,8 @@ jobs:
               echo "file=ee/packages/headless-computer/Dockerfile.desktop" >> "$GITHUB_OUTPUT"
               echo "platforms=linux/amd64" >> "$GITHUB_OUTPUT"
               echo "tags=$image:computer-desktop-${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
-              # Official Node 24.22.1 Bookworm slim AMD64 manifest; pin the build input.
-              echo "build_args=OPENWORK_COMPUTER_BASE_IMAGE=node:24.22.1-bookworm-slim@sha256:2dd9a4f758e173b65fee15388f7706af6fb01ef50cf7a2c0538711d67a6981ae" >> "$GITHUB_OUTPUT"
+              # Official Node 24.24.0 Bookworm slim AMD64 manifest; pin the build input.
+              echo "build_args=OPENWORK_COMPUTER_BASE_IMAGE=node:24.24.0-bookworm-slim@sha256:987aaf3d2df4ec9686fff519d7a4f88b30843b1eed8576c14a045db49fcced96" >> "$GITHUB_OUTPUT"
               ;;
             eval-vnc)
               echo "context=.devcontainer" >> "$GITHUB_OUTPUT"
@@ -83,7 +83,7 @@ jobs:
 
       - name: Build and push
         id: build
-        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: ${{ steps.image.outputs.context }}
           file: ${{ steps.image.outputs.file }}

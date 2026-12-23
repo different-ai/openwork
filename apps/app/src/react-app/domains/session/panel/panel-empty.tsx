@@ -1,9 +1,13 @@
 /** @jsxImportSource react */
 import * as React from "react";
-import { ArrowLeft, ArrowRight, FileCode, FileImage, FileSpreadsheet, FileText, Globe, MessagesSquare, Puzzle } from "lucide-react";
+import { ArrowLeft, ArrowRight, FileCode, FileImage, FileSpreadsheet, FileText, Globe, Puzzle } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
-import { t } from "@/i18n";
+import { buildFileActions } from "@/components/ui/file-actions/build-file-actions";
+import { FileActionMenu } from "@/components/ui/file-actions/file-action-menu";
+import { fileActionOverflow, useFileActionTrigger } from "@/components/ui/file-actions/file-action-trigger";
+import { useFileActionEditorState } from "@/components/ui/file-actions/use-file-action-editor-state";
+import type { OpenTargetFileActionController } from "@/lib/target-provider";
 import { cn, formatFileSize } from "@/lib/utils";
 import { formatRelativeTime } from "@/app/utils";
 import type { OpenTarget, OpenTargetPreview } from "../artifacts/open-target";
@@ -14,7 +18,6 @@ export type PanelEmptyActions = {
   onOpenBrowser?: () => void;
   onOpenFiles: () => void;
   onOpenExtensions?: () => void;
-  onOpenSideChat?: () => void;
 };
 
 export function handlePanelEscape(key: string, onClose: () => void) {
@@ -24,7 +27,7 @@ export function handlePanelEscape(key: string, onClose: () => void) {
 }
 
 type PanelDestination = {
-  id: "browser" | "files" | "extensions" | "side-chat";
+  id: "browser" | "files" | "extensions";
   label: string;
   description: string;
   icon: React.ReactNode;
@@ -51,16 +54,6 @@ export function getPanelDestinations(actions: PanelEmptyActions): PanelDestinati
     icon: <FileText aria-hidden="true" />,
     activate: actions.onOpenFiles,
   });
-
-  if (actions.onOpenSideChat) {
-    destinations.push({
-      id: "side-chat",
-      label: t("session_management.split_view"),
-      description: t("side_question.destination_description"),
-      icon: <MessagesSquare aria-hidden="true" />,
-      activate: actions.onOpenSideChat,
-    });
-  }
 
   if (actions.onOpenExtensions) {
     destinations.push({
@@ -90,11 +83,50 @@ function fileDetails(target: OpenTarget) {
   return parts.join(" · ");
 }
 
-function FileSection({ title, description, files, onOpenFile }: {
+function FileRowContents({ target }: { target: OpenTarget }) {
+  return (
+    <>
+      <span className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-border bg-background text-muted-foreground shadow-xs [&_svg]:size-4 [&_svg]:stroke-[1.5]">
+        {fileIcon(target.preview)}
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className="block truncate text-sm text-foreground">{target.name}</span>
+        <span className="block truncate font-mono text-xs text-muted-foreground">{fileDetails(target)}</span>
+      </span>
+      <span className="shrink-0 text-xs font-medium text-foreground">Open</span>
+    </>
+  );
+}
+
+function CompactFileRow({ target, onOpenFile, controller, surface }: {
+  target: OpenTarget;
+  onOpenFile: (target: OpenTarget) => void;
+  controller: OpenTargetFileActionController;
+  surface: "session-file-row" | "workspace-file-row";
+}) {
+  const actionTarget = controller.normalizeTarget(target);
+  const editorState = useFileActionEditorState(controller, actionTarget);
+  const actions = buildFileActions({ target: actionTarget, runtime: controller.runtime, surface, editorState });
+  const { handlers, menu } = useFileActionTrigger(actions.length > 0);
+  return (
+    <div className="flex items-center gap-1 border-b border-border/60 pe-2 last:border-b-0 hover:bg-muted/60 has-[:focus-visible]:bg-muted/60">
+      <button type="button" className="flex min-w-0 flex-1 items-center gap-3 px-3 py-2.5 text-left focus-visible:outline-none" onClick={() => onOpenFile(target)} {...handlers}>
+        <FileRowContents target={target} />
+      </button>
+      {actions.length > 0 ? (
+        <FileActionMenu {...menu} target={actionTarget} controller={controller} actions={actions} trigger={fileActionOverflow(actionTarget, "shrink-0")} />
+      ) : null}
+    </div>
+  );
+}
+
+function FileSection({ title, description, files, onOpenFile, controller, surface }: {
   title: string;
   description: string;
   files: OpenTarget[];
   onOpenFile: (target: OpenTarget) => void;
+  controller?: OpenTargetFileActionController;
+  surface: "session-file-row" | "workspace-file-row";
 }) {
   return (
     <section className="mt-6 first:mt-0">
@@ -104,21 +136,16 @@ function FileSection({ title, description, files, onOpenFile }: {
       </div>
       <p className="mt-0.5 text-xs leading-5 text-muted-foreground">{description}</p>
       <div className="mt-3 overflow-hidden rounded-xl border border-border bg-background">
-        {files.map((target) => (
+        {files.map((target) => controller ? (
+          <CompactFileRow key={target.id} target={target} onOpenFile={onOpenFile} controller={controller} surface={surface} />
+        ) : (
           <button
             key={target.id}
             type="button"
             className="flex w-full items-center gap-3 border-b border-border/60 px-3 py-2.5 text-left transition-colors last:border-b-0 hover:bg-muted/60 focus-visible:bg-muted/60 focus-visible:outline-none"
             onClick={() => onOpenFile(target)}
           >
-            <span className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-border bg-background text-muted-foreground shadow-xs [&_svg]:size-4 [&_svg]:stroke-[1.5]">
-              {fileIcon(target.preview)}
-            </span>
-            <span className="min-w-0 flex-1">
-              <span className="block truncate text-sm text-foreground">{target.name}</span>
-              <span className="block truncate font-mono text-xs text-muted-foreground">{fileDetails(target)}</span>
-            </span>
-            <span className="shrink-0 text-xs font-medium text-foreground">Open</span>
+            <FileRowContents target={target} />
           </button>
         ))}
       </div>
@@ -126,7 +153,8 @@ function FileSection({ title, description, files, onOpenFile }: {
   );
 }
 
-function CompactFiles({ files, onOpenFile, onBack, workspaceTree }: {
+function CompactFiles({ files, onOpenFile, onBack, workspaceTree, fileActionController }: {
+  fileActionController?: OpenTargetFileActionController;
   files: OpenTarget[];
   onOpenFile?: (target: OpenTarget) => void;
   onBack: () => void;
@@ -148,10 +176,10 @@ function CompactFiles({ files, onOpenFile, onBack, workspaceTree }: {
         {files.length > 0 && onOpenFile ? (
           <>
             {sessionFiles.length > 0 ? (
-              <FileSection title="In this session" description="Created or changed while you worked here." files={sessionFiles} onOpenFile={onOpenFile} />
+              <FileSection title="In this session" description="Created or changed while you worked here." files={sessionFiles} onOpenFile={onOpenFile} controller={fileActionController} surface="session-file-row" />
             ) : null}
             {workspaceFiles.length > 0 ? (
-              <FileSection title="In your workspace" description="Files in this workspace that the session referenced." files={workspaceFiles} onOpenFile={onOpenFile} />
+              <FileSection title="In your workspace" description="Files in this workspace that the session referenced." files={workspaceFiles} onOpenFile={onOpenFile} controller={fileActionController} surface="workspace-file-row" />
             ) : null}
           </>
         ) : (
@@ -183,12 +211,13 @@ export function PanelEmpty({
   onOpenBrowser,
   onOpenFiles,
   onOpenExtensions,
-  onOpenSideChat,
   onOpenFile,
   files = [],
   compact = false,
   workspaceTree,
+  fileActionController,
 }: PanelEmptyActions & {
+  fileActionController?: OpenTargetFileActionController;
   view: EmptyPanelView;
   onShowChooser: () => void;
   compact?: boolean;
@@ -204,6 +233,7 @@ export function PanelEmpty({
         files={files}
         onOpenFile={onOpenFile}
         workspaceTree={workspaceTree}
+        fileActionController={fileActionController}
         onBack={() => {
           setCompactFilesOpen(false);
           onShowChooser();
@@ -237,7 +267,7 @@ export function PanelEmpty({
     );
   }
 
-  const destinations = getPanelDestinations({ onOpenBrowser, onOpenFiles: compact ? () => setCompactFilesOpen(true) : onOpenFiles, onOpenExtensions, onOpenSideChat });
+  const destinations = getPanelDestinations({ onOpenBrowser, onOpenFiles: compact ? () => setCompactFilesOpen(true) : onOpenFiles, onOpenExtensions });
 
   if (compact) {
     return (

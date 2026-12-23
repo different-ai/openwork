@@ -180,5 +180,5 @@ export function ProviderIcon(props: ProviderIconProps) {
   );
 }
 
-export { providerLogoCandidates } from "./provider-logo-src";
+export { isOpaqueProviderId, providerLogoCandidates } from "./provider-logo-src";
 export { OpenWorkMark } from "./openwork-mark";

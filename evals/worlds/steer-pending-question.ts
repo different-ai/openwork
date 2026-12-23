@@ -31,5 +31,5 @@ export async function steerPendingQuestion(seed: Seed) {
     } },
   }, "v2");
   const session = await seed.session(app, { title: "Plan the launch format" });
-  return { app, session, ask, question, steer, reply, steerShortcut: process.platform === "darwin" ? "Meta+Enter" : "Control+Enter" };
+  return { app, session, ask, question, steer, reply };
 }

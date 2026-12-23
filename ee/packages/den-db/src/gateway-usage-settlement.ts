@@ -24,22 +24,19 @@ import { guardUsageMember, lockUsageTracking, retainUsageStart } from "./gateway
 
 export type UsageLogRow = typeof Log.$inferInsert
 
-function costFact(row: UsageLogRow) {
+export function settlementCostFact(row: Pick<UsageLogRow, "outcome" | "cost_micro_usd" | "completed_at" | "metadata">) {
   const rejected = row.outcome === "rejected"
   const costMicroUsd = rejected ? 0 : (row.cost_micro_usd ?? null)
   if (costMicroUsd !== null) gatewaySafeMoney(costMicroUsd)
+  const source = row.metadata?.cost_source
+  const knownSource = source === "upstream" || source === "catalog_estimate" || source === "selected_model_estimate"
+    || source === "provider_manifest" || source === "route_upper_bound_estimate"
   return {
     costMicroUsd,
     unpricedRequests: costMicroUsd === null ? 1 : 0,
     complete: row.completed_at != null && (rejected || row.metadata?.cost_complete === true),
     finalized: row.completed_at != null,
-    source: rejected
-      ? "not_dispatched"
-      : row.metadata?.cost_source === "upstream"
-        ? "upstream"
-        : row.metadata?.cost_source === "catalog_estimate"
-          ? "catalog_estimate"
-          : "unknown",
+    source: rejected ? "not_dispatched" : knownSource ? source : "unknown",
   }
 }
 
@@ -361,7 +358,7 @@ async function settleReceipt(
           source: previous.source,
         }
       : row && (input || (row.completed_at != null && row.cost_micro_usd !== null))
-        ? costFact(row)
+        ? settlementCostFact(row)
         : {
             costMicroUsd: null,
             unpricedRequests: 1,

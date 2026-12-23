@@ -10,6 +10,7 @@ import { DenSelect } from "../../app/(den)/_components/ui/select";
 import { DenSwitch } from "../../app/(den)/_components/ui/switch";
 import { isNewFeature, monthLabel, NEW_FEATURE_DAYS } from "./admin-organization-feature-usage";
 import { requestAdmin, sendAdmin } from "./admin-request";
+import { HipaaModeControl } from "./hipaa-mode-control";
 import { describeFeatureChange, parseFeatureChange, type AdminFeatureChange } from "./feature-change";
 
 export type AdminFeatureState = {
@@ -135,6 +136,7 @@ export function AdminOrganizationFeatureControls({ organizationId, memberId, ref
   refreshKey: number;
   onAccessFailure: (failure: AdminFeatureAccessFailure) => void;
 }) {
+  const [policy, setPolicy] = useState<{ path: string; hipaaEligible: boolean; hipaaMode: boolean; restrictedDeployment: boolean } | null>(null);
   const [features, setFeatures] = useState<AdminOrganizationFeatures | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -153,9 +155,18 @@ export function AdminOrganizationFeatureControls({ organizationId, memberId, ref
     const controller = new AbortController();
     setLoading(true);
     setLoadError(null);
-    void requestAdmin(path, parseFeatures, controller.signal).then((result) => {
+    void requestAdmin(path, (payload) => {
+      const parsed = parseFeatures(payload);
+      if (!parsed) return null;
+      const restricted = isRecord(payload) && typeof payload.hipaaMode === "boolean" && typeof payload.restrictedDeployment === "boolean"
+        ? { path, hipaaEligible: payload.hipaaEligible === true, hipaaMode: payload.hipaaMode, restrictedDeployment: payload.restrictedDeployment } : null;
+      return { parsed, restricted };
+    }, controller.signal).then((result) => {
       if (controller.signal.aborted) return;
-      if (result.access === "ready") setFeatures(result.data);
+      if (result.access === "ready") {
+        setFeatures(result.data.parsed);
+        setPolicy(result.data.restricted);
+      }
       else if (result.access === "signed-out" || result.access === "forbidden") onAccessFailure({ access: result.access, message: result.message });
       else setLoadError(result.message);
     }).catch((error: unknown) => {
@@ -194,6 +205,7 @@ export function AdminOrganizationFeatureControls({ organizationId, memberId, ref
 
   return (
     <section className="min-w-0 py-5" aria-label={memberId ? "Member features" : "Organization features"} aria-busy={loading || saving} data-testid="admin-organization-features">
+      {!memberId && !loading && !loadError && policy?.path === path && <HipaaModeControl key={organizationId} organizationId={organizationId} policy={policy} reload={() => setAttempt((n) => n + 1)} />}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h2 className="text-sm font-semibold text-gray-900">Features</h2>
         <Link href="/admin/features" prefetch={false} className="text-xs font-medium text-slate-500 underline-offset-2 hover:underline">Feature rollouts</Link>

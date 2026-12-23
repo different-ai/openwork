@@ -4,6 +4,7 @@ export const WORKBOT_OAUTH_SCOPES = ["openid", "profile", "email", "offline_acce
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"])
 
 export function workbotOrigin(env: Record<string, string | undefined> = process.env): string | null {
+  if (env.OPENWORK_RESTRICTED_ORGANIZATION_ID) return null
   const raw = env.DEN_WORKBOT_URL?.trim()
   if (!raw) return null
   try {

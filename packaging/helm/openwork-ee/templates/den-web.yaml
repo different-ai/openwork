@@ -60,7 +60,7 @@ spec:
       {{- end }}
       containers:
         - name: den-web
-          image: "{{ .Values.denWeb.image.repository }}:{{ include "openwork-ee.imageTag" (dict "root" . "componentTag" .Values.denWeb.image.tag) }}"
+          image: {{ include "openwork-ee.image" (dict "root" . "image" .Values.denWeb.image) | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           ports:
             - name: http

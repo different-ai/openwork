@@ -9,6 +9,7 @@ import type {
 import * as React from "react"
 import type { GatewayModelAuthorization } from "@/app/types"
 import type { MenuAction } from "@/components/ui/action-menu-model"
+import type { AttachmentFileActionController } from "@/components/ui/file-actions/types"
 import type { DynamicToolUIPart } from "ai"
 import type { ConnectorToolIdentity } from "@/react-app/kernel/connector-tool-identity"
 import type { OpenworkServerClient } from "@/app/lib/openwork-server"
@@ -23,6 +24,8 @@ import type { ChatConnectionDecisionBinding } from "@/react-app/domains/session/
 import type { SentMessageDraft } from "@/react-app/domains/session/surface/composer/sent-message-tokens"
 
 export type RenderedMessageProse = { element: HTMLElement; source: string }
+export type UserMessageLink = { start: number; end: number; label: string; url: string }
+export type UserMessageLinkParser = (text: string) => readonly UserMessageLink[]
 
 export type MessageCopyRequest = {
   markdown: string
@@ -48,6 +51,9 @@ interface MessageListContextValue {
   mcpAppOrigin: McpAppOrigin | null
   readOnly: boolean
   assistantBubbles: boolean
+  unifiedFileActionsEnabled: boolean
+  fileActionController?: AttachmentFileActionController
+  userLinkParser?: UserMessageLinkParser
   portableReplyCopy?: PortableReplyCopyAdapter
   waitingFollowUpIds: readonly string[]
   workspaceId: string
@@ -56,6 +62,7 @@ interface MessageListContextValue {
   getConnectionDecision?: (toolCallId: string) => ChatConnectionDecisionBinding | null
   continueAfterConnection?: (toolCallId: string, prompt?: string) => void
   connectionQuestionToolCallId?: string | null
+  inlineQuestionFlow?: boolean
   showThinking: boolean
   highlightQuery?: string
   developerMode: boolean
@@ -97,6 +104,9 @@ interface MessageListProviderProps {
   mcpAppEngine?: "v1" | "v2"
   readOnly?: boolean
   assistantBubbles?: boolean
+  unifiedFileActionsEnabled?: boolean
+  fileActionController?: AttachmentFileActionController
+  userLinkParser?: UserMessageLinkParser
   portableReplyCopy?: PortableReplyCopyAdapter
   waitingFollowUpIds?: readonly string[]
   children: React.ReactNode
@@ -106,6 +116,7 @@ interface MessageListProviderProps {
   getConnectionDecision?: (toolCallId: string) => ChatConnectionDecisionBinding | null
   continueAfterConnection?: (toolCallId: string, prompt?: string) => void
   connectionQuestionToolCallId?: string | null
+  inlineQuestionFlow?: boolean
   showThinking: boolean
   highlightQuery?: string
   developerMode: boolean
@@ -152,6 +163,9 @@ export function MessageListProvider({
   mcpAppEngine,
   readOnly = false,
   assistantBubbles = false,
+  unifiedFileActionsEnabled = false,
+  fileActionController,
+  userLinkParser,
   portableReplyCopy,
   waitingFollowUpIds = NO_WAITING_FOLLOW_UPS,
   children,
@@ -161,6 +175,7 @@ export function MessageListProvider({
   getConnectionDecision,
   continueAfterConnection,
   connectionQuestionToolCallId,
+  inlineQuestionFlow,
   showThinking,
   highlightQuery,
   developerMode,
@@ -284,6 +299,9 @@ export function MessageListProvider({
       mcpAppOrigin,
       readOnly,
       assistantBubbles,
+      unifiedFileActionsEnabled,
+      fileActionController,
+      userLinkParser,
       portableReplyCopy,
       waitingFollowUpIds,
       workspaceId,
@@ -292,6 +310,7 @@ export function MessageListProvider({
       getConnectionDecision,
       continueAfterConnection,
       connectionQuestionToolCallId,
+      inlineQuestionFlow,
       showThinking,
       highlightQuery,
       forkingMessageId,
@@ -326,6 +345,9 @@ export function MessageListProvider({
       mcpAppOrigin,
       readOnly,
       assistantBubbles,
+      unifiedFileActionsEnabled,
+      fileActionController,
+      userLinkParser,
       portableReplyCopy,
       waitingFollowUpIds,
       workspaceId,
@@ -334,6 +356,7 @@ export function MessageListProvider({
       getConnectionDecision,
       continueAfterConnection,
       connectionQuestionToolCallId,
+      inlineQuestionFlow,
       showThinking,
       highlightQuery,
       forkingMessageId,

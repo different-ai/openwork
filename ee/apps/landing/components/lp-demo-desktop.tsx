@@ -1,6 +1,6 @@
 "use client";
 
-import { ChevronRight, Clock3, Folder, LayoutGrid, SquarePen } from "lucide-react";
+import { ChartNoAxesColumn, ChevronRight, Clock3, Folder, LayoutGrid, SquarePen } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import { AutomationsView } from "./lp-demo-automations";
@@ -13,21 +13,23 @@ import {
   type ExtraMessage,
   type SessionId
 } from "./lp-demo-chat";
+import { InvoiceArtifact } from "./lp-demo-invoices";
 import { LibraryView } from "./lp-demo-library";
 import { focusRing } from "./lp-demo-ui";
 import { OpenWorkMark } from "./openwork-mark";
 
-type View = { kind: "session"; id: SessionId } | { kind: "new" } | { kind: "library" } | { kind: "automations" };
+type View = { kind: "session"; id: SessionId } | { kind: "new" } | { kind: "library" } | { kind: "automations" } | { kind: "artifacts" };
 
 type Props = {
   windowControls?: boolean;
 };
 
+const DEFAULT_SESSION_ID = "invoices";
 const PREVIEW_DELAY_MS = 900;
 
 export function LpDemoDesktop({ windowControls = true }: Props) {
   const [sessions, setSessions] = useState<DemoSession[]>(INITIAL_SESSIONS);
-  const [view, setView] = useState<View>({ kind: "session", id: "weekly" });
+  const [view, setView] = useState<View>({ kind: "session", id: DEFAULT_SESSION_ID });
   const [extras, setExtras] = useState<Record<SessionId, ExtraMessage[]>>({});
   const [approvals, setApprovals] = useState<Record<SessionId, ApprovalState>>({});
   const [busy, setBusy] = useState<SessionId | null>(null);
@@ -80,8 +82,10 @@ export function LpDemoDesktop({ windowControls = true }: Props) {
   const activeSession = view.kind === "session" ? sessions.find((session) => session.id === view.id) : undefined;
   const groupSessions = (group: DemoSession["group"]) => sessions.filter((session) => session.group === group);
 
+  const openArtifact = () => setView({ kind: "artifacts" });
   const mobileTabs: { key: View["kind"]; label: string; select: () => void }[] = [
-    { key: "session", label: "Chat", select: () => openSession(activeSession?.id ?? "weekly") },
+    { key: "session", label: "Chat", select: () => openSession(activeSession?.id ?? DEFAULT_SESSION_ID) },
+    { key: "artifacts", label: "Artifacts", select: openArtifact },
     { key: "library", label: "Library", select: () => setView({ kind: "library" }) },
     { key: "automations", label: "Automations", select: () => setView({ kind: "automations" }) }
   ];
@@ -102,6 +106,7 @@ export function LpDemoDesktop({ windowControls = true }: Props) {
         </div>
         <nav className="mt-2 flex flex-col gap-0.5" aria-label="App views">
           <NavRow icon={<SquarePen size={16} strokeWidth={1.5} />} label="New session" hint="⌘N" selected={view.kind === "new"} onSelect={() => setView({ kind: "new" })} />
+          <NavRow icon={<ChartNoAxesColumn size={16} strokeWidth={1.5} />} label="Artifacts" selected={view.kind === "artifacts"} onSelect={openArtifact} />
           <NavRow icon={<Clock3 size={16} strokeWidth={1.5} />} label="Automations" selected={view.kind === "automations"} onSelect={() => setView({ kind: "automations" })} />
           <NavRow icon={<LayoutGrid size={16} strokeWidth={1.5} />} label="Library" selected={view.kind === "library"} onSelect={() => setView({ kind: "library" })} />
         </nav>
@@ -144,7 +149,7 @@ export function LpDemoDesktop({ windowControls = true }: Props) {
       </aside>
 
       <div className="flex min-w-0 flex-1 flex-col bg-white">
-        <div className="flex gap-1 border-b border-[#F0F1F3] p-2 md:hidden" role="group" aria-label="App views">
+        <div className="flex shrink-0 gap-1 overflow-x-auto border-b border-[#F0F1F3] p-1.5 md:hidden" role="group" aria-label="App views">
           {mobileTabs.map((tab) => (
             <button
               key={tab.key}
@@ -160,6 +165,7 @@ export function LpDemoDesktop({ windowControls = true }: Props) {
         {view.kind === "new" ? <NewSessionPane onPick={openSession} onSend={startSession} /> : null}
         {activeSession ? (
           <ChatPane
+            onOpenArtifact={openArtifact}
             session={activeSession}
             extras={extras[activeSession.id] ?? []}
             approval={approvals[activeSession.id] ?? "pending"}
@@ -173,6 +179,7 @@ export function LpDemoDesktop({ windowControls = true }: Props) {
             busy={busy === activeSession.id}
           />
         ) : null}
+        {view.kind === "artifacts" ? <InvoiceArtifact onBack={() => openSession(DEFAULT_SESSION_ID)} /> : null}
         {view.kind === "library" ? <LibraryView /> : null}
         {view.kind === "automations" ? <AutomationsView /> : null}
       </div>

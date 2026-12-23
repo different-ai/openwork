@@ -220,7 +220,10 @@ test("managedDesktopPolicy uses 60s freshness window, 10s attempt timeout, and e
   const den = await serve({
     hostname: "127.0.0.1",
     port: 0,
-    fetch: () => {
+    fetch: (request) => {
+      const path = new URL(request.url).pathname;
+      if (path === "/v1/org") return Response.json({ features: {} });
+      if (path !== "/v1/me/desktop-config") return new Response(null, { status: 404 });
       desktopReads += 1;
       return Response.json({
         agentPermissions: {

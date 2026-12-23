@@ -26,7 +26,7 @@ const cleanups: Array<() => void | Promise<void>> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
 afterAll(async () => { Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", previousAct); await GlobalRegistrator.unregister(); });
 
-async function mount(options: { archived?: boolean; busy?: boolean; v1?: boolean; deny?: boolean; wrongReadback?: boolean; disconnected?: boolean; status?: string } = {}) {
+async function mount(options: { archived?: boolean; busy?: boolean; v1?: boolean; deny?: boolean; wrongReadback?: boolean; disconnected?: boolean; status?: string; onPinSession?: (workspaceId: string, sessionId: string) => void } = {}) {
   useSessionModelStore.getState().setModel("ses_target", { providerID: "rebind", modelID: "model-a" });
   useSessionManagementStore.setState({ pinnedIds: [], unreadIds: [] });
   const writes: unknown[] = [];
@@ -75,6 +75,7 @@ async function mount(options: { archived?: boolean; busy?: boolean; v1?: boolean
       sessionStatusById: options.status ? { ses_target: options.status } : undefined, openworkClient: client, opencodeClient: null, endpointForWorkspace,
       navigateToSession: () => { throw new Error("Must not navigate"); }, navigateToSessionRoot: () => { throw new Error("Must not navigate"); },
       createTaskInWorkspace: () => null, openModelPicker: () => { throw new Error("Must not open picker"); }, refreshRouteState: () => {},
+      onPinSession: options.onPinSession,
       reloadWorkspaceSessions: async (workspaceId) => { reloadedWorkspaces.push(workspaceId); }, archiveSession: async () => ({ kind: "done" }),
     });
     return null;
@@ -99,6 +100,13 @@ async function mount(options: { archived?: boolean; busy?: boolean; v1?: boolean
     sessionId: "ses_target", providerId: "rebind", modelId: "model-b", ...extra,
   }) };
 }
+
+test.each([true, false])("session.tree is registered and reports linking support (v1: %s)", async (v1) => {
+  const fixture = await mount({ v1 });
+  expect(await fixture.query("session.tree", { sessionId: "ses_target" })).toMatchObject({
+    ok: true, result: { ok: true, workspaceId: "two", sessions: [], canStartLinked: !v1 },
+  });
+});
 
 test("nonselected v2 workspace routes to its native engine and normalizes the default effort", async () => {
   const fixture = await mount();
@@ -175,6 +183,14 @@ test("pin toggles the requested active session without engine writes or navigati
   expect(useSessionManagementStore.getState().pinnedIds).toEqual([]);
   expect(fixture.writes).toEqual([]);
   expect(fixture.renames).toEqual([]);
+});
+
+test("pin informs promotion about the owning workspace only when adding the pin", async () => {
+  const promoted: [string, string][] = [];
+  const fixture = await mount({ onPinSession: (workspaceId, sessionId) => { promoted.push([workspaceId, sessionId]); } });
+  await fixture.command("session.pin", { sessionId: "ses_target" });
+  await fixture.command("session.pin", { sessionId: "ses_target" });
+  expect(promoted).toEqual([["two", "ses_target"]]);
 });
 
 test("pin rejects missing and archived targets but stale pins can still be removed", async () => {

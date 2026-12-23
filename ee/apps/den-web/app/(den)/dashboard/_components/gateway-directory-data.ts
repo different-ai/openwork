@@ -1,3 +1,4 @@
+import type { GatewayExternalBudget } from "@openwork/types/den/gateway-usage-limits";
 import type { GatewayAudience } from "@openwork/types/den/gateway";
 import {
   gatewayUsageTimeframes,
@@ -77,8 +78,19 @@ export function directoryAccess(providers: GatewayAccessProvider[], subject: Dir
   });
 }
 
-export function directoryLimit(policies: GatewayUsageLimitPolicy[], subject: DirectorySubject): DirectoryLimit {
-  const applicable = policies.filter((policy) => !policy.archivedAt && !policy.providerId && policy.assignments.some((assignment) => assignmentSource(subject, assignment)));
+export function directoryExternalCoverage(provider: GatewayAccessProvider, subject?: DirectorySubject): Pick<GatewayExternalBudget, "mode" | "partial"> | null {
+  if (provider.status !== "active") return null;
+  if (provider.truefoundry?.budgetAuthority === "provider") return { mode: "delegated" };
+  if (provider.truefoundry?.trackUsageCosts === false) return { mode: "untracked" };
+  if (!provider.litellm) return null;
+  const grants = subject ? provider.accessGrants.filter((grant) => usableGrant(provider, grant) && audienceSource(subject, grant.audience)) : null;
+  const modes = provider.credentialSets.filter((set) => set.status === "active" && (!grants || grants.some((grant) => set.id === grant.credentialSetId)))
+    .map((set) => set.credentialMode);
+  return modes.includes("member") ? { mode: "untracked", ...(modes.includes("org") ? { partial: true } : {}) } : null;
+}
+
+export function directoryLimit(policies: GatewayUsageLimitPolicy[], subject: DirectorySubject, providerId: string | null = null): DirectoryLimit {
+  const applicable = policies.filter((policy) => !policy.archivedAt && (policy.providerId ?? null) === providerId && policy.assignments.some((assignment) => assignmentSource(subject, assignment)));
   const winners = gatewayWinningPolicies(applicable);
   const sources = winners.flatMap(({ policy }) => {
     const [source] = uniqueSources(policy.assignments.map((assignment) => assignmentSource(subject, assignment)).filter(isSource));
@@ -106,9 +118,9 @@ function joinNames(names: string[]) {
 }
 
 export function limitSourceLabel(limit: DirectoryLimit, subject: DirectorySubject, teams: DenOrgTeam[]) {
-  if (!limit.windows.length) return subject.type === "organization" ? "" : "Nothing pauses their models";
-  const soft = limit.windows.every((window) => !window.policy.hardLimit) ? " · warns only" : "";
-  if (subject.type === "organization") return soft.slice(3);
+  if (!limit.windows.length) return "";
+  const soft = limit.windows.every((window) => !window.policy.hardLimit) ? ", warns only" : "";
+  if (subject.type === "organization") return soft.slice(2);
   if (subject.type === "team" && limit.sources.every((source) => source.kind === "team")) return `Team limit${soft}`;
   if (subject.type === "member" && limit.sources.every((source) => source.kind === "member")) return `Their own limit${soft}`;
   const names = limit.sources.map((source) => source.kind === "organization" ? "Everyone" : source.kind === "team" ? teamName(teams, source.teamId) : "their own limit");

@@ -1,5 +1,5 @@
 import { expect } from "vitest";
-import { evaluateOnSurface, spec } from "@openwork/testkit";
+import { spec } from "@openwork/testkit";
 import type { Probe } from "@openwork/testkit";
 import { isRenderCrash } from "../worlds/packaged-first-launch.ts";
 import { packagedUpdateInstallWorld } from "../worlds/packaged-update-install.ts";
@@ -160,7 +160,7 @@ for (const scenario of [
     await settledSignIn(launch, probe, scenario.copy);
     const screen = user.on(launch.app);
     await screen.see({ text: scenario.copy });
-    const environment = await evaluateOnSurface(launch.app, () => window.__OPENWORK_ELECTRON__.invokeDesktop("updaterEnvironment"), { awaitPromise: true });
+    const environment = await launch.updaterEnvironment();
     expect(environment).toMatchObject({
       supported: false,
       managed: scenario.mode === "managed",

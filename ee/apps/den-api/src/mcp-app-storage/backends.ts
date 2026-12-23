@@ -4,7 +4,7 @@ import type { ArtifactStorageBackendConfig } from "./config.js"
 import { createLocalStorageBackend } from "./local-backend.js"
 
 export function createMcpAppStorageBackend(config: ArtifactStorageBackendConfig): McpAppStorageBackend {
-  return config.kind === "celld"
-    ? createCelldStorageBackend({ url: config.url, token: config.token, schema: MCP_APP_STORAGE_SCHEMA })
-    : createLocalStorageBackend({ directory: config.directory, schema: MCP_APP_STORAGE_SCHEMA })
+  return config.kind === "local"
+    ? createLocalStorageBackend({ ...config, schema: MCP_APP_STORAGE_SCHEMA })
+    : createCelldStorageBackend({ ...config, schema: MCP_APP_STORAGE_SCHEMA })
 }

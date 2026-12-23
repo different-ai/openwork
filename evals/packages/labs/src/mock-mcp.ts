@@ -36,6 +36,8 @@ export interface MockAgentToolStep {
   argumentsFrom?: "computer-mention" | "skill-catalog" | "capability-search" | "skill-list" | "browser-page";
   tool: string;
   arguments: Record<string, unknown>;
+  /** Text the agent writes before this tool call, in the same reply. Streams in finalReplyChunkSize pieces. */
+  say?: string;
 }
 
 export interface MockAgentWorkload {
@@ -182,6 +184,8 @@ export interface StartMockMcpOptions {
   agentWorkloads?: MockAgentWorkload[];
   /** Verify native provider requests retain this private model header. */
   agentRequiredHeader?: { name: string; value: string };
+  /** What the scripted agent answers when no tools are offered (titles, suggested follow-ups). "NONE" suggests nothing. */
+  agentUtilityReply?: string;
   /** Spawn the mock with executable-discovery variables only, excluding inherited credentials. */
   isolatedProcessEnv?: boolean;
 }
@@ -491,7 +495,7 @@ export async function startMockMcp(options: StartMockMcpOptions = {}): Promise<M
     const response = await fetch(`${url}/admin/agent-workloads`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ workloads: options.agentWorkloads, requiredHeader: options.agentRequiredHeader }),
+      body: JSON.stringify({ workloads: options.agentWorkloads, requiredHeader: options.agentRequiredHeader, utilityReply: options.agentUtilityReply }),
       signal: AbortSignal.timeout(15_000),
     });
     if (!response.ok) {

@@ -3,7 +3,7 @@ import { desktopFetchViaMain } from "../src/app/lib/desktop";
 import { createClient, createDesktopFetch } from "../src/app/lib/opencode";
 
 function installPermissionTransport() {
-  const ipc: { command: string; url: string; init?: { method?: string; headers?: Record<string, string>; body?: string; transferId?: string } }[] = [];
+  const ipc: { command: string; url: string; init?: { method?: string; headers?: Record<string, string>; body?: string | Uint8Array<ArrayBuffer>; transferId?: string } }[] = [];
   const renderer: Request[] = [];
   const raw: typeof fetch = async (input, init) => {
     renderer.push(new Request(input, init));
@@ -55,7 +55,7 @@ test("archive opts finite loopback GET/PATCH into IPC with credentials and scope
     method: "GET", headers: { authorization: "Bearer fixture-only" }, transferId: expect.any(String),
   }] });
   expect(structuredClone(ipc[1])).toMatchObject({ command: "__fetch", args: [expect.stringContaining("/session/ses_fixture"), {
-    method: "PATCH", body: JSON.stringify({ time: { archived: 123 } }), transferId: expect.any(String),
+    method: "PATCH", body: new TextEncoder().encode(JSON.stringify({ time: { archived: 123 } })), transferId: expect.any(String),
   }] });
   for (const call of ipc) {
     const url = call.args[0];
@@ -78,7 +78,7 @@ test.each(["once", "always", "reject"] satisfies Array<"once" | "always" | "reje
     const result = await client.permission.reply({ requestID: "per_fixture-1", reply });
     expect(result.data).toBe(true);
     expect(ipc.at(-1)).toMatchObject({ command: "__fetch", url: `${base}/permission/per_fixture-1/reply`, init: {
-      method: "POST", body: JSON.stringify({ reply }), transferId: expect.any(String),
+      method: "POST", body: new TextEncoder().encode(JSON.stringify({ reply })), transferId: expect.any(String),
       headers: { authorization: "Bearer fixture-only", "content-type": "application/json", "x-opencode-directory": encodeURIComponent("/fixture/é") },
     } });
   }
@@ -94,10 +94,10 @@ test("permission Request/init overrides preserve method, body, header precedence
     headers: { "Content-Type": "application/json", Authorization: "Bearer explicit", "x-new": "new" },
     body: new Blob(['{"reply":"reject"}'], { type: "application/json" }),
   });
-  expect(ipc[0]?.init).toMatchObject({ method: "POST", body: '{"reply":"reject"}', headers: { authorization: "Bearer explicit", "x-new": "new" } });
+  expect(ipc[0]?.init).toMatchObject({ method: "POST", body: new TextEncoder().encode('{"reply":"reject"}'), headers: { authorization: "Bearer explicit", "x-new": "new" } });
   expect(ipc[0]?.init?.headers?.["x-old"]).toBeUndefined();
   await finite(new URL(url), { method: "post", body: new Blob(['{"reply":"always"}'], { type: "application/json" }) });
-  expect(ipc[1]?.init).toMatchObject({ method: "POST", body: '{"reply":"always"}', headers: { authorization: `Basic ${btoa("fixture:test")}` } });
+  expect(ipc[1]?.init).toMatchObject({ method: "POST", body: new TextEncoder().encode('{"reply":"always"}'), headers: { authorization: `Basic ${btoa("fixture:test")}` } });
   await finite(new Request(url), { method: "POST", body: '{"reply":"once"}' });
   expect(ipc[2]?.init?.method).toBe("POST");
   await finite(new Request(url, { method: "POST" }), { method: "DELETE" });
@@ -126,7 +126,7 @@ test.each(["deadline", "caller", "preaborted", "null override"])("permission %s 
   let dispatched: (() => void) | undefined;
   const entered = new Promise<void>(resolve => { dispatched = resolve; });
   Object.defineProperty(globalThis, "window", { configurable: true, value: { __OPENWORK_ELECTRON__: {
-    invokeDesktop: (command: string, value: string, init?: { transferId?: string; body?: string }) => {
+    invokeDesktop: (command: string, value: string, init?: { transferId?: string; body?: Uint8Array<ArrayBuffer> }) => {
       calls.push(command);
       if (command === "__cancelTransfer") {
         expect(value).toBe(transferId);
@@ -134,7 +134,7 @@ test.each(["deadline", "caller", "preaborted", "null override"])("permission %s 
         return Promise.resolve(true);
       }
       transferId = init?.transferId;
-      expect(init?.body).toBe('{"reply":"once"}');
+      expect(init?.body).toEqual(new TextEncoder().encode('{"reply":"once"}'));
       dispatched?.();
       return new Promise((_resolve, reject) => { rejectFetch = reject; });
     },

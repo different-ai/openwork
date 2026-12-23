@@ -1,6 +1,6 @@
 ---
 title: "Billing"
-description: "See your OpenWork plan and how many people it covers, start the Team plan by card, and manage payment details in Settings › Billing."
+description: "See your OpenWork plan and how many people it covers, start Team or Enterprise by card, switch between them, and manage payment details in Settings › Billing."
 keywords: ["billing", "plan", "seats", "Free plan", "Team plan", "Enterprise", "subscription", "invoice", "payment", "Stripe", "upgrade"]
 ---
 
@@ -14,7 +14,7 @@ includes, see [Pricing and licensing](/start-here/pricing-and-licensing).
 | --- | --- | --- |
 | **Free** | Up to 5 people | Every new organization starts here |
 | **Team** | Any number of people, $10 per person a month | Start it on this page, paid by card |
-| **Enterprise** | Any number of people, with SCIM, audit logs, analytics, required single sign-on and desktop policies | [Talk to sales](mailto:sales@openworklabs.com). OpenWork invoices it; it isn't bought by card |
+| **Enterprise** | Any number of people, with SCIM, audit logs, analytics, required single sign-on and desktop policies, $25 per person a month | Start it on this page, paid by card, or [talk to sales](mailto:sales@openworklabs.com) for an annual contract that OpenWork invoices |
 
 ## Who counts
 
@@ -25,22 +25,34 @@ On OpenWork Cloud's Free plan, when 5 people are counted, inviting a sixth
 asks you to start Team. This applies to every way people join: invitations, single
 sign-on, and SCIM.
 
-On Enterprise, the number of people is set in your agreement. If you need more,
+On an Enterprise contract, the number of people is set in your agreement. If you need more,
 ask your OpenWork contact to add them.
 
-## Start the Team plan
+## Start Team or Enterprise
 
 1. Open **Settings › Billing**.
-2. On the **Plan** card, set **People on Team**. It starts at everyone counted
-   today, and you can add room for up to 50 more.
-3. Check the monthly total shown next to it.
-4. Click **Start Team** and pay by card.
+2. On the **Plan** card, set **People on the plan**. It starts at everyone
+   counted today, and you can add room for up to 50 more.
+3. Check the monthly total shown for each plan.
+4. Click **Start Team** or **Start Enterprise** and pay by card.
 
-Team bills every person counted, including pending invitations.
+Both plans bill every person counted, including pending invitations.
+
+A locked Enterprise feature, such as audit logs or SCIM, shows **Upgrade to
+Enterprise** to people who can start a subscription. It opens this page with
+Enterprise chosen and takes you back to the feature after you pay.
+
+## Switch between Team and Enterprise
+
+When you pay for Team by card, the **Plan** card shows **Switch to
+Enterprise**; on Enterprise by card it shows **Switch to Team**. Before
+anything changes, a confirmation shows the new monthly total and what is
+charged now, or credited to your next invoice, for the rest of the billing
+period. The switch keeps the same subscription and the same people.
 
 ## Manage or cancel
 
-When you pay for Team by card, click **Manage plan** to open the billing portal.
+When you pay for a plan by card, click **Manage plan** to open the billing portal.
 There you can change payment details, see invoices, and change or cancel the
 subscription.
 
@@ -56,7 +68,7 @@ total** for everything you pay. See
 | Action | Permission | Who has it by default |
 | --- | --- | --- |
 | See this page | **View billing** | Owner and admins |
-| Start a subscription | **Start a subscription** | Owner and admins |
+| Start a subscription or switch plans | **Start a subscription** | Owner and admins |
 | Open the billing portal: payment details, invoices, change or cancel | **Open the billing portal** | Owner only |
 
 Starting a subscription and opening the portal ask you to sign in again if you
@@ -66,6 +78,7 @@ editing a role; see [Roles](/cloud/members-and-rbac#roles).
 ## Self-hosted installations
 
 Card payments only work where the installation has Stripe billing set up. If it
-doesn't, the page says **The Team plan isn't sold on this deployment.** Your
+doesn't, the page says **The Team plan isn't sold on this deployment.** Where
+only Team is set up, Enterprise shows **Talk to us** instead of a card price. Your
 license terms still apply; see
 [Pricing and licensing](/start-here/pricing-and-licensing#how-licensing-works).

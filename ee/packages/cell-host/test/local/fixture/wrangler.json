@@ -1,0 +1,9 @@
+{
+  "name": "cell-host-test",
+  "main": "index.js",
+  "compatibility_date": "2026-09-20",
+  "compatibility_flags": ["nodejs_compat"],
+  "durable_objects": {"bindings": [{"name": "NS", "class_name": "Ledger"}]},
+  "migrations": [{"tag": "v1", "new_sqlite_classes": ["Ledger"]}],
+  "vars": {"VERSION": "v1"}
+}

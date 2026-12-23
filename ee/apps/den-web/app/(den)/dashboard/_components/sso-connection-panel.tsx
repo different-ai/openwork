@@ -1,13 +1,17 @@
 "use client";
 
-import { CheckCircle2, Copy, LoaderCircle, RefreshCw, Shield, Trash2, X } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { CheckCircle2, LoaderCircle, RefreshCw, Shield, Trash2, X } from "lucide-react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { DenButton } from "../../_components/ui/button";
+import { DenCheckbox } from "../../_components/ui/checkbox";
+import { DenSelect } from "../../_components/ui/select";
 import { DenSecretInput } from "../../_components/ui/secret-input";
 import { DenNotice } from "../../_components/ui/notice";
+import { dashboardLocation, isAppDashboard, openDashboardUrl } from "../../_lib/dashboard-host";
 import { getRequestError, isReauthRequiredError, requestJson } from "../../_lib/den-flow";
 import { getOrgAccessFlags, parseOrgSsoPayload, type DenOrgSsoConnection } from "../../_lib/den-org";
 import { parseSsoDomainChallenge, parseSsoDomainVerificationFailure, type SsoDomainChallenge, type SsoDomainVerificationFailure } from "../../_lib/sso-domain-verification";
+import { SsoSetupUrls } from "./sso-setup-urls";
 import { SsoDomainVerification } from "./sso-domain-verification";
 import { issuerProblemFromSave, manualIssuerProblem, OidcIssuerField, parseOidcIssuerCheck, type OidcIssuerCheck } from "./sso-oidc-issuer-field";
 import { useOrgDashboard } from "../_providers/org-dashboard-provider";
@@ -90,6 +94,7 @@ export function SsoConnectionPanel({
   const [tokenEndpoint, setTokenEndpoint] = useState("");
   const [jwksEndpoint, setJwksEndpoint] = useState("");
   const [userInfoEndpoint, setUserInfoEndpoint] = useState("");
+  const tokenAuthId = useId();
   const [tokenEndpointAuthentication, setTokenEndpointAuthentication] = useState<"" | "client_secret_basic" | "client_secret_post">("");
 
   const [issuerCheck, setIssuerCheck] = useState<OidcIssuerCheck>({ state: "idle" });
@@ -237,14 +242,26 @@ export function SsoConnectionPanel({
 
   useEffect(() => {
     if (!testDialogOpen || connection?.testStatus !== "testing") return;
-    const interval = window.setInterval(() => void loadSsoConfig(() => true, true), 1000);
-    return () => window.clearInterval(interval);
+    let active = true;
+    let refreshing = false;
+    const refresh = () => {
+      if (refreshing) return;
+      refreshing = true;
+      void loadSsoConfig(() => active, true).finally(() => { refreshing = false; });
+    };
+    const interval = window.setInterval(refresh, 1000);
+    if (isAppDashboard()) window.addEventListener("focus", refresh);
+    return () => {
+      active = false;
+      window.clearInterval(interval);
+      window.removeEventListener("focus", refresh);
+    };
   }, [testDialogOpen, connection?.testStatus, orgId]);
 
   useEffect(() => {
     const handleMessage = (event: MessageEvent) => {
       const completedIntentId = readSsoTestMessage(event.data);
-      if (event.origin !== window.location.origin || !completedIntentId || completedIntentId !== testIntentId) return;
+      if (isAppDashboard() || event.origin !== window.location.origin || !completedIntentId || completedIntentId !== testIntentId) return;
       stopTestPopupWatcher();
       testPopupRef.current?.close();
       testPopupRef.current = null;
@@ -462,8 +479,8 @@ export function SsoConnectionPanel({
 
   async function handleStartTest() {
     if (!orgId || !connection || !endpoints.base || !access.canManageSso) return;
-    const popup = window.open("", "openwork-sso-test", "popup,width=520,height=720");
-    if (!popup) {
+    const popup = isAppDashboard() ? null : window.open("", "openwork-sso-test", "popup,width=520,height=720");
+    if (!isAppDashboard() && !popup) {
       setError("OpenWork could not open the SSO test window. Allow popups, then try again.");
       return;
     }
@@ -487,12 +504,21 @@ export function SsoConnectionPanel({
           : "";
         if (!intentId || !testUrl) throw new Error("The SSO test response was incomplete. Try again.");
         setTestIntentId(intentId);
-        popup.location.href = testUrl;
-        watchTestPopup(popup, intentId);
+        if (popup) {
+          popup.location.href = testUrl;
+          watchTestPopup(popup, intentId);
+        } else {
+          const target = new URL(testUrl);
+          if (target.origin !== dashboardLocation().origin || target.pathname !== "/sso/test"
+            || target.searchParams.get("intentId") !== intentId || target.searchParams.get("organizationId") !== orgId) {
+            throw new Error("This SSO test does not match the current organization.");
+          }
+          openDashboardUrl(target.href);
+        }
         await loadSsoConfig(() => true, true);
       });
     } catch (nextError) {
-      popup.close();
+      popup?.close();
       setTestDialogOpen(false);
       setError(nextError instanceof Error ? nextError.message : "Failed to start the SSO authentication test.");
     } finally {
@@ -676,18 +702,18 @@ export function SsoConnectionPanel({
                       <span className="mb-2 block font-medium">Scopes</span>
                       <input className="w-full rounded-[18px] border border-gray-200 px-4 py-3" value={scopes} onChange={(event) => setScopes(event.target.value)} placeholder="openid email profile" disabled={ssoFormDisabled} />
                     </label>
-                    <label className="block text-[14px] text-gray-700 md:col-span-2">
-                      <span className="mb-2 block font-medium">Token endpoint auth method</span>
-                      <select className="w-full rounded-[18px] border border-gray-200 px-4 py-3" value={tokenEndpointAuthentication} onChange={(event) => setTokenEndpointAuthentication(event.target.value === "client_secret_basic" || event.target.value === "client_secret_post" ? event.target.value : "")} disabled={ssoFormDisabled}>
+                    <div className="text-[14px] text-gray-700 md:col-span-2">
+                      <label htmlFor={tokenAuthId} className="mb-2 block font-medium">Token endpoint auth method</label>
+                      <DenSelect id={tokenAuthId} value={tokenEndpointAuthentication} onChange={(event) => setTokenEndpointAuthentication(event.target.value === "client_secret_basic" || event.target.value === "client_secret_post" ? event.target.value : "")} disabled={ssoFormDisabled}>
                         <option value="">Use provider default</option>
                         <option value="client_secret_basic">client_secret_basic</option>
                         <option value="client_secret_post">client_secret_post</option>
-                      </select>
-                    </label>
+                      </DenSelect>
+                    </div>
                     {oidcSetupCheck ? null : (
                       <>
                         <label className="flex items-center gap-3 rounded-[18px] border border-gray-200 px-4 py-3 text-[14px] text-gray-700 md:col-span-2">
-                          <input type="checkbox" checked={skipDiscovery} onChange={(event) => setSkipDiscovery(event.target.checked)} disabled={ssoFormDisabled} />
+                          <DenCheckbox checked={skipDiscovery} onCheckedChange={setSkipDiscovery} disabled={ssoFormDisabled} />
                           Use manual OIDC endpoints instead of discovery
                         </label>
                         {skipDiscovery ? manualEndpointFields : null}
@@ -754,22 +780,7 @@ export function SsoConnectionPanel({
                   </div>
                 )}
 
-                <div data-testid="sso-provider-setup" className="space-y-4">
-                  {[
-                    ["Sign-in URL", connection.signInUrl, "signin"],
-                    ["Redirect URL", connection.redirectUrl, "redirect"],
-                    ["ACS URL", connection.acsUrl, "acs"],
-                    ["Metadata URL", connection.metadataUrl, "metadata"],
-                  ].map(([label, value, key]) => (
-                    <div key={key as string} className="rounded-[20px] border border-gray-200 bg-gray-50 p-4">
-                      <div className="mb-2 flex items-center justify-between gap-3">
-                        <p className="text-[13px] font-semibold uppercase tracking-[0.12em] text-gray-500">{label as string}</p>
-                        <DenButton variant="secondary" icon={Copy} onClick={() => void copyValue((value as string | null) ?? null, key as string)} disabled={!value}>{copiedValue === key ? "Copied" : "Copy"}</DenButton>
-                      </div>
-                      <code className="block break-all text-[13px] leading-6 text-gray-700">{(value as string | null) ?? "Not applicable"}</code>
-                    </div>
-                  ))}
-                </div>
+                <SsoSetupUrls connection={connection} copiedKey={copiedValue} onCopy={copyValue} />
 
                 <div className="grid gap-4 md:grid-cols-2">
                   <div className="rounded-[20px] border border-gray-200 bg-gray-50 p-4 text-[14px] text-gray-700">
@@ -797,7 +808,7 @@ export function SsoConnectionPanel({
             <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/35 px-4 py-6 backdrop-blur-[2px]">
               <div role="dialog" aria-modal="true" aria-labelledby="sso-test-dialog-title" data-testid="sso-test-dialog" className="w-full max-w-[480px] overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-[0_28px_80px_-36px_rgba(15,23,42,0.6)]">
                 <div className="relative border-b border-slate-100 bg-slate-50/70 px-6 pb-5 pt-6">
-                  <button type="button" aria-label="Close SSO test" className="absolute right-4 top-4 flex size-8 items-center justify-center rounded-lg text-slate-400 hover:bg-white hover:text-slate-700" onClick={closeTestDialog}>
+                  <button type="button" aria-label="Close SSO test" className="absolute right-4 top-4 flex size-8 items-center justify-center rounded-lg text-[color:var(--dls-text-secondary)] hover:bg-white hover:text-slate-700" onClick={closeTestDialog}>
                     <X size={17} aria-hidden="true" />
                   </button>
                   <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-slate-500">Enable configuration</p>
@@ -840,4 +851,3 @@ export function SsoConnectionPanel({
     </>
   );
 }
-

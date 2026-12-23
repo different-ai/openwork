@@ -51,6 +51,10 @@ const { sessionWorkHeld } = await import("../src/app/lib/opencode-interruption")
 const { useSessionControlActions } = await import("../src/react-app/domains/session/control/session-control-actions");
 const { useSessionManagementStore } = await import("../src/react-app/domains/session/sidebar/session-management-store");
 const { useSessionActivityStore } = await import("../src/react-app/domains/session/status/session-activity-store");
+const { useBackgroundJobStore } = await import("../src/react-app/domains/session/status/background-job-store");
+const { addBackgroundShell, useBackgroundShellStore } = await import("../src/react-app/domains/session/status/background-shell-store");
+const { buildParentSideChats } = await import("../src/react-app/domains/session/sidebar/parent-side-chats");
+const { useWorkbenchStore, workbenchSessionKey } = await import("../src/react-app/domains/session/chat/workbench-store");
 const actEnvironment = Reflect.get(globalThis, "IS_REACT_ACT_ENVIRONMENT");
 Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
 const cleanups: (() => Promise<void> | void)[] = [];
@@ -237,6 +241,9 @@ describe("session.archive", () => {
     onArchivedChange?: (workspaceId: string, sessionId: string, archived: boolean) => void;
     otherOwner?: { engine: Engine; sessions: RouteSession[] };
     selectedSessionId?: string;
+    parentSideChats?: boolean;
+    sidebarExclusions?: Parameters<typeof buildParentSideChats>[1];
+    runtimeWorkspaceId?: string;
   } = {}) {
     const workspace: RouteWorkspace = {
       id: "ws", name: "Client A / Production", displayNameResolved: "Client A / Production", path: directory, preset: "starter", workspaceType: "local",
@@ -272,6 +279,7 @@ describe("session.archive", () => {
         selectedWorkspaceId: "ws",
         selectedSessionId,
         draftScope: null,
+        ownedSideChatsForArchive: hooks.parentSideChats ? (_workspaceId, id) => buildParentSideChats(sessions, hooks.sidebarExclusions).archiveOrder(id) : undefined,
         navigateToWorkspaceSession: (workspaceId, id, options) => navigate(workspaceSessionRoute(workspaceId, id), options),
         reloadWorkspaceSessions: hooks.reloadWorkspaceSessions ?? (async () => undefined),
         previewArchivedChange: (_workspaceId, _sessionId, archived) => {
@@ -287,7 +295,8 @@ describe("session.archive", () => {
         workspaces: [workspace], sessionsByWorkspaceId: { ws: sessions }, selectedWorkspaceId: "ws",
         selectedWorkspaceRoot: directory, selectedSessionId: null, canCreateTask: false,
         openworkClient: endpoint.client, opencodeClient: createClient(engine.baseUrl),
-        endpointForWorkspace: () => endpoint, navigateToSession: () => {}, navigateToSessionRoot: () => {},
+        endpointForWorkspace: () => hooks.runtimeWorkspaceId ? { ...endpoint, workspaceId: hooks.runtimeWorkspaceId } : endpoint,
+        navigateToSession: () => {}, navigateToSessionRoot: () => {},
         createTaskInWorkspace: () => null, openModelPicker: () => {}, refreshRouteState: () => {}, reloadWorkspaceSessions: async () => {},
         archiveSession: archive.archiveSession,
       });
@@ -328,6 +337,31 @@ describe("session.archive", () => {
   cleanups.push(() => { errors.mockClear(); });
   const dialog = () => document.querySelector('[role="alertdialog"]');
   const dialogText = () => dialog()?.textContent ?? "";
+
+  test("list_sessions counts runtime-scoped shell and job activity under the desktop workspace", async () => {
+    const engine = startEngine();
+    const runtimeWorkspaceId = "runtime_workspace";
+    const shells = useBackgroundShellStore.getState();
+    const jobs = useBackgroundJobStore.getState();
+    const originalShells = shells.booksByWorkspaceId;
+    const originalJobs = jobs.jobsByWorkspaceId;
+    cleanups.push(() => {
+      useBackgroundShellStore.setState({ booksByWorkspaceId: originalShells });
+      useBackgroundJobStore.setState({ jobsByWorkspaceId: originalJobs });
+    });
+    shells.update(runtimeWorkspaceId, (book) => addBackgroundShell(book, {
+      id: "sh_test", sessionId: "ses_shell", command: "review", startedAt: 1, observedAt: 1,
+    }));
+    jobs.update(runtimeWorkspaceId, () => [{ sessionId: "ses_job", job: { id: "cm_test", kind: "codemode", label: "Review notes", startedAt: 1 } }]);
+    await mountArchive(engine, [session("ses_shell", "Shell", 3), session("ses_job", "Job", 2), session("ses_idle", "Idle", 1)], { runtimeWorkspaceId });
+    const api = window.__openworkControl;
+    if (!api) throw new Error("control API was not published");
+    await act(async () => {
+      expect(await api.execute("session.list_sessions")).toMatchObject({ ok: true, result: [
+        { sessionId: "ses_shell", working: true }, { sessionId: "ses_job", working: true }, { sessionId: "ses_idle", working: false },
+      ] });
+    });
+  });
 
   test("an agent archiving another working session is refused through its own channel: no dialog, nothing stopped", async () => {
     const engine = startEngine();
@@ -694,6 +728,90 @@ describe("session.archive", () => {
     expect(first.requests).toEqual([]);
   });
 
+  test.each([false, true])("archive includes only owned chats when enabled (parentSideChats=%s)", async parentSideChats => {
+    const engine = startEngine();
+    const sessions = [session("main", "Main", 1), {
+      ...session("owned", "Owned", 2), openworkSessionLink: { kind: "side" as const, parentID: "main", owned: true as const },
+    }, session("existing", "Existing", 3),
+      { ...session("old", "Pre-flag split", 4), openworkSessionLink: { kind: "side" as const, parentID: "main" } },
+      { ...session("pinned", "Pinned", 5), openworkSessionLink: { kind: "side" as const, parentID: "main", owned: true as const } },
+      { ...session("grouped", "Grouped", 6), openworkSessionLink: { kind: "side" as const, parentID: "main", owned: true as const } }];
+    const changes: [string, boolean][] = [];
+    const tabs = sessions.map(({ id, title }) => ({ workspaceId: "ws", sessionId: id, title }));
+    const main = tabs[0];
+    if (!main) throw new Error("No primary tab");
+    useWorkbenchStore.setState({ tabs, primary: main, sideChats: { [workbenchSessionKey(main)]: tabs.slice(1) } });
+    cleanups.push(() => useWorkbenchStore.setState({ tabs: [], primary: null, secondary: null, sideChats: {}, focusedPane: "primary" }));
+    const undo = spyOn(toast, "undo").mockImplementation(() => "");
+    cleanups.push(() => undo.mockRestore());
+    const archive = await mountArchive(engine, sessions, {
+      parentSideChats, sidebarExclusions: { pinned: ["pinned"], assignments: { grouped: "folder" } },
+      onArchivedChange: (_workspaceId, id, archived) => { changes.push([id, archived]); },
+    });
+    let result: ArchiveSessionOutcome | undefined;
+    void archive("main", true).then(outcome => { result = outcome; });
+    await until(() => result !== undefined, "archive completion");
+    expect(result?.kind).toBe("done");
+    expect(changes).toEqual(parentSideChats ? [["owned", true], ["main", true]] : [["main", true]]);
+    expect(useWorkbenchStore.getState().sideChats).toEqual({});
+    expect(useWorkbenchStore.getState().tabs.map(tab => tab.sessionId)).toEqual(parentSideChats ? ["existing", "old", "pinned", "grouped"] : ["owned", "existing", "old", "pinned", "grouped"]);
+    if (parentSideChats) {
+      expect(undo).toHaveBeenCalledTimes(1);
+      const undoAction = undo.mock.calls[0]?.[1].undo.onClick;
+      if (!undoAction) throw new Error("No Undo available");
+      await act(async () => { undoAction(); });
+      await until(() => changes.length === 4, "Undo of the archive set");
+      expect(changes.slice(2)).toEqual([["main", false], ["owned", false]]);
+    }
+  });
+
+  test("partial combined archive names its parent and restores each confirmed write at most once", async () => {
+    const engine = startEngine();
+    const sessions = [session("main", "Main title", 1), {
+      ...session("side", "Side", 2), openworkSessionLink: { kind: "side" as const, parentID: "main", owned: true as const },
+    }];
+    const changes: [string, boolean][] = [];
+    const archive = await mountArchive(engine, sessions, {
+      parentSideChats: true, onArchivedChange: (_workspaceId, id, archived) => { changes.push([id, archived]); },
+    });
+    const requests = stubFetch(engine, request => new URL(request.url).pathname.endsWith("/main") && request.method === "PATCH"
+      ? NativeResponse.json({ message: "Lost connection" }, { status: 503 }) : undefined);
+    const undo = spyOn(toast, "undo").mockImplementation(() => "");
+    cleanups.push(() => undo.mockRestore());
+    await act(async () => { expect(await archive("main", true)).toMatchObject({ kind: "archive_outcome_unknown" }); });
+    expect(changes).toEqual([["side", true]]);
+    expect(undo.mock.calls[0]?.[0]).toMatchObject({ props: { title: "Archived some side chats from Main title" } });
+    const click = undo.mock.calls[0]?.[1].undo.onClick;
+    if (!click) throw new Error("No Undo available");
+    await act(async () => { click(); click(); });
+    await until(() => changes.length === 2, "partial Undo");
+    await act(async () => { click(); });
+    expect(changes).toEqual([["side", true], ["side", false]]);
+    expect(requests.filter(request => request.method === "PATCH").map(request => new URL(request.url).pathname)).toEqual(["/session/side", "/session/main", "/session/side"]);
+  });
+
+  test.each(["working", "waiting"])("a tucked %s side chat triggers the safety guard before any archive", async (state) => {
+    const engine = startEngine();
+    engine.busy.add("existing");
+    if (state === "working") engine.busy.add("owned");
+    const sessions = [session("main", "Main", 1), {
+      ...session("owned", "Owned", 2), openworkSessionLink: { kind: "side" as const, parentID: "main", owned: true as const },
+    }, session("existing", "Existing", 3)];
+    const archive = await mountArchive(engine, sessions, { parentSideChats: true });
+    const requests = stubFetch(engine, request => state === "waiting" && new URL(request.url).pathname === "/question"
+      ? NativeResponse.json([{ id: "side-question", sessionID: "owned" }]) : undefined);
+    const result = archive("main", true);
+    await until(() => dialog() !== null, "side chat work guard");
+    expect(dialogText()).toContain("one of its side chats is still working or waiting");
+    expect(engine.requests.some(path => path.endsWith("/abort"))).toBe(false);
+    const keep = [...document.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent === "Keep session open");
+    if (!keep) throw new Error("Missing cancel action");
+    await act(async () => { keep.click(); });
+    expect(await result).toEqual({ kind: "cancelled" });
+    expect(engine.busy).toEqual(new Set(state === "working" ? ["owned", "existing"] : ["existing"]));
+    expect(requests.some(request => request.method === "PATCH")).toBe(false);
+  });
+
   test("the person's own archive of a working session keeps a simple confirmation: title, one question, two buttons", async () => {
     const engine = startEngine();
     engine.busy.add("ses_target");
@@ -733,7 +851,7 @@ describe("session.archive", () => {
         url.pathname = url.pathname.replace(/^\/opencode2/, "");
         requests.push({ method: request.method, url });
         const pathname = url.pathname;
-        if (pathname === "/api/info") return NativeResponse.json({ version: "2.4.3" });
+        if (pathname === "/api/info") return NativeResponse.json({ version: "2.4.6" });
         if (pathname === path && request.method === "PATCH") {
           const body = await request.json() as { archived: boolean };
           return NativeResponse.json({ ...root, time: { ...root.time, archived: body.archived ? 3 : undefined } });

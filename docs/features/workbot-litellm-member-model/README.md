@@ -1,7 +1,7 @@
 # LiteLLM member model routes in Workbot
 
-Feature: `workbotLitellmMemberModel`. Deployments: cloud and self-hosted.
-Owner: `openwork-bot`. Off by default.
+Feature: `workbotLitellmMemberModel`. Always on in OpenWork Cloud; on by
+default and configurable on self-hosted deployments. Owner: `openwork-bot`.
 
 ## What changes
 
@@ -26,14 +26,18 @@ catalog listings are unchanged.
 1. Configure three LiteLLM teams with the same model alias and distinct backend
    mappings. Issue a key per team and sync models.
 2. Select the first team's model for Workbot and sign in as a member of another
-   team. With the feature off, sending fails the model access check.
-3. Enable this feature for the test organization. Sending should reach the
-   backend chosen by that member's own team key.
-4. Revoke the member's model grant or credential. Sending must still fail.
+   team. On Cloud and on self-hosted with the default settings, sending should
+   reach the backend chosen by that member's own team key.
+3. On self-hosted, explicitly turn the feature off for the test organization
+   and retry. The alternate route should fail the model access check, but the
+   exact selected route should still work for members who have access to it.
+   Restore the default before continuing.
+4. With member routing active, revoke the member's model grant or credential.
+   Sending must fail.
 5. Give a member two alternate routes but not the selected route. Sending must
    fail rather than guess which backend to use.
 
-Watch model-access failures and inference errors during rollout. Turning the
-feature off restores exact-selection checks on the next turn, including resumed
-turns. Conversations and configured model IDs are not rewritten. Members who
-only have an alternate team route will again receive an access error.
+On self-hosted, turning the feature off restores exact-selection checks on the
+next turn, including resumed turns. Conversations and configured model IDs are
+not rewritten. Members who only have an alternate team route will again receive
+an access error.

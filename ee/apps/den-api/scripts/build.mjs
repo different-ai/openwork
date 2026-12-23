@@ -206,8 +206,24 @@ function sourceServedTarget(specifier, packageDir = serviceDir) {
   const packageJsonPath = path.join(packageDir, "node_modules", name, "package.json")
   if (!existsSync(packageJsonPath)) return undefined
   const exports = JSON.parse(readFileSync(packageJsonPath, "utf8")).exports
-  const value = exports && typeof exports === "object" && !Array.isArray(exports) && subpath in exports ? exports[subpath] : subpath === "." ? exports : undefined
-  const target = productionExportTarget(value)
+  let target
+  if (exports && typeof exports === "object" && !Array.isArray(exports) && Object.keys(exports).some((key) => key.startsWith("."))) {
+    if (Object.hasOwn(exports, subpath)) {
+      target = productionExportTarget(exports[subpath])
+    } else {
+      const pattern = Object.keys(exports).filter((key) => {
+        const star = key.indexOf("*")
+        return star !== -1 && subpath.startsWith(key.slice(0, star)) && subpath.endsWith(key.slice(star + 1)) && subpath.length >= key.length
+      }).sort((a, b) => b.indexOf("*") - a.indexOf("*") || b.length - a.length)[0]
+      if (pattern) {
+        const star = pattern.indexOf("*")
+        const matched = subpath.slice(star, subpath.length - (pattern.length - star - 1))
+        target = productionExportTarget(exports[pattern])?.replaceAll("*", matched)
+      }
+    }
+  } else if (subpath === ".") {
+    target = productionExportTarget(exports)
+  }
   return /\.(c|m)?tsx?$/.test(target ?? "") ? target : undefined
 }
 

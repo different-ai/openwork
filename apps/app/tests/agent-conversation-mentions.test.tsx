@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterAll, expect, test } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import type { ConversationReference } from "@openwork/types/conversation-references";
@@ -138,7 +139,7 @@ test("TextComposer @ mentions list conversations across enabled devices, insert 
   }
 
   try {
-    await act(async () => { root.render(<Harness />); });
+    await act(async () => { root.render(<QueryClientProvider client={new QueryClient()}><Harness /></QueryClientProvider>); });
     await settle();
     const editor = container.querySelector<HTMLElement>("[contenteditable='true']");
     expect(editor).not.toBeNull();
@@ -186,7 +187,7 @@ test("TextComposer shows neutral locked state when organization ceiling turns of
   try {
     await act(async () => {
       root.render(
-        <TextComposer
+        <QueryClientProvider client={new QueryClient()}><TextComposer
           label="Message agent"
           draft="@"
           onDraftChange={() => {}}
@@ -205,7 +206,7 @@ test("TextComposer shows neutral locked state when organization ceiling turns of
             onAddReference: () => {},
             onRemoveReference: () => {},
           }}
-        />,
+        /></QueryClientProvider>,
       );
     });
     await settle();
@@ -229,7 +230,7 @@ test("TextComposer does not open conversation mentions when feature is off", asy
   try {
     await act(async () => {
       root.render(
-        <TextComposer
+        <QueryClientProvider client={new QueryClient()}><TextComposer
           label="Message agent"
           draft="@launch"
           onDraftChange={() => {}}
@@ -237,7 +238,7 @@ test("TextComposer does not open conversation mentions when feature is off", asy
           disabled={false}
           sending={false}
           sendLabel="Send message"
-        />,
+        /></QueryClientProvider>,
       );
     });
     await settle();

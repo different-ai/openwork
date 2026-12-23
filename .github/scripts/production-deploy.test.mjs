@@ -120,16 +120,17 @@ test("only the exact Render service and Vercel project are accepted", () => {
   assert.throws(() => assertVercelProject({ ...project, name: "openwork-app" }, "openwork-den"), /identity/);
 });
 
-function fakeRender(statuses, { created = { id: "dep-1" } } = {}) {
+function fakeRender(statuses, { created = { id: "dep-1" }, initialDeploys = [{ id: "dep-0", status: "live", commit: { id: live } }] } = {}) {
   const calls = [];
+  let posted = false;
   const service = { id: TARGETS["api-private"].id, name: "api-private", ownerId: "tea-cspud29u0jms7384itk0", repo: "https://github.com/different-ai/openwork", branch: "dev", suspended: "not_suspended" };
   const fetchImpl = async (url, init = {}) => {
     calls.push({ url, method: init.method ?? "GET", body: init.body ? JSON.parse(init.body) : undefined });
     const path = new URL(url).pathname;
     let body;
-    if (path.endsWith("/deploys") && init.method === "POST") body = created;
-    else if (path.includes("/deploys/")) body = { id: "dep-1", status: statuses.shift() };
-    else if (path.endsWith("/deploys")) body = [{ deploy: { id: "dep-1", status: statuses.shift(), commit: { id: sha } } }];
+    if (path.endsWith("/deploys") && init.method === "POST") { posted = true; body = created; }
+    else if (path.includes("/deploys/")) body = { id: "dep-1", status: statuses.shift(), commit: { id: sha } };
+    else if (path.endsWith("/deploys")) body = (posted ? [{ id: "dep-1", status: statuses.shift(), commit: { id: sha } }] : initialDeploys).map((deploy) => ({ deploy }));
     else body = service;
     return { ok: true, status: 200, text: async () => JSON.stringify(body) };
   };
@@ -151,6 +152,107 @@ test("a failed or queued Render deploy is reported, not mistaken for success", a
   await assert.rejects(renderDeploy("api-private", "dev", { apiKey: "k", ...quiet, fetchImpl: queued.fetchImpl }), /Not a full commit SHA/);
 });
 
+test("Render deploys wait for active deploys, follow superseding deploys covering sha, and still fail on manual cancel", async () => {
+  const service = { id: TARGETS["api-private"].id, name: "api-private", ownerId: "tea-cspud29u0jms7384itk0", repo: "https://github.com/different-ai/openwork", branch: "dev", suspended: "not_suspended" };
+  const ok = (body) => ({ ok: true, status: 200, text: async () => JSON.stringify(body) });
+
+  // 1. Superseded by another deploy of the same commit (e.g. concurrent env redeploy): follow it to live.
+  {
+    const calls = [];
+    const byId = { "dep-1": ["build_in_progress", "canceled"], "dep-2": ["build_in_progress", "live"] };
+    let listCount = 0;
+    const fetchImpl = async (url, init = {}) => {
+      const path = new URL(url).pathname;
+      calls.push({ method: init.method ?? "GET", path });
+      if (path.endsWith("/deploys") && init.method === "POST") return ok({ id: "dep-1" });
+      if (path.endsWith("/deploys")) {
+        listCount += 1;
+        if (listCount === 1) return ok([{ deploy: { id: "dep-0", status: "live", commit: { id: live } } }]);
+        return ok([
+          { deploy: { id: "dep-2", status: "build_in_progress", commit: { id: sha } } },
+          { deploy: { id: "dep-1", status: "canceled", commit: { id: sha } } },
+          { deploy: { id: "dep-0", status: "live", commit: { id: live } } },
+        ]);
+      }
+      if (path.includes("/deploys/")) {
+        const id = path.split("/").at(-1);
+        return ok({ id, status: byId[id].shift(), commit: { id: sha } });
+      }
+      return ok(service);
+    };
+    const result = await renderDeploy("api-private", sha, { apiKey: "k", fetchImpl, ...quiet });
+    assert.deepEqual(result, { id: "dep-2", status: "live" });
+    assert.equal(calls.filter((call) => call.method === "POST").length, 1);
+  }
+
+  // 2. Active older deploy finishes first before we POST /deploys (we never cancel it).
+  {
+    const posts = [];
+    const lists = [
+      [{ deploy: { id: "dep-env", status: "build_in_progress", commit: { id: live } } }],
+      [{ deploy: { id: "dep-env", status: "live", commit: { id: live } } }],
+    ];
+    const fetchImpl = async (url, init = {}) => {
+      const path = new URL(url).pathname;
+      if (path.endsWith("/deploys") && init.method === "POST") { posts.push(JSON.parse(init.body)); return ok({ id: "dep-new" }); }
+      if (path.endsWith("/deploys")) return ok(lists.shift() ?? []);
+      if (path.endsWith("/deploys/dep-new")) return ok({ id: "dep-new", status: "live", commit: { id: sha } });
+      return ok(service);
+    };
+    const result = await renderDeploy("api-private", sha, { apiKey: "k", fetchImpl, ...quiet, relationImpl: () => "ahead" });
+    assert.deepEqual(result, { id: "dep-new", status: "live" });
+    assert.deepEqual(posts, [{ commitId: sha, clearCache: "do_not_clear" }]);
+  }
+
+  // 3. Superseded by an older-commit redeploy in a race: wait for it to finish, then re-deploy sha.
+  {
+    const posts = [];
+    const lists = [
+      [{ deploy: { id: "dep-0", status: "live", commit: { id: live } } }],
+      [
+        { deploy: { id: "dep-env", status: "build_in_progress", commit: { id: live } } },
+        { deploy: { id: "dep-1", status: "canceled", commit: { id: sha } } },
+      ],
+      [{ deploy: { id: "dep-env", status: "build_in_progress", commit: { id: live } } }],
+      [{ deploy: { id: "dep-env", status: "live", commit: { id: live } } }],
+    ];
+    const fetchImpl = async (url, init = {}) => {
+      const path = new URL(url).pathname;
+      if (path.endsWith("/deploys") && init.method === "POST") {
+        posts.push(JSON.parse(init.body));
+        return ok({ id: posts.length === 1 ? "dep-1" : "dep-2" });
+      }
+      if (path.endsWith("/deploys")) return ok(lists.shift() ?? []);
+      if (path.endsWith("/deploys/dep-1")) return ok({ id: "dep-1", status: "canceled", commit: { id: sha } });
+      if (path.endsWith("/deploys/dep-2")) return ok({ id: "dep-2", status: "live", commit: { id: sha } });
+      return ok(service);
+    };
+    const result = await renderDeploy("api-private", sha, { apiKey: "k", fetchImpl, ...quiet, relationImpl: (a, b) => (a === b ? "same" : "ahead") });
+    assert.deepEqual(result, { id: "dep-2", status: "live" });
+    assert.equal(posts.length, 2);
+  }
+
+  // 4. Manual cancel (no newer live or active deploy): still fails immediately.
+  {
+    let listCount = 0;
+    const fetchImpl = async (url, init = {}) => {
+      const path = new URL(url).pathname;
+      if (path.endsWith("/deploys") && init.method === "POST") return ok({ id: "dep-1" });
+      if (path.endsWith("/deploys")) {
+        listCount += 1;
+        if (listCount === 1) return ok([{ deploy: { id: "dep-0", status: "live", commit: { id: live } } }]);
+        return ok([
+          { deploy: { id: "dep-1", status: "canceled", commit: { id: sha } } },
+          { deploy: { id: "dep-0", status: "live", commit: { id: live } } },
+        ]);
+      }
+      if (path.endsWith("/deploys/dep-1")) return ok({ id: "dep-1", status: "canceled", commit: { id: sha } });
+      return ok(service);
+    };
+    await assert.rejects(renderDeploy("api-private", sha, { apiKey: "k", fetchImpl, ...quiet }), /ended canceled/);
+  }
+});
+
 const workflow = readFileSync(new URL("../workflows/production-deploy.yml", import.meta.url), "utf8");
 
 test("the workflow deploys one run at a time, defaults to a dry run and gates before deploying", () => {
@@ -163,10 +265,15 @@ test("the workflow deploys one run at a time, defaults to a dry run and gates be
   assert.match(workflow, /needs\.deploy-core\.result == 'success' \|\| needs\.deploy-core\.result == 'skipped'/);
 });
 
-test("manual Render deploys redeploy what is live, never the dev head", () => {
-  for (const name of ["den-api-env.yml", "dev-daytona-snapshot.yml"]) {
+test("manual Render deploys wait for active deploys and redeploy what is live, never the dev head", () => {
+  for (const name of ["den-api-env.yml", "dev-daytona-snapshot.yml", "release-daytona-snapshot.yml"]) {
     const text = readFileSync(new URL(`../workflows/${name}`, import.meta.url), "utf8");
     assert.match(text, /\{commitId: \$commit\}/, name);
+    assert.match(text, /build_in_progress/, name);
     assert.doesNotMatch(text, /-d '\{\}'/, name);
   }
+  const managed = readFileSync(new URL("./managed-stable-release.mjs", import.meta.url), "utf8");
+  assert.match(managed, /commitId: live/);
+  assert.match(managed, /build_in_progress/);
+  assert.doesNotMatch(managed, /body:\s*["']\{\}["']/);
 });

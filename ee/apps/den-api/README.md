@@ -24,6 +24,15 @@ This creates `Acme Robotics` with demo users, teams, pending invites, and an imp
 
 Default owner login: `alex@acme.test` / `OpenWorkDemo123!`.
 
+## Startup and traffic admission
+
+Use `/health` for liveness and `/ready` to admit traffic. During the MySQL startup
+check, `/health` responds but `/ready` and other routes return 503, and workers
+have not started. Den retries transient errors and per-attempt timeouts until the
+database recovers or the process shuts down. It logs prolonged startup delays
+without logging every retry. Missing metadata, denied access, and incomplete or
+unknown repair state do not retry; fix the reported condition before restarting.
+
 ## Observability
 
 `DEN_OBSERVABILITY_BACKEND` selects one backend: `none`, `otel`, or `sentry`.

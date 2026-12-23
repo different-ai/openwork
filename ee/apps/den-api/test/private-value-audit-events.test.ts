@@ -10,10 +10,10 @@ const at = "2026-01-05T17:04:00.000Z"
 
 test("every kind of choice a member can keep or end has its own audit event, and each is in the catalog", () => {
   const actions = PRIVATE_VALUE_EVENT_KINDS.map((kind) => privateValueChangeEvent(ORGANIZATION, { id: `fixture-${kind}`, at, kind })?.action)
-  assert.deepEqual(actions, ["private_value.always_granted", "private_value.always_revoked", "private_value.command_remembered", "private_value.command_forgotten", "private_value.terminal_source_removed"])
+  assert.deepEqual(actions, PRIVATE_VALUE_EVENT_KINDS.map((kind) => `private_value.${kind}`))
   for (const action of actions) {
     assert.ok(action && domainChangeEventTypes.includes(action), action)
-    assert.equal(domainEventCategories[action ?? ""], action === "private_value.terminal_source_removed" ? "security" : "access")
+    assert.equal(domainEventCategories[action], ["private_value.terminal_source_removed", "private_value.access_requested"].includes(action) ? "security" : "access")
   }
 })
 

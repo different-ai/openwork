@@ -52,7 +52,7 @@ export function GatewayToolPicker({ onPick }: { onPick: (tool: GatewayToolId) =>
             <span className="block text-[14px] font-medium leading-5 text-gray-900">{tool.name}</span>
             <span className="block text-[12px] leading-4 text-gray-500">{tool.line}</span>
           </span>
-          <ChevronRight size={16} className="shrink-0 text-gray-400 transition-transform group-hover:translate-x-0.5" aria-hidden />
+          <ChevronRight size={16} className="shrink-0 text-[color:var(--dls-text-secondary)] transition-transform group-hover:translate-x-0.5" aria-hidden />
         </button>
       ))}
     </div>

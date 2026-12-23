@@ -30,7 +30,7 @@ export function UsageSettingsSection({ title, detail, children, testId }: { titl
   );
 }
 
-function useGatewayMemberUsage() {
+export function useGatewayMemberUsage() {
   const auth = useDenAuth();
   const scope = useSyncExternalStore(subscribeGatewayUsageScope, readScope, readScope);
   const authorized = Boolean(auth.isSignedIn && scope.token && scope.organizationId && auth.verifiedIdentity?.organizationId === scope.organizationId);
@@ -76,9 +76,17 @@ function priceLine(price: GatewayListedPrice): string {
   return `${usd(price.input)} in, ${usd(price.output)} out per 1M tokens`;
 }
 
-export function GatewayMemberUsageSections() {
+export function GatewayMemberUsageSections({ memberUsage }: { memberUsage?: ReturnType<typeof useGatewayMemberUsage> } = {}) {
+  return memberUsage ? <MemberUsageSections memberUsage={memberUsage} /> : <StandaloneMemberUsageSections />;
+}
+
+function StandaloneMemberUsageSections() {
+  return <MemberUsageSections memberUsage={useGatewayMemberUsage()} />;
+}
+
+function MemberUsageSections({ memberUsage }: { memberUsage: ReturnType<typeof useGatewayMemberUsage> }) {
   const platform = usePlatform();
-  const { query, authorized, baseUrl } = useGatewayMemberUsage();
+  const { query, authorized, baseUrl } = memberUsage;
   if (!authorized || query.data === null) return null;
   const openWeb = <Button size="xs" variant="ghost" className="text-muted-foreground" onClick={() => platform.openLink(denDashboardUrl(baseUrl, "myUsage"))}>Open My Usage on the web</Button>;
   if (query.isPending) {
@@ -108,8 +116,8 @@ export function GatewayMemberUsageSections() {
     <>
       <UsageSettingsSection title="Past 30 days" detail={`UTC, ${usage.from} to ${usage.to}`} testId="gateway-member-usage">
         <div className="grid grid-cols-2 divide-x divide-border sm:grid-cols-4" data-testid="gateway-member-usage-metrics">
-          <Figure label="Spend" value={metrics.spendMicroUsd === null ? "Unknown" : formatGatewaySpend(metrics.spendMicroUsd)}
-            detail={metrics.unpricedRequests ? `${metrics.unpricedRequests.toLocaleString()} without a price yet` : "Approximate"} />
+          <Figure label={metrics.spendCoverage === "partial" ? "Partial spend" : "Recorded spend"} value={metrics.spendMicroUsd === null ? "Unknown" : formatGatewaySpend(metrics.spendMicroUsd)}
+            detail={metrics.unpricedRequests ? `${metrics.unpricedRequests.toLocaleString()} without a price yet` : metrics.spendCoverage === "complete" ? "Approximate" : "Some without a price yet"} />
           <Figure label="Requests" value={metrics.requests === null ? "—" : metrics.requests.toLocaleString()} />
           <Figure label="Tokens" value={metrics.tokens.toLocaleString()} />
           <Figure label="Top model" value={metrics.topModel?.label ?? "None yet"} />
@@ -124,19 +132,19 @@ export function GatewayMemberUsageSections() {
         {!totals.length ? <Row><span className="text-muted-foreground">No AI Gateway requests in the past 30 days.</span></Row> : null}
       </UsageSettingsSection>
       <UsageSettingsSection title="Models you can use" testId="gateway-member-usage-catalog"
-        detail={measured ? `What your past 30 days would have cost on each, at listed prices` : "Listed prices for the models shared with you"}>
+        detail={measured ? "Not your spend: what your past 30 days would have cost if all of it ran on each model, at listed prices" : "Listed prices for the models shared with you"}>
         {comparison.rows.map((row) => (
           <Row key={`${row.model.providerName}:${row.model.seriesId}`} testId="gateway-member-usage-catalog-row">
             <span className="flex min-w-0 flex-1 flex-col">
               <span className="flex items-center gap-2">
                 <span className="truncate text-foreground">{row.model.name}</span>
-                {row.inUse ? <Badge variant="secondary">What you use now</Badge> : null}
+                {row.inUse ? <Badge variant="secondary">Used in past 30 days</Badge> : null}
               </span>
               <span className="truncate text-xs text-muted-foreground">{row.model.providerName}{row.model.price ? `: ${priceLine(row.model.price)}` : ""}</span>
             </span>
             <span className="shrink-0 text-right tabular-nums">
               {row.estimateMicroUsd === null ? <span className="text-xs text-muted-foreground">No listed price</span>
-                : measured ? <span className="text-foreground">{formatGatewaySpend(row.estimateMicroUsd)}</span> : null}
+                : measured ? <span className="flex flex-col"><span className="text-foreground">{formatGatewaySpend(row.estimateMicroUsd)}</span><span className="text-xs text-muted-foreground">if only this model</span></span> : null}
             </span>
           </Row>
         ))}

@@ -1,3 +1,7 @@
+import * as fs from "node:fs"
+import * as http from "node:http"
+import * as https from "node:https"
+import { createSentryDelivery, observeSentryRequest, sentryTransportProtocol } from "@openwork-ee/utils/observability"
 import type { Context, Env, Hono, MiddlewareHandler } from "hono"
 import type { NodeOptions } from "@sentry/node"
 import type { JsonObject, ObservabilityBackend, ObservabilityConfig, StructuredLogLevel } from "@openwork-ee/utils/observability"
@@ -559,6 +563,31 @@ async function startSentry(state: RuntimeState) {
   }
 
   const Sentry = await import("@sentry/hono/node")
+  const delivery = createSentryDelivery({
+    service: "den-api",
+    revision: process.env.RENDER_GIT_COMMIT,
+    now: () => performance.now(),
+    unixNow: () => Date.now(),
+    write: (line) => fs.writeSync(2, line + "\n"),
+  })
+  type TransportOptions = Parameters<typeof Sentry.makeNodeTransport>[0]
+  function transport(options: TransportOptions): ReturnType<typeof Sentry.makeNodeTransport> {
+    const protocol = options.httpModule ? undefined : sentryTransportProtocol(options.url)
+    if (!protocol) return delivery.wrap(Sentry.makeNodeTransport(options))
+
+    const nativeModule = protocol === "https:" ? https : http
+    const adapter: NonNullable<TransportOptions["httpModule"]> = {
+      request(opts, callback) {
+        const request = typeof opts === "string" || opts instanceof URL
+          ? nativeModule.request(opts, callback)
+          : nativeModule.request(opts, callback)
+        observeSentryRequest(request)
+        return request
+      },
+    }
+    return delivery.wrap(Sentry.makeNodeTransport({ ...options, httpModule: adapter }), true)
+  }
+
   const release = observabilityConfig.sentryBuild.values.SENTRY_RELEASE
   const environment = observabilityConfig.sentryBuild.values.SENTRY_ENVIRONMENT
   const dist = observabilityConfig.sentryBuild.values.SENTRY_DIST
@@ -567,6 +596,7 @@ async function startSentry(state: RuntimeState) {
 
   const options: NodeOptions = {
     dsn: observabilityConfig.sentry.dsn,
+    transport,
     registerEsmLoaderHooks: shouldRegisterSentryEsmLoaderHooks(process.env),
     tracesSampler: (context) => sampleScimDiagnosticTrace(context, baselineSampleRate),
     release,
@@ -624,6 +654,12 @@ async function startSentry(state: RuntimeState) {
   }
   Sentry.init(options)
 
+  delivery.startReporting((tick, ms) => {
+    const timer = setInterval(tick, ms)
+    timer.unref()
+    return () => clearInterval(timer)
+  })
+
   state.countOutcome = (name, attributes) => Sentry.metrics.count(name, 1, { attributes })
   state.honoMiddlewareFactory = (app) => {
     const sentryMiddleware = Sentry.sentry(app)
@@ -656,9 +692,9 @@ async function startSentry(state: RuntimeState) {
         return
     }
   }
-  state.shutdown = async () => {
-    await Sentry.close(2_000)
-  }
+  const shutdownTimeoutMs = 2_000
+  state.shutdown = () => delivery.observeShutdown("close", shutdownTimeoutMs, () => Sentry.close(shutdownTimeoutMs))
+    .then(() => undefined)
   state.getTraceContext = () => {
     try {
       return parseSentryTraceHeader(Sentry.getTraceData()["sentry-trace"])
@@ -702,6 +738,7 @@ export async function initializeObservability() {
   }
 
   state.initialized = true
+  if (process.env.OPENWORK_RESTRICTED_ORGANIZATION_ID) return state
   try {
     switch (observabilityConfig.backend) {
       case "none":

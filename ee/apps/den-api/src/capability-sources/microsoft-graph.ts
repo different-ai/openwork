@@ -1,5 +1,7 @@
 import { decodeFileContent, truncateText } from "./binary-content.js"
 import { extractSitePageCanvas } from "./microsoft-site-pages.js"
+import { extractTeamsMessageDetail } from "./teams-message-detail.js"
+import { extractTeamsSearchResults } from "./teams-search.js"
 
 export const DEFAULT_GRAPH_BASE_URL = "https://graph.microsoft.com/v1.0"
 const DEFAULT_TIMEOUT_MS = 30_000
@@ -1583,6 +1585,44 @@ export class MicrosoftGraphClient {
       201,
       { body: { contentType: "text", content } },
     ))
+  }
+
+  async readTeamsChatMessage(chatId: string, messageId: string) {
+    const url = this.url(`chats/${encodeURIComponent(chatId)}/messages/${encodeURIComponent(messageId)}`)
+    const json = await this.requestJson("Microsoft 365 Teams chat message read", url, { redirect: "error" })
+    return extractTeamsMessageDetail(json)
+  }
+
+  async readTeamsChannelMessage(teamId: string, channelId: string, messageId: string, replyId?: string) {
+    const messagePath = `teams/${encodeURIComponent(teamId)}/channels/${encodeURIComponent(channelId)}/messages/${encodeURIComponent(messageId)}`
+    const path = replyId === undefined ? messagePath : `${messagePath}/replies/${encodeURIComponent(replyId)}`
+    const json = await this.requestJson("Microsoft 365 Teams channel message read", this.url(path), { redirect: "error" })
+    return extractTeamsMessageDetail(json)
+  }
+
+  async searchTeamsMessages(query: string, from: number, size: number) {
+    const json = await this.requestJson("Microsoft 365 Teams message search", this.url("search/query"), {
+      method: "POST",
+      redirect: "error",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ requests: [{ entityTypes: ["chatMessage"], query: { queryString: query }, from, size }] }),
+    })
+    return extractTeamsSearchResults(json, from, size)
+  }
+
+  async sendTeamsRichChatMessage(chatId: string, payload: Record<string, unknown>) {
+    const json = await this.requestMutation(
+      "Microsoft 365 Teams message send", `chats/${encodeURIComponent(chatId)}/messages`, "POST", 201, payload,
+    )
+    return extractTeamsMessageDetail(json)
+  }
+
+  async sendTeamsRichChannelMessage(teamId: string, channelId: string, payload: Record<string, unknown>, messageId?: string) {
+    const messagesPath = `teams/${encodeURIComponent(teamId)}/channels/${encodeURIComponent(channelId)}/messages`
+    const path = messageId === undefined ? messagesPath : `${messagesPath}/${encodeURIComponent(messageId)}/replies`
+    const operation = messageId === undefined ? "Microsoft 365 Teams channel message send" : "Microsoft 365 Teams channel reply send"
+    const json = await this.requestMutation(operation, path, "POST", 201, payload)
+    return extractTeamsMessageDetail(json)
   }
 
   async findTeamsMeetingIdByJoinUrl(joinUrl: string): Promise<string | null> {

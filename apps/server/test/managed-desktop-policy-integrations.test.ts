@@ -3,9 +3,30 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { desktopCapabilityConfig, desktopConfigSchema } from "@openwork/types/den/desktop-policies-runtime";
 import { managedDesktopPolicy } from "../src/managed-desktop-policy.js";
+import { buildOpenworkRuntimeConfigObjectFromSnapshot } from "../src/openwork-runtime-config.js";
+import { readGlobalRuntimeOpencodeConfig } from "../src/runtime-opencode-config-store.js";
 import { serve } from "../src/serve-node.js";
 import type { ServerConfig } from "../src/types.js";
+
+test("legacy execution settings do not override model access, Agent permissions or local engine permissions", () => {
+  const config = desktopConfigSchema.parse({
+    allowCustomProviders: false, allowLocalModels: true, allowZenModel: false, allowControlSettings: false,
+    execution: { commands: "deny", browserOrigins: [], blockBrowserUploads: true },
+    showWelcomePage: false, allowedDesktopVersions: ["1.2.3"],
+    agentPermissions: { rules: [{ action: "webfetch", resource: "*", effect: "deny", source: "Everyone" }] },
+  });
+  assert.deepEqual(desktopCapabilityConfig(config), {
+    allowCustomProviders: false, allowLocalModels: true, showWelcomePage: false,
+    allowedDesktopVersions: ["1.2.3"], agentPermissions: config.agentPermissions,
+  });
+  assert.equal(config.execution?.commands, "deny");
+  const permission = { external_directory: { "*": "ask" } };
+  const runtime = buildOpenworkRuntimeConfigObjectFromSnapshot({ managedPolicy: config, permission });
+  assert.deepEqual(runtime.permission, permission);
+  assert.deepEqual(runtime.enabled_providers, ["opencode", "ollama", "lmstudio"]);
+});
 
 // Native v2 external connections must obey the same model-access rule as API keys.
 test("an organization that only allows assigned models also blocks native provider sign-in", async () => {
@@ -18,7 +39,11 @@ test("an organization that only allows assigned models also blocks native provid
     startedAt: Date.now(), tokenSource: "generated", hostTokenSource: "generated", logFormat: "json", logRequests: false,
   };
   let allowCustomProviders = false;
-  const server = await serve({ hostname: "127.0.0.1", port: 0, fetch: () => Response.json({ allowCustomProviders }) });
+  let offline = false;
+  const agentPermissions = { rules: [{ action: "mcp", resource: "*", effect: "deny", source: "Everyone" }] };
+  const server = await serve({ hostname: "127.0.0.1", port: 0, fetch: () => offline
+    ? new Response(null, { status: 403 })
+    : Response.json({ allowCustomProviders, agentPermissions, execution: { commands: "deny" } }) });
   const policy = managedDesktopPolicy(config);
   const request = (method: string, path: string) => new Request(`http://localhost${path}`, {
     method,
@@ -43,10 +68,17 @@ test("an organization that only allows assigned models also blocks native provid
       method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model: { providerID: "claude-agent", id: "sonnet" } }),
     }), model, true), { code: "organization_model_denied" });
 
+    offline = true;
+    await policy.current();
+    await assert.rejects(policy.assert("model", { providerID: "claude-agent" }), { code: "organization_model_denied" });
+    await policy.assert("shell", { command: "pwd" });
+    offline = false;
     allowCustomProviders = true;
     await policy.current();
     const connect = "/opencode2/api/integration/claude-agent/connect/external";
     await policy.assertRequest(request("POST", connect), connect, true);
+    await assert.rejects(policy.assertAgentPermission("mcp", "example"), { code: "organization_policy_denied" });
+    assert.deepEqual((await readGlobalRuntimeOpencodeConfig(config)).managedPolicy?.agentPermissions, agentPermissions);
   } finally {
     await policy.clearSession();
     await server.stop();
