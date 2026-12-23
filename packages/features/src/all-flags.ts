@@ -7,6 +7,7 @@ export { default as assistantProseClipboard } from "@openwork/features/flags/ass
 export { default as automationHourRuntime } from "@openwork/features/flags/automation-hour-runtime"
 export { default as automationSimpleReview } from "@openwork/features/flags/automation-simple-review"
 export { default as bedrockGuardrails } from "@openwork/features/flags/bedrock-guardrails"
+export { default as browserAddressSearch } from "@openwork/features/flags/browser-address-search"
 export { default as browserDemonstrations } from "@openwork/features/flags/browser-demonstrations"
 export { default as calendarTriggerSmartChecks } from "@openwork/features/flags/calendar-trigger-smart-checks"
 export { default as chatAndProjects } from "@openwork/features/flags/chat-and-projects"
