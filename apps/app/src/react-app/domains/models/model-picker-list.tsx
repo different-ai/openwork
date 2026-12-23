@@ -18,6 +18,7 @@ import { resolveSearchIntent, searchIntentSummary, searchIntentTag, searchModels
 import { useModelShortcutsStore } from "@/react-app/domains/shortcuts/model-shortcuts-store";
 import { formatChord, resolveShortcutOs } from "@/react-app/domains/shortcuts/shortcut-keys";
 import { ModelPickerMediaContext } from "@/react-app/kernel/model-picker-media";
+import { currentLocale } from "@/i18n";
 
 export function ModelSourceIcon({ model }: { model: ModelRef & { source?: ModelOption["source"] } }) {
   const source = modelSource(model);
@@ -286,7 +287,7 @@ function ModelPickerRows({ options, current, query, onQueryChange, onSelect, foc
         {failed && !verified && hasOptions && !query.trim() ? <ModelLoadingRows rows={2} label="Other models not loaded" still /> : null}
       </CommandPanel>
       {failed ? <PickerNotice tone={verified ? "neutral" : "error"} role="alert" testId="model-catalog-error" action={<Button size="sm" variant="outline" disabled={!catalogState?.onRetry || retryBusy || catalogState.refreshing} onClick={() => void retry()}>Retry</Button>}>
-        {catalogState?.errorMessage ?? (verified ? <>Showing models from <time dateTime={verified.toISOString()}>{verified.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}</time>. Couldn’t refresh just now.</> : hasOptions ? "Couldn’t load the rest of your models. Pinned models still work." : "Couldn’t load your models. Try again.")}
+        {catalogState?.errorMessage ?? (verified ? <>Showing models from <time dateTime={verified.toISOString()}>{verified.toLocaleTimeString(currentLocale(), { hour: "2-digit", minute: "2-digit" })}</time>. Couldn’t refresh just now.</> : hasOptions ? "Couldn’t load the rest of your models. Pinned models still work." : "Couldn’t load your models. Try again.")}
       </PickerNotice> : null}
       {emptyMessage ? <PickerNotice testId="model-catalog-empty" action={catalogState?.onRetry ? <Button size="sm" variant="outline" disabled={retryBusy || catalogState.refreshing} onClick={() => void retry()}>Check again</Button> : null}>
         {emptyMessage}

@@ -26,6 +26,7 @@ import {
   rankSearchableSessions,
   type SearchableSession,
 } from "@/react-app/domains/session/search/session-search";
+import { currentLocale } from "@/i18n";
 
 const RECENT_LIMIT = 15;
 const RESULT_LIMIT = 50;
@@ -87,7 +88,7 @@ export function SessionSearchDialog(props: SessionSearchDialogProps) {
 
   const emptyText = trimmedQuery ? "No session titles match your search." : "No sessions yet.";
   const statusText = trimmedQuery
-    ? `${resultCount.toLocaleString()} ${resultCount === 1 ? "result" : "results"}`
+    ? `${resultCount.toLocaleString(currentLocale())} ${resultCount === 1 ? "result" : "results"}`
     : "Recent sessions";
 
   return (
@@ -116,7 +117,7 @@ export function SessionSearchDialog(props: SessionSearchDialogProps) {
                   <CommandGroupLabel className="flex items-center gap-1.5">
                     {group.value}
                     <span className="font-normal text-muted-foreground/72 tabular-nums">
-                      {group.items.length.toLocaleString()}
+                      {group.items.length.toLocaleString(currentLocale())}
                     </span>
                   </CommandGroupLabel>
                   <CommandCollection>

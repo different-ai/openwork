@@ -3,11 +3,12 @@ import { desktopBridge } from "@/app/lib/desktop"
 import { Button } from "@/components/ui/button"
 import { usePrivateValueAction } from "./private-value-chat"
 import { revealHidden } from "./private-value-why"
+import { currentLocale } from "@/i18n"
 
 const actionLabels = { stop: "Stop allowing", ask_next_time: "Ask me next time", request_access: "Request access", undo: "Undo" }
 const results = { stopped: "Stopped. You will be asked next time.", asking: "You will be asked next time.", requested: "Access requested." }
 const verbs = { run: "run", send: "send a request to", fill: "fill a field on" }
-const clock = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" })
+const clockTime = (at: number) => new Intl.DateTimeFormat(currentLocale(), { hour: "numeric", minute: "2-digit" }).format(at)
 
 function ReceiptRow({ sessionId, receipt }: { sessionId: string; receipt: PrivateValueReceipt }) {
   const update = usePrivateValueAction(sessionId, (action: keyof typeof actionLabels) => desktopBridge.computerPrivateValueReceiptAction(sessionId, receipt.id, action))
@@ -16,7 +17,7 @@ function ReceiptRow({ sessionId, receipt }: { sessionId: string; receipt: Privat
   const names = receipt.secrets.length > 2 ? `${receipt.secrets.length} private values` : revealHidden(receipt.secrets.join(" and ")).parts
   return <li data-testid="session-private-value-receipt" data-state={receipt.state} className="flex min-w-0 flex-wrap items-baseline gap-x-3 text-sm leading-5 text-muted-foreground">
     <span className="wrap-anywhere">{used ? <>Used {names} to {verbs[receipt.action]} {revealHidden(receipt.place).parts}</> : <>{names} {receipt.secrets.length === 1 ? "was" : "were"} not used</>}{receipt.failed && " (it did not finish)"}</span>
-    <time className="whitespace-nowrap tabular-nums" dateTime={new Date(receipt.at).toISOString()}>{clock.format(receipt.at)}</time>
+    <time className="whitespace-nowrap tabular-nums" dateTime={new Date(receipt.at).toISOString()}>{clockTime(receipt.at)}</time>
     <div className="flex min-w-0 basis-full flex-wrap items-center gap-x-2 wrap-anywhere">
       <span>{revealHidden(receipt.decided).parts}</span>
       {receipt.done && <span role="status">{results[receipt.done]}</span>}

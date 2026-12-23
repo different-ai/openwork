@@ -2,13 +2,14 @@ import type { Automation, AutomationRun, AutomationSchedule } from "@openwork/ty
 import { formatAutomationSchedule, formatAutomationWeekdays } from "@openwork/types/automation-schedule"
 import { runResultData } from "@/react-app/kernel/automation-run-messages"
 import { runStatusLabel } from "./automation-format"
+import { currentLocale } from "@/i18n"
 
-const clock = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit", timeZone: "UTC" })
+const clockTime = (at: number) => new Intl.DateTimeFormat(currentLocale(), { hour: "numeric", minute: "2-digit", timeZone: "UTC" }).format(at)
 const localZone = Intl.DateTimeFormat().resolvedOptions().timeZone
 const weekdays = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
 
 export function scheduleZone(zone: string) {
-  return new Intl.DateTimeFormat(undefined, { timeZone: zone, timeZoneName: "longGeneric" })
+  return new Intl.DateTimeFormat(currentLocale(), { timeZone: zone, timeZoneName: "longGeneric" })
     .formatToParts().find(part => part.type === "timeZoneName")?.value ?? zone
 }
 
@@ -21,15 +22,15 @@ export function shortSchedule(schedule: AutomationSchedule, zone = localZone): s
     : days.join() === "0,6" ? "Weekends"
     : days.length === 1 ? `Every ${weekdays[days[0]]}`
     : formatAutomationWeekdays(days)
-  const at = clock.format(Date.UTC(2024, 0, 1, schedule.hour, schedule.minute))
+  const at = clockTime(Date.UTC(2024, 0, 1, schedule.hour, schedule.minute))
   return `${cadence} at ${at}${zone === schedule.timezone ? "" : ` · ${schedule.timezone.replaceAll("_", " ")}`}`
 }
 
 export function runDate(timestamp: number, zone?: string) {
   const date = new Date(timestamp)
   const includeYear = date.getFullYear() !== new Date().getFullYear()
-  const day = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", year: includeYear ? "numeric" : undefined, timeZone: zone }).format(date)
-  const time = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit", timeZone: zone }).format(date)
+  const day = new Intl.DateTimeFormat(currentLocale(), { month: "short", day: "numeric", year: includeYear ? "numeric" : undefined, timeZone: zone }).format(date)
+  const time = new Intl.DateTimeFormat(currentLocale(), { hour: "numeric", minute: "2-digit", timeZone: zone }).format(date)
   return `${day} · ${time}`
 }
 

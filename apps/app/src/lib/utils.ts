@@ -1,12 +1,13 @@
 import { clsx, type ClassValue } from "clsx";
 import { twMerge } from "tailwind-merge";
+import { currentLocale } from "@/i18n";
 
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
 }
 
 const FILE_SIZE_UNITS = ["KB", "MB", "GB", "TB"] as const;
-const fileSizeFormatter = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
+const formatSize = (value: number) => new Intl.NumberFormat(currentLocale(), { maximumFractionDigits: 1 }).format(value);
 
 export function formatFileSize(bytes: number) {
   if (Math.abs(bytes) < 1024) {
@@ -21,5 +22,5 @@ export function formatFileSize(bytes: number) {
     unit = FILE_SIZE_UNITS[index];
   }
 
-  return `${fileSizeFormatter.format(value)} ${unit}`;
+  return `${formatSize(value)} ${unit}`;
 }
