@@ -137,6 +137,7 @@ import {
   COMPUTER_POPOUT_NAME,
   computerPopoutWindowOptions,
   floatingViewWindowOptions,
+  titleBarOverlayOptions,
 } from "./floating-view-window.mjs";
 import { createStartupLog, startupPhase, withStartupPhase } from "./startup-log.mjs";
 import { createWindowStateStore } from "./window-state.mjs";
@@ -2275,8 +2276,24 @@ function macosVibrancyForCurrentTheme() {
   return nativeTheme.shouldUseDarkColors ? "under-window" : "sidebar";
 }
 
+// The window buttons drawn over the title bar follow the theme in every window
+// that has them: the main window and popped-out browsers.
+function applyTitleBarOverlayTheme() {
+  if (process.platform === "darwin") return;
+  const options = titleBarOverlayOptions(nativeTheme.shouldUseDarkColors);
+  for (const window of BrowserWindow.getAllWindows()) {
+    try {
+      window.setTitleBarOverlay(options);
+    } catch {
+      // A window without a title bar overlay has nothing to recolor.
+    }
+  }
+}
+nativeTheme.on("updated", applyTitleBarOverlayTheme);
+
 function applyNativeTheme(mode) {
   nativeTheme.themeSource = mode;
+  applyTitleBarOverlayTheme();
 
   if (process.platform !== "darwin") {
     return true;
@@ -3123,7 +3140,7 @@ async function createMainWindowInner() {
   } else {
     Object.assign(windowAppearanceOptions, {
       titleBarStyle: "hidden",
-      titleBarOverlay: { height: 40 },
+      titleBarOverlay: titleBarOverlayOptions(nativeTheme.shouldUseDarkColors),
     });
   }
 
