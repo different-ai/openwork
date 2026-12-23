@@ -35,6 +35,15 @@ test("short answers fill the opening viewport", () => {
   for (const key of groups.slice(-12)) expect(rendered.has(key)).toBe(true)
 })
 
+test("revealing the next reply keeps the same leading buffer above the reading position", () => {
+  // Each group occupies 2,000px including its gap. The viewport is 600px tall.
+  const at = (scrollTop: number) => [...openingGroups({ scrollTop, scrollHeight: 39_992, stickyBottom: () => false })]
+  const before = at(11_391)
+  const after = at(11_401)
+  expect(after).toContain("message-7")
+  expect(after[0]).toBe(before[0])
+})
+
 test("reopening mid-answer keeps the saved row, its neighbors, and the latest turn", () => {
   const rendered = openingGroups({ scrollTop: 10_200, anchorMessageId: "message-5", stickyBottom: () => false })
   for (const index of [4, 5, 6, 18, 19]) expect(rendered.has(groups[index])).toBe(true)
