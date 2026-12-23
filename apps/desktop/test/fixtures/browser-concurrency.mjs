@@ -82,10 +82,9 @@ async function run() {
     const reference = await task("lookup", "open", { url: url + "read/one" });
     const original = host.contentView.children[0].webContents;
     await ui('endTurn("lookup")');
-    await ui("hide()");
     await delay(450);
-    assert.equal(original.isDestroyed(), false);
-    await ui("throttleIdle(false, true)");
+    assert.equal(original.isDestroyed(), false, "visible reference pages stay live");
+    await ui("hide()");
     await waitForLiveCount(0);
     assert.equal(original.isDestroyed(), true, "completed idle lookup must release its native page");
     assert.equal(panel.liveTabCount(), 0);
@@ -129,21 +128,24 @@ async function run() {
     const form = await task("guarded", "open", { url: url + "form" });
     await ui('endTurn("guarded")');
     await ui(`createTab("${url}read/manual", "guarded")`);
-    await task("guarded", "open", { url: url + "read/task" });
+    const manual = host.contentView.children[0].webContents;
+    while (manual.getURL() !== url + "read/manual") await once(manual, "did-navigate");
+    const guarded = await task("guarded", "open", { url: url + "read/task" });
     await ui("hide()");
     await delay(650);
     assert.equal(panel.liveTabCount(), 3, "forms, personal tabs and unfinished tasks stay live");
     await ui('endTurn("guarded")');
-    await ui("throttleIdle(false, false)");
+    await ui('show("guarded")');
     await delay(450);
-    assert.equal(panel.liveTabCount(), 3, "turning off the flag cancels pending timers");
-    await ui("throttleIdle(true, true)");
+    assert.equal((await ui("state()")).activeTabId, guarded.tabId);
+    assert.equal(panel.liveTabCount(), 3, "showing the tab cancels pending suspension");
+    await ui("hide()");
     await waitForLiveCount(2);
+    assert.equal(manual.isDestroyed(), false);
     await ui(`selectTab("${form.tabId}")`);
     await ui('show("guarded")');
     assert.equal(host.contentView.children[0].webContents.getURL(), url + "form");
     await ui('closeSession("guarded")');
-    await ui("throttleIdle(false, false)");
     panel.destroy();
     server.close();
     process.stdout.write("Browser memory saver released and restored idle tabs\n");
@@ -187,8 +189,7 @@ async function run() {
 
   await ui('show("alpha")');
   // Park an idle page while a different conversation has a capture in flight.
-  assert.equal(secondPage.getBackgroundThrottling(), false);
-  await ui("throttleIdle(true)");
+  assert.equal(firstPage.getBackgroundThrottling(), false);
   const read = firstPage.executeJavaScriptInIsolatedWorld;
   firstPage.executeJavaScriptInIsolatedWorld = async (...args) => {
     firstPage.executeJavaScriptInIsolatedWorld = read;
@@ -216,7 +217,7 @@ async function run() {
   await ui(`release(${JSON.stringify(b.tabId)}, "beta")`);
   await delay(350);
   assert.equal(secondPage.getBackgroundThrottling(), true);
-  await ui("throttleIdle(false)");
+  await capture("beta", b.tabId, "wake after releasing direct browser control");
   assert.equal(secondPage.getBackgroundThrottling(), false);
 
   const extra = await task("alpha", "open", { url: url + "other", disposition: "new" });

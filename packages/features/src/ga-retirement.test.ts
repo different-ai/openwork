@@ -9,6 +9,7 @@ import {
 } from "@openwork/features"
 
 const graduated = [
+  "browserMemorySaver", "idleBrowserThrottling",
   "googleCalendarRecurrence", "googleDrivePdfText", "plainFreeModel", "settledSessions",
   "appToolRepair", "publicApps", "appSites", "composerBackgroundTasks", "agentQuestions",
   "steadyLiveTurn", "ssoPerOrganization", "superAdminPermissionSet", "desktopPersonalConnectors",
