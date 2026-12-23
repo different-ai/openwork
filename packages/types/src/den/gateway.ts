@@ -1,12 +1,14 @@
+import { z } from "zod";
 import type {
+  BudgetAuthority,
   GatewayAwsSsoSettings,
   InferenceProviderCredentialKind,
   InferenceProviderCredentialMode,
   InferenceProviderCredentialStatus,
   InferenceProviderStatus,
-} from "./inference.js";
-import type { GatewayCustomProviderStatus } from "./gateway-custom-providers.js";
-import type { GatewayLiteLlmSignInCheck } from "./gateway-litellm-sign-in.js";
+} from "@openwork/types/den/inference";
+import type { GatewayCustomProviderStatus } from "@openwork/types/den/gateway-custom-providers";
+import type { GatewayLiteLlmSignInCheck } from "@openwork/types/den/gateway-litellm-sign-in";
 
 export {
   INFERENCE_PROVIDER_CREDENTIAL_KINDS as GATEWAY_PROVIDER_CREDENTIAL_KINDS,
@@ -25,7 +27,7 @@ export {
   inferenceGcpServiceAccountSecretSchema as gatewayGcpServiceAccountSecretSchema,
   inferenceOauthTokenSecretSchema as gatewayOauthTokenSecretSchema,
   parseInferenceProviderSecret as parseGatewayProviderSecret,
-} from "./inference.js";
+} from "@openwork/types/den/inference";
 export type {
   InferenceProviderCredentialKind as GatewayProviderCredentialKind,
   InferenceProviderCredentialMode as GatewayProviderCredentialMode,
@@ -42,7 +44,7 @@ export type {
   InferenceRequestRoute as GatewayRequestRoute,
   InferenceRollupGranularity as GatewayRollupGranularity,
   InferenceUsageSource as GatewayUsageSource,
-} from "./inference.js";
+} from "@openwork/types/den/inference";
 
 /**
  * Result of sending one test prompt to a provider configuration before it is
@@ -65,7 +67,74 @@ export type GatewayAudience =
   | { type: "team"; teamId: string }
   | { type: "member"; memberId: string };
 
+export const OPENAI_CYBER_PROGRAM = {
+  id: "daybreak_blue",
+  model: "gpt-6.3-astra",
+  country: "US",
+} as const;
+
+const openAiProfileOptions = z.object({
+  service_tier: z.enum(["default", "priority", "flex"]).optional(),
+  reasoning: z.object({ effort: z.enum(["minimal", "low", "medium", "high", "xhigh", "max"]) }).strict().optional(),
+  max_output_tokens: z.number().int().min(16).max(1_000_000).optional(),
+  access_programs: z.object({ cyber: z.literal(OPENAI_CYBER_PROGRAM.id) }).strict().optional(),
+}).strict().refine((options) => Object.values(options).some((value) => value !== undefined), "A profile requires at least one option.");
+
+export const gatewayModelProfileSchema = z.object({
+  model: z.string().trim().min(1).max(255),
+  options: openAiProfileOptions,
+}).strict();
+
+export type GatewayModelProfile = z.infer<typeof gatewayModelProfileSchema>;
+
+export function gatewayModelProfileError(providerId: string, profile: GatewayModelProfile, config?: Record<string, unknown>): string | null {
+  if (providerId !== "openai" || !/^gpt-(?:[5-9]|\d{2,})(?:[.-]|$)/.test(profile.model)) return "Choose a supported OpenAI Responses text model.";
+  const { access_programs, reasoning, max_output_tokens } = profile.options;
+  if (access_programs && profile.model !== OPENAI_CYBER_PROGRAM.model) return "This access program is not supported for that model.";
+  if (!config) return null;
+  if (config.status === "deprecated") return "A deprecated model cannot be used for a profile.";
+  if (config.type && config.type !== "chat") return "Choose a chat model for the Responses API.";
+  const modalities = z.object({ output: z.array(z.string()) }).safeParse(config.modalities);
+  if (modalities.success && !modalities.data.output.includes("text")) return "Choose a text output model.";
+  if (reasoning) {
+    const effort = z.object({ type: z.literal("effort"), values: z.array(z.string()) });
+    const levels = Array.isArray(config.reasoning_options) ? config.reasoning_options.flatMap((entry) => effort.safeParse(entry).data?.values ?? []) : [];
+    if (config.reasoning === false || (levels.length ? !levels.includes(reasoning.effort) : reasoning.effort === "max")) return "Unsupported reasoning effort for this model.";
+  }
+  const limit = z.object({ output: z.number().positive() }).safeParse(config.limit);
+  if (max_output_tokens && limit.success && max_output_tokens > limit.data.output) return "The output cap exceeds this model's limit.";
+  return null;
+}
+
+export function gatewayModelProfileConfig(config: Record<string, unknown>, profile?: GatewayModelProfile | null): Record<string, unknown> {
+  if (!profile) return config;
+  const projected = { ...config };
+  const { reasoning, service_tier, max_output_tokens } = profile.options;
+  if (reasoning) {
+    delete projected.reasoning_options;
+    delete projected.variants;
+  }
+  const experimental = z.looseObject({ modes: z.looseObject({ fast: z.unknown().optional() }) }).safeParse(config.experimental);
+  if (service_tier && experimental.success) {
+    delete experimental.data.modes.fast;
+    projected.experimental = experimental.data;
+  }
+  if (max_output_tokens) {
+    const limit = z.looseObject({}).safeParse(config.limit);
+    projected.limit = { ...limit.data, output: max_output_tokens };
+  }
+  return projected;
+}
+
 export type GatewayModelGroupWrite =
+  | {
+      name: string;
+      description?: string | null;
+      profile: GatewayModelProfile;
+      modelIds?: never;
+      allModels?: never;
+      status?: GatewayResourceStatus;
+    }
   | {
       name: string;
       description?: string | null;
@@ -83,6 +152,7 @@ export type GatewayModelGroupWrite =
 
 export interface GatewayModelGroup {
   id: string;
+  profile?: GatewayModelProfile;
   name: string;
   description: string | null;
   status: GatewayResourceStatus;
@@ -117,6 +187,7 @@ export interface GatewayCredentialSet {
 }
 
 export interface GatewayAccessGrantWrite {
+  profile?: true;
   modelGroupId: string;
   credentialSetId: string;
   audience: GatewayAudience;
@@ -127,6 +198,7 @@ export interface GatewayAccessGrant extends GatewayAccessGrantWrite {
 }
 
 export type GatewayModelGroupPatch = {
+  profile?: GatewayModelProfile;
   name?: string;
   description?: string | null;
   modelIds?: string[];
@@ -167,6 +239,7 @@ export interface GatewaySelectionConflict {
 
 export interface GatewayUsableModel {
   id: string;
+  modelProfile?: true;
   name: string;
   config: Record<string, unknown> & { id: string };
   upstreamModelId: string;
@@ -191,6 +264,7 @@ export interface GatewayProviderCredentialSummary {
   kind: InferenceProviderCredentialKind;
   status: InferenceProviderCredentialStatus;
   expiresAt: string | null;
+  externalId?: string;
 }
 
 export interface GatewayProviderSummary {
@@ -253,7 +327,7 @@ export interface GatewayLiteLlmStatus {
   signInCheck?: GatewayLiteLlmSignInCheck | null;
 }
 
-export * from "./gateway-litellm-sign-in.js";
+export * from "@openwork/types/den/gateway-litellm-sign-in";
 
 export interface GatewayLiteLlmSyncResult {
   modelCount: number;
@@ -267,6 +341,33 @@ export interface GatewayLiteLlmSyncResult {
 /** Why OpenWork has no working TrueFoundry token for an allowed person yet. */
 export type GatewayTrueFoundryAttentionReason = "not_in_truefoundry" | "user_inactive" | "token_limit" | "no_models" | "error";
 
+const trueFoundryBudgetCounts = {
+  enforce: z.number().int().nonnegative(), audit: z.number().int().nonnegative(), soft_enforce: z.number().int().nonnegative(),
+};
+export const trueFoundryBudgetPresenceSchema = z.discriminatedUnion("status", [
+  z.object({ status: z.literal("checked"), ...trueFoundryBudgetCounts }),
+  z.object({ status: z.literal("partial"), ...trueFoundryBudgetCounts, unverified: z.number().int().nonnegative(), completeList: z.boolean() }),
+  z.object({ status: z.literal("unavailable"), reason: z.enum(["denied", "timeout", "request_failed", "invalid_response", "key_missing"]) }),
+]);
+export type TrueFoundryBudgetPresence = z.infer<typeof trueFoundryBudgetPresenceSchema>;
+
+export const gatewayTrueFoundryModelPricingSchema = z.object({
+  modelId: z.string().min(1),
+  status: z.enum(["priced", "target_dependent", "unpriced"]),
+  source: z.enum(["public_catalog", "private_manifest", "mixed", "none"]),
+  freshness: z.enum(["current", "cached", "expired", "unknown"]),
+  reason: z.enum(["rate_missing", "private_unsupported", "route_unverified", "different_rates", "cache_expired"]).nullable(),
+});
+export type GatewayTrueFoundryModelPricing = z.infer<typeof gatewayTrueFoundryModelPricingSchema>;
+
+export const gatewayTrueFoundryOpenWorkLimitsSchema = z.object({
+  provider: z.boolean(),
+  organization: z.boolean(),
+  policies: z.array(z.object({ name: z.string().min(1), scope: z.enum(["provider", "organization"]) })).max(5).optional(),
+  totalCount: z.number().int().nonnegative().optional(),
+});
+export type GatewayTrueFoundryOpenWorkLimits = z.infer<typeof gatewayTrueFoundryOpenWorkLimitsSchema>;
+
 /**
  * TrueFoundry provider state for management views. Every person uses a
  * personal access token OpenWork created for their TrueFoundry user, so
@@ -278,9 +379,13 @@ export interface GatewayTrueFoundryStatus {
   gatewayBaseUrl: string | null;
   createMissingUsers: boolean;
   trackUsageCosts: boolean;
+  budgetAuthority: BudgetAuthority;
+  activeOpenWorkLimits: GatewayTrueFoundryOpenWorkLimits;
+  pricingCoverage?: GatewayTrueFoundryModelPricing[];
   hasAdminKey: boolean;
   lastSyncedAt: string | null;
   lastSyncError: string | null;
+  discoveryWarning?: string | null;
   modelCount: number;
   availableModels: Array<{ id: string; name: string }>;
   selectedModelIds: string[] | null;

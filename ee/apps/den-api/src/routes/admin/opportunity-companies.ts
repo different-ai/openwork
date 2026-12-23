@@ -1,6 +1,7 @@
 import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, lte, sql } from "@openwork-ee/den-db/drizzle"
 import { AccountFollowUpTable, AuthSessionTable, AuthUserTable, MemberTable, OrgSubscriptionTable, OrganizationTable, TelemetryEventTable } from "@openwork-ee/den-db/schema"
 import { adminSignupCompaniesSchema } from "@openwork/types/den/admin-organization"
+import { BILLING_PLAN_TIERS, planTierRank } from "@openwork/types/den/billing-plans"
 import type { Hono } from "hono"
 import { describeRoute } from "hono-openapi"
 import { z } from "zod"
@@ -12,7 +13,7 @@ import { normalizeAdminPageRequest, sanitizeAdminSearchForLike, ADMIN_MAX_PAGE_O
 import { companyDomainSql, contactedSql, payingSql } from "./opportunity-signals.js"
 
 const DAY = 86_400_000
-const PLANS = ["free", "team", "enterprise"] as const
+const PLAN_RANK_CASES = sql.raw(BILLING_PLAN_TIERS.map((tier) => `when '${tier}' then ${planTierRank(tier)}`).join(" "))
 
 function companyScope(input: { activity: string; outreach: string; billing: string; sort: string; search?: string }) {
   return JSON.stringify([input.activity, input.outreach, input.billing, input.sort, input.search?.trim().toLowerCase() ?? ""])
@@ -55,7 +56,7 @@ export async function readAdminSignupCompanies(input: z.infer<typeof querySchema
     active: sql<number>`exists(select 1 from ${TelemetryEventTable} where ${TelemetryEventTable.member_id} = ${MemberTable.id}
       and ${TelemetryEventTable.org_id} = ${MemberTable.organizationId} and ${gte(TelemetryEventTable.event_timestamp, from)}
       and ${lte(TelemetryEventTable.event_timestamp, now)} and ${TelemetryEventTable.event_timestamp} >= ${MemberTable.joinedAt})`.as("active"),
-    planRank: sql<number>`case json_unquote(json_extract(${OrganizationTable.metadata}, '$.plan.tier')) when 'enterprise' then 2 when 'team' then 1 else 0 end`.as("plan_rank"),
+    planRank: sql<number>`case json_unquote(json_extract(${OrganizationTable.metadata}, '$.plan.tier')) ${PLAN_RANK_CASES} else 0 end`.as("plan_rank"),
     paying: payingSql(MemberTable.organizationId, now).as("paying"),
     modelsAddOn: sql<number>`exists(select 1 from ${OrgSubscriptionTable} where ${OrgSubscriptionTable.organization_id} = ${MemberTable.organizationId}
       and ${OrgSubscriptionTable.type} = 'inference' and ${OrgSubscriptionTable.status} in ('active', 'trialing')
@@ -115,7 +116,7 @@ export async function readAdminSignupCompanies(input: z.infer<typeof querySchema
     companies: visible.map(row => ({
       domain: row.domain, signups: Number(row.signups), organizations: Number(row.organizations), activeUsers: Number(row.activeUsers),
       firstSignupAt: new Date(Number(row.firstMs)).toISOString(), lastSignInAt: date(row.lastSignInMs),
-      billing: { plan: PLANS[Number(row.planRank)] ?? "free", paying: Number(row.paying) === 1, modelsAddOn: Number(row.modelsAddOn) === 1 },
+      billing: { plan: BILLING_PLAN_TIERS.find((tier) => planTierRank(tier) === Number(row.planRank)) ?? "free", paying: Number(row.paying) === 1, modelsAddOn: Number(row.modelsAddOn) === 1 },
       outreach: { status: Number(row.contacted) === 1 ? "contacted" as const : "not_contacted" as const, lastContactedAt: date(row.lastContactedMs) },
       workspaces: workspaces.get(row.domain) ?? [],
     })),

@@ -22,7 +22,7 @@ image building was authorized. A passing unit test is not a READY demo.
 
 ## Commands
 
-Use Node 24.22.1 or newer within Node 24, and pnpm from the repository's
+Use Node 24.24.0 or newer within Node 24, and pnpm from the repository's
 `packageManager`. Run from the checkout:
 
 ```sh

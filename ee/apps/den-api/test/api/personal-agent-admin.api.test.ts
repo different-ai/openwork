@@ -294,7 +294,6 @@ test("member removal suspends owner-bound routines without stopping a run or blo
   const active = await makeRoutine("Daily updates")
   const paused = await makeRoutine("Paused updates")
   const stale = await makeRoutine("Late scheduler snapshot")
-  assert.equal((await den.setFeature(orgId, "eventListeners", true)).status, 200)
   const staleListener = await makeRoutine("Late listener delivery", true)
   assert.equal((await asDeparting("POST", `/v1/automations/${paused.automation.id}/deactivate`)).status, 200)
   const { automationRepository } = await import("../../src/automations/repository.js")
@@ -382,7 +381,6 @@ test("member removal suspends owner-bound routines without stopping a run or blo
 
 test("transfer preserves schedule attention for a departed owner and permits manual runs", async (t) => {
   assert.equal((await den.setFeature(orgId, "personalAgents", true)).status, 200)
-  assert.equal((await den.setFeature(orgId, "eventListeners", true)).status, 200)
   const departing = await den.newMember(dana, orgId, "Former routine owner")
   await grantGatewayModels(den, dana, orgId, [departing, sam])
   const asDeparting = den.as(departing, orgId)

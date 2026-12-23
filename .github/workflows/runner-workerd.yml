@@ -1,0 +1,43 @@
+name: Runner workerd
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - ".github/workflows/runner-workerd.yml"
+      - "ee/apps/headless-runner/src/worker/**"
+      - "ee/apps/headless-runner/scripts/pi-cell-e2e.ts"
+      - "ee/apps/headless-runner/scripts/worker-bundle.ts"
+      - "ee/apps/headless-runner/wrangler.jsonc"
+      - "ee/packages/cell-host/**"
+permissions:
+  contents: read
+jobs:
+  rehearsal:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 24.24.0
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+        with:
+          version: 11.4.0
+      - run: pnpm install --frozen-lockfile --filter "@openwork-ee/headless-runner..."
+      - name: Install pinned workerd
+        run: |
+          bash ee/apps/headless-runner/scripts/workerd-install-linux.sh "$RUNNER_TEMP/bin"
+          echo "WORKERD_BIN=$RUNNER_TEMP/bin/workerd" >> "$GITHUB_ENV"
+      - name: Build the runner's workspace dependencies
+        run: pnpm --filter "@openwork-ee/headless-runner^..." --if-present run build
+      - name: Check tenant boundaries, session storage and streams
+        working-directory: ee/apps/headless-runner
+        run: |
+          pnpm test:session-cells
+          pnpm test:event-socket
+          pnpm test:agent-chat
+      - name: Exercise durable alarms and crash recovery
+        working-directory: ee/apps/headless-runner
+        run: pnpm worker:e2e:pi:workerd

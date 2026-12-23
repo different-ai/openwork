@@ -49,7 +49,7 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v6
         with:
-          node-version: 24.22.1
+          node-version: 24.24.0
 
       # The generator comes from this workflow's own commit, never from the
       # dispatcher-chosen base branch, and is checked out without credentials,

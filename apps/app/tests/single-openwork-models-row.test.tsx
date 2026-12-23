@@ -3,6 +3,7 @@ import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { AiSettingsView, type AiSettingsViewProps } from "../src/react-app/domains/settings/pages/ai-view";
 import { planOpenWorkModelsRow } from "../src/react-app/domains/settings/pages/openwork-models-row";
+import { saveFreePreference } from "../src/react-app/domains/settings/state/free-preference";
 
 const member = { fromOrganization: true, managedByOrganization: false, isOrganizationAdmin: false };
 
@@ -68,4 +69,27 @@ test("Settings drops the on-device OpenWork Models row when the organization lis
   const without = renderToStaticMarkup(<AiSettingsView {...view} showOpenWorkModelsDeviceRow={false} />);
   expect(without).not.toContain("settings-auto-provider");
   expect(without).not.toContain("OpenWork Free is unavailable");
+});
+
+test("both layouts keep a single reversible Free control after the provider disappears", () => {
+  for (const audience of [true, false]) {
+    const html = renderToStaticMarkup(<AiSettingsView {...view} audience={audience}
+      connectedProviders={[]} autoPreferences={{ enabled: false, available: false, canEnable: true }} />);
+    expect(html.match(/settings-auto-provider/g)).toHaveLength(1);
+    expect(html).toContain("Turned off");
+    expect(html).toContain('aria-label="Turn on OpenWork Free"');
+    expect(html).not.toContain("No personal providers yet");
+    expect(html).not.toContain("Turn off OpenWork Free");
+  }
+});
+
+test("a lost save response uses the device state without repeating the write", async () => {
+  let writes = 0;
+  const client = {
+    async setDesktopFreeEnabled() { writes++; throw new Error("lost response"); },
+    async desktopFreePreferences() { return { enabled: false, available: false, canEnable: true }; },
+  };
+  expect((await saveFreePreference(client, false))?.enabled).toBe(false);
+  expect(writes).toBe(1);
+  expect(await saveFreePreference({ ...client, async desktopFreePreferences() { throw new Error("offline"); } }, false)).toBeNull();
 });

@@ -25,7 +25,7 @@ type PageScope = {
   hydrating: boolean;
   removed: Set<string>;
   expiredPositions: WeakSet<Page>;
-  request: (AbortController & { restore: boolean }) | null;
+  request: (AbortController & { direction: Direction | "restore" }) | null;
   failed: Direction | null;
   state: Pages | null;
   baseline: Map<string, UIMessage>;
@@ -240,6 +240,8 @@ export function useSessionHistoryPages(input: {
     }
     if (scope.opening === opening) return;
     scope.opening = opening;
+    if ((scope.request?.direction === "latest" || scope.failed === "latest")
+      && opening.pagination.before !== undefined && !opening.session.revert) return;
     const before = opening.pagination.before ?? null;
     const state = scope.state;
     if (!state) {
@@ -294,7 +296,7 @@ export function useSessionHistoryPages(input: {
     const limit = newest.pagination.limit;
     const baseline = client.getQueryData<LatestSessionHistory>(historyKey)?.messages ?? EMPTY;
     const sourceBefore = new Map(readSource().map((message) => [message.id, message]));
-    const controller = Object.assign(new AbortController(), { restore: requestedDirection === "restore" });
+    const controller = Object.assign(new AbortController(), { direction: requestedDirection });
     scope.request = controller;
     scope.failed = null;
     setStatus({ scope, pending: true, failed: false });
@@ -462,7 +464,7 @@ export function useSessionHistoryPages(input: {
   const cancelRestore = useCallback(() => {
     if (!scope.active || currentScope.current !== scope || scope.restoreCancelled) return;
     scope.restoreCancelled = true;
-    if (scope.request?.restore) {
+    if (scope.request?.direction === "restore") {
       scope.request.abort();
       scope.request = null;
       setStatus({ scope, pending: false, failed: false });
@@ -491,6 +493,8 @@ export function useSessionHistoryPages(input: {
       && input.saved.mode === "manual" ? input.saved.geometry?.before ?? 0 : 0,
     trailingHeight: state && (state.pages.at(-1)?.pagination.before !== undefined || state.bridge.length > 0)
       ? Math.max(240, input.saved.geometry?.after ?? 0) : 0,
+    firstPageBefore: state?.pages[0].pagination.before ?? null,
+    lastPageBefore: state?.pages.at(-1)?.pagination.before ?? null,
     hasOlder: Boolean(state && state.pages[0].pagination.nextCursor !== null),
     hasNewer: Boolean(state && (state.pages.at(-1)?.pagination.before !== undefined || state.bridge.length > 0)),
     loading: status?.scope === scope && status.pending,

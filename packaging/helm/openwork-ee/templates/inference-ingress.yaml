@@ -1,0 +1,73 @@
+{{- $ingress := .Values.inference.ingress | default dict -}}
+{{- if $ingress.enabled -}}
+{{- $gateway := include "openwork-ee.gateway" . | fromYaml -}}
+{{- if not $gateway.enabled -}}
+{{- fail "inference.ingress.enabled=true requires the inference Service: enable gateway.enabled or inference.enabled (gateway.enabled takes precedence)" -}}
+{{- end -}}
+{{- $host := $ingress.host | default "" | trim | lower -}}
+{{- $message := "inference.ingress.host must be a valid DNS hostname without a scheme, port, path or embedded whitespace" -}}
+{{- if not $host -}}
+{{- $message = "inference.ingress.enabled=true requires inference.ingress.host or a valid DNS hostname in config.public.gatewayPublicBaseUrl (HTTP(S) origin without credentials, path, query or fragment)" -}}
+{{- $publicUrl := .Values.config.public.gatewayPublicBaseUrl | default "" -}}
+{{- /* Match the HTTP(S) origin, allowing only the optional root slash. */ -}}
+{{- $pattern := `^https?://([a-zA-Z0-9.-]+)(:[0-9]+)?/?$` -}}
+{{- if not (and (kindIs "string" $publicUrl) (regexMatch $pattern $publicUrl)) -}}{{- fail $message -}}{{- end -}}
+{{- $port := regexReplaceAll $pattern $publicUrl "${2}" | trimPrefix ":" -}}
+{{- if and $port (or (lt (atoi $port) 1) (gt (atoi $port) 65535)) -}}{{- fail $message -}}{{- end -}}
+{{- $host = regexReplaceAll $pattern $publicUrl "${1}" | lower -}}
+{{- end -}}
+{{- $label := `[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?` -}}
+{{- if or (gt (len $host) 253) (not (regexMatch (printf `^%s(\.%s)*$` $label $label) $host)) (regexMatch `^([0-9]+\.){3}[0-9]+$` $host) -}}
+{{- fail $message -}}
+{{- end -}}
+{{- $path := $ingress.path | default "/" -}}
+{{- $className := $ingress.className | default "" -}}
+{{- $routes := list -}}
+{{- with .Values.ingress -}}
+  {{- if .enabled -}}
+    {{- $routes = append $routes (dict "name" "Den Web" "host" .web.host "path" .web.path "className" .className) -}}
+    {{- if .api.enabled -}}
+      {{- $routes = append $routes (dict "name" "Den API" "host" .api.host "path" .api.path "className" .className) -}}
+    {{- end -}}
+  {{- end -}}
+{{- end -}}
+{{- $workbot := include "openwork-ee.workbot" . | fromYaml -}}
+{{- if and $workbot.enabled $workbot.ingress.enabled -}}
+  {{- include "openwork-ee.gatewayOrigin.validate" (dict "name" "workbot.publicUrl" "value" $workbot.publicUrl "public" true) -}}
+  {{- $routes = append $routes (dict "name" "Workbot" "host" (urlParse $workbot.publicUrl).host "path" "/" "className" $workbot.ingress.className) -}}
+{{- end -}}
+{{- range $routes -}}
+  {{- if and (eq $host (.host | default "" | trim | lower)) (eq $path .path) (eq $className (.className | default "")) -}}
+    {{- fail (printf "inference.ingress duplicates the %s Ingress host, path and className. Use a different host, path or className" .name) -}}
+  {{- end -}}
+{{- end }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "openwork-ee.inferenceServiceName" . }}
+  labels:
+    {{- include "openwork-ee.componentLabels" (dict "root" . "component" "inference") | nindent 4 }}
+  {{- with $ingress.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- with $className }}
+  ingressClassName: {{ . | quote }}
+  {{- end }}
+  {{- with $ingress.tls }}
+  tls:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  rules:
+    - host: {{ $host | quote }}
+      http:
+        paths:
+          - path: {{ $path | quote }}
+            pathType: {{ $ingress.pathType | default "Prefix" | quote }}
+            backend:
+              service:
+                name: {{ include "openwork-ee.inferenceServiceName" . }}
+                port:
+                  name: http
+{{- end }}

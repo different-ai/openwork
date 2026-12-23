@@ -113,6 +113,7 @@ for (const attribute of ["data-state", "data-closed"]) {
 }
 
 test("an empty workspace takes focus on entry, workspace switch and return from another surface", async () => {
+  const { DenAuthContext } = await import("../src/react-app/kernel/den-auth-context");
   const { NewTaskComposer } = await import("../src/react-app/domains/session/chat/new-task-composer");
   const host = document.createElement("div");
   document.body.append(host);
@@ -123,7 +124,9 @@ test("an empty workspace takes focus on entry, workspace switch and return from 
   async function show(workspaceId: string | null) {
     const context = { ...composerProps(""), client: null, workspaceId, destination: { workspaceId: workspaceId ?? "" } };
     await act(async () => root.render(<QueryClientProvider client={client}>
-      {workspaceId && <NewTaskComposer context={context} busy={false} draft="" onDraftChange={noop} onRunTask={noop} />}
+      <DenAuthContext.Provider value={{ status: "checking", isSignedIn: false, user: null, verifiedIdentity: null, error: null, refresh: async () => {} }}>
+        {workspaceId && <NewTaskComposer context={context} busy={false} draft="" onDraftChange={noop} onRunTask={noop} />}
+      </DenAuthContext.Provider>
     </QueryClientProvider>));
     await settle();
   }

@@ -88,10 +88,12 @@ export const CONFIG_BLOB_EXCLUDED_TABLES: Record<string, ConfigExclusion> = {
   organization_grant: { reason: "billing", note: "platform-granted benefits" },
   feature_change: { reason: "platform", note: "flag change history; settings.features writes it through updateOrganizationFeatureOverrides" },
 
-  automation: { reason: "personal", note: "My Automations" },
+  automation_run: { reason: "runtime" },
+  automation_run_event: { reason: "runtime" },
   personal_agent: { reason: "personal", note: "a member's own agents" },
   automation_runner: { reason: "runtime" },
   automation_runner_notification: { reason: "runtime" },
+  automation_owner_calendar: { reason: "personal", note: "a member's upcoming meetings, read again on the destination" },
   artifact_view: { reason: "personal", note: "Apps; a later personal blob" },
   artifact_view_revision: { reason: "personal" },
   dashboard_app: { reason: "personal" },
@@ -131,6 +133,8 @@ export const CONFIG_BLOB_EXCLUDED_TABLES: Record<string, ConfigExclusion> = {
 export const CONFIG_BLOB_ORG_SCOPED_CHILD_TABLES: readonly string[] = [
   "organization",
   "team_member",
+  "automation_revision",
+  "automation_run_event",
   "gateway_provider_models",
   "gateway_model_groups",
   "gateway_model_group_models",

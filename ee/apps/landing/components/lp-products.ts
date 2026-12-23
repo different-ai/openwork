@@ -1,49 +1,25 @@
-import { Globe, Monitor, Plug, Route, type LucideIcon } from "lucide-react";
+import { ArrowRightLeft, Bot, Globe, Monitor, Plug, Route, type LucideIcon } from "lucide-react";
+import { workflowGuide } from "../lib/cowork-workflows";
 
-export type LpProductKey = "mcp-gateway" | "ai-gateway" | "desktop-app" | "cloud-app";
+export type LpProductKey = "mcp-gateway" | "ai-gateway" | "desktop-app" | "cloud-app" | "workbot";
 
-export type LpProduct = {
+type LpProduct = {
   key: LpProductKey;
   name: string;
   href: string;
-  fact: string;
   line: string;
   icon: LucideIcon;
 };
 
 export const LP_PRODUCTS: LpProduct[] = [
-  {
-    key: "mcp-gateway",
-    name: "MCP Gateway",
-    href: "/connect",
-    fact: "Any MCP client",
-    line: "Your team's skills and tools in any agent.",
-    icon: Plug
-  },
-  {
-    key: "ai-gateway",
-    name: "AI Gateway",
-    href: "/ai-gateway",
-    fact: "50+ providers",
-    line: "Every model, one set of keys and limits.",
-    icon: Route
-  },
-  {
-    key: "desktop-app",
-    name: "Desktop App",
-    href: "/desktop",
-    fact: "Free, open source",
-    line: "The full app on Mac, Windows and Linux. Free.",
-    icon: Monitor
-  },
-  {
-    key: "cloud-app",
-    name: "Cloud App",
-    href: "/cloud",
-    fact: "OpenWork Web",
-    line: "OpenWork Web, with admin controls in one place.",
-    icon: Globe
-  }
+  { key: "desktop-app", name: "Desktop", href: "/desktop", line: "Work with files and apps on your computer.", icon: Monitor },
+  { key: "workbot", name: "Workbot", href: "/workbot", line: "Personal and proactive agents", icon: Bot },
+  { key: "mcp-gateway", name: "Connect", href: "/connect", line: "Use your apps and share repeatable tasks.", icon: Plug },
+  { key: "ai-gateway", name: "AI Gateway", href: "/ai-gateway", line: "Choose models, manage access and set budgets.", icon: Route },
+  { key: "cloud-app", name: "Cloud & admin", href: "/cloud", line: "Manage your team, policies and web access.", icon: Globe }
 ];
 
-export const LP_PRODUCT_TAB_ORDER: LpProductKey[] = ["desktop-app", "mcp-gateway", "ai-gateway", "cloud-app"];
+export const PRODUCT_MENU = [
+  ...LP_PRODUCTS,
+  { key: "workflows", name: "Coming from Claude?", href: workflowGuide, line: "Find your Cowork, Artifacts and Duet workflows.", icon: ArrowRightLeft }
+];

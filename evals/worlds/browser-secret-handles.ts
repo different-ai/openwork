@@ -69,8 +69,7 @@ export interface SecretSiteState {
 }
 
 /**
- * A signed-in desktop whose organization has secret handles off, and a sign-in
- * site on https that only this run's desktop trusts.
+ * A signed-in desktop and an HTTPS sign-in site that only this run's desktop trusts.
  *
  * The site's certificate is made for this run. The desktop is told its public
  * key and nothing else (`--ignore-certificate-errors-spki-list`, through the
@@ -139,7 +138,7 @@ export async function browserSecretHandlesWorld(seed: Seed, denEnv: Record<strin
     const model = den.mocks.model;
     if (!model) throw new Error("seed.den() did not boot the fixture model.");
     const app = await seed.desktop({
-      name: "browser-secret-handles", den, as: "admin", model: `${FIXTURE_MODEL.providerId}/${FIXTURE_MODEL.modelId}`,
+      name: "browser-secret-handles", den, as: "admin", workspace: false, model: `${FIXTURE_MODEL.providerId}/${FIXTURE_MODEL.modelId}`,
       env: { ELECTRON_EXTRA_LAUNCH_ARGS: `--ignore-certificate-errors-spki-list=${pin}` },
     });
     const workspace = await seed.workspace(app, seed.tmpPath("browser-secret-handles"));
@@ -160,8 +159,6 @@ export async function browserSecretHandlesWorld(seed: Seed, denEnv: Record<strin
       siteName: `billing.localhost:${address.port}`,
       /** What the fixture site has received so far. */
       received: (): SecretSiteState => structuredClone(state),
-      /** Secret handles are GA; kept as a no-op for proof compatibility. */
-      turnOnSecretHandles: async () => organizationId,
       /** A platform admin turns filling from a command on for the organization, as /admin does. */
       turnOnPrivateValues: () => enableOrganizationCapabilities(seed, den.admin, { privateValues: true }),
       async [Symbol.asyncDispose]() { await stack.disposeAsync(); },

@@ -225,6 +225,25 @@ function readMaxTokens(body: JsonObject) {
   return typeof value === "number" && Number.isInteger(value) && value > 0 ? value : null
 }
 
+export function prepareGeminiContinuation(chat: JsonObject, translated: JsonObject) {
+  const contents = translated.contents
+  const missingInput = { code: "missing_user_content", message: "Gemini needs a user message. Please send text or a supported attachment." }
+  if (!Array.isArray(contents)) return missingInput
+  const last = contents.at(-1)
+  if (!isJsonObject(last) || !Array.isArray(last.parts)) return missingInput
+  if (last.role === "user") {
+    const hasInput = last.parts.some((part) => isJsonObject(part) && (typeof part.text !== "string" || part.text.trim()))
+    return hasInput ? null : missingInput
+  }
+  if (last.parts.some((part) => isJsonObject(part) && part.functionCall)) {
+    return { code: "missing_tool_result", message: "The last tool call has no result. Wait for the tool to finish or retry the interrupted step." }
+  }
+  const tail = Array.isArray(chat.messages) ? chat.messages.at(-1) : null
+  if (contents.length < 2 || !isJsonObject(tail) || tail.role !== "assistant" || !contentText(tail.content).trim()) return missingInput
+  contents.push({ role: "user", parts: [{ text: "Continue the previous response without repeating it. No new permission has been granted. If waiting for input or approval, ask for it again." }] })
+  return null
+}
+
 export function toGeminiBody(body: JsonObject, input: {
   upstreamModel: string
   thinkingLevel: AutoRouterThinkingLevel

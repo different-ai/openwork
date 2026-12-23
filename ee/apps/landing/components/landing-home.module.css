@@ -1,0 +1,47 @@
+.hero {
+  position: relative;
+}
+
+/* Anchor to the copy row so the phone form and wrapping badges move the artwork with them. */
+.fold {
+  position: absolute;
+  grid-row: 1 / 2;
+  z-index: -1;
+  pointer-events: none;
+  right: -24px;
+  --overhang: 141px;
+  bottom: calc(-1 * var(--overhang));
+  width: min(82vw, 320px);
+  height: 300px;
+  background: url("/home-fold-mobile.webp") right bottom / 100% 100% no-repeat;
+  mask-image: linear-gradient(to top, transparent, black 27%, black 72%, transparent), linear-gradient(to right, transparent, black 28%);
+  mask-composite: intersect;
+}
+
+@media (min-width: 393px) and (max-width: 639px) {
+  .fold {
+    --overhang: 234px;
+  }
+}
+
+.fold[data-phone="true"] {
+  --overhang: 129px;
+  mask-image: linear-gradient(to top, transparent 17%, black 43%, transparent 94%), linear-gradient(to right, transparent 8%, black 54%);
+}
+
+@media (min-width: 393px) and (max-width: 639px) {
+  .fold[data-phone="true"] {
+    mask-image: linear-gradient(to top, transparent 17%, black 34%, transparent 43%),
+      linear-gradient(to right, transparent, black 54%);
+  }
+}
+
+@media (min-width: 1024px) {
+  .fold {
+    right: min(-24px, 50% - 50vw);
+    --overhang: 148px;
+    width: min(56vw, 800px);
+    height: 760px;
+    background-image: url("/home-fold.webp");
+  }
+}

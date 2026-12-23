@@ -16,6 +16,7 @@ import {
   setIndexCapability,
   type PendingIndexUpdate,
 } from "./storage/index-outbox.js"
+import { engineSchema, PI_ENGINE, type EngineName } from "./pi/contract.js"
 import type { LargeBodyRef } from "./storage/large-bodies.js"
 import { addColumn, runMigrations } from "./storage/migrations.js"
 import { storageSchema } from "./storage/schema.js"
@@ -55,6 +56,7 @@ const sessionRow = z.object({
   updated_at: z.number(),
 })
 const sessionOptions = z.object({
+  engine: engineSchema.optional(),
   repeats: repeatLimitsSchema.optional(),
   files: z.boolean().optional(),
   computer: z.boolean().optional(),
@@ -66,6 +68,7 @@ const sessionOptions = z.object({
   tasks: z.boolean().optional(),
   documentNavigation: z.boolean().optional(),
   teachingNavigation: z.boolean().optional(),
+  officeVisualReview: z.boolean().optional(),
   browserRecovery: z.boolean().optional(),
   timeZone: z.string().optional(),
   autoTitle: z.boolean().optional(),
@@ -73,6 +76,19 @@ const sessionOptions = z.object({
   memoryScope: z.literal("owner").optional(),
 })
 type SessionOptions = z.infer<typeof sessionOptions>
+const storedEngine = z.object({ engine: engineSchema.optional() })
+const PI_DELETION_PREFIX = "pi-session-delete:"
+
+export function storedEngineOf(options: unknown): EngineName | undefined {
+  if (typeof options !== "string") return undefined
+  try {
+    const parsed = storedEngine.safeParse(JSON.parse(options))
+    return parsed.success ? parsed.data.engine : undefined
+  } catch {
+    return undefined
+  }
+}
+
 const tableColumns = z.array(z.object({ name: z.string() }).loose())
 const turnRow = z.object({
   profile: storedProfile.optional(),
@@ -99,6 +115,7 @@ const countRow = z.object({ n: z.number() })
 
 export type Session = {
   profile?: AgentChatProfile
+  engine?: EngineName
   id: string
   title: string
   instructions: string
@@ -113,6 +130,7 @@ export type Session = {
   tasks: boolean
   documentNavigation: boolean
   teachingNavigation: boolean
+  officeVisualReview?: boolean
   browserRecovery: boolean
   owner: string | null
   ref: string | null
@@ -125,6 +143,7 @@ export type Session = {
 }
 export type SessionInput = {
   profile?: AgentChatProfile
+  engine?: EngineName
   title?: string
   instructions?: string
   repeats?: RepeatLimits
@@ -138,6 +157,7 @@ export type SessionInput = {
   tasks?: boolean
   documentNavigation?: boolean
   teachingNavigation?: boolean
+  officeVisualReview?: boolean
   browserRecovery?: boolean
   owner?: string
   ref?: string
@@ -148,6 +168,7 @@ export type SessionInput = {
 }
 
 function optionsOf(input: {
+  engine?: EngineName
   repeats?: RepeatLimits | null
   files?: boolean
   computer?: boolean
@@ -159,6 +180,7 @@ function optionsOf(input: {
   tasks?: boolean
   documentNavigation?: boolean
   teachingNavigation?: boolean
+  officeVisualReview?: boolean
   browserRecovery?: boolean
   timeZone?: string | null
   autoTitle?: boolean
@@ -177,11 +199,13 @@ function optionsOf(input: {
     ...(input.tasks !== undefined ? { tasks: input.tasks } : {}),
     ...(input.documentNavigation !== undefined ? { documentNavigation: input.documentNavigation } : {}),
     ...(input.teachingNavigation !== undefined ? { teachingNavigation: input.teachingNavigation } : {}),
+    ...(input.officeVisualReview !== undefined ? { officeVisualReview: input.officeVisualReview } : {}),
     ...(input.browserRecovery !== undefined ? { browserRecovery: input.browserRecovery } : {}),
     ...(input.timeZone ? { timeZone: input.timeZone } : {}),
     ...(input.autoTitle !== undefined ? { autoTitle: input.autoTitle } : {}),
     ...(input.memoryOf ? { memoryOf: input.memoryOf } : {}),
     ...(input.memoryScope ? { memoryScope: input.memoryScope } : {}),
+    ...(input.engine ? { engine: input.engine } : {}),
   }
 }
 
@@ -200,11 +224,13 @@ function serializeOptions(options: SessionOptions) {
     ...(options.tasks ? { tasks: true } : {}),
     ...(options.documentNavigation ? { documentNavigation: true } : {}),
     ...(options.teachingNavigation ? { teachingNavigation: true } : {}),
+    ...(options.officeVisualReview ? { officeVisualReview: true } : {}),
     ...(options.browserRecovery ? { browserRecovery: true } : {}),
     ...(options.timeZone ? { timeZone: options.timeZone } : {}),
     ...(options.autoTitle ? { autoTitle: true } : {}),
     ...(options.memoryOf && !options.memoryScope ? { memoryOf: options.memoryOf } : {}),
     ...(options.memoryScope ? { memoryScope: options.memoryScope } : {}),
+    ...(options.engine ? { engine: options.engine } : {}),
   }
   return Object.keys(ordered).length ? JSON.stringify(ordered) : null
 }
@@ -303,6 +329,15 @@ export function toTurn(row: unknown): Turn {
 export const TURN_COLUMNS =
   "session_id, message_id, status, model, model_access_required, error, input_tokens, cached_input_tokens, output_tokens, created_at, updated_at, kind, parent, title, error_detail, execution, profile"
 
+const storedPiOption = "CASE WHEN json_valid(options) THEN json_extract(options, '$.engine') END"
+
+function piRecoveryWhere(errors: readonly string[]) {
+  const recoverable = errors.length ? ` OR (status = 'interrupted' AND error IN (${errors.map(() => "?").join(", ")}))` : ""
+  return `(status = 'queued'${recoverable}) AND session_id IN (
+    SELECT id FROM sessions WHERE ${storedPiOption} = ?
+  )`
+}
+
 const CONVERSATION_ROWS = "message_id NOT IN (SELECT message_id FROM turns WHERE session_id = ? AND kind = 'task')"
 
 export class Store {
@@ -312,6 +347,9 @@ export class Store {
   readonly migrationError: unknown = null
   turnsEnded = 0
   private transactionDepth = 0
+  private readonly piDeletions = new Map<string, Promise<void>>()
+  private readonly piOperations = new Map<string, number>()
+  private readonly deletingPiSessions = new Set<string>()
 
   constructor(readonly db: SqlDriver, private readonly now: () => number = Date.now) {
     try {
@@ -462,6 +500,7 @@ export class Store {
   }
 
   createSession(input: SessionInput): Session {
+    if (input.engine && input.profile !== "agent_chat") throw new Error("invalid_request")
     const at = this.now()
     const id = `hs_${randomUUID().replaceAll("-", "")}`
     this.transaction(() => {
@@ -485,9 +524,15 @@ export class Store {
   }
 
   private putSessionRow(id: string, input: SessionInput): { session: Session; created: boolean } {
+    if (input.engine && input.profile !== "agent_chat") throw new Error("invalid_request")
     const existing = this.getSession(id)
+    if (!existing && this.piDeletionPending(id)) throw new Error("engine_cleanup_pending")
     if (existing && (input.profile !== existing.profile || (existing.profile === "agent_chat" && input.owner !== undefined && input.owner !== existing.owner))) {
       throw new Error("session_profile_mismatch")
+    }
+    if (existing && input.engine && input.engine !== existing.engine && this.hasSessionTurns(id)) {
+      const { engine: _requested, ...kept } = input
+      input = kept
     }
     const at = this.now()
     if (!existing) {
@@ -497,6 +542,7 @@ export class Store {
       this.sessionCreated(id)
     } else {
       const options = { ...optionsOf(existing), ...optionsOf(input) }
+      if (input.instructions !== undefined && input.computer !== undefined) options.officeVisualReview = input.officeVisualReview === true
       const changed =
         (input.title !== undefined && input.title !== existing.title) ||
         (input.instructions !== undefined && input.instructions !== existing.instructions) ||
@@ -523,15 +569,23 @@ export class Store {
     return { session, created: !existing }
   }
 
+  sessionEngine(id: string): EngineName | undefined {
+    const row = this.db.prepare(`SELECT ${storedPiOption} AS engine FROM sessions WHERE id = ?`).get(id)
+    return z.object({ engine: engineSchema }).safeParse(row).data?.engine
+  }
+
   getSession(id: string): Session | null {
     const row = this.db.prepare("SELECT * FROM sessions WHERE id = ?").get(id)
     if (!row) return null
     const value = sessionRow.parse(row)
-    const parsed = value.options ? sessionOptions.safeParse(JSON.parse(value.options)) : null
-    const options: SessionOptions = parsed?.success ? parsed.data : {}
+    const rawOptions: unknown = value.options ? JSON.parse(value.options) : null
+    const parsed = sessionOptions.safeParse(rawOptions)
+    const options: SessionOptions = parsed.success ? parsed.data : {}
+    const engine = parsed.success ? parsed.data.engine : storedEngine.safeParse(rawOptions).data?.engine
     const isolated = value.profile === "agent_chat"
     return {
       ...(value.profile === "agent_chat" ? { profile: value.profile } : {}),
+      ...(engine ? { engine } : {}),
       id: value.id,
       title: value.title,
       instructions: value.instructions,
@@ -546,6 +600,7 @@ export class Store {
       tasks: !isolated && options.tasks === true,
       documentNavigation: !isolated && options.documentNavigation === true,
       teachingNavigation: !isolated && options.teachingNavigation === true,
+      ...(!isolated && options.officeVisualReview ? { officeVisualReview: true } : {}),
       browserRecovery: !isolated && options.browserRecovery === true,
       owner: value.owner ?? null,
       ref: value.ref ?? null,
@@ -620,8 +675,60 @@ export class Store {
     this.db.prepare("UPDATE workbot_computer_bindings SET sandbox_id = ? WHERE session_id = ?").run(sandboxId, sessionId)
   }
 
-  deleteSession(id: string, options: { inTransaction?: () => void } = {}) {
+  hasSessionTurns(id: string): boolean {
+    return this.db.prepare(`SELECT 1 FROM turns WHERE session_id = ? UNION ALL SELECT 1 FROM segments WHERE session_id = ? LIMIT 1`).get(id, id) !== undefined
+  }
+
+  piDeletionInProgress(id: string): boolean {
+    return this.deletingPiSessions.has(id)
+  }
+
+  beginPiDeletion(id: string): boolean {
+    if (this.piOperations.has(id) || this.deletingPiSessions.has(id)) return false
+    this.deletingPiSessions.add(id)
+    return true
+  }
+
+  endPiDeletion(id: string) {
+    this.deletingPiSessions.delete(id)
+  }
+
+  async withPiOperation<T>(id: string, run: () => Promise<T>): Promise<T> {
+    this.piOperations.set(id, (this.piOperations.get(id) ?? 0) + 1)
+    try {
+      return await run()
+    } finally {
+      const remaining = (this.piOperations.get(id) ?? 1) - 1
+      if (remaining === 0) this.piOperations.delete(id)
+      else this.piOperations.set(id, remaining)
+    }
+  }
+
+  piDeletionPending(id: string): boolean {
+    return this.db.prepare("SELECT 1 FROM cells_meta WHERE key = ?").get(`${PI_DELETION_PREFIX}${id}`) !== undefined
+  }
+
+  pendingPiDeletions(): string[] {
+    const rows = this.db.prepare("SELECT value FROM cells_meta WHERE key GLOB ? ORDER BY key").all(`${PI_DELETION_PREFIX}*`)
+    return z.array(z.object({ value: z.string() })).parse(rows).map((row) => row.value)
+  }
+
+  completePiDeletion(id: string, destroy: () => Promise<void>): Promise<void> {
+    const running = this.piDeletions.get(id)
+    if (running) return running
+    if (!this.piDeletionPending(id)) return Promise.resolve()
+    const deletion = Promise.resolve().then(destroy).then(() => {
+      this.db.prepare("DELETE FROM cells_meta WHERE key = ?").run(`${PI_DELETION_PREFIX}${id}`)
+    }).finally(() => this.piDeletions.delete(id))
+    this.piDeletions.set(id, deletion)
+    return deletion
+  }
+
+  deleteSession(id: string, options: { inTransaction?: () => void; session?: Session } = {}) {
     return this.transaction(() => {
+      if ((options.session ? options.session.engine : this.sessionEngine(id)) === PI_ENGINE) {
+        this.db.prepare("INSERT INTO cells_meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO NOTHING").run(`${PI_DELETION_PREFIX}${id}`, id)
+      }
       enqueueIndexUpdate(this.db, id, this.now(), { deleted: true })
       options.inTransaction?.()
       return Number(this.db.prepare("DELETE FROM sessions WHERE id = ?").run(id).changes) > 0
@@ -767,7 +874,7 @@ export class Store {
   }): Turn {
     const at = this.now()
     const profile = this.getSession(input.sessionId)?.profile
-    if (profile === "agent_chat" && (input.kind || input.parent || input.execution || input.attachments?.length)) throw new Error("invalid_agent_chat_turn")
+    if (profile === "agent_chat" && (input.kind || input.parent || input.execution)) throw new Error("invalid_agent_chat_turn")
     const attachments = input.attachments?.length ? JSON.stringify(input.attachments) : null
     this.transaction(() => {
       this.db
@@ -871,15 +978,18 @@ export class Store {
   }
 
   setResumeGrant(sessionId: string, messageId: string, sealed: string | null) {
-    if (sealed && this.getSession(sessionId)?.profile === "agent_chat") return
-    this.db.prepare(`UPDATE turns SET ${RESUME_GRANT_COLUMN} = ? WHERE session_id = ? AND message_id = ?`).run(sealed, sessionId, messageId)
+    this.db.prepare(`UPDATE turns SET ${RESUME_GRANT_COLUMN} = ? WHERE session_id = ? AND message_id = ?
+      AND (? IS NULL OR NOT EXISTS (
+        SELECT 1 FROM sessions WHERE id = turns.session_id AND profile = 'agent_chat' AND ${storedPiOption} IS NOT ?
+      ))`).run(sealed, sessionId, messageId, sealed, PI_ENGINE)
   }
 
   resumeGrantOf(sessionId: string, messageId: string): { sealed: string; holder: string } | null {
-    if (this.getSession(sessionId)?.profile === "agent_chat") return null
     let id = messageId
     for (let hop = 0; hop < 3; hop += 1) {
-      const row = this.db.prepare(`SELECT ${RESUME_GRANT_COLUMN}, kind, parent FROM turns WHERE session_id = ? AND message_id = ?`).get(sessionId, id)
+      const row = this.db.prepare(`SELECT ${RESUME_GRANT_COLUMN}, kind, parent FROM turns WHERE session_id = ? AND message_id = ?
+        AND NOT EXISTS (SELECT 1 FROM sessions WHERE id = turns.session_id AND profile = 'agent_chat' AND ${storedPiOption} IS NOT ?)`)
+        .get(sessionId, id, PI_ENGINE)
       if (!row) return null
       const value = grantRow.parse(row)
       if (value.resume_grant) return { sealed: value.resume_grant, holder: id }
@@ -895,6 +1005,16 @@ export class Store {
       .prepare(`SELECT ${TURN_COLUMNS} FROM turns WHERE status = 'interrupted' AND error IN (${errors.map(() => "?").join(", ")}) ORDER BY created_at, rowid`)
       .all(...errors)
       .map(toTurn)
+  }
+
+  hasPiRecovery(errors: readonly string[]): boolean {
+    return this.db.prepare(`SELECT 1 FROM turns WHERE ${piRecoveryWhere(errors)}
+      UNION ALL SELECT 1 FROM cells_meta WHERE key GLOB ? LIMIT 1`).get(...errors, PI_ENGINE, `${PI_DELETION_PREFIX}*`) !== undefined
+  }
+
+  piRecoveryTurns(errors: readonly string[]): Turn[] {
+    return this.db.prepare(`SELECT ${TURN_COLUMNS} FROM turns WHERE ${piRecoveryWhere(errors)} ORDER BY created_at, rowid`)
+      .all(...errors, PI_ENGINE).map(toTurn)
   }
 
   hasActiveTurns(): boolean {

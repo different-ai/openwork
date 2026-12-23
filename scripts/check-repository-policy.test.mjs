@@ -102,6 +102,9 @@ test("pre-push hook clears repo-local Git environment variables before running c
     execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: repo, env: baseEnv, stdio: "pipe" });
     execFileSync("git", ["config", "user.name", "Test"], { cwd: repo, env: baseEnv, stdio: "pipe" });
     writeFileSync(path.join(repo, ".githooks/pre-push"), hook);
+    const refs = `refs/heads/topic ${"a".repeat(40)} refs/heads/topic ${"0".repeat(40)}\n`;
+    writeFileSync(path.join(repo, "scripts/pre-push-smoke.mjs"),
+      `import { readFileSync } from "node:fs"; if (readFileSync(0, "utf8") !== ${JSON.stringify(refs)}) process.exit(1);`);
     writeFileSync(
       path.join(repo, "scripts/check.mjs"),
       "console.log(JSON.stringify({ cwd: process.cwd(), gitDir: process.env.GIT_DIR ?? null, gitWorkTree: process.env.GIT_WORK_TREE ?? null }));\n",
@@ -112,6 +115,7 @@ test("pre-push hook clears repo-local Git environment variables before running c
     const wtGitDir = execFileSync("git", ["rev-parse", "--git-dir"], { cwd: wt, env: baseEnv, encoding: "utf8" }).trim();
     const out = execFileSync("sh", [path.join(wt, ".githooks/pre-push")], {
       cwd: wt,
+      input: refs,
       env: { ...baseEnv, GIT_DIR: wtGitDir, GIT_WORK_TREE: wt },
       encoding: "utf8",
     });

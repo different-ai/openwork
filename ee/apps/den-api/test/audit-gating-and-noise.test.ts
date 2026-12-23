@@ -33,13 +33,19 @@ describe("getAuditEntitlement", () => {
     )
   })
 
-  test("excludes grandfathered, sandbox, team and free organizations from audit capture", () => {
-    assert.deepEqual(
-      getAuditEntitlement({
-        plan: { tier: "enterprise", source: "grandfathered", grandfatheredAt: "2026-06-12T23:07:51.398000Z" },
-      }, false),
-      { enabled: false, source: "none" },
-    )
+  test("grandfathered Enterprise keeps plan-based audit only on self-hosted deployments", () => {
+    const metadata = { plan: { tier: "enterprise", source: "grandfathered", grandfatheredAt: "2026-06-12T23:07:51.398000Z" } }
+    for (const input of [metadata, JSON.stringify(metadata)]) {
+      assert.deepEqual(getAuditEntitlement(input, false, "cloud"), { enabled: false, source: "none" })
+      assert.deepEqual(getAuditEntitlement(input, false, "self_hosted"), { enabled: true, source: "enterprise_plan" })
+      assert.deepEqual(getAuditEntitlement(input, true, "self_hosted"), { enabled: true, source: "self_hosted" })
+    }
+    for (const tier of ["free", "team"]) {
+      assert.equal(getAuditEntitlement({ plan: { tier, source: "grandfathered" } }, false, "self_hosted").enabled, false)
+    }
+  })
+
+  test("excludes sandbox, team and free organizations from audit capture", () => {
 
     const sandboxMetadata = {
       plan: { tier: "enterprise", source: "manual", endsAt: "2026-12-15", seats: 10 },

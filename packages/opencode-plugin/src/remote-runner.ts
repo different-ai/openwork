@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto"
 import { realpath } from "node:fs/promises"
 import { hostname } from "node:os"
 import {
-  createRemoteSessionTransport, createSessionRunner, emptyJournal, parseJournal,
+  createRemoteSessionTransport, createSessionRunner, emptyJournal, parseJournal, serializeJournal,
   RemoteSessionHttpError,
   type Journal, type SessionRunner,
 } from "../../remote-sessions/src/index.ts"
@@ -54,8 +54,8 @@ interface Account {
   credentialExpiresAt: number
 }
 function attentionTargets(journal: Journal) {
-  return journal.commands.flatMap(({ phase, receipt, reportedProgress: progress }) => {
-    if (phase !== "delivered" || !receipt || (progress && progress.status !== "running" && progress.status !== "waiting")) return []
+  return journal.commands.flatMap(({ phase, receipt, reportRetirement, reportedProgress: progress }) => {
+    if (phase !== "delivered" || reportRetirement !== null || !receipt || (progress && progress.status !== "running" && progress.status !== "waiting")) return []
     const waiting = progress?.waitingFor === "permission"
     return [{ sessionID: receipt.sessionId, waiting, requestId: waiting ? progress.pending?.requestId : undefined }]
   })
@@ -186,7 +186,7 @@ export function createRemoteRunnerController(input: {
             return stored === undefined ? emptyJournal() : parseJournal(stored)
           },
           async save(journal) {
-            await ctx.storage.set(journalKey, JSON.parse(JSON.stringify(journal)))
+            await ctx.storage.set(journalKey, JSON.parse(serializeJournal(journal)))
             state.attention = attentionTargets(journal)
           },
         },

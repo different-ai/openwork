@@ -27,6 +27,13 @@ export type TextComposerConversationMentions = {
 };
 
 export type TextComposerProps = {
+  images?: {
+    items: readonly { id: string; name: string; url: string }[];
+    busy: boolean;
+    error?: string;
+    onAdd: (files: File[]) => void;
+    onRemove: (id: string) => void;
+  };
   scope?: string;
   tools?: {
     loading: boolean;

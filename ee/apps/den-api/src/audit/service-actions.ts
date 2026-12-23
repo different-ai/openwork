@@ -40,6 +40,11 @@ export const auditServiceActionDeclarations = [
     notes: `Same store write as POST /v1/config-objects/:configObjectId/versions (config_object.version.create), reached without the route. ${MCP_PRINCIPAL}`,
   },
   {
+    action: "cloud_chat.connector.write", kind: "cloud_chat.connector", class: "tenant_external", resource: { type: "connector_capability", idFrom: "Validated external capability name" }, origin: "mcp",
+    tools: ["Cloud chat connector action"], callSites: ["src/remote-sessions/cloud-mcp-writes.ts:cloudConnectorWrite"],
+    external: "Member-authorized connector", notes: "Records the argument digest, never argument values or provider output.",
+  },
+  {
     action: "native_mcp_event.subscribe", kind: "mcp_event.subscription", class: "tenant_external", resource: { type: "mcp_native_subscription", idFrom: null }, origin: "mcp",
     external: "subscriber MCP webhook endpoint",
     tools: ["events/subscribe"], callSites: ["src/native-mcp-events/mcp.ts:subscribe"], notes: "Creates or refreshes a finite owner-scoped event subscription. Callback credentials are never captured.",
@@ -155,6 +160,11 @@ export const auditServiceActionDeclarations = [
     action: "agent.check_request.create", kind: "agent.member", class: "tenant_change", resource: { type: "agent_instance", idFrom: "the token's own member id" }, origin: "mcp",
     tools: ["request_check"], callSites: ["src/mcp/agent-check-request.ts:registerAgentCheckRequestTool → requestAgentCheck"],
     notes: `A member's background agent asks for one extra check of its own member's sources. Only the agent's read-scoped check token sees it; it changes only that member's agent schedule, capped per day and inside their hours. Refusals (limit, outside hours, unreadable time) are recorded as failed outcomes. ${MCP_PRINCIPAL}`,
+  },
+  {
+    action: "organization.web.complimentary.set", kind: "platform.admin.organization", class: "tenant_change", resource: { type: "organization", idFrom: "organizationId argument (verified to exist)" }, origin: "platform_admin",
+    tools: ["den_set_org_web_access", "admin:den_set_org_web_access"], callSites: ["src/mcp/admin-tools.ts:den_set_org_web_access → setAdminWebAccess"],
+    notes: "Platform admin grants or revokes complimentary OpenWork Web access using the same subscription guard and change audit as the billing page. Does not change Stripe or member settings.",
   },
   {
     action: "organization.plan.set", kind: "platform.admin.organization", class: "tenant_change", resource: { type: "organization", idFrom: "organizationId argument (verified to exist)" }, origin: "platform_admin",

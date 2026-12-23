@@ -26,6 +26,9 @@ function connectorProperties(identity: ConnectorAnalyticsIdentity): AnalyticsPro
 }
 
 
+const automationFailureCategories = ["auth", "runner", "engine_model", "timeout", "cancelled"] as const;
+type AutomationFailureCategory = typeof automationFailureCategories[number];
+
 export function createFeatureAnalytics(capture: Capture) {
   return {
     skillInvoked: (identity: SkillAnalyticsIdentity) => capture("skill_invoked", skillProperties(identity)),
@@ -38,7 +41,12 @@ export function createFeatureAnalytics(capture: Capture) {
     automationProposed: () => capture("automation_proposed", {}),
     automationCreated: (placement: "desktop" | "cloud") => capture("automation_created", { placement }),
     automationRunStarted: (placement: "desktop" | "cloud") => capture("automation_run_started", { placement }),
-    automationRunFinished: (placement: "desktop" | "cloud", outcome: "succeeded" | "failed" | "cancelled") => capture("automation_run_finished", { placement, outcome }),
+    automationRunFinished: (placement: "desktop" | "cloud", outcome: "succeeded" | "failed" | "cancelled",
+      failureCategory?: AutomationFailureCategory, delivered?: boolean) => capture("automation_run_finished", {
+      placement, outcome,
+      ...(failureCategory && outcome !== "succeeded" ? { failure_category: failureCategory } : {}),
+      ...(delivered === undefined ? {} : { completion_acknowledged: delivered }),
+    }),
     artifactCreated: () => capture("artifact_created", {}),
     artifactOpened: () => capture("artifact_opened", {}),
     browserOpened: () => capture("browser_opened", {}),
@@ -66,6 +74,8 @@ export function recordDesktopAutomationLifecycle(analytics: FeatureAnalytics, ev
   if (event.phase === "started") analytics.automationRunStarted("desktop");
   if (event.phase !== "finished" || !("outcome" in event)) return;
   if (event.outcome === "succeeded" || event.outcome === "failed" || event.outcome === "cancelled") {
-    analytics.automationRunFinished("desktop", event.outcome);
+    const category = "failureCategory" in event ? automationFailureCategories.find(candidate => candidate === event.failureCategory) : undefined;
+    analytics.automationRunFinished("desktop", event.outcome, category,
+      "delivered" in event && typeof event.delivered === "boolean" ? event.delivered : undefined);
   }
 }

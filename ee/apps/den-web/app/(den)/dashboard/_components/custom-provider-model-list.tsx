@@ -190,7 +190,7 @@ export function CustomProviderModelList(props: ModelListProps) {
               <div className="flex min-h-11 items-center gap-3 px-2 py-1.5">
                 <DenCheckbox checked={draft.selected} disabled={disabled} aria-label={`Include ${label}`} data-testid="custom-model-select" onCheckedChange={() => props.onToggle(draft.key)} />
                 <button type="button" className="flex min-w-0 flex-1 items-center gap-2 text-left" aria-expanded={open} data-testid="custom-model-expand" onClick={() => props.onExpand(open ? null : draft.key)}>
-                  <ChevronRight className={`h-3.5 w-3.5 shrink-0 text-gray-400 transition-transform ${open ? "rotate-90" : ""}`} aria-hidden="true" strokeWidth={1.5} />
+                  <ChevronRight className={`h-3.5 w-3.5 shrink-0 text-[color:var(--dls-text-secondary)] transition-transform ${open ? "rotate-90" : ""}`} aria-hidden="true" strokeWidth={1.5} />
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-[13px] text-gray-900">{label}</span>
                     <span className="block truncate font-mono text-[11px] text-gray-500">{draft.settings.id && label !== draft.settings.id ? draft.settings.id : origin ?? ""}</span>

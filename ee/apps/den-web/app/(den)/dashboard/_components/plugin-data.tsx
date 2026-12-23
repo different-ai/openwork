@@ -1,6 +1,6 @@
 "use client";
 
-import { queryOptions, useInfiniteQuery, useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { infiniteQueryOptions, queryOptions, useInfiniteQuery, useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { mcpAppProjectionSchema } from "@openwork/types/mcp-app";
 import { parseSkillMarkdown } from "@openwork-ee/utils";
 import { getErrorMessage, getRequestError, requestJson } from "../../_lib/den-flow";
@@ -10,6 +10,7 @@ import {
   integrationQueryKeys,
 } from "./integration-data";
 import { parsePluginAccessGrants, pluginAccessQueryKeys } from "./plugin-access-data";
+import { isSourceManagedSkill } from "./skill-preview-model";
 
 export type PluginCategory =
   | "integrations"
@@ -23,6 +24,7 @@ export type PluginSkill = {
   name: string;
   description: string;
   body?: string;
+  synced?: boolean;
 };
 
 export type PluginHookEvent =
@@ -112,6 +114,7 @@ export type DenPlugin = {
   category: PluginCategory;
   installed: boolean;
   source: PluginSource;
+  sourceRepositoryUrl?: string | null;
   status?: "active" | "archived";
   marketplaces?: PluginMarketplaceRef[];
   skills: PluginSkill[];
@@ -583,6 +586,7 @@ function parseMembershipConfigObject(entry: unknown) {
     rawSourceText: latestVersion ? asString(latestVersion.rawSourceText) : null,
     normalizedPayload,
     objectType,
+    synced: isSourceManagedSkill(configObject.sourceMode, configObject.connectorInstanceId),
     title,
   };
 }
@@ -672,6 +676,7 @@ function buildDenPlugin(pluginItem: Record<string, unknown>, contents: unknown):
       name: item.title,
       description: item.description,
       body: item.rawSourceText ? parseSkillMarkdown(item.rawSourceText).body.trim() : "",
+      synced: item.synced,
     } satisfies PluginSkill));
   const agents = membershipItems
     .filter((item) => item.objectType === "agent")
@@ -739,6 +744,7 @@ function buildDenPlugin(pluginItem: Record<string, unknown>, contents: unknown):
     source: marketplaces[0]
       ? { type: "marketplace", marketplace: marketplaces[0].name }
       : { type: "github", repo: "Connected repository" },
+    sourceRepositoryUrl: asString(pluginItem.sourceRepositoryUrl),
     status: asString(pluginItem.status) === "archived" ? "archived" : "active",
     updatedAt: asString(pluginItem.updatedAt) ?? new Date().toISOString(),
     version: null,
@@ -863,13 +869,17 @@ function parseDirectoryCounts(value: unknown): Record<string, number> | undefine
 export function usePluginDirectory(filters: { q: string; teamId: string | null; memberId: string | null; ownerId?: string | null }) {
   const client = useQueryClient();
   const { orgId, orgContext } = useOrgDashboard();
-  return useInfiniteQuery({
-    queryKey: pluginDirectoryQueryKey(orgId, orgContext?.currentMember.id ?? null, filters),
-    enabled: Boolean(orgId && orgContext?.organization.id === orgId),
+  return useInfiniteQuery(pluginDirectoryOptions(client, orgId, orgContext?.currentMember.id ?? null, filters));
+}
+
+export function pluginDirectoryOptions(client: QueryClient, orgId: string | null, viewerId: string | null, filters: Parameters<typeof pluginDirectoryQueryKey>[2]) {
+  return infiniteQueryOptions({
+    queryKey: pluginDirectoryQueryKey(orgId, viewerId, filters),
+    enabled: Boolean(orgId && viewerId),
     initialPageParam: "",
-    queryFn: async ({ pageParam }) => {
+    queryFn: async ({ pageParam, signal }) => {
       const params = pluginDirectoryParams(filters, pageParam);
-      const { response, payload } = await requestJson(`/v1/plugins?${params}`, { method: "GET" }, 20000);
+      const { response, payload } = await requestJson(`/v1/plugins?${params}`, { method: "GET", signal }, 20000);
       if (!response.ok) throw new Error(getErrorMessage(payload, `Failed to load plugins (${response.status}).`));
       const items = listItems(payload).flatMap((item) => {
         const summary = parsePluginSummary(item);

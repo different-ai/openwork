@@ -27,7 +27,7 @@ export function LandingHeroPrompt({
   compact = false,
   prompt = AGENT_START_PROMPT,
   heading = "Already use an AI agent?",
-  description = "Paste one prompt. It installs and sets up OpenWork for you.",
+  description = "Paste this prompt into your agent to install OpenWork and set up your first workspace.",
   variant = PROMPT_VARIANT,
   placement = "hero",
   showPrompt = false

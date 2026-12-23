@@ -4,11 +4,11 @@ const installScript = `#!/usr/bin/env sh
 # OpenWork CLI installer.
 # Installs the \`openwork\` command into a user-writable bin dir.
 # No admin privileges, no npm, no npx, no git clone.
-# Uses Node.js 24.x (24.22.1 or newer) when present; otherwise downloads a
-# private checksum-verified Node.js 24.22.1 build into the install dir.
+# Uses Node.js 24.x (24.24.0 or newer) when present; otherwise downloads a
+# private checksum-verified Node.js 24.24.0 build into the install dir.
 set -eu
 
-echo "Installing the OpenWork CLI (\`openwork\`)."
+echo "Installing the OpenWork CLI ('openwork')."
 
 ARCHIVE_URL="\${OPENWORK_CLI_TARBALL_URL:-https://openworklabs.com/openwork-cli.tar.gz}"
 BIN_DIR="\${OPENWORK_BIN_DIR:-$HOME/.local/bin}"
@@ -26,7 +26,7 @@ fi
 mkdir -p "$BIN_DIR" "$INSTALL_DIR"
 
 node_supported() {
-  "$1" -e 'const m = /^v?(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)$/.exec(process.versions.node); if (!m) process.exit(1); const [, major, minor, patch] = m.map(Number); process.exit(major === 24 && (minor > 22 || (minor === 22 && patch >= 1)) ? 0 : 1)' 2>/dev/null
+  "$1" -e 'const m = /^v?(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)$/.exec(process.versions.node); if (!m) process.exit(1); const [, major, minor] = m.map(Number); process.exit(major === 24 && minor >= 24 ? 0 : 1)' 2>/dev/null
 }
 
 NODE_BIN=""
@@ -40,21 +40,21 @@ if [ -z "$NODE_BIN" ]; then
   case "$(uname -s)" in
     Darwin) NODE_OS=darwin ;;
     Linux) NODE_OS=linux ;;
-    *) echo "Node.js 24.x (24.22.1 or newer) is required. Install it from https://nodejs.org/ and re-run this script." >&2; exit 1 ;;
+    *) echo "Node.js 24.x (24.24.0 or newer) is required. Install it from https://nodejs.org/ and re-run this script." >&2; exit 1 ;;
   esac
   case "$(uname -m)" in
     arm64|aarch64) NODE_ARCH=arm64 ;;
     x86_64|amd64) NODE_ARCH=x64 ;;
-    *) echo "Node.js 24.x (24.22.1 or newer) is required. Install it from https://nodejs.org/ and re-run this script." >&2; exit 1 ;;
+    *) echo "Node.js 24.x (24.24.0 or newer) is required. Install it from https://nodejs.org/ and re-run this script." >&2; exit 1 ;;
   esac
-  NODE_DIST="\${OPENWORK_NODE_DIST_URL:-https://nodejs.org/dist/v24.22.1}"
-  echo "Node.js 24.x (24.22.1 or newer) not found; downloading a private copy from $NODE_DIST into $INSTALL_DIR/node ..."
+  NODE_DIST="\${OPENWORK_NODE_DIST_URL:-https://nodejs.org/dist/v24.24.0}"
+  echo "Node.js 24.x (24.24.0 or newer) not found; downloading a private copy from $NODE_DIST into $INSTALL_DIR/node ..."
   # shellcheck disable=SC2086
   NODE_SUMS="$($DOWNLOAD "$NODE_DIST/SHASUMS256.txt")"
-  NODE_TARBALL="node-v24.22.1-$NODE_OS-$NODE_ARCH.tar.gz"
+  NODE_TARBALL="node-v24.24.0-$NODE_OS-$NODE_ARCH.tar.gz"
   NODE_SHA="$(printf '%s\\n' "$NODE_SUMS" | awk -v f="$NODE_TARBALL" '$2 == f {print $1}')"
   if [ -z "$NODE_TARBALL" ] || [ -z "$NODE_SHA" ]; then
-    echo "Could not find a Node.js build for $NODE_OS-$NODE_ARCH. Install Node.js 24.x (24.22.1 or newer) from https://nodejs.org/ and re-run." >&2
+    echo "Could not find a Node.js build for $NODE_OS-$NODE_ARCH. Install Node.js 24.x (24.24.0 or newer) from https://nodejs.org/ and re-run." >&2
     exit 1
   fi
   NODE_TMP="$(mktemp -d "\${TMPDIR:-/tmp}/openwork-node.XXXXXX")"
@@ -76,10 +76,11 @@ if [ -z "$NODE_BIN" ]; then
   rm -rf "$NODE_TMP"
   NODE_BIN="$INSTALL_DIR/node/bin/node"
   if ! node_supported "$NODE_BIN"; then
-    echo "Downloaded runtime is not a supported Node.js 24.x release (24.22.1 or newer); aborting." >&2
+    echo "Downloaded runtime is not a supported Node.js 24.x release (24.24.0 or newer); aborting." >&2
     exit 1
   fi
-  echo "Using private Node.js $("$NODE_BIN" --version) at $NODE_BIN"
+  NODE_VERSION="$("$NODE_BIN" --version)" || true
+  echo "Using private Node.js $NODE_VERSION at $NODE_BIN"
 fi
 
 TMP_ARCHIVE="$(mktemp "\${TMPDIR:-/tmp}/openwork-cli.XXXXXX.tar.gz")"
@@ -112,14 +113,14 @@ printf '#!/usr/bin/env sh\\nexec '\''%s'\'' '\''%s'\'' "$@"\\n' "$ESCAPED_NODE" 
 chmod 0755 "$WRAPPER"
 
 echo
-echo "Installed \`openwork\` into $WRAPPER"
+echo "Installed 'openwork' into $WRAPPER"
 FOUND="$(command -v openwork 2>/dev/null || true)"
 if [ -z "$FOUND" ]; then
   echo "Add $BIN_DIR to your PATH:"
   echo "  export PATH=\\"$BIN_DIR:\\$PATH\\""
 elif [ "$FOUND" != "$WRAPPER" ]; then
   echo "Note: '$FOUND' appears earlier on your PATH than '$WRAPPER'."
-  echo "Put $BIN_DIR first on your PATH (or remove the older binary) so \`openwork\` runs this install:"
+  echo "Put $BIN_DIR first on your PATH (or remove the older binary) so 'openwork' runs this install:"
   echo "  export PATH=\\"$BIN_DIR:\\$PATH\\""
 fi
 echo

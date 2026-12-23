@@ -12,6 +12,7 @@ import {
   type OpenWorkOperation,
 } from "./openwork-operation-policy.js"
 import { personalAgentExecutionContext, personalAgentPolicyRefusal } from "./permissions-dispatch.js"
+import { recordPermissionDecision } from "./record-permissions.js"
 
 export { OPENWORK_CONNECTION_ID, OPENWORK_CONNECTION_NAME, SKILLS_CONNECTION_ID, SKILLS_CONNECTION_NAME }
 export { REMOTE_SESSION_AGENT_TOOLS, personalAgentRemoteSessionToolForExecution, remoteSessionAgentTool } from "./remote-session-policy.js"
@@ -59,6 +60,16 @@ export async function personalAgentOperationGate(input: PersonalAgentOperationIn
     connection: { ...(input.connection ?? { id: OPENWORK_CONNECTION_ID, name: OPENWORK_CONNECTION_NAME }), organizationId: input.organizationId },
     tool: operationTool(input.operation),
     actingMemberId: context.memberId,
+    recordPermission: shouldCheckOpenWorkOperationPolicy(input) && (!input.connection || input.connection.id === OPENWORK_CONNECTION_ID)
+      ? (toolAlreadyAllows) => recordPermissionDecision({
+        toolAlreadyAllows,
+        operation: input.operation,
+        toolInput: input.toolInput,
+        organizationId: input.organizationId,
+        agentId: context.agentId,
+        actingMemberId: context.memberId,
+      })
+      : undefined,
   })
   return { refusal, agentId: refusal ? null : context.agentId }
 }

@@ -63,11 +63,10 @@ proxy:
 - Cloud API requests go to `<baseUrl>/api/den/v1/...`.
 - OpenWork Cloud MCP requests go to `<baseUrl>/api/den/mcp/...`.
 
-The desktop app does not store or read a separate API URL. On startup it reads
-the Cloud URL from `desktop-bootstrap.json`; if that file is missing, it falls
-back to `https://app.openworklabs.com`. When you change the Cloud URL in
-**Settings › Account**, OpenWork writes the new `baseUrl` back to the bootstrap
-file so the next launch uses the same source of truth.
+Hosted OpenWork Cloud uses a single configured URL. Desktop reads `baseUrl` from
+`desktop-bootstrap.json` on startup or falls back to `https://app.openworklabs.com`.
+Self-hosted Den can publish a separate API origin. See the `apiBaseUrl` field and
+activation guidance in [Enterprise desktop deployment](/start-here/enterprise-desktop-deployment).
 
 ## Choose your organization
 

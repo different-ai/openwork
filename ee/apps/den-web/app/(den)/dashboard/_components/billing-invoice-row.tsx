@@ -1,4 +1,4 @@
-import { ExternalLink } from "lucide-react";
+import { Download, ExternalLink } from "lucide-react";
 import type { BillingInvoiceStatus } from "@openwork/types/den/billing-invoices";
 import { DenBadge, type DenBadgeTone } from "../../_components/ui/badge";
 import { DenButton } from "../../_components/ui/button";
@@ -17,11 +17,12 @@ export type BillingInvoiceRowProps = {
   amount: string;
   status: BillingInvoiceStatus;
   href?: string | null;
+  pdfHref?: string | null;
   active?: boolean;
   inset?: "list" | "example";
 };
 
-export function BillingInvoiceRow({ date, number, amount, status, href, active = false, inset = "list" }: BillingInvoiceRowProps) {
+export function BillingInvoiceRow({ date, number, amount, status, href, pdfHref, active = false, inset = "list" }: BillingInvoiceRowProps) {
   const badge = STATUS_BADGES[status];
   const actionLabel = status === "open" ? "Pay" : "View";
   return (
@@ -37,6 +38,18 @@ export function BillingInvoiceRow({ date, number, amount, status, href, active =
       <span className="flex w-[64px] shrink-0 justify-end">
         <DenBadge size="sm" tone={badge.tone}>{badge.label}</DenBadge>
       </span>
+      {pdfHref ? (
+        <DenButton
+          variant="ghost"
+          size="xs"
+          icon={Download}
+          href={pdfHref}
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label={`Download invoice ${number ?? date} as PDF`}
+          title="Download PDF"
+        />
+      ) : null}
       {href !== undefined ? (
         <span className="flex w-[76px] shrink-0 justify-end">
           {href ? (

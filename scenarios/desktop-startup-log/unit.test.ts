@@ -142,3 +142,28 @@ test("unwritable sink is best effort and leaves operation results unchanged", as
     assert.equal(log.read().current, "");
   } finally { log.close(); rmSync(directory, { recursive: true, force: true }); }
 });
+
+test("summarizes overlapping launch phases once, identifying the inner failure and unfinished work", () => {
+  const directory = lab();
+  let clock = 0;
+  const log = createStartupLog({ directory, now: () => clock });
+  try {
+    const runtime = startupPhase("runtime.start");
+    clock = 10;
+    const engine = startupPhase("engine.v2.serve");
+    const window = startupPhase("window.show");
+    const localOnly = startupPhase("windows.shortcut");
+    clock = 3010;
+    engine(true);
+    localOnly(true);
+    clock = 3020;
+    runtime(true);
+    const summary = log.summarize("failed");
+    assert.deepEqual(summary, {
+      stalled: true, failed_phase: "engine.v2.serve", "phase_ms.engine.v2.serve": 3000,
+      "phase_ms.runtime.start": 3020, "phase_open_ms.window.show": 3010,
+    });
+    window();
+    assert.deepEqual(log.summarize("ready"), summary);
+  } finally { log.close(); rmSync(directory, { recursive: true, force: true }); }
+});

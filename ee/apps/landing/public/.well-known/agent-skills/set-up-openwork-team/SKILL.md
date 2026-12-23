@@ -21,7 +21,7 @@ Walkthrough with screenshots: https://openworklabs.com/docs/cloud/team-quickstar
 
 ## Headless: let the agent set it up
 
-When the user wants the agent to do the setup from a terminal, follow https://openworklabs.com/start.md. It installs the `openwork-bootstrap` CLI (needs stable Node.js 24.x, version 24.22.1 or newer within that major; the installer fetches a private checksum-verified Node.js 24.22.1 when needed; it is not on npm) and creates a provisional workspace with a first skill. The human claims ownership later in the browser, so no password is created by the agent.
+When the user wants the agent to do the setup from a terminal, follow https://openworklabs.com/start.md. It installs the `openwork-bootstrap` CLI (needs stable Node.js 24.x, version 24.24.0 or newer within that major; the installer fetches a private checksum-verified Node.js 24.24.0 when needed; it is not on npm) and creates a provisional workspace with a first skill. The human claims ownership later in the browser, so no password is created by the agent.
 
 ```sh
 curl -fsSLo /tmp/openwork-install.sh https://openworklabs.com/install.sh

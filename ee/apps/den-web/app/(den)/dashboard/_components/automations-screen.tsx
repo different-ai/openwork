@@ -210,7 +210,7 @@ export function AutomationsScreen() {
               {runQuery.data.run.error ? <div className="rounded-xl bg-red-50 p-3 text-[12px] text-red-600">{runQuery.data.run.error.message}</div> : null}
               {selectedSnapshot.data
                 ? <WorkflowArtifactResult snapshot={selectedSnapshot.data} lastSuccessful={selectedSnapshot.data.receiptId === latestSnapshot.data?.receiptId} />
-                : runQuery.data.run.validatedResult !== undefined
+                : runQuery.data.run.validatedResult != null
                   ? <pre className="overflow-auto whitespace-pre-wrap rounded-xl bg-gray-950 p-3 font-mono text-[11px] text-gray-100">{JSON.stringify(runQuery.data.run.validatedResult, null, 2)}</pre>
                   : runQuery.data.run.resultSummary
                     ? <p className="whitespace-pre-wrap text-[13px] leading-6 text-[var(--dls-text-primary)]">{runQuery.data.run.resultSummary}</p>

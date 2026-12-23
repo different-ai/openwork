@@ -1,6 +1,6 @@
 # Artifacts from the command line
 
-`artifactsCli` is off by default and exists on cloud and self-hosted deployments. Owner: `benjaminshafii`.
+`artifactsCli` is included on Cloud and opt-in on self-hosted deployments. Owner: `benjaminshafii`.
 
 With it, a member publishes an artifact from a React source file in the terminal, or replaces the source of an artifact they can edit. It adds two API routes. They call the same functions, with the same permission checks, as the `create_app` and `update_app` tools an agent uses in chat.
 
@@ -42,7 +42,7 @@ Existing routes the other commands use, unchanged:
 The body is strict. A request that carries `tools`, `storage`, `public`, `site`, `publicName` or `pluginId` is refused with 400 and nothing is stored.
 
 - **Tools.** Binding a connector tool to an artifact is decided in chat, where the person sees and approves it. The routes refuse any tool.
-- **Storage.** The storage that exists is typed collections behind the `artifactStorage` feature, declared when an artifact is built in chat. There is no SQLite and no other database. `openwork artifacts deploy --storage <kind>` answers `not_supported` and says this.
+- **Storage.** The storage that exists is typed collections, declared when an artifact is built in chat in OpenWork Cloud. There is no SQLite and no other database. `openwork artifacts deploy --storage <kind>` answers `not_supported` and says this.
 - **A public link.** Use the existing public sharing setting.
 - **A server.** An artifact is a React view in a sandboxed frame. It cannot listen on a port, run timers on a server, or fetch from the network. Neither the CLI nor these routes look for such code in the file. The compiler and the frame's content policy decide.
 
@@ -68,7 +68,7 @@ An artifact is a view and has nothing to call. `call` runs a Workflow from the s
 
 ## Turn it on
 
-Turn on `artifactsCli` for the organization in the feature settings.
+On self-hosted deployments, turn on `artifactsCli` for the organization in the feature settings.
 
 While the feature is off, the two routes answer 404 `feature_disabled`, nothing is stored, and every other route behaves as before.
 

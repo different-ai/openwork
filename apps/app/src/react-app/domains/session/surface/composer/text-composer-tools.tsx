@@ -4,7 +4,8 @@ import { ComposerPlusMenu } from "./composer-plus-menu";
 
 const SECTIONS = ["skills", "connectors"] as const;
 
-export function TextComposerTools({ tools, disabled, insert, returnFocus }: {
+export function TextComposerTools({ tools, disabled, insert, returnFocus, onAttach }: {
+  onAttach?: () => void;
   tools: NonNullable<TextComposerProps["tools"]>;
   disabled: boolean;
   insert: (text: string) => void;
@@ -25,9 +26,9 @@ export function TextComposerTools({ tools, disabled, insert, returnFocus }: {
     agents={[]}
     commands={[]}
     files={[]}
-    attachmentsEnabled={false}
-    attachmentsDisabledReason="Attachments aren't available in agent chats yet."
-    onAttach={() => {}}
+    attachmentsEnabled={Boolean(onAttach)}
+    attachmentsDisabledReason={onAttach ? null : "Attachments aren’t available here."}
+    onAttach={() => onAttach?.()}
     onPick={item => {
       if (item.kind === "skill") {
         if (!tools.skills.find(skill => skill.title === item.skill.name)?.granted) tools.onManage("skills");

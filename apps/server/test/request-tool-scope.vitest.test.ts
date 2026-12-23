@@ -3,11 +3,11 @@ import { cloudConnected, groupsUsedIn, scopeRequestTools, sessionGroups } from "
 
 const offered = () => Object.fromEntries([
   "shell", "read", "computer_discover", "computer_open", "computer_script", "computer_act", "computer_observe", "computer_run",
-  "browser_tabs", "browser_open", "browser_act", "browser_observe", "webmcp_call_tool", "openwork_drive_upload", "drive_pull_file",
+  "browser_tabs", "browser_open", "browser_act", "browser_observe", "webmcp_call_tool", "openwork_drive_upload", "openwork_slack_upload", "drive_pull_file",
 ].map(name => [name, { description: name, input: {} }]));
 const scoped = {
   bridged: new Set(["computer_discover", "computer_open", "computer_script", "computer_act", "computer_observe", "computer_run", "browser_tabs", "browser_open", "browser_act", "browser_observe", "webmcp_call_tool"]),
-  cloud: new Set(["openwork_drive_upload", "drive_pull_file"]),
+  cloud: new Set(["openwork_drive_upload", "openwork_slack_upload", "drive_pull_file"]),
 };
 const called = (name: string) => [{ role: "user", content: [{ type: "text", text: "hi" }] }, { role: "assistant", content: [{ type: "tool-call", id: "c", name, input: {} }] }];
 
@@ -20,7 +20,7 @@ test("a new chat is offered only the tools that open an app or the browser", () 
 test("opening an app adds the computer tools and leaves the browser ones out until the browser is used", () => {
   const tools = offered();
   scopeRequestTools(tools, scoped, groupsUsedIn(called("computer_open"), scoped), true);
-  expect(Object.keys(tools)).toEqual(expect.arrayContaining(["computer_act", "computer_observe", "computer_run", "openwork_drive_upload"]));
+  expect(Object.keys(tools)).toEqual(expect.arrayContaining(["computer_act", "computer_observe", "computer_run", "openwork_drive_upload", "openwork_slack_upload"]));
   expect(Object.keys(tools)).not.toContain("browser_act");
   const browsing = offered();
   scopeRequestTools(browsing, scoped, groupsUsedIn(called("browser_tabs"), scoped), true);
@@ -49,7 +49,7 @@ test("Drive and mail tools need OpenWork Connect", () => {
 test("Drive and mail tools stay once the chat has used one, even if the connection check then fails", () => {
   const tools = offered();
   scopeRequestTools(tools, scoped, groupsUsedIn(called("drive_pull_file"), scoped), false);
-  expect(Object.keys(tools)).toEqual(expect.arrayContaining(["openwork_drive_upload", "drive_pull_file"]));
+  expect(Object.keys(tools)).toEqual(expect.arrayContaining(["openwork_drive_upload", "openwork_slack_upload", "drive_pull_file"]));
 });
 
 test("a tool from someone's own server keeps its place even when its name looks like a built-in one", () => {

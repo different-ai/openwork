@@ -13,7 +13,6 @@ import {
   getOrgAccessFlags,
   getPluginDetailsRoute,
   getPluginsRoute,
-  orgFeatureEnabled,
 } from "../../_lib/den-org";
 import { useOrgDashboard } from "../_providers/org-dashboard-provider";
 import { type AccessDraft, accessAddedToast, ownedAccessStatus } from "./access-summary";
@@ -44,7 +43,7 @@ export function WhatsInside({
   appMcpServersEnabled = false,
   artifactStorageScope,
 }: {
-  plugin: DenPlugin;
+  plugin: Pick<DenPlugin, "name" | "authoredApps" | "skills" | "agents" | "workflows" | "commands" | "mcps">;
   appMcpServersEnabled?: boolean;
   artifactStorageScope?: string;
 }) {
@@ -64,6 +63,20 @@ export function WhatsInside({
       title: skillTitle(skill.name),
       description: skill.description,
       kind: "Skill",
+    })),
+    ...plugin.agents.map((agent) => ({
+      key: `agent:${agent.id}`,
+      logo: <KindTile kind="agent" />,
+      title: agent.name,
+      description: agent.description,
+      kind: "Agent",
+    })),
+    ...plugin.workflows.map((workflow) => ({
+      key: `workflow:${workflow.id}`,
+      logo: <KindTile kind="workflow" />,
+      title: workflow.name,
+      description: workflow.description,
+      kind: "Workflow",
     })),
     ...plugin.mcps.map((mcp) => ({
       key: `mcp:${mcp.id}`,
@@ -262,7 +275,7 @@ function PluginPage({ pluginId, mode, libraryItems }: { pluginId: string; mode: 
       <WhatsInside
         plugin={data}
         appMcpServersEnabled={orgContext?.capabilities.appMcpServers === true}
-        artifactStorageScope={orgContext && memberAccess?.isAdmin && orgFeatureEnabled(orgContext, "artifactStorage")
+        artifactStorageScope={orgContext?.deploymentCapabilities.deployment === "cloud" && memberAccess?.isAdmin
           ? `${orgContext.organization.id}:${orgContext.currentMember.id}` : undefined}
       />
       <AppMcpServers plugin={data} />

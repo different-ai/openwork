@@ -86,3 +86,11 @@ test("an answered request sits where it was answered, so later messages come aft
   const items = agentThreadTimeline([at("2026-11-26T10:00:00.000Z"), at("2026-11-26T11:00:00.000Z")], [], null, requests);
   expect(items.map((item) => item.kind)).toEqual(["chat", "request", "chat"]);
 });
+
+test("confirmed and queued agent images stay attached to their timeline entries", () => {
+  const image = { id: `fl_${"a".repeat(32)}`, name: "image.png", mediaType: "image/png" as const, size: 68 };
+  const timeline = agentThreadTimeline([{ ...turn, message: "", attachments: [image] }], [], { ...pending, clientMessageId: "next", attachments: [image] });
+  expect(timeline).toHaveLength(2);
+  expect(timeline[0]).toMatchObject({ kind: "chat", inputs: [image] });
+  expect(timeline[1]).toMatchObject({ kind: "chat", inputs: [image] });
+});

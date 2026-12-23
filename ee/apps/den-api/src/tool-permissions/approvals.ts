@@ -3,9 +3,11 @@ import { MemberTable, PersonalAgentShareTable, PersonalAgentTable, TeamMemberTab
 import { createDenTypeId, isDenTypeId, normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import type { ToolApproval, ToolApprovalDecision } from "@openwork/types/den/tool-permissions"
 import { db } from "../db.js"
-import { cachedOrganizationFeatureEnabled, organizationFeatureEnabled } from "../features.js"
+import { env } from "../env.js"
 import { loadApplicableToolPermissionRules, type ToolPermissionRuleScope } from "./evaluate.js"
 import { grantAgentSkillByCapability, SKILLS_CONNECTION_ID, syncAgentMemberConnectionGrants } from "../personal-agents/agent-member.js"
+import { OPENWORK_CONNECTION_ID } from "../personal-agents/connector-access.js"
+import { recordsRequiringApproval } from "../personal-agents/record-permissions.js"
 import { limitAgentConnectionToChosenTools, setSubjectToolRule, type ToolPermissionTransaction } from "./rules.js"
 
 export type ToolApprovalRow = typeof ToolApprovalTable.$inferSelect
@@ -115,11 +117,17 @@ export async function claimAgentConnectorToolApproval(input: AgentConnectorAppro
   return db.transaction(async (tx) => await lockMember(tx, input) && claim(tx, input, true))
 }
 
-export async function claimOrRequestToolApproval(input: PendingToolApproval): Promise<"claimed" | "created" | "pending" | "member_missing"> {
+type ToolApprovalDispatchResult =
+  | { status: "claimed" }
+  | { status: "member_missing" }
+  | { status: "created" | "pending"; id: string }
+
+export async function claimOrRequestToolApproval(input: PendingToolApproval): Promise<ToolApprovalDispatchResult> {
   return db.transaction(async (tx) => {
-    if (!await lockMember(tx, input)) return "member_missing"
-    if (await claim(tx, input)) return "claimed"
-    return (await createPending(tx, input)).created ? "created" : "pending"
+    if (!await lockMember(tx, input)) return { status: "member_missing" }
+    if (await claim(tx, input)) return { status: "claimed" }
+    const { id, created } = await createPending(tx, input)
+    return { status: created ? "created" : "pending", id }
   })
 }
 
@@ -147,10 +155,7 @@ export async function listAgentToolApprovals(organizationId: string, agentId: st
 
 export async function toolApprovalRules(row: Pick<ToolApprovalRow, "organization_id" | "requested_by_member_id" | "connection_id" | "tool_name">, scope: ToolPermissionRuleScope, tx?: ToolPermissionTransaction) {
   const organizationId = row.organization_id
-  const teamAndMember = tx
-    ? await organizationFeatureEnabled(organizationId, "toolPermissions", { database: tx, lock: "share" })
-    : await cachedOrganizationFeatureEnabled(organizationId, "toolPermissions")
-  const memberId = teamAndMember ? row.requested_by_member_id : undefined
+  const memberId = env.features.deployment === "cloud" ? row.requested_by_member_id : undefined
   const query = memberId && (tx ?? db.$primary).select({ id: TeamTable.id }).from(TeamTable)
     .innerJoin(TeamMemberTable, eq(TeamMemberTable.teamId, TeamTable.id))
     .where(and(eq(TeamTable.organizationId, organizationId), eq(TeamMemberTable.orgMembershipId, memberId)))
@@ -160,7 +165,15 @@ export async function toolApprovalRules(row: Pick<ToolApprovalRow, "organization
 }
 
 export async function toolApprovalRequiresAsk(row: ToolApprovalRow, tx?: ToolPermissionTransaction) {
-  return (await toolApprovalRules(row, { mode: "ordinary" }, tx)).some(({ rule }) => rule === "ask")
+  if ((await toolApprovalRules(row, { mode: "ordinary" }, tx)).some(({ rule }) => rule === "ask")) return true
+  if (row.context_kind !== "agent" || !row.context_id || row.connection_id !== OPENWORK_CONNECTION_ID || row.connector_access) return false
+  const agent = { organizationId: row.organization_id, agentId: row.context_id }
+  switch (row.tool_name) {
+    case "updatePersonalAgent": return (await recordsRequiringApproval(agent, ["agent", "agent_brief"], tx)).size > 0
+    case "updatePersonalAgentRoutine": return (await recordsRequiringApproval(agent, ["agent_routines"], tx)).size > 0
+    case "rememberForPersonalAgent": return (await recordsRequiringApproval(agent, ["agent_memory"], tx)).size > 0
+    default: return false
+  }
 }
 
 type ConnectorApprovalAgent = typeof PersonalAgentTable.$inferSelect

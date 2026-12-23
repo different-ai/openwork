@@ -33,7 +33,7 @@ export function OrgMemberIdentity({
 
   return (
     <div className="flex min-w-0 items-center gap-3" data-testid="org-member-identity">
-      <div className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold uppercase ${inverted ? "bg-white/15 text-white" : "bg-[#0f172a] text-white"}`}>
+      <div className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold uppercase ${inverted ? "bg-white/15 text-white" : "bg-[var(--den-ink)] text-white"}`}>
         {getInitials(member.user.name || member.user.email)}
       </div>
       <div className="min-w-0">

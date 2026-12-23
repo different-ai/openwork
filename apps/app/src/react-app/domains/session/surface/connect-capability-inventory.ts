@@ -1,4 +1,5 @@
-import type { CloudImportedPlugin } from "@/app/cloud/import-state";
+import { pluginAgentId } from "@openwork/types/plugin-agents";
+import type { CloudImportedPlugin, CloudImportedPluginFile } from "@/app/cloud/import-state";
 import type {
   DenAssignedMarketplaceCapability,
   DenMeLibraryPlugin,
@@ -27,19 +28,7 @@ export type ConnectCapabilityClient = {
   ) => Promise<DenOrgPluginResolved[]>;
 };
 
-export type ConnectPluginFile = {
-  configObjectId: string;
-  objectType: string;
-  title: string;
-  path: string;
-  versionId: string | null;
-  updatedAt: string | null;
-  skillName?: string;
-  skillOrigin?: "openwork-connect";
-  marketplaceName?: string;
-  pluginName?: string;
-  connectCapabilityName?: string;
-};
+export type ConnectPluginFile = CloudImportedPluginFile;
 
 export type ConnectPluginCard = {
   pluginId: string;
@@ -76,19 +65,7 @@ export function connectPluginsForComposer(plugins: ConnectPluginCard[]): CloudIm
     description: plugin.description,
     updatedAt: null,
     importedAt: null,
-    files: plugin.files.map((file) => ({
-      configObjectId: file.configObjectId,
-      versionId: file.versionId,
-      objectType: file.objectType,
-      title: file.title,
-      path: file.path,
-      updatedAt: file.updatedAt,
-      skillName: file.skillName,
-      skillOrigin: file.skillOrigin,
-      marketplaceName: file.marketplaceName,
-      pluginName: file.pluginName,
-      connectCapabilityName: file.connectCapabilityName,
-    })),
+    files: plugin.files,
   }));
 }
 
@@ -328,6 +305,7 @@ export async function listAssignedConnectCapabilities(input: {
           versionId: object.latestVersion?.id ?? null,
           updatedAt: object.updatedAt,
           skillName: skill.name,
+          skillTrigger: skill.trigger,
           skillOrigin: "openwork-connect",
           marketplaceName: skill.marketplaceName,
           pluginName: skill.pluginName,
@@ -335,6 +313,14 @@ export async function listAssignedConnectCapabilities(input: {
         });
       } else if (object.objectType === "command" || object.objectType === "agent") {
         pluginCard.files.push({
+          ...(object.objectType === "agent" ? {
+            agentId: pluginAgentId(resolved.plugin.id, object.id),
+            agentInstructions: object.latestVersion?.rawSourceText ?? undefined,
+            description: object.description ?? undefined,
+            pluginName: resolved.plugin.name,
+            marketplaceName: marketplace.name,
+            connectCapabilityName: marketplaceCapabilityName(resolved.plugin.id, object.id),
+          } : {}),
           configObjectId: object.id,
           objectType: object.objectType,
           title: object.title,

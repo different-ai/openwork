@@ -1,27 +1,34 @@
 import type { HeadlessModelAccess, HeadlessModelCatalog } from "@openwork-ee/headless-protocol"
-import { isLiteLlmProviderId, parseGatewayModelAlias } from "@openwork-ee/gateway-catalog"
+import { isLiteLlmProviderId, isSupportedGatewayNpm, parseGatewayModelAlias } from "@openwork-ee/gateway-catalog"
 import { WORKBOT_DEFAULT_MODEL_ID } from "@openwork/types/den/workbot-settings"
 import type { WorkbotAccessReason } from "@openwork/types/den/workbot-settings"
 import type { GatewayProviderSummary } from "@openwork/types/den/gateway"
-import { gatewayProviderUrl, readProviderConfigNpm } from "../llm/inference-provider-config.js"
+import { gatewayModelConfigurationError, gatewayProviderUrl, readProviderConfigNpm } from "../llm/inference-provider-config.js"
 
 export type CloudAgentGatewayActor = { organizationId: string; userId: string }
 export type CloudAgentGatewayProtocol = HeadlessModelAccess["protocol"]
 export type CloudAgentGatewayAccess = HeadlessModelAccess
+export type CloudChatGatewayProtocol = CloudAgentGatewayProtocol | "google"
+export type CloudChatGatewayAccess = Omit<CloudAgentGatewayAccess, "protocol"> & { protocol: CloudChatGatewayProtocol }
 export type CloudAgentGatewaySummary = Pick<GatewayProviderSummary, "id" | "providerId" | "status" | "providerConfig" | "models"> & Partial<Pick<GatewayProviderSummary, "authorizationRequests">>
 export class CloudAgentGatewayAccessError extends Error {
   constructor(readonly reason: WorkbotAccessReason) {
     super("cloud_agent_gateway_model_unavailable")
   }
 }
-export type CloudAgentGatewayModel = {
+type GatewayModel<Protocol extends CloudChatGatewayProtocol> = {
   id: string
+  modelProfile?: true
+  profileConfig?: Record<string, unknown>
   name: string
   upstreamModelId: string
   provider: string
+  gatewayProviderId: string
   baseUrl: string
-  protocol: CloudAgentGatewayProtocol
+  protocol: Protocol
 }
+export type CloudAgentGatewayModel = GatewayModel<CloudAgentGatewayProtocol>
+type CloudChatGatewayModel = GatewayModel<CloudChatGatewayProtocol>
 
 export function cloudAgentGatewayProtocol(config: Record<string, unknown>): CloudAgentGatewayProtocol | null {
   switch (readProviderConfigNpm(config)) {
@@ -34,23 +41,31 @@ export function cloudAgentGatewayProtocol(config: Record<string, unknown>): Clou
   }
 }
 
-export function projectCloudAgentGatewayModels(summaries: CloudAgentGatewaySummary[], gatewayBaseUrl: string): CloudAgentGatewayModel[] {
-  const models = new Map<string, CloudAgentGatewayModel>()
+function cloudChatGatewayProtocol(config: Record<string, unknown>): CloudChatGatewayProtocol | null {
+  return readProviderConfigNpm(config) === "@ai-sdk/google" ? "google" : cloudAgentGatewayProtocol(config)
+}
+
+function projectGatewayModels<Protocol extends CloudChatGatewayProtocol>(summaries: CloudAgentGatewaySummary[], gatewayBaseUrl: string, protocolFor: (config: Record<string, unknown>) => Protocol | null): GatewayModel<Protocol>[] {
+  const models = new Map<string, GatewayModel<Protocol>>()
   for (const summary of summaries) {
     if (summary.status !== "active") continue
-    const protocol = cloudAgentGatewayProtocol(summary.providerConfig)
+    const protocol = protocolFor(summary.providerConfig)
     if (!protocol) continue
     const baseUrl = gatewayProviderUrl(gatewayBaseUrl, summary.id)
     for (const model of summary.models) {
       if (!parseGatewayModelAlias(model.id)) continue
-      models.set(model.id, { id: model.id, name: model.name, upstreamModelId: model.upstreamModelId, provider: summary.providerId, baseUrl, protocol })
+      models.set(model.id, { id: model.id, name: model.name, ...(model.modelProfile ? { modelProfile: true, profileConfig: model.config } : {}), upstreamModelId: model.upstreamModelId, provider: summary.providerId, gatewayProviderId: summary.id, baseUrl, protocol })
     }
   }
   return [...models.values()].sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id))
 }
 
+export function projectCloudAgentGatewayModels(summaries: CloudAgentGatewaySummary[], gatewayBaseUrl: string): CloudAgentGatewayModel[] {
+  return projectGatewayModels(summaries, gatewayBaseUrl, cloudAgentGatewayProtocol)
+}
+
 export function cloudAgentGatewayCatalogProjection(models: CloudAgentGatewayModel[]): HeadlessModelCatalog {
-  const luna = models.filter((model) => model.upstreamModelId === "gpt-6-luna")
+  const luna = models.filter((model) => !model.modelProfile && model.upstreamModelId === "gpt-6-luna")
   return {
     defaultModel: luna.length === 1 ? luna[0]?.id ?? WORKBOT_DEFAULT_MODEL_ID : WORKBOT_DEFAULT_MODEL_ID,
     models: models.map(({ id, name, provider }) => ({ id, name, provider })),
@@ -58,7 +73,7 @@ export function cloudAgentGatewayCatalogProjection(models: CloudAgentGatewayMode
   }
 }
 
-function memberLiteLlmModel(models: CloudAgentGatewayModel[], model: string): CloudAgentGatewayModel | undefined {
+function memberLiteLlmModel<Model extends CloudChatGatewayModel>(models: Model[], model: string): Model | undefined {
   const requested = parseGatewayModelAlias(model)
   if (!requested) return undefined
   const matches = models.filter(entry => {
@@ -72,39 +87,47 @@ function memberLiteLlmModel(models: CloudAgentGatewayModel[], model: string): Cl
 
 export type CloudAgentGatewaySnapshot = { memberId: string; gatewayBaseUrl: string; summaries: CloudAgentGatewaySummary[]; memberModelAliases?: boolean }
 export type CloudAgentGatewayDeps = {
-  snapshot: (actor: CloudAgentGatewayActor) => Promise<CloudAgentGatewaySnapshot>
+  snapshot: (actor: CloudAgentGatewayActor, options?: { readOnly: true }) => Promise<CloudAgentGatewaySnapshot>
   memberKey: (actor: CloudAgentGatewayActor, memberId: string) => Promise<string>
   missingModelReason?: (actor: CloudAgentGatewayActor, memberId: string, model: string) => Promise<WorkbotAccessReason>
 }
 
 export function createCloudAgentGatewayModelService(deps: CloudAgentGatewayDeps) {
-  async function current(actor: CloudAgentGatewayActor) {
+  async function accessModel<Protocol extends CloudChatGatewayProtocol>(actor: CloudAgentGatewayActor, model: string, protocolFor: (config: Record<string, unknown>) => Protocol | null) {
     const snapshot = await deps.snapshot(actor)
-    return { ...snapshot, models: projectCloudAgentGatewayModels(snapshot.summaries, snapshot.gatewayBaseUrl) }
+    const models = projectGatewayModels(snapshot.summaries, snapshot.gatewayBaseUrl, protocolFor)
+    const selected = models.find((entry) => entry.id === model)
+      ?? (snapshot.memberModelAliases ? memberLiteLlmModel(models, model) : undefined)
+    if (!selected) {
+      const reason = !snapshot.summaries.some(provider => provider.status === "active") ? "gateway_provider_missing"
+        : !parseGatewayModelAlias(model) ? "gateway_model_unavailable"
+        : snapshot.summaries.some(provider => provider.authorizationRequests?.some(request => request.models?.some(entry => entry.id === model))) ? "gateway_authentication_required"
+        : await deps.missingModelReason?.(actor, snapshot.memberId, model) ?? "gateway_model_unavailable"
+      throw new CloudAgentGatewayAccessError(reason)
+    }
+    const apiKey = await deps.memberKey(actor, snapshot.memberId)
+    return { baseUrl: selected.baseUrl, apiKey, protocol: selected.protocol, ...(selected.id !== model ? { model: selected.id } : {}) }
   }
   return {
     async catalog(actor: CloudAgentGatewayActor): Promise<HeadlessModelCatalog> {
-      return cloudAgentGatewayCatalogProjection((await current(actor)).models)
+      const snapshot = await deps.snapshot(actor)
+      return cloudAgentGatewayCatalogProjection(projectCloudAgentGatewayModels(snapshot.summaries, snapshot.gatewayBaseUrl))
     },
-    async access(actor: CloudAgentGatewayActor, model: string): Promise<CloudAgentGatewayAccess> {
-      const snapshot = await current(actor)
-      const selected = snapshot.models.find((entry) => entry.id === model)
-        ?? (snapshot.memberModelAliases ? memberLiteLlmModel(snapshot.models, model) : undefined)
-      if (!selected) {
-        const reason = !snapshot.summaries.some(provider => provider.status === "active") ? "gateway_provider_missing"
-          : !parseGatewayModelAlias(model) ? "gateway_model_unavailable"
-          : snapshot.summaries.some(provider => provider.authorizationRequests?.some(request => request.models?.some(entry => entry.id === model))) ? "gateway_authentication_required"
-          : await deps.missingModelReason?.(actor, snapshot.memberId, model) ?? "gateway_model_unavailable"
-        throw new CloudAgentGatewayAccessError(reason)
-      }
-      const apiKey = await deps.memberKey(actor, snapshot.memberId)
-      return { baseUrl: selected.baseUrl, apiKey, protocol: selected.protocol, ...(selected.id !== model ? { model: selected.id } : {}) }
+    async catalogModels(actor: CloudAgentGatewayActor): Promise<CloudChatGatewayModel[]> {
+      const snapshot = await deps.snapshot(actor, { readOnly: true })
+      return projectGatewayModels(snapshot.summaries, snapshot.gatewayBaseUrl, cloudChatGatewayProtocol)
+    },
+    access(actor: CloudAgentGatewayActor, model: string): Promise<CloudAgentGatewayAccess> {
+      return accessModel(actor, model, cloudAgentGatewayProtocol)
+    },
+    cloudChatAccess(actor: CloudAgentGatewayActor, model: string): Promise<CloudChatGatewayAccess> {
+      return accessModel(actor, model, cloudChatGatewayProtocol)
     },
   }
 }
 
 const databaseDeps: CloudAgentGatewayDeps = {
-  async snapshot(actor) {
+  async snapshot(actor, options) {
     const [{ and, asc, eq, isNull }, { AuthUserTable, GatewayProviderTable, MemberTable, OrganizationTable }, { normalizeDenTypeId }, { db }, { env }, { gatewaySummary }, { scheduleLiteLlmProvisioning }, { isLiteLlmProviderId, isTrueFoundryProviderId }, { scheduleTrueFoundryProvisioning }] = await Promise.all([
       import("@openwork-ee/den-db/drizzle"), import("@openwork-ee/den-db/schema"), import("@openwork-ee/utils/typeid"),
       import("../db.js"), import("../env.js"), import("../llm/gateway-matrix.js"), import("../llm/litellm-issued.js"), import("@openwork-ee/gateway-catalog"),
@@ -112,6 +135,8 @@ const databaseDeps: CloudAgentGatewayDeps = {
     ])
     if (!env.gatewayEnabled) throw new CloudAgentGatewayAccessError("gateway_not_configured")
     const organizationId = normalizeDenTypeId("organization", actor.organizationId)
+    const { standardProcessingAllowed } = await import("../restricted-processing.js")
+    if (!await standardProcessingAllowed(organizationId)) throw new CloudAgentGatewayAccessError("gateway_not_configured")
     const userId = normalizeDenTypeId("user", actor.userId)
     const [member] = await db.select({ id: MemberTable.id }).from(MemberTable)
       .innerJoin(OrganizationTable, eq(OrganizationTable.id, MemberTable.organizationId))
@@ -125,14 +150,13 @@ const databaseDeps: CloudAgentGatewayDeps = {
     const summaries: CloudAgentGatewaySummary[] = []
     for (const provider of providers) {
       const summary = await gatewaySummary(provider, member.id, env.gatewayPublicBaseUrl, false)
-      if (isLiteLlmProviderId(provider.provider_id) && (summary.models.length || summary.authorizationRequests.length)) {
-        scheduleLiteLlmProvisioning(provider, member.id)
-      }
-      if (isTrueFoundryProviderId(provider.provider_id) && (summary.models.length || summary.authorizationRequests.length)) {
-        scheduleTrueFoundryProvisioning(provider, member.id)
+      if (!options?.readOnly && (summary.models.length || summary.authorizationRequests.length)) {
+        if (isLiteLlmProviderId(provider.provider_id)) scheduleLiteLlmProvisioning(provider, member.id)
+        if (isTrueFoundryProviderId(provider.provider_id)) scheduleTrueFoundryProvisioning(provider, member.id)
       }
       summaries.push(summary)
     }
+    if (options?.readOnly) return { memberId: member.id, gatewayBaseUrl: env.gatewayPublicBaseUrl, summaries }
     const { organizationFeatureEnabled } = await import("../features.js")
     const memberModelAliases = await organizationFeatureEnabled(organizationId, "workbotLitellmMemberModel", { userId })
     return { memberId: member.id, gatewayBaseUrl: env.gatewayPublicBaseUrl, summaries, memberModelAliases }
@@ -166,6 +190,72 @@ const databaseDeps: CloudAgentGatewayDeps = {
   },
 }
 
+type GatewayPreferenceModelBlock = "gateway_member_access_missing" | "gateway_authentication_required" | "gateway_credentials_unavailable" | "gateway_model_unavailable"
+
+export type GatewayPreferenceProvider = {
+  summary: CloudAgentGatewaySummary
+  unavailable: ReadonlyMap<string, GatewayPreferenceModelBlock>
+}
+
+export function gatewayPreferenceSupports(config: Record<string, unknown>, desktop: boolean): boolean {
+  return desktop ? isSupportedGatewayNpm(readProviderConfigNpm(config)) : cloudAgentGatewayProtocol(config) !== null
+}
+
+export async function readGatewayPreferenceProviders(
+  actor: CloudAgentGatewayActor & { memberId: string },
+  choices: readonly { providerId: string; modelId: string }[],
+): Promise<GatewayPreferenceProvider[]> {
+  const [{ and, eq, inArray, isNull }, { GatewayProviderTable, MemberTable }, { isDenTypeId, normalizeDenTypeId }, { db }, { env }, { gatewaySummary, readGatewaySummaries }, { providerMemberSignInMethod }, { effectiveGatewayGrants }] = await Promise.all([
+    import("@openwork-ee/den-db/drizzle"), import("@openwork-ee/den-db/schema"), import("@openwork-ee/utils/typeid"),
+    import("../db.js"), import("../env.js"), import("../llm/gateway-matrix.js"), import("../llm/gateway-member-sign-in.js"),
+    import("../llm/inference-provider-lifecycle.js"),
+  ])
+  if (!env.gatewayEnabled) throw new CloudAgentGatewayAccessError("gateway_not_configured")
+  const organizationId = normalizeDenTypeId("organization", actor.organizationId)
+  const userId = normalizeDenTypeId("user", actor.userId)
+  const memberId = normalizeDenTypeId("member", actor.memberId)
+  const [member] = await db.$primary.select({ id: MemberTable.id }).from(MemberTable).where(and(
+    eq(MemberTable.id, memberId), eq(MemberTable.organizationId, organizationId), eq(MemberTable.userId, userId), isNull(MemberTable.removedAt),
+  )).limit(1)
+  if (!member) throw new Error("cloud_agent_gateway_member_not_found")
+  const ids = [...new Set(choices.map(({ providerId }) => providerId))].filter((id) => isDenTypeId("inferenceProvider", id))
+  if (!ids.length) return []
+  const providers = await db.$primary.select().from(GatewayProviderTable).where(and(
+    eq(GatewayProviderTable.organization_id, organizationId), eq(GatewayProviderTable.status, "active"), inArray(GatewayProviderTable.id, ids),
+  ))
+  const reads = await readGatewaySummaries({ identities: false, manage: false, memberId, organizationId, providers, primary: true })
+  return Promise.all(providers.map(async (provider) => {
+    const summary = await gatewaySummary(provider, memberId, env.gatewayPublicBaseUrl, false, { primary: true }, reads)
+    const rows = reads.providers.get(provider.id)
+    if (!rows) throw new Error("gateway_summary_reads_mismatch")
+    const signInDisabled = reads.signInDisabled.has(provider.id)
+    const activeGroups = new Set(rows.groups.filter((group) => !group.profile && group.status === "active").map((group) => group.id))
+    const activeSets = new Map(rows.sets.filter((set) => set.status === "active").map((set) => [set.id, set]))
+    const grants = effectiveGatewayGrants(rows.access.filter((grant) => activeGroups.has(grant.model_group_id) && activeSets.has(grant.credential_set_id)), memberId, reads.teamIds)
+    const signInMethod = providerMemberSignInMethod(provider)
+    const ready = new Set(summary.models.filter(({ id, modelProfile }) => !modelProfile && parseGatewayModelAlias(id)).map(({ upstreamModelId }) => upstreamModelId))
+    const requested = new Set(choices.filter((choice) => choice.providerId === provider.id).map(({ modelId }) => modelId))
+    const unavailable = new Map<string, GatewayPreferenceModelBlock>()
+    for (const model of rows.catalogModels) {
+      if (!requested.has(model.model_id) || ready.has(model.model_id)) continue
+      if ((provider.model_ids.length && !provider.model_ids.includes(model.model_id))
+        || gatewayModelConfigurationError(provider.provider_config, [model.model_config])) {
+        unavailable.set(model.model_id, "gateway_model_unavailable")
+        continue
+      }
+      const groupIds = new Set(rows.links.filter((link) => link.gateway_provider_model_id === model.id).map((link) => link.model_group_id))
+      const modelGrants = grants.filter((grant) => groupIds.has(grant.model_group_id))
+      const canSignIn = !signInDisabled && signInMethod !== null
+        && modelGrants.some((grant) => activeSets.get(grant.credential_set_id)?.credential_mode === "member")
+      unavailable.set(model.model_id, !modelGrants.length ? "gateway_member_access_missing"
+        : canSignIn ? "gateway_authentication_required" : "gateway_credentials_unavailable")
+    }
+    return { summary, unavailable }
+  }))
+}
+
 const service = createCloudAgentGatewayModelService(databaseDeps)
 export const cloudAgentGatewayCatalog = service.catalog
+export const cloudAgentGatewayCatalogModels = service.catalogModels
 export const cloudAgentGatewayAccess = service.access
+export const cloudChatGatewayAccess = service.cloudChatAccess

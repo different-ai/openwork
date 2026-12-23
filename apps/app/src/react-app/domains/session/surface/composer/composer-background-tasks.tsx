@@ -29,13 +29,14 @@ type ComposerBackgroundTasksProps = {
   tasks: readonly ComposerBackgroundTask[]
   syncDegraded: boolean
   belowAgents?: boolean
+  compact?: boolean
   onStop?: (taskId: string) => Promise<void>
 }
 
 export function ComposerBackgroundTasks(props: ComposerBackgroundTasksProps) {
   const count = props.tasks.length
   const [manualExpanded, setManualExpanded] = useState<boolean | null>(null)
-  const expanded = manualExpanded ?? count <= 3
+  const expanded = manualExpanded ?? (!props.compact && count <= 3)
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
     if (count === 0 || props.syncDegraded) return
@@ -56,7 +57,7 @@ export function ComposerBackgroundTasks(props: ComposerBackgroundTasksProps) {
         type="button"
         data-testid="background-tasks-toggle"
         aria-expanded={expanded}
-        className={cn("group/toggle flex w-full cursor-pointer items-center gap-1.5 px-4 pb-1.5 text-start text-xs", props.belowAgents ? "pt-2" : "pt-3")}
+        className={cn("group/toggle flex w-full cursor-pointer items-center gap-1.5 px-4 pb-1.5 text-start text-sm", props.belowAgents ? "pt-2" : "pt-3")}
         onClick={() => setManualExpanded(!expanded)}
       >
         <span className="shrink-0 font-medium text-gray-12">{t("session.background_tasks_label")}</span>
@@ -96,7 +97,6 @@ function BackgroundTaskRow(props: { task: ComposerBackgroundTask; now: number; s
     }
   }
   const isCommand = task.kind === "shell"
-  const Label = isCommand ? "code" : "span"
   const command = commandPreview(task.label) || t("session.background_tasks_label")
   const elapsed = task.startedAt > 0 ? formatElapsedSeconds(Math.max(0, Math.floor((props.now - task.startedAt) / 1_000))) : null
   return (
@@ -104,13 +104,9 @@ function BackgroundTaskRow(props: { task: ComposerBackgroundTask; now: number; s
       data-background-task={task.id}
       className="group/row mx-2 flex h-9 min-w-0 items-center gap-3 rounded-lg px-2 text-[13px] transition-colors hover:bg-gray-2 focus-within:bg-gray-2"
     >
-      <Label
-        data-background-task-command=""
-        title={task.label}
-        className={cn("min-w-0 flex-1 truncate text-xs text-gray-11", isCommand && "font-mono")}
-      >
+      <span data-background-task-command="" title={task.label} className="min-w-0 flex-1 truncate text-sm text-muted-foreground">
         {command}
-      </Label>
+      </span>
       <span
         data-background-task-status=""
         role={stopFailed ? "alert" : undefined}
@@ -123,7 +119,7 @@ function BackgroundTaskRow(props: { task: ComposerBackgroundTask; now: number; s
           </>
         ) : t("session.background_task_running_prefix")}
       </span>
-      <span className={cn("flex w-[92px] shrink-0 justify-end max-sm:w-auto", !onStop && "max-sm:hidden")}>
+      <span className={cn("flex shrink-0 justify-end", !onStop && "hidden")}>
         {onStop ? (
           <Button
             type="button"
@@ -133,7 +129,7 @@ function BackgroundTaskRow(props: { task: ComposerBackgroundTask; now: number; s
             aria-label={t("session.background_task_stop", { command })}
             title={props.syncDegraded ? t("session.subagent_tracker_reconnecting") : isCommand ? t("session.background_task_stop_hint") : t("text_activity.stop")}
             disabled={stopping || props.syncDegraded}
-            className={cn("text-gray-11 hover:text-gray-12", !stopFailed && !stopping && "opacity-0 transition-opacity group-hover/row:opacity-100 group-focus-within/row:opacity-100 [@media(hover:none)]:opacity-100")}
+            className="text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
             onClick={() => void stop()}
           >
             {stopFailed ? t("session.background_task_stop_retry") : t("text_activity.stop")}

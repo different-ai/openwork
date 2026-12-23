@@ -2,6 +2,7 @@
 // serves every model the member can use, under names a person can type into Cursor.
 import assert from "node:assert/strict"
 import { test } from "node:test"
+import { assertRewrittenHeaders, invalidGzipBodies, noTransformResponse, opaqueResponse, representationHeaders, withEncodingUpstream } from "./fixtures/encoding-http.js"
 import { Hono } from "hono"
 import { createDenTypeId } from "@openwork-ee/utils/typeid"
 import { cursorBaseUrl, cursorModelName, cursorModelSlug, matchCursorModel, parseCursorModelName } from "@openwork/types/den/gateway-cursor"
@@ -16,7 +17,7 @@ process.env.DEN_DB_ENCRYPTION_KEY ??= "fixture-encryption-key-0000000000000000"
 const { registerGatewayRoutes } = await import("../src/gateway.js")
 const { createProviderCatalog } = await import("@openwork-ee/gateway-catalog")
 const { createMemoryReasoningStore } = await import("@openwork-ee/gateway-protocols")
-const { normalizeCursorChatBody } = await import("../src/cursor.js")
+const { asResponses, normalizeCursorChatBody } = await import("../src/cursor.js")
 
 const organizationId = createDenTypeId("organization")
 const orgMembershipId = createDenTypeId("member")
@@ -290,6 +291,60 @@ test("a streamed Responses request gets Responses events, text and tool call inc
   assert.equal(Reflect.get(output[0]?.content?.[0] ?? {}, "text"), "OK")
   assert.equal(Reflect.get(output[1] ?? {}, "call_id"), "toolu_1")
   assert.equal(Reflect.get(output[1] ?? {}, "arguments"), "{\"path\":\"a.ts\"}")
+})
+
+test("Responses conversion clears plaintext representation metadata and cancels opaque JSON and SSE", async () => {
+  for (const [type, body] of [
+    ["application/json", '{"choices":[{"message":{"content":"hi"},"finish_reason":"stop"}]}'],
+    ["text/event-stream", 'data: {"choices":[{"index":0,"delta":{"content":"hi"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'],
+  ]) {
+    const plaintext = await asResponses(new Response(body, { headers: { ...representationHeaders, "content-type": type } }), "fixture")
+    assert.equal(plaintext.status, 200)
+    assertRewrittenHeaders(plaintext)
+    assert.match(await plaintext.text(), /hi/)
+
+    const opaque = opaqueResponse(type)
+    const failure = await asResponses(opaque.response, "fixture")
+    assert.equal(failure.status, 502)
+    assertRewrittenHeaders(failure)
+    assert.equal((await failure.json()).error.code, "upstream_error")
+    assert.equal(opaque.cancelled(), true)
+  }
+  const binary = new Response(new Uint8Array([0, 255]), { headers: { "content-type": "application/octet-stream", "content-encoding": "x-custom", "cache-control": "no-transform" } })
+  assert.equal(await asResponses(binary, "fixture"), binary)
+  assert.deepEqual(new Uint8Array(await binary.arrayBuffer()), new Uint8Array([0, 255]))
+})
+
+test("Responses conversion refuses protected JSON and SSE without reading the body", async () => {
+  for (const type of ["application/json", "text/event-stream"]) {
+    const { response, cancelled } = noTransformResponse("fixture", type)
+    response.headers.set("x-openwork-request-id", "fixture")
+    const result = await asResponses(response, "fixture")
+    assert.equal(result.status, 502)
+    assert.equal(result.headers.get("x-openwork-request-id"), "fixture")
+    assertRewrittenHeaders(result)
+    assert.equal((await result.json()).error.code, "upstream_error")
+    assert.equal(cancelled(), true)
+  }
+})
+
+test("Responses conversion returns 502 instead of completed for unreadable JSON", async () => {
+  const verify = async (response: Response) => {
+    const result = await asResponses(response, "fixture")
+    assert.equal(result.status, 502)
+    assert.equal(result.headers.get("x-openwork-request-id"), "fixture")
+    assertRewrittenHeaders(result)
+    assert.equal((await result.json()).error.code, "upstream_error")
+  }
+  const headers = { "content-type": "application/json", "x-openwork-request-id": "fixture", etag: '"upstream"' }
+  await verify(new Response('{"choices":', { headers }))
+  for (const [label, wire] of invalidGzipBodies('{"choices":[]}')) {
+    await withEncodingUpstream((_req, res) => res.writeHead(200, { ...headers, "content-encoding": "gzip" }).end(wire), async (origin, fetch) => {
+      const response = await fetch(origin)
+      assert.equal(response.headers.get("content-encoding"), null, label)
+      await verify(response)
+    })
+  }
 })
 
 test("a Responses conversation with tool calls becomes the same chat conversation", async () => {

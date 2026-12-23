@@ -13,6 +13,7 @@ import { bootDen, field, isRecord, list, summary, text, type Json, type Member }
  */
 const directory = await mkdtemp(join(tmpdir(), "artifact-storage-api-"))
 const den = await bootDen({ env: { DEN_DEPLOYMENT: "cloud", DEN_ARTIFACT_STORAGE_BACKEND: "local", DEN_ARTIFACT_STORAGE_LOCAL_DIR: directory, DEN_ARTIFACT_STORAGE_MAX_ROWS: "6" } })
+const { setMcpAppStorageBackendForTests } = await import("../../src/mcp-app-storage/index.js")
 after(async () => {
   await den.close()
   await rm(directory, { force: true, recursive: true })
@@ -22,11 +23,6 @@ const main = await den.createOrg(await den.signUp("Request owner"), "Requests or
 const other = await den.createOrg(await den.signUp("Outside owner"), "Outside organization")
 const teammate = await den.newMember(main.owner, main.orgId, "Request teammate")
 const stranger = await den.newMember(main.owner, main.orgId, "Unshared member")
-
-async function setStorage(orgId: string, enabled: boolean) {
-  const change = await den.setFeature(orgId, "artifactStorage", enabled)
-  assert.equal(change.status, 200, summary(change))
-}
 
 type Rpc = { result: unknown; error: unknown; raw: string }
 
@@ -81,23 +77,54 @@ function appOf(created: Awaited<ReturnType<typeof den.callMcpTool>>) {
   return { appId, pluginId: text(field(created.structured, "app", "pluginId"), "plugin id"), revisionId: text(field(created.structured, "app", "revisionId"), "revision id"), path: `/mcp/agent/connections/${appId}` }
 }
 
-test("with the feature off, the authoring tools are what they were and storage cannot be declared", async () => {
-  const token = await den.mintMcpToken(main.owner, main.orgId)
-  const listed = await rpc(token, "/mcp/agent", "tools/list")
-  const tools = list(field(listed.result, "tools"))
-  assert.ok(!toolNames(listed).includes("read_app_data") && !toolNames(listed).includes("write_app_data"), "no data tools while off")
-  for (const name of ["prepare_app", "create_app", "update_app"]) {
-    const tool = tools.find((entry) => entry.name === name)
-    assert.ok(tool, `${name} is listed`)
-    assert.ok(!JSON.stringify(tool).toLowerCase().includes("storage"), `${name} does not mention storage while off`)
+test("Web opens a private artifact without a workspace and rechecks the viewer, revision and action on every call", async () => {
+  const { orgId, owner } = await den.createOrg(await den.signUp("Web owner"), "Web artifacts")
+  const viewer = await den.newMember(owner, orgId, "Web viewer")
+  const asOwner = den.as(owner, orgId)
+  const asViewer = den.as(viewer, orgId)
+  const { created, token } = await build(owner, orgId, "Saved requests")
+  const { appId, pluginId, revisionId } = appOf(created)
+  const path = `/v1/cloud/artifacts/${appId}/${revisionId}`
+  const action = `${path}/call`
+  const read = { name: "storage_read", arguments: { collection: "requests" } }
+  const write = { name: "storage_write", arguments: { collection: "requests", action: "insert", values: { title: "One request" } } }
+  assert.equal((await asOwner("GET", path)).status, 404)
+  assert.equal((await den.setFeature(orgId, "cloudChats", true)).status, 200)
+  await den.asPlatformAdmin("PUT", `/v1/admin/organizations/${orgId}/openwork-web-access`, { enabled: true, reason: "Web artifact test" })
+  assert.equal((await asOwner("POST", `/v1/members/${viewer.memberId}/openwork-web`, { enabled: false })).status, 200)
+  assert.equal((await asViewer("GET", path)).status, 403)
+  for (const member of [owner, viewer]) {
+    assert.equal((await asOwner("POST", `/v1/members/${member.memberId}/openwork-web`, { enabled: true })).status, 200)
   }
-  const refused = await den.callMcpTool(token, "create_app", { title: "Off requests", reactSource: REACT, textFallback: "Off.", storage: STORAGE })
-  assert.equal(refused.isError, true)
-  assert.match(refused.text, /Unrecognized key: "storage"/u)
+  const page = await asOwner("GET", path)
+  assert.equal(page.status, 200, summary(page))
+  assert.equal(page.headers.get("cache-control"), "no-store")
+  assert.ok(text(field(page.body, "html"), "artifact document").includes("Requests"))
+  assert.equal((await asViewer("GET", path)).status, 404)
+  assert.equal((await asViewer("POST", action, read)).status, 404)
+  await share(owner, orgId, pluginId, viewer.memberId)
+  const opened = await asViewer("POST", action, { name: "open_app", arguments: { input: { heading: "Mine" } } })
+  assert.equal(field(opened.body, "structuredContent", "input", "heading"), "Mine", summary(opened))
+  assert.equal((await asViewer("POST", action, { name: "not_bound", approved: true })).status, 422)
+  assert.equal((await asViewer("POST", action, write)).status, 422)
+  assert.equal((await asViewer("POST", action, { ...write, approved: true, checkOnly: true })).status, 422)
+  assert.deepEqual(field((await asViewer("POST", action, { ...read, checkOnly: true })).body, "content"), [])
+  assert.equal(field((await asViewer("POST", action, read)).body, "structuredContent", "total"), 0)
+  assert.equal((await asViewer("POST", action, { ...write, approved: true })).status, 200)
+  assert.equal(field((await asOwner("POST", action, read)).body, "structuredContent", "total"), 1)
+  const updated = await den.callMcpTool(token, "update_app", {
+    appId, expectedRevisionId: revisionId, title: "Revised requests", textFallback: "Revised", reactSource: REACT,
+  })
+  assert.equal(updated.isError, false)
+  assert.equal((await asViewer("GET", path)).status, 422)
+  assert.equal((await asViewer("POST", action, { ...write, approved: true })).status, 422)
+  const next = `/v1/cloud/artifacts/${appId}/${text(field(updated.structured, "app", "revisionId"), "new revision")}/call`
+  assert.equal(field((await asViewer("POST", next, read)).body, "structuredContent", "total"), 1)
+  await asOwner("POST", `/v1/members/${viewer.memberId}/openwork-web`, { enabled: false })
+  assert.equal((await asViewer("POST", next, read)).status, 403)
 })
 
-test("an artifact that declares storage gets a read and a write tool, and two members see the same rows", async () => {
-  await setStorage(main.orgId, true)
+test("on Cloud without rollout setup, two members use storage tools and see the same rows", async () => {
   const { token: ownerToken, created } = await build(main.owner, main.orgId, "Shared requests")
   const app = appOf(created)
   const opensWith = async (token: string, name: string, args: Record<string, unknown>) =>
@@ -158,7 +185,6 @@ test("an artifact that declares storage gets a read and a write tool, and two me
     const viaAgent = await den.callMcpTool(strangerToken, "read_app_data", { appId: app.appId, collection: "requests" })
     assert.equal(viaAgent.isError, true)
     assert.equal(field(viaAgent.body, "error"), "no_saved_data")
-    await setStorage(other.orgId, true)
     const outsideToken = await den.mintMcpToken(other.owner, other.orgId)
     const outside = await rpc(outsideToken, app.path, "tools/call", { name: "storage_read", arguments: { collection: "requests" } })
     assert.ok(outside.error, "another organization's member gets an error, not rows")
@@ -219,27 +245,30 @@ test("an artifact that declares storage gets a read and a write tool, and two me
     assert.equal(field(refused?.body, "error"), "storage_full")
   })
 
-  await test("turning the feature off hides the tools, says the data is unavailable, and keeps the data", async () => {
-    await setStorage(main.orgId, false)
-    assert.deepEqual(toolNames(await rpc(ownerToken, app.path, "tools/list")), ["open_app"])
-    const opened = await call(ownerToken, app.path, "open_app", {})
-    assert.deepEqual(field(opened.meta, "openwork/storage"), { available: false, collections: ["requests", "drafts", "claims"] })
-    const blocked = await call(ownerToken, app.path, "storage_read", { collection: "requests" })
-    assert.equal(blocked.isError, true)
-    assert.equal(field(blocked.body, "error"), "storage_unavailable")
-    const blockedWrite = await call(ownerToken, app.path, "storage_write", { collection: "requests", action: "delete", id: rowId })
-    assert.equal(field(blockedWrite.body, "error"), "storage_unavailable")
-    assert.ok(!toolNames(await rpc(ownerToken, "/mcp/agent", "tools/list")).includes("read_app_data"))
-    assert.deepEqual(await opensWith(ownerToken, "execute_capability", { name: launchedName }), { available: false, collections: ["requests", "drafts", "claims"] })
-    assert.ok(existsSync(join(directory, main.orgId, `${app.appId}.sqlite`)), "the database file is still there")
-    await setStorage(main.orgId, true)
+  await test("a missing storage backend hides artifact data tools, reports unavailable, and keeps saved rows", async () => {
+    setMcpAppStorageBackendForTests(null)
+    try {
+      assert.deepEqual(toolNames(await rpc(ownerToken, app.path, "tools/list")), ["open_app"])
+      const opened = await call(ownerToken, app.path, "open_app", {})
+      assert.deepEqual(field(opened.meta, "openwork/storage"), { available: false, collections: ["requests", "drafts", "claims"] })
+      const blocked = await call(ownerToken, app.path, "storage_read", { collection: "requests" })
+      assert.equal(blocked.isError, true)
+      assert.equal(field(blocked.body, "error"), "storage_unavailable")
+      const blockedWrite = await call(ownerToken, app.path, "storage_write", { collection: "requests", action: "delete", id: rowId })
+      assert.equal(field(blockedWrite.body, "error"), "storage_unavailable")
+      const agentRead = await den.callMcpTool(ownerToken, "read_app_data", { appId: app.appId, collection: "requests" })
+      assert.equal(field(agentRead.body, "error"), "storage_unavailable")
+      assert.deepEqual(await opensWith(ownerToken, "execute_capability", { name: launchedName }), { available: false, collections: ["requests", "drafts", "claims"] })
+      assert.ok(existsSync(join(directory, main.orgId, `${app.appId}.sqlite`)), "the database file is still there")
+    } finally {
+      setMcpAppStorageBackendForTests(undefined)
+    }
     const back = await call(teammateToken, app.path, "storage_read", { collection: "requests", where: { title: "Standing desk" } })
     assert.equal(field(back.structured, "total"), 1)
   })
 })
 
 test("a public artifact cannot save data, so nobody writes without signing in", async () => {
-  await setStorage(main.orgId, true)
   const { created } = await build(main.owner, main.orgId, "Public requests", { public: true })
   assert.equal(created.isError, true)
   assert.equal(field(created.body, "error"), "public_app_has_storage")
@@ -263,7 +292,6 @@ test("a public artifact cannot save data, so nobody writes without signing in", 
 })
 
 test("a tool cannot take the name of a storage tool, and the storage tools do not exist without storage", async () => {
-  await setStorage(main.orgId, true)
   const token = await den.mintMcpToken(main.owner, main.orgId)
   const plain = appOf(await den.callMcpTool(token, "create_app", { title: "No storage", reactSource: REACT, textFallback: "Plain." }))
   assert.deepEqual(toolNames(await rpc(token, plain.path, "tools/list")), ["open_app"])

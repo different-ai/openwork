@@ -1,5 +1,7 @@
 "use client";
 
+import { parseRequestedScopes } from "./connector-oauth-access";
+
 import { ChevronRight, Lock } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import { DenButton } from "../../_components/ui/button";
@@ -55,7 +57,7 @@ export function ConnectorSettingsForm({ connection, onSaved, lockedReason = null
     || authType !== connection.authType
     || chosenMode !== connection.credentialMode
     || (usesKey && apiKeyAuthScheme !== connection.apiKeyAuthScheme);
-  const requestedScopes = [...new Set(scopes.split(/[\s,]+/).filter(Boolean))];
+  const requestedScopes = parseRequestedScopes(scopes);
   const requestSelectedScopesOnly = selectedScopesOnly && requestedScopes.length > 0;
   const scopesChanged = requestedScopes.join(" ") !== (connection.requestedScopes ?? []).join(" ")
     || requestSelectedScopesOnly !== (connection.requestSelectedScopesOnly === true);
@@ -161,7 +163,7 @@ export function ConnectorSettingsForm({ connection, onSaved, lockedReason = null
       {authType === "oauth" ? <ManualOAuthFields url={url} draft={manualDraft} saved={connection.manualOAuthEndpoints ?? EMPTY_OAUTH_ADDRESSES} onChange={(value) => { setManualDraft(value); if (value.values.authorizationEndpoint) setShowOAuthApp(true); }} hasClientSecret={keepsSavedClientSecret || Boolean(clientSecret.trim())} disabled={managedByPlugin} /> : null}
       {authType === "oauth" ? (
         <Field label="Requested OAuth scopes">
-          <DenInput value={scopes} disabled={managedByPlugin} onChange={(event) => setScopes(event.target.value)} placeholder="records.read records.write" data-testid="connector-settings-scopes" />
+          <DenInput value={scopes} disabled={managedByPlugin} onChange={(event) => setScopes(event.target.value)} placeholder="Enter scopes separated by spaces" data-testid="connector-settings-scopes" />
         </Field>
       ) : null}
       {authType === "oauth" ? (
@@ -169,7 +171,7 @@ export function ConnectorSettingsForm({ connection, onSaved, lockedReason = null
           <DenCheckbox className="mt-0.5" checked={requestSelectedScopesOnly} disabled={managedByPlugin || requestedScopes.length === 0} onCheckedChange={setSelectedScopesOnly} data-testid="connector-settings-selected-scopes-only" />
           <span>
             Request only these scopes
-            <span className="block text-[12px] text-gray-500">Leaves out any other scopes the server asks for at sign-in. People who already signed in keep their access until they sign in again.</span>
+            <span className="block text-[12px] text-gray-500">{requestedScopes.length ? "The provider may reject a smaller request. OpenWork keeps offline_access if requested for renewal. Existing sign-ins keep their access until the next sign-in." : "Leave the field empty for provider defaults, or enter at least one scope to enable this option."}</span>
           </span>
         </label>
       ) : null}

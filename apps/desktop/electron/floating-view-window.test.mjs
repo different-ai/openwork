@@ -46,6 +46,17 @@ describe("floatingViewWindowOptions", () => {
     });
   });
 
+  it("reserves artifact portal windows for Mac", () => {
+    const frameName = "openwork-floating-artifact-1";
+    const request = { url: "about:blank", frameName };
+    assert.ok(floatingViewWindowOptions({ ...request, platform: "darwin" }));
+    for (const platform of ["linux", "win32"]) {
+      assert.equal(floatingViewWindowOptions({ ...request, platform }), null);
+    }
+    assert.equal(floatingViewWindowOptions({ url: "https://example.com", frameName, platform: "darwin" }), null);
+    assert.equal(floatingViewWindowOptions({ url: "about:blank", frameName: "openwork-floating-artifact-anything", platform: "darwin" }), null);
+  });
+
   it("rejects remote URLs and non-matching frame names", () => {
     assert.equal(floatingViewWindowOptions({ url: "https://example.com", frameName: "openwork-floating-browser" }), null);
     assert.equal(floatingViewWindowOptions({ url: "file:///tmp/x.html", frameName: "openwork-floating-browser" }), null);
@@ -78,6 +89,32 @@ describe("computerPopoutWindowOptions", () => {
 });
 
 describe("pop-out window navigation lockdown", () => {
+  it("allows the artifact's direct sandbox proxy and inert subframes without allowing redirects or new windows", () => {
+    const child = fakeChildWindow();
+    attachFloatingViewWindow(child, "artifact");
+    const navigate = child.listeners.get("will-frame-navigate");
+    const redirects = child.listeners.get("will-redirect");
+    const mainFrame = { parent: null };
+    const proxyFrame = { parent: mainFrame };
+    const previewFrame = { parent: proxyFrame };
+    const proxy = "https://worker.example/mcp-apps/sandbox.html?hostOrigin=null&csp=%7B%7D";
+    const prevented = (handler, options) => {
+      let blocked = false;
+      handler({ isMainFrame: false, frame: proxyFrame, initiator: mainFrame, url: proxy,
+        ...options, preventDefault: () => { blocked = true; } });
+      return blocked;
+    };
+    assert.equal(prevented(navigate, {}), false);
+    assert.equal(prevented(navigate, { frame: previewFrame, url: "about:srcdoc" }), false);
+    assert.equal(prevented(navigate, { isMainFrame: true }), true);
+    assert.equal(prevented(navigate, { frame: previewFrame, initiator: proxyFrame }), true);
+    assert.equal(prevented(navigate, { initiator: proxyFrame }), true);
+    assert.equal(prevented(navigate, { url: "https://worker.example/other.html" }), true);
+    assert.equal(prevented(navigate, { url: "file:///mcp-apps/sandbox.html?hostOrigin=null&csp=%7B%7D" }), true);
+    assert.equal(prevented(redirects, {}), true);
+    assert.deepEqual(child.getWindowOpenHandler()(), { action: "deny" });
+  });
+
   for (const [name, attach] of [
     ["attachFloatingViewWindow", attachFloatingViewWindow],
     ["attachComputerPopoutWindow", attachComputerPopoutWindow],

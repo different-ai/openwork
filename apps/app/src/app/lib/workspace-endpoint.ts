@@ -9,14 +9,23 @@ export type ResolvedWorkspaceEndpoint = {
   baseUrl: string;
   token: string;
   workspaceId: string;
-  client: OpenworkServerClient;
+  client: OpenworkServerClient | null;
   mountedBaseUrl: string;
   opencodeBaseUrl: string;
 };
 
+export type ServerWorkspaceEndpoint = ResolvedWorkspaceEndpoint & { client: OpenworkServerClient };
+
+export function hasServerClient(
+  endpoint: ResolvedWorkspaceEndpoint | null | undefined,
+): endpoint is ServerWorkspaceEndpoint {
+  return Boolean(endpoint?.client);
+}
+
 export type LocalServerHandle = {
   baseUrl: string | null | undefined;
   token: string | null | undefined;
+  cloudEngine?: boolean;
 };
 
 type WorkspaceEndpointInput = Pick<WorkspaceInfo, "id"> | null | undefined;
@@ -31,6 +40,17 @@ export function resolveWorkspaceEndpoint(
   if (!localBaseUrl) return null;
   const localToken = (localServer.token ?? "").trim();
   const workspaceId = workspace.id.trim();
+  if (localServer.cloudEngine) {
+    const mountedBaseUrl = localBaseUrl.replace(/\/+$/, "");
+    return {
+      baseUrl: localBaseUrl,
+      token: localToken,
+      workspaceId,
+      client: null,
+      mountedBaseUrl,
+      opencodeBaseUrl: `${mountedBaseUrl}/opencode2`,
+    };
+  }
   const client = createOpenworkServerClient({
     baseUrl: localBaseUrl,
     token: localToken || undefined,

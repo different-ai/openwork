@@ -1,4 +1,5 @@
 /** @jsxImportSource react */
+import { useControlPlaneDisplay } from "@/react-app/infra/control-plane-display";
 import type { Ref } from "react";
 import {
   ArrowUpRight,
@@ -10,7 +11,6 @@ import {
 import { t } from "../../../i18n";
 import { resolveExtensionIconSrc } from "../../design-system/extension-icon-src";
 import { DEFAULT_DEN_BASE_URL } from "../../../app/lib/den";
-import { DitherBackdrop } from "@/components/dither-backdrop";
 import { PageTitlebarRegion } from "@/components/page";
 import { Button } from "@/components/ui/button";
 import { TextInput } from "../../design-system/text-input";
@@ -60,6 +60,7 @@ const errorBannerClass =
   "rounded-xl border border-red-7/30 bg-red-1/40 px-3 py-2 text-xs text-red-11";
 
 export function DenSignInSurface(props: DenSignInSurfaceProps) {
+  const display = useControlPlaneDisplay({ brandAppName: props.appName });
   const variant: DenSignInSurfaceVariant = props.variant ?? "panel";
   const appName = props.appName?.trim() || "OpenWork";
 
@@ -69,11 +70,11 @@ export function DenSignInSurface(props: DenSignInSurfaceProps) {
         <div className="space-y-2">
           <div className={headerBadgeClass}>
             <Cloud size={13} className="text-dls-secondary" />
-            {t("den.cloud_section_title")}
+            {display.isHosted ? t("den.cloud_section_title") : display.serviceName}
           </div>
           <div>
             <div className="text-sm font-medium text-dls-text">
-              {t("den.signin_title")}
+              {display.isHosted ? t("den.signin_title") : t("den.service_signin", { service: display.serviceName })}
             </div>
           </div>
         </div>
@@ -172,7 +173,7 @@ export function DenSignInSurface(props: DenSignInSurfaceProps) {
             }
             placeholder={t("den.signin_link_placeholder")}
             disabled={props.authBusy || props.sessionBusy}
-            hint={t("den.signin_link_hint")}
+            hint={t(display.isHosted ? "den.signin_link_hint" : "den.organization_signin_link_hint")}
           />
           <div className="flex flex-wrap items-center gap-2">
             <Button
@@ -202,10 +203,6 @@ export function DenSignInSurface(props: DenSignInSurfaceProps) {
   if (variant === "fullscreen") {
     return (
       <div ref={props.ref} className="relative min-h-dvh bg-background text-foreground">
-        <div className="pointer-events-none absolute inset-0 z-0 overflow-hidden opacity-[0.1] dark:invert">
-          <DitherBackdrop />
-        </div>
-
         <PageTitlebarRegion />
 
         <div className="relative z-10 flex min-h-dvh items-center justify-center px-6 py-16">
@@ -293,7 +290,7 @@ export function DenSignInSurface(props: DenSignInSurfaceProps) {
                       }
                       placeholder={t("den.signin_link_placeholder")}
                       disabled={props.authBusy || props.sessionBusy}
-                      hint={t("den.signin_link_hint")}
+                      hint={t(display.isHosted ? "den.signin_link_hint" : "den.organization_signin_link_hint")}
                     />
                     <button
                       type="button"

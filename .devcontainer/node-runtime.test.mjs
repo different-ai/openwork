@@ -6,8 +6,8 @@ import { join } from "node:path"
 import { test } from "node:test"
 
 const checksums = {
-  amd64: "6c172a9ab6718f7b801fb5a7bd486af2ee5e32758086a04b84fcce2aa77095e6",
-  arm64: "dbabf7a1cbf947e6059ffad2c27b80041db97dea1e553b62afdee7f13fca336e",
+  amd64: "e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17",
+  arm64: "1d72b6c0f94bed300f455af7a57c373b1b899cf6768c51176b336a200db5de31",
 }
 
 for (const file of ["Dockerfile.daytona-server", "Dockerfile.daytona-vnc"]) {
@@ -18,14 +18,14 @@ for (const file of ["Dockerfile.daytona-server", "Dockerfile.daytona-vnc"]) {
 
   test(`${file} pins official artifacts and preserves Daytona's launcher path`, () => {
     assert.equal(spawnSync("sh", ["-n"], { input: script }).status, 0)
-    assert.match(script, /https:\/\/nodejs\.org\/dist\/v24\.22\.1\/node-v24\.22\.1-linux-\$node_arch\.tar\.xz/)
+    assert.match(script, /https:\/\/nodejs\.org\/dist\/v24\.24\.0\/node-v24\.24\.0-linux-\$node_arch\.tar\.xz/)
     for (const [arch, checksum] of Object.entries(checksums)) {
       assert.ok(script.includes(`${arch}) node_arch=${arch === "amd64" ? "x64" : "arm64"}; node_sha256=${checksum}`))
     }
     assert.ok(script.indexOf("sha256sum -c -") < script.indexOf("tar -xJf"))
     assert.match(source, /ENV PATH="\/usr\/local\/share\/nvm\/current\/bin:\$PATH"/)
     assert.ok(source.indexOf(block) < source.indexOf("/usr/local/share/nvm/current/bin/npm install"))
-    assert.match(source, /USER daytona\nRUN test "\$\(node --version\)" = v24\.22\.1/)
+    assert.match(source, /USER daytona\nRUN test "\$\(node --version\)" = v24\.24\.0/)
     assert.match(source, /\bxz-utils\b/)
   })
 
@@ -46,7 +46,7 @@ for (const file of ["Dockerfile.daytona-server", "Dockerfile.daytona-vnc"]) {
     stub("tar", `test "$1" = -xJf; test "$3" = -C
       echo extracted >> "$TEST_LOG"
       mkdir -p "$4/bin"
-      printf '#!/bin/sh\\necho v24.22.1\\n' > "$4/bin/node"
+      printf '#!/bin/sh\\necho v24.24.0\\n' > "$4/bin/node"
       chmod +x "$4/bin/node"`)
     stub("chown", ":")
     const result = spawnSync("sh", ["-c", script.replaceAll("/usr/local/share/nvm", nvm)], {
@@ -62,9 +62,9 @@ for (const file of ["Dockerfile.daytona-server", "Dockerfile.daytona-vnc"]) {
       const run = runInstaller(arch)
       try {
         assert.equal(run.result.status, 0, run.result.stderr)
-        assert.equal(readlinkSync(join(run.nvm, "current")), join(run.nvm, "versions/node/v24.22.1"))
-        assert.equal(readFileSync(join(run.nvm, "alias/default"), "utf8"), "v24.22.1\n")
-        assert.match(run.events, new RegExp(`node-v24\\.22\\.1-linux-${arch === "amd64" ? "x64" : "arm64"}\\.tar\\.xz`))
+        assert.equal(readlinkSync(join(run.nvm, "current")), join(run.nvm, "versions/node/v24.24.0"))
+        assert.equal(readFileSync(join(run.nvm, "alias/default"), "utf8"), "v24.24.0\n")
+        assert.match(run.events, new RegExp(`node-v24\\.24\\.0-linux-${arch === "amd64" ? "x64" : "arm64"}\\.tar\\.xz`))
         assert.match(run.events, /verified\nextracted\n/)
       } finally { rmSync(run.root, { recursive: true, force: true }) }
     })
@@ -84,6 +84,6 @@ for (const file of ["Dockerfile.daytona-server", "Dockerfile.daytona-vnc"]) {
 
 test("workspace devcontainer documentation matches the pinned runtime", () => {
   const source = readFileSync(new URL("docker-compose.yml", import.meta.url), "utf8")
-  assert.match(source, /Workspace container with Node 24\.22\.1/)
+  assert.match(source, /Workspace container with Node 24\.24\.0/)
   assert.doesNotMatch(source, /Workspace container with Node 20/)
 })

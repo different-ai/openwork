@@ -2,8 +2,8 @@
 
 import type { XlsxWorkbook } from "@openwork/workbook";
 import { Menu } from "@base-ui/react/menu";
-import { Check, Download, Ellipsis, ExternalLink, Link, Maximize2, Minimize2, Share, X } from "lucide-react";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { Check, Copy, Download, Ellipsis, ExternalLink, Link, Maximize2, Minimize2, Share, X } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   downloadArtifactFile,
   fetchArtifactFileUrl,
@@ -16,7 +16,8 @@ import {
   useArtifactTitle,
   type ArtifactHostAdapter,
 } from "./adapter";
-import { artifactKind, extensionOf, openworkAppId, tabType, type ArtifactItem, type ArtifactKind, type ArtifactPreviewManifest } from "./artifact";
+import { OfficeVisualPreview } from "./office-visual-preview";
+import { artifactKind, extensionOf, openworkAppId, visualOfficeKind, tabType, type ArtifactItem, type ArtifactKind, type ArtifactPreviewManifest } from "./artifact";
 import { ArtifactIcon } from "./artifact-card";
 import { ArtifactMarkdown } from "./markdown";
 import { OpenWorkApp } from "./openwork-app";
@@ -93,7 +94,7 @@ export function ArtifactView({
 }) {
   const host = useArtifactHost();
   const justUpdated = useJustUpdated(file.updatedAt);
-  const kind = artifactKind(file);
+  const kind = visualOfficeKind(file, host.officeVisualReview) ?? artifactKind(file);
   const title = useArtifactTitle(file);
   const actions = useArtifactActions(file, title);
   return (
@@ -213,7 +214,31 @@ function ArtifactMenu({ actions, expanded, onExpand }: { actions: readonly Artif
   );
 }
 
+function VisualOfficeFile({ file, fallback }: { file: ArtifactItem; fallback: ReactNode }) {
+  const { onOfficeVisualReview } = useArtifactHost();
+  const query = useArtifactFileBytes(file.id, file.updatedAt);
+  const bytes = useMemo(() => query.data ? new Uint8Array(query.data).buffer : null, [query.data]);
+  const reportPreview = useCallback((node: HTMLDivElement | null) => {
+    if (node) onOfficeVisualReview?.();
+  }, [onOfficeVisualReview]);
+  if (query.isError) return fallback;
+  if (!bytes) return <Loading />;
+  return (
+    <div className="h-full" ref={reportPreview}>
+      <OfficeVisualPreview bytes={bytes} filename={file.name} fallback={fallback} />
+    </div>
+  );
+}
+
 function FilePreview({ file }: { file: ArtifactItem }) {
+  const host = useArtifactHost();
+  const visualKind = visualOfficeKind(file, host.officeVisualReview);
+  if (visualKind) {
+    const fallback = visualKind === "sheet"
+      ? <BytesPreview file={file} kind="sheet" />
+      : <OfficePreview file={file} kind={visualKind} />;
+    return <VisualOfficeFile key={file.updatedAt} file={file} fallback={fallback} />;
+  }
   const kind = artifactKind(file);
   if (kind === "app") return <OpenWorkApp appId={openworkAppId(file) ?? ""} title={file.name} />;
   if (kind === "image") return <ImagePreview file={file} />;
@@ -388,15 +413,49 @@ function BytesPreview({ file, kind }: { file: ArtifactItem; kind: Exclude<Artifa
   if (kind === "sheet") return <SheetPreview file={file} bytes={bytes.data} />;
   const text = new TextDecoder().decode(bytes.data.subarray(0, 2_000_000));
   if (kind === "markdown") {
-    return (
-      <div className="mx-auto max-w-[680px] p-8">
-        {host.renderMarkdown ? host.renderMarkdown(text) : <ArtifactMarkdown text={text} />}
-      </div>
-    );
+    const body = host.renderMarkdown ? host.renderMarkdown(text) : <ArtifactMarkdown text={text} />;
+    if (host.officeVisualReview === true) return <MarkdownDocument key={file.updatedAt} empty={!text.trim()}>{body}</MarkdownDocument>;
+    return <div className="mx-auto max-w-[680px] p-8">{body}</div>;
   }
   if (kind === "csv") return <Grid rows={parseDelimited(text, extensionOf(file.name) === "tsv" ? "\t" : ",")} />;
   if (kind === "html") return <iframe srcDoc={text} sandbox="allow-scripts" title={file.name} className="block min-h-0 w-full flex-1 border-0 bg-white" />;
   return <pre className="whitespace-pre-wrap break-words p-6 font-mono text-[12px] leading-5 text-[var(--oa-text)]">{text}</pre>;
+}
+
+function MarkdownDocument({ children, empty }: { children: ReactNode; empty: boolean }) {
+  const content = useRef<HTMLDivElement>(null);
+  const [copyStatus, setCopyStatus] = useState("");
+
+  async function copyText() {
+    const text = content.current?.innerText;
+    if (!text?.trim()) {
+      setCopyStatus("No text to copy");
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopyStatus("Text copied");
+    } catch {
+      setCopyStatus("Couldn't copy text. Select the text to copy it instead.");
+    }
+  }
+
+  return (
+    <article className="oa-markdown-document">
+      {empty ? <p className="text-[var(--oa-muted)]">This document is empty.</p> : (
+        <>
+          <div className="oa-markdown-toolbar">
+            <button type="button" className="oa-markdown-copy" onClick={() => void copyText()}>
+              <Copy size={16} strokeWidth={1.5} aria-hidden />
+              Copy text
+            </button>
+            <span role="status">{copyStatus}</span>
+          </div>
+          <div className="oa-markdown-content" ref={content}>{children}</div>
+        </>
+      )}
+    </article>
+  );
 }
 
 function SheetPreview({ file, bytes }: { file: ArtifactItem; bytes: Uint8Array }) {

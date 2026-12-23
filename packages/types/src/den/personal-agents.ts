@@ -357,13 +357,29 @@ export const personalAgentChatResponseSchema = z.object({
 }).meta({ ref: "PersonalAgentChatResponse" })
 export type PersonalAgentChatResponse = z.infer<typeof personalAgentChatResponseSchema>
 
+export const PERSONAL_AGENT_IMAGE_MAX_BYTES = 5 * 1024 * 1024
+export const PERSONAL_AGENT_IMAGES_MAX = 4
+export const personalAgentImageSchema = z.object({
+  id: z.string().regex(/^fl_[a-f0-9]{32}$/),
+  name: z.string().min(1).max(255),
+  mediaType: z.enum(["image/png", "image/jpeg", "image/gif", "image/webp"]),
+  size: z.number().int().positive().max(PERSONAL_AGENT_IMAGE_MAX_BYTES),
+}).strict()
+export type PersonalAgentImage = z.infer<typeof personalAgentImageSchema>
+export const personalAgentImageUploadSchema = z.object({
+  name: z.string().trim().min(1).max(255),
+  mediaType: personalAgentImageSchema.shape.mediaType,
+  data: z.string().min(4).max(4 * Math.ceil(PERSONAL_AGENT_IMAGE_MAX_BYTES / 3)).refine(value => value.length % 4 === 0 && !/[^A-Za-z0-9+/]/.test(value.replace(/={1,2}$/, "")), "Invalid base64 image"),
+}).strict()
+
 export const sendPersonalAgentChatMessageSchema = z.object({
   clientMessageId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/).transform((value) => value.toLowerCase()),
-  message: z.string().trim().min(1).max(16_000),
+  message: z.string().trim().max(16_000),
+  attachments: z.array(personalAgentImageSchema).max(PERSONAL_AGENT_IMAGES_MAX).optional(),
   references: conversationReferencesSchema.optional(),
   handBack: z.boolean().optional()
     .describe("True when the person had control of the agent's browser or computer: the agent gets it back before this turn starts."),
-}).strict()
+}).strict().refine(input => input.message.length > 0 || Boolean(input.attachments?.length), "A message or image is required")
 export type SendPersonalAgentChatMessage = z.infer<typeof sendPersonalAgentChatMessageSchema>
 
 export const personalAgentChatPartSchema = z.discriminatedUnion("type", [
@@ -474,6 +490,7 @@ export const personalAgentChatTurnSchema = z.object({
   id: z.string(),
   clientMessageId: z.string(),
   message: z.string(),
+  attachments: z.array(personalAgentImageSchema).max(PERSONAL_AGENT_IMAGES_MAX).optional(),
   references: conversationReferencesSchema.optional(),
   status: z.enum(["running", "succeeded", "failed"]),
   reply: z.string().nullable(),

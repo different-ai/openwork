@@ -12,6 +12,14 @@ const WITHIN = 45_000;
 test("a member shares their Automation with one teammate, who adds a paused copy of their own", async ({ world, user, probe, step, evidence }) => {
   const sam = user.on(world.owner);
   const riley = user.on(world.teammate);
+  const viewport = { width: 1280, height: 860, deviceScaleFactor: 1 };
+  await sam.resizeViewport(viewport);
+  await riley.resizeViewport(viewport);
+  const clickButton = async (person: typeof sam, label: string | RegExp) => {
+    const button = { role: "button", label } as const;
+    await person.see(button, { timeoutMs: WITHIN });
+    await person.click(button);
+  };
   const samPage = probe.on(world.owner);
   const rileyPage = probe.on(world.teammate);
   const count = async (page: typeof samPage, selector: string) => (await page.dom(selector)).elements.length;
@@ -35,11 +43,11 @@ test("a member shares their Automation with one teammate, who adds a paused copy
   await step("the owner opens Share and picks one teammate; sharing with everyone is locked for a plain member", async () => {
     await world.setSharing(true);
     await sam.reload();
-    await sam.click({ role: "button", label: "Automations" }, { timeoutMs: WITHIN });
-    await sam.click({ role: "button", label: new RegExp(world.name) }, { timeoutMs: WITHIN });
-    await sam.click({ role: "button", label: "Share" }, { timeoutMs: WITHIN });
+    await clickButton(sam, "Automations");
+    await clickButton(sam, new RegExp(world.name));
+    await clickButton(sam, "Share");
     await sam.see({ text: `Share ${world.name}` }, { timeoutMs: WITHIN });
-    await sam.click({ role: "button", label: "Add people" }, { timeoutMs: WITHIN });
+    await clickButton(sam, "Add people");
     await sam.click({ role: "menuitem", label: new RegExp(world.teammateName) });
     await sam.see({ role: "button", label: `Remove ${world.teammateName}` }, { timeoutMs: WITHIN });
     const everyoneLocked = await count(samPage, "#automation-sharing-everyone:disabled");
@@ -70,7 +78,7 @@ test("a member shares their Automation with one teammate, who adds a paused copy
 
   await step("the teammate finds it under Shared with you, with who shared it", async () => {
     await riley.reload();
-    await riley.click({ role: "button", label: "Automations" }, { timeoutMs: WITHIN });
+    await clickButton(riley, "Automations");
     await riley.see({ text: "Shared with you" }, { timeoutMs: WITHIN });
     const rows = await texts(rileyPage, "[data-shared-automation-id]");
     const mine = await world.teammateAutomations();
@@ -105,7 +113,7 @@ test("a member shares their Automation with one teammate, who adds a paused copy
 
   await step("after: the owner stops sharing; it leaves the teammate's list and their copy stays", async () => {
     await sam.click({ role: "button", label: "Shared" });
-    await sam.click({ role: "button", label: `Remove ${world.teammateName}` }, { timeoutMs: WITHIN });
+    await clickButton(sam, `Remove ${world.teammateName}`);
     await sam.click({ role: "button", label: "Save changes" });
     await sam.see({ text: "No longer shared" }, { timeoutMs: WITHIN });
     await riley.click({ role: "button", label: "Back to Automations" });

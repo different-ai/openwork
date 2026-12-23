@@ -1758,6 +1758,76 @@
       "when": 1796345137787,
       "tag": "0251_capability_tool_outcome_daily",
       "breakpoints": true
+    },
+    {
+      "idx": 252,
+      "version": "5",
+      "when": 1796688350387,
+      "tag": "0252_workerd_artifact_migration",
+      "breakpoints": true
+    },
+    {
+      "idx": 253,
+      "version": "5",
+      "when": 1796771062894,
+      "tag": "0253_gateway_federation",
+      "breakpoints": true
+    },
+    {
+      "idx": 254,
+      "version": "5",
+      "when": 1796952522338,
+      "tag": "0254_organization_sandbox_link",
+      "breakpoints": true
+    },
+    {
+      "idx": 255,
+      "version": "5",
+      "when": 1796952522339,
+      "tag": "0255_private_value_rules",
+      "breakpoints": true
+    },
+    {
+      "idx": 256,
+      "version": "5",
+      "when": 1796965265104,
+      "tag": "0256_record_permissions",
+      "breakpoints": true
+    },
+    {
+      "idx": 257,
+      "version": "5",
+      "when": 1797289224818,
+      "tag": "0257_connector_access_requests",
+      "breakpoints": true
+    },
+    {
+      "idx": 258,
+      "version": "5",
+      "when": 1797380659231,
+      "tag": "0258_cloud_connector_write_receipt",
+      "breakpoints": true
+    },
+    {
+      "idx": 259,
+      "version": "5",
+      "when": 1797887021028,
+      "tag": "0259_automation_owner_calendar",
+      "breakpoints": true
+    },
+    {
+      "idx": 260,
+      "version": "5",
+      "when": 1797890244317,
+      "tag": "0260_listener_watch",
+      "breakpoints": true
+    },
+    {
+      "idx": 261,
+      "version": "5",
+      "when": 1797903986816,
+      "tag": "0261_gateway_model_profiles",
+      "breakpoints": true
     }
   ]
 }

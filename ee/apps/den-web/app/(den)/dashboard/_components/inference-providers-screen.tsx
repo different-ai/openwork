@@ -8,7 +8,7 @@ import { DenButton, buttonVariants } from "../../_components/ui/button";
 import { AUTOMATION_CARD_CLASS, CARD_TITLE_CLASS, SECTION_TITLE_CLASS } from "../../_components/ui/dashboard-styles";
 import { DenNotice } from "../../_components/ui/notice";
 import { autoRouterModelName, type AutoRouter, type AutoRouterRoutingState } from "@openwork/types/den/auto-router";
-import { getAiGatewayProviderRoute, getAiGatewaySmartRouterRoute, getNewAiGatewayProviderRoute } from "../../_lib/den-org";
+import { getAiGatewayProviderRoute, getAiGatewaySmartRouterRoute, getNewAiGatewayProviderRoute, getOrgAccessFlags, getOrgSettingsRoute, orgFeatureEnabled } from "../../_lib/den-org";
 import { useOrgDashboard } from "../_providers/org-dashboard-provider";
 import { useAutoRouters } from "./auto-router-data";
 import { assignmentIsEmpty, assignmentSummary } from "./auto-router-model";
@@ -65,9 +65,10 @@ export function ProviderRow({ provider, orgSlug, orgContext }: {
   orgSlug: string | null;
   orgContext: ReturnType<typeof useOrgDashboard>["orgContext"];
 }) {
+  const focused = orgFeatureEnabled(orgContext, "onboardingImprovement");
   const accessGroupId = provider.litellm ? liteLlmAccessGroupId(provider) : provider.truefoundry ? trueFoundryAccessGroupId(provider) : null;
   const audience = describeGatewayAccess(accessGroupId ? { ...provider, accessGrants: (provider.accessGrants ?? []).filter((grant) => grant.modelGroupId === accessGroupId) } : provider, {
-    organization: null,
+    organization: focused ? orgContext?.organization.name ?? null : null,
     teamName: (teamId) => orgContext?.teams.find((team) => team.id === teamId)?.name,
     memberName: (memberId) => orgContext?.members.find((member) => member.id === memberId)?.user.name,
   });
@@ -92,9 +93,12 @@ export function ProviderRow({ provider, orgSlug, orgContext }: {
       : nobody
         ? { label: "Give access", tone: "warning" }
         : { label: "Ready", tone: "success" };
+  const href = getAiGatewayProviderRoute(orgSlug, provider.id) + (focused && ready && !customProvider && !litellm && !truefoundry ? "#gateway-access-heading" : "");
   return (
     <GatewayRow
       rowTestId="gateway-provider-row"
+      href={href}
+      stretch
       lead={<DenBrandMark
         name={customProvider ? provider.name : provider.providerId}
         simpleIconSlug={customProvider ? undefined : getProviderIconSlug(provider.providerId)}
@@ -110,12 +114,12 @@ export function ProviderRow({ provider, orgSlug, orgContext }: {
         audienceTestId="gateway-provider-audience"
         status={status}
         open={<Link
-          href={getAiGatewayProviderRoute(orgSlug, provider.id)}
+          href={href}
           data-testid="gateway-provider-open"
-          aria-label={`Manage ${provider.name}`}
+          aria-label={focused && ready ? `Manage access to ${provider.name}` : `Manage ${provider.name}`}
           className={buttonVariants({ variant: "secondary", size: "sm" })}
         >
-          {ready ? "Manage" : "Set up"}
+          {ready ? (focused ? "Manage access" : "Manage") : "Set up"}
         </Link>}
       />}
     />
@@ -132,9 +136,12 @@ function SmartRouterRow({ router, routing, orgSlug }: { router: AutoRouter; rout
     : nobody
       ? { label: "Give access", tone: "warning" }
       : { label: "Ready", tone: "success" };
+  const href = getAiGatewaySmartRouterRoute(orgSlug, router.id, nobody ? "access" : undefined);
   return (
     <GatewayRow
       rowTestId="auto-router-row"
+      href={href}
+      stretch
       rowData={{ "data-router-id": router.id }}
       lead={<RowTile icon={Sparkles} />}
       name={name}
@@ -146,7 +153,7 @@ function SmartRouterRow({ router, routing, orgSlug }: { router: AutoRouter; rout
         audienceTestId="auto-router-audience"
         status={status}
         open={<Link
-          href={getAiGatewaySmartRouterRoute(orgSlug, router.id, nobody ? "access" : undefined)}
+          href={href}
           data-testid="auto-router-open"
           aria-label={`Manage ${name}`}
           className={buttonVariants({ variant: "secondary", size: "sm" })}
@@ -187,17 +194,19 @@ export function GatewayProvidersSection() {
   const routing = smartRouters.data?.routing ?? "unknown";
   const canAddSmartRouter = smartRouters.data?.canEdit === true;
   const empty = !busy && !error && inferenceProviders.length === 0;
+  const focused = orgFeatureEnabled(orgContext, "onboardingImprovement");
+  const canSeePolicy = orgContext && getOrgAccessFlags(orgContext.currentMember.role, orgContext.currentMember.isOwner, orgContext.currentMember.permissions).canViewDesktopPolicies;
 
   return (
     <div>
       {error ? <DenNotice message="Could not load your providers. Your saved configuration has not changed." tone="error" presentation="inline" className="mb-6" action={<DenButton size="sm" variant="secondary" onClick={() => void reloadProviders()}>Retry</DenButton>} /> : null}
 
-      {empty ? <div className="mb-6"><GatewayWhoCanUseModels /></div> : null}
+      {!focused && empty ? <div className="mb-6"><GatewayWhoCanUseModels /></div> : null}
       {empty ? <EmptyState orgSlug={orgSlug} /> : (
         <>
-          <GatewayWhoCanUseModels />
+          {!focused ? <GatewayWhoCanUseModels /> : null}
 
-          <section aria-labelledby="gateway-providers-heading" className="mt-8">
+          <section aria-labelledby="gateway-providers-heading" className={focused ? undefined : "mt-8"}>
             <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
               <h2 id="gateway-providers-heading" className="sr-only">Providers</h2>
               <FilterInput value={query} onChange={setQuery} className="w-64 max-w-full" />
@@ -227,6 +236,12 @@ export function GatewayProvidersSection() {
           </section>
         </>
       )}
+      {focused && canSeePolicy ? (
+        <p className={`mt-4 text-xs ${MUTED}`}>
+          Manage personal API keys, local models and Auto in{" "}
+          <Link className="font-medium text-foreground underline underline-offset-2" href={`${getOrgSettingsRoute(orgSlug)}#models`}>Model settings</Link>.
+        </p>
+      ) : null}
     </div>
   );
 }

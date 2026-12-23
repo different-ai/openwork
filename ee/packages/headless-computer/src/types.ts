@@ -26,6 +26,11 @@ export type SiteLoginSource = {
   release(input: SiteLoginReleaseInput): Promise<({ ok: true } & SiteLoginRelease) | SiteLoginFailure>
 }
 export type DesktopRunPolicy = { browserRecovery: boolean; siteLogins?: SiteLoginSource }
+export type PresentationReview = {
+  enabled(sessionId: string): boolean
+  maxBytes: number
+  inspect(bytes: Uint8Array): Promise<{ slideCount: number; issues: Array<{ slide: number; kind: string; message: string }> }>
+}
 export type ToolResult = { output: string; isError: boolean; images?: ToolImage[]; documents?: ToolDocument[] }
 
 /** A file kept for the person (an upload, or something the agent handed back). */
@@ -39,6 +44,7 @@ export interface ComputerFiles {
   add(sessionId: string, input: { name: string; bytes: Uint8Array<ArrayBuffer>; source: "agent" }): Promise<ComputerFile>
   replace(sessionId: string, id: string, input: { bytes: Uint8Array<ArrayBuffer> }): Promise<ComputerFile | null>
   putPreview(sessionId: string, id: string, pages: Array<Uint8Array<ArrayBuffer>>, size: { width: number; height: number }): Promise<boolean>
+  readPreviewPage?(sessionId: string, id: string, page: number): Promise<Uint8Array | null>
   downloadUrl?(sessionId: string, id: string, expiresSeconds: number): Promise<string | null>
   receive?(
     sessionId: string,

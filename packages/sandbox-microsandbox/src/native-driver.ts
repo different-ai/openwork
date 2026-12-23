@@ -70,10 +70,10 @@ export function createNativeDriver(load: () => Promise<Microsandbox> = () => imp
   }
   function network(m: Microsandbox, config: GuestConfig) {
     return (builder: Network): Network => {
-      const deny = m.NetworkPolicy.builder().defaultEgress("deny").defaultIngress("allow")
+      const policy = m.NetworkPolicy.builder().defaultEgress(config.network.egress === "all" ? "allow" : "deny").defaultIngress("allow")
       const domains = config.network.egress === "allow-list" ? [...config.network.domains] : []
       let result = builder
-        .policy(domains.length ? deny.egress(rule => rule.tcp().ports([80, 443]).allowDomains(domains)) : deny)
+        .policy(domains.length ? policy.egress(rule => rule.tcp().ports([80, 443]).allowDomains(domains)) : policy)
         .dns(dns => dns.rebindProtection(true))
       for (const port of config.ports) result = result.portBind(LOOPBACK, port.hostPort, port.guestPort)
       return result

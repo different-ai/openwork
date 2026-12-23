@@ -1,5 +1,25 @@
 import {
+  AGENT_MCP_SKILLS_CAPABILITY_HEADER,
+  AGENT_PRIVATE_VALUES_CAPABILITY_HEADER,
+  AGENT_SANDBOX_MODES_CAPABILITY_HEADER,
+  AGENT_SANDBOX_ONLY_CAPABILITY_HEADER,
+} from "@openwork/types/den/agent-permissions";
+import { PRIVATE_VALUE_LAYERS_CAPABILITY_HEADER } from "@openwork/types/den/private-value-layers";
+import {
   boundRemoteSessionsResponseSchema,
+  cloudChatBindingSchema,
+  cloudChatSharedFileSchema,
+  cloudChatComposerSchema,
+  cloudChatComputersSchema,
+  cloudChatListSchema,
+  cloudChatLiveCursorSchema,
+  cloudChatLiveReplySchema,
+  cloudChatRunsSchema,
+  cloudChatSchema,
+  cloudChatSessionIdSchema,
+  type CloudChat,
+  type CloudChatLiveReply,
+  type CloudChatRuns,
   memberSessionListResponseSchema,
   remoteSessionStreamSnapshotEventSchema,
   remoteSessionStreamUpdateEventSchema,
@@ -11,7 +31,12 @@ import {
   type RemoteSessionTailResponse,
 } from "@openwork/types/den/remote-sessions";
 import { memberSandboxStatusSchema } from "@openwork/types/den/sandbox-organizations";
+import { mcpRegistrationStatusSchema, type McpRegistrationStatus } from "@openwork/types/den/mcp-registration";
+import { DenActivationError } from "./enterprise-activation";
 import { builtMcpAppCatalogSchema, type BuiltMcpAppCatalogEntry } from "./built-mcp-app-catalog";
+import { mcpAppCspSchema } from "@openwork/types/mcp-app";
+import { z } from "zod";
+import type { OpenworkMcpAppToolResult } from "./openwork-server";
 import {
   normalizeDesktopConfig,
   type DesktopConfig as SharedDesktopConfig,
@@ -69,6 +94,7 @@ import {
   cloudCodingPushDecisionInputSchema, cloudCodingRedirectSchema, type CloudCodingPushDecisionInput,
 } from "@openwork/types/den/cloud-coding";
 import type { GatewayAuthorizationRequest, GatewayProviderSummary } from "@openwork/types/den/gateway";
+import { canAnswerTestPrompt, gatewayModelConfigurationError, sortModelsNewestFirst } from "@openwork/types/den/inference";
 import { claimNotificationResponseSchema, notificationListSchema, type Notification } from "@openwork/types/den/notifications";
 import { parseGatewayUsableModel } from "./gateway-usable-model";
 import type { DesktopStartupReport } from "@openwork/types/den/diagnostics";
@@ -78,6 +104,7 @@ import {
 } from "../../react-app/domains/session/surface/model-removal-inventory";
 export type { ModelRemovalInventory } from "../../react-app/domains/session/surface/model-removal-inventory";
 import { activationStateSchema, type ActivationEventRequest, type ActivationState } from "@openwork/types/den/activation";
+import { listAllConnectorRequests, connectorAccessRequestResponseSchema } from "@openwork/types/den/connector-access-requests";
 import { deviceShareOptionsSchema, type DeviceShareOptions } from "@openwork/types/den/device-provider-share";
 import {
   remoteSessionStatusResultSchema,
@@ -136,6 +163,7 @@ import {
   getDesktopBootstrapConfig as getDesktopBootstrapConfigFromShell,
   readDesktopDistributionInfo,
   readInitialDesktopBootstrapConfig,
+  resolveEnterpriseActivationTarget,
   setDesktopBootstrapConfig as setDesktopBootstrapConfigInShell,
   type DesktopBootstrapConfig as ShellDesktopBootstrapConfig,
 } from "./desktop";
@@ -177,6 +205,8 @@ export const CLOUD_MCP_SYNC_MARKER_STORAGE_KEY = "openwork.den.mcp.sync";
 const ORG_PROXY_HEADER = "x-openwork-legacy-org-id";
 const ORG_SCOPE_HEADER = "x-openwork-org-id";
 const DEFAULT_DEN_TIMEOUT_MS = 12_000;
+const CLOUD_CHAT_LIVE_HOLD_MS = 5_000;
+const CLOUD_CHAT_FILE_TRANSFER_TIMEOUT_MS = 120_000;
 
 const BUILD_DEN_BASE_URL =
   readOpenworkGatewayDenBaseUrl() ||
@@ -274,6 +304,7 @@ export type DenBootstrapPrepared = DenBootstrapOrgSkill & {
 export type DenEnterpriseActivation = {
   activatedAt: string;
   denBaseUrl: string;
+  denApiBaseUrl?: string | null;
 };
 
 export type DenBootstrapConfig = DenBaseUrls & {
@@ -393,7 +424,7 @@ export type DenOrgGatewayProvider = Pick<GatewayProviderSummary, "id" | "provide
 export type DenOrgUsableGatewayProvider = Pick<
   GatewayProviderSummary,
   "id" | "providerId" | "name" | "source" | "credentialStatus" | "updatedAt" | "models" | "authorizationRequests"
->;
+> & { gatewayBaseUrl?: string; providerNpm?: string };
 
 export type DenOrgLlmProviderModel = {
   id: string;
@@ -457,6 +488,7 @@ export type DenExternalMcpConnection = {
 };
 
 export type DenExternalMcpPreset = {
+  registrationStatus?: McpRegistrationStatus;
   presetId: string;
   displayName: string;
   description: string;
@@ -808,7 +840,7 @@ function ensureDenApiBasePath(input: string | null | undefined): string | null {
 
 const HOSTED_DEN_APEX_HOST = "openworklabs.com";
 
-function isHostedDenHost(hostname: string): boolean {
+export function isHostedDenHost(hostname: string): boolean {
   const normalized = hostname.trim().toLowerCase();
   return normalized === HOSTED_DEN_APEX_HOST || normalized.endsWith(`.${HOSTED_DEN_APEX_HOST}`);
 }
@@ -922,6 +954,10 @@ export function resolveCloudMcpResourceUrl(resource: string | null | undefined):
   }
 }
 
+function isEnterpriseDesktop(): boolean {
+  return isDesktopRuntime() && readDesktopDistributionInfo().flavor === "enterprise";
+}
+
 function resolveDenBootstrapConfig(
   input: {
     baseUrl: string;
@@ -939,8 +975,10 @@ function resolveDenBootstrapConfig(
     enterpriseActivation?: DenEnterpriseActivation | null;
   },
 ): DenBootstrapConfig {
+  const boundApiBaseUrl = isEnterpriseDesktop() ? input.enterpriseActivation?.denApiBaseUrl : null;
   return {
     ...resolveDenBaseUrls(input),
+    ...(boundApiBaseUrl ? { apiBaseUrl: normalizeDenBaseUrl(boundApiBaseUrl) ?? boundApiBaseUrl } : {}),
     source: input.source === "file" || input.fromFile === true ? "file" : "default",
     requireSignin: input.requireSignin === true,
     ...(typeof input.requireActivation === "boolean"
@@ -1004,7 +1042,7 @@ async function resolveDenBootstrapConfigWithRuntimeApi(
   input: Parameters<typeof resolveDenBootstrapConfig>[0],
 ): Promise<DenBootstrapConfig> {
   const resolved = resolveDenBootstrapConfig(input);
-  if (!isDesktopRuntime()) {
+  if (!isDesktopRuntime() || isEnterpriseDesktop()) {
     return resolved;
   }
 
@@ -1033,8 +1071,27 @@ async function resolveBootBootstrapConfig(
 }
 
 export async function resolveDenBaseUrlsForDestination(
-  input: { baseUrl: string; apiBaseUrl?: string | null },
-): Promise<DenBaseUrls> {
+  input: { baseUrl: string; apiBaseUrl?: string | null; allowPrompt?: boolean },
+): Promise<DenBaseUrls & { approvalToken?: string }> {
+  if (isEnterpriseDesktop()) {
+    const result = await resolveEnterpriseActivationTarget({
+      baseUrl: input.baseUrl,
+      ...(input.allowPrompt !== undefined ? { allowPrompt: input.allowPrompt } : {}),
+    });
+    if (result.status === "confirmation_required") {
+      throw new DenActivationError(result.reason, result.message);
+    }
+    if (result.status === "approved") {
+      return { baseUrl: result.webOrigin, apiBaseUrl: result.apiBaseUrl ?? result.apiOrigin, approvalToken: result.approvalToken };
+    }
+    if (result.status === "declined") {
+      throw new DenActivationError("activation_declined", "Linking was cancelled.");
+    }
+    if (result.status === "invalid") {
+      throw new DenActivationError("activation_invalid", result.message ?? "Enter a valid OpenWork server address.");
+    }
+    throw new DenActivationError("activation_unavailable", result.message ?? "Open OpenWork and try again.");
+  }
   const resolved = resolveDenBaseUrls(input);
   if (input.apiBaseUrl || !isDesktopRuntime()) {
     return resolved;
@@ -1265,7 +1322,7 @@ export async function refreshDenBootstrapConfigFromShell(): Promise<DenBootstrap
 }
 
 export async function setDenBootstrapConfig(
-  next: ShellDesktopBootstrapConfig,
+  next: ShellDesktopBootstrapConfig & { enterpriseApprovalToken?: string },
   options?: { dispatchSettingsChanged?: boolean },
 ): Promise<DenBootstrapConfig> {
   const previous = readDenBootstrapConfig();
@@ -1280,6 +1337,7 @@ export async function setDenBootstrapConfig(
   if (isDesktopRuntime()) {
     desktopBootstrapGeneration += 1;
     const persisted = await setDesktopBootstrapConfigInShell({
+      ...(next.enterpriseApprovalToken ? { enterpriseApprovalToken: next.enterpriseApprovalToken } : {}),
       baseUrl: normalized.baseUrl,
       apiBaseUrl: normalized.apiBaseUrl,
       requireSignin: normalized.requireSignin,
@@ -1293,7 +1351,7 @@ export async function setDenBootstrapConfig(
       ...(normalized.prepared ? { prepared: normalized.prepared } : {}),
       ...(normalized.enterpriseActivation ? { enterpriseActivation: normalized.enterpriseActivation } : {}),
     });
-    
+
     applyDesktopBootstrapConfig(await resolveDenBootstrapConfigWithRuntimeApi({ ...persisted, source: "file" }));
   } else {
     applyDesktopBootstrapConfig(normalized);
@@ -2060,8 +2118,13 @@ function parseDenOrgUsableGatewayProvider(value: unknown): DenOrgUsableGatewayPr
         }];
       })
     : [];
+  const config = isRecord(value.providerConfig) ? value.providerConfig : null;
+  const configOptions = isRecord(config?.options) ? config.options : null;
+  const gatewayBaseUrl = typeof configOptions?.baseURL === "string" ? configOptions.baseURL : config?.api;
   return {
     id: value.id,
+    ...(typeof gatewayBaseUrl === "string" ? { gatewayBaseUrl } : {}),
+    ...(typeof config?.npm === "string" ? { providerNpm: config.npm } : {}),
     providerId: value.providerId,
     name: value.name,
     source: value.source,
@@ -2166,7 +2229,9 @@ function parseDenExternalMcpPreset(value: unknown): DenExternalMcpPreset | null 
     return null;
   }
 
+  const registration = mcpRegistrationStatusSchema.safeParse(value.registrationStatus);
   return {
+    ...(registration.success ? { registrationStatus: registration.data } : {}),
     presetId: value.presetId,
     displayName: value.displayName,
     description: value.description,
@@ -2730,7 +2795,7 @@ export function parseDenOpenWorkWebAccess(payload: unknown): DenOpenWorkWebAcces
   };
 }
 
-const resolveFetch = (url: string): FetchLike => {
+export const resolveFetch = (url: string): FetchLike => {
   if (!isDesktopRuntime()) return globalThis.fetch;
   try {
     if (typeof window !== "undefined" && new URL(url).origin === window.location.origin) {
@@ -2746,6 +2811,8 @@ type FetchLike = (input: RequestInfo | URL, init?: RequestInit) => Promise<Respo
 type DenRequestOptions = {
   method?: string;
   cache?: RequestCache;
+  redirect?: "error";
+  cancellable?: boolean;
   token?: string | null;
   body?: unknown;
   timeoutMs?: number;
@@ -2754,6 +2821,7 @@ type DenRequestOptions = {
   browserUploadPermissionsCapable?: boolean;
   signal?: AbortSignal;
   unobserved?: boolean;
+  explainFailure?: boolean;
 };
 
 async function fetchWithTimeout(fetchImpl: FetchLike, url: string, init: RequestInit, timeoutMs: number, onTimeout?: () => void) {
@@ -2857,6 +2925,8 @@ async function requestJsonRaw<T>(
         headers,
         body: options.body === undefined ? undefined : JSON.stringify(options.body),
         credentials: "include",
+        ...(options.redirect ? { redirect: options.redirect } : {}),
+        ...(options.cancellable ? { cancellable: true } : {}),
         ...(options.cache ? { cache: options.cache } : {}),
         ...(options.signal ? { signal: options.signal } : {}),
       },
@@ -2911,14 +2981,19 @@ async function requestBinary(
     headers[ORG_SCOPE_HEADER] = organizationId;
     headers[ORG_PROXY_HEADER] = organizationId;
   }
+  if (options.body !== undefined) {
+    headers["Content-Type"] = "application/json";
+  }
   const send = async (onTimeout?: () => void) => fetchWithTimeout(
     resolveFetch(url),
     url,
     {
       method: options.method ?? "GET",
       headers,
+      ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
       credentials: "include",
       cache: "no-store",
+      ...(options.redirect ? { redirect: options.redirect } : {}),
       ...(options.signal ? { signal: options.signal } : {}),
     },
     options.timeoutMs ?? DEFAULT_DEN_TIMEOUT_MS,
@@ -2926,9 +3001,158 @@ async function requestBinary(
   );
   const response = options.unobserved ? await send() : await observeDenRequest(send);
   if (!response.ok) {
-    throw new DenApiError(response.status, "request_failed", `Request failed with ${response.status}.`);
+    const payload: unknown = options.explainFailure ? await response.json().catch(() => null) : null;
+    const code = isRecord(payload) && typeof payload.error === "string" ? payload.error : "request_failed";
+    throw new DenApiError(response.status, code, getErrorMessage(payload, `Request failed with ${response.status}.`));
   }
   return response;
+}
+
+const organizationIdPattern = /^org_[0-7][0-9a-hjkmnp-tv-z]{25}$/;
+const organizationContextSchema = z.looseObject({
+  view: z.literal("settings").optional(),
+  orgMode: z.enum(["multi_org", "single_org"]).optional(),
+  organization: z.looseObject({ id: z.string().regex(organizationIdPattern), name: z.string().min(1), slug: z.string().min(1) }),
+  currentMember: z.looseObject({
+    id: z.string().min(1), userId: z.string().min(1), role: z.string().min(1), isOwner: z.boolean(), permissions: z.array(z.string()),
+  }),
+  features: z.record(z.string(), z.boolean()),
+  capabilities: z.record(z.string(), z.unknown()),
+  deploymentCapabilities: z.record(z.string(), z.unknown()),
+  members: z.array(z.unknown()).optional(),
+  teams: z.array(z.unknown()).optional(),
+  invitations: z.array(z.unknown()).optional(),
+});
+
+export type DenOrganizationContext = z.infer<typeof organizationContextSchema>;
+type OrganizationView = "settings" | "full";
+type OrganizationRead = {
+  organizationId: string;
+  representation: OrganizationView;
+  signal?: AbortSignal;
+};
+type OrganizationRequest = DenBaseUrls & OrganizationRead & {
+  token: string | null;
+  controller: AbortController;
+  readers: number;
+  promise: Promise<unknown>;
+};
+
+const organizationReads = new Set<OrganizationRequest>();
+const organizationFeatureContexts = new WeakMap<Record<string, boolean>, {
+  context: DenOrganizationContext;
+  matches: (settings: DenSettings) => boolean;
+}>();
+
+export function getOrganizationFeatureContext(features: Record<string, boolean> | undefined, settings: DenSettings) {
+  const source = features && organizationFeatureContexts.get(features);
+  return source?.matches(settings) ? source.context : null;
+}
+
+function parseOrganizationContext(payload: unknown, orgId: string, representation: OrganizationView) {
+  const result = organizationContextSchema.safeParse(payload);
+  if (!result.success || result.data.organization.id !== orgId) return null;
+  if (representation === "full") {
+    return result.data.view || !result.data.members || !result.data.teams || !result.data.invitations ? null : result.data;
+  }
+  const { members, teams, invitations, organization: { owner, ...organization }, ...context } = result.data;
+  return { ...context, organization, view: "settings" } satisfies DenOrganizationContext;
+}
+
+async function readOrganizationPayload(baseUrls: DenBaseUrls, token: string | null, input: OrganizationRead) {
+  const { organizationId, representation, signal } = input;
+  signal?.throwIfAborted();
+  const pending = Array.from(organizationReads).find(read =>
+    read.baseUrl === baseUrls.baseUrl && read.apiBaseUrl === baseUrls.apiBaseUrl && read.token === token
+    && read.organizationId === organizationId && !read.controller.signal.aborted
+    && read.representation === representation);
+  const start = (): OrganizationRequest => {
+    const controller = new AbortController();
+    const options = { token, organizationId, cache: "no-store", redirect: "error", signal: controller.signal } satisfies DenRequestOptions;
+    const full = () => requestJson<unknown>(baseUrls, "/v1/org", options);
+    const promise = representation === "full" ? full() :
+      requestJson<unknown>(baseUrls, "/v1/org?view=settings", options).catch(error => {
+        if (error instanceof DenApiError && error.status === 400 && !controller.signal.aborted) return full();
+        throw error;
+      });
+    const request = { ...baseUrls, token, organizationId, representation, controller, promise, readers: 0 };
+    organizationReads.add(request);
+    const finish = () => organizationReads.delete(request);
+    void promise.then(finish, finish);
+    return request;
+  };
+  const read = pending ?? start();
+  read.readers++;
+  let aborted: (() => void) | undefined;
+  try {
+    if (!signal) return await read.promise;
+    return await Promise.race([read.promise, new Promise<never>((_, reject) => {
+      aborted = () => reject(signal.reason);
+      signal.addEventListener("abort", aborted, { once: true });
+      if (signal.aborted) aborted();
+    })]);
+  } finally {
+    if (aborted) signal?.removeEventListener("abort", aborted);
+    if (--read.readers === 0 && signal?.aborted) read.controller.abort();
+  }
+}
+
+const organizationResources = new Set([
+  "agent-permissions", "api-keys", "app-version", "artifact-views", "audit", "automation-runs", "automations", "billing",
+  "cloud-coding", "computers", "config-blobs", "config-objects", "connector-accounts", "connector-instances", "connectors",
+  "desktop-policies", "gateway", "inference", "inference-providers", "invitations", "library-usage", "llm-provider-catalog",
+  "llm-providers", "managed-deployments", "marketplaces", "mcp-apps", "mcp-connections", "members", "oauth-providers",
+  "org", "permissions", "plugins", "remote-devices", "resolved-plugins", "scim", "sso", "teams", "telemetry", "tool-activity",
+  "workbot-usage", "workflow-runs", "workflows",
+]);
+
+function organizationRequestTarget(baseUrls: DenBaseUrls, path: string, method: string) {
+  const pathname = path.split("?")[0];
+  const normalized = new URL(path, baseUrls.apiBaseUrl);
+  const extraRead = method === "GET" && ["/health", "/v1/me/library"].includes(pathname);
+  if ((!extraRead && (!path.startsWith("/v1/") || !organizationResources.has(pathname.split("/")[2]))) || pathname !== normalized.pathname
+    || /[\\#\u0000-\u001f]/.test(path) || /%(?:2f|5c)/i.test(pathname)
+    || !["GET", "POST", "PATCH", "PUT", "DELETE"].includes(method)
+    || (pathname === "/v1/org" && !["GET", "PATCH", "DELETE"].includes(method))
+    || (pathname === "/v1/app-version" && method !== "GET")) {
+    throw new Error("Unsupported organization request.");
+  }
+  if (pathname === "/v1/billing" && method === "GET") normalized.searchParams.set("includePortalUrl", "false");
+  return { url: baseUrls.apiBaseUrl + pathname + normalized.search, pathname };
+}
+
+function organizationHeaders(organizationId: string, token: string, pathname: string, init: RequestInit) {
+  const requested = new Headers(init.headers);
+  for (const name of [ORG_SCOPE_HEADER, ORG_PROXY_HEADER]) {
+    if (requested.has(name) && requested.get(name) !== organizationId) throw new Error("Organization changed.");
+  }
+  const headers = new Headers();
+  for (const name of ["Accept", "Content-Type", "X-OpenWork-Audit-Correlation"]) {
+    const value = requested.get(name);
+    if (value) headers.set(name, value);
+  }
+  if (pathname === "/v1/app-version" || pathname === "/health") return headers;
+  headers.set("Authorization", "Bearer " + token);
+  headers.set(ORG_SCOPE_HEADER, organizationId);
+  headers.set(ORG_PROXY_HEADER, organizationId);
+  if (pathname === "/v1/agent-permissions" || pathname.startsWith("/v1/agent-permissions/")) {
+    for (const header of ["X-OpenWork-Browser-Upload-Permissions", "X-OpenWork-File-Send-Permissions",
+      AGENT_SANDBOX_ONLY_CAPABILITY_HEADER, AGENT_SANDBOX_MODES_CAPABILITY_HEADER,
+      AGENT_PRIVATE_VALUES_CAPABILITY_HEADER, PRIVATE_VALUE_LAYERS_CAPABILITY_HEADER, AGENT_MCP_SKILLS_CAPABILITY_HEADER]) {
+      headers.set(header, "1");
+    }
+  }
+  return headers;
+}
+
+async function billingWithoutPortal(response: Response) {
+  const payload: unknown = await response.json();
+  const billing = isRecord(payload) && isRecord(payload.billing) ? payload.billing : null;
+  if (billing && isRecord(billing.stripe)) {
+    billing.stripe.portalUrl = null;
+    if (isRecord(billing.stripe.web)) billing.stripe.web.portalUrl = null;
+  }
+  return Response.json(payload, { status: response.status, headers: { "Cache-Control": "private, no-store" } });
 }
 
 async function ensureActiveOrganization(
@@ -3007,6 +3231,43 @@ export function createDenClient(options: {
 
   return {
     baseUrls,
+
+    async readOrganization(input: OrganizationRead): Promise<DenOrganizationContext> {
+      if (!token || !organizationIdPattern.test(input.organizationId)) throw new Error("A verified organization is required.");
+      const payload = await readOrganizationPayload(baseUrls, token, input);
+      const context = parseOrganizationContext(payload, input.organizationId, input.representation);
+      if (!context) throw new DenApiError(502, "invalid_organization", "The organization could not be verified.");
+      return context;
+    },
+
+    async requestOrganization(organizationId: string, path: string, init: RequestInit = {}, timeoutMs?: number): Promise<Response> {
+      if (!token || !organizationIdPattern.test(organizationId)) throw new Error("A verified organization is required.");
+      const method = (init.method ?? "GET").toUpperCase();
+      const { pathname, url } = organizationRequestTarget(baseUrls, path, method);
+      const headers = organizationHeaders(organizationId, token, pathname, init);
+      const duration = timeoutMs ?? (pathname.startsWith("/v1/config-blobs/") ? 120_000
+        : pathname.startsWith("/v1/audit/") || pathname === "/v1/inference-providers/usage" ? 15_000 : DEFAULT_DEN_TIMEOUT_MS);
+      const request = {
+        method, headers, body: init.body, signal: init.signal, redirect: "error",
+        ...(isDesktopRuntime() ? { cancellable: true } : {}),
+        cache: pathname === "/v1/app-version" ? "default" : "no-store",
+        credentials: pathname === "/v1/app-version" || pathname === "/health" ? "omit" : "include",
+      } satisfies RequestInit;
+      const response = await observeDenRequest(async onTimeout => {
+        let timedOut = false;
+        try {
+          return await fetchWithTimeout(resolveFetch(url), url, request, duration, () => {
+            timedOut = true;
+            onTimeout();
+          });
+        } catch (error) {
+          if (timedOut) throw new DOMException("Request timed out.", "TimeoutError");
+          throw error;
+        }
+      });
+      if (pathname === "/v1/billing" && method === "GET" && response.ok) return billingWithoutPortal(response);
+      return response;
+    },
 
     async setActiveOrganization(input: { organizationId?: string | null; organizationSlug?: string | null }): Promise<void> {
       await ensureActiveOrganization(baseUrls, token, input);
@@ -3219,7 +3480,7 @@ export function createDenClient(options: {
     async getGatewayUsageStatus(orgId: string) {
       if (!token || !orgId.trim()) throw new Error("Sign in and select an organization to view usage limits.");
       const status = gatewayUsageStatusSchema.parse(await requestJson<unknown>(baseUrls, "/v1/gateway/usage-limits/me", {
-        method: "GET", token, organizationId: orgId,
+        method: "GET", token, organizationId: orgId, cache: "no-store",
       }));
       if (status.organizationId !== orgId) throw new Error("Usage response belongs to a different organization.");
       return status;
@@ -3239,6 +3500,19 @@ export function createDenClient(options: {
       return gatewayUsageResetRequestSchema.parse(await requestJson<unknown>(baseUrls, "/v1/gateway/usage-limit-reset-requests", {
         method: "POST", token, organizationId: orgId, body: { bucketId: input.bucketId, reason },
       }));
+    },
+    async resolveCloudArtifact(orgId: string, appId: string, revisionId: string, signal?: AbortSignal) {
+      const payload = await requestJson<unknown>(baseUrls, `/v1/cloud/artifacts/${encodeURIComponent(appId)}/${encodeURIComponent(revisionId)}`, {
+        token, organizationId: orgId, signal, redirect: "error",
+      });
+      return z.object({ html: z.string().min(1), csp: mcpAppCspSchema, serverName: z.string() }).parse(payload);
+    },
+    async callCloudArtifact(orgId: string, appId: string, revisionId: string, body: {
+      name: string; arguments?: Record<string, unknown>; approved?: boolean; checkOnly?: boolean;
+    }, signal?: AbortSignal) {
+      return requestJson<OpenworkMcpAppToolResult>(baseUrls, `/v1/cloud/artifacts/${encodeURIComponent(appId)}/${encodeURIComponent(revisionId)}/call`, {
+        method: "POST", token, organizationId: orgId, body, signal, redirect: "error", timeoutMs: 120_000,
+      });
     },
     async listBuiltMcpApps(orgId: string): Promise<BuiltMcpAppCatalogEntry[]> {
       const payload = await requestJson<unknown>(baseUrls, "/v1/mcp-apps", {
@@ -3337,11 +3611,7 @@ export function createDenClient(options: {
     },
 
     async getOpenWorkWebAccess(orgId: string): Promise<DenOpenWorkWebAccess> {
-      const context = await requestJson<unknown>(baseUrls, "/v1/org", {
-        method: "GET",
-        token,
-        organizationId: orgId,
-      });
+      const context = await readOrganizationPayload(baseUrls, token, { organizationId: orgId, representation: "settings" });
       const capabilities = isRecord(context) && isRecord(context.capabilities)
         ? context.capabilities
         : null;
@@ -3412,6 +3682,63 @@ export function createDenClient(options: {
       }
     },
 
+    async teamProviderCatalog(orgId: string): Promise<DeviceShareOptions> {
+      const response = await requestJson<unknown>(baseUrls, "/v1/inference-providers/device-share-options?catalog=shareable", {
+        token, organizationId: orgId, cache: "no-store",
+      });
+      return deviceShareOptionsSchema.parse(response);
+    },
+
+    async providerTestModels(orgId: string, providerId: string) {
+      const response = await requestJson<unknown>(baseUrls, `/v1/llm-provider-catalog/${encodeURIComponent(providerId)}`, {
+        token, organizationId: orgId, timeoutMs: 20_000,
+      });
+      const provider = isRecord(response) ? response.provider : null;
+      if (!isRecord(provider) || provider.id !== providerId || !isRecord(provider.config) || !Array.isArray(provider.models)) {
+        throw new DenApiError(502, "invalid_catalog", "Could not load models.");
+      }
+      const config = provider.config;
+      const models = provider.models.flatMap((model: unknown) => {
+        if (!isRecord(model) || typeof model.id !== "string" || !model.id || !isRecord(model.config)) return [];
+        const item = { id: model.id, name: typeof model.name === "string" && model.name ? model.name : model.id, config: model.config };
+        return canAnswerTestPrompt(item) && !gatewayModelConfigurationError(config, [item.config]) ? [item] : [];
+      });
+      return sortModelsNewestFirst(models).map(({ id, name }) => ({ id, name }));
+    },
+
+    async testTeamProvider(orgId: string, providerId: string, model: string, key: string) {
+      const result = await requestJson<unknown>(baseUrls, "/v1/inference-providers/test-connection", {
+        method: "POST", token, organizationId: orgId, timeoutMs: 45_000,
+        body: { providerId, model, credential: { kind: "api_key", secret: key } },
+      });
+      if (!isRecord(result) || result.model !== model || result.ok !== true || typeof result.status !== "number" || result.status < 200 || result.status >= 300) {
+        const code = isRecord(result) && result.ok === false && typeof result.code === "string" ? result.code : "test_failed";
+        throw new DenApiError(502, code, "The provider test did not succeed.");
+      }
+    },
+
+    async addTeamProvider(orgId: string, provider: { id: string; name: string }, key: string, access: {
+      allMembers: boolean; teamIds: string[]; memberIds: string[]; modelIds: string[] | "all";
+    }) {
+      if (access.modelIds.length === 0 || (!access.allMembers && !access.teamIds.length && !access.memberIds.length)) {
+        throw new DenApiError(400, "selection_required", "Choose who can use this provider and at least one model.");
+      }
+      const response = await requestJson<unknown>(baseUrls, "/v1/inference-providers", {
+        method: "POST", token, organizationId: orgId,
+        body: {
+          providerId: provider.id, name: provider.name, credential: { kind: "api_key", secret: key },
+          modelIds: access.modelIds === "all" ? [] : access.modelIds,
+          ...(access.allMembers ? { allMembers: true, shareFromDevice: true }
+            : { allMembers: false, teamIds: access.teamIds, memberIds: access.memberIds }),
+        },
+      });
+      const created = isRecord(response) ? response.inferenceProvider : null;
+      if (!isRecord(created) || typeof created.id !== "string" || !created.id) {
+        throw new DenApiError(502, "share_unconfirmed", "Could not confirm the new provider.");
+      }
+      return { inferenceProviderId: created.id, name: provider.name };
+    },
+
     async getDeviceShareOptions(orgId: string, providerIds: readonly string[]): Promise<DeviceShareOptions | null> {
       try {
         const payload = await requestJson<unknown>(baseUrls, `/v1/inference-providers/device-share-options?providerIds=${encodeURIComponent(providerIds.join(","))}`, {
@@ -3426,6 +3753,21 @@ export function createDenClient(options: {
         if (error instanceof DenApiError && [400, 404, 405, 501].includes(error.status)) return null;
         throw error;
       }
+    },
+
+    async startGatewayProviderOAuth(orgId: string, providerId: string, credentialSetId?: string, signal?: AbortSignal) {
+      const query = credentialSetId ? `?credentialSetId=${encodeURIComponent(credentialSetId)}` : "";
+      const payload = await requestJson<unknown>(baseUrls, `/v1/inference-providers/${encodeURIComponent(providerId)}/oauth/start${query}`, {
+        token, organizationId: orgId, signal, cache: "no-store", redirect: "error",
+      });
+      const raw = isRecord(payload) ? payload.authUrl : null;
+      const url = typeof raw === "string" && URL.canParse(raw) ? new URL(raw) : null;
+      if (!url || url.origin !== new URL(baseUrls.baseUrl).origin || url.pathname !== "/gateway/connect"
+        || (url.protocol !== "https:" && !["localhost", "127.0.0.1", "[::1]"].includes(url.hostname))
+        || url.username || url.password || url.hash || !/^\?attempt=entry\.[A-Za-z0-9_-]{43}$/.test(url.search)) {
+        throw new Error("Sign-in did not start. Try again.");
+      }
+      return { authorizationUrl: url.href };
     },
 
     async listOrgUsableGatewayProviders(orgId: string): Promise<DenOrgUsableGatewayProvider[]> {
@@ -3580,7 +3922,7 @@ export function createDenClient(options: {
     },
 
     async getAutomationSharingContext(orgId: string) {
-      const payload = await requestJson<unknown>(baseUrls, "/v1/org", { method: "GET", token, organizationId: orgId });
+      const payload = await readOrganizationPayload(baseUrls, token, { organizationId: orgId, representation: "full" });
       const member = isRecord(payload) && isRecord(payload.currentMember) ? payload.currentMember : null;
       return {
         directory: parseDenLibraryOrgDirectory(payload),
@@ -3906,12 +4248,27 @@ export function createDenClient(options: {
       return { ok: true };
     },
 
+    async uploadPersonalAgentThreadImage(orgId: string, agentId: string, input: { name: string; mediaType: string; data: string }) {
+      return requestJson<import("@openwork/types/den/personal-agents").PersonalAgentImage>(baseUrls,
+        `/v1/personal-agents/${encodeURIComponent(agentId)}/standing-chat/images`,
+        { method: "POST", token, organizationId: orgId, body: input, timeoutMs: 120_000 });
+    },
+
     async stopPersonalAgentThread(orgId: string, agentId: string): Promise<void> {
       await requestJson<unknown>(
         baseUrls,
         `/v1/personal-agents/${encodeURIComponent(agentId)}/standing-chat/stop`,
         { method: "POST", token, organizationId: orgId, timeoutMs: 15_000 },
       );
+    },
+
+    async checkAgentSlackPosting(orgId: string, agentId: string, target?: { teamId: string; channelId: string }) {
+      const query = target ? "?" + new URLSearchParams(target).toString() : "";
+      return requestJson<{ workspaces: string[]; channel: string | null }>(baseUrls, `/v1/personal-agents/${encodeURIComponent(agentId)}/slack-posting${query}`, { method: "GET", token, organizationId: orgId });
+    },
+
+    async testAgentSlackPosting(orgId: string, agentId: string, target: { teamId: string; channelId: string }) {
+      return requestJson<{ messageTs: string }>(baseUrls, `/v1/personal-agents/${encodeURIComponent(agentId)}/slack-posting/test`, { method: "POST", token, organizationId: orgId, body: target });
     },
 
     async getPersonalAgentTools(orgId: string, agentId: string): Promise<PersonalAgentToolCatalog> {
@@ -3951,7 +4308,23 @@ export function createDenClient(options: {
       return payload.run;
     },
 
-    async getRemoteSessionStatus(orgId: string, input: RemoteSessionStatusRequest, options: { signal?: AbortSignal } = {}): Promise<RemoteSessionStatusResult> {
+    async startRegisteredSession(
+      orgId: string,
+      { computerId, prompt, idempotencyKey }: { computerId: string; prompt: string; idempotencyKey: string },
+    ): Promise<{ commandId: string; computerId: string; workspaceId: string | null; target: "registered"; state: "queued" }> {
+      const receipt = await requestJson<unknown>(baseUrls, "/v1/remote-sessions/registered", {
+        method: "POST", token, organizationId: orgId, body: { computerId, prompt, idempotencyKey },
+        timeoutMs: 35_000, redirect: "error",
+      });
+      if (!isRecord(receipt) || receipt.target !== "registered" || receipt.state !== "queued" || receipt.computerId !== computerId
+        || typeof receipt.commandId !== "string" || !receipt.commandId || receipt.commandId !== receipt.commandId.trim()
+        || (receipt.workspaceId !== null && (typeof receipt.workspaceId !== "string" || !receipt.workspaceId || receipt.workspaceId !== receipt.workspaceId.trim()))) {
+        throw new DenApiError(502, "unconfirmed_registered_session", "Couldn’t confirm the task on the selected computer. Try again.");
+      }
+      return { commandId: receipt.commandId, computerId, workspaceId: receipt.workspaceId, target: receipt.target, state: receipt.state };
+    },
+
+    async getRemoteSessionStatus(orgId: string, input: RemoteSessionStatusRequest & { cloudChat?: true }, options: { signal?: AbortSignal } = {}): Promise<RemoteSessionStatusResult> {
       const payload = await requestJson<unknown>(baseUrls, "/v1/remote-sessions/status", {
         method: "POST", token, organizationId: orgId, body: input, signal: options.signal,
         timeoutMs: (input.waitMs ?? 0) + DEFAULT_DEN_TIMEOUT_MS,
@@ -3960,9 +4333,109 @@ export function createDenClient(options: {
     },
 
     async remoteSessionAction(orgId: string, action: "read" | "send" | "stop" | "answer", input: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
+      const sendsCloudFiles = action === "send" && input.cloudChat === true && Array.isArray(input.files) && input.files.length > 0;
+      if (sendsCloudFiles) signal?.throwIfAborted();
       return requestJson<unknown>(baseUrls, `/v1/remote-sessions/${action}`, {
-        method: "POST", token, organizationId: orgId, body: input, timeoutMs: 35_000, signal,
+        method: "POST", token, organizationId: orgId, body: input, signal,
+        timeoutMs: sendsCloudFiles ? CLOUD_CHAT_FILE_TRANSFER_TIMEOUT_MS : 35_000,
+        ...(sendsCloudFiles ? { redirect: "error", cache: "no-store", cancellable: true } : {}),
       });
+    },
+
+    async getCloudChatComposer(orgId: string, signal?: AbortSignal) {
+      const payload = await requestJson<unknown>(baseUrls, "/v1/cloud/chats/composer", {
+        method: "GET", token, organizationId: orgId, signal, cache: "no-store", redirect: "error",
+      });
+      return cloudChatComposerSchema.parse(payload);
+    },
+
+    async downloadCloudChatFile(orgId: string, sessionId: string, messageId: string, index: number, signal?: AbortSignal): Promise<Blob> {
+      if (!sessionId || !messageId || sessionId === "." || sessionId === ".." || messageId === "." || messageId === ".."
+        || !Number.isSafeInteger(index) || index < 0) {
+        throw new DenApiError(400, "invalid_cloud_chat_file", "This attachment couldn’t be found.");
+      }
+      signal?.throwIfAborted();
+      const response = await requestBinary(
+        baseUrls,
+        `/v1/cloud/chats/${encodeURIComponent(sessionId)}/messages/${encodeURIComponent(messageId)}/files/${index}`,
+        { method: "GET", token, organizationId: orgId, signal, redirect: "error", timeoutMs: CLOUD_CHAT_FILE_TRANSFER_TIMEOUT_MS },
+      );
+      const blob = await response.blob();
+      signal?.throwIfAborted();
+      return blob;
+    },
+
+    async listCloudChats(orgId: string, cursor?: string, signal?: AbortSignal) {
+      const query = cursor ? `?cursor=${encodeURIComponent(cursor)}` : "";
+      const payload = await requestJson<unknown>(baseUrls, `/v1/cloud/chats${query}`, {
+        method: "GET", token, organizationId: orgId, signal, cache: "no-store", timeoutMs: 35_000,
+      });
+      return cloudChatListSchema.parse(payload);
+    },
+
+    async createCloudChat(orgId: string, input: CloudChat, signal?: AbortSignal) {
+      const payload = await requestJson<unknown>(baseUrls, "/v1/cloud/chats", {
+        method: "POST", token, organizationId: orgId, body: input, signal, timeoutMs: 35_000,
+      });
+      return cloudChatSchema.parse(payload);
+    },
+
+    async listCloudChatComputers(orgId: string, signal?: AbortSignal) {
+      const payload = await requestJson<unknown>(baseUrls, "/v1/cloud/chats/computers", {
+        method: "GET", token, organizationId: orgId, signal, cache: "no-store",
+      });
+      return cloudChatComputersSchema.parse(payload);
+    },
+
+    async getCloudChatRuns(orgId: string, sessionId: string, signal?: AbortSignal): Promise<CloudChatRuns> {
+      const payload = await requestJson<unknown>(baseUrls, `/v1/cloud/chats/${encodeURIComponent(sessionId)}/runs`, {
+        method: "GET", token, organizationId: orgId, signal, cache: "no-store",
+      });
+      return cloudChatRunsSchema.parse(payload);
+    },
+
+    async getCloudChatLiveReply(orgId: string, sessionId: string, cursor: string, signal?: AbortSignal): Promise<CloudChatLiveReply> {
+      const id = cloudChatSessionIdSchema.parse(sessionId);
+      const position = cloudChatLiveCursorSchema.parse(cursor);
+      signal?.throwIfAborted();
+      const payload = await requestJson<unknown>(baseUrls, `/v1/cloud/chats/${encodeURIComponent(id)}/live?cursor=${encodeURIComponent(position)}`, {
+        method: "GET", token, organizationId: orgId, signal, cache: "no-store", redirect: "error",
+        timeoutMs: CLOUD_CHAT_LIVE_HOLD_MS + DEFAULT_DEN_TIMEOUT_MS,
+      });
+      signal?.throwIfAborted();
+      return cloudChatLiveReplySchema.parse(payload);
+    },
+
+    async getCloudChatBinding(orgId: string, sessionId: string, signal?: AbortSignal) {
+      const payload = await requestJson<unknown>(baseUrls, `/v1/cloud/chats/${encodeURIComponent(sessionId)}/computer`, {
+        method: "GET", token, organizationId: orgId, signal, cache: "no-store",
+      });
+      return cloudChatBindingSchema.parse(payload);
+    },
+
+    async readCloudChatFile(orgId: string, sessionId: string, input: { path: string; revision: string }, signal?: AbortSignal) {
+      const payload = await requestJson<unknown>(baseUrls, `/v1/cloud/chats/${encodeURIComponent(sessionId)}/computer/file`, {
+        method: "POST", token, organizationId: orgId, body: input, signal,
+      });
+      return cloudChatSharedFileSchema.parse(payload);
+    },
+
+    async readCloudChatFileBytes(orgId: string, sessionId: string, input: { path: string; revision: string }, signal?: AbortSignal) {
+      signal?.throwIfAborted();
+      const response = await requestBinary(baseUrls, `/v1/cloud/chats/${encodeURIComponent(sessionId)}/computer/file/bytes`, {
+        method: "POST", token, organizationId: orgId, body: input, signal, redirect: "error", explainFailure: true,
+        timeoutMs: CLOUD_CHAT_FILE_TRANSFER_TIMEOUT_MS,
+      });
+      const data = await response.arrayBuffer();
+      signal?.throwIfAborted();
+      return { data, contentType: response.headers.get("content-type") ?? "application/octet-stream" };
+    },
+
+    async setCloudChatBinding(orgId: string, sessionId: string, input: { computerId: string | null; revision: string | null; approval?: "auto" | "ask" }, signal?: AbortSignal) {
+      const payload = await requestJson<unknown>(baseUrls, `/v1/cloud/chats/${encodeURIComponent(sessionId)}/computer`, {
+        method: "PUT", token, organizationId: orgId, body: input, signal,
+      });
+      return cloudChatBindingSchema.parse(payload);
     },
 
     async listMemberSessions(orgId: string, signal?: AbortSignal): Promise<MemberSessionListResponse> {
@@ -4080,10 +4553,28 @@ export function createDenClient(options: {
       return claimNotificationResponseSchema.parse(payload).claimed;
     },
 
+    async getOrgDeployment(orgId: string): Promise<"cloud" | "self_hosted" | null> {
+      const payload = await readOrganizationPayload(baseUrls, token, { organizationId: orgId, representation: "settings" });
+      const capabilities = isRecord(payload) && isRecord(payload.deploymentCapabilities) ? payload.deploymentCapabilities : null;
+      const deployment = capabilities?.deployment;
+      return deployment === "cloud" || deployment === "self_hosted" ? deployment : null;
+    },
+
     async getOrgFeatures(orgId: string): Promise<Record<string, boolean>> {
-      const payload = await requestJson<unknown>(baseUrls, "/v1/org", { method: "GET", token, organizationId: orgId });
+      const payload = await readOrganizationPayload(baseUrls, token, { organizationId: orgId, representation: "settings" });
       const features = isRecord(payload) && isRecord(payload.features) ? payload.features : {};
-      return Object.fromEntries(Object.entries(features).filter((entry): entry is [string, boolean] => typeof entry[1] === "boolean"));
+      const flags = Object.fromEntries(Object.entries(features).filter((entry): entry is [string, boolean] => typeof entry[1] === "boolean"));
+      if (flags.organizationSetting && token) {
+        const context = parseOrganizationContext(payload, orgId, "settings");
+        if (context) {
+          organizationFeatureContexts.set(flags, {
+            context,
+            matches: settings => settings.activeOrgId === orgId && settings.authToken === token
+              && settings.baseUrl === baseUrls.baseUrl && settings.apiBaseUrl === baseUrls.apiBaseUrl,
+          });
+        }
+      }
+      return flags;
     },
 
     async getOrgLlmProviderConnection(orgId: string, llmProviderId: string): Promise<DenOrgLlmProviderConnection> {
@@ -4112,6 +4603,24 @@ export function createDenClient(options: {
       const connections = getDenExternalMcpConnections(payload);
       verifyInventory(payload, "connections", connections.length);
       return connections;
+    },
+
+    async listConnectorAccessRequests(orgId: string) {
+      try {
+        return await listAllConnectorRequests(cursor => requestJson<unknown>(baseUrls,
+          `/v1/mcp-connections/access-requests${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""}`,
+          { method: "GET", token, organizationId: orgId }));
+      } catch (error) {
+        if (error instanceof DenApiError && error.status === 404) return null;
+        throw error;
+      }
+    },
+
+    async requestConnectorAccess(orgId: string, input: { presetId: string; name: string }) {
+      const result = await requestJson<unknown>(baseUrls, "/v1/mcp-connections/access-requests", {
+        method: "POST", token, organizationId: orgId, body: input,
+      });
+      return connectorAccessRequestResponseSchema.parse(result).item;
     },
 
     async listMcpConnectionPresets(orgId: string): Promise<DenExternalMcpPreset[]> {
@@ -4377,7 +4886,7 @@ export function createDenClient(options: {
     },
 
     async getLibraryOrgDirectory(orgId: string): Promise<DenLibraryOrgDirectory> {
-      const payload = await requestJson<unknown>(baseUrls, "/v1/org", { method: "GET", token, organizationId: orgId });
+      const payload = await readOrganizationPayload(baseUrls, token, { organizationId: orgId, representation: "full" });
       return parseDenLibraryOrgDirectory(payload);
     },
 

@@ -1,27 +1,16 @@
-import { createHash } from "node:crypto";
-import { z } from "zod";
+import { budgetLibrarySkillDiscovery, desktopLibraryDiscoveryContent } from "@openwork/agent-rules/plugins/library-skills";
+import { desktopAgentHost, materializeDesktopLibrarySkillFolder, readDesktopLibrarySkillBodies, type DesktopLibrarySkill } from "../agent-host.js";
+import { registerCloudAgents, type CloudAgentContext } from "./openwork-cloud-agents-v2.js";
 
-const catalogSchema = z.object({
-  skills: z.array(z.object({
-    name: z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/).max(64),
-    title: z.string().optional(),
-    description: z.string(),
-    url: z.string().startsWith("skill://").optional(),
-    capability: z.string().regex(/^(?:skill:[^:]+|plugin:[^:]+:[^:]+)$/),
-    pluginName: z.string().optional(),
-    digest: z.string().regex(/^sha256:[a-f0-9]{64}$/).optional(),
-    setup: z.object({ status: z.string(), message: z.string() }).optional(),
-    files: z.array(z.object({ path: z.string(), digest: z.string() })).optional(),
-  })),
-});
-type Catalog = z.infer<typeof catalogSchema>;
-type CatalogSkill = Catalog["skills"][number];
+export { sha256Digest } from "../agent-host.js";
+type CatalogSkill = DesktopLibrarySkill;
+type Catalog = { skills: CatalogSkill[] };
 
 type NativeSkill = { id: string; name: string; description: string; path: string; content: string };
 type Registration = { dispose(): Promise<void> };
 type PromptEvent = { prompt: { text: string; skills?: Array<{ id: string }> } };
 type ToolEvent = { tool: string; input: unknown; sessionID?: string };
-export type CloudSkillContext = {
+export type CloudSkillContext = CloudAgentContext & {
   options: { url: string; token: string };
   skill: {
     transform(callback: (editor: { get(id: string): unknown; add(skill: NativeSkill): void }) => void): Promise<Registration>;
@@ -73,9 +62,6 @@ export function nextCloudSkillPollDelayMs(
   const jitter = 1 + (random() * 2 - 1) * CLOUD_SKILL_POLL_JITTER_RATIO;
   return Math.max(1, Math.min(CLOUD_SKILL_POLL_MAX_BACKOFF_MS, Math.round(baseDelay * jitter)));
 }
-const MAX_SKILLS = 150;
-const NATIVE_BUDGET_CHARS = 64_000;
-const NATIVE_DESCRIPTION_CHARS = 1_024;
 const MAX_MENTIONED_SKILLS = 3;
 const MAX_WARM_SKILLS = 8;
 
@@ -86,16 +72,6 @@ const folderKey = (skill: CatalogSkill) => skill.digest && skill.files?.length
   ? JSON.stringify([skill.name, skill.digest, skill.files.map(file => [file.path, file.digest])])
   : null;
 
-function discoveryContent(skill: CatalogSkill): string {
-  return [
-    "This is discovery metadata, NOT the skill's instructions or proof of access.",
-    `Retrieve the current full skill through OpenWork Connect get_skill with ${JSON.stringify({ name: skill.capability })}.`,
-    "Use get_skill directly when exposed, or through execute with its exact Code Mode catalog path. Only search inside execute if get_skill is not already listed; do not guess a tool name.",
-    "Read the returned SKILL.md before doing the task. Do not substitute these metadata for the instructions.",
-    "If the fetch is denied, unavailable, or the skill was removed, do not use it. Explain the failure; never recover its body from files or previous context.",
-  ].join("\n");
-}
-
 function setupContent(skill: CatalogSkill, setup: { status: string; message: string }): string {
   return [
     `This organization skill is not ready yet (${setup.status}). Its instructions are withheld until it is set up.`,
@@ -104,30 +80,11 @@ function setupContent(skill: CatalogSkill, setup: { status: string; message: str
   ].join("\n");
 }
 
-function oneLine(value: string, max: number): string {
-  return value.replace(/\s+/g, " ").trim().slice(0, max);
-}
-
-function budgeted(skills: CatalogSkill[], budget: number, descriptionChars: number, content: (skill: CatalogSkill) => string): NativeSkill[] {
-  let remaining = budget;
-  const result: NativeSkill[] = [];
-  for (const skill of [...skills].sort((a, b) => a.name.localeCompare(b.name))) {
-    if (result.length === MAX_SKILLS) break;
-    const name = oneLine(skill.title || skill.name, 128);
-    const description = oneLine(skill.description || name, descriptionChars);
-    const cost = skill.name.length + name.length + description.length;
-    if (cost > remaining) break;
-    remaining -= cost;
-    result.push({ id: skillId(skill), name, description, path: skillPath(skill), content: content(skill) });
-  }
-  return result;
-}
-
 export function nativeSkills(catalog: Catalog, contents: ReadonlyMap<string, string>, folders: ReadonlyMap<string, string> = new Map()): NativeSkill[] {
-  const listed = budgeted(catalog.skills, NATIVE_BUDGET_CHARS, NATIVE_DESCRIPTION_CHARS, skill => {
-    if (skill.setup) return setupContent(skill, skill.setup);
-    const body = skill.digest ? contents.get(skill.digest) : undefined;
-    return body ?? discoveryContent(skill);
+  const listed = budgetLibrarySkillDiscovery(catalog.skills, (skill, name, description) => {
+    const body = !skill.setup && skill.digest ? contents.get(skill.digest) : undefined;
+    const content = skill.setup ? setupContent(skill, skill.setup) : body ?? desktopLibraryDiscoveryContent(skill.capability);
+    return { id: skillId(skill), name, description, path: skillPath(skill), content };
   });
   const byId = new Map(catalog.skills.map(skill => [skillId(skill), skill]));
   return listed.map(native => {
@@ -136,10 +93,6 @@ export function nativeSkills(catalog: Catalog, contents: ReadonlyMap<string, str
     const folder = key ? folders.get(key) : undefined;
     return folder ? { ...native, path: folder } : native;
   });
-}
-
-export function sha256Digest(text: string): string {
-  return `sha256:${createHash("sha256").update(text, "utf8").digest("hex")}`;
 }
 
 function plainName(name: string): string {
@@ -157,7 +110,7 @@ export function mentionedSkillIds(text: string, skills: ReadonlyArray<Pick<Nativ
     if (ids.length === MAX_MENTIONED_SKILLS) break;
     const phrases = new Set([plainName(skill.id.slice(CLOUD_SKILL_ID_PREFIX.length)), skill.name.toLowerCase().trim()]);
     const named = [...phrases].some(phrase => {
-      if (phrase.length < 3) return false;
+      if (phrase.length < 3 || !/[\p{L}\p{N}]/u.test(phrase)) return false;
       const multiWord = /[\s-]/.test(phrase);
       const pattern = multiWord
         ? `(^|[^a-z0-9-])[/$]?${escapeRegExp(phrase)}($|[^a-z0-9-])`
@@ -200,35 +153,26 @@ export async function registerCloudSkillDiscovery(
   let promptHook: Registration | undefined;
   let toolHook: Registration | undefined;
 
-  const call = async (name: "openwork_skills" | "openwork_skill_read" | "openwork_skill_folder", input: unknown) => {
+  const host = desktopAgentHost(context.options);
+  const agents = await registerCloudAgents(context, async () => {
     const response = await fetch(context.options.url, {
-      method: "POST", redirect: "error",
-      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]),
+      method: "POST", redirect: "error", signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]),
       headers: { Authorization: `Bearer ${context.options.token}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ name, input }),
+      body: JSON.stringify({ name: "openwork_agents", input: {} }),
     });
     return response.ok ? await response.json() : null;
-  };
+  });
 
   const readBodies = async (entries: CatalogSkill[], use: boolean) => {
-    const loadable = entries.filter(skill => skill.url && skill.digest && !skill.setup);
-    if (loadable.length === 0) return;
-    const result = z.object({ contents: z.record(z.string(), z.string()) })
-      .safeParse(await call("openwork_skill_read", { urls: loadable.map(skill => skill.url), ...(use ? { use } : {}) }).catch(() => null));
-    if (!result.success) return;
-    for (const skill of loadable) {
-      const body = result.data.contents[skill.url!];
-      if (body !== undefined && sha256Digest(body) === skill.digest) contents.set(skill.digest!, body);
-    }
+    for (const [digest, body] of await readDesktopLibrarySkillBodies(context.options, entries, use, controller.signal)) contents.set(digest, body);
   };
 
   const ensureFolders = async (entries: CatalogSkill[]) => {
     for (const skill of entries) {
       const key = folderKey(skill);
-      if (!key || skill.setup || !skill.url || !contents.has(skill.digest!)) continue;
-      const result = z.object({ ok: z.literal(true), path: z.string().min(1) })
-        .safeParse(await call("openwork_skill_folder", { url: skill.url }).catch(() => null));
-      if (result.success) folders.set(key, result.data.path);
+      if (!key || skill.setup || !skill.url || !skill.digest || !contents.has(skill.digest)) continue;
+      const path = await materializeDesktopLibrarySkillFolder(context.options, skill.url, controller.signal).catch(() => null);
+      if (path !== null) folders.set(key, path);
       else folders.delete(key);
     }
   };
@@ -311,17 +255,15 @@ export async function registerCloudSkillDiscovery(
     const effectiveForce = force && (now() - lastForcedAt >= CLOUD_SKILL_FORCE_COOLDOWN_MS);
     if (effectiveForce) lastForcedAt = now();
     refreshing = true;
+    void agents?.refresh().catch(() => {});
     const run = (async () => {
       let succeeded = false;
       try {
-        const value = await call("openwork_skills", effectiveForce ? { force: true } : {});
-        if (value !== null) {
-          catalog = catalogSchema.parse(value);
-          for (const skill of catalog.skills) missingSkills.delete(skillId(skill));
-          await readBodies(warmEntries().filter(skill => skill.digest && !contents.has(skill.digest)), false);
-          await publish();
-          succeeded = true;
-        }
+        catalog = { skills: await host.listSkills({ force: effectiveForce }, controller.signal) };
+        for (const skill of catalog.skills) missingSkills.delete(skillId(skill));
+        await readBodies(warmEntries().filter(skill => skill.digest && !contents.has(skill.digest)), false);
+        await publish();
+        succeeded = true;
       } catch {
       } finally {
         refreshing = false;
@@ -418,6 +360,7 @@ export async function registerCloudSkillDiscovery(
     pendingForce = false;
     clearTimer();
     controller.abort();
+    await agents?.dispose();
     skills = [];
     contents.clear();
     missingSkills.clear();

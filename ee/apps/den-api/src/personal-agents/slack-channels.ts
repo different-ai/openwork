@@ -48,7 +48,6 @@ export type PersonalAgentSlackChannel = z.infer<typeof personalAgentSlackChannel
 export const AGENT_SLACK_NO_ACCESS = "You don't have access to this agent."
 export const AGENT_SLACK_NOT_ANSWERING = "This agent isn't answering right now."
 export const AGENT_SLACK_OVER_BUDGET = "This agent reached its budget for the month, so it did not answer."
-export const AGENT_SLACK_NOT_BUILT = "Agents can't answer in Slack channels yet, so nothing was run for this message."
 
 type BindingRow = typeof Binding.$inferSelect
 
@@ -388,7 +387,7 @@ export async function settleAgentSlackTurn(turnId: string, outcome: { ok: boolea
   await db.update(Turns).set({
     status: outcome.ok ? "succeeded" : "failed",
     reply: outcome.ok ? (outcome.reply ?? null) : null,
-    error: outcome.ok ? null : (outcome.error ?? "slack_channel_run_failed"),
+    error: outcome.ok ? null : (outcome.error ?? "slack_channel_run_failed").slice(0, 160),
     finished_at: new Date(),
   }).where(and(eq(Turns.id, normalizeDenTypeId("personalAgentChatTurn", turnId)), eq(Turns.status, "running")))
 }

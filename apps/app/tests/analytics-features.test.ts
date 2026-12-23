@@ -91,13 +91,17 @@ test("native skill origins never emit their private registry ids", () => {
 test("desktop lifecycle IPC accepts only fixed phases/outcomes and projects away assignment data", () => {
   const { analytics, events } = fixture();
   recordDesktopAutomationLifecycle(analytics, { phase: "started", instructions: "private instructions", workspaceId: "private" });
-  recordDesktopAutomationLifecycle(analytics, { phase: "finished", outcome: "failed", error: "private message" });
+  recordDesktopAutomationLifecycle(analytics, { phase: "finished", outcome: "failed", failureCategory: "auth", delivered: false, error: "private message" });
+  recordDesktopAutomationLifecycle(analytics, { phase: "finished", outcome: "failed", failureCategory: "/private/file" });
+  recordDesktopAutomationLifecycle(analytics, { phase: "finished", outcome: "cancelled", failureCategory: "cancelled" });
   recordDesktopAutomationLifecycle(analytics, { phase: "finished", outcome: "private outcome" });
   recordDesktopAutomationLifecycle(analytics, { phase: "private phase" });
   recordDesktopAutomationLifecycle(analytics, null);
   expect(events).toEqual([
     { event: "automation_run_started", properties: { placement: "desktop" } },
+    { event: "automation_run_finished", properties: { placement: "desktop", outcome: "failed", failure_category: "auth", completion_acknowledged: false } },
     { event: "automation_run_finished", properties: { placement: "desktop", outcome: "failed" } },
+    { event: "automation_run_finished", properties: { placement: "desktop", outcome: "cancelled", failure_category: "cancelled" } },
   ]);
 });
 

@@ -85,7 +85,7 @@ if (shouldServeLocalModelCatalog) {
   }
 }
 
-registerAnonymousInferenceRoutes(app);
+if (!process.env.OPENWORK_RESTRICTED_ORGANIZATION_ID) registerAnonymousInferenceRoutes(app);
 registerProxyRoutes(app);
 registerWebhookRoutes(app);
 registerRollupRoutes(app, { adminToken: env.adminToken, runRollups });

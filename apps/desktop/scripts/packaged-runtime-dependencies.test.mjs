@@ -43,11 +43,14 @@ async function archiveWritten(archive) {
   }
 }
 
-async function fixture(t, { omit = [], helperModule = "microsandbox", aliases = false } = {}) {
+async function fixture(t, { omit = [], helperModule = "microsandbox", aliases = false, serverImport = "./provider-budget-transport.js" } = {}) {
   const root = mkdtempSync(join(tmpdir(), "packaged-sandbox-boundary-test-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const source = join(root, "input");
   const files = {
+    "server/dist/embedded.js": 'export { startEmbeddedServer } from "./engine-v2-preview.js";',
+    "server/dist/engine-v2-preview.js": `import ${JSON.stringify(serverImport)}; export const startEmbeddedServer = () => {};`,
+    "server/dist/provider-budget-transport.js": "export const verifyBudgetTransport = () => null;",
     "server/dist/computers/incoming-runner.js": 'import { fixture } from "@openwork/computers"; export { fixture };',
     "node_modules/@openwork/computers/package.json": JSON.stringify({ type: "module", exports: { ".": { development: "./src/index.ts", default: "./dist/index.js" } } }),
     "node_modules/@openwork/computers/dist/index.js": "export const fixture = true;",
@@ -139,6 +142,14 @@ test("ASAR extraction resolves directory aliases and module file links inside th
 test("actual packaged ASAR graph resolves lazy adapter and SDK without checkout node_modules", async (t) => {
   const { archive, entries } = await fixture(t);
   assert.doesNotThrow(() => verifyPackagedSandboxDependencies(archive, entries, context));
+});
+
+test("embedded server rejects a transitive plugin import even when the plugin ships beside the archive", async (t) => {
+  const serverImport = "./opencode-plugins/openwork-gateway-quota-v2.js";
+  const { root, archive, entries } = await fixture(t, { serverImport });
+  write(root, "opencode-plugins/openwork-gateway-quota-v2.js", "export default {};");
+  assert.throws(() => verifyPackagedSandboxDependencies(archive, entries, context),
+    /Packaged server import .*openwork-gateway-quota-v2\.js from server\/dist\/engine-v2-preview\.js/);
 });
 
 test("package boundary includes the image helper's dynamically resolved SDK", async (t) => {

@@ -29,6 +29,10 @@ export const DEFAULT_DEV_SOURCE = "ref:dev: the current origin/dev commit, pinne
 const DEV = DEFAULT_DEV_SOURCE;
 const LOCAL = "local: this checkout, including uncommitted changes";
 const DEN_SEEDS = ["fresh", "team", "restricted", "workspace"];
+const cuaLinux = (seeds: string[] = []): WorldTargetGuide => ({
+  target: "cua/linux", seeds, sources: ["sha", "ref"], defaultSource: DEV,
+  note: "Disposable Linux microVM on your Cua host. Private previews via loopback; cold starts can take several minutes.",
+});
 const UP = "pnpm world up";
 const DETACH = "--detach --timeout 600000";
 const NO_MODELS = "No model credentials are seeded; chat cannot reach a live model until someone adds a provider.";
@@ -60,6 +64,7 @@ export const WORLD_GUIDES: Readonly<Record<string, WorldGuide>> = {
       { target: "daytona/linux", seeds: ["fresh", "blank"], sources: ["sha", "ref", "release"], defaultSource: DEV, note: "Linux Electron in a private noVNC viewer. fresh builds a pushed commit; blank runs exact published release bytes." },
       { target: "daytona/windows", seeds: ["blank"], sources: ["release"], note: "Only an exact published Windows x64 release in a private VM." },
       { target: "freestyle/linux", seeds: ["fresh"], sources: ["sha", "ref"], defaultSource: DEV, note: "Signed-out desktop snapshot of a pushed commit: no Den, releases or --env app settings." },
+      cuaLinux(["fresh"]),
     ],
     examples: [
       { intent: "Latest dev (alpha) desktop to click around, signed out, on Freestyle", command: `${UP} preview-desktop --place freestyle --stage <stage> ${DETACH}` },
@@ -81,6 +86,7 @@ export const WORLD_GUIDES: Readonly<Record<string, WorldGuide>> = {
     targets: [
       { target: "local/host", seeds: [...DEN_SEEDS, "plans"], sources: ["local"], defaultSource: LOCAL, note: "Den on this computer's MySQL and Redis. plans runs a loopback test-mode Stripe, so it is local only." },
       { target: "daytona/linux", seeds: DEN_SEEDS, sources: ["sha", "ref"], defaultSource: DEV, note: "Den in a private Daytona sandbox." },
+      cuaLinux(DEN_SEEDS),
     ],
     examples: [
       { intent: "Den signup and onboarding from latest dev", command: `${UP} preview-den --place daytona --stage <stage> --seed fresh ${DETACH}` },
@@ -96,8 +102,10 @@ export const WORLD_GUIDES: Readonly<Record<string, WorldGuide>> = {
     targets: [
       { target: "local/host", seeds: DEN_SEEDS, sources: ["local"], defaultSource: LOCAL, note: "Den on this computer's MySQL and Redis plus a desktop window that opens and takes focus on this computer." },
       { target: "daytona/linux", seeds: DEN_SEEDS, sources: ["sha", "ref"], defaultSource: DEV, note: "Two private Daytona sandboxes: Den plus a Linux desktop wired to it. Select a commit with --source den=...; the desktop builds from the same commit." },
+      cuaLinux(DEN_SEEDS),
     ],
     examples: [
+      { intent: "Signed-in desktop and disposable Den with all available org features in a Cua VM", command: `${UP} preview-full --place cua --stage <stage> --seed workspace --detach -- --all-features` },
       { intent: "Signed-in desktop workspace against its own Den, latest dev", command: `${UP} preview-full --place daytona --stage <stage> --seed workspace ${DETACH}` },
       { intent: "Team owner desktop with demo Slack, Notion, Linear, Calendar and Gmail", command: `${UP} preview-full --place daytona --stage <stage> --seed team ${DETACH}` },
       { intent: "Den signup plus a first-launch desktop", command: `${UP} preview-full --place daytona --stage <stage> --seed fresh ${DETACH}` },
@@ -112,6 +120,7 @@ export const WORLD_GUIDES: Readonly<Record<string, WorldGuide>> = {
       { target: "local/host", seeds: [], sources: ["local"], defaultSource: LOCAL },
       { target: "daytona/linux", seeds: [], sources: ["sha", "ref"], note: "A private signed Daytona URL. A source is required: --source ref:dev or sha:<full-pushed-sha>." },
       { target: "freestyle/linux", seeds: [], sources: ["sha", "ref"], note: "A source is required: --source ref:dev or sha:<full-pushed-sha>." },
+      cuaLinux(),
     ],
     examples: [
       { intent: "Web app from latest dev on a private Daytona URL", command: `${UP} preview-app-web --place daytona --stage <stage> --source ref:dev ${DETACH}` },
@@ -127,6 +136,7 @@ export const WORLD_GUIDES: Readonly<Record<string, WorldGuide>> = {
       { target: "local/host", seeds: [], sources: ["local"], defaultSource: LOCAL },
       { target: "daytona/linux", seeds: [], sources: ["sha", "ref"], defaultSource: DEV },
       { target: "freestyle/linux", seeds: [], sources: ["sha", "ref"], note: "A source is required: --source ref:dev or sha:<full-pushed-sha>." },
+      cuaLinux(),
     ],
     examples: [
       { intent: "Seeded Acme demo stack from latest dev on Daytona", command: `${UP} acme-web --place daytona --stage <stage> ${DETACH}` },
@@ -142,6 +152,7 @@ export const WORLD_GUIDES: Readonly<Record<string, WorldGuide>> = {
       { target: "local/host", seeds: [], sources: ["local"], defaultSource: LOCAL },
       { target: "daytona/linux", seeds: [], sources: ["sha", "ref"], defaultSource: DEV },
       { target: "freestyle/linux", seeds: [], sources: ["sha", "ref"], note: "A source is required: --source ref:dev or sha:<full-pushed-sha>." },
+      cuaLinux(),
     ],
     examples: [
       { intent: "Workbot, Den and the headless runner from this checkout", command: `${UP} preview-workbot --stage <stage>` },

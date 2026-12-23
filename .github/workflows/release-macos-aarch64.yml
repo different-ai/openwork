@@ -152,7 +152,7 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version: 24.22.1
+          node-version: 24.24.0
 
       # The built-in GitHub Actions app cannot be a ruleset bypass actor
       # (GitHub rejects it), so fresh cuts push their tag as the org-owned
@@ -479,7 +479,7 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version: 24.22.1
+          node-version: 24.24.0
 
       - name: Verify release tag
         if: needs.resolve-release.outputs.benchmark_only != 'true'
@@ -643,7 +643,7 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version: 24.22.1
+          node-version: 24.24.0
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
@@ -998,11 +998,26 @@ jobs:
 
     steps: *electron-build-steps
 
+  packaged-smoke:
+    needs: [resolve-release, verify-release]
+    if: |
+      always() &&
+      needs.resolve-release.result == 'success' &&
+      needs.verify-release.result == 'success' &&
+      needs.resolve-release.outputs.benchmark_only != 'true' &&
+      needs.resolve-release.outputs.build_electron == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/packaged-smoke.yml
+    with:
+      ref: ${{ needs.resolve-release.outputs.release_tag }}
+
   publish-release:
     name: Publish Electron Assets + GitHub Release
     needs:
       - resolve-release
       - verify-release
+      - packaged-smoke
       - publish-electron-unix
       - publish-electron-windows
       - publish-npm
@@ -1015,6 +1030,7 @@ jobs:
       needs.resolve-release.result == 'success' &&
       needs.verify-release.result == 'success' &&
       needs.resolve-release.outputs.benchmark_only != 'true' &&
+      (needs.resolve-release.outputs.build_electron != 'true' || needs.packaged-smoke.result == 'success') &&
       (needs.resolve-release.outputs.build_electron != 'true' || needs.publish-electron-unix.result == 'success') &&
       (needs.resolve-release.outputs.build_electron != 'true' || needs.publish-electron-windows.result == 'success') &&
       (needs.publish-npm.result == 'success' || needs.publish-npm.result == 'skipped') &&
@@ -1037,7 +1053,7 @@ jobs:
         if: needs.resolve-release.outputs.build_electron == 'true'
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version: 24.22.1
+          node-version: 24.24.0
 
       - name: Download Electron updater manifest artifacts
         if: needs.resolve-release.outputs.build_electron == 'true'
@@ -1139,7 +1155,7 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version: 24.22.1
+          node-version: 24.24.0
 
       - name: Setup pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
@@ -1227,19 +1243,19 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Verify every host at the package's Node 24.22.1 engines floor.
+          # Verify every host at the package's Node 24.24.0 engines floor.
           - os: ubuntu-24.04
             target: linux-x64
-            node: "24.22.1"
+            node: "24.24.0"
           - os: macos-15-intel
             target: darwin-x64
-            node: "24.22.1"
+            node: "24.24.0"
           - os: macos-15
             target: darwin-arm64
-            node: "24.22.1"
+            node: "24.24.0"
           - os: windows-2022
             target: windows-x64
-            node: "24.22.1"
+            node: "24.24.0"
     runs-on: ${{ matrix.os }}
     steps:
       # Keep verification with this workflow revision, including recovery runs.
@@ -1304,7 +1320,7 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version: 24.22.1
+          node-version: 24.24.0
 
       - name: Download npm package
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
