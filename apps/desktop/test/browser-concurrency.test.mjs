@@ -17,7 +17,8 @@ async function run(t, scenario) {
   const env = { ...process.env, OPENWORK_BROWSER_TEST_PROFILE: profile, OPENWORK_BROWSER_SCENARIO: scenario };
   delete env.ELECTRON_RUN_AS_NODE;
   const fixture = fileURLToPath(new URL("./fixtures/browser-concurrency.mjs", import.meta.url));
-  const { stdout } = await promisify(execFile)(electron, [fixture], { env, timeout: 25000, killSignal: "SIGKILL" });
+  const { stdout, stderr } = await promisify(execFile)(electron, [fixture], { env, timeout: 25000, killSignal: "SIGKILL" });
   assert.match(stdout, scenario === "memory" ? /Browser memory saver/ : /Browser sessions stayed independent/);
+  assert.doesNotMatch(stderr, /restore idle browser tab failed/);
   t.diagnostic(stdout.trim());
 }
