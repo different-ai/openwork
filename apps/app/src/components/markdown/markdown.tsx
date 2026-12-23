@@ -10,6 +10,7 @@ import {
   DialogContent,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { MediaViewer, type MediaViewerItem } from "@/components/ui/media-viewer";
 import { cn } from "@/lib/utils";
 import { desktopBridge } from "@/app/lib/desktop";
 import { isElectronRuntime } from "@/app/lib/runtime-env";
@@ -26,6 +27,7 @@ import {
   createStreamingMarkdownRenderer,
   hasFencedCodeBlock,
   isDocumentOutputPath,
+  markdownFileName,
   renderHighlightedMarkdownHtml,
   renderMarkdownHtml,
   setCopyButtonState,
@@ -58,6 +60,18 @@ const MarkdownTableExpandContext = createContext(false);
 
 export function MarkdownTableExpand({ children }: { children: ReactNode }) {
   return <MarkdownTableExpandContext.Provider value={true}>{children}</MarkdownTableExpandContext.Provider>;
+}
+
+export type MarkdownMediaLink = { href: string; name: string; kind: "image" | "video"; anchor: HTMLElement };
+export type MarkdownMedia = Omit<MarkdownMediaLink, "anchor"> & { key: string; target: OpenTarget | null };
+export type MarkdownMediaRenderer = { collect: (root: HTMLElement) => MarkdownMediaLink[]; render: ((media: MarkdownMedia[]) => ReactNode) | null };
+export const MarkdownMediaContext = createContext<MarkdownMediaRenderer | null>(null);
+const NO_MEDIA: MarkdownMedia[] = [];
+
+export function MarkdownMediaLinksOnly({ children }: { children: ReactNode }) {
+  const media = useContext(MarkdownMediaContext);
+  const value = useMemo(() => media && { collect: media.collect, render: null }, [media]);
+  return <MarkdownMediaContext.Provider value={value}>{children}</MarkdownMediaContext.Provider>;
 }
 
 export type RenderedMarkdownListener = (root: HTMLElement, source: string) => void | (() => void);
@@ -116,11 +130,13 @@ function MarkdownBlockInner({
   ...props
 }: MarkdownBlockInnerProps) {
   const rootRef = useRef<HTMLDivElement>(null);
-  const videoCleanups = useRef(new Map<HTMLVideoElement, () => void>());
   const localImageUrls = useRef(new Map<string, Promise<string | null>>());
   const codeCopyResetTimers = useRef(new Map<HTMLButtonElement, number>());
   const codeWrapStates = useMemo(() => new Map<number, boolean>(), [text]);
   const { openTargets, sessionFileEvidence, onOpenTarget, client, workspaceId, workspaceRoot, sessionId, unifiedFileActionsEnabled, fileActionController } = useOpenTargets();
+  const mediaRenderer = useContext(MarkdownMediaContext);
+  const collectMedia = mediaRenderer?.collect;
+  const [media, setMedia] = useState(NO_MEDIA);
   const targetAt = useCallback((value: string, node: Element, decode = true) => {
     const literal = openTargetFromLocalPath(value, { decode });
     const root = rootRef.current;
@@ -129,8 +145,6 @@ function MarkdownBlockInner({
     return openTargetForHref(value, openTargets, workspaceRoot);
   }, [openTargets, workspaceRoot]);
   useEffect(() => () => {
-    videoCleanups.current.forEach((cleanup) => cleanup());
-    videoCleanups.current.clear();
     for (const pending of localImageUrls.current.values()) void pending.then((url) => { if (url) URL.revokeObjectURL(url); });
     localImageUrls.current.clear();
   }, [client, workspaceId, workspaceRoot, sessionId]);
@@ -164,7 +178,7 @@ function MarkdownBlockInner({
       if (resolved !== normalized) setLinkMenu((current) => current?.kind === "unified" && current.id === id ? { ...current, target: resolved } : current);
     });
   }, [fileActionController, menuOwner]);
-  const [imagePreview, setImagePreview] = useState<{ src: string; alt: string } | null>(null);
+  const [imagePreview, setImagePreview] = useState<{ items: MediaViewerItem[]; index: number } | null>(null);
   const tableExpand = useContext(MarkdownTableExpandContext);
   const [expandedTableMarkdown, setExpandedTableMarkdown] = useState<string | null>(null);
   const references = useSessionReferencesMaybe();
@@ -399,78 +413,18 @@ function MarkdownBlockInner({
     decorateGitHubReferences(root);
   }, [githubReferences, rendered]);
 
-
   useEffect(() => {
     const root = rootRef.current;
-    if (!root) return;
-    for (const [video, cleanup] of videoCleanups.current) {
-      if (!root.contains(video)) {
-        cleanup();
-        videoCleanups.current.delete(video);
-      }
+    if (!root || !collectMedia) return;
+    const found = new Map<string, MarkdownMedia>();
+    for (const { href, anchor, name, kind } of collectMedia(root)) {
+      const target = /^https?:/i.test(href) ? null : targetAt(href, anchor);
+      const key = target ? JSON.stringify([target.value, target.pathHints]) : href;
+      if (!found.has(key)) found.set(key, { key, href, name, target, kind });
     }
-    if (streaming) return;
-    for (const video of root.querySelectorAll("video[data-openwork-video-path]")) {
-      if (!(video instanceof HTMLVideoElement)) continue;
-      if (videoCleanups.current.has(video)) continue;
-      let cancelled = false;
-      let objectUrl: string | null = null;
-      const href = video.dataset.openworkVideoPath ?? "";
-      const box = video.closest("[data-openwork-video-container]");
-      const player = video.closest<HTMLElement>("[data-openwork-video-loaded]");
-      const fallback = box?.querySelector<HTMLElement>(":scope > [data-openwork-video-fallback]");
-      if (!box || !player || !fallback) continue;
-      const showError = () => {
-        fallback.hidden = false;
-        if (player.contains(document.activeElement)) fallback.querySelector<HTMLElement>("a, button, [tabindex]")?.focus({ preventScroll: true });
-        player.remove();
-        videoCleanups.current.get(video)?.();
-        videoCleanups.current.delete(video);
-      };
-      const showPlayer = () => {
-        if (!video.videoWidth || !video.videoHeight) return showError();
-        player.hidden = false;
-        if (fallback.contains(document.activeElement)) video.focus({ preventScroll: true });
-        fallback.hidden = true;
-      };
-      video.addEventListener("loadeddata", showPlayer);
-      video.addEventListener("error", showError);
-      videoCleanups.current.set(video, () => {
-        cancelled = true;
-        video.removeEventListener("loadeddata", showPlayer);
-        video.removeEventListener("error", showError);
-        if (objectUrl) URL.revokeObjectURL(objectUrl);
-      });
-      if (/^https?:/i.test(href)) {
-        if (video.error) showError();
-        else if (video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) showPlayer();
-        continue;
-      }
-      const target = targetAt(href, video, video.dataset.openworkPathDecode === "true");
-      if (!client || !workspaceId || !target) {
-        showError();
-        continue;
-      }
-      void (async () => {
-        const plan = await planFileOpen(target, {
-          origin: "remote", workspaceRoot, canOpenLocally: false, sessionTargets: sessionFileEvidence,
-          findInWorkspace: (lookup, options) => resolveCollectibleOpenTarget(client, workspaceId, lookup, sessionId, options),
-        });
-        if (cancelled) return;
-        if (plan.kind !== "workspace") { showError(); return; }
-        const path = plan.target.value;
-        const result = await client.downloadWorkspaceFile(workspaceId, path, { sessionId, fileScope: plan.target.fileScope });
-        if (cancelled) return;
-        const extension = path.split(".").pop()?.toLowerCase();
-        const fallbackType = extension === "webm" ? "video/webm" : extension === "ogv" ? "video/ogg" : extension === "mov" ? "video/quicktime" : "video/mp4";
-        const contentType = result.contentType && result.contentType !== "application/octet-stream" ? result.contentType : fallbackType;
-        const url = URL.createObjectURL(new Blob([result.data], { type: contentType }));
-        objectUrl = url;
-        video.preload = "auto";
-        video.src = url;
-      })().catch(() => { if (!cancelled) showError(); });
-    }
-  }, [client, workspaceId, workspaceRoot, sessionId, sessionFileEvidence, targetAt, rendered, streaming]);
+    const next = [...found.values()];
+    setMedia((current) => current.length === next.length && current.every((item, index) => item.key === next[index]?.key) ? current : next);
+  }, [collectMedia, targetAt, rendered]);
 
   const loadLocalImage = useCallback(async (href: string, node: Element, decode: boolean) => {
     const literal = openTargetFromLocalPath(href, { decode })?.value;
@@ -673,7 +627,12 @@ function MarkdownBlockInner({
       event.stopPropagation();
       const image = preview.querySelector("img");
       if (!(image instanceof HTMLImageElement) || !image.src) return;
-      setImagePreview({ src: image.src, alt: image.alt || "Image" });
+      preview.focus();
+      const images = [...root.querySelectorAll<HTMLImageElement>("[data-openwork-image-preview] img")].filter((item) => item.src && !item.closest("[hidden]"));
+      setImagePreview({
+        items: images.map((item, index) => ({ key: String(index), name: item.alt || "Image", url: item.src, kind: "image", file: markdownFileName(item.dataset.openworkImagePath ?? "") || undefined })),
+        index: images.indexOf(image),
+      });
     };
 
     const handleContextMenu = (event: MouseEvent | KeyboardEvent) => {
@@ -769,6 +728,7 @@ function MarkdownBlockInner({
           {...props}
         />
       )}
+      {!streaming && media.length > 0 ? mediaRenderer?.render?.(media) : null}
       {documentSource ? documentCards.map(({ slot, target, href, title, excerpt }, index) => createPortal(
         <span data-openwork-document-path={target.value} data-openwork-link-href={href}
           className="my-2 flex w-full min-w-0 max-w-xl items-start gap-3 rounded-lg border border-border bg-background px-3 py-2.5">
@@ -808,32 +768,22 @@ function MarkdownBlockInner({
         <DialogContent className="block max-h-[90vh] overflow-auto pt-14 lg:w-[min(96vw,1400px)] lg:max-w-[min(96vw,1400px)] lg:rounded-3xl">
           <DialogTitle className="sr-only">Table</DialogTitle>
           {expandedTableMarkdown ? (
-            <MarkdownBlock
-              text={expandedTableMarkdown}
-              sessionReferences={sessionReferences}
-              githubReferences={githubReferences}
-              className="text-sm [&_[data-openwork-table-expand]]:hidden [&_[data-openwork-table]]:mt-0 [&_[data-openwork-table]]:mb-0 [&_[data-openwork-table-scroll]]:overflow-visible"
-            />
+            <MarkdownMediaLinksOnly>
+              <MarkdownBlock
+                text={expandedTableMarkdown}
+                sessionReferences={sessionReferences}
+                githubReferences={githubReferences}
+                className="text-sm [&_[data-openwork-table-expand]]:hidden [&_[data-openwork-table]]:mt-0 [&_[data-openwork-table]]:mb-0 [&_[data-openwork-table-scroll]]:overflow-visible"
+              />
+            </MarkdownMediaLinksOnly>
           ) : null}
         </DialogContent>
       </Dialog>
-      <Dialog
-        open={imagePreview !== null}
-        onOpenChange={(open) => {
-          if (!open) setImagePreview(null);
-        }}
-      >
-        <DialogContent className="max-h-[95vh] w-auto max-w-[95vw] overflow-hidden border-none bg-transparent p-0 shadow-none ring-0 lg:w-max lg:max-w-[95vw]">
-          <DialogTitle className="sr-only">{imagePreview?.alt ?? "Image"}</DialogTitle>
-          {imagePreview ? (
-            <img
-              src={imagePreview.src}
-              alt={imagePreview.alt}
-              className="max-h-[92vh] w-auto max-w-full rounded-xl object-contain"
-            />
-          ) : null}
-        </DialogContent>
-      </Dialog>
+      <MediaViewer
+        items={imagePreview?.items ?? []}
+        index={imagePreview?.index ?? null}
+        onIndexChange={(index) => setImagePreview((current) => current && index !== null ? { ...current, index } : null)}
+      />
     </>
   );
 }

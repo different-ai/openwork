@@ -101,6 +101,8 @@ import { useAttachmentActionMenu } from "@/components/ui/file-actions/use-attach
 import { splitComposerPillText } from "@/react-app/domains/session/surface/composer/composer-pills"
 import { composerDraftFromSentParts, sentTextPartToken } from "@/react-app/domains/session/surface/composer/sent-message-tokens"
 import { Image } from "@/components/ui/image"
+import { ImageStrip } from "@/components/ui/image-strip"
+import { MediaViewer } from "@/components/ui/media-viewer"
 import {
   Message,
   MessageAction,
@@ -170,7 +172,7 @@ import { useOpenArtifactPath } from "@/lib/artifacts"
 import { cn } from "@/lib/utils"
 import { DevProfiler } from "@/react-app/shell/dev-profiler"
 import { groupMessages, isMessageGroup, getLastTextPart, getAggregateOnlyParts, getAssistantRenderGroups, getFileTitle, getMediaBadge, getMessageCompleted, getMessageCreated, getMessageStopped, getRunStartedAt, getWaitedMs, formatMessageTimestamp, splitTurnAtAnswer, type UIMessageWithIndex, getMessagesText, getSafeFileDownloadUrl, getSafeFileRevealPath } from "./utils"
-import { isAggregatableToolPart, type AnyToolPart } from "@/lib/tool-aggregate"
+import { foldReadImages, isAggregatableToolPart, readImagesOf, type AnyToolPart, type ReadImage } from "@/lib/tool-aggregate"
 import { collectComputerSessionHistory, isComputerToolName, withoutComputerHistory, type ComputerSessionHistory as ComputerHistory } from "@/lib/computer-session-history"
 import { ComputerSessionHistory, desktopSavedFileActions } from "./computer-session-history"
 import { ComputerCrewCard, useComputerCrew } from "./computer-crew"
@@ -769,7 +771,7 @@ const AssistantMessage = React.memo(
           {assistantRenderGroups.map((group, index) => {
             if (group.kind === "text") {
               return (
-                <div key={`text-${index}`} data-assistant-reply-prose="" className="flex min-w-0 items-start gap-2">
+                <div key={`text-${index}`} data-assistant-reply-prose="" className="flex min-w-0 flex-wrap items-start gap-x-2">
                   <MessageContent
                     className={assistantBubbles
                       ? "text-foreground prose border-border bg-background w-fit max-w-[92%] min-w-0 rounded-3xl border px-4 py-2.5 [&>*:first-child]:mt-0 [&>*:last-child]:mb-0"
@@ -1600,7 +1602,10 @@ function plainStepLabel(label: string, running: boolean): string {
   return looked ? `${running ? "Checking" : "Checked"} ${looked}` : label
 }
 
-function StepRun({ label: recap, current, thought, progress, count, duration, children, compact = false, live = false, standaloneTask, opened }: {
+const NO_IMAGES: ReadImage[] = []
+
+function StepRun({ label: recap, current, thought, progress, count, duration, children, compact = false, live = false, standaloneTask, opened, images = NO_IMAGES }: {
+  images?: ReadImage[]
   label: string; current?: string; thought?: string; progress?: string; count?: string | null; duration?: string | null; children: React.ReactNode; compact?: boolean; live?: boolean
   standaloneTask?: boolean; opened?: { key: string; rows: Set<string> }
 }) {
@@ -1610,6 +1615,7 @@ function StepRun({ label: recap, current, thought, progress, count, duration, ch
     else opened?.rows.delete(opened.key)
     setOpenState(next)
   }
+  const [viewing, setViewing] = React.useState<number | null>(null)
   if (compact && live && !count) return null
   const clock = compact && live && !standaloneTask ? React.use(LiveClockContext) : null
   const label = compact && live ? current ?? (clock ? thought ?? progress ?? "Working" : recap) : recap
@@ -1617,7 +1623,7 @@ function StepRun({ label: recap, current, thought, progress, count, duration, ch
 
   return (
     <Collapsible open={open} onOpenChange={setOpen} className={cn("flex w-full flex-col gap-2", compact && live && "-mt-1")}>
-      <div className="mx-auto flex w-full max-w-3xl px-2 md:px-10">
+      <div className="mx-auto flex w-full max-w-3xl items-center gap-2 px-2 md:px-10">
         <CollapsibleTrigger
           className={cn("group flex min-h-6 min-w-0 cursor-pointer select-none items-center gap-2 text-xs text-muted-foreground transition-colors hover:text-foreground", compact && "w-fit max-w-full gap-1.5 text-sm focus-visible:outline-offset-2 motion-reduce:transition-none")}
           data-compact-live={clock ? "" : undefined}
@@ -1633,6 +1639,8 @@ function StepRun({ label: recap, current, thought, progress, count, duration, ch
           <TrailingChevron open={open} />
         </CollapsibleTrigger>
         {compact && <span role="status" className="sr-only">{clock ? "Working" : ""}</span>}
+        {images.length > 0 && !open ? <span className="ms-auto flex"><ImageStrip images={images} onOpen={setViewing} /></span> : null}
+        {images.length > 0 ? <MediaViewer items={images.map(image => ({ ...image, kind: "image" }))} index={viewing} onIndexChange={setViewing} /> : null}
       </div>
       <CollapsibleContent className="h-(--collapsible-panel-height) overflow-hidden transition-[height,opacity] duration-200 ease-out data-starting-style:h-0 data-ending-style:h-0 data-starting-style:opacity-0 data-ending-style:opacity-0 motion-reduce:transition-none [&[hidden]:not([hidden='until-found'])]:hidden">
         <div className={compact ? "relative mx-auto max-w-3xl space-y-2 ps-4 text-sm text-muted-foreground before:absolute before:inset-y-0 before:start-2 before:w-px before:bg-foreground/10 md:before:start-10 [&_[data-tool-icon]]:hidden [&_[data-text-rail-mark]]:hidden [&_[data-text-step]>span]:text-inherit [&_[data-text-group-summary]_span]:text-inherit" : "contents"}>
@@ -1969,6 +1977,7 @@ function MessageGroup({
       key="activity"
       compact={Boolean(layout)} opened={rowOpened}
       label={liveBundle?.label ?? (resolvedReplyModel ? replyWorkedLabel : null) ?? stepRunLabel}
+      images={[...(liveBundle?.steps ?? []), ...stepItems.flatMap(item => item.message.parts.filter(isToolUIPart))].flatMap(readImagesOf)}
       duration={liveBundle?.label ? replyWorkedLabel : null}
       count={liveBundle?.label || ((resolvedReplyModel ? replyWorkedLabel : null) ?? stepRunLabel).startsWith("Worked for") ? stepCountLabel : null}
     >
@@ -2015,7 +2024,7 @@ function MessageGroup({
           {renderItems(bundle.visible, 0, true)}
           {!bundle.count && updates.length > 0 && updates.length < 3
             ? <div className="mx-auto flex w-full max-w-3xl flex-col px-2 md:px-10"><ActivityNotices notices={updates} /></div>
-            : steps && <StepRun compact opened={{ key, rows: openedRows }} label={bundle.label ?? steps} count={steps}>
+            : steps && <StepRun compact opened={{ key, rows: openedRows }} label={bundle.label ?? steps} count={steps} images={bundle.steps.flatMap(readImagesOf)}>
               <RoutineHistory steps={bundle.steps} notices={updates} />
             </StepRun>}
         </React.Fragment>
@@ -2043,6 +2052,7 @@ function MessageGroup({
         <StepRun
           key="activity"
           compact live={isLiveGroup} standaloneTask={standaloneTask}
+          images={liveBundle.steps.flatMap(readImagesOf)}
           opened={rowOpened}
           label={liveBundle.label ?? (currentNotices.length ? noticeUpdates(currentNotices.length) : "Working")}
           current={liveBundle.current} thought={isLiveGroup ? layout?.latestThought(current) : undefined} progress={liveBundle.label}
@@ -2183,8 +2193,9 @@ export function shouldShowRunReconnecting(status: ThreadStatus, syncDegraded: bo
   return status === "submitted" || status === "streaming" || status === "retrying"
 }
 
-export function MessageList({ messages, messageIdReplacements, status, activityStatus, retryStatus, syncHealth, viewport, sessionErrorHandled = false, trailing, trailingWaitsForPerson = false, fallbackRunStartedAt = null, runningJobs, hideBackgroundAgentsBanner = false }: MessageListProps) {
+export function MessageList({ messages: transcript, messageIdReplacements, status, activityStatus, retryStatus, syncHealth, viewport, sessionErrorHandled = false, trailing, trailingWaitsForPerson = false, fallbackRunStartedAt = null, runningJobs, hideBackgroundAgentsBanner = false }: MessageListProps) {
   const { workspaceId, sessionId, onStopSubagentSession, resolveReplyModelTitle, autoRoutes, resolveAutoRouteName } = useMessageList()
+  const messages = React.useMemo(() => transcript.map(foldReadImages), [transcript])
   const workingModel = React.useMemo<WorkingModel | null>(() => {
     const lastUser = messages.findLastIndex((message) => message.role === "user")
     const reply = messages.slice(lastUser + 1).findLast((message) => message.role === "assistant")
