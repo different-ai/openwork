@@ -320,6 +320,7 @@ export function externalMcpAuthErrorCode(
     .find((current) => current instanceof ExternalMcpDiagnosticError)
   if (diagnosticError instanceof ExternalMcpDiagnosticError) {
     if (diagnosticError.diagnostic.code === "MCP_OAUTH_INVALID_GRANT") return "invalid_grant"
+    if (diagnosticError.diagnostic.code === "MCP_OAUTH_AUTHORIZATION_ID_REQUIRED") return "unauthorized"
     if (isToolScopeRefusal(diagnosticError.diagnostic)) return null
     if (
       diagnosticError.diagnostic.phase === "AUTH_TOKEN_ACQUISITION"
@@ -1153,6 +1154,7 @@ export async function probeExternalConnectionStatus(input: {
   organizationId: string
   member: McpMemberIdentity | null
   connectionId: string
+  live?: { redirectUriBase: string }
 }): Promise<ExternalConnectionProbe> {
   if (!input.member) {
     return { ok: false, error: "forbidden", message: "No active org membership for this token." }
@@ -1188,7 +1190,20 @@ export async function probeExternalConnectionStatus(input: {
   const account = connection.credentialMode === "per_member" && !connection.oauthIssuerReviewRequiredAt
     ? await getConnectedAccountForListing({ organizationId: connection.organizationId, orgMembershipId: credentialMemberId, providerId: connection.id })
     : null
-  return listedExternalConnectionStatus(connection, account)
+  const stored = listedExternalConnectionStatus(connection, account)
+  if (!input.live || !stored.connected) return stored
+  try {
+    await listExternalMcpToolsThroughSearchCache({
+      connection,
+      member: { ...input.member, orgMembershipId: credentialMemberId },
+      redirectUriBase: input.live.redirectUriBase,
+      deadline: createExternalMcpLifecycleDeadline(EXTERNAL_MCP_SEARCH_LIFECYCLE_TIMEOUT_MS),
+      requestTimeoutMs: EXTERNAL_MCP_SEARCH_REQUEST_TIMEOUT_MS,
+    })
+    return stored
+  } catch (error) {
+    return { ok: true, connected: false, status: toolDiscoveryFailureStatus(connection, error) }
+  }
 }
 
 export function listedExternalConnectionStatus(
