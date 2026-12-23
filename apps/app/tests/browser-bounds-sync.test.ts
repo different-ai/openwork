@@ -18,6 +18,43 @@ afterEach(() => {
   document.body.innerHTML = "";
 });
 
+test("fullscreen media hides the native browser until exit, even without a resize", async () => {
+  const { computeBrowserBounds, createBrowserBoundsSync, observeBrowserBounds } = boundsSyncMod;
+  const content = document.body.appendChild(document.createElement("div"));
+  content.getBoundingClientRect = () => new DOMRect(300, 20, 400, 400);
+  const video = document.body.appendChild(document.createElement("video"));
+  const calls: string[] = [];
+  const sync = createBrowserBoundsSync({
+    show: async () => { calls.push("show"); },
+    hide: async () => { calls.push("hide"); },
+  }, "session", (error) => { throw error; });
+  const measure = () => sync.sync(computeBrowserBounds(content), 1, false);
+  const watcher = observeBrowserBounds({
+    content, view: window, extendedOccluders: false,
+    onSync: measure, onInvalidate: sync.invalidate,
+  });
+  const original = Object.getOwnPropertyDescriptor(document, "fullscreenElement");
+  const fullscreen = async (element: Element | null) => {
+    Object.defineProperty(document, "fullscreenElement", { configurable: true, value: element });
+    document.dispatchEvent(new Event("fullscreenchange"));
+    await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
+  };
+  try {
+    measure();
+    await fullscreen(document.documentElement);
+    expect(calls).toEqual(["show"]);
+    await fullscreen(video);
+    expect(calls).toEqual(["show", "hide"]);
+    await fullscreen(null);
+    expect(calls).toEqual(["show", "hide", "show"]);
+  } finally {
+    watcher.dispose();
+    sync.dispose();
+    if (original) Object.defineProperty(document, "fullscreenElement", original);
+    else Reflect.deleteProperty(document, "fullscreenElement");
+  }
+});
+
 test("side-panel browser hides only for overlapping visible menus, but still hides for an open dialog anywhere", async () => {
   const { hasNativeBrowserOccluder } = await import("../src/react-app/domains/session/panel/utils");
   const raf = createFakeAnimationFrames();
