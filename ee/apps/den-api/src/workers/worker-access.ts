@@ -10,7 +10,6 @@ import { cloudRuntimeStore, currentCloudImageVersion, getCloudRuntime } from "./
 import { recoverClaimedCloudWorker, wakeCloudWorker } from "./cloud-lifecycle.js"
 import { probeCloudWorkerActivity, type ProbeCloudWorkerActivity } from "./cloud-activity.js"
 import { env } from "../env.js"
-import { organizationFeatureEnabled } from "../features.js"
 import { fetchWithConnectRetry, previewFetch } from "./preview-fetch.js"
 import {
   cloudStartupFailureFromWorker,
@@ -221,11 +220,12 @@ export function grantedSharedCloudWorkerCondition(organizationId: OrganizationId
 async function loadOwnedCloudWorker(ownership: CloudRuntimeOwnership) {
   const granted = "grantedMemberId" in ownership
   if (granted) {
-    const [member] = await db.$primary.select({ userId: MemberTable.userId }).from(MemberTable).where(and(
+    if (env.features.deployment !== "cloud") return null
+    const [member] = await db.$primary.select({ id: MemberTable.id }).from(MemberTable).where(and(
       eq(MemberTable.id, ownership.grantedMemberId), eq(MemberTable.organizationId, ownership.organizationId),
       isNull(MemberTable.removedAt), eq(MemberTable.isSetupAgent, false),
     )).limit(1)
-    if (!member || !await organizationFeatureEnabled(ownership.organizationId, "computerGrants", { userId: member.userId ?? undefined })) return null
+    if (!member) return null
   }
   const ownershipPredicate = "userId" in ownership
     ? eq(WorkerTable.created_by_user_id, ownership.userId)

@@ -2,7 +2,7 @@
 # the target: bun compiles openwork-server via --target and the web build is
 # arch-independent. This avoids emulating the whole toolchain under QEMU
 # (node's libuv crashes under qemu-x86_64: uv__io_poll EEXIST assert).
-FROM --platform=$BUILDPLATFORM node:24.22.1-bookworm-slim AS openwork-builder
+FROM --platform=$BUILDPLATFORM node:24.24.0-bookworm-slim AS openwork-builder
 
 WORKDIR /src
 
@@ -48,6 +48,13 @@ COPY packages/workbook/ packages/workbook/
 COPY packages/opencode-plugin/ packages/opencode-plugin/
 COPY packages/remote-sessions/ packages/remote-sessions/
 COPY ee/packages/telemetry-contracts/ ee/packages/telemetry-contracts/
+COPY ee/packages/organization-settings/ ee/packages/organization-settings/
+COPY ee/apps/den-web/ ee/apps/den-web/
+COPY ee/packages/gateway-catalog/ ee/packages/gateway-catalog/
+COPY ee/packages/den-sso/ ee/packages/den-sso/
+COPY ee/packages/utils/ ee/packages/utils/
+COPY packages/features/ packages/features/
+COPY packages/agent-rules/ packages/agent-rules/
 
 # python3/make/g++ above: better-sqlite3 v13 has no install script, but pnpm's
 # implicit node-gyp build for packages with a binding.gyp still compiles it
@@ -70,7 +77,7 @@ RUN set -eux; \
   install -m 0755 "apps/server/dist/bin/openwork-server-${target}" /tmp/openwork-server; \
   pnpm --filter @openwork/app build:web
 
-FROM node:24.22.1-bookworm-slim
+FROM node:24.24.0-bookworm-slim
 
 ARG OPENWORK_SERVER_VERSION=0.18.1
 ARG OPENCODE_VERSION

@@ -2,7 +2,7 @@ import { defineFeature, everywhere } from "@openwork/features/define"
 
 export default defineFeature({
   label: "Desktop: parent-owned side chats",
-  description: "Side chats started from a conversation stay in its Side chats menu when closed instead of appearing in the sidebar. Manage them from their pane header or move them to the sidebar whenever you want.",
+  description: "Side chats started from a conversation appear below their parent in the sidebar. Reopen them in a side pane or move them to the top level.",
   category: "experience",
   added: "2026-12-04",
   since: "2026-12",

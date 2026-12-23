@@ -1,26 +1,11 @@
 import { z } from "zod";
 
-/** Desktop feature-policy enforcement is suspended pending redesign. This is
- * not a Cloud authorization switch: schemas, assignments and resource
- * entitlements remain authoritative in Den. Keep all desktop feature-policy
- * entry points on this flag.
- *
- * Two controls are deliberately NOT behind this flag:
- * - Required sign-in is a property of the build (enterprise and cloud always
- *   require it; a public build can opt in through desktop-bootstrap.json).
- * - `allowedDesktopVersions` is an organization setting, not a desktop policy,
- *   so the projection below keeps it and the updater keeps honouring it.
- * - Model access (below) is the AI Gateway's own setting; it only happens to
- *   be stored in the default desktop policy. */
-export const DESKTOP_POLICY_ENFORCEMENT_ENABLED: boolean = false;
-
 /**
  * Model access: the AI Gateway's "Who can use models" setting. "Only models
  * you provide" is stored as `allowCustomProviders: false` in the
  * organization's default desktop policy, and "Admins may still add their own
- * keys" as a policy for the admin role. The desktop and web app enforce this
- * key on its own; every other desktop policy, including `allowZenModel`,
- * stays off with the flag above.
+ * keys" as a policy for the admin role. Only model access keys from the
+ * desktop policy catalog are enforced. Agent permissions are independent.
  * Enforcement never blocks startup, sign-in or chat: callers apply the last
  * known setting and allow when none is known (see #5131).
  */
@@ -51,16 +36,11 @@ export function isModelAccessPolicyKey(key: string): boolean {
   return (MODEL_ACCESS_POLICY_KEYS as readonly string[]).includes(key);
 }
 
-export function desktopPolicyKeyEnforced(key: string): boolean {
-  return DESKTOP_POLICY_ENFORCEMENT_ENABLED || isModelAccessPolicyKey(key);
-}
-
 /** Runtime-only projection; never persist this over the control-plane config. */
 export function desktopCapabilityConfig(config: DesktopConfig): DesktopConfig {
-  if (DESKTOP_POLICY_ENFORCEMENT_ENABLED) return config;
   const { execution: _execution, ...effective } = config;
   for (const key of desktopPolicyKeys) {
-    if (key !== "showWelcomePage" && !desktopPolicyKeyEnforced(key)) delete effective[key];
+    if (key !== "showWelcomePage" && !isModelAccessPolicyKey(key)) delete effective[key];
   }
   return effective;
 }
@@ -432,6 +412,8 @@ export const desktopUpdatePolicySchema = z.object({
 export const desktopConfigSchema = desktopPolicyValueSchema
   .extend({
     desktopUpdatePolicy: desktopUpdatePolicySchema.optional(),
+    computerSharingIdentity: desktopUpdatePolicySchema.pick({ organizationId: true, memberId: true })
+      .extend({ principalId: z.string().trim().min(1).max(255) }).optional(),
     execution: effectiveDesktopExecutionPolicySchema.optional(),
     allowedDesktopVersions: z
       .array(z.string().trim().min(1).max(32))
@@ -451,6 +433,7 @@ export const desktopConfigSchema = desktopPolicyValueSchema
     onboardingPrompts: onboardingPromptsSchema.optional(),
     onboardingPromptDescriptions: onboardingPromptDescriptionsSchema.optional(),
     agentPermissions: desktopAgentPermissionsSchema.optional(),
+    privateValueLayers: z.unknown().optional(),
     browserUploadPermissions: desktopBrowserUploadPermissionsSchema.optional(),
     fileSendPermissions: desktopBrowserUploadPermissionsSchema.optional(),
     managedOpencodeConfig: desktopManagedOpencodeConfigSchema.optional(),
@@ -876,6 +859,7 @@ export function normalizeDesktopConfig(value: unknown): DesktopConfig {
     ...(typeof raw?.removeOpencodeZen === "boolean" ? { removeOpencodeZen: raw.removeOpencodeZen } : {}),
     ...(onboardingPromptConfig !== undefined ? onboardingPromptConfig : {}),
     ...(agentPermissions.success ? { agentPermissions: agentPermissions.data } : {}),
+    ...(raw && Object.hasOwn(raw, "privateValueLayers") ? { privateValueLayers: raw.privateValueLayers } : {}),
     ...(browserUploadPermissions.success ? { browserUploadPermissions: browserUploadPermissions.data } : {}),
     ...(fileSendPermissions.success ? { fileSendPermissions: fileSendPermissions.data } : {}),
     ...(defaultModel.success ? { defaultModel: defaultModel.data } : {}),

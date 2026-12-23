@@ -2,7 +2,7 @@ import type { OpenworkMcpAppResource, OpenworkServerClient } from "@/app/lib/ope
 import { startMcpAppTiming } from "@openwork/types/mcp-app-timing";
 
 export type McpAppOrigin = {
-  client: OpenworkServerClient;
+  client: Pick<OpenworkServerClient, "baseUrl" | "resolveMcpApp" | "callMcpAppTool" | "releaseMcpApp" | "mcpAppSandbox">;
   workspaceId: string;
   sessionId: string | null;
   engine?: "v1" | "v2";

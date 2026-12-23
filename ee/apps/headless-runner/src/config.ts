@@ -136,6 +136,8 @@ export type Config = {
   storage: { segments: boolean; hotLimitBytes: number; segmentTargetBytes: number; largeBodyBytes: number }
   trace: { enabled: boolean; retentionMs: number; runnerVersion?: string }
   computer?: ComputerProviderConfig & ComputerSettings
+  computerLifecycle: Pick<ComputerSettings, "idlePauseMs" | "keepDays">
+  denCallback?: DenCallbackConfig
   differently?: DifferentlyComputerConfig
   errorReporting?: ErrorReportingConfig
   selfResume?: SelfResumeConfig
@@ -148,7 +150,8 @@ export type DifferentlyComputerConfig = {
   denApiUrl: string; callbackToken: string
 }
 
-export type SelfResumeConfig = { denApiUrl: string; callbackToken: string; grantKey: string }
+export type DenCallbackConfig = { denApiUrl: string; callbackToken: string }
+export type SelfResumeConfig = DenCallbackConfig & { grantKey: string }
 
 export function loadConfig(env: Record<string, string | undefined> = process.env): Config {
   const parsed = configSchema.safeParse(env)
@@ -157,6 +160,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     throw new Error(`Invalid headless-runner configuration:\n${issues.join("\n")}`)
   }
   const value = parsed.data
+  const { HEADLESS_DEN_API_URL: denApiUrl, HEADLESS_DEN_CALLBACK_TOKEN: callbackToken } = value
   return {
     apiToken: value.HEADLESS_API_TOKEN,
     port: value.HEADLESS_PORT,
@@ -191,6 +195,8 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
       ...(value.HEADLESS_RUNNER_VERSION && value.HEADLESS_RUNNER_VERSION !== "dev" ? { runnerVersion: value.HEADLESS_RUNNER_VERSION } : {}),
     },
     computer: computerConfig(value),
+    computerLifecycle: { idlePauseMs: value.HEADLESS_COMPUTER_PAUSE_SECONDS * 1000, keepDays: value.HEADLESS_COMPUTER_KEEP_DAYS },
+    denCallback: denApiUrl && callbackToken ? { denApiUrl, callbackToken } : undefined,
     differently: differentlyConfig(value),
     errorReporting: errorReportingConfig(value),
     selfResume: selfResumeConfig(value),

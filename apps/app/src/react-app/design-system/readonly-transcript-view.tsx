@@ -5,7 +5,7 @@ import { UntrustedMarkdown } from "@/components/markdown/untrusted-markdown"
 import { MessageList } from "@/components/chat/message-list"
 import { MessageListProvider } from "@/components/chat/message-list-provider"
 import type { ChatToolReconnectResult } from "@/components/tools/error-attribution"
-import { OpenTargetProvider, useOpenTargets } from "@/lib/target-provider"
+import { ClientlessFileActionProvider } from "./clientless-file-action-provider"
 
 export function RemoteTranscriptView({
   threadKey,
@@ -29,7 +29,6 @@ export function RemoteTranscriptView({
   runStartedAt?: number | null
 }) {
   const scope = `remote:${threadKey}`
-  const host = useOpenTargets()
   const noop = useCallback(() => {}, [])
   const reconnect = useCallback(async (): Promise<ChatToolReconnectResult> => {
     throw new Error("Reconnect on the computer that runs this task.")
@@ -54,14 +53,14 @@ export function RemoteTranscriptView({
       onMcpReopenAuthorization={reopen}
     >
       <UntrustedMarkdown>
-        <OpenTargetProvider sessionId={host.sessionId} onOpenTarget={host.onOpenTarget}>
+        <ClientlessFileActionProvider alwaysIsolate>
           <MessageList
             messages={messages}
             status={running || waiting ? "streaming" : "ready"}
             activityStatus={waiting ? "waiting" : running ? "thinking" : "idle"}
             fallbackRunStartedAt={runStartedAt}
           />
-        </OpenTargetProvider>
+        </ClientlessFileActionProvider>
       </UntrustedMarkdown>
     </MessageListProvider>
   )

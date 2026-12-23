@@ -2,6 +2,7 @@ import { and, eq, gt, inArray, isNull, or } from "@openwork-ee/den-db/drizzle"
 import { AuthSessionTable, GatewayCredentialSetTable, GatewayKeyTable, GatewayModelGroupModelTable, GatewayModelGroupTable, GatewayProviderAccessTable, GatewayProviderCredentialTable, GatewayProviderModelTable, GatewayProviderTable, MemberTable, OrganizationTable } from "@openwork-ee/den-db/schema"
 import { cache } from "../cache.js"
 import { db } from "../db.js"
+import { organizationFeatureEnabled } from "../features.js"
 import { env } from "../env.js"
 import { sessionTokenMatches } from "../session-token.js"
 import { effectiveGatewayGrants, memberGatewayTeams } from "./inference-provider-lifecycle.js"
@@ -40,7 +41,8 @@ export async function readProviderInventoryRevision(principal: ProviderInventory
     const sets = ids.length ? await tx.select().from(GatewayCredentialSetTable).where(and(inArray(GatewayCredentialSetTable.gateway_provider_id, ids), eq(GatewayCredentialSetTable.status, "active"))) : []
     const access = ids.length ? await tx.select().from(GatewayProviderAccessTable).where(inArray(GatewayProviderAccessTable.gateway_provider_id, ids)) : []
     const teams = await memberGatewayTeams(tx, principal.organizationId, principal.memberId)
-    const groupById = new Map(groups.map((group) => [group.id, group]))
+    const profilesEnabled = groups.some((group) => group.profile) && await organizationFeatureEnabled(principal.organizationId, "gatewayModelProfiles", { database: tx })
+    const groupById = new Map(groups.filter((group) => !group.profile || profilesEnabled).map((group) => [group.id, group]))
     const setById = new Map(sets.map((set) => [set.id, set]))
     const grants = effectiveGatewayGrants(access.filter((grant) => groupById.get(grant.model_group_id)?.gateway_provider_id === grant.gateway_provider_id
       && setById.get(grant.credential_set_id)?.gateway_provider_id === grant.gateway_provider_id), principal.memberId, teams.map((team) => team.id))
@@ -81,7 +83,7 @@ export async function readProviderInventoryRevision(principal: ProviderInventory
           mode: readLiteLlmSettings(provider.settings)?.mode, keySource: readLiteLlmSettings(provider.settings)?.keySource, entraScope: readLiteLlmSettings(provider.settings)?.entraScope, oidcIssuer: readLiteLlmSettings(provider.settings)?.oidcIssuer, oidcScope: readLiteLlmSettings(provider.settings)?.oidcScope })),
         models: visibleModels.map((model) => ({ id: model.id, providerId: model.gateway_provider_id, upstreamModelId: model.model_id,
           config: buildGatewayModelConfig({ id: model.id, name: model.name, config: model.model_config }) })),
-        groups: groups.filter((group) => visibleGroupIds.includes(group.id)).map((group) => ({ id: group.id, name: group.name })),
+        groups: groups.filter((group) => visibleGroupIds.includes(group.id)).map((group) => ({ id: group.id, name: group.name, ...(group.profile ? { profile: group.profile } : {}) })),
         links: links.filter((link) => visibleModels.some((model) => model.id === link.gateway_provider_model_id && model.gateway_provider_id === groupById.get(link.model_group_id)?.gateway_provider_id))
           .map((link) => ({ groupId: link.model_group_id, modelId: link.gateway_provider_model_id })),
         sets: visibleSets.map((set) => ({ id: set.id, providerId: set.gateway_provider_id, name: set.name, credentialMode: set.credential_mode,

@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer, webFrame, webUtils } from "electron";
 import { installBrowserShortcutFocusTracking } from "./browser-shortcut-focus.mjs";
+import { DESKTOP_STREAM_FETCH_CHANNEL } from "./stream-http-fetch.mjs";
 
 const NATIVE_DEEP_LINK_EVENT = "openwork:deep-link-native";
 const NATIVE_MENU_OPEN_SETTINGS_EVENT = "openwork:native-menu:open-settings";
@@ -11,6 +12,8 @@ const BROWSER_BOUNDS_INVALIDATED_EVENT = "openwork:browser:bounds-invalidated";
 
 let lastBrowserGeometry = null;
 let windowFullscreen = ipcRenderer.sendSync("openwork:window-fullscreen-sync") === true;
+let windowInView = ipcRenderer.sendSync("openwork:window-in-view-sync") !== false;
+const windowInViewListeners = new Set();
 
 async function sendBrowserGeometry(channel, bounds, ...args) {
   // Capture zoom in the same renderer turn as the CSS measurement, not after IPC.
@@ -156,11 +159,39 @@ try {
 }
 
 let durableAnalyticsEnabled = false;
-ipcRenderer.on("openwork:analytics:mode", (_event, enabled) => {
-  durableAnalyticsEnabled = enabled === true;
-});
+
+function openDesktopFetchStream(url, init, notify) {
+  const { port1, port2 } = new MessageChannel();
+  let closed = false;
+  const cancel = () => {
+    if (closed) return;
+    closed = true;
+    port1.close();
+  };
+  const disconnected = () => {
+    if (closed) return;
+    cancel();
+    notify({ type: "error", message: "Desktop stream disconnected." });
+  };
+  port1.onmessage = ({ data }) => {
+    if (closed) return;
+    if (data.type === "error" || data.type === "end" || (data.type === "headers" && !data.hasBody)) cancel();
+    notify(data);
+  };
+  port1.onmessageerror = disconnected;
+  port1.addEventListener("close", disconnected);
+  try {
+    ipcRenderer.postMessage(DESKTOP_STREAM_FETCH_CHANNEL, [url, init], [port2]);
+  } catch (error) {
+    cancel();
+    port2.close();
+    throw error;
+  }
+  return { pull: () => { if (!closed) port1.postMessage("pull"); }, cancel };
+}
 
 contextBridge.exposeInMainWorld("__OPENWORK_ELECTRON__", {
+  ...(process.isMainFrame ? { openFetchStream: openDesktopFetchStream } : {}),
   invokeDesktop(command, ...args) {
     return ipcRenderer.invoke("openwork:desktop", command, ...args);
   },
@@ -170,9 +201,17 @@ contextBridge.exposeInMainWorld("__OPENWORK_ELECTRON__", {
       durableAnalyticsEnabled = ipcRenderer.sendSync("openwork:analytics:configure", config) === true;
     },
     enqueue(event, properties) {
-      return durableAnalyticsEnabled ? ipcRenderer.invoke("openwork:analytics:enqueue", event, properties) : false;
+      return durableAnalyticsEnabled
+        ? ipcRenderer.invoke("openwork:analytics:enqueue", event, properties) : false;
     },
     flush() { if (durableAnalyticsEnabled) ipcRenderer.send("openwork:analytics:flush"); },
+  },
+  windowInView: {
+    get() { return windowInView; },
+    onChange(callback) {
+      windowInViewListeners.add(callback);
+      return () => windowInViewListeners.delete(callback);
+    },
   },
   sessionPins: {
     read() { return ipcRenderer.sendSync("openwork:session-pins:read"); },
@@ -184,6 +223,11 @@ contextBridge.exposeInMainWorld("__OPENWORK_ELECTRON__", {
       const handler = (_event, payload) => callback(payload);
       ipcRenderer.on("openwork:computer:request", handler);
       return () => ipcRenderer.removeListener("openwork:computer:request", handler);
+    },
+    onPrivateValues(callback) {
+      const handler = (_event, payload) => callback(payload);
+      ipcRenderer.on("openwork:computer:private-values", handler);
+      return () => ipcRenderer.removeListener("openwork:computer:private-values", handler);
     },
   },
   dictation: {
@@ -264,6 +308,9 @@ contextBridge.exposeInMainWorld("__OPENWORK_ELECTRON__", {
     },
     download() {
       return ipcRenderer.invoke("openwork:updater:download");
+    },
+    discardStaged(version) {
+      return ipcRenderer.invoke("openwork:updater:discardStaged", version);
     },
     installAndRestart() {
       return ipcRenderer.invoke("openwork:updater:installAndRestart");
@@ -386,6 +433,7 @@ contextBridge.exposeInMainWorld("__OPENWORK_ELECTRON__", {
     initialDeepLinks: [],
     platform: normalizePlatform(process.platform),
     arch: process.arch,
+    osVersion: typeof process.getSystemVersion === "function" ? process.getSystemVersion() : null,
     isPackaged: ipcRenderer.sendSync("openwork:app-packaged-sync") === true,
     version: process.versions.electron,
     evalFatalBootstrapFailure: process.env.OPENWORK_EVAL_FATAL_DESKTOP_BOOTSTRAP_FAILURE ?? null,
@@ -434,6 +482,11 @@ ipcRenderer.on(NATIVE_MENU_ZOOM_EVENT, (_event, action) => {
 ipcRenderer.on(BROWSER_BOUNDS_INVALIDATED_EVENT, () => {
   lastBrowserGeometry = null;
   window.dispatchEvent(new Event(BROWSER_BOUNDS_INVALIDATED_EVENT));
+});
+
+ipcRenderer.on("openwork:window-in-view", (_event, inView) => {
+  windowInView = inView !== false;
+  for (const listener of windowInViewListeners) listener(windowInView);
 });
 
 ipcRenderer.on("openwork:window-fullscreen", (_event, fullscreen) => {

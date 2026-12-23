@@ -1320,6 +1320,11 @@ export const githubDiscoveryApplyResponseSchema = pluginArchMutationResponseSche
     createdPlugins: z.array(pluginSchema),
     createdMappings: z.array(connectorMappingSchema),
     materializedConfigObjects: z.array(configObjectSchema),
+    skippedSkills: z.array(z.object({
+      path: z.string().trim().min(1).describe("The skill's SKILL.md path in the repository."),
+      file: nullableStringSchema.describe("The file that stopped the skill from syncing, when one did."),
+      problem: z.string().trim().min(1).describe("Why the skill was not synced. It keeps its last synced version."),
+    })).describe("Skills left at their last synced version because a file in their folder broke a rule."),
     sourceRevisionRef: z.string().trim().min(1),
   }),
 )

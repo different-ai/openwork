@@ -15,12 +15,13 @@ async function fixture(options: {
   terminal?: string; unavailable?: boolean; unsafe?: boolean; nonlocal?: boolean;
   missingDiscovery?: boolean; unreachable?: boolean; nodeAdapter?: boolean; userCode?: string; verificationUri?: string;
   verificationUriComplete?: string; email?: string; orgName?: string;
-  dropStart?: boolean; interruptAt?: "preflight" | "status"; historicalUnsupported?: boolean;
+  dropStart?: boolean; hangStart?: boolean; interruptAt?: "preflight" | "status"; historicalUnsupported?: boolean;
   discoveryDelay?: number; actionsDelay?: number; missingAction?: "start" | "status";
   hangActions?: boolean; unauthorized?: boolean; symlinkDiscovery?: boolean;
   networkFailureAt?: "start" | "status"; networkHost?: string; explicitOff?: boolean; localUnsupported?: boolean;
   refusedAt?: "start" | "status"; httpStatus?: number; alreadySignedIn?: boolean; genericStartFailure?: boolean;
   interruptAfter?: number; signal?: "SIGINT" | "SIGTERM";
+  activationFailure?: { phase: "start" | "status"; message: string; reason?: string };
 } = {}) {
   const directory = await realpath(await mkdtemp(join(tmpdir(), "desktop-device-login-")));
   await chmod(directory, options.unsafe ? 0o777 : 0o700);
@@ -51,6 +52,11 @@ async function fixture(options: {
     if (input.id === "auth.device-login.start") {
       started = true;
       if (options.dropStart) { response.destroy(); return; }
+      if (options.hangStart) {
+        response.writeHead(200, { "content-type": "application/json" });
+        response.flushHeaders();
+        return;
+      }
       result = { userCode: options.userCode ?? "ABCDEFGH", verificationUri: options.verificationUri ?? "https://den.example.test/device", verificationUriComplete: options.verificationUriComplete, expiresAt: Date.now() + 60_000, token: secret, deviceCode };
     } else if (input.id === "auth.device-login.cancel") result = {};
     else result = { state: started ? options.terminal ?? "signed_in" : options.historicalUnsupported ? "unsupported" : "pending", email: options.email ?? "person@example.test", org: { id: "org-b", name: options.orgName ?? "Organization B" }, token: secret, deviceCode };
@@ -68,6 +74,9 @@ async function fixture(options: {
     }
     if (input.id === "auth.device-login.start" && options.alreadySignedIn) result = { state: "failed", reason: "already_signed_in", error: secret };
     if (input.id === "auth.device-login.start" && options.explicitOff) result = { state: "unsupported" };
+    if (options.activationFailure && input.id === `auth.device-login.${options.activationFailure.phase}`) {
+      result = { state: "failed", reason: options.activationFailure.reason ?? "activation_recovery", message: options.activationFailure.message };
+    }
     response.writeHead(200, { "content-type": "application/json" });
     const refusedLocally = input.id === "auth.device-login.start" && (options.localUnsupported || options.genericStartFailure);
     response.end(JSON.stringify(refusedLocally ? { ok: false, code: options.localUnsupported ? "unsupported" : "failed", error: secret } : { ok: true, result }));
@@ -235,6 +244,20 @@ for (const interruptAt of ["preflight", "status"] satisfies ("preflight" | "stat
   });
 }
 
+test("a stalled start receipt times out after 25 seconds and cancels the owned request", { timeout: 32_000 }, async () => {
+  await using world = await fixture({ hangStart: true, nodeAdapter: true, interruptAfter: 29_000 });
+  const began = performance.now();
+  const result = await world.run();
+  assert.equal(result.code, 1);
+  assert.equal(result.stdout, "");
+  assert.equal(result.stderr, "Device sign-in failed. Try again or use the sign-in link instead.\n");
+  const elapsed = performance.now() - began;
+  assert.ok(elapsed >= 24_500 && elapsed < 29_000, `Startup watchdog elapsed: ${elapsed} ms`);
+  assert.deepEqual(world.calls, ["auth.device-login.start", "auth.device-login.cancel"]);
+  assert.equal((world.inputs[0] as { args: { requestId: string } }).args.requestId,
+    (world.inputs[1] as { args: { requestId: string } }).args.requestId);
+});
+
 test("unavailable actions expire with update advice, not Den unsupported", async () => {
   await using world = await fixture({ unavailable: true });
   const began = Date.now();
@@ -396,6 +419,36 @@ for (const networkHost of ["https://den.example.test/path?token=private", "perso
     assert.equal(result.stderr, "Device sign-in failed. Try again or use the sign-in link instead.\n");
   });
 }
+
+for (const [phase, message] of [
+  ["start", "Open OpenWork and try again."],
+  ["start", "https://den.example.test sent server settings OpenWork can't use. Contact your IT team."],
+  ["start", "Linking was cancelled."],
+  ["status", "Sign-in took too long. Start sign-in again."],
+] as const) {
+  test(`device login CLI displays ${phase} recovery: ${message}`, async () => {
+    await using world = await fixture({ activationFailure: { phase, message } });
+    const result = await world.run();
+    assert.equal(result.code, 1);
+    assert.equal(result.stderr, `${message}\n`);
+  });
+}
+
+test("CLI with --force still exits without browser instructions when Enterprise confirmation is required", async () => {
+  const message = "OpenWork Enterprise needs to trust this server before remote sign-in. Open OpenWork on that computer, confirm the server addresses, then run `openwork login` again.";
+  await using world = await fixture({ activationFailure: { phase: "start", message } });
+  const result = await world.run(["--force", "--base-url", "https://den.example.test"]);
+  assert.deepEqual(result, { code: 1, stdout: "", stderr: `${message}\n` });
+  assert.equal((world.inputs[0] as { args: { force: boolean } }).args.force, true);
+  assert.ok(!world.calls.includes("auth.device-login.status"));
+});
+
+test("device login CLI does not echo arbitrary messages marked as activation recovery", async () => {
+  await using world = await fixture({ activationFailure: { phase: "start", message: `https://den.example.test/path?token=${secret} sent server settings OpenWork can't use. Contact your IT team.` } });
+  const result = await world.run();
+  assert.equal(result.code, 1);
+  assert.equal(result.stderr, "Device sign-in failed. Try again or use the sign-in link instead.\n");
+});
 
 test("server CLI advertises login and rejects unknown commands without starting a server", async () => {
   async function command(args: string[]) {

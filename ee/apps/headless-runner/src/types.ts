@@ -3,6 +3,8 @@ import type { DesktopRunPolicy } from "@openwork-ee/headless-computer"
 import { headlessModelAccessSchema } from "@openwork-ee/headless-protocol"
 export { headlessModelAccessSchema, type HeadlessModelAccess } from "@openwork-ee/headless-protocol"
 
+export const SESSION_ID = /^hs_[A-Za-z0-9_-]{8,96}$/
+
 export const attachmentSchema = z.object({ id: z.string(), name: z.string(), mediaType: z.string(), size: z.number() })
 export type Attachment = z.infer<typeof attachmentSchema>
 

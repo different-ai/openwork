@@ -4,7 +4,8 @@ import type { ReactNode } from "react";
 import { BookCallForm } from "./book-call-form";
 import { CoworkComparison } from "./cowork-comparison";
 import { BrandLogo } from "./lp-brand-logos";
-import { LpDemoAiGateway } from "./lp-demo-panels";
+import { DemoFrame } from "./lp-demo-frame";
+import { RequestPreview } from "./lp-request-preview";
 import { LpArrowLink, LpSectionHeader } from "./lp-primitives";
 import { AwsMark, OpenCodeMark, TerminalMark } from "./lp-service-marks";
 import { LpTrustRow } from "./lp-trust-row";
@@ -36,8 +37,6 @@ type Props = {
 };
 
 const section = "mt-24 scroll-mt-24 md:mt-32";
-const productFrame =
-  "overflow-hidden rounded-[14px] bg-white shadow-[0_0_0_1px_rgba(1,22,39,0.08),0_2px_4px_rgba(1,22,39,0.04),0_32px_64px_-24px_rgba(1,22,39,0.22)]";
 const panelCard = "rounded-[14px] bg-white shadow-[0_0_0_1px_rgba(1,22,39,0.08),0_12px_24px_-16px_rgba(1,22,39,0.2)]";
 
 const agentMarks: Record<EnterpriseAgentId, ReactNode> = {
@@ -100,7 +99,7 @@ export function LandingEnterprise(props: Props) {
             <span className="block">Control IT needs.</span>
           </h1>
           <p className="mt-5 max-w-[620px] text-[17px] leading-[27px] text-[var(--lp-body)] md:text-lg md:leading-7">
-            Give employees an approved way to work with AI. Company sign-in, permissions, and your choice of provider, without forcing everyone into the same agent.
+            See what happens when an employee asks OpenWork to reconcile a spreadsheet. Follow the request from Desktop to your model provider, including what leaves the computer and where IT sets limits.
           </p>
           <div className="mt-8 flex flex-wrap items-center gap-3">
             <a href={calHref} {...calProps} className="lp-btn">
@@ -114,8 +113,11 @@ export function LandingEnterprise(props: Props) {
         </section>
 
         <section id="controls" aria-label="What IT controls" className="mt-12 scroll-mt-24 md:mt-16">
-          <div className={productFrame}>
-            <LpDemoAiGateway />
+          <DemoFrame label="Enterprise model access preview" hint="Change the policy to see whether the request reaches the provider.">
+            <RequestPreview />
+          </DemoFrame>
+          <div className="mt-4">
+            <LpArrowLink href="#rollout-review">Review rollout and security resources</LpArrowLink>
           </div>
           <div className="mt-10 grid gap-8 sm:grid-cols-2 lg:grid-cols-4">
             {enterpriseControls.map((fact) => (
@@ -284,7 +286,7 @@ export function LandingEnterprise(props: Props) {
           </div>
         </section>
 
-        <section aria-labelledby="enterprise-faq-heading" className={`${section} grid gap-10 md:grid-cols-[minmax(0,1fr)_minmax(0,1.5fr)] md:gap-20`}>
+        <section id="rollout-review" aria-labelledby="enterprise-faq-heading" className={`${section} grid gap-10 md:grid-cols-[minmax(0,1fr)_minmax(0,1.5fr)] md:gap-20`}>
           <div className="flex flex-col items-start">
             <h2 id="enterprise-faq-heading" className="text-[36px] font-light leading-[42px] tracking-[-0.015em]">
               Before you roll out.

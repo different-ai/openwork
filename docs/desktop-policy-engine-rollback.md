@@ -1,5 +1,9 @@
 # Desktop managed-policy engine rollback
 
+**Historical rollback.** For the current model access and Agent permissions
+checks, see [Desktop App Policies](desktop-app-policies.md). The legacy
+execution and browser controls described below no longer apply.
+
 OpenWork no longer automatically registers `managed-policy` in OpenCode v1 or
 `managed-policy-next` in OpenCode v2. Agent tools no longer wait for these
 plugins' per-tool HTTP or IPC policy checks. The v2 engine is started without

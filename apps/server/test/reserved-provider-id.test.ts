@@ -18,3 +18,11 @@ describe("the Auto Router provider id is reserved for OpenWork's sync", () => {
     expect(() => validateUserOpencodeConfigText('{ // note\n "provider": { "openwork-auto": {}, }, }')).toThrow("managed by your organization");
   });
 });
+
+
+test("Gateway provider IDs cannot be created in direct config, but stale rows can be removed", () => {
+  expect(() => validateUserProviderUpdate({ ipr_fixture: { options: { baseURL: "https://example.invalid" } } })).toThrow("managed by your organization");
+  expect(() => validateUserOpencodeConfigText('{ "providers": { "IPR_fixture": {} } }')).toThrow("managed by your organization");
+  expect(() => validateUserProviderUpdate({ ipr_fixture: null })).not.toThrow();
+  expect(() => validateUserOpencodeConfigText('{ "permission": { "ipr_fixture": "deny" } }')).not.toThrow();
+});

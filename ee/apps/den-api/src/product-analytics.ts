@@ -5,6 +5,7 @@ import { normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import { matchExternalMcpPresetForUrl } from "./capability-sources/external-mcp-auth-policy.js"
 import { db } from "./db.js"
 import { env } from "./env.js"
+import { processingPolicy } from "./restricted-processing.js"
 import { appLogger } from "./observability/logger.js"
 
 const CAPTURE_TIMEOUT_MS = 5_000
@@ -102,6 +103,7 @@ async function userIdForActor(actor: ProductEventActor): Promise<string | null> 
 }
 
 async function sendProductEvent<Name extends ProductEventName>(apiKey: string, input: ProductEventInput<Name>) {
+  if (!await processingPolicy.standardProcessingAllowed(input.organizationId)) return
   const userId = await userIdForActor(input.actor)
   const response = await fetch(new URL("/i/v0/e/", env.posthog.host), {
     method: "POST",

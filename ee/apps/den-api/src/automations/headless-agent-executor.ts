@@ -15,15 +15,15 @@ import {
   type RunnerTurn,
 } from "../headless-runner/client.js"
 import { isModelAccessRefusal } from "../headless-runner/model-access-refusal.js"
-import { parseExternalCapabilityName } from "../mcp/external-capabilities.js"
 import { DEN_MCP_HEADLESS_RUN_TOKEN_MAX_TTL_MS } from "../mcp/headless-run-token.js"
-import { parseNativeCapabilityName } from "../mcp/native-capabilities.js"
-import { personalAgentComputerOn } from "../personal-agents/connector-access.js"
-import { connectionBlockedExecution, type CloudAgentEvent, type CloudAgentExecution, type CloudAgentExecutorInput } from "./cloud-agent-executor.js"
+import { PreferenceRefusal, resolveExperiencePreference } from "../model-preferences/resolve.js"
+import type { personalAgentComputerOn } from "../personal-agents/connector-access.js"
+import { sandboxSessionFields, type SandboxLinkResolver } from "../sandbox-link/runner-session.js"
+import type { CloudAgentEvent, CloudAgentExecution, CloudAgentExecutorInput } from "./cloud-agent-executor.js"
 import { cloudAutomationRuntime } from "./headless-runtime.js"
-import { organizationCloudModel } from "../workbot/model.js"
+import { selectCloudDefaultModel } from "../workbot/model.js"
 import { headlessRunCostMicros, headlessRunPricing } from "./headless-run-pricing.js"
-import { cloudAgentGatewayCatalog } from "../workbot/gateway-model.js"
+import { CloudAgentGatewayAccessError, cloudAgentGatewayCatalog } from "../workbot/gateway-model.js"
 import { collectRunStepFacts, runStepConnector, runStepOutcome, type RunStepCandidate } from "./run-step-facts.js"
 
 const POLL_INTERVAL_MS = 2_000
@@ -51,21 +51,31 @@ export type HeadlessAgentExecutorDeps = {
   ownerUserId: (scope: OwnerScope) => Promise<string | null>
   stillHeadless: (organizationId: string) => Promise<boolean>
   agentComputerOn: typeof personalAgentComputerOn
-  cloudModel: typeof organizationCloudModel
+  resolveSandboxLink?: SandboxLinkResolver
+  experiencePreference: typeof resolveExperiencePreference
+  cloudDefaultModel: typeof selectCloudDefaultModel
   gatewayCatalog: typeof cloudAgentGatewayCatalog
   stepTurns: (organizationId: string) => Promise<boolean>
   sleep: (ms: number, signal: AbortSignal) => Promise<void>
   pollIntervalMs: number
 }
 
-type HeadlessReceipt = { runtime: "headless"; sessionId: string; messageId: string }
+type HeadlessReceipt = { runtime: "headless"; sessionId: string; messageId: string; memberId?: string; model?: string }
 
 export function parseHeadlessReceipt(value: unknown): HeadlessReceipt | null {
   if (typeof value !== "object" || value === null) return null
   if (!("runtime" in value) || value.runtime !== "headless") return null
   if (!("sessionId" in value) || typeof value.sessionId !== "string" || !value.sessionId) return null
   if (!("messageId" in value) || typeof value.messageId !== "string" || !value.messageId) return null
-  return { runtime: "headless", sessionId: value.sessionId, messageId: value.messageId }
+  const memberId = "memberId" in value ? value.memberId : undefined
+  const model = "model" in value ? value.model : undefined
+  if (memberId !== undefined && (typeof memberId !== "string" || !memberId)) return null
+  if (model !== undefined && (typeof model !== "string" || !model)) return null
+  return {
+    runtime: "headless", sessionId: value.sessionId, messageId: value.messageId,
+    ...(memberId ? { memberId } : {}),
+    ...(model ? { model } : {}),
+  }
 }
 
 export function headlessMessageIdForRun(runId: string) {
@@ -109,8 +119,9 @@ function defaultDeps(): HeadlessAgentExecutorDeps {
     client: runner ? createHeadlessRunnerClient(runner) : null,
     ownerUserId,
     stillHeadless: async (organizationId) => (await cloudAutomationRuntime(organizationId)) === "headless",
-    agentComputerOn: personalAgentComputerOn,
-    cloudModel: organizationCloudModel,
+    agentComputerOn: async (input) => (await import("../personal-agents/connector-access.js")).personalAgentComputerOn(input),
+    experiencePreference: resolveExperiencePreference,
+    cloudDefaultModel: selectCloudDefaultModel,
     gatewayCatalog: cloudAgentGatewayCatalog,
     stepTurns: async () => true,
     sleep: abortableSleep,
@@ -144,13 +155,18 @@ async function enrichConnectorEvents(
 async function transcriptEvents(organizationId: string, messages: RunnerMessage[], usage: AutomationUsage): Promise<CloudAgentEvent[]> {
   const events: CloudAgentEvent[] = []
   const steps = new Map<number, RunStepCandidate>()
-  for (const message of messages.slice(-100)) {
+  const recent = messages.slice(-100)
+  const parseCapability = recent.some(message => message.role === "assistant" && message.toolCalls.length)
+    ? await Promise.all([import("../mcp/external-capabilities.js"), import("../mcp/native-capabilities.js")])
+        .then(([external, native]) => (name: string) => external.parseExternalCapabilityName(name) ?? native.parseNativeCapabilityName(name))
+    : () => null
+  for (const message of recent) {
     const messageId = message.messageId ?? null
     if (message.role === "user") events.push({ type: "user", payload: { messageId, text: message.text.slice(0, 20_000) } })
     if (message.role === "assistant") {
       events.push({ type: "assistant", payload: { messageId, text: message.text.slice(0, 20_000) } })
       for (const call of message.toolCalls) {
-        const connector = runStepConnector(call, (name) => parseExternalCapabilityName(name) ?? parseNativeCapabilityName(name))
+        const connector = runStepConnector(call, parseCapability)
         if (connector) steps.set(events.length, connector)
         events.push({ type: "capability_execution", payload: { messageId, partId: call.id, callId: call.id, name: call.name, status: null } })
       }
@@ -228,13 +244,63 @@ export async function executeHeadlessAgent(
     if (!userId) {
       return failure({ code: "owner_membership_lost", message: input.forAgent ? "The person this run uses is no longer a member of this organization." : "The Automation owner is no longer an active organization member.", needsAttention: true })
     }
-    const actor = { userId, organizationId: input.organizationId }
+    const actor = { userId, organizationId: input.organizationId, memberId: input.ownerMemberId }
 
     if (input.previousReceipt && !previous) {
       return failure({ code: "execution_runtime_unavailable", message: "This run started on another runtime and cannot be resumed safely.", needsAttention: true })
     }
+    if (previous?.memberId && previous.memberId !== actor.memberId) {
+      return failure({ code: "owner_membership_lost", message: "This run cannot resume under a different organization member.", needsAttention: true })
+    }
     if (!previous && !await deps.stillHeadless(input.organizationId)) {
       return failure({ code: "execution_runtime_unavailable", message: "Headless Automations were switched off for this organization.", retryable: true })
+    }
+
+    let model: string
+    let storedTurn: RunnerTurn | undefined
+    const savedModelFailure = () => failure({ code: "provider_unavailable", message: "OpenWork could not verify the original model. This run cannot be resumed safely.", needsAttention: true })
+    if (previous) {
+      const read = await client.readSession(previous.sessionId, { messageId, limit: 1 })
+      if (!read.ok) return failure({ code: "execution_runtime_unavailable", message: "OpenWork could not read the saved run's model. Try resuming it again.", needsAttention: true })
+      storedTurn = read.value.turns.find((turn) => turn.messageId === messageId)
+      if (storedTurn && (!storedTurn.model || (previous.model && previous.model !== storedTurn.model))) return savedModelFailure()
+      const savedModel = storedTurn?.model ?? previous.model
+      if (!savedModel) return savedModelFailure()
+      model = savedModel
+    } else {
+      const inherited = isAutomationCloudDefaultModel(input.action.model)
+      const couldNotCheck = () => failure({ code: "execution_failed", message: "OpenWork couldn't check cloud model availability. Try again in a moment.", retryable: true })
+      try {
+        const preference = inherited ? await deps.experiencePreference(actor, "routine") : null
+        if (preference !== null) {
+          model = preference.model
+        } else {
+          const catalog = await deps.gatewayCatalog(actor)
+          const selectedDefault = inherited ? await deps.cloudDefaultModel(actor, catalog.defaultModel) : null
+          model = selectedDefault?.model ?? input.action.model.modelId
+          if (!model || !catalog.models.some((entry) => entry.id === model)) {
+            if (catalog.verified !== true) return couldNotCheck()
+            if (!selectedDefault) return failure({ code: "provider_unavailable", message: `The selected cloud model is not available to ${runsFor}. Check their model access and try again.`, needsAttention: true })
+            const message = selectedDefault.source === "gateway"
+              ? `No default cloud model is available to ${runsFor}. Ask an organization admin to set up a default cloud model they can use.`
+              : `${selectedDefault.source === "team" ? "The team’s" : "The organization’s"} saved cloud model is unavailable to ${runsFor}. Ask an organization admin to check the Workbot default and model access in AI Gateway.`
+            return failure({ code: "model_access_lost", message, needsAttention: true })
+          }
+        }
+      } catch (error) {
+        if (signal.aborted) throw error
+        if (error instanceof PreferenceRefusal) {
+          if (error.status === "unverified") return couldNotCheck()
+          const message = error.reason === "budget_exhausted"
+            ? `The cloud model's spending limit for ${runsFor} has been reached.`
+            : `The routine's model preferences don't provide a usable model for ${runsFor}. Ask an organization admin to check the routine model preferences and model access.`
+          return failure({ code: "model_access_lost", message, needsAttention: true })
+        }
+        if (error instanceof CloudAgentGatewayAccessError && error.reason === "gateway_not_configured") {
+          return failure({ code: "execution_runtime_unavailable", message: "AI Gateway is not configured for this deployment. Ask your deployment admin to set it up before running again.", needsAttention: true })
+        }
+        return couldNotCheck()
+      }
     }
 
     if (!sessionId) {
@@ -249,34 +315,12 @@ export async function executeHeadlessAgent(
         title: `Automation: ${input.automationName}`,
         instructions: HEADLESS_AUTOMATION_INSTRUCTIONS,
         repeats: automationRepeatLimits(input.maximumRuntimeMs),
-        ...(computer ? { computer: true } : {}),
+        ...(input.timeZone ? { timeZone: input.timeZone } : {}),
+        ...(computer ? { computer: true, ...await sandboxSessionFields(input.organizationId, userId, deps.resolveSandboxLink) } : {}),
       })
       if (!created.ok) return failure({ code: "execution_runtime_unavailable", message: "The headless runner is unavailable.", retryable: true })
       sessionId = created.value.id
-      await input.onAdmitted({ runtime: "headless", sessionId, messageId })
-    }
-
-    let model: string
-    let storedTurn: RunnerTurn | undefined
-    if (previous) {
-      const read = await client.readSession(sessionId, { messageId, limit: 1 })
-      if (!read.ok) return failure({ code: "execution_runtime_unavailable", message: "OpenWork could not read the saved run's model. Try resuming it again.", needsAttention: true })
-      storedTurn = read.value.turns.find((turn) => turn.messageId === messageId)
-    }
-    if (storedTurn?.model) {
-      model = storedTurn.model
-    } else {
-      if (storedTurn) return failure({ code: "provider_unavailable", message: "The saved run has no model and cannot be resumed safely.", needsAttention: true })
-      try {
-        const selected = isAutomationCloudDefaultModel(input.action.model)
-          ? await deps.cloudModel(actor)
-          : input.action.model.modelId
-        const catalog = await deps.gatewayCatalog(actor)
-        if (!selected || !catalog.models.some((entry) => entry.id === selected)) throw new Error("cloud_agent_gateway_model_unavailable")
-        model = selected
-      } catch {
-        return failure({ code: "provider_unavailable", message: `The selected cloud model is not available to ${runsFor}. Check their model access and try again.`, needsAttention: true })
-      }
+      await input.onAdmitted({ runtime: "headless", sessionId, messageId, memberId: actor.memberId, model })
     }
     const priced = async (modelId: string) => {
       if (!input.forAgent) return null
@@ -284,7 +328,7 @@ export async function executeHeadlessAgent(
       if (found) await input.onModelResolved?.(found.model)
       return found
     }
-    let pricing = await priced(model)
+    const pricing = await priced(model)
     let modelAccessRequired = storedTurn?.modelAccessRequired === true
     const ttlMs = Math.min(input.maximumRuntimeMs + TOKEN_GRACE_MS, DEN_MCP_HEADLESS_RUN_TOKEN_MAX_TTL_MS)
     const runSessionId = sessionId
@@ -329,10 +373,7 @@ export async function executeHeadlessAgent(
       const turn = read.value.turns.find((entry) => entry.messageId === messageId)
       if (!turn || ACTIVE_TURN_STATUSES.has(turn.status)) continue
       if (turn.status === "interrupted") {
-        if (turn.model && turn.model !== model) {
-          model = turn.model
-          pricing = await priced(model)
-        }
+        if (turn.model !== model) return savedModelFailure()
         modelAccessRequired ||= turn.modelAccessRequired === true
         const resumed = await sendTurn()
         if (!resumed) return accessFailure()
@@ -353,6 +394,7 @@ export async function executeHeadlessAgent(
         || "The Automation run finished without a written result."
       const blocker = connectionBlockerFromToolCalls(read.value.messages.flatMap((message) => message.role === "tool" ? [{ name: message.name, output: message.output }] : []))
       if (blocker) {
+        const { connectionBlockedExecution } = await import("./cloud-agent-executor.js")
         return connectionBlockedExecution({ blocker, answer: answer?.role === "assistant" ? answer.text : read.value.finalAssistantText, usage, events })
       }
       return {

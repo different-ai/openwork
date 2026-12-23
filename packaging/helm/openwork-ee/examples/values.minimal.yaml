@@ -1,0 +1,10 @@
+# For a fresh install without a chart-managed AI Gateway.
+installationProfile: minimal
+secret:
+  create: false
+  existingSecret: openwork-runtime
+config:
+  tenancy:
+    ownerEmails: owner@example.org
+  public:
+    webOrigin: https://work.example.org

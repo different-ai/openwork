@@ -5,12 +5,19 @@ export const DEN_DASHBOARD_LINKS = {
   gatewayLimits: "/dashboard/ai-gateway?tab=limits",
   billing: "/dashboard/billing",
   myUsage: "/dashboard/my-usage",
+  library: "/dashboard/library",
+  automations: "/dashboard/automations",
+  computers: "/dashboard/my-computers",
 } as const;
 
 export type DenDashboardLink = keyof typeof DEN_DASHBOARD_LINKS;
 
 export function denDashboardUrl(baseUrl: string, link: DenDashboardLink): string {
   return new URL(DEN_DASHBOARD_LINKS[link], baseUrl).toString();
+}
+
+export function denProviderAccessUrl(baseUrl: string, providerId: string): string {
+  return new URL(`/dashboard/ai-gateway/providers/${encodeURIComponent(providerId)}`, baseUrl).toString();
 }
 
 export const DEN_YOUR_CONNECTIONS_PATH = "/dashboard/your-connections";

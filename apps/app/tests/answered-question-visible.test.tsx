@@ -56,7 +56,7 @@ function turn(part: DynamicToolUIPart, completed: boolean): UIMessage[] {
   ]
 }
 
-async function render(messages: UIMessage[], streaming = false) {
+async function render(messages: UIMessage[], streaming = false, inlineQuestionFlow = false) {
   const container = document.createElement("div")
   document.body.append(container)
   const root = createRoot(container)
@@ -66,7 +66,7 @@ async function render(messages: UIMessage[], streaming = false) {
     value: createDefaultPlatform(),
     children: createElement(MessageListProvider, {
       workspaceId: "workspace_fixture", sessionId: "session_fixture",
-      showThinking: true, developerMode: false, displaySuggestions: false, providerConnectedCount: 0,
+      inlineQuestionFlow, showThinking: true, developerMode: false, displaySuggestions: false, providerConnectedCount: 0,
       dispatchAction: () => {}, setPrompt: () => {}, onRevertToUserMessage: () => {},
       onForkAtMessage: () => {}, onEditUserMessage: () => {},
       onMcpReconnect: async () => {}, onMcpReopenAuthorization: async () => {},
@@ -91,4 +91,27 @@ test("a running turn shows the answered question once, in place", async () => {
   const container = await render(turn(question("output-available"), false), true)
   expect(container.querySelector("[data-answered-question]")).toBeNull()
   expect(occurrences(container.textContent ?? "", "You answered")).toBe(1)
+})
+
+const summary = (container: HTMLElement) => [...container.querySelectorAll('[data-testid="question-summary"] > div')]
+  .map((row) => [row.querySelector("dt")?.textContent, row.querySelector("dd")?.textContent])
+
+test("the inline flow keeps every question with its answer or Skipped after the turn folds", async () => {
+  const part = question("output-available")
+  part.callProviderMetadata = { openwork: { questionAnswers: [[""], ["Typecheck", "Unit tests"]] } }
+  const container = await render(turn(part, true), false, true)
+  expect(container.querySelector('[data-testid="completed-work-rail"]')).not.toBeNull()
+  expect(summary(container)).toEqual([["Which branch?", "Skipped"], ["Which checks should run?", "Typecheck, Unit tests"]])
+  expect(container.querySelector('[data-testid="question-summary"] button')).toBeNull()
+})
+
+test("the inline flow keeps a stopped question as not answered after the turn folds", async () => {
+  const stopped: DynamicToolUIPart = { type: "dynamic-tool", toolName: "question", toolCallId: "call_question", state: "output-error", input: { questions }, errorText: "The user dismissed this question" }
+  const container = await render(turn(stopped, true), false, true)
+  expect(summary(container)).toEqual([["Which branch?", "Not answered"], ["Which checks should run?", "Not answered"]])
+})
+
+test("a question left behind by a run that ended reads as not answered, not as still asking", async () => {
+  const container = await render(turn(question("input-available"), true).map((message) => message.id === "reply" ? { ...message, parts: message.parts.slice(0, 1) } : message), false, true)
+  expect(summary(container)).toEqual([["Which branch?", "Not answered"], ["Which checks should run?", "Not answered"]])
 })

@@ -1,11 +1,10 @@
 import type { ReactNode } from "react";
-import { Clock3, XCircle } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { t } from "@/i18n";
 
 export function ComposerApprovalPanel({ children, ...props }: { children: ReactNode } & React.ComponentProps<"div">) {
-  return <div className="overflow-hidden border-b border-dls-border bg-transparent" {...props}>{children}</div>;
+  return <div className="@container/approval overflow-hidden border-b border-foreground/15 bg-muted/30" {...props}>{children}</div>;
 }
 
 export function ComposerApprovalHeader({ icon, title, children, actions, stacked }: {
@@ -15,9 +14,9 @@ export function ComposerApprovalHeader({ icon, title, children, actions, stacked
   actions: ReactNode;
   stacked?: boolean;
 }) {
-  return <div className={`flex flex-col gap-3 px-4 py-3 ${stacked ? "" : "sm:flex-row sm:items-center sm:justify-between"}`}>
+  return <div className={`flex flex-col gap-3 px-4 py-3 ${stacked ? "" : "@2xl/approval:flex-row @2xl/approval:items-center @2xl/approval:justify-between"}`}>
     <div className="flex min-w-0 items-start gap-3">
-      <div aria-hidden="true" className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-xl border border-dls-border bg-dls-hover text-dls-secondary">
+      <div aria-hidden="true" className="mt-0.5 shrink-0 text-muted-foreground [&_svg]:size-4">
         {icon}
       </div>
       <div className="min-w-0">
@@ -25,7 +24,7 @@ export function ComposerApprovalHeader({ icon, title, children, actions, stacked
         <div className="mt-0.5 text-xs leading-5 text-dls-secondary">{children}</div>
       </div>
     </div>
-    <div className={`flex shrink-0 flex-wrap items-center gap-2 ${stacked ? "" : "sm:justify-end"}`}>{actions}</div>
+    <div className={`flex shrink-0 flex-wrap items-center gap-2 ${stacked ? "" : "justify-end"}`}>{actions}</div>
   </div>;
 }
 
@@ -36,12 +35,10 @@ export function ComposerApprovalActions({ disabled, onDeny, onAllowOnce, childre
   children?: ReactNode;
 }) {
   return <>
-    <Button type="button" variant="outline" size="sm" className="border-red-7/25 text-red-11 hover:bg-red-1/40" onClick={onDeny} disabled={disabled}>
-      <XCircle data-icon="inline-start" strokeWidth={1.5} />
+    <Button type="button" variant="outline" size="sm" onClick={onDeny} disabled={disabled}>
       {t("session.deny")}
     </Button>
     <Button type="button" size="sm" onClick={onAllowOnce} disabled={disabled}>
-      <Clock3 data-icon="inline-start" strokeWidth={1.5} />
       {t("session.allow_once")}
     </Button>
     {children}

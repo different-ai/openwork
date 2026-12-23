@@ -61,7 +61,7 @@ function logToSentry(
 
 export function initSentryRuntime(sentry: SentrySdk, env: ObservabilityEnv = process.env): void {
   const config = getDenWebObservabilityConfig(env);
-  if (config.backend !== "sentry") return;
+  if (process.env.NEXT_PUBLIC_OPENWORK_RESTRICTED_BUILD || config.backend !== "sentry") return;
 
   sentry.init({
     dsn: config.sentry.dsn,

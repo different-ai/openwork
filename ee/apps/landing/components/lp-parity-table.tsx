@@ -1,46 +1,90 @@
 import { Check, CheckCircle2, Minus } from "lucide-react";
 
-import { LpAlphaBadge } from "./lp-primitives";
+import { claudeWorkSources } from "../lib/claude-work-sources";
 import { OpenWorkMark } from "./openwork-mark";
 
-type CoworkSupport = "check" | "none" | "limited";
+type Detail = { label: string; href: string };
+type CoworkSupport = "check" | "none" | "limited" | Detail;
+type OpenWorkSupport = "check" | Detail;
 
-type OpenWorkSupport = "check" | "soon";
+function DetailLink({ support }: { support: Detail }) {
+  return <a className="text-[13px] leading-5 text-[var(--lp-ink)] underline underline-offset-4" href={support.href}>{support.label}</a>;
+}
 
 type ParityRow = {
   capability: string;
   cowork: CoworkSupport;
   openwork?: OpenWorkSupport;
-  badge?: "alpha" | "openwork";
   highlighted?: boolean;
 };
 
 const rows: ParityRow[] = [
   { capability: "Chat on your files and tools", cowork: "check" },
-  { capability: "Claude models (Sonnet, Opus, Haiku)", cowork: "check" },
-  { capability: "GPT-5, Gemini, Mistral, and 50+ providers", cowork: "none" },
-  { capability: "Scheduled tasks", cowork: "check", badge: "alpha" },
+  { capability: "Work with Claude", cowork: "check" },
   {
-    capability: "Dispatch: assign tasks from your phone",
-    cowork: "check",
-    openwork: "soon"
+    capability: "Switch model providers without changing workspaces",
+    cowork: "none",
+    openwork: { label: "50+ providers", href: "/ai-gateway" }
   },
   {
-    capability: "Live artifacts: auto-refreshing dashboards",
+    capability: "Give an agent a task in Slack",
+    cowork: { label: "Claude Tag", href: claudeWorkSources.tag },
+    openwork: { label: "@openwork", href: "/docs/slack/overview" }
+  },
+  { capability: "Scheduled tasks", cowork: "check" },
+  {
+    capability: "Artifacts: build interactive tools in chat",
+    cowork: { label: "Claude Artifacts", href: claudeWorkSources.artifacts },
+    openwork: { label: "Available", href: "/guides/claude-artifacts-alternative" }
+  },
+  {
+    capability: "Live artifacts: dashboards with connected data",
+    cowork: { label: "Varies by setup", href: claudeWorkSources.live },
+    openwork: { label: "Available", href: "/docs/dashboards/overview" }
+  },
+  {
+    capability: "Proactive meeting prep and reminders",
+    cowork: { label: "Duet · select plans", href: claudeWorkSources.duet },
+    openwork: { label: "My bot · rolling out", href: "/docs/workbot/my-bot" }
+  },
+  {
+    capability: "Native phone app",
     cowork: "check",
-    openwork: "soon"
+    openwork: { label: "iPhone · building", href: "/roadmap#across-apps" }
+  },
+  {
+    capability: "Remote sessions: start work on your computer from your phone",
+    cowork: { label: "Claude Mobile", href: claudeWorkSources.dispatch },
+    openwork: { label: "Workbot on web", href: "/workbot" }
   },
   { capability: "Browser automation", cowork: "limited" },
   { capability: "Anthropic-compatible plugins and skills", cowork: "check" },
-  { capability: "Instant org-wide skill and MCP sharing", cowork: "none" },
   {
-    capability: "MCP gateway usable from any client",
-    cowork: "none",
-    badge: "openwork",
+    capability: "Enterprise controls",
+    openwork: { label: "Compare plans", href: "/docs/start-here/pricing-and-licensing" },
+    cowork: { label: "Compare plans", href: "https://claude.com/pricing" },
     highlighted: true
   },
-  { capability: "Self-host or managed private instance", cowork: "none" },
-  { capability: "Open source. Audit it, fork it, own it", cowork: "none" }
+  {
+    capability: "Sign in with SSO",
+    openwork: { label: "Team and Enterprise", href: "/pricing" },
+    cowork: { label: "Team and Enterprise", href: "https://claude.com/pricing" }
+  },
+  {
+    capability: "Provision users with SCIM, assign roles and review audit logs",
+    openwork: { label: "Enterprise", href: "/docs/cloud/audit-logs" },
+    cowork: { label: "Enterprise", href: "https://claude.com/pricing/enterprise" }
+  },
+  {
+    capability: "Set spending limits",
+    openwork: { label: "Team or person", href: "/docs/ai-gateway/overview" },
+    cowork: { label: "Org or user", href: "https://claude.com/pricing" }
+  },
+  {
+    capability: "Host the admin console",
+    openwork: { label: "Cloud or self-hosted", href: "/docs/start-here/self-host" },
+    cowork: { label: "Anthropic-hosted", href: "https://claude.com/docs/third-party/claude-desktop/admin-console" }
+  }
 ];
 
 function OpenWorkCheck() {
@@ -55,6 +99,7 @@ function OpenWorkCheck() {
 }
 
 function CoworkCell({ support }: { support: CoworkSupport }) {
+  if (typeof support === "object") return <DetailLink support={support} />;
   if (support === "limited") {
     return <span className="text-[13px] text-[var(--lp-faint)]">Limited</span>;
   }
@@ -77,15 +122,7 @@ function CoworkCell({ support }: { support: CoworkSupport }) {
 }
 
 function OpenWorkCell({ support }: { support?: OpenWorkSupport }) {
-  if (support === "soon") {
-    return (
-      <span className="text-[12px] font-medium text-[var(--lp-blue)]">
-        Coming soon
-      </span>
-    );
-  }
-
-  return <OpenWorkCheck />;
+  return typeof support === "object" ? <DetailLink support={support} /> : <OpenWorkCheck />;
 }
 
 function Capability({ row }: { row: ParityRow }) {
@@ -96,12 +133,6 @@ function Capability({ row }: { row: ParityRow }) {
       }`}
     >
       <span>{row.capability}</span>
-      {row.badge === "alpha" ? <LpAlphaBadge /> : null}
-      {row.badge === "openwork" ? (
-        <span className="rounded-full bg-[#dbeafe] px-2 py-0.5 text-[9.5px] font-bold tracking-[0.08em] text-[#1d4ed8]">
-          OPENWORK ONLY
-        </span>
-      ) : null}
     </div>
   );
 }
@@ -128,7 +159,7 @@ export function LpParityTable({ showMigrationLink = true }: { showMigrationLink?
               </div>
               <div>
                 <div className="mb-2 text-[10px] font-semibold uppercase tracking-[0.08em] text-[var(--lp-muted)]">
-                  Claude Cowork
+                  Claude suite
                 </div>
                 <CoworkCell support={row.cowork} />
               </div>
@@ -147,7 +178,7 @@ export function LpParityTable({ showMigrationLink = true }: { showMigrationLink?
             OpenWork
           </div>
           <div className="w-40 text-center text-[13px] font-medium text-[var(--lp-muted)]">
-            Claude Cowork
+            Claude suite
           </div>
         </div>
 
@@ -172,6 +203,13 @@ export function LpParityTable({ showMigrationLink = true }: { showMigrationLink?
 
       </div>
 
+      <p className="px-1 pt-5 text-[13px] leading-5 text-[var(--lp-muted)] md:px-5">
+        Used Dispatch? In Claude Mobile, choose your computer under Devices. In OpenWork, start a remote session from Workbot in your phone’s browser.
+      </p>
+
+      <a className="mt-5 inline-block px-1 text-sm underline underline-offset-4 md:px-5" href="/enterprise#comparison">
+        Compare model access, connector policies, audit exports and hosting →
+      </a>
       {showMigrationLink ? (
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-1 pt-5 text-[13px] text-[var(--lp-faint)] md:px-5">
           <span>

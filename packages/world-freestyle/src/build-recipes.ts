@@ -1,8 +1,8 @@
 import type { PreviewWorld } from "./index.ts";
 import { browserRecipe } from "./browser-recipe.ts";
 
-const NODE_VERSION = "v24.22.1";
-const NODE_SHA256 = "6c172a9ab6718f7b801fb5a7bd486af2ee5e32758086a04b84fcce2aa77095e6";
+const NODE_VERSION = "v24.24.0";
+const NODE_SHA256 = "e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17";
 
 const NODE_RECIPE = `if [ "$(node --version 2>/dev/null)" != ${NODE_VERSION} ]; then
   DEBIAN_FRONTEND=noninteractive apt-get update

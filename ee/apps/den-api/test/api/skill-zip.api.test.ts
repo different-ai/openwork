@@ -100,3 +100,122 @@ test("an archive that is not one skill is refused with what to fix", async () =>
   assert.equal(noFile.status, 400)
   assert.equal(field(noFile.json, "error"), "invalid_skill_zip")
 })
+
+test("a signed-in member gets a one-route upload ticket and sends a skill archive straight to den-api with it", async () => {
+  const { orgId, owner } = await den.createOrg(await den.signUp("Tara Ticket"), "Skill zip ticket org")
+  const skillName = `ticket-skill-${den.stamp}`
+  const zip = buildZip([
+    { name: `${skillName}/SKILL.md`, bytes: bytes(`---\nname: ${skillName}\ndescription: Uploaded with a ticket.\n---\n\nUse references/brand.png.`) },
+    { name: `${skillName}/references/brand.png`, bytes: logo },
+  ])
+
+  const issued = await send(owner, orgId, "POST", "/v1/plugins/skill-zip/upload-ticket")
+  assert.equal(issued.status, 201, JSON.stringify(issued.json))
+  const ticket = String(field(issued.json, "ticket"))
+  assert.match(String(field(issued.json, "uploadUrl")), /\/v1\/plugins\/skill-zip$/)
+
+  async function withTicket(method: "GET" | "POST", path: string, form?: FormData) {
+    const response = await den.app.request(new URL(path, "http://127.0.0.1:8790").toString(), {
+      method,
+      headers: new Headers({ origin: "http://localhost:3005", authorization: `Bearer ${ticket}` }),
+      body: form,
+    })
+    return response.status
+  }
+
+  assert.equal(await withTicket("GET", "/v1/plugins"), 401)
+  assert.equal(await withTicket("POST", "/v1/plugins/skill-zip/upload-ticket"), 401)
+  assert.equal(await withTicket("POST", "/v1/plugins/skill-zip", zipForm(zip)), 201)
+  const ownerToken = await den.mintMcpToken(owner, orgId)
+  const loaded = await den.callMcpTool(ownerToken, "get_skill", { name: skillName })
+  assert.deepEqual(list(field(loaded.structured, "files")).map((file) => file.path), ["references/brand.png"])
+
+  const tampered = `${ticket.slice(0, -2)}xx`
+  const tamperedStatus = (await den.app.request(new URL("/v1/plugins/skill-zip", "http://127.0.0.1:8790").toString(), {
+    method: "POST",
+    headers: new Headers({ authorization: `Bearer ${tampered}` }),
+    body: zipForm(zip),
+  })).status
+  assert.equal(tamperedStatus, 401)
+
+  const agentTicket = await den.app.request(new URL("/v1/plugins/skill-zip/upload-ticket", "http://127.0.0.1:8790").toString(), {
+    method: "POST",
+    headers: new Headers({ authorization: `Bearer ${ownerToken}`, "x-openwork-org-id": orgId }),
+  })
+  assert.equal(agentTicket.status, 401)
+})
+
+test("a member who can view a skill gets a download ticket for that skill only and downloads its archive straight from den-api", async () => {
+  const { orgId, owner } = await den.createOrg(await den.signUp("Dana Download"), "Skill zip download ticket org")
+  const outsider = await den.newMember(owner, orgId, "Omar Outsider")
+  const skillName = `download-ticket-skill-${den.stamp}`
+  const zip = buildZip([
+    { name: `${skillName}/SKILL.md`, bytes: bytes(`---\nname: ${skillName}\ndescription: Downloaded with a ticket.\n---\n\nUse references/brand.png.`) },
+    { name: `${skillName}/references/brand.png`, bytes: logo },
+  ])
+  assert.equal((await send(owner, orgId, "POST", "/v1/plugins/skill-zip", zipForm(zip))).status, 201)
+  const ownerToken = await den.mintMcpToken(owner, orgId)
+  const loaded = await den.callMcpTool(ownerToken, "get_skill", { name: skillName })
+  const configObjectId = String(field(loaded.structured, "capability")).split(":")[2] ?? ""
+  const downloadPath = `/v1/config-objects/${configObjectId}/skill-zip`
+
+  assert.equal((await send(outsider, orgId, "POST", `${downloadPath}/download-ticket`)).status, 403)
+
+  const issued = await send(owner, orgId, "POST", `${downloadPath}/download-ticket`)
+  assert.equal(issued.status, 201, JSON.stringify(issued.json))
+  const ticket = String(field(issued.json, "ticket"))
+  assert.ok(String(field(issued.json, "downloadUrl")).endsWith(downloadPath))
+
+  async function withTicket(method: "GET" | "POST", path: string, form?: FormData) {
+    return den.app.request(new URL(path, "http://127.0.0.1:8790").toString(), {
+      method,
+      headers: new Headers({ origin: "http://localhost:3005", authorization: `Bearer ${ticket}` }),
+      body: form,
+    })
+  }
+
+  assert.equal((await withTicket("POST", downloadPath, zipForm(zip))).status, 401)
+  assert.equal((await withTicket("POST", "/v1/plugins/skill-zip", zipForm(zip))).status, 401)
+  assert.equal((await withTicket("GET", `/v1/config-objects/${configObjectId}`)).status, 401)
+  const downloaded = await withTicket("GET", downloadPath)
+  assert.equal(downloaded.status, 200)
+  assert.equal(downloaded.headers.get("content-disposition"), `attachment; filename="${skillName}.zip"`)
+  const archive = readSkillZip(Buffer.from(await downloaded.arrayBuffer()))
+  assert.deepEqual(archive.files.map((file) => [file.path, [...file.bytes]]), [["references/brand.png", [...logo]]])
+})
+
+test("a skill synced from a repository is read-only: edits are refused with where to change it, reads and downloads still work", async () => {
+  const { orgId, owner } = await den.createOrg(await den.signUp("Sam Synced"), "Synced skill org")
+  const ownerToken = await den.mintMcpToken(owner, orgId)
+  const skillName = `synced-skill-${den.stamp}`
+  const skillMarkdown = `---\nname: ${skillName}\ndescription: Comes from the brand repository.\n---\n\nUse references/brand.png.`
+  const imported = await send(owner, orgId, "POST", "/v1/plugins/skill-zip", zipForm(buildZip([
+    { name: `${skillName}/SKILL.md`, bytes: bytes(skillMarkdown) },
+    { name: `${skillName}/references/brand.png`, bytes: logo },
+  ])))
+  assert.equal(imported.status, 201, JSON.stringify(imported.json))
+  const loaded = await den.callMcpTool(ownerToken, "get_skill", { name: skillName })
+  const configObjectId = String(field(loaded.structured, "capability")).split(":")[2] ?? ""
+
+  const { db } = await import("../../src/db.js")
+  const { ConfigObjectTable } = await import("@openwork-ee/den-db/schema")
+  const { eq } = await import("@openwork-ee/den-db/drizzle")
+  await db.update(ConfigObjectTable).set({ sourceMode: "connector" }).where(eq(ConfigObjectTable.id, configObjectId))
+
+  const edit = await den.request(owner.token, "POST", `/v1/config-objects/${configObjectId}/versions`, { orgId, body: { input: { rawSourceText: `${skillMarkdown}\nEdited here.` } } })
+  assert.equal(edit.status, 409, summary(edit))
+  assert.equal(field(edit.body, "error"), "source_managed")
+  assert.match(String(field(edit.body, "message")), /read-only here\. Change it in the repository/)
+
+  const zipEdit = await send(owner, orgId, "POST", `/v1/config-objects/${configObjectId}/skill-zip`, zipForm(writeSkillZip({ folder: skillName, skillMarkdown, files: [] })))
+  assert.equal(zipEdit.status, 409, JSON.stringify(zipEdit.json))
+  assert.equal(field(zipEdit.json, "error"), "source_managed")
+
+  const agentEdit = await den.callMcpTool(ownerToken, "update_skill", { skillId: configObjectId, skillMarkdown: `${skillMarkdown}\nEdited by an agent.` })
+  assert.match(agentEdit.raw, /source_managed/)
+
+  const unchanged = await den.callMcpTool(ownerToken, "get_skill", { name: skillName })
+  assert.equal(text(field(unchanged.structured, "content"), "content").includes("Edited"), false)
+  assert.deepEqual(list(field(unchanged.structured, "files")).map((file) => file.path), ["references/brand.png"])
+  assert.equal((await send(owner, orgId, "GET", `/v1/config-objects/${configObjectId}/skill-zip`)).status, 200)
+})

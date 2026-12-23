@@ -1,3 +1,5 @@
+import { PLUGIN_AGENT_PREFIX } from "@openwork/types/plugin-agents";
+
 export const LIBRARY_ROUTE_PATH = "";
 
 export const LIBRARY_COMPOSER_KINDS = ["agents", "commands", "skills"] as const;
@@ -133,7 +135,7 @@ export function libraryAgentsFromOpencode(
     model?: { providerID: string; modelID: string };
   }>,
 ): LibraryAgentItem[] {
-  return agents.filter(isLibraryAgent).map((agent) => ({
+  return agents.filter(agent => isLibraryAgent(agent) || (!agent.hidden && agent.name.startsWith(PLUGIN_AGENT_PREFIX))).map((agent) => ({
     name: agent.name,
     description: agent.description,
     prompt: agent.prompt,

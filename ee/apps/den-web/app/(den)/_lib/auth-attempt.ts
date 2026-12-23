@@ -187,7 +187,9 @@ export function createPrimaryAuthCatch(tracker: ReturnType<typeof createAuthAtte
       caughtFailure = failure;
     },
     emit(fallback: () => AuthAttempt) {
-      tracker.fail(latestAttempt ?? fallback(), withLegacyReason(caughtFailure ?? authFailure("network_error"), "network_error"));
+      const failure = caughtFailure ?? authFailure("network_error");
+      tracker.fail(latestAttempt ?? fallback(), latestAttempt?.endpoint === AUTH_ENDPOINTS.ssoResolve
+        ? failure : withLegacyReason(failure, "network_error"));
     },
   };
 }
@@ -254,4 +256,15 @@ export function clearSocialAttempt(storage: Storage) {
     storage.removeItem(PENDING_SOCIAL_ATTEMPT_KEY);
   } catch {
   }
+}
+
+export function createLoginLookup<T>() {
+  const pending = new Map<string, Promise<T>>();
+  return (key: string, load: () => Promise<T>) => {
+    const current = pending.get(key);
+    if (current) return current;
+    const request = load().finally(() => pending.delete(key));
+    pending.set(key, request);
+    return request;
+  };
 }

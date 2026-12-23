@@ -22,6 +22,7 @@ export type RuntimeNodeSqliteDatabase = {
 export type RuntimeSqliteDatabase = RuntimeBunSqliteDatabase | RuntimeNodeSqliteDatabase;
 
 export const NODE_SQLITE_SPECIFIER = "node:sqlite";
+const RUNTIME_SQLITE_BUSY_TIMEOUT_MS = 250;
 
 export function importNodeSqlite(): Promise<typeof import("node:sqlite")> {
   return import(NODE_SQLITE_SPECIFIER);
@@ -45,6 +46,7 @@ export async function openRuntimeSqliteDatabase(path: string): Promise<RuntimeSq
     const { Database } = await import("bun:sqlite");
     const { drizzle } = await import("drizzle-orm/bun-sqlite");
     const sqlite = new Database(path, { create: true });
+    sqlite.exec(`PRAGMA busy_timeout = ${RUNTIME_SQLITE_BUSY_TIMEOUT_MS}`);
     return {
       kind: "bun",
       sqlite,
@@ -55,6 +57,7 @@ export async function openRuntimeSqliteDatabase(path: string): Promise<RuntimeSq
 
   const { DatabaseSync } = await importNodeSqlite();
   const sqlite = new DatabaseSync(path);
+  sqlite.exec(`PRAGMA busy_timeout = ${RUNTIME_SQLITE_BUSY_TIMEOUT_MS}`);
   return {
     kind: "node",
     sqlite,

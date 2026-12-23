@@ -18,6 +18,9 @@ import {
 } from "../../../app/lib/deep-link-bridge";
 import { parseConnectDeepLink } from "../../../app/lib/openwork-links";
 import { isDesktopRuntime } from "../../../app/utils";
+import { Button } from "../../../components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../../../components/ui/dialog";
+import { t } from "../../../i18n";
 import { ConnectConfirmDialog, type ConnectConfirmPhase } from "./connect-confirm-dialog";
 
 type ConnectLinkError = { code: ConnectLinkVerifyErrorCode; message: string };
@@ -34,7 +37,7 @@ type ConnectLinkProviderProps = {
 };
 
 export function ConnectLinkProvider({ children }: ConnectLinkProviderProps) {
-  const [phase, setPhase] = useState<ConnectConfirmPhase | "idle">("idle");
+  const [phase, setPhase] = useState<ConnectConfirmPhase | "idle" | "activation_declined">("idle");
   const [pending, setPending] = useState<PendingConnectLink | null>(null);
   const [error, setError] = useState<ConnectLinkError | null>(null);
   const handledLinksRef = useRef<Set<string>>(new Set());
@@ -98,6 +101,10 @@ export function ConnectLinkProvider({ children }: ConnectLinkProviderProps) {
 
     void connectLinkAccept(current.rawUrl).then(async (result) => {
       if (!result.ok) {
+        if (result.code === "activation_declined") {
+          setPhase("activation_declined");
+          return;
+        }
         setError({ code: result.code, message: result.message });
         setPhase("error");
         return;
@@ -113,16 +120,34 @@ export function ConnectLinkProvider({ children }: ConnectLinkProviderProps) {
   return (
     <>
       {children}
-      <ConnectConfirmDialog
-        open={phase !== "idle"}
-        phase={phase === "idle" ? "verifying" : phase}
-        claims={pending?.claims ?? null}
-        transport={pending?.transport ?? null}
-        currentHost={null}
-        error={error}
-        onConfirm={confirm}
-        onDismiss={dismiss}
-      />
+      {phase === "activation_declined" ? (
+        <Dialog open onOpenChange={(open) => { if (!open) dismiss(); }}>
+          <DialogContent className="sm:max-w-md" data-testid="connect-confirm-dialog">
+            <DialogHeader>
+              <DialogTitle>{t("connect.linking_cancelled_title")}</DialogTitle>
+              <DialogDescription data-testid="connect-error-message">
+                {t("connect.linking_cancelled")}
+              </DialogDescription>
+            </DialogHeader>
+            <DialogFooter>
+              <Button variant="outline" onClick={dismiss} data-testid="connect-error-dismiss">
+                {t("common.close")}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      ) : (
+        <ConnectConfirmDialog
+          open={phase !== "idle"}
+          phase={phase === "idle" ? "verifying" : phase}
+          claims={pending?.claims ?? null}
+          transport={pending?.transport ?? null}
+          currentHost={null}
+          error={error}
+          onConfirm={confirm}
+          onDismiss={dismiss}
+        />
+      )}
     </>
   );
 }

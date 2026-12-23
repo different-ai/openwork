@@ -3,8 +3,9 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test, vi } from "vitest";
 import { computerSharingStateSchema, DEFAULT_COMPUTER_SHARING_SETTINGS } from "@openwork/types/computer-sharing";
+import { RUNNER_ACCESS_CAPABILITY_RECHECK_MS } from "../src/computers/incoming-runner.js";
 import { createComputerSharing } from "../src/computers/sharing.js";
-import { readComputerSharingSettings, validateComputerSharingSettings } from "../src/computers/sharing-settings.js";
+import { incomingFolderGrant, readComputerSharingSettings, validateComputerSharingSettings } from "../src/computers/sharing-settings.js";
 import { getRunnerCredential } from "../src/computers/runner-credential.js";
 import { registerComputerSharingRoutes } from "../src/routes/computer-sharing.js";
 import type { Route } from "../src/routes/registry.js";
@@ -46,7 +47,18 @@ test("validates existing canonical directories, rejects aliases of protected pat
   } finally { await issues.close(); await rm(root, { recursive: true, force: true }); }
 });
 
-test("reports exact grants and exposes policy, Den access, capability-required, and feature-off states", async () => {
+test("reserves /shared and its descendants for verified Cloud chats without removing a legacy folder", () => {
+  for (const path of ["/shared", "/shared/reference"]) {
+    const folders = [{ path, access: "read" }] as const;
+    expect(incomingFolderGrant([...folders], true)).toBeNull();
+    expect(incomingFolderGrant([...folders], false)).toEqual({ folders: [path], writableFolders: [] });
+  }
+  expect(incomingFolderGrant([{ path: "/shared-reference", access: "read" }], true)).toEqual({
+    folders: ["/shared", "/shared-reference"], writableFolders: ["/shared"],
+  });
+});
+
+test("reports exact grants, rechecks a capability refusal slowly until the credential changes, and exposes policy, Den access, and feature-off states", async () => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "computer-sharing-den-")));
   const folder = join(root, "notes");
   await mkdir(folder);
@@ -55,10 +67,14 @@ test("reports exact grants and exposes policy, Den access, capability-required, 
   let now = Date.now();
   const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
   const posts: unknown[] = [];
+  let refusedReports = 0;
+  const waits: number[] = [];
   const revokedAt = new Date(now).toISOString();
   const service = createComputerSharing(computersFixture(root), {
     platform: async () => {}, signedIn: () => true, allowed: async () => allowed,
+    pause: (ms, signal) => { waits.push(ms); return new Promise((_resolve, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true })); },
     async fetch(input, init) {
+      if (den === "capability" && init?.method === "PUT") refusedReports++;
       if (den === "capability") return Response.json({ error: "runner_capability_required" }, { status: 403 });
       if (den === "off") return Response.json({ error: "feature_disabled" }, { status: 404 });
       if (input.includes("/commands")) return Response.json({ items: [] });
@@ -70,8 +86,12 @@ test("reports exact grants and exposes policy, Den access, capability-required, 
     expect((await service.state()).availability).toMatchObject({ reason: "signed_out" });
     service.updateCredential(credential);
     expect(await service.state()).toMatchObject({ availability: { state: "available" }, sync: "pending", organizationAllows: null });
+    await vi.waitFor(() => expect(waits).toEqual([RUNNER_ACCESS_CAPABILITY_RECHECK_MS]));
+    expect(RUNNER_ACCESS_CAPABILITY_RECHECK_MS).toBeGreaterThanOrEqual(5 * 60_000);
+    expect(refusedReports).toBe(1);
     den = "on";
-    await vi.waitFor(() => expect(posts).toContainEqual({ choice: "off", grants: [] }), { timeout: 2500 });
+    service.updateCredential({ ...credential, token: "test-computer-runner-with-sandbox" });
+    await vi.waitFor(() => expect(posts).toContainEqual({ choice: "off", grants: [] }));
     const settings = { ...body(folder), folders: [{ path: folder, access: "edit" }] };
     await service.updateSettings(settings);
     await vi.waitFor(async () => expect(await service.state()).toMatchObject({ sync: "synced", organizationAllows: true, revokedSources: [{ source: { kind: "workbot" }, revokedAt }] }));
@@ -108,7 +128,10 @@ test("sharing and runner routes require owner or host auth; runner credential ne
   const den = await serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
     const { pathname } = new URL(request.url);
     denRequests.push(`${request.method} ${pathname}`);
-    if (pathname === "/api/den/v1/me/desktop-config") return Response.json({ agentPermissions: { rules: [] } });
+    if (pathname === "/api/den/v1/me/desktop-config") return Response.json({
+      agentPermissions: { rules: [] },
+      computerSharingIdentity: { organizationId: "fixture-org", memberId: "fixture-member", principalId: "fixture-user" },
+    });
     if (pathname === "/api/den/v1/computer-runners/access") return request.method === "PUT"
       ? Response.json({ ok: true }) : Response.json({ organizationAllows: true, choice: "off", grants: [] });
     return new Response(null, { status: 404 });
@@ -122,7 +145,8 @@ test("sharing and runner routes require owner or host auth; runner credential ne
   const owner = { Authorization: `Bearer ${ownerToken.token}` };
   const host = { "x-openwork-host-token": config.hostToken };
   try {
-    const runner = { ...credential, baseUrl: denBaseUrl };
+    const payload = { v: 2, o: "fixture-org", m: "fixture-member", r: "fixture-runner", a: denBaseUrl, e: Date.now() + 60_000 };
+    const runner = { token: `${Buffer.from(JSON.stringify(payload)).toString("base64url")}.fixture`, baseUrl: denBaseUrl };
     const denied = { Authorization: `Bearer ${collaborator.token}` };
     expect((await request("GET", "sharing", denied)).status).toBe(401);
     expect((await request("GET", "sharing/availability", denied)).status).toBe(401);
@@ -142,7 +166,10 @@ test("sharing and runner routes require owner or host auth; runner credential ne
     expect(getRunnerCredential(config)).toEqual(runner);
     await vi.waitFor(async () => {
       const sharing = await request("GET", "sharing", owner);
-      expect(computerSharingStateSchema.parse(await sharing.json())).toMatchObject({ sync: "synced", organizationAllows: true });
+      expect(computerSharingStateSchema.parse(await sharing.json())).toMatchObject({
+        sync: "synced", organizationAllows: true,
+        cloudChatScope: { organizationId: "fixture-org", principalId: "fixture-user", baseUrl: denBaseUrl },
+      });
     });
     const before = [...denRequests];
     const availability = await request("GET", "sharing/availability", owner);

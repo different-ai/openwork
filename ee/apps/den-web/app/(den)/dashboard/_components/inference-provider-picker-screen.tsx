@@ -18,6 +18,7 @@ import { TRUEFOUNDRY_DOC_URL, TRUEFOUNDRY_PROVIDER_ID } from "./truefoundry-prov
 
 const TAGLINES: Record<string, string> = {
   openrouter: "One key, hundreds of models from every vendor",
+  concentrate: "One key for every major vendor, with spend limits per key",
   anthropic: "Claude models",
   openai: "GPT models",
   google: "Gemini models",
@@ -28,6 +29,7 @@ const TAGLINES: Record<string, string> = {
   "microsoft-foundry": "Claude on your Microsoft Foundry resource",
   litellm: "Your own LiteLLM proxy, with one shared key or each person's key",
   truefoundry: "Your TrueFoundry AI Gateway, with a key OpenWork creates for each person",
+  "databricks-ai-gateway": "Chat models from your Databricks workspace",
   mistral: "Mistral and Codestral models",
   groq: "Fast open models: Llama, Qwen, Kimi",
   deepseek: "DeepSeek V3 and R1",
@@ -81,9 +83,10 @@ export function InferenceProviderPickerScreen({ embedded = false }: { embedded?:
   }, [orgId, catalogAttempt]);
 
   const providers = useMemo(() => {
-    const supported = catalog.filter((item) => item.id !== LITELLM_PROVIDER_ID && item.id !== TRUEFOUNDRY_PROVIDER_ID && isSupportedGatewayNpm(item.npm));
+    const supported = catalog.filter((item) => item.id !== "databricks-ai-gateway" && item.id !== LITELLM_PROVIDER_ID && item.id !== TRUEFOUNDRY_PROVIDER_ID && isSupportedGatewayNpm(item.npm));
     supported.push({ id: LITELLM_PROVIDER_ID, name: "LiteLLM", npm: null, env: [], doc: LITELLM_DOC_URL, api: null, modelCount: 0 });
     supported.push({ id: TRUEFOUNDRY_PROVIDER_ID, name: "TrueFoundry", npm: null, env: [], doc: TRUEFOUNDRY_DOC_URL, api: null, modelCount: 0 });
+    supported.push({ id: "databricks-ai-gateway", name: "Databricks AI Gateway", npm: null, env: [], doc: "https://docs.databricks.com", api: null, modelCount: 0 });
     const ordered = orderCatalog(supported);
     const normalized = query.trim().toLowerCase();
     return normalized ? ordered.filter((item) => item.name.toLowerCase().includes(normalized) || item.id.toLowerCase().includes(normalized) || providerTagline(item).toLowerCase().includes(normalized)) : ordered;

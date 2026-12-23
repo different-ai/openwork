@@ -2,9 +2,9 @@
 
 - **Feature:** `ssoModelSignIn`
 - **Deployments:** `cloud`, `self_hosted`
-- **Default:** `false`
+- **Availability:** Generally available on Cloud; on by default on self-hosted deployments, where administrators can still turn it off.
 - **Author:** `benjaminshafii`
-- **Product guide:** [`packages/docs/ai-gateway/litellm-company-sso.mdx`](../../../packages/docs/ai-gateway/litellm-company-sso.mdx) (hidden private-alpha page: not in the nav, `noindex`)
+- **Product guide:** [`packages/docs/ai-gateway/litellm-company-sso.mdx`](../../../packages/docs/ai-gateway/litellm-company-sso.mdx)
 
 ## What it does
 
@@ -15,9 +15,11 @@ Adds a fifth LiteLLM mode, **Company SSO sign-in** (`mode=oidc`), next to Micros
 - Den accepts an issuer only when its discovery document names exactly that issuer, over https (or an http origin in `GATEWAY_EGRESS_ALLOWED_ORIGINS`). A token is kept only when its access token's `iss` is that issuer.
 - Sign-in scopes are `openid profile offline_access <apiScope>`. The organization's SSO sign-in request is unchanged (`openid email profile`).
 
-## Turning it off
+## Self-hosted rollout
 
-With the flag off, Den refuses to create or edit an `oidc` provider and refuses `oauth/start`, `browser-status`, `browser-start` and the callback with `403 feature_disabled`. The gateway drops `oidc` grants, so members lose those models at once. Stored providers and sign-ins are kept and work again when the flag is turned back on. The other LiteLLM modes, Microsoft sign-in and Foundry, Vertex and Bedrock sign-in are unaffected.
+The `ssoModelSignIn` rollout still applies on self-hosted deployments. On Cloud, old rollout settings no longer affect availability; Gateway management permissions and model access grants still apply.
+
+With the self-hosted flag off, Den refuses to create or edit an `oidc` provider and refuses `oauth/start`, `browser-status`, `browser-start` and the callback with `403 feature_disabled`. The gateway drops `oidc` grants, so members lose those models at once. Stored providers and sign-ins are kept and work again when the flag is turned back on. The other LiteLLM modes, Microsoft sign-in and Foundry, Vertex and Bedrock sign-in are unaffected.
 
 ## Storage
 

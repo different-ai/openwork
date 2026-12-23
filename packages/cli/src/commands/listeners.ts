@@ -26,10 +26,14 @@ type Listener = {
   url: string | null
   hasSecret: boolean
   lastEventAt: string | null
+  source: { connection: string; attention: string | null; missedEvents: boolean } | null
 }
+
+type Source = { provider: string; event: string; connectionId?: string; arguments?: unknown }
 
 function parseListener(value: unknown): Listener {
   const target = field(value, "target")
+  const source = field(value, "source")
   return {
     id: text(value, "id"),
     name: text(value, "name"),
@@ -43,6 +47,7 @@ function parseListener(value: unknown): Listener {
     url: optionalText(value, "url"),
     hasSecret: field(value, "hasSecret") === true,
     lastEventAt: optionalText(value, "lastEventAt"),
+    source: source ? { connection: text(source, "connectionName"), attention: optionalText(source, "attention"), missedEvents: field(source, "missedEvents") === true } : null,
   }
 }
 
@@ -61,12 +66,60 @@ async function myListener(context: Context, session: Session, wanted: string): P
   return found
 }
 
-function sourceFromFlags(context: Context): { provider: string; event: string } {
+async function connectedApps(context: Context, session: Session): Promise<{ id: string; name: string }[]> {
+  return items(await api(context.io, session, "GET", `${LISTENERS}/sources`), "connections").map((entry) => ({ id: text(entry, "id"), name: text(entry, "name") }))
+}
+
+function eventArguments(context: Context): unknown {
+  if (context.flags.args === undefined) return undefined
+  try {
+    const parsed: unknown = JSON.parse(context.flags.args)
+    if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) return parsed
+  } catch {}
+  throw new CliError("usage", `--args takes a JSON object, such as --args '{"project":"web"}'.`)
+}
+
+function onlyApp(apps: { id: string; name: string }[], wanted: string): { id: string; name: string } {
+  const found = apps.filter((app) => app.id === wanted || app.name.toLowerCase() === wanted.toLowerCase())
+  if (found.length > 1) throw new CliError("ambiguous_connection", `You have more than one connected app named "${wanted}". Use its id: ${found.map((app) => app.id).join(", ")}.`)
+  if (!found[0]) throw new CliError("unknown_connection", `You have no connected app with the id or name "${wanted}". Run \`openwork listeners sources\`.`)
+  return found[0]
+}
+
+async function connectedAppSource(context: Context, session: Session, wanted: string): Promise<Source> {
+  const args = eventArguments(context)
+  const apps = await connectedApps(context, session)
+  const prefix = (label: string) => wanted.toLowerCase().startsWith(`${label.toLowerCase()}/`) ? label : null
+  const label = apps.flatMap((app) => [prefix(app.id), prefix(app.name)]).filter((entry) => entry !== null).sort((a, b) => b.length - a.length)[0]
+    ?? wanted.slice(0, Math.max(0, wanted.indexOf("/")))
+  const event = wanted.slice(label.length + 1)
+  if (!label || !event) throw new CliError("usage", "Name the connected app and its event: --on mcp:<connected-app>/<event>. See both with `openwork listeners sources`.")
+  return { provider: "mcp", connectionId: onlyApp(apps, label).id, event, ...(args === undefined ? {} : { arguments: args }) }
+}
+
+function waitsFor(listener: Listener): string {
+  return listener.source ? `mcp:${listener.source.connection}/${listener.event}` : `webhook:${listener.provider}/${listener.event}`
+}
+
+const ATTENTION: Record<string, string> = {
+  connection_unavailable: "reconnect the app",
+  source_failed: "the app is not answering",
+  ended_by_source: "the app ended it; trying again",
+}
+
+function readiness(listener: Listener): string {
+  if (!listener.source) return listener.hasSecret ? "yes" : "needs secret"
+  if (listener.source.attention) return `needs attention: ${ATTENTION[listener.source.attention] ?? listener.source.attention}`
+  return listener.source.missedEvents ? "yes, but may have missed events" : "yes"
+}
+
+async function sourceFromFlags(context: Context, session: () => Promise<Session>): Promise<Source> {
   const wanted = context.flags.on
-  if (!wanted) throw new CliError("usage", "Say what to wait for: --on webhook:<stripe|github|custom>/<event>, such as --on webhook:stripe/charge.dispute.created.")
-  if (wanted.startsWith("mcp:")) throw new CliError("not_supported", "Listeners wait for signed webhooks only. Events from a connector (--on mcp:...) are not available yet.")
+  if (!wanted) throw new CliError("usage", "Say what to wait for: --on webhook:<stripe|github|custom>/<event>, such as --on webhook:stripe/charge.dispute.created, or --on mcp:<connected-app>/<event>.")
+  if (wanted.startsWith("mcp:")) return connectedAppSource(context, await session(), wanted.slice(4))
+  if (context.flags.args !== undefined) throw new CliError("usage", "--args goes with --on mcp:<connected-app>/<event>. Narrow a webhook with --filter.")
   const match = SOURCE.exec(wanted)
-  if (!match?.[1] || !match[2]) throw new CliError("usage", `"${wanted}" is not something a listener can wait for. Use webhook:stripe/<event>, webhook:github/<event> or webhook:custom/<event>; the event can be * for every event.`)
+  if (!match?.[1] || !match[2]) throw new CliError("usage", `"${wanted}" is not something a listener can wait for. Use webhook:stripe/<event>, webhook:github/<event> or webhook:custom/<event>, where the event can be * for every event, or mcp:<connected-app>/<event>.`)
   return { provider: match[1], event: match[2] }
 }
 
@@ -85,6 +138,10 @@ async function targetFromFlags(context: Context, session: Session): Promise<{ bo
 }
 
 function howToConnect(listener: Listener, secret: string | null): string[] {
+  if (listener.source) return [
+    `OpenWork watches ${listener.source.connection} for you. There is no address or secret to set up.`,
+    `Try it now with \`openwork listeners test ${listener.name}\`.`,
+  ]
   const address = listener.url ? `Send events to: ${listener.url}` : "This server has no public address for events."
   if (listener.provider === "stripe") {
     return [
@@ -105,8 +162,10 @@ function howToConnect(listener: Listener, secret: string | null): string[] {
 
 export async function create(context: Context): Promise<void> {
   const name = listenerName(oneArg(context, "a listener name"))
-  const source = sourceFromFlags(context)
-  const session = await openSession(context)
+  let opened: Session | undefined
+  const open = async () => opened ??= await openSession(context)
+  const source = await sourceFromFlags(context, open)
+  const session = await open()
   const target = await targetFromFlags(context, session)
   const body = { name, ...source, ...(context.flags.filter ? { filter: context.flags.filter } : {}), target: target.body }
   if (dryRun(context, "POST", LISTENERS, body)) return
@@ -114,7 +173,7 @@ export async function create(context: Context): Promise<void> {
   const listener = parseListener(field(answer, "listener"))
   const secret = optionalText(answer, "secret")
   emit(context.io, context.json, { listener, secret }, [
-    `Created ${listener.name}. Each ${listener.provider} event ${listener.event === "*" ? "of any kind" : listener.event}${listener.filter ? ` where ${listener.filter}` : ""} runs ${listener.targetName ?? target.label} once, as you.`,
+    `Created ${listener.name}. Each ${listener.source?.connection ?? listener.provider} event ${listener.event === "*" ? "of any kind" : listener.event}${listener.filter ? ` where ${listener.filter}` : ""} runs ${listener.targetName ?? target.label} once, as you.`,
     ...howToConnect(listener, secret),
   ].join("\n"))
 }
@@ -126,13 +185,42 @@ export async function list(context: Context): Promise<void> {
   emit(context.io, context.json, { listeners }, listeners.length
     ? table(["NAME", "WAITS FOR", "FILTER", "RUNS", "READY", "LAST EVENT"], listeners.map((entry) => [
         entry.name,
-        `webhook:${entry.provider}/${entry.event}`,
+        waitsFor(entry),
         entry.filter,
         entry.available ? entry.targetName ?? entry.automationId : "(removed)",
-        entry.hasSecret ? "yes" : "needs secret",
+        readiness(entry),
         entry.lastEventAt,
       ]))
     : "You have no listeners. Create one with `openwork listeners create <name> --on webhook:<provider>/<event> --run agent:<id-or-name>`.")
+}
+
+function argumentNames(schema: unknown): string {
+  const properties = field(schema, "properties")
+  if (typeof properties !== "object" || properties === null) return "none"
+  const required = field(schema, "required")
+  const needed = Array.isArray(required) ? required : []
+  return Object.keys(properties).map((name) => needed.includes(name) ? `${name} (required)` : name).join(", ") || "none"
+}
+
+export async function sources(context: Context): Promise<void> {
+  const wanted = context.args[0]
+  if (wanted === undefined) noArgs(context)
+  const session = await openSession(context)
+  const apps = await connectedApps(context, session)
+  if (wanted === undefined) {
+    emit(context.io, context.json, { connections: apps }, apps.length
+      ? [table(["CONNECTED APP", "ID"], apps.map((app) => [app.name, app.id])), "See the events one offers with `openwork listeners sources <connected-app>`. Not every app offers events."].join("\n")
+      : "You have no connected apps that listeners can use. Connect one in OpenWork first.")
+    return
+  }
+  const app = onlyApp(apps, oneArg(context, "a connected app id or name"))
+  const events = items(await api(context.io, session, "GET", `${LISTENERS}/sources/${encodeURIComponent(app.id)}/events`), "events")
+  emit(context.io, context.json, { connection: app, events }, events.length
+    ? [
+        table(["EVENT", "ARGUMENTS", "ABOUT"], events.map((entry) => [text(entry, "name"), argumentNames(field(entry, "inputSchema")), optionalText(entry, "description")])),
+        `Wait for one with \`openwork listeners create <name> --on "mcp:${app.name}/<event>" --run agent:<id-or-name>\`.`,
+      ].join("\n")
+    : `${app.name} offers no events.`)
 }
 
 function testData(context: Context): unknown {
@@ -208,6 +296,7 @@ export async function secret(context: Context): Promise<void> {
   const wanted = oneArg(context, "a listener id or name")
   const session = await openSession(context)
   const listener = await myListener(context, session, wanted)
+  if (listener.source) throw new CliError("usage", `${listener.name} watches a connected app, so it has no signing secret to set. OpenWork manages it.`)
   const path = `${LISTENERS}/${encodeURIComponent(listener.id)}/secret`
   if (listener.provider === "stripe") {
     if (!context.flags.file) throw new CliError("usage", "Put the signing secret Stripe shows in a file and pass --file <file>. It is never taken from the command line.")
@@ -237,7 +326,7 @@ export async function remove(context: Context): Promise<void> {
   const listener = await myListener(context, session, wanted)
   const path = `${LISTENERS}/${encodeURIComponent(listener.id)}`
   if (dryRun(context, "DELETE", path)) return
-  await confirmDestructive(context, `Remove the listener ${listener.name}? Its address stops accepting events.`)
+  await confirmDestructive(context, `Remove the listener ${listener.name}? ${listener.source ? `It stops watching ${listener.source.connection}` : "Its address stops accepting events"}.`)
   await api(context.io, session, "DELETE", path)
-  emit(context.io, context.json, { name: listener.name, removed: true }, `Removed ${listener.name}. Its address no longer accepts events.`)
+  emit(context.io, context.json, { name: listener.name, removed: true }, `Removed ${listener.name}. ${listener.source ? `It no longer watches ${listener.source.connection}` : "Its address no longer accepts events"}.`)
 }

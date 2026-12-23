@@ -1,5 +1,6 @@
 import {
   DEFAULT_DEN_BASE_URL,
+  HOSTED_DEFAULT_DEN_BASE_URL,
   normalizeDenBaseUrl,
   readDenBootstrapConfig,
   resolveDenBaseUrls,
@@ -26,17 +27,13 @@ export function isDefaultControlPlaneUrl(value: string, defaultBaseUrl = DEFAULT
 export function displayCustomControlPlaneUrl(value: string) {
   const normalized = normalizeDenBaseUrl(value);
   if (!normalized) return value;
-  return isDefaultControlPlaneUrl(normalized) ? "" : resolveDenBaseUrls(normalized).baseUrl;
+  const standardHostedDefault = isDefaultControlPlaneUrl(DEFAULT_DEN_BASE_URL, HOSTED_DEFAULT_DEN_BASE_URL);
+  return standardHostedDefault && isDefaultControlPlaneUrl(normalized, HOSTED_DEFAULT_DEN_BASE_URL)
+    ? ""
+    : resolveDenBaseUrls(normalized).baseUrl;
 }
 
-export function formatControlPlaneHost(value: string) {
-  const baseUrl = resolveDenBaseUrls(value).baseUrl;
-  try {
-    return new URL(baseUrl).host;
-  } catch {
-    return baseUrl;
-  }
-}
+export { formatControlPlaneHost } from "@/react-app/infra/control-plane-display";
 
 export async function saveControlPlaneUrl(value: string) {
   const normalized = normalizeControlPlaneInput(value);

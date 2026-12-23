@@ -7,14 +7,42 @@ export const LIFECYCLE_EMAIL_KINDS = {
   claimReminder: "claim_reminder",
   teamNudge: "team_nudge",
   sandboxTrialEnded: "sandbox_trial_ended",
+  onboardingFirstTask: "onboarding_first_task",
+  onboardingConnect: "onboarding_connect",
+  onboardingUpgrade: "onboarding_upgrade",
+  autoAllowanceWarning: "auto_allowance_warning",
+  gatewayLimitWarning: "gateway_limit_warning",
+  usageSpike: "usage_spike",
+  habitNudge: "habit_nudge",
+  featureRecap: "feature_recap",
   unsubscribe: "unsubscribe",
 } as const
+
+export const LIFECYCLE_EMAIL_TOPICS = ["onboarding", "usage_alerts", "product_updates"] as const
+export type LifecycleEmailTopic = (typeof LIFECYCLE_EMAIL_TOPICS)[number]
+
+export function isLifecycleEmailTopic(value: unknown): value is LifecycleEmailTopic {
+  return LIFECYCLE_EMAIL_TOPICS.some((topic) => topic === value)
+}
+
+export function unsubscribeKindFor(topic?: LifecycleEmailTopic): string {
+  return topic ? `${LIFECYCLE_EMAIL_KINDS.unsubscribe}:${topic}` : LIFECYCLE_EMAIL_KINDS.unsubscribe
+}
+
+export const LIFECYCLE_FREQUENCY_CAP_MS = 2 * DAY_MS
+
+export const ONBOARDING_WINDOW_MS = 14 * DAY_MS
+
+export function isOnboarding(input: { userCreatedAt: Date; now: Date }): boolean {
+  return input.now.getTime() - input.userCreatedAt.getTime() < ONBOARDING_WINDOW_MS
+}
 
 export const CLAIM_REMINDER_MIN_AGE_MS = 20 * HOUR_MS
 export const CLAIM_REMINDER_MIN_REMAINING_MS = 3 * HOUR_MS
 
-export const TEAM_NUDGE_MIN_AGE_MS = 2 * DAY_MS
+export const TEAM_NUDGE_MIN_AGE_MS = 4 * DAY_MS
 export const TEAM_NUDGE_MAX_AGE_MS = 14 * DAY_MS
+export const TEAM_NUDGE_TASK_DELAY_MS = 3 * DAY_MS
 
 export const SANDBOX_TRIAL_ENDED_MAX_AGE_MS = DAY_MS
 
@@ -32,21 +60,6 @@ export function isClaimReminderDue(input: { createdAt: Date; expiresAt: Date; no
   const age = input.now.getTime() - input.createdAt.getTime()
   const remaining = input.expiresAt.getTime() - input.now.getTime()
   return age >= CLAIM_REMINDER_MIN_AGE_MS && remaining >= CLAIM_REMINDER_MIN_REMAINING_MS
-}
-
-export function isTeamNudgeDue(input: {
-  organizationCreatedAt: Date
-  now: Date
-  activeMemberCount: number
-  invitationCount: number
-}): boolean {
-  const age = input.now.getTime() - input.organizationCreatedAt.getTime()
-  return (
-    age >= TEAM_NUDGE_MIN_AGE_MS
-    && age <= TEAM_NUDGE_MAX_AGE_MS
-    && input.activeMemberCount === 1
-    && input.invitationCount === 0
-  )
 }
 
 export function normalizeEmailAddress(email: string): string {

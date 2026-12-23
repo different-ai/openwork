@@ -1,10 +1,15 @@
 import type { Metadata } from "next";
 
+export const homeMetadata = {
+  title: "OpenWork — Open-Source Claude Cowork Alternative for Teams",
+  description: "Frontier Lab UX. Without the lock-in. Give employees AI agents with your models, gateway and infrastructure. Free for teams of up to 5. Book an enterprise demo."
+};
+
 const socialImage = {
   url: "/openwork-social.png",
   width: 1200,
   height: 630,
-  alt: "OpenWork — Your AI workspace. Without vendor lock-in."
+  alt: "OpenWork — Frontier Lab UX. Without the lock-in."
 };
 
 export const baseOpenGraph = {

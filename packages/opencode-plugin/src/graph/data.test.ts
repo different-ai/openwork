@@ -63,6 +63,21 @@ test("an admin sees the whole organization, read with their own session", async 
   assert.ok(den.headers.every((headers) => headers.authorization === "Bearer den_session_token_1" && headers["x-openwork-org-id"] === "org_acme"))
 })
 
+test("the map leaves shared rules alone on self-hosted Den and when an older Den lacks the endpoint", async () => {
+  const selfHosted = fakeOrg({ ...orgBody(), deploymentCapabilities: { deployment: "self_hosted" } })
+  const oldServer = fakeOrg({ ...orgBody(), deploymentCapabilities: { version: 1 } })
+  const cloudWithOldRoute = fakeOrg()
+  for (const den of [selfHosted, oldServer, cloudWithOldRoute]) {
+    const result = await loadOrgGraph(den.fetch, SESSION)
+    assert.equal(result.enabled, true)
+    assert.deepEqual(result.partial, [])
+    assert.equal(result.snapshot?.connectors[0]?.memberToolOverrides, undefined)
+  }
+  assert.equal(selfHosted.calls.includes("GET /v1/org/tool-permissions"), false)
+  assert.equal(oldServer.calls.includes("GET /v1/org/tool-permissions"), false)
+  assert.equal(cloudWithOldRoute.calls.includes("GET /v1/org/tool-permissions"), true)
+})
+
 test("what an agent was told to do never leaves the server", async () => {
   const den = fakeOrg()
   const loaded = await loadOrgGraph(den.fetch, SESSION)
@@ -70,7 +85,7 @@ test("what an agent was told to do never leaves the server", async () => {
 })
 
 test("loads connector sign-in state, tool policy summary, agent budgets, max agents, and member spend", async () => {
-  const den = fakeOrg({ ...orgBody(), features: { orgGraph: true, toolPermissions: true } })
+  const den = fakeOrg()
   den.responses = {
     "/v1/org/tool-permissions": {
       rules: [
@@ -121,7 +136,7 @@ test("loads connector sign-in state, tool policy summary, agent budgets, max age
 
 test("a narrowed connector reads its tool list so the map can say how many of the total are allowed", async () => {
   const names = Array.from({ length: 23 }, (_, index) => `tool_${index + 1}`)
-  const den = fakeOrg({ ...orgBody(), features: { orgGraph: true, toolPermissions: true } })
+  const den = fakeOrg()
   den.responses = {
     "/v1/org/tool-permissions": {
       rules: [

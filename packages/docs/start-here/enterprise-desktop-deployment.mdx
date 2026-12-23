@@ -19,14 +19,18 @@ The enterprise distribution differs from the public build in ways that are baked
 
 - The product is named **OpenWork Enterprise**.
 - Sign-in is always required.
-- **Activation is always required**: before an administrator-provisioned activation completes, the app exposes only the minimal surface needed to accept a connect link and read or write its bootstrap configuration. Chat, tools, and workspace access stay locked.
+- **Activation is always required**: chat, tools, and workspace access stay locked until activation completes. Before OpenWork links to a Den server for the first time or changes the linked server, a system dialog names the destination and asks the user to confirm. This applies after browser sign-in, whether the browser returns to the app automatically or the user pastes a sign-in code, and when a Connect link creates or changes the server link.
 - Auto-update follows the `enterprise` release channel, so enterprise installs never pick up public-channel artifacts.
+
+After linking to a new Den server, checks that use the desktop activation record use the new Den web origin and, if configured, its API origin. Built-in and explicitly configured trust rules are unchanged.
+
+For test automation only, launch the app with `OPENWORK_ENTERPRISE_ACTIVATION_AUTO_CONFIRM=1` to skip the system confirmation dialog.
 
 A packaged public build can never be turned into an enterprise build with environment variables or configuration files; the distribution flavor is read only from immutable package metadata.
 
 ## Optional MDM push: `desktop-bootstrap.json`
 
-If you manage the fleet with MDM (Jamf, Intune, or similar), distribute the enterprise binary the way you distribute any other app, and optionally write one JSON file during provisioning so the first launch already knows your Den server:
+If you manage the fleet with MDM (Jamf, Intune, or similar), distribute the enterprise binary the way you distribute any other app, and optionally write `desktop-bootstrap.json` during provisioning. Its `baseUrl` pre-fills the first-launch screen with your Den server. Users still sign in through the browser and confirm the link in the system dialog.
 
 | OS | Canonical path |
 | --- | --- |
@@ -46,17 +50,21 @@ If you manage the fleet with MDM (Jamf, Intune, or similar), distribute the ente
 | Field | Required | Meaning |
 | --- | --- | --- |
 | `baseUrl` | Yes | Your Den web origin. The desktop derives API and MCP paths through this origin's `/api/den` proxy. |
-| `apiBaseUrl` | No | Separate Den API base, only if you publish one. In a single-origin topology, omit it or use the `/api/den` proxy path. |
-| `requireSignin` | Yes | Whether the app requires organization sign-in before use. Enterprise builds enforce sign-in regardless of this value. |
-| `requireActivation` | No | Ignored by enterprise builds, which always require activation. Lets a public build opt into the activation gate. |
+| `apiBaseUrl` | No | Optional API base before activation. During Enterprise activation, Electron replaces the MDM value with the split API origin verified through `/api/runtime-config`. It must be `api.<web host>` with the same scheme and port as the web origin. For single-origin deployments, Electron omits the stored API URL and uses the web origin's `/api/den` proxy. |
+| `requireSignin` | Recommended | Whether the app requires organization sign-in before use. Enterprise builds enforce sign-in regardless of this value. |
+| `requireActivation` | No | Enterprise builds always require activation. This setting lets a public build opt in. Saving desktop settings keeps the stored boolean unless the request sets one. An explicit `false` cannot remove the activation requirement while the app is locked. |
 | `brandAppName`, `brandLogoUrl`, `brandIconUrl` | No | Organization branding shown in the app. |
-| `writtenAt` | Yes | ISO 8601 timestamp. When more than one bootstrap file exists, the valid configuration with the newest `writtenAt` wins. |
+| `writtenAt` | Recommended | ISO 8601 timestamp. If missing or invalid, OpenWork uses the file's modification time (`mtime`). |
 
 Deployment details worth knowing:
 
-- Older builds read a legacy `~/.config/openwork` path on every OS. Current builds still read it for compatibility; the newest `writtenAt` decides which file applies.
-- Clearing cloud configuration in the app removes bootstrap files entirely, so a fresh MDM-dropped config wins on the next launch.
-- `OPENWORK_DESKTOP_BOOTSTRAP_PATH` points a machine at an isolated bootstrap file for testing; legacy global configuration never crosses that boundary.
+`OPENWORK_DESKTOP_BOOTSTRAP_PATH`, when set, selects the only file OpenWork reads. Otherwise OpenWork checks the canonical and legacy `~/.config/openwork` locations. If both files are valid, the self-hosted origin wins over a hosted origin. Between two files of the same kind, the newest `writtenAt` or fallback `mtime` wins.
+
+### IT admin and macOS MDM notes
+
+MDM scripts often run as `root`, where `~` expands to `/var/root`. When provisioning for the signed-in user with the default config path, write `/Users/<consoleUser>/.config/openwork/desktop-bootstrap.json`. Make the file and any directories the script creates accessible to that user. Set ownership with `chown <user>:staff`, substituting the console user's short name.
+
+OpenWork does not read `desktop-bootstrap.json` from `~/Library/Application Support/com.differentai.openwork/`. The bootstrap file belongs to the user and helps the app find its server. It is not an administrator-only policy. Use the OS policy locations below to enforce update mode.
 
 ## Managing desktop updates
 
@@ -65,8 +73,10 @@ When IT distributes OpenWork updates, an organization admin can enable **IT-mana
 If there is no device override, OpenWork uses the last answer it received for that Den organization and account, including offline or after sign-out. A new or rotated session must verify a cached `in_app` answer with Den before using it. A cached `managed` answer remains enforced for the same Den origin and organization, even if Den is unreachable or an older Den omits the setting. Omission counts as `in_app` only if there is no prior answer for that scope. To lift a known restriction, return an explicit `in_app` answer or set a device override.
 
 - **New Enterprise installs** wait for their first Den answer before checking for, downloading, staging, or installing updates. Settings shows **Updates will be available after your organization is connected**.
-- **Pre-existing activated Enterprise installs** keep in-app updates until the first Den answer if they activated before this version was built and their activation matches the configured Den. A missing or invalid packaged build timestamp means no grace. Pre-release and internal builds may grant grace to testers who activated an earlier pre-release. OpenWork records the decision on first launch and preserves it through its data reset. Reinstalling, signing out, or resetting does not restart grace. Without verifiable prior activation, Enterprise waits for Den.
+- **Pre-existing activated Enterprise installs** keep in-app updates until the first Den answer if they activated before this version was built and their activation matches the configured Den. A missing or invalid packaged build timestamp means no grace. Pre-release and internal builds may grant grace to testers who activated an earlier pre-release. OpenWork records the decision on first launch and preserves it through its data reset. Reinstalling, signing out, or resetting does not restart grace. Without a prior `enterpriseActivation` timestamp earlier than this build's build time and matching the configured Den origin, Enterprise waits for Den.
 - **Public and Cloud builds** continue to allow in-app updates when no answer is available. A local data reset clears the cached Den answer, including `managed`. Without device policy, public and cloud builds can update until they receive a new answer. Enterprise builds whose grace has ended wait for Den instead.
+
+On single-org Den running a release-versioned image, `GET /v1/app-version` reports the newest published desktop release no newer than the Den server version. If no such release is available, it reports the Den server version. This caps the releases shown in the dashboard's **Allowed versions** picker and the default in-app update version. An explicit allowlist can still be set through the API.
 
 **If update prompts or unscheduled updates are unacceptable, deploy `OpenWorkUpdateMode=managed` via device management before rolling out this version, and deliver updates through MDM.** This works signed out and with older self-hosted Den.
 
@@ -234,19 +244,19 @@ Den answers are accepted only from the configured trusted or activated Den origi
 
 ## What you do not push through MDM
 
-- **Activation.** The app writes `enterpriseActivation` into `desktop-bootstrap.json` only after a signed activation claim verifies. Do not provision this record yourself; a hand-written entry is not proof of a provisioned tenant, and the app treats it as incomplete.
-- **Separate web and API origins.** Desktop records the API URL from the verified Connect handoff, not from editable bootstrap settings. On an older activation that recorded only the web URL, run a fresh Connect handoff to enable artifact access through a separate API origin. Same-origin installations do not need to reactivate.
+- **Activation.** After browser sign-in (automatic return or pasted code) or when processing a Connect link, OpenWork asks for system dialog confirmation before writing a new or changed server link to `enterpriseActivation` (`activatedAt`, `denBaseUrl`, and optional `denApiBaseUrl`) in `desktop-bootstrap.json`. Do not hand-author this record through MDM: doing so bypasses the system confirmation and the main process's split-origin verification.
+- **Separate web and API origins.** During activation, Electron's main process verifies the API origin advertised by `/api/runtime-config` and records it in `denApiBaseUrl` when eligible. When an older activation lacks that field, the main process can verify and backfill it on a subsequent bootstrap write for the same Den origin. Same-origin installs do not need a separate API origin.
 - **Certificates.** The desktop builds its trust bundle from the OS trust stores — Windows machine and user Root/CA stores, and the macOS administrator-controlled System keychains. Deploy enterprise CAs the way you already do; no OpenWork-specific certificate file exists. See [Certificate trust and proxies](/start-here/certificate-trust-and-proxies).
 - **Allowed desktop versions.** An organization setting delivered by your Den server after sign-in; the app's updater only installs versions on the list — no MDM scripting. Manage it in the organization settings.
 - **Desktop policies.** Feature restrictions for the desktop app are temporarily not enforced while they are redesigned; they stay saved in Den.
 
 ## Choosing between install links and MDM
 
-| | Organization install links | Enterprise binary + MDM |
+| | Self-serve via `/install` | Enterprise binary + MDM |
 | --- | --- | --- |
 | Best for | Self-serve onboarding, no device management required | Managed fleets with existing software distribution |
-| Binary | Standard public installer, delivered by Den or GitHub ([Installer delivery](/start-here/installer-delivery)) | Enterprise artifacts, distributed by your MDM |
-| Server configuration | Browser deep-link handoff after install | `desktop-bootstrap.json` written at provisioning time |
-| First launch | User confirms the exact organization and server | App already targets your Den server |
+| Binary | `openwork-enterprise-*` on self-hosted Den or `openwork-cloud-*` on hosted Cloud ([Installer delivery](/start-here/installer-delivery)) | Enterprise artifacts distributed by your MDM |
+| Server configuration | User enters the workspace address and signs in through the browser | `desktop-bootstrap.json` pre-fills the server address |
+| Enterprise activation | For Enterprise downloads, the user confirms the server in a system dialog before linking. Cloud downloads require sign-in but not activation by default. | The user confirms the server in a system dialog before linking. |
 
 Both paths end at the same place: normal organization sign-in against your Den deployment. For fully isolated networks, combine this page with the [Air-gapped deployment](/start-here/air-gapped-deployment) checklist — with MDM distribution, installer bytes never need to transit Den at all.

@@ -92,6 +92,18 @@ OpenWork Den is the control plane for managing OpenWork across a team or organiz
 
 <img width="1546" height="915" alt="OpenWork Den organization control plane" src="https://github.com/user-attachments/assets/033dbbfe-5661-4f7c-869c-46278406d6cc" />
 
+### What to self-host
+
+| If you want… | Deploy | Start here |
+| --- | --- | --- |
+| The desktop app with centrally managed access and policies | Deploy Den in your cloud and install OpenWork Desktop on each computer. | [Deploy Den](packages/docs/self-host/deploy-to-your-cloud/overview.mdx) · [Managed desktop setup](packages/docs/start-here/enterprise-desktop-deployment.mdx) |
+| Slack replies or scheduled summaries using connected apps | Den, AI Gateway, the private runner and the relevant connectors. No Workbot or sandbox needed. | [Enable the private runner](packages/docs/self-host/workbot-kubernetes.mdx#enable-the-private-runner) · [Slack setup](ee/apps/den-api/src/slack-assistant/README.md) |
+| Workbot web chat | Add Workbot to Den, AI Gateway, and the headless runner | [Set up Workbot on Kubernetes](packages/docs/self-host/workbot-kubernetes.mdx) |
+| Have Workbot operate Chrome or run shell commands | Add a computer provider. Keep your existing one if it works, or use Differently for self-hosted sandboxes. | [Configure Differently for Workbot](docs/features/workbot-differently/README.md) |
+| Repeatable organization setup | Apply configuration to an existing Den deployment | [Declarative organization example](examples/declarative-org/) · [Configuration guide](packages/docs/self-host/declarative-configuration.mdx) |
+
+To try just the Den control plane locally, use the [Docker Compose evaluation guide](packages/docs/self-host/evaluate-with-docker-compose.mdx).
+
 ## Licensing
 
 This repository uses a directory-split license, similar to GitLab:

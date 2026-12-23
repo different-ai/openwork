@@ -1,4 +1,4 @@
-import { and, asc, count, eq, inArray, ne } from "@openwork-ee/den-db/drizzle"
+import { and, asc, count, eq, inArray, isNull, ne } from "@openwork-ee/den-db/drizzle"
 import {
   GatewayModelGroupModelTable,
   GatewayModelGroupTable,
@@ -32,6 +32,7 @@ import { organizationAllowsManagedModels, readInferenceMetadata } from "./infere
 import { resolveGatewayMemberDefaultModel } from "./llm/gateway-matrix.js"
 import { gatewayModelConfigurationError } from "./llm/inference-provider-config.js"
 import { listTeamsForMember } from "./member-teams.js"
+import { resolveExperiencePreference } from "./model-preferences/resolve.js"
 import { listAccessibleLlmProviderAccess } from "./routes/org/llm-provider-access.js"
 
 type OrganizationId = DenTypeId<"organization">
@@ -117,7 +118,7 @@ async function gatewayOptions(organizationId: OrganizationId): Promise<DefaultMo
     const groups = await db
       .select({ id: GatewayModelGroupTable.id })
       .from(GatewayModelGroupTable)
-      .where(and(eq(GatewayModelGroupTable.gateway_provider_id, provider.id), eq(GatewayModelGroupTable.status, "active")))
+      .where(and(eq(GatewayModelGroupTable.gateway_provider_id, provider.id), eq(GatewayModelGroupTable.status, "active"), isNull(GatewayModelGroupTable.profile)))
     if (groups.length === 0) continue
     const links = await db
       .select({ modelRowId: GatewayModelGroupModelTable.gateway_provider_model_id })
@@ -344,11 +345,25 @@ export async function readDefaultModelForMember(input: {
 }
 
 export async function desktopConfigDefaultModel(
-  input: Parameters<typeof readDefaultModelForMember>[0],
+  input: Parameters<typeof readDefaultModelForMember>[0] & { userId: string },
   read: typeof readDefaultModelForMember = readDefaultModelForMember,
+  resolve: typeof resolveExperiencePreference = resolveExperiencePreference,
 ): Promise<DesktopDefaultModel | null> {
   try {
-    return await read(input)
+    const { userId, ...legacyInput } = input
+    const { organizationId, memberId } = legacyInput
+    const preference = await resolve({ organizationId, memberId, userId }, "desktop")
+    if (preference !== null) {
+      if (gatewayManagementUnavailable()) return null
+      const { model, choice, source, teamName } = preference
+      return {
+        providerID: choice.providerId,
+        modelID: model,
+        source,
+        ...(teamName === undefined ? {} : { teamName }),
+      }
+    }
+    return await read(legacyInput)
   } catch (error) {
     console.warn("[default-model] could not resolve a member's default model", error instanceof Error ? error.message : error)
     return null

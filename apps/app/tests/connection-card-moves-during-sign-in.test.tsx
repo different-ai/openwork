@@ -69,7 +69,11 @@ function decisionFor(toolCallId: string): ChatConnectionDecisionBinding | null {
 }
 
 /** The transcript shows one card per connection, on the newest tool call that reported it. */
-async function showCardOn(toolCallId: string) {
+async function showCardOn(toolCallId: string, reauth = false) {
+  const part = report(toolCallId);
+  if (reauth) part.output = JSON.stringify({
+    ...needsSignIn, state: "reauth_required", action: { ...needsSignIn.action, type: "reconnect", label: "Reconnect" },
+  });
   await act(async () => root.render(
     <MessageListProvider workspaceId="workspace" sessionId="session" uiStateOwner="chat"
       showThinking={false} developerMode={false} displaySuggestions={false} providerConnectedCount={1}
@@ -84,7 +88,10 @@ async function showCardOn(toolCallId: string) {
         return "connected";
       }}
       onMcpReopenAuthorization={async () => {}}>
-      <ConnectionCard key={toolCallId} part={report(toolCallId)} />
+      <ConnectionCard key={toolCallId} part={part} connectorIdentities={reauth ? [{
+        id: "ledger", name: "Ledger", connectionId: "emc_ledger", connectedForMe: true,
+        iconUrl: null, serviceUrl: null, toolNamespace: null,
+      }] : []} />
     </MessageListProvider>,
   ));
 }
@@ -98,6 +105,18 @@ async function click(label: string) {
   await act(async () => target?.click());
 }
 const title = () => host.querySelector("[data-testid='desktop-connection-card'] p")?.textContent ?? "";
+
+test("a cached account cannot settle a pending reconnect question", async () => {
+  question = { toolCallId: "call_upload", pending: true };
+  await showCardOn("call_upload", true);
+  expect(button("Continue")).toBeNull();
+  expect(button("Skip")).not.toBeNull();
+  await click("Reconnect Ledger");
+  expect(signIns).toBe(1);
+  expect(answers).toEqual([]);
+  await act(async () => finishSignIn?.());
+  expect(answers).toHaveLength(1);
+});
 
 test("a sign-in started on one tool call finishes on the newer tool call the card moved to, and the chat carries on", async () => {
   await showCardOn("call_search");

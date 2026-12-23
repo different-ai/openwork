@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { afterEach, mock, test } from "node:test"
+import { afterEach, beforeEach, mock, test } from "node:test"
 import { z } from "zod"
 
 process.env.DATABASE_URL ??= "mysql://test:test@127.0.0.1:3306/product_analytics_unit_test"
@@ -38,6 +38,21 @@ async function settle() {
   await new Promise((resolve) => setImmediate(resolve))
   await new Promise((resolve) => setImmediate(resolve))
 }
+
+const { processingPolicy } = await import("../src/restricted-processing.js")
+let standard = true
+beforeEach(() => {
+  standard = true
+  mock.method(processingPolicy, "standardProcessingAllowed", async () => standard)
+})
+
+test("restricted organization events never reach PostHog", async () => {
+  standard = false
+  const sent = collectSentEvents()
+  captureProductEvent({ event: "den_checkout_started", organizationId: "org_unit", actor: { userId: "user_unit" }, properties: { type: "plan" } })
+  await settle()
+  assert.equal(sent.length, 0)
+})
 
 afterEach(() => {
   mock.restoreAll()
@@ -133,6 +148,7 @@ test("a failed or rejected send never reaches the caller", async () => {
   await settle()
 
   mock.restoreAll()
+  mock.method(processingPolicy, "standardProcessingAllowed", async () => true)
   mock.method(globalThis, "fetch", async () => {
     throw new Error("network down")
   })

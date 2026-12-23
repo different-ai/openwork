@@ -1,6 +1,5 @@
 import { OpenSourceClaudeAlternativesPage } from "../../../components/open-source-claude-alternatives-page";
 import { StructuredData } from "../../../components/structured-data";
-import { downloadLinkEmailEnabled } from "../../../lib/download-link-email";
 import { getGithubData } from "../../../lib/github";
 import {
   OPEN_SOURCE_CLAUDE_PATH,
@@ -68,14 +67,14 @@ const breadcrumbSchema = {
 };
 
 export default async function OpenSourceClaudeAlternatives() {
-  const [github, emailDownloadLink] = await Promise.all([getGithubData(), downloadLinkEmailEnabled()]);
+  const github = await getGithubData();
 
   return (
     <>
       <StructuredData data={articleSchema} />
       <StructuredData data={faqSchema} />
       <StructuredData data={breadcrumbSchema} />
-      <OpenSourceClaudeAlternativesPage stars={github.stars} emailDownloadLink={emailDownloadLink} />
+      <OpenSourceClaudeAlternativesPage stars={github.stars} />
     </>
   );
 }

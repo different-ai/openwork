@@ -29,6 +29,12 @@ export function readNumber(value: unknown) {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null
 }
 
+export type UsageCostOptions = { trueFoundry?: boolean }
+
+export function readReportedCost(usage: Record<string, unknown>, options: UsageCostOptions) {
+  return (options.trueFoundry ? readNumber(usage.costInUSD) : null) ?? readNumber(usage.cost)
+}
+
 export function hasUsage(usage: ParsedUsage) {
   return [usage.inputTokens, usage.outputTokens, usage.totalTokens, usage.cacheReadTokens,
     usage.cacheWriteTokens, usage.reasoningTokens, usage.costUsd].some((value) => typeof value === "number")

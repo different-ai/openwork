@@ -1,3 +1,4 @@
+import { GOOGLE_CLOUD_PLATFORM_SCOPE } from "@openwork/types/den/inference"
 import { createHmac } from "node:crypto"
 import { createRemoteJWKSet, errors, jwtVerify, type JWTVerifyGetKey } from "jose"
 import { z } from "zod"
@@ -6,8 +7,11 @@ import { OAuthTokenExchangeError } from "../capability-sources/generic-oauth.js"
 export const GOOGLE_OAUTH_AUTHORIZE_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 export const GOOGLE_OAUTH_TOKEN_URL = "https://oauth2.googleapis.com/token"
 export const GOOGLE_OAUTH_REVOKE_URL = "https://oauth2.googleapis.com/revoke"
-export const GOOGLE_CLOUD_PLATFORM_SCOPE = "https://www.googleapis.com/auth/cloud-platform"
-export const GOOGLE_OAUTH_SCOPES = `openid email ${GOOGLE_CLOUD_PLATFORM_SCOPE}`
+const GOOGLE_IDENTITY_SCOPES = ["openid", "email", "https://www.googleapis.com/auth/userinfo.email"]
+
+export function googleOAuthScopes(scope = GOOGLE_CLOUD_PLATFORM_SCOPE) {
+  return `openid email ${scope}`
+}
 export const GOOGLE_OAUTH_MAX_EXPIRY_SECONDS = 86_400
 export const GOOGLE_OAUTH_INFERENCE_PROVIDER_IDS = ["google-vertex", "google-vertex-anthropic"] as const
 
@@ -45,15 +49,16 @@ export function buildGoogleAuthorizeUrl(input: {
   codeChallenge: string
   nonce: string
   hostedDomain?: string
+  scope?: string
 }) {
   const url = new URL(GOOGLE_OAUTH_AUTHORIZE_URL)
   url.searchParams.set("client_id", input.clientId)
   url.searchParams.set("redirect_uri", input.redirectUri)
   url.searchParams.set("response_type", "code")
-  url.searchParams.set("scope", GOOGLE_OAUTH_SCOPES)
+  url.searchParams.set("scope", googleOAuthScopes(input.scope))
   url.searchParams.set("access_type", "offline")
   url.searchParams.set("prompt", "consent select_account")
-  url.searchParams.set("include_granted_scopes", "true")
+  url.searchParams.set("include_granted_scopes", String((input.scope ?? GOOGLE_CLOUD_PLATFORM_SCOPE) === GOOGLE_CLOUD_PLATFORM_SCOPE))
   url.searchParams.set("code_challenge", input.codeChallenge)
   url.searchParams.set("code_challenge_method", "S256")
   url.searchParams.set("state", input.state)
@@ -73,18 +78,20 @@ const googleTokenSchema = z.object({
   id_token: tokenString,
 })
 
-export function parseGoogleAuthorizationTokens(body: unknown) {
+export function parseGoogleAuthorizationTokens(body: unknown, scope = GOOGLE_CLOUD_PLATFORM_SCOPE) {
   const result = googleTokenSchema.safeParse(body)
   if (!result.success) throw new OAuthTokenExchangeError("Google returned an invalid token response. Sign in again.", "oauth_token_response_invalid")
   const tokens = result.data
   if (tokens.scope !== undefined) {
     const scopes = new Set(tokens.scope.split(/\s+/))
-    if (!scopes.has(GOOGLE_CLOUD_PLATFORM_SCOPE) || !scopes.has("openid") || !(scopes.has("email") || scopes.has("https://www.googleapis.com/auth/userinfo.email"))) {
-      throw new OAuthTokenExchangeError("Allow the requested Google identity and Cloud permissions, then Connect again.", "oauth_scope_required")
+    const narrowed = scope !== GOOGLE_CLOUD_PLATFORM_SCOPE
+    if (!scopes.has(scope) || !scopes.has("openid") || !(scopes.has("email") || scopes.has("https://www.googleapis.com/auth/userinfo.email"))
+      || (narrowed && [...scopes].some(granted => granted !== scope && !GOOGLE_IDENTITY_SCOPES.includes(granted)))) {
+      throw new OAuthTokenExchangeError(`Allow the requested Google identity and ${narrowed ? "Vertex" : "Cloud"} permissions, then Connect again.`, "oauth_scope_required")
     }
   }
   if (!tokens.refresh_token) throw new OAuthTokenExchangeError("Google did not grant offline access. Connect again and approve consent; if needed, remove the app's Google access first.", "oauth_refresh_token_required")
-  return { ...tokens, refresh_token: tokens.refresh_token, scope: tokens.scope ?? GOOGLE_OAUTH_SCOPES }
+  return { ...tokens, refresh_token: tokens.refresh_token, scope: tokens.scope ?? googleOAuthScopes(scope) }
 }
 
 export async function verifyGoogleIdentity(input: { idToken: string; clientId: string; nonce: string; keyResolver?: JWTVerifyGetKey }) {
@@ -123,6 +130,7 @@ export async function exchangeGoogleAuthorizationCode(input: {
   code: string
   codeVerifier: string
   redirectUri: string
+  scope?: string
   fetchImpl?: FetchLike
 }) {
   const params = new URLSearchParams({ grant_type: "authorization_code", code: input.code, redirect_uri: input.redirectUri,
@@ -144,7 +152,7 @@ export async function exchangeGoogleAuthorizationCode(input: {
       : response.status === 429 || response.status >= 500 ? "oauth_token_endpoint_unavailable" : "oauth_token_exchange_failed"
     throw new OAuthTokenExchangeError(code === "oauth_invalid_client" ? "An administrator must repair this credential set's Google OAuth client." : "Google could not complete authorization. Start Connect again.", code, { httpStatus: response.status })
   }
-  return parseGoogleAuthorizationTokens(body)
+  return parseGoogleAuthorizationTokens(body, input.scope)
 }
 
 export async function revokeGoogleToken(input: { token: string; fetchImpl?: FetchLike; signal?: AbortSignal }): Promise<boolean> {

@@ -1,5 +1,6 @@
 "use client";
 
+import { openDashboardAuthorization, openDashboardUrl } from "../../_lib/dashboard-host";
 import Link from "next/link";
 import { useState } from "react";
 import { Cable, Check, GitBranch, Loader2, Plus, Settings, Trash2 } from "lucide-react";
@@ -21,7 +22,7 @@ import { useOrgDashboard } from "../_providers/org-dashboard-provider";
 
 export function IntegrationsPanel() {
   const { orgSlug } = useOrgDashboard();
-  const { data: connections = [], isLoading, error } = useIntegrations();
+  const { data: connections = [], isLoading, error, refetch } = useIntegrations();
   const disconnect = useDisconnectIntegration();
   const startGithubInstall = useStartGithubInstall();
   const [dialogProvider, setDialogProvider] = useState<IntegrationProvider | null>(null);
@@ -36,7 +37,7 @@ export function IntegrationsPanel() {
       const result = await startGithubInstall.mutateAsync({
         returnPath: getGithubIntegrationRoute(orgSlug),
       });
-      window.location.assign(result.redirectUrl);
+      openDashboardAuthorization(result.redirectUrl, refetch);
     } catch {
       return;
     }
@@ -132,7 +133,7 @@ export function IntegrationsPanel() {
                         key={connection.id}
                         connection={connection}
                         orgSlug={orgSlug}
-                        onConfigureNewRepo={meta.provider === "github" ? () => window.location.assign(getGithubIntegrationAccountRoute(orgSlug, connection.account.id)) : undefined}
+                        onConfigureNewRepo={meta.provider === "github" ? () => openDashboardUrl(getGithubIntegrationAccountRoute(orgSlug, connection.account.id)) : undefined}
                         onDisconnect={() => disconnect.mutate(connection.id)}
                         busy={disconnect.isPending && disconnect.variables === connection.id}
                       />
@@ -272,7 +273,7 @@ function Avatar({ url, fallback }: { url: string | null; fallback: string }) {
 
   if (!url || errored) {
     return (
-      <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[#0f172a] text-[14px] font-semibold text-white">
+      <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[var(--den-ink)] text-[14px] font-semibold text-white">
         {fallback}
       </div>
     );

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { presentOpencodeSessionError } from "../src/react-app/domains/session/sync/session-error"
+import { presentOpencodeSessionError, sessionErrorAction } from "../src/react-app/domains/session/sync/session-error"
 
 const requestId = "req_01j-gateway-auth"
 const gatewayModel = {
@@ -70,4 +70,45 @@ describe("AI Gateway provider credential failures", () => {
     expect(presentation.title).toBe("Your API key wasn’t accepted")
     expect(presentation.description).toBe("Check or replace your API key in model settings.")
   })
+})
+
+describe("personal provider recovery", () => {
+  test.each([
+    ["invalid_api_key", "Your API key wasn’t accepted"],
+    ["api_key_expired", "Your API key has expired"],
+  ])("a structured %s response without an HTTP status offers key replacement", (code, title) => {
+    const error = { name: "APIError", data: { responseBody: JSON.stringify({ error: { code } }) } }
+    const presentation = presentOpencodeSessionError(error)
+    expect(presentation.kind).toBe("provider-credentials")
+    expect(presentation.title).toBe(title)
+    expect(presentation.gatewayAuthorization).toBeUndefined()
+    expect(presentation.recoveryPrompt).toBeTruthy()
+  })
+
+  test("a failed OAuth refresh without an HTTP envelope offers reconnection", () => {
+    const presentation = presentOpencodeSessionError(new Error("Token refresh failed: 401"))
+    expect(presentation.kind).toBe("provider-credentials")
+    expect(presentation.description).toContain("Sign in to your provider again")
+    expect(sessionErrorAction(presentation)).toMatchObject({
+      target: "connection", request: { target: "settings", action: "open", section: "providers" },
+    })
+  })
+
+  test("a provider outage takes precedence over credential text", () => {
+    const error = { name: "APIError", data: { statusCode: 503, message: "OAuth refresh failed" } }
+    expect(presentOpencodeSessionError(error).kind).toBe("provider-unavailable")
+  })
+})
+
+test("a transport-wrapped 401 with a rejected key opens provider settings", () => {
+  const presentation = presentOpencodeSessionError({ status: 401, code: "invalid_api_key" })
+  expect(presentation.kind).toBe("provider-credentials")
+  expect(presentation.title).toBe("Your API key wasn’t accepted")
+  expect(sessionErrorAction(presentation)).toMatchObject({
+    target: "connection", request: { target: "settings", action: "open", section: "providers" },
+  })
+})
+
+test("an unrelated HTTP 401 is not a personal provider failure", () => {
+  expect(presentOpencodeSessionError({ status: 401, message: "Workspace permission required" }).kind).toBe("generic")
 })

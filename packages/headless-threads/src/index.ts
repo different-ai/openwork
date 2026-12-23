@@ -19,6 +19,7 @@ export type {
   HeadlessThreadClient,
   HeadlessThreadClientOptions,
   HeadlessThreadEngine,
+  HeadlessThreadFile,
   HeadlessThreadMessage,
   HeadlessThreadMessageError,
   HeadlessThreadMessagePart,

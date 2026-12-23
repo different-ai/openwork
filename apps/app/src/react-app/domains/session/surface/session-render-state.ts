@@ -149,10 +149,11 @@ export function applyHistorySourceChanges(history: LatestSessionHistory, source:
   if (source === history.source) return history;
   const before = historyIndex(history.source);
   const displayed = historyIndex(history.messages);
+  const keepInsertionAnchors = source.some(({ id }) => !before.has(id) && !displayed.has(id));
   const changes = source.flatMap((message) => {
     const previous = history.source[before.get(message.id) ?? -1];
-    if (sameHistoryValue(message, previous)) return [];
     const current = history.messages[displayed.get(message.id) ?? -1];
+    if (sameHistoryValue(message, previous)) return keepInsertionAnchors && current ? [current] : [];
     return [current ? reconcileHistoryMessage(message, current, previous) : message];
   });
   if (source.length === history.source.length && source.every((message, index) => message.id === history.source[index].id)) {

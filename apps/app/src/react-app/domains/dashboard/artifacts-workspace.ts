@@ -1,9 +1,13 @@
 import type { SavedAppSummary } from "@openwork/types/workflows";
 import type { BuiltMcpAppCatalogEntry } from "@/app/lib/built-mcp-app-catalog";
+import type { LocalTracker } from "./local-trackers";
 
 export type ArtifactRow =
   | { kind: "built"; id: string; title: string; pinned: boolean; isOwner: boolean; app: BuiltMcpAppCatalogEntry }
-  | { kind: "saved"; id: string; title: string; pinned: boolean; isOwner: boolean; app: SavedAppSummary };
+  | { kind: "saved"; id: string; title: string; pinned: boolean; isOwner: boolean; app: SavedAppSummary }
+  | { kind: "tracker"; id: string; title: string; pinned: false; isOwner: true; tracker: LocalTracker };
+
+export const trackerArtifactId = (id: string) => `tracker:${id}`;
 
 export type ArtifactGroup = { title: "Pinned" | "Yours" | "Team"; rows: ArtifactRow[] };
 
@@ -11,6 +15,7 @@ export function artifactRows(
   builtApps: readonly BuiltMcpAppCatalogEntry[],
   pinnedIds: readonly string[],
   savedApps: readonly SavedAppSummary[],
+  localTrackers: readonly LocalTracker[] = [],
 ): ArtifactRow[] {
   const pinned = new Set(pinnedIds);
   const unique = new Map<string, ArtifactRow>();
@@ -21,6 +26,10 @@ export function artifactRows(
   for (const app of savedApps) {
     const id = `saved:${app.view.id}`;
     unique.set(id, { kind: "saved", id, title: app.view.title, pinned: app.onDashboard, isOwner: false, app });
+  }
+  for (const tracker of localTrackers) {
+    const id = trackerArtifactId(tracker.id);
+    unique.set(id, { kind: "tracker", id, title: tracker.title, pinned: false, isOwner: true, tracker });
   }
   return [...unique.values()];
 }

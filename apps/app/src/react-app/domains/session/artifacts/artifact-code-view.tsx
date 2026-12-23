@@ -20,10 +20,11 @@ type ArtifactCodeViewProps = {
   path: string;
   content: string;
   editable?: boolean;
+  version?: number;
   onChange?: (content: string) => void;
 };
 
-export function ArtifactCodeView({ name, path, content, editable = false, onChange }: ArtifactCodeViewProps) {
+export function ArtifactCodeView({ name, path, content, editable = false, version, onChange }: ArtifactCodeViewProps) {
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
   const initialContentRef = useRef(content);
@@ -43,7 +44,7 @@ export function ArtifactCodeView({ name, path, content, editable = false, onChan
           items={[{
             id: path,
             type: "file",
-            file: { name, contents: editable ? initialContentRef.current : content, cacheKey: path },
+            file: { name, contents: editable ? initialContentRef.current : content, cacheKey: version === undefined ? path : `${path}:${version}` },
             edit: editable,
           }]}
           onItemEditChange={(_item, file) => {

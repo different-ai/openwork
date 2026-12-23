@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { gunzipSync } from "node:zlib";
-import { parseManifest, mergeManifests } from "../../../scripts/release/publish-electron-assets.mjs";
+import { parseManifest, mergeManifests, verifyMacDmgManifest } from "../../../scripts/release/publish-electron-assets.mjs";
 
 const require = createRequire(import.meta.url);
 const hook = require("./electron-notarize-dmg.cjs");
@@ -15,6 +16,8 @@ const builder = createRequire(require.resolve("electron-builder/package.json"));
 const appBuilder = createRequire(builder.resolve("app-builder-lib/package.json"));
 const { Arch, Packager, Platform } = builder("app-builder-lib");
 const { AsyncEventEmitter } = appBuilder("./out/util/asyncEventEmitter.js");
+const { getConfig } = appBuilder("./out/util/config/config.js");
+const { getPublishConfigs } = appBuilder("./out/publish/PublishManager.js");
 const { createUpdateInfoTasks, writeUpdateInfoFiles } = appBuilder("./out/publish/updateInfoBuilder.js");
 const { buildBlockMap } = appBuilder("./out/targets/blockmap/blockmap.js");
 const dmgBuilder = createRequire(appBuilder.resolve("dmg-builder/package.json"));
@@ -159,6 +162,72 @@ test("DMG stapling retries CloudKit status 65 and updates the real builder metad
       expected.push(entry);
     }
     assert.deepEqual(mergeManifests(`${channel}-mac.yml`, manifests).files, expected);
+  }
+});
+
+const desktopDir = fileURLToPath(new URL("../", import.meta.url));
+
+for (const [filename, channel] of [
+  ["electron-builder.yml", undefined],
+  ["electron-builder.cloud.yml", "cloud"],
+  ["electron-builder.enterprise.yml", "enterprise"],
+]) {
+  test(`${filename} writes ${channel ?? "latest"} manifests at the output root for each release target`, async (t) => {
+    const config = await getConfig(desktopDir, filename);
+    assert.equal(config.publish.length, 1);
+    assert.equal(config.publish[0].provider, "github");
+    assert.equal(config.publish[0].channel, channel);
+    assert.equal(config.directories.output, "dist-electron");
+
+    const root = mkdtempSync(join(tmpdir(), "desktop-updater-manifests-"));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const feed = channel ?? "latest";
+    for (const [platform, extensions, suffixes] of [
+      [Platform.MAC, ["zip", "dmg"], ["-mac", "-mac"]],
+      [Platform.WINDOWS, ["exe"], ["", ""]],
+      [Platform.LINUX, ["AppImage"], ["-linux", "-linux-arm64"]],
+    ]) {
+      const info = { config, appInfo: { version: "1.2.3" }, emitArtifactCreated() {} };
+      const packager = {
+        info,
+        config,
+        appInfo: info.appInfo,
+        platform,
+        platformSpecificBuildOptions: config[platform.buildConfigurationKey],
+        expandMacro: (value) => value,
+        getResource: async () => null,
+      };
+      for (const [index, arch] of [Arch.x64, Arch.arm64].entries()) {
+        const outDir = join(root, `${platform.name}-${Arch[arch]}`, config.directories.output);
+        mkdirSync(outDir, { recursive: true });
+        const target = { outDir, options: platform === Platform.WINDOWS ? config.nsis : undefined };
+        const publishers = await getPublishConfigs(packager, target.options, arch, false);
+        const tasks = [];
+        const assets = [];
+        for (const extension of extensions) {
+          const bytes = Buffer.from(`fixture ${extension} ${Arch[arch]}`);
+          const file = join(outDir, `installer.${extension}`);
+          writeFileSync(file, bytes);
+          assets.push(file);
+          const updateInfo = { sha512: sha512(bytes), size: bytes.length };
+          tasks.push(...await createUpdateInfoTasks({ file, target, arch, packager, updateInfo }, publishers));
+        }
+        await writeUpdateInfoFiles(tasks, info);
+        const manifest = `${feed}${suffixes[index]}.yml`;
+        assert.deepEqual(readdirSync(outDir).sort(), [...assets.map((file) => basename(file)), manifest].sort());
+        const manifestPath = join(outDir, manifest);
+        assert.deepEqual(parseManifest(manifestPath).files.map(({ url }) => url), assets.map((file) => basename(file)));
+        if (platform === Platform.MAC) await verifyMacDmgManifest(manifestPath, assets.filter((file) => file.endsWith(".dmg")));
+      }
+    }
+  });
+}
+
+test("both demo configurations retain the public publisher", async () => {
+  const publicConfig = await getConfig(desktopDir, "electron-builder.yml");
+  for (const demo of ["demo-a", "demo-b"]) {
+    const config = await getConfig(desktopDir, `electron-builder.${demo}.yml`);
+    assert.deepEqual(config.publish, publicConfig.publish);
   }
 });
 

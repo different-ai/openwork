@@ -1,6 +1,8 @@
-import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from "bun:test";
+import * as den from "../src/app/lib/den";
+import { OfficeVisualReviewEnabled } from "../src/lib/target-provider";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
-import { ArtifactCards, OPENWORK_APP_MEDIA_TYPE } from "@openwork/artifacts";
+import { ArtifactCards, OPENWORK_APP_MEDIA_TYPE, useArtifactHost } from "@openwork/artifacts";
 import type { PersonalAgentChatTurn } from "@openwork/types/den/personal-agents";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act } from "react";
@@ -85,6 +87,39 @@ function makeRuntime(overrides: Partial<AgentsRuntime["client"]> = {}): AgentsRu
 }
 
 describe("personal agent standing-chat artifacts", () => {
+  test("the agent artifact host follows Office review and reports usage only on preview", async () => {
+    const { createRoot } = await import("react-dom/client");
+    const queryClient = new QueryClient();
+    const runtime = makeRuntime();
+    container = document.createElement("div");
+    root = createRoot(container);
+    function HostProbe() {
+      const host = useArtifactHost();
+      return host.officeVisualReview ? <button onClick={host.onOfficeVisualReview}>Preview</button> : null;
+    }
+    const used = spyOn(den, "markFeatureUsed").mockImplementation(() => {});
+    try {
+      for (const enabled of [false, true]) {
+        await act(async () => root?.render(
+          <QueryClientProvider client={queryClient}>
+            <OfficeVisualReviewEnabled.Provider value={enabled}>
+              <AgentArtifactSurface runtime={runtime} agentId="agent" sessionId="session" turns={[]} enabled>
+                <HostProbe />
+              </AgentArtifactSurface>
+            </OfficeVisualReviewEnabled.Provider>
+          </QueryClientProvider>,
+        ));
+        expect(Boolean(container.querySelector("button"))).toBe(enabled);
+        expect(used).not.toHaveBeenCalled();
+      }
+      container.querySelector("button")?.click();
+      expect(used).toHaveBeenCalledWith("officeVisualReview");
+    } finally {
+      used.mockRestore();
+      queryClient.clear();
+    }
+  });
+
   test("agentThreadTimeline splits chat groups at turns with outputs so cards sit under the reply that made them", () => {
     const first = makeTurn({
       id: "turn-1",

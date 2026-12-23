@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import { after, test } from "node:test"
+import { FEATURE_KEYS, featureGraduatedOn } from "@openwork/features"
 import { AUTOMATION_FREE_MODEL, automationDetailSchema } from "@openwork/types/automations"
 import { bootDen, field, startFakeMcpServer, summary, text } from "./harness.js"
 
@@ -20,13 +21,30 @@ async function status(pending: ReturnType<typeof admin>, expected: number) {
   return result.body
 }
 
-test("self-hosted cannot enable Agents or tool permissions with operator locks", async () => {
+test("self-hosted uses the new defaults while retaining explicit organization choices", async () => {
+  const optIn = new Set(["runnerDurableEngine", "automationSimpleReview", "workbotSettingsPage"])
+  const publicFeatures = await status(den.request(null, "GET", "/v1/features"), 200)
+  for (const key of FEATURE_KEYS.filter((key) => featureGraduatedOn(key, "cloud"))) {
+    const enabled = async () => field(await status(admin("GET", "/v1/org"), 200), "features", key)
+    assert.equal(field(publicFeatures, "features", key), !optIn.has(key), key)
+    assert.equal(await enabled(), !optIn.has(key), key)
+    await status(den.setFeature(orgId, key, true), 200)
+    assert.equal(await enabled(), true, key)
+    await status(den.setFeature(orgId, key, false), 200)
+    assert.equal(await enabled(), false, key)
+  }
+})
+
+test("self-hosted cannot enable Cloud-only Agents or tool permissions", async () => {
   const org = await status(admin("GET", "/v1/org"), 200)
   assert.equal(field(org, "features", "personalAgents"), false)
   assert.equal(field(org, "features", "toolPermissions"), false)
   for (const path of ["/v1/personal-agents", "/v1/org/personal-agents", "/v1/org/tool-permissions", "/v1/tool-approvals"]) {
     await status(admin("GET", path), 404)
   }
+  await status(admin("PUT", "/v1/org/tool-permissions/rule", {}), 404)
+  await status(admin("PUT", "/v1/org/tool-permissions/written-rules", { rules: "Unavailable" }), 404)
+  await status(admin("POST", "/v1/tool-approvals/missing/decision", { decision: "deny" }), 404)
   for (const path of ["/mcp", "/mcp/agent"]) {
     const result = await den.request(token, "POST", path, {
       headers: { accept: "application/json, text/event-stream" },
@@ -54,7 +72,11 @@ test("ordinary Automations, member and team deletion, and connector writes still
   const connection = await status(admin("POST", "/v1/mcp-connections", {
     name: "Tracker", url: `${tracker.url}/mcp`, authType: "none", access: { orgWide: true, memberIds: [], teamIds: [] },
   }), 200)
-  const result = await den.callMcpTool(token, "execute_capability", { name: `mcp:${text(field(connection, "id"), "connection id")}:create_issue`, body: {} })
+  const connectionId = text(field(connection, "id"), "connection id")
+  const { setSubjectToolRule } = await import("../../src/tool-permissions/rules.js")
+  await setSubjectToolRule({ organizationId: orgId, kind: "organization", id: orgId },
+    { connectionId, toolName: "create_issue", rule: "ask" }, dana.memberId)
+  const result = await den.callMcpTool(token, "execute_capability", { name: `mcp:${connectionId}:create_issue`, body: {} })
   assert.equal(result.isError, false, result.raw)
   assert.equal(tracker.wire.filter(({ rpcMethod }) => rpcMethod === "tools/call").length, 1)
   const { db } = await import("../../src/db.js")

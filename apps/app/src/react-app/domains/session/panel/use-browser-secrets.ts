@@ -5,8 +5,6 @@ import { isElectronRuntime } from "@/app/lib/runtime-env"
 
 const RETRY_MS = 30_000
 
-export const browserSecretsListKey = (sessionId: string) => ["desktop", "browser-secrets", "list", sessionId]
-
 export function useBrowserSecretsReport(requested: boolean): boolean {
   const reported = useQuery({
     queryKey: ["desktop", "browser-secrets", "enabled", requested],
@@ -18,6 +16,7 @@ export function useBrowserSecretsReport(requested: boolean): boolean {
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
     refetchInterval: (query) => requested && query.state.data !== true ? RETRY_MS : false,
+    refetchIntervalInBackground: true,
   })
   return requested && reported.data === true
 }

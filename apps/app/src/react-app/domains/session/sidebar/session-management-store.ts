@@ -80,6 +80,7 @@ type SessionManagementState = {
 type SessionManagementActions = {
   togglePin: (sessionId: string) => void;
   promoteSideChat: (workspaceId: string, sessionId: string) => void;
+  unpromoteSideChat: (workspaceId: string, sessionId: string) => void;
   pruneSideChatPromotions: (workspaceId: string, ownedIds: ReadonlySet<string>) => void;
   reorderPins: (sessionIds: string[]) => void;
   markUnread: (sessionId: string) => void;
@@ -196,6 +197,20 @@ function reportSyncError(error: unknown): void {
   console.warn("[session-groups] server sync failed", error);
 }
 
+export async function createChatProject(workspaceId: string, label: string): Promise<string> {
+  const group = { id: `grp_${crypto.randomUUID()}`, label };
+  const version = beginSessionGroupMutation(workspaceId);
+  try {
+    const state = await sessionGroupSyncHandler?.createGroup(workspaceId, group);
+    if (!state?.groups.some((item) => item.id === group.id)) throw new Error("Project unavailable. Reconnect and try again.");
+    completeSessionGroupMutation(workspaceId, version, state);
+    return group.id;
+  } catch (error) {
+    completeSessionGroupMutation(workspaceId, version, null);
+    throw error;
+  }
+}
+
 export async function assignNewSessionGroup(workspaceId: string, sessionId: string, groupId: string | null): Promise<void> {
   if (groupId && !useSessionManagementStore.getState().groupsByWorkspace[workspaceId]?.groups.some((group) => group.id === groupId)) {
     throw new Error("Group is unavailable. Choose another destination.");
@@ -204,6 +219,7 @@ export async function assignNewSessionGroup(workspaceId: string, sessionId: stri
   try {
     const state = await sessionGroupSyncHandler?.assignGroup(workspaceId, sessionId, groupId);
     if (!state) throw new Error("Workspace is disconnected. Reconnect and try again.");
+    if (groupId && state.assignments[sessionId] !== groupId) throw new Error("Group is unavailable. Choose another destination.");
     completeSessionGroupMutation(workspaceId, version, state);
   } catch (error) {
     completeSessionGroupMutation(workspaceId, version, null);
@@ -222,6 +238,11 @@ function syncServerState(request: Promise<SessionGroupServerState | null> | unde
     });
 }
 
+export function migrateSessionManagementState(persisted: unknown, version: number) {
+  if (version >= 1 || typeof persisted !== "object" || persisted === null) return persisted;
+  return { ...persisted, workedAtById: {} };
+}
+
 export const useSessionManagementStore = create<SessionManagementStore>()(
   persist(
     (set, get) => ({
@@ -231,6 +252,15 @@ export const useSessionManagementStore = create<SessionManagementStore>()(
         const ids = state.promotedSideChatIdsByWorkspace[workspaceId] ?? [];
         if (ids.includes(sessionId)) return state;
         return { promotedSideChatIdsByWorkspace: { ...state.promotedSideChatIdsByWorkspace, [workspaceId]: [...ids, sessionId] } };
+      }),
+      unpromoteSideChat: (workspaceId, sessionId) => set((state) => {
+        const ids = state.promotedSideChatIdsByWorkspace[workspaceId];
+        if (!ids?.includes(sessionId)) return state;
+        const promotedSideChatIdsByWorkspace = { ...state.promotedSideChatIdsByWorkspace };
+        const remaining = ids.filter((id) => id !== sessionId);
+        if (remaining.length) promotedSideChatIdsByWorkspace[workspaceId] = remaining;
+        else delete promotedSideChatIdsByWorkspace[workspaceId];
+        return { promotedSideChatIdsByWorkspace };
       }),
       pruneSideChatPromotions: (workspaceId, ownedIds) => set(state => {
         const ids = state.promotedSideChatIdsByWorkspace[workspaceId];
@@ -278,8 +308,13 @@ export const useSessionManagementStore = create<SessionManagementStore>()(
             : state
         )),
 
-      noteActivity: (sessionId) =>
-        set((state) => ({ workedAtById: { ...state.workedAtById, [sessionId]: Date.now() } })),
+      noteActivity: (sessionId) => {
+        try {
+          set((state) => ({ workedAtById: { ...state.workedAtById, [sessionId]: Date.now() } }));
+        } catch (error) {
+          if (!(error instanceof DOMException && (error.name === "QuotaExceededError" || error.name === "SecurityError"))) throw error;
+        }
+      },
 
       placeInFeed: (sessionId, key) =>
         set((state) => (Number.isFinite(key)
@@ -485,6 +520,8 @@ export const useSessionManagementStore = create<SessionManagementStore>()(
     {
       name: "openwork.react.sessionManagement",
       storage: createJSONStorage(sessionManagementStorage),
+      version: 1,
+      migrate: migrateSessionManagementState,
     },
   ),
 );

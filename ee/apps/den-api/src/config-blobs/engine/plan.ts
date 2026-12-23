@@ -43,7 +43,7 @@ import {
   type ResolvedRefOccurrence,
 } from "./refs.js"
 import { namePeopleByEmail } from "./people.js"
-import { checkSecretFields, findSecrets, planSecrets, redactRawSecrets, replacesSecretValue, type ExecutionSecret } from "./secrets.js"
+import { checkSecretFields, findSecrets, planSecrets, redactRawSecrets, replacesSecretValue, type EnvSecretInPlace, type ExecutionSecret } from "./secrets.js"
 import { isPlainObject, normalizeEmail, sha256, typeIdPrefix } from "./util.js"
 
 
@@ -58,6 +58,7 @@ export type BuildPlanInput = {
   secretInputs?: readonly ConfigSecretInput[]
   people?: ReadonlyMap<string, string>
   allowEnv?: (name: string) => boolean
+  envSecretsInPlace?: ReadonlySet<string>
   deployment: ConfigDeployment
   features: Partial<Record<FeatureKey, boolean>>
   sourceInstanceId?: string
@@ -153,6 +154,14 @@ type Draft = {
   exec?: ExecutionOp
   oursRev?: string
   uniqueProbe?: ConfigItem
+}
+
+export function envSecretKey(area: ConfigAreaKey, targetId: string, field: string, env: string): string {
+  return [area, targetId, field, env].join("\u0000")
+}
+
+function envInPlaceFor(inPlace: ReadonlySet<string> | undefined, area: ConfigAreaKey, targetId: string): EnvSecretInPlace | undefined {
+  return inPlace && inPlace.size > 0 ? (field, env) => inPlace.has(envSecretKey(area, targetId, field, env)) : undefined
 }
 
 export function buildPlan(input: BuildPlanInput): BuildPlanResult {
@@ -313,7 +322,8 @@ export function buildPlan(input: BuildPlanInput): BuildPlanResult {
         targetRev: itemRev(state.area, target),
       }
       const draft: Draft = { item }
-      if (input.mode === "merge") item.reasons = [notInBlob]
+      if (state.area.createOnly) item.reasons = ["Only creates new items."]
+      else if (input.mode === "merge") item.reasons = [notInBlob]
       else if (!deleteTicks.has(`${state.area.key}\u0000${target.id}`)) item.reasons = [`${notInBlob} — tick to delete`]
       else {
         const protection = state.area.protectedFromDelete
@@ -435,6 +445,13 @@ export function buildPlan(input: BuildPlanInput): BuildPlanResult {
         continue
       }
 
+      if (area.createOnly && match.target) {
+        item.op = "unchanged"
+        item.flags = []
+        item.reasons = ["Existing item left unchanged."]
+        continue
+      }
+
       const refs = findRefs(blob.spec).map((occurrence) => {
         const resolved = resolveRef(area.key, match.ref, occurrence)
         if (resolved.resolution.kind !== "target") return resolved
@@ -463,7 +480,7 @@ export function buildPlan(input: BuildPlanInput): BuildPlanResult {
         fields = classification.fields
         item.flags.push(...classification.flags)
         reasons.push(...classification.reasons)
-        if (item.op === "unchanged" && replacesSecretValue(area, blob.spec, inputsByPath)) {
+        if (item.op === "unchanged" && replacesSecretValue(area, blob.spec, inputsByPath, envInPlaceFor(input.envSecretsInPlace, area.key, match.target.id))) {
           item.op = "update"
           reasons.push("credential will be replaced")
         }
@@ -502,6 +519,7 @@ export function buildPlan(input: BuildPlanInput): BuildPlanResult {
         targetSpec: match.target?.spec ?? null,
         inputs: inputsByPath,
         allowEnv,
+        envInPlace: match.target ? envInPlaceFor(input.envSecretsInPlace, area.key, match.target.id) : undefined,
         required: writes,
       })
       if (secrets.secrets.length) item.secrets = secrets.secrets

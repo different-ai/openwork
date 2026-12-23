@@ -1,8 +1,8 @@
 import { timingSafeEqual } from "node:crypto"
-import { and, eq, gt, inArray, isNotNull, isNull, or } from "@openwork-ee/den-db/drizzle"
-import { GatewayApiKeyTable, GatewayKeyTable, InferenceKeyTable, InferenceOrgUpstreamProviderKeyTable, MemberTable, OrganizationTable } from "@openwork-ee/den-db"
+import { and, eq, gt, inArray, isNull, or } from "@openwork-ee/den-db/drizzle"
+import { AuthUserTable, GatewayApiKeyTable, GatewayKeyTable, InferenceKeyTable, InferenceOrgUpstreamProviderKeyTable, MemberTable, OrganizationTable } from "@openwork-ee/den-db"
 import { readOrganizationAiGatewaySettings } from "@openwork/types/den/gateway-api-keys"
-import { assertManagedModelsAllowed, ManagedModelsPolicyError } from "@openwork/types/den/managed-models-policy"
+import { assertManagedModelsAllowed, ManagedModelsPolicyError, permitsGatewayRoute, permitsStandardProcessing } from "@openwork/types/den/managed-models-policy"
 import { gatewayBearerKeyLookupDigest, type GatewayBearerKey } from "@openwork-ee/utils/gateway-bearer-key"
 import {
   inferenceBearerKeyLookupDigests,
@@ -25,7 +25,7 @@ async function firstOrPrimary<T>(lookup: (database: SelectDb) => PromiseLike<T[]
 }
 
 export async function findActiveInferenceKey(key: InferenceBearerKey) {
-  if (key.value.startsWith("ow_gw_")) return null
+  if (process.env.OPENWORK_RESTRICTED_ORGANIZATION_ID || key.value.startsWith("ow_gw_")) return null
   const keyHashes = await inferenceBearerKeyLookupDigests(key)
   const lookup = (database: SelectDb) => database
     .select({ inferenceKey: InferenceKeyTable })
@@ -47,7 +47,7 @@ export async function findActiveInferenceKey(key: InferenceBearerKey) {
 
 export async function assertOrganizationManagedModelsAllowed(organizationId: string): Promise<void> {
   try {
-    const [organization] = await db.select({ metadata: OrganizationTable.metadata })
+    const [organization] = await db.$primary.select({ metadata: OrganizationTable.metadata })
       .from(OrganizationTable)
       .where(eq(OrganizationTable.id, normalizeDenTypeId("organization", organizationId)))
       .limit(1)
@@ -73,8 +73,9 @@ async function lookupGatewayKey(database: SelectDb, digest: string): Promise<Act
     org_membership_id: GatewayKeyTable.org_membership_id,
   }).from(GatewayKeyTable)
     .innerJoin(MemberTable, and(eq(MemberTable.id, GatewayKeyTable.org_membership_id), eq(MemberTable.organizationId, GatewayKeyTable.organization_id)))
+    .innerJoin(AuthUserTable, eq(MemberTable.userId, AuthUserTable.id))
     .where(and(eq(GatewayKeyTable.key_hash, digest), eq(GatewayKeyTable.status, "active"), isNull(GatewayKeyTable.revoked_at),
-      isNull(MemberTable.removedAt), isNotNull(MemberTable.userId)))
+      isNull(MemberTable.removedAt)))
     .limit(1)
   if (member) return { source: "member", ...member }
   const [apiKey] = await database.select({
@@ -84,9 +85,10 @@ async function lookupGatewayKey(database: SelectDb, digest: string): Promise<Act
     lastUsedAt: GatewayApiKeyTable.last_used_at,
   }).from(GatewayApiKeyTable)
     .innerJoin(MemberTable, and(eq(MemberTable.id, GatewayApiKeyTable.org_membership_id), eq(MemberTable.organizationId, GatewayApiKeyTable.organization_id)))
+    .innerJoin(AuthUserTable, eq(MemberTable.userId, AuthUserTable.id))
     .where(and(eq(GatewayApiKeyTable.key_hash, digest), eq(GatewayApiKeyTable.status, "active"), isNull(GatewayApiKeyTable.revoked_at),
       or(isNull(GatewayApiKeyTable.expires_at), gt(GatewayApiKeyTable.expires_at, new Date())),
-      isNull(MemberTable.removedAt), isNotNull(MemberTable.userId)))
+      isNull(MemberTable.removedAt)))
     .limit(1)
   return apiKey ? { source: "api_key", ...apiKey } : null
 }
@@ -120,10 +122,44 @@ function touchApiKey(key: Extract<ActiveGatewayKey, { source: "api_key" }>) {
 export async function findActiveGatewayKey(key: GatewayBearerKey): Promise<ActiveGatewayKey | null> {
   const digest = await gatewayBearerKeyLookupDigest(key)
   const found = await lookupGatewayKey(db, digest) ?? await lookupGatewayKey(db.$primary, digest)
-  if (found?.source !== "api_key") return found
+  if (!found) return null
+  const [org] = await db.$primary.select({ metadata: OrganizationTable.metadata }).from(OrganizationTable)
+    .where(eq(OrganizationTable.id, found.organization_id)).limit(1)
+  if (!permitsGatewayRoute(org?.metadata, found.organization_id, process.env.OPENWORK_RESTRICTED_ORGANIZATION_ID)) return null
+  if (found.source !== "api_key") return found
   if (!await memberApiKeysAllowed(found.organization_id)) return null
   touchApiKey(found)
   return found
+}
+
+async function lookupMemberGatewayKey(database: SelectDb, organizationId: string, memberId: string): Promise<Extract<ActiveGatewayKey, { source: "member" }> | null> {
+  const org = normalizeDenTypeId("organization", organizationId)
+  const member = normalizeDenTypeId("member", memberId)
+  const [row] = await database.select({
+    id: GatewayKeyTable.id,
+    organization_id: GatewayKeyTable.organization_id,
+    org_membership_id: GatewayKeyTable.org_membership_id,
+  }).from(GatewayKeyTable)
+    .innerJoin(MemberTable, and(eq(MemberTable.id, GatewayKeyTable.org_membership_id), eq(MemberTable.organizationId, GatewayKeyTable.organization_id)))
+    .innerJoin(AuthUserTable, eq(MemberTable.userId, AuthUserTable.id))
+    .where(and(
+      eq(GatewayKeyTable.organization_id, org),
+      eq(GatewayKeyTable.org_membership_id, member),
+      eq(GatewayKeyTable.status, "active"),
+      isNull(GatewayKeyTable.revoked_at),
+      isNull(MemberTable.removedAt),
+    ))
+    .limit(1)
+  return row ? { source: "member", ...row } : null
+}
+
+export async function findActiveMemberGatewayKey(input: { organizationId: string; memberId: string }): Promise<Extract<ActiveGatewayKey, { source: "member" }> | null> {
+  if (process.env.OPENWORK_RESTRICTED_ORGANIZATION_ID) return null
+  const [org] = await db.$primary.select({ metadata: OrganizationTable.metadata }).from(OrganizationTable)
+    .where(eq(OrganizationTable.id, normalizeDenTypeId("organization", input.organizationId))).limit(1)
+  if (!permitsStandardProcessing(org?.metadata)) return null
+  return await lookupMemberGatewayKey(db, input.organizationId, input.memberId)
+    ?? await lookupMemberGatewayKey(db.$primary, input.organizationId, input.memberId)
 }
 
 export async function getOpenRouterProviderKey(organizationId: string): Promise<typeof InferenceOrgUpstreamProviderKeyTable.$inferSelect | null> {

@@ -1,10 +1,11 @@
 import { computerActionForToolCall, createComputers, notPickedUpMessage, offlineMessage, refusal } from "@openwork/computers"
-import { COMPUTER_REFUSAL_CODES, type Computer, type ComputerExecution, type ComputerRefusal, type ComputerSourceListResponse, type ComputerToolCall } from "@openwork/types/den/computers"
+import { CLOUD_CHAT_SOURCE_ID, COMPUTER_REFUSAL_CODES, type Computer, type ComputerExecution, type ComputerGrantScope, type ComputerRefusal, type ComputerSourceListResponse, type ComputerToolCall } from "@openwork/types/den/computers"
 import { isDenTypeId, type DenTypeId } from "@openwork-ee/utils/typeid"
 import { z } from "zod"
 import { withPrimaryReads } from "../read-routing.js"
 import { listMemberRemoteDeviceRows, readMemberRemoteDeviceRow, type RemoteDeviceActor } from "../remote-devices.js"
 import { createSignalWaiter, onComputerCommandUpdated } from "../remote-sessions/work-signal.js"
+import { computerCommandSource, isCloudChatSource, sameCloudChatScope } from "./cloud-chat-source.js"
 import { listedComputer, projectMemberComputer } from "./member.js"
 import { incomingComputerWorkRefusal, loadComputerPolicy } from "./policy.js"
 import { COMPUTER_LISTENING_WINDOW_MS, enqueueComputerCommand, pickupDeadline, pruneCallerComputerCommands, readComputerCommand, type ComputerCommand } from "./store.js"
@@ -16,8 +17,11 @@ export type ComputerCaller = RemoteDeviceActor & { userId: DenTypeId<"user">; so
 
 export async function listComputers(caller: ComputerCaller): Promise<ComputerSourceListResponse> {
   const { source } = caller
+  const cloudChat = source?.id === CLOUD_CHAT_SOURCE_ID
+  if (cloudChat && !isCloudChatSource(source, caller.memberId)) return { self: null, computers: [] }
   const devices = await listMemberRemoteDeviceRows(caller, { canManageShared: false })
-  const computers = await Promise.all(devices.map(async (item) => listedComputer(
+  const eligible = cloudChat ? devices.filter(({ row }) => row.kind === "desktop" && row.provider === "openwork_desktop" && row.ownerMemberId === caller.memberId) : devices
+  const computers = await Promise.all(eligible.map(async (item) => listedComputer(
     caller, item, await loadComputerPolicy(caller.organizationId, item.row.id), source?.computer ?? null,
   )))
   return { self: source?.computer ?? null, computers }
@@ -27,11 +31,15 @@ function refusedExecution({ layer, code, message, changeableBy }: ComputerRefusa
   return { state: "refused", layer, code, message, changeableBy }
 }
 
-export async function runComputerTool(caller: ComputerCaller, computerId: string, call: ComputerToolCall, waitMs: number, signal?: AbortSignal): Promise<ComputerExecution | { error: string; message: string; retryable: false }> {
+export async function runComputerTool(caller: ComputerCaller, computerId: string, call: ComputerToolCall, waitMs: number, signal?: AbortSignal, expectedScope?: ComputerGrantScope, preview = false): Promise<ComputerExecution | { error: string; message: string; retryable: false }> {
   const { source } = caller
+  const cloudChat = source?.id === CLOUD_CHAT_SOURCE_ID
+  if (cloudChat && !isCloudChatSource(source, caller.memberId)) {
+    return { error: "source_unverified", message: "Cloud chat computer access could not be verified.", retryable: false }
+  }
   const desktop = source?.computer.kind === "member_machine"
   const target = isDenTypeId("remoteDevice", computerId) ? await withPrimaryReads(() => readMemberRemoteDeviceRow(caller, computerId)) : null
-  if (!target) {
+  if (!target || (cloudChat && (target.row.kind !== "desktop" || target.row.provider !== "openwork_desktop" || target.row.ownerMemberId !== caller.memberId))) {
     return { error: "unknown_computer", message: "That computer isn't available to your account.", retryable: false }
   }
   const computer = projectMemberComputer(target)
@@ -51,6 +59,7 @@ export async function runComputerTool(caller: ComputerCaller, computerId: string
     lastSeenAt: () => target.device.lastSeenAt,
     now: Date.now,
     async run({ scope }) {
+      if (cloudChat && !sameCloudChatScope(expectedScope, scope)) return refusedExecution(refusal("folder_not_shared", computer))
       const now = Date.now()
       const seen = target.row.lastSeenAt
       if (computer.kind === "member_machine" && (!seen || now - seen.getTime() > COMPUTER_LISTENING_WINDOW_MS)) {
@@ -59,7 +68,7 @@ export async function runComputerTool(caller: ComputerCaller, computerId: string
       }
       const command = await enqueueComputerCommand({
         organizationId: caller.organizationId, createdByUserId: caller.userId,
-        sourceDeviceId: source.id, targetDeviceId: target.row.id, call, scope,
+        sourceDeviceId: source.id, targetDeviceId: target.row.id, call, scope, preview,
       })
       const result = await followComputerCommand(caller, command.id, waitMs, signal)
       return result ?? { state: "failed", id: command.id, error: { code: "unknown_command", message: "That computer command could not be found." } }
@@ -91,13 +100,14 @@ async function commandExecution(caller: ComputerCaller, command: ComputerCommand
 
 export async function followComputerCommand(caller: ComputerCaller, id: string, waitMs: number, signal?: AbortSignal): Promise<ComputerExecution | null> {
   if (!isDenTypeId("computerCommand", id)) return null
-  const desktopId = caller.source?.computer.kind === "member_machine" ? caller.source.id : null
+  const source = computerCommandSource(caller.source, caller.memberId)
+  if (!source) return null
   const deadline = Date.now() + waitMs
   await pruneCallerComputerCommands(caller.organizationId, caller.userId)
   const waiter = createSignalWaiter((wake) => onComputerCommandUpdated(id, wake))
   try {
     for (;;) {
-      const command = await readComputerCommand(caller.organizationId, caller.userId, id, desktopId)
+      const command = await readComputerCommand(caller.organizationId, caller.userId, id, source)
       if (!command) return null
       const result = await commandExecution(caller, command)
       const remaining = deadline - Date.now()

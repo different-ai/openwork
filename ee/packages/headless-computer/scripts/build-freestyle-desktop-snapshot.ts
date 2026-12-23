@@ -16,7 +16,7 @@ const [imageVersion, guestVersion] = await Promise.all([text("dist/desktop-image
 })
 const base = process.env.FREESTYLE_DESKTOP_BASE ?? "freestyle/ubuntu"
 const playwright = "1.56.1"
-const node = { version: "24.22.1", sha256: "6c172a9ab6718f7b801fb5a7bd486af2ee5e32758086a04b84fcce2aa77095e6" }
+const node = { version: "24.24.0", sha256: "e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17" }
 const slug = process.env.HEADLESS_COMPUTER_SNAPSHOT ?? `workbot-desktop-freestyle-${imageVersion.trim().slice(0, 16)}`
 const RETIRED_SNAPSHOT_SECONDS = 14 * 24 * 3600
 const api = new Freestyle({ apiKey })

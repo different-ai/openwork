@@ -1,5 +1,5 @@
 import type { OrganizationTable } from "@openwork-ee/den-db/schema"
-import type { BillingPlanTier, OrganizationPlanState } from "@openwork/types/den/billing-plans"
+import { BILLING_PLAN_TIERS, type BillingPlanTier, type OrganizationPlanState } from "@openwork/types/den/billing-plans"
 import { z } from "zod"
 import { updateOrganizationMetadata } from "./organization-metadata.js"
 import { normalizeOrganizationMetadata } from "./organization-limits.js"
@@ -9,7 +9,7 @@ import { getOrganizationPlanState } from "./organization-plan-state.js"
 type OrgId = typeof OrganizationTable.$inferSelect.id
 
 export const adminOrganizationPlanInputSchema = z.object({
-  tier: z.enum(["free", "team", "enterprise"]),
+  tier: z.enum(BILLING_PLAN_TIERS),
   seatLimit: z.number().int().min(1).max(MAX_PLAN_USERS).describe("Users allowed, counting pending invitations. Never fewer than 5; smaller values are raised to 5."),
   endsAt: z.string().nullable().optional().describe("Optional end date for a Team or Enterprise plan, YYYY-MM-DD. Display only: nothing changes when it passes. null clears it; not allowed on Free."),
 }).superRefine((value, context) => {
