@@ -72,6 +72,28 @@ test("profile aliases are selectable but never substitute for an unavailable clo
   await assert.rejects(fixture(missing.id, [{ ...both, models: [profile] }]).catalog(actor), /no_models_available/)
 })
 
+test("Free Auto fills an empty catalog but does not displace configured models or mask a gateway outage", async () => {
+  const configured = fixtureModel("Configured")
+  const fallback = createCloudChatCatalog({
+    configuredModelId: () => configured.id,
+    gatewayModels: async () => [],
+    gatewayModelConfigs: async () => assert.fail("no gateway metadata needed"),
+    freeAvailable: async scope => { assert.deepEqual(scope, actor); return true },
+  })
+  const free = await fallback(actor)
+  assert.equal(free.modelId, "openwork-free-auto")
+  assert.equal(free.models[0]?.protocol, "openai-responses")
+  assert.equal(free.models[0]?.gatewayProviderId, undefined)
+  const { service } = fixture(configured.id, [provider("openai", "@ai-sdk/openai", [configured])])
+  const options = { configuredModelId: () => configured.id, gatewayModels: service.catalogModels, gatewayModelConfigs: async () => new Map() }
+  const both = await createCloudChatCatalog({ ...options, freeAvailable: async () => true })(actor)
+  assert.equal(both.modelId, configured.id)
+  assert.deepEqual(both.models.map(m => m.id), [configured.id, free.modelId])
+  const ordinary = await createCloudChatCatalog({ ...options, freeAvailable: async () => { throw new Error("unavailable") } })(actor)
+  assert.deepEqual(ordinary.models.map(m => m.id), [configured.id])
+  await assert.rejects(createCloudChatCatalog({ ...options, gatewayModels: async () => { throw new Error("outage") }, freeAvailable: async () => true })(actor), /cloud_catalog_unavailable/)
+})
+
 test("local model fixtures mark model facts unknown without reading gateway state", async () => {
   const { reads, configReads, catalog } = fixture(" local-test ", [])
   assert.deepEqual(await catalog(actor), {

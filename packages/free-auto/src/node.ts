@@ -1,6 +1,6 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { Worker } from "node:worker_threads";
-import { DESKTOP_FREE_RELEASE_TAG_PATTERN, desktopFreeReleaseTagMessage, WORKBOT_FREE_GRANT_SECRET_MIN_LENGTH, WORKBOT_FREE_GRANT_TTL_MS, type DesktopFreeProofClaims, type DesktopFreeProofRequest, type WorkbotFreeGrantClaims } from "./protocol.js";
+import { CLOUD_CHAT_FREE_GRANT_TTL_MS, DESKTOP_FREE_RELEASE_TAG_PATTERN, desktopFreeReleaseTagMessage, WORKBOT_FREE_GRANT_SECRET_MIN_LENGTH, WORKBOT_FREE_GRANT_TTL_MS, type DesktopFreeProofClaims, type DesktopFreeProofRequest, type WorkbotFreeGrantClaims } from "./protocol.js";
 import { desktopFreeSessionPowMessage, leadingZeroBits, solveSessionPowWith, verifySessionPowWith, type SessionPowParams } from "./pow.js";
 
 /** SHA-256 hex, as used for proof body and authorization hashes. */
@@ -89,6 +89,7 @@ export function startSessionPow(input: { machineId: string; nonce: string } & Se
 }
 
 const WORKBOT_GRANT_CONTEXT = "openwork-workbot-free-grant:v1:";
+const CLOUD_CHAT_GRANT_CONTEXT = "openwork-cloud-chat-free-grant:v1:";
 
 export function readWorkbotFreeGrantSecret(environment: Record<string, string | undefined>): string | null {
   const secret = environment.WORKBOT_FREE_GRANT_SECRET?.trim() ?? "";
@@ -97,21 +98,26 @@ export function readWorkbotFreeGrantSecret(environment: Record<string, string | 
   return secret;
 }
 
-function workbotGrantSignature(secret: string, payload: string): string {
-  return createHmac("sha256", secret).update(WORKBOT_GRANT_CONTEXT + payload).digest("base64url");
+function grantSignature(context: string, secret: string, payload: string): string {
+  return createHmac("sha256", secret).update(context + payload).digest("base64url");
 }
 
-export function signWorkbotFreeGrant(secret: string, claims: WorkbotFreeGrantClaims): string {
+function signHostedGrant(context: string, secret: string, claims: WorkbotFreeGrantClaims): string {
   const payload = Buffer.from(JSON.stringify([claims.keyId, claims.organizationId, claims.memberId, claims.expiresAt])).toString("base64url");
-  return `${payload}.${workbotGrantSignature(secret, payload)}`;
+  return `${payload}.${grantSignature(context, secret, payload)}`;
 }
 
-export function verifyWorkbotFreeGrant(secret: string, grant: string | null | undefined, expected: Omit<WorkbotFreeGrantClaims, "expiresAt">, now = Date.now()): boolean {
+export const signWorkbotFreeGrant = signHostedGrant.bind(null, WORKBOT_GRANT_CONTEXT);
+export const signCloudChatFreeGrant = signHostedGrant.bind(null, CLOUD_CHAT_GRANT_CONTEXT);
+export const verifyWorkbotFreeGrant = verifyHostedGrant.bind(null, WORKBOT_GRANT_CONTEXT, WORKBOT_FREE_GRANT_TTL_MS);
+export const verifyCloudChatFreeGrant = verifyHostedGrant.bind(null, CLOUD_CHAT_GRANT_CONTEXT, CLOUD_CHAT_FREE_GRANT_TTL_MS);
+
+function verifyHostedGrant(context: string, ttl: number, secret: string, grant: string | null | undefined, expected: Omit<WorkbotFreeGrantClaims, "expiresAt">, now = Date.now()): boolean {
   if (!grant || grant.length > 1024) return false;
   const [payload, signature, extra] = grant.split(".");
   if (!payload || !signature || extra !== undefined) return false;
   const supplied = Buffer.from(signature);
-  const computed = Buffer.from(workbotGrantSignature(secret, payload));
+  const computed = Buffer.from(grantSignature(context, secret, payload));
   if (supplied.length !== computed.length || !timingSafeEqual(Uint8Array.from(supplied), Uint8Array.from(computed))) return false;
   let claims: unknown;
   try {
@@ -122,5 +128,5 @@ export function verifyWorkbotFreeGrant(secret: string, grant: string | null | un
   if (!Array.isArray(claims) || claims.length !== 4) return false;
   const [keyId, organizationId, memberId, expiresAt] = claims;
   return keyId === expected.keyId && organizationId === expected.organizationId && memberId === expected.memberId
-    && typeof expiresAt === "number" && Number.isSafeInteger(expiresAt) && expiresAt > now && expiresAt <= now + WORKBOT_FREE_GRANT_TTL_MS;
+    && typeof expiresAt === "number" && Number.isSafeInteger(expiresAt) && expiresAt > now && expiresAt <= now + ttl;
 }
