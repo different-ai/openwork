@@ -31,7 +31,7 @@ import {
 import { z } from "zod"
 import { db } from "../db.js"
 import { appLogger } from "../observability/logger.js"
-import type { ExternalMcpMemberContext } from "./external-mcp-client.js"
+import type { ExternalMcpMemberContext } from "./external-mcp-lifecycle.js"
 import {
   externalMcpIdentityBinding,
   isSdkRegisteredOAuthClient,

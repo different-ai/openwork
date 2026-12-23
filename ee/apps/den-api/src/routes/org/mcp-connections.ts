@@ -5,7 +5,6 @@ import type { Context, Hono } from "hono"
 import { bodyLimit } from "hono/body-limit"
 import { streamSSE } from "hono/streaming"
 import { streamMcpDiscovery } from "./mcp-discovery-stream.js"
-import { organizationFeatureEnabled } from "../../features.js"
 import type { RequestIdVariables } from "hono/request-id"
 import { describeRoute, type DescribeRouteOptions } from "hono-openapi"
 import { z } from "zod"
@@ -14,7 +13,6 @@ import {
   manualOAuthEndpointsSchema,
   manualOAuthState,
   ENTERPRISE_MCP_REQUESTED_SCOPES_LIMIT,
-  EnterpriseMcpOAuthContractError,
   selectRecoverableAuthorizationServerIssuer,
   validateMcpAuthorizationResponseIssuer,
 } from "@openwork/mcp-enterprise-client"
@@ -66,14 +64,12 @@ import {
   withExternalMcpRequestHeaders,
 } from "../../capability-sources/external-mcp-request-headers.js"
 import {
-  abandonLegacyExternalMcpAuth,
   abandonExternalMcpAuth,
-  completeLegacyExternalMcpAuth,
   connectExternalMcp,
   completeExternalMcpAuth,
   inspectExternalMcpToolCall,
   listExternalMcpTools,
-} from "../../capability-sources/external-mcp-client-runtime.js"
+} from "../../capability-sources/enterprise-mcp-client-adapter.js"
 import {
   adoptRegisteredSharedExternalMcpOAuthCallback,
   confirmExternalMcpIssuerReview,
@@ -183,7 +179,7 @@ import {
 } from "./shared.js"
 import type { OrgRouteVariables } from "./shared.js"
 import { beginNativeProviderConnect } from "./oauth-providers.js"
-import { createExternalMcpLifecycleDeadline } from "../../capability-sources/external-mcp-client.js"
+import { createExternalMcpLifecycleDeadline } from "../../capability-sources/external-mcp-lifecycle.js"
 import {
   READINESS_FAILURE_REASONS,
   failedReadinessFields,
@@ -1639,18 +1635,18 @@ async function completeExternalMcpOAuthCallback(
   }
 
   const statePayload = verifyOAuthStateToken({ token: state, secret: env.betterAuthSecret })
-  if (!statePayload) {
+  if (!statePayload || statePayload.version !== 2) {
     return invalidMcpOAuthCallback("Invalid or expired state.")
   }
 
   const isScopedRoute = input.scopedConnectionId !== undefined
-  const callbackMode = statePayload.version === 2 ? statePayload.callbackMode : "legacy-v1"
-  if (!isScopedRoute && (statePayload.version !== 2 || callbackMode !== "shared-v1")) {
+  const callbackMode = statePayload.callbackMode
+  if (!isScopedRoute && callbackMode !== "shared-v1") {
     return invalidMcpOAuthCallback("This authorization callback must use the shared callback selected when authorization started.")
   }
   if (isScopedRoute && (
     statePayload.providerId !== input.scopedConnectionId
-    || (statePayload.version === 2 && callbackMode !== "isolated-v1" && callbackMode !== "legacy-v1")
+    || (callbackMode !== "isolated-v1" && callbackMode !== "legacy-v1")
   )) {
     return invalidMcpOAuthCallback("Invalid or expired state.")
   }
@@ -1678,12 +1674,9 @@ async function completeExternalMcpOAuthCallback(
   const member = connection.credentialMode === "per_member"
     ? { orgMembershipId: statePayload.orgMembershipId }
     : undefined
-  const abandonAuthorization = statePayload.version === 2
-    ? abandonExternalMcpAuth
-    : abandonLegacyExternalMcpAuth
   const accessDenied = async () => {
     try {
-      if (statePayload.version === 2) await abandonAuthorization(connection, state, member, input.requestId)
+      await abandonExternalMcpAuth(connection, state, member, input.requestId)
     } catch (error) {
       logger.error("external_mcp_connect_callback_access_cleanup_failed", {
         connection_id: connection.id,
@@ -1757,8 +1750,7 @@ async function completeExternalMcpOAuthCallback(
   const configuredIssuer = connection.oauthConfiguration?.authorizationServerIssuer ?? null
   const discovery = connection.oauthConfiguration?.discovery
   const currentResponseIssuerRequired = authorizationResponseIssuerRequired(connection)
-  const autoSelectedIssuer = statePayload.version === 2
-    && statePayload.authorizationServerIssuer === undefined
+  const autoSelectedIssuer = statePayload.authorizationServerIssuer === undefined
     && configuredIssuer !== null
     && isRecord(discovery)
     && discovery.authorizationServerUrl === configuredIssuer
@@ -1766,82 +1758,73 @@ async function completeExternalMcpOAuthCallback(
       || !Array.isArray(discovery.resourceMetadata.authorization_servers)
       || discovery.resourceMetadata.authorization_servers.length <= 1)
   if (
-    (statePayload.version === 2
-      && (statePayload.authorizationServerIssuer ?? null)
-        !== configuredIssuer
-      && !autoSelectedIssuer)
-    || (statePayload.version === 2
-      && statePayload.authorizationResponseIssuerRequired !== undefined
+    ((statePayload.authorizationServerIssuer ?? null) !== configuredIssuer && !autoSelectedIssuer)
+    || (statePayload.authorizationResponseIssuerRequired !== undefined
       && statePayload.authorizationResponseIssuerRequired !== currentResponseIssuerRequired)
   ) {
     return invalidMcpOAuthCallback("This connection changed after authorization started. Start the connection flow again.")
   }
 
-  const completeAuthorization = statePayload.version === 2
-    ? completeExternalMcpAuth
-    : completeLegacyExternalMcpAuth
   let validatedResponseIssuer: string | undefined
-  if (statePayload.version === 2) {
-    const responseIssuer = url.searchParams.has("iss")
-      ? (url.searchParams.get("iss") ?? "")
-      : undefined
-    try {
-      const usesPinnedSharedCallback = statePayload.authorizationResponseIssuerRequired === false
-        && usesPinnedSharedOAuthCallback(connection)
-      const validation = validateMcpAuthorizationResponseIssuer({
-        expectedIssuer: connection.oauthConfiguration?.manualOAuthEndpoints
-          ? new URL(connection.oauthConfiguration.manualOAuthEndpoints.authorizationEndpoint).origin
-          : configuredIssuer,
-        discoveryState: connection.oauthConfiguration?.manualOAuthEndpoints
-          ? manualOAuthState(connection.oauthConfiguration.manualOAuthEndpoints, connection.url)
-          : connection.oauthConfiguration?.discovery,
-        responseIssuer,
-        mixUpDefense: callbackMode === "isolated-v1"
-          ? "distinct-redirect-uri"
-          : callbackMode === "legacy-v1"
-            ? "legacy"
-            : usesPinnedSharedCallback
-              ? "pinned-transaction"
-              : "response-issuer",
-      })
-      validatedResponseIssuer = validation.ignoredResponseIssuer === undefined ? responseIssuer : undefined
-      if (validation.ignoredResponseIssuer !== undefined) {
-        logger.warn("external_mcp_connect_callback_untrusted_issuer_ignored", {
-          connection_id: connection.id,
-          organization_id: statePayload.organizationId,
-          mix_up_defense: validation.defense,
-        })
-      }
-    } catch (error) {
-      try {
-        await abandonAuthorization(connection, state, member, input.requestId)
-      } catch (cleanupError) {
-        logger.error("external_mcp_connect_callback_issuer_cleanup_failed", {
-          connection_id: connection.id,
-          organization_id: statePayload.organizationId,
-          ...externalMcpDiagnosticForLog(cleanupError, input.requestId, "AUTH_ISSUER_DISCOVERY"),
-        })
-      }
-      const diagnostic = externalMcpDiagnosticForResponse(error, input.requestId, "AUTH_ISSUER_DISCOVERY")
-      await recordConnectFailure(diagnostic)
-      logger.error("external_mcp_connect_callback_issuer_validation_failed", {
+  const responseIssuer = url.searchParams.has("iss")
+    ? (url.searchParams.get("iss") ?? "")
+    : undefined
+  try {
+    const usesPinnedSharedCallback = statePayload.authorizationResponseIssuerRequired === false
+      && usesPinnedSharedOAuthCallback(connection)
+    const validation = validateMcpAuthorizationResponseIssuer({
+      expectedIssuer: connection.oauthConfiguration?.manualOAuthEndpoints
+        ? new URL(connection.oauthConfiguration.manualOAuthEndpoints.authorizationEndpoint).origin
+        : configuredIssuer,
+      discoveryState: connection.oauthConfiguration?.manualOAuthEndpoints
+        ? manualOAuthState(connection.oauthConfiguration.manualOAuthEndpoints, connection.url)
+        : connection.oauthConfiguration?.discovery,
+      responseIssuer,
+      mixUpDefense: callbackMode === "isolated-v1"
+        ? "distinct-redirect-uri"
+        : callbackMode === "legacy-v1"
+          ? "legacy"
+          : usesPinnedSharedCallback
+            ? "pinned-transaction"
+            : "response-issuer",
+    })
+    validatedResponseIssuer = validation.ignoredResponseIssuer === undefined ? responseIssuer : undefined
+    if (validation.ignoredResponseIssuer !== undefined) {
+      logger.warn("external_mcp_connect_callback_untrusted_issuer_ignored", {
         connection_id: connection.id,
         organization_id: statePayload.organizationId,
-        ...externalMcpDiagnosticForLog(error, input.requestId, "AUTH_ISSUER_DISCOVERY"),
+        mix_up_defense: validation.defense,
       })
-      return mcpOAuthCallbackHtml(completionPage({
-        ok: false,
-        name: connection.name,
-        message: diagnostic.message,
-        referenceId: diagnostic.referenceId,
-      }), 400)
     }
+  } catch (error) {
+    try {
+      await abandonExternalMcpAuth(connection, state, member, input.requestId)
+    } catch (cleanupError) {
+      logger.error("external_mcp_connect_callback_issuer_cleanup_failed", {
+        connection_id: connection.id,
+        organization_id: statePayload.organizationId,
+        ...externalMcpDiagnosticForLog(cleanupError, input.requestId, "AUTH_ISSUER_DISCOVERY"),
+      })
+    }
+    const diagnostic = externalMcpDiagnosticForResponse(error, input.requestId, "AUTH_ISSUER_DISCOVERY")
+    await recordConnectFailure(diagnostic)
+    logger.error("external_mcp_connect_callback_issuer_validation_failed", {
+      connection_id: connection.id,
+      organization_id: statePayload.organizationId,
+      ...externalMcpDiagnosticForLog(error, input.requestId, "AUTH_ISSUER_DISCOVERY"),
+    })
+    return mcpOAuthCallbackHtml(completionPage({
+      ok: false,
+      name: connection.name,
+      message: diagnostic.message,
+      referenceId: diagnostic.referenceId,
+    }), 400)
   }
   const providerErrorCode = url.searchParams.get("error")
   if (providerErrorCode) {
     const callbackError = externalMcpOAuthCallbackError(input.requestId, providerErrorCode)
     try {
-      await abandonAuthorization(connection, state, member, input.requestId)
+      await abandonExternalMcpAuth(connection, state, member, input.requestId)
     } catch (error) {
       logger.error("external_mcp_connect_callback_authorization_cleanup_failed", {
         connection_id: connection.id,
@@ -1865,7 +1848,7 @@ async function completeExternalMcpOAuthCallback(
 
   if (!code) {
     try {
-      await abandonAuthorization(connection, state, member, input.requestId)
+      await abandonExternalMcpAuth(connection, state, member, input.requestId)
     } catch (error) {
       logger.error("external_mcp_connect_callback_missing_code_cleanup_failed", {
         connection_id: connection.id,
@@ -1890,7 +1873,7 @@ async function completeExternalMcpOAuthCallback(
   })
   if (!canComplete) return accessDenied()
   try {
-    await completeAuthorization(
+    await completeExternalMcpAuth(
       connection,
       code,
       await callbackRedirectUri(connection),
@@ -1901,7 +1884,7 @@ async function completeExternalMcpOAuthCallback(
     )
   } catch (error) {
     try {
-      await abandonAuthorization(connection, state, member, input.requestId)
+      await abandonExternalMcpAuth(connection, state, member, input.requestId)
     } catch (cleanupError) {
       logger.error("external_mcp_connect_callback_token_cleanup_failed", {
         connection_id: connection.id,

@@ -22,7 +22,7 @@ import {
   type ExternalMcpLifecycleDeadline,
   type ExternalMcpMemberContext,
   type ExternalMcpConnectResult,
-} from "./external-mcp-client.js"
+} from "./external-mcp-lifecycle.js"
 import { DenEnterpriseMcpOAuthPersistence } from "./enterprise-mcp-oauth-persistence.js"
 import { externalMcpClientMetadataUrl } from "./external-mcp-oauth-contract.js"
 import {
