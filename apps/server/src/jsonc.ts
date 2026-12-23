@@ -122,7 +122,7 @@ export async function readJsoncFile<T>(
   }
   const normalizedRaw = stripUtf8Bom(raw);
   const errors: { error: number; offset: number; length: number }[] = [];
-  const data = parse(normalizedRaw, errors, { allowTrailingComma: true }) as T;
+  const data: T = parse(normalizedRaw, errors, { allowTrailingComma: true });
   if (errors.length > 0) {
     if (options?.allowInvalid === true) return { data: fallback, raw, invalid: true };
     const details = errors.map((error) => ({
