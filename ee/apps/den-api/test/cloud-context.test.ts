@@ -60,6 +60,7 @@ test("builds fresh member-scoped context with runtime facts, real tools, and esc
   assert.match(context, /Apart from authorized Library skills you have read/)
   assert.match(context, /Only use a question card if available/)
   assert.match(context, /includeWrites: true/)
+  assert.match(context, /even list operations as actions requiring approval/)
   assert.match(context, /cloud_connector_act/)
   assert.match(context, /Plan is read-only/)
   assert.doesNotMatch(context, /Connector writes are not available|Cloud read scope/)
@@ -83,8 +84,7 @@ test("keeps the system context byte-identical across turns on the same UTC date"
 })
 
 test("leaves legacy Cloud context byte-identical unless tools and artifact servers are both on", async () => {
-  // Legacy fixture with the date-only system line.
-  const original = "3618d0a2636991e170003e224761c5e6c556e94f6bc7ebe6ad17dc1cd05d0598"
+  const original = "8abd9147a5ea0bd7c19b0359c63eeea9e37e1baa0d564c502b55e196a458e70f"
   for (const [agentTools, appMcpServersEnabled] of [[undefined, true], [false, true], [true, false]]) {
     const { context } = await createCloudChatContext({ ...deps, appMcpServersEnabled })(actor, { locale: "fr-ca", agentTools })
     assert.equal(digest(context), original)
@@ -114,11 +114,10 @@ test("adds the shared artifact instructions for Cloud when available", async () 
   }
 })
 
-test("keeps the Desktop MCP initialize instructions and guidance resource byte-identical", async () => {
-  // Digests captured from both Desktop server configurations before extraction.
+test("keeps the Desktop MCP instructions and Cloud handoff guidance stable in both server configurations", async () => {
   const expected = {
-    enabled: ["d1449731560dc8cb28654fe81ec62947fdb6d3de75b982d6f3d0c1c70da4e760", "e25abaf214fb0875d16a6812393d006731db4f48290786ce17860afdc450cb33"],
-    disabled: ["39863b54e6b8776b4248afe3a2c6551ecfa109cb4cfc4cc6c3723c08ef5f7252", "416b2ea093fa9f6e61449430b42c21bbda601e8e4808aec46d51de6d3c81ade5"],
+    enabled: ["d1449731560dc8cb28654fe81ec62947fdb6d3de75b982d6f3d0c1c70da4e760", "a6821f51536d1e06e525bb60ef5578e1664e4c466a0cfe931d37ec4543765888"],
+    disabled: ["39863b54e6b8776b4248afe3a2c6551ecfa109cb4cfc4cc6c3723c08ef5f7252", "786692a76ee1ba11db9a4a0a665f37d0519722e64ad1582bfc2d007241b9be46"],
   }
   for (const appServers of [true, false]) {
     const server = createAgentMcpServer({ appServers })
@@ -131,6 +130,7 @@ test("keeps the Desktop MCP initialize instructions and guidance resource byte-i
       const { contents: [guidance] } = await client.readResource({ uri: AGENT_MCP_GUIDANCE_URI })
       assert.ok(typeof instructions === "string")
       assert.ok(guidance && "text" in guidance && typeof guidance.text === "string")
+      assert.match(guidance.text, /cloudChat: true.*Cloud sidebar/)
       assert.deepEqual([digest(instructions), digest(guidance.text)], appServers ? expected.enabled : expected.disabled)
     } finally {
       await client.close()

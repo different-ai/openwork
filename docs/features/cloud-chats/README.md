@@ -34,7 +34,9 @@ If the engine route is missing, for example an older server, the chat falls back
 
 Open the same Cloud chat in both windows. A message sent in either window and its reply appear in the other window. Unsent drafts stay on the device where you type them. Local-only sessions stay local. The member status request stays open while the chat is visible, including when idle. Den signals accepted sends, answers and stops. The worker reports native completion and permission events through the private relay. A wake-up carries only the scoped chat reference; each viewer rereads the verified conversation. Bounded status checks still recover missed events. Visible clients also read a short-lived preview of the running assistant message. OpenCode text events are coalesced in memory on the owner's cell. The gateway forwards the authenticated cursor to Den, which checks membership, feature and Web access. This view contains only assistant text and its native message ID, never reasoning, tool arguments or credentials. The view is limited to 32,768 characters, expires after two idle minutes and clears on completion. A lost preview falls back to verified history. The durable transcript remains authoritative, including for longer answers.
 
-Desktop and Web use Den's chat directory and the same native session ID. Den authenticates membership and derives the owner from the organization and user. Only the server knows the private chat cell address and service token. Each owner has a SQLite-backed Durable Object running `@opencode/sdk/workerd` 2.4.3. The `/cloud-chats` Web route skips the workspace boot path. The normal Web gateway and unmarked remote tasks are unchanged.
+Desktop and Web use Den's chat directory and the same native session ID. Den authenticates membership and derives the owner from the organization and user. Only the server knows the private chat cell address and service token. Each owner has a SQLite-backed Durable Object running `@opencode/sdk/workerd` 2.4.3. The `/cloud-chats` Web route skips the workspace boot path.
+
+With `cloudChats` enabled for the member, `remote-session:create` with the default or Cloud target creates a chat in this directory. Its `ses_owcloud` ID routes follow-ups, status and events to the same cell, even for callers that only retain the ID. Den checks access on each request. If the cell is unavailable, the handoff reports the error instead of provisioning a separate Web instance. Existing Web sessions keep their original route.
 
 ![Desktop and Web showing the same Cloud chat after a send from each window](./paired-sync.png)
 
@@ -299,6 +301,10 @@ From `apps/server` on a sandbox-capable Apple silicon Mac with Chrome and the lo
 In an idle chat, a [follow-up appears in the conversation](./follow-up-enter.png) as soon as you send it. During a run, the [new message appears in the queue](./follow-up-queued.png) until the chat takes it. If the server rejects the send, the [draft returns to the composer](./follow-up-restored.png).
 
 Run `node --conditions=development --import tsx ../../ee/apps/headless-runner/cloud-chats/bench-hosted-follow-up.mjs` from `apps/server` to hold each request in Chrome and check the visible message before delivery, after a reload and on rejection.
+
+Run `node --conditions=development --import tsx ../../ee/apps/headless-runner/cloud-chats/bench-hosted-handoff.mjs` from `apps/server` to delegate through MCP with Web already open. The proof opens the new Cloud sidebar row without reloading, sends a follow-up in Web and reads the reply through MCP.
+
+![A delegated task and its Web follow-up in the same Cloud conversation](./delegated-chat.png)
 
 From the same directory, run `node --conditions=development --import tsx ../../ee/apps/headless-runner/cloud-chats/bench-hosted-artifacts.mjs` to check Artifacts without a connected Computer. The browser opens two private artifacts, saves a note with one click and checks it after refresh and reopening. The proof uses local storage and checks that no Web VM starts.
 

@@ -21,7 +21,7 @@ const insecureConnectionId = normalizeDenTypeId("externalMcpConnection", "emc_00
 const missingConnectionId = normalizeDenTypeId("externalMcpConnection", "emc_00000000000000000000000005")
 const member = { userId: actor.userId, orgMembershipId: actor.memberId, teamIds: [] }
 const connection = { id: connectionId, kind: "external_mcp", credentialMode: "per_member", url: "https://personal.test/mcp" }
-const sharedConnection = { id: otherConnectionId, kind: "external_mcp", credentialMode: "shared", url: "https://shared.test/mcp" }
+const sharedConnection = { id: otherConnectionId, kind: "external_mcp", credentialMode: "shared", url: "https://shared.test:8443/mcp" }
 const input = { action: "call", name: `mcp:${connection.id}:get_entries`, schemaDigest: `sha256:${"1".repeat(64)}`, arguments: { limit: 1 } }
 const request = (body: unknown) => new Request("http://localhost/v1/internal/cloud-chats/mcp", { method: "POST", body: JSON.stringify(body) })
 const dependencies: Parameters<typeof createCloudChatMcp>[0] = {
@@ -53,6 +53,8 @@ test("discovery uses only granted external connections and exposes allowed reads
   const mcp = createCloudChatMcp({
     ...dependencies,
     listConnections: async () => [connection, sharedConnection,
+      { ...sharedConnection, url: "https://shared.test:8080/mcp" },
+      { ...sharedConnection, url: "https://user@shared.test:8443/mcp" },
       { id: nativeConnectionId, kind: "native_provider", url: "https://native.test/mcp" },
       { id: insecureConnectionId, kind: "external_mcp", url: "http://insecure.test/mcp" }],
     search: async ({ scopes, member: scopedMember }, connections) => {

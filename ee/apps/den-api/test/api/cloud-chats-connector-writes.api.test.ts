@@ -12,13 +12,13 @@ const entrySchema = {
 }
 const provider = await startFakeMcpServer({
   tools: [
-    { name: "create_entry", description: "Create one ledger entry", text: "Entry created", annotations: { destructiveHint: false },
+    { name: "create_entry", description: "Create one ledger entry", text: "Entry created", annotations: { destructiveHint: true },
       inputSchema: entrySchema },
     { name: "list_entries", description: "List the ledger entries", text: "Entries", annotations: { readOnlyHint: true } },
   ],
 })
 const serviceToken = "fixture-cloud-connector-service"
-const fixtureUrl = "https://ledger-fixture.test/mcp"
+const fixtureUrl = "https://ledger-fixture.test:8443/mcp"
 const sendRequest = globalThis.fetch
 let responseGate: { started: PromiseWithResolvers<void>; release: PromiseWithResolvers<void>; timeout: boolean } | null = null
 let redirects = 0
@@ -109,11 +109,21 @@ test("the internal connector route refuses writes when the Cloud chat flag is of
   connectionId = text(field(created, "id"), "connection ID")
 })
 
+test("the chat inventory includes the alternate HTTPS connector only for a granted member", async () => {
+  for (const actor of [member, other]) {
+    const response = await app.request("http://localhost/v1/internal/cloud-chats/context", { headers: {
+      authorization: `Bearer ${serviceToken}`, "x-openwork-chat-owner": `${orgId}:${actor.userId}`,
+    } })
+    assert.equal(response.status, 200)
+    assert.equal((await response.text()).includes("Ledger fixture"), actor === member)
+  }
+})
+
 test("write discovery is opt-in; one approved call and all identical replays produce one provider action", async () => {
   assert.deepEqual(writeMatches(await search("create entry", false)), [])
   const write = await match()
   assert.deepEqual(write.argumentsSchema, entrySchema)
-  assert.deepEqual(write.annotations, { destructiveHint: false })
+  assert.deepEqual(write.annotations, { destructiveHint: true })
   const input = action(write)
   const before = calls()
   assert.deepEqual(await cloud({ ...input, approval: undefined }), error(403, "needs_approval"))

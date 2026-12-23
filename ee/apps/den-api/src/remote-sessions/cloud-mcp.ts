@@ -6,6 +6,7 @@ import type { ExternalCapabilityMatch, executeExternalCapability, resolveMcpMemb
 import { DEN_MCP_READ_SCOPE, DEN_MCP_WRITE_SCOPE } from "../mcp/scopes.js"
 import { cloudWriteFields, cloudWriteOutcome, notAllowed, type CloudConnectorWrite, type CloudConnectorWriteOutcome } from "./cloud-mcp-write-contract.js"
 import type { CloudActor } from "./cloud-actor.js"
+import { cloudConnectorEligible } from "./cloud-connector.js"
 import { callCloudNativeRead, searchCloudNativeReads } from "./cloud-native.js"
 
 const maxInputBytes = 32 * 1024
@@ -85,10 +86,7 @@ export function createCloudChatMcp<Connection extends CloudConnection>(deps: {
     const listConnections = async (member: DiscoveryPolicyInput["member"]) =>
       (await deps.listConnections({ organizationId, orgMembershipId: member.orgMembershipId,
         teamIds: member.teamIds, withheldConnectionIds: member.withheldConnectionIds }))
-        .filter((connection) => {
-          const url = URL.parse(connection.url)
-          return connection.kind === "external_mcp" && url?.protocol === "https:" && !url.port && !url.username && !url.password
-        })
+        .filter(cloudConnectorEligible)
     const writes = deps.writes
     if (input.action === "call" && "write" in input && input.write) {
       if (!writes) return reply(notAllowed.body, notAllowed.status)
