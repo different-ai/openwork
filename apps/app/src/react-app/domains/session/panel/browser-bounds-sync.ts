@@ -6,7 +6,8 @@ function validRect(rect: DOMRect) {
 }
 
 export function computeBrowserBounds(el: HTMLElement): BrowserBounds | null {
-  const win = el.ownerDocument.defaultView;
+  const { defaultView: win, fullscreenElement } = el.ownerDocument;
+  if (fullscreenElement && !fullscreenElement.contains(el)) return null;
   if (!el.isConnected || !win || ![win.innerWidth, win.innerHeight].every(Number.isFinite)
     || win.innerWidth <= 0 || win.innerHeight <= 0) return null;
   const rect = el.getBoundingClientRect();
@@ -348,6 +349,7 @@ export function observeBrowserBounds({
   view.visualViewport?.addEventListener("resize", handleInvalidate);
   view.visualViewport?.addEventListener("scroll", schedule);
   hostWindow.addEventListener("openwork:browser:bounds-invalidated", handleInvalidate);
+  doc.addEventListener("fullscreenchange", schedule);
   doc.addEventListener("scroll", handleScroll, { capture: true, passive: true });
   doc.addEventListener("transitionrun", handleTransitionRun, true);
   doc.addEventListener("transitionend", handleTransitionEnd, true);
@@ -371,6 +373,7 @@ export function observeBrowserBounds({
       view.visualViewport?.removeEventListener("resize", handleInvalidate);
       view.visualViewport?.removeEventListener("scroll", schedule);
       hostWindow.removeEventListener("openwork:browser:bounds-invalidated", handleInvalidate);
+      doc.removeEventListener("fullscreenchange", schedule);
       doc.removeEventListener("scroll", handleScroll, true);
       doc.removeEventListener("transitionrun", handleTransitionRun, true);
       doc.removeEventListener("transitionend", handleTransitionEnd, true);
