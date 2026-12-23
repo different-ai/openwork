@@ -5,9 +5,9 @@ description: "Run one of your agents or Cloud Automations each time Stripe, GitH
 keywords: ["CLI", "openwork listeners", "webhook", "Stripe webhook", "GitHub webhook", "event trigger"]
 ---
 
-<Warning>
-**Alpha.** These commands are in alpha and are available to customers on request. They are off until OpenWork turns them on for your organization. Expect commands, flags and output to change or be removed without notice. To try them, ask your OpenWork contact.
-</Warning>
+<Note>
+These commands are available to every organization on OpenWork Cloud. On self-hosted OpenWork, they are off until listeners are turned on for your organization.
+</Note>
 
 A listener gives one of your Cloud Automations, or one of your agents, a signed web address. Each time a service posts a correctly signed event there, it runs once for that event, as you, with the event attached. Run the CLI and sign in as described in the [CLI overview](/cloud/cli).
 
@@ -17,7 +17,7 @@ openwork listeners secret stripe-dispute --file ./stripe-signing-secret.txt
 openwork listeners test stripe-dispute
 ```
 
-Listeners are yours. Other members and admins cannot see, change or use them. While the feature is off, every command stops with `feature_disabled` and changes nothing.
+Listeners are yours. Other members and admins cannot see, change or use them. On self-hosted OpenWork, while listeners are off, every command stops with `feature_disabled` and changes nothing.
 
 ---
 
