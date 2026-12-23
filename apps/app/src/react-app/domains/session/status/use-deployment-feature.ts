@@ -3,22 +3,27 @@ import { useQuery } from "@tanstack/react-query"
 
 import { createDenClient, readDenSettings } from "@/app/lib/den"
 
-const FEATURE_STALE_MS = 5 * 60_000
+export const DEPLOYMENT_FEATURE_STALE_MS = 5 * 60_000
 
 export type DeploymentFeatureSnapshot = { enabled: boolean | undefined; updatedAt: number }
 
-export function useDeploymentFeature(key: "remoteDesktopDeviceLogin"): DeploymentFeatureSnapshot {
+export function useDeploymentFeatures<T>(select: (features: Record<string, boolean>) => T, enabled = true) {
   const settings = readDenSettings()
   const { baseUrl, apiBaseUrl } = settings
   const client = useMemo(() => createDenClient({ baseUrl, apiBaseUrl }), [baseUrl, apiBaseUrl])
-  const deployment = useQuery({
+  return useQuery({
     queryKey: ["den", "deployment-features", baseUrl, apiBaseUrl],
     queryFn: () => client.getDeploymentFeatures(),
-    staleTime: FEATURE_STALE_MS,
-    refetchInterval: FEATURE_STALE_MS,
+    enabled,
+    staleTime: DEPLOYMENT_FEATURE_STALE_MS,
+    refetchInterval: DEPLOYMENT_FEATURE_STALE_MS,
     refetchIntervalInBackground: true,
     retry: false,
-    select: (features) => typeof features[key] === "boolean" ? features[key] : undefined,
+    select,
   })
+}
+
+export function useDeploymentFeature(key: "remoteDesktopDeviceLogin"): DeploymentFeatureSnapshot {
+  const deployment = useDeploymentFeatures((features) => typeof features[key] === "boolean" ? features[key] : undefined)
   return { enabled: deployment.isError || deployment.isPending ? undefined : deployment.data, updatedAt: deployment.dataUpdatedAt }
 }
