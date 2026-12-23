@@ -1,4 +1,4 @@
-import { and, eq, sql } from "@openwork-ee/den-db/drizzle"
+import { and, eq, inArray, sql } from "@openwork-ee/den-db/drizzle"
 import { DriveEntryTable as entries } from "@openwork-ee/den-db/schema"
 import { z } from "zod"
 import { db } from "../db.js"
@@ -8,7 +8,7 @@ import { fetchPreviewNoRedirect, previewFetch } from "../workers/preview-fetch.j
 import { resolveCloudRuntimeAccess } from "../workers/worker-access.js"
 import type { Caller } from "./connection.js"
 import { assetFolder, ready, removeEntry, rowAt, saveBytes } from "./files.js"
-import { DriveError, drivePath, PROXY_LIMIT } from "./model.js"
+import { DriveError, drivePath, hash, PROXY_LIMIT } from "./model.js"
 import { readBytes } from "./s3.js"
 
 const identifier = z.string().regex(/^[a-zA-Z0-9_-]{1,160}$/)
@@ -63,7 +63,8 @@ function visible(path: string) {
   try { return path.length <= 255 && drivePath(path) === path } catch { return false }
 }
 
-export async function workspaceFiles(caller: Caller, id: string, connect = connectWeb) {
+type WorkspacePage = { q?: string; cursor?: string; limit?: number }
+export async function workspaceFiles(caller: Caller, id: string, page: WorkspacePage, connect = connectWeb) {
   const folder = await webFolder(caller, id)
   const { workspaceId, request } = await connect(caller, folder.resourceId)
   const opened = z.object({ session: z.object({ id: identifier }) }).safeParse(
@@ -78,13 +79,25 @@ export async function workspaceFiles(caller: Caller, id: string, connect = conne
       truncated: z.boolean(), incomplete: z.boolean().optional(),
     }).safeParse(await json(response))
     if (!catalog.success) throw offline()
-    const copies = await db.$primary.select({ id: entries.id, path: entries.path }).from(entries).where(
-      and(ready(caller), eq(entries.resourceId, folder.id), eq(entries.kind, "data"), sql`${entries.objectKey} is not null`))
+    const search = page.q?.trim().toLowerCase() ?? ""
+    const limit = page.limit ?? 100
+    const cursor = (path: string) => hash(JSON.stringify([id, workspaceId, search, path]))
+    const matches = catalog.data.items.filter(item =>
+      item.kind === "file" && visible(item.path) && item.path.toLowerCase().includes(search))
+    const start = page.cursor ? matches.findIndex(item => cursor(item.path) === page.cursor) + 1 : 0
+    if (page.cursor && !start) throw changed()
+    const selected = matches.slice(start, start + limit)
+    const last = selected.at(-1)
+    const destination = (path: string) => folder.path + "/" + key(workspaceId, path)
+    const copies = selected.length ? await db.$primary.select({ id: entries.id, path: entries.path }).from(entries).where(and(
+      ready(caller), eq(entries.resourceId, folder.id), eq(entries.kind, "data"), sql`${entries.objectKey} is not null`,
+      inArray(entries.pathHash, selected.map(item => hash(destination(item.path)))),
+    )) : []
     const versions = new Map(copies.map(row => [row.path, row.id]))
     return {
       workspaceId, incomplete: Boolean(catalog.data.truncated || catalog.data.incomplete),
-      items: catalog.data.items.filter(item => item.kind === "file" && visible(item.path))
-        .map(({ path, size, mtimeMs }) => ({ path, size, mtimeMs, expectedVersion: versions.get(folder.path + "/" + key(workspaceId, path)) ?? null })),
+      nextCursor: last && matches.length > start + limit ? cursor(last.path) : null,
+      items: selected.map(({ path, size, mtimeMs }) => ({ path, size, mtimeMs, expectedVersion: versions.get(destination(path)) ?? null })),
     }
   } finally {
     await request(session, "DELETE").then(response => response.body?.cancel()).catch(() => {})

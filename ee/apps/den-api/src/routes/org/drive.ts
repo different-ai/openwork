@@ -165,10 +165,14 @@ export function registerDriveRoutes<T extends { Variables: OrgRouteVariables }>(
     tags: ["Organizations"], "x-mcp": false, operationId: "listDriveWorkspaceFiles", summary: "Choose a web workspace file",
     description: "Lists regular files from the current member's active web workspace and any saved copy's current version.",
     responses: { 200: jsonResponse("Available files.", z.object({
-      workspaceId: z.string(), incomplete: z.boolean(), items: z.array(workspaceChoice),
+      workspaceId: z.string(), incomplete: z.boolean(), items: z.array(workspaceChoice), nextCursor: nextCursorSchema,
     })), ...errors },
-  }), noStore, orgMemberRoute(), feature, userSessionRoute(), paramValidator(id), async c => serveDrive(c, async () =>
-    c.json(await workspaceFiles(callerOf(c.get("organizationContext")), c.req.valid("param").id))))
+  }), noStore, orgMemberRoute(), feature, userSessionRoute(), paramValidator(id), queryValidator(z.object({
+    q: z.string().max(255).optional().describe("Match files in the active workspace."),
+    cursor: z.string().regex(/^[a-f0-9]{64}$/).optional().describe("Opaque cursor from the previous page."),
+    limit: z.coerce.number().int().min(1).max(200).optional(),
+  })), async c => serveDrive(c, async () =>
+    c.json(await workspaceFiles(callerOf(c.get("organizationContext")), c.req.valid("param").id, c.req.valid("query")))))
 
   app.post("/v1/drive/packages/:id/workspace", describe({
     tags: ["Organizations"], "x-mcp": false, operationId: "saveDriveWorkspaceFile", summary: "Save a web workspace file in My Drive",

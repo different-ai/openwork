@@ -19,7 +19,7 @@ const artifactPreview = z.object({
 const workspaceFile = z.object({
   path: z.string(), mtimeMs: z.number(), size: z.number(), expectedVersion: z.string().nullable(),
 });
-const workspace = z.object({ workspaceId: z.string(), incomplete: z.boolean(), items: z.array(workspaceFile) });
+const workspace = z.object({ workspaceId: z.string(), incomplete: z.boolean(), nextCursor: z.string().nullable(), items: z.array(workspaceFile) });
 export type WorkspaceFile = z.infer<typeof workspaceFile>;
 const listing = z.object({
   nextCursor: z.string().nullable().default(null), items: z.array(file), approvals: z.array(approval), usedBytes: z.number(), reservedBytes: z.number(),
@@ -105,8 +105,9 @@ export function driveClient(orgId: string) {
       if (!parsed.success) throw new Error("Couldn’t load the artifact preview.");
       return parsed.data;
     },
-    async workspace(folderId: string, signal: AbortSignal) {
-      const { response, payload } = await requestJson("/v1/drive/packages/" + folderId + "/workspace", { headers, signal }, 50_000);
+    async workspace(folderId: string, signal: AbortSignal, q: string, cursor: string) {
+      const params = new URLSearchParams({ limit: "100", ...(q && { q }), ...(cursor && { cursor }) });
+      const { response, payload } = await requestJson("/v1/drive/packages/" + folderId + "/workspace?" + params, { headers, signal }, 50_000);
       if (!response.ok) throw getRequestError(payload, response, "Open your web workspace and try again.");
       const parsed = workspace.safeParse(payload);
       if (!parsed.success) throw new Error("Couldn’t load files from the workspace.");

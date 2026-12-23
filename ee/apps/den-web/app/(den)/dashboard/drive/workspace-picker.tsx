@@ -1,6 +1,6 @@
 "use client";
 
-import { useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery } from "@tanstack/react-query";
 import { FileText, RefreshCw } from "lucide-react";
 import { useState } from "react";
 import { DenButton } from "../../_components/ui/button";
@@ -14,24 +14,27 @@ export function WorkspacePicker({ api, folderId, scope, close }: {
   api: ReturnType<typeof driveClient>; folderId: string; scope: string; close: () => void;
 }) {
   const [search, setSearch] = useState("");
-  const [count, setCount] = useState(30);
+  const [filter, setFilter] = useState("");
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const [replacing, setReplacing] = useState<WorkspaceFile | null>(null);
-  const query = useQuery({
-    queryKey: ["drive-workspace", scope, folderId],
-    queryFn: ({ signal }) => api.workspace(folderId, signal),
+  const query = useInfiniteQuery({
+    queryKey: ["drive-workspace", scope, folderId, filter],
+    initialPageParam: "",
+    queryFn: ({ signal, pageParam }) => api.workspace(folderId, signal, filter, pageParam),
+    getNextPageParam: last => last.nextCursor ?? undefined,
     retry: false,
     refetchOnWindowFocus: false,
     gcTime: 0,
   });
-  const items = query.data?.items.filter(item => item.path.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase())) ?? [];
+  const first = query.data?.pages[0];
+  const items = query.data?.pages.flatMap(page => page.items) ?? [];
   async function save(item: WorkspaceFile) {
-    if (!query.data || busy) return;
+    if (!first || busy) return;
     setBusy(item.path);
     setError("");
     try {
-      await api.saveCopy(folderId, query.data.workspaceId, item);
+      await api.saveCopy(folderId, first.workspaceId, item);
       close();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Couldn’t save the file. Refresh and try again.");
@@ -51,19 +54,26 @@ export function WorkspacePicker({ api, folderId, scope, close }: {
       </div>} />
     {error || query.error ? <DenNotice tone="error" presentation="inline" message={error || query.error?.message} /> : null}
     {query.isPending ? <ItemRowsSkeleton label="Opening workspace" rows={3} /> : null}
-    {query.data?.incomplete ? <DenNotice tone="neutral" presentation="inline" message="Some directories couldn’t be listed or the workspace has more than 10,000 files." /> : null}
-    {query.data?.items.length ? <DenInput type="search" aria-label="Find a workspace file" placeholder="Find a workspace file"
-      className="!h-9 !px-3 !text-[13px]" value={search} onChange={event => { setSearch(event.target.value); setCount(30); }} /> : null}
-    {query.isSuccess && !items.length ? <DenNotice tone="neutral" presentation="inline" message={search ? "No matching files." : "No files to add."} /> : null}
+    {first?.incomplete ? <DenNotice tone="neutral" presentation="inline" message="Some directories couldn’t be listed or the workspace has more than 10,000 files." /> : null}
+    {first || search || filter ? <form className="flex items-center gap-2" onSubmit={event => {
+      event.preventDefault();
+      setFilter(search.trim());
+    }}>
+      <DenInput type="search" aria-label="Find a workspace file" placeholder="Find a workspace file" maxLength={255}
+        className="!h-9 !px-3 !text-[13px]" value={search} disabled={!!busy}
+        onChange={event => { setSearch(event.target.value); if (!event.target.value) setFilter(""); }} />
+      <DenButton size="sm" type="submit" variant="secondary" disabled={!!busy}>Search</DenButton>
+    </form> : null}
+    {query.isSuccess && !items.length ? <DenNotice tone="neutral" presentation="inline" message={filter ? "No matching files." : "No files to add."} /> : null}
     {items.length ? <ItemPanel>
-      {items.slice(0, count).map(item => <ItemRow key={item.path} logo={<FileText size={18} strokeWidth={1.5} />}
+      {items.map(item => <ItemRow key={item.path} logo={<FileText size={18} strokeWidth={1.5} />}
         title={item.path} status={formatBytes(item.size)} statusOnNarrow
         action={<DenButton size="sm" variant="secondary" disabled={!!busy || query.isFetching || item.size > 32 * 1024 ** 2}
           loading={busy === item.path} onClick={() => item.expectedVersion ? setReplacing(item) : void save(item)}>
           {item.expectedVersion ? "Replace copy" : "Save copy"}
         </DenButton>} />)}
     </ItemPanel> : null}
-    {items.length > count ? <DenButton size="sm" variant="secondary" onClick={() => setCount(count + 30)}>Show more</DenButton> : null}
+    {query.hasNextPage ? <DenButton size="sm" variant="secondary" disabled={query.isFetching || !!busy} onClick={() => void query.fetchNextPage()}>Show more</DenButton> : null}
     <ConfirmDialog destructive confirm={replacing && {
       title: "Replace " + replacing.path + "?", description: "The current copy in My Drive will be permanently removed.", action: "Replace copy",
     }} onClose={() => setReplacing(null)} onConfirm={async () => { if (replacing) await save(replacing); }} />

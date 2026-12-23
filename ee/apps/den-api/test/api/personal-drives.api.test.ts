@@ -420,7 +420,7 @@ test("web workspace imports remain scoped, skip dot files and reject a changed s
     async request(route: string, method?: string) {
       if (route === "/workspace/ws_notes/files/sessions" && method === "POST") return Response.json({ session: { id: "fs_1" } })
       if (route.startsWith("/files/sessions/fs_1/catalog/snapshot")) {
-        return Response.json({ items: [path, ".env", "Reports/.private/key", "../outside"].map(path =>
+        return Response.json({ items: [path, ".env", "Reports/.private/key", "../outside", "z.csv"].map(path =>
           ({ path, kind: "file", size: 3, mtimeMs: version })), truncated: false })
       }
       if (route === "/files/sessions/fs_1" && method === "DELETE") { closed++; return Response.json({ ok: true }) }
@@ -431,9 +431,17 @@ test("web workspace imports remain scoped, skip dot files and reject a changed s
       return new Response("abc")
     },
   })
-  const listing = await workspaceFiles(caller, web.id, connect)
+  const listing = await workspaceFiles(caller, web.id, { limit: 1 }, connect)
   assert.equal(closed, 1)
   assert.deepEqual(listing.items.map(item => item.path), [path])
+  assert.ok(listing.nextCursor)
+  const more = await workspaceFiles(caller, web.id, { cursor: listing.nextCursor, limit: 1 }, connect)
+  assert.deepEqual(more.items.map(item => item.path), ["z.csv"])
+  assert.equal(more.nextCursor, null)
+  const filtered = await workspaceFiles(caller, web.id, { q: "CSV" }, connect)
+  assert.deepEqual(filtered.items.map(item => item.path), ["z.csv"])
+  await assert.rejects(workspaceFiles(caller, web.id, { cursor: listing.nextCursor, q: "CSV" }, connect), /changed/)
+  assert.equal(closed, 4)
   const source = { ...listing.items[0], workspaceId: listing.workspaceId }
   await assert.rejects(saveWorkspaceFile(caller, web.id, { ...source, path: "../foo" }, connect), /shorter name/)
   await assert.rejects(saveWorkspaceFile(caller, web.id, { ...source, workspaceId: "ws_other" }, connect), /changed/)
@@ -446,7 +454,7 @@ test("web workspace imports remain scoped, skip dot files and reject a changed s
   const [saved] = list(field(expect(await me("GET", url)), "items"))
   assert.equal(saved.title, path)
   assert.equal((await me("GET", url + "/files/" + saved.id)).text, "abc")
-  const current = await workspaceFiles(caller, web.id, connect)
+  const current = await workspaceFiles(caller, web.id, {}, connect)
   assert.equal(current.items[0].expectedVersion, saved.id)
   await saveWorkspaceFile(caller, web.id, { ...current.items[0], workspaceId: current.workspaceId }, connect)
   expect(await me("GET", url + "/files/" + saved.id), 404)
